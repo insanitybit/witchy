@@ -1,11 +1,13 @@
-// Refused: a second generic function, not declared `Borrowed`, could replace the value, so
+// Refused: a second generic function replaces the value through `&mut`, so
 // the first cannot hand its `&mut T` to it.
+// Since stage 5 the replacement is allowed, and the caller's view joins what is written:
+// `other` is not closed while it is in use.
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
@@ -21,7 +23,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
 fn set<U>(slot: &mut U, value: U):
     *slot = value
 
-fn put<T: Borrowed>(slot: &mut T, value: T):
+fn put<T>(slot: &mut T, value: T):
     set(slot, value)
 
 fn main(console: Console<Write>, allocator: Allocator):

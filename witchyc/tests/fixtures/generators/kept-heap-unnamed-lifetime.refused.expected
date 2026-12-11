@@ -1,0 +1,1 @@
+`words` is kept past a `yield` and borrows the heap contents of `text`, and its type `Words` writes no reference or lifetime the generator could name `'self.text` in: write its lifetime, `Words<'_>`

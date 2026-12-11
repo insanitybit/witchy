@@ -1,1 +1,1 @@
-this returns a value that may point into what
+into what the `&mut` parameter `self` points at, and the result does not name `self`'s lifetime

@@ -3,16 +3,16 @@
 import console
 import vec
 
-type Counted:
+type Counted<'a>:
     n: U64
-    log: &Console<Write>
+    log: &'a Console<Write>
 
 impl Discard for Counted:
     fn discard(self: Counted):
         let Counted(n, log) = self
         log.print_int(n)
 
-fn pick(flag: Bool, items: &Vec<U64>, console: &Console<Write>) -> Result<Counted, &Vec<U64>>:
+fn pick<'a>(flag: Bool, items: &'a Vec<U64>, console: &'a Console<Write>) -> Result<Counted<'a>, &'a Vec<U64>>:
     if flag:
         return Ok(Counted(7, console))
     return Err(items)

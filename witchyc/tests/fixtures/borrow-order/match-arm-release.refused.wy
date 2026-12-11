@@ -1,0 +1,23 @@
+// Refused: `r1` is last used in the `match`, read by its second arm and not its first. The
+// first arm ended `r1`'s loan for its own body, and the match's end ended it again, so `v`
+// was counted free while `r0` still pointed into it: `v.close()` was accepted and `*r0` read
+// the freed cell (generated differential testing against the Lean model, 2026-12-11).
+import console
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 11)
+    let r0 = v.cell(0)
+    let o: Option<U64> = None
+    let r1 = v.cell(0)
+    match o:
+        Some(k):
+            console.print_int(k)
+        None:
+            console.print_int(*r1)
+    v.close()
+    let mut w: Vec<U64> = Vec.new()
+    let _ = w.push_mut(&allocator, 999)
+    console.print_int(*r0)
+    w.close()

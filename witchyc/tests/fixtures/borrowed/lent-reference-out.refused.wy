@@ -4,8 +4,8 @@ import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -23,14 +23,14 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
     return items
 
 trait Give:
-    fn give(self: Self) -> &U64
+    fn give(self: Self) -> &'static U64
 
 impl Give for Peek:
     fn give(self: Peek) -> &U64:
         let items = self.items
         return items.cell(0)
 
-fn through<T: Borrowed + Give>(x: &Wrap<T>) -> &U64:
+fn through<T: Give>(x: &Wrap<T>) -> &U64:
     return x.inner.give()
 
 fn main(console: Console<Write>, allocator: Allocator):

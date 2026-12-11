@@ -1,0 +1,3 @@
+alloc: accepted
+two_live: accepted
+consume_while_live: refused: cannot move out of `arena` because it is borrowed: `arena` is borrowed (line 36) and the loan is held by `x`, which is used later

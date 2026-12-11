@@ -1,8 +1,8 @@
 // A view receiver on a record that holds a slice (adversarial review round 23): the slice
 // field is passed as the reference it is, the position lent `&mut`.
 import console
-type Win:
-    items: &[U64]
+type Win<'a>:
+    items: &'a [U64]
     pos: U64
 impl Win:
     fn adv(self: Self { &mut pos, &items }) -> U64:

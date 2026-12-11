@@ -1,0 +1,34 @@
+// `Cell<T>` (OWNERSHIP-DESIGN §5, `import interior`): a copied value changed through `&`, in
+// a record lent shared and in a local.
+import console
+import interior
+
+type Counter:
+    hits: Cell<U64>
+    limit: U64
+
+fn bump(counter: &Counter) -> U64:
+    let now = counter.hits.get()
+    if now < counter.limit:
+        counter.hits.set(now + 1)
+    return counter.hits.get()
+
+fn twice(counter: &Counter) -> U64:
+    let a = bump(counter)
+    let b = bump(counter)
+    return a * 10 + b
+
+fn main(console: Console<Write>):
+    let counter = Counter(Cell.new(0), 3)
+    console.print_int(twice(&counter))
+    console.print_int(twice(&counter))
+    let shared = &counter
+    let again = &counter
+    shared.hits.set(7)
+    console.print_int(again.hits.get())
+    let c = Cell.new(5)
+    let was = c.replace(9)
+    console.print_int(was)
+    console.print_int(c.get())
+    let Counter(hits, limit) = counter
+    console.print_int(hits.into_inner() + c.into_inner())

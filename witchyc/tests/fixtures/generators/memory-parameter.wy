@@ -1,0 +1,59 @@
+// A parameter named `memory`, of a type with an `exchange` method, does not take the
+// lowering's own `memory.exchange`: the lowering names the module by a name no source spells.
+import console
+import vec
+import option
+import iter
+
+type Pile:
+    rows: Vec<Vec<U64>>
+
+impl Iterator for Pile:
+    type Item = Vec<U64>
+    fn next(self: &mut Pile) -> Option<Vec<U64>>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Pile:
+    fn discard(self: Pile):
+        let Pile(rows) = self
+        rows.discard()
+
+fn mk(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..n:
+        let _ = items.push_mut(allocator, base + i)
+    return items
+
+fn pile(allocator: &Allocator, count: U64, size: U64) -> Pile:
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    for i in 0..count:
+        let _ = rows.push_mut(allocator, mk(allocator, size, i * 100))
+    return Pile(rows)
+
+fn sum(v: &Vec<U64>) -> U64:
+    let mut t: U64 = 0
+    for x in v:
+        t += *x
+    return t
+
+type Mem:
+    n: U64
+
+impl Mem:
+    fn exchange<T: Any>(self: &Mem, a: &mut T, b: &mut T):
+        let z: U64 = self.n
+
+gen fn g<'a, I: Any + Iterator<Item = Vec<U64>>>(source: I, memory: &'a Mem) -> U64:
+    for row in source:
+        let kept: Vec<U64> = row
+        yield sum(&kept)
+        yield kept.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let m = Mem(1)
+    for n in g(pile(&allocator, 2, 3), &m):
+        console.print_int(n)

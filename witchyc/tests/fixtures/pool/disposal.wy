@@ -1,0 +1,51 @@
+// Discarding a pool discards the values still in it (the last slot first) and gives its memory
+// back. The values here are owners, 8 KiB buffers that fill a small heap: after the pool is
+// discarded, as many buffers fit again. A removed value is the caller's, discarded once there.
+// (A value whose `discard` prints would hold a console, and a capability is not a type
+// argument, so the memory is what shows the disposal.)
+import console
+import pool
+import vec
+
+fn buffer(allocator: &Allocator) -> Result<Vec<U8>, U64>:
+    return Vec.with_capacity(allocator, 8192)
+
+// How many 8 KiB buffers fit now; each is given back before this returns.
+fn room(allocator: &Allocator) -> U64:
+    let mut held: Vec<Vec<U8>> = Vec.new()
+    let mut count: U64 = 0
+    while true:
+        let Ok(made) = buffer(allocator) else Err(code):
+            break
+        match held.push_mut(allocator, made):
+            Ok:
+                count += 1
+            Err(back):
+                back.close()
+                break
+    held.discard()
+    return count
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let before = room(&allocator)
+    brand Id.pool<Vec<U8>>() as mut buffers:
+        let mut filled: U64 = 0
+        while true:
+            let Ok(made) = buffer(&allocator) else Err(code):
+                break
+            match buffers.insert(&allocator, made):
+                Ok(id):
+                    filled += 1
+                    if filled == 2:
+                        if let Some(taken) = buffers.remove(id):
+                            taken.close()
+                Err(back):
+                    back.close()
+                    break
+        if room(&allocator) < 2:
+            console.line("full")
+        if buffers.len() + 1 == filled:
+            console.line("one removed")
+        buffers.discard()
+    if room(&allocator) == before:
+        console.line("all given back")

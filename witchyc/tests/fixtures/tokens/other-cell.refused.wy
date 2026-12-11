@@ -1,0 +1,17 @@
+// A cell is reached only through a pointer to that cell (OWNERSHIP-DESIGN §5): the token for
+// cell 1 does not let the program write cell 0.
+fn wrong(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, one, after) = memory.cell(cells, 1)
+    memory.init(raw, &mut one, 7)
+    let value = memory.take(raw, &mut one)
+    let joined = memory.unsplit(before, one, after)
+    memory.release(raw, whole, joined, 2)
+    return value
+
+fn main(allocator: Allocator):
+    let value = wrong(&allocator)

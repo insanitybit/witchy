@@ -1,0 +1,25 @@
+// A record that holds a reference is stored in a Vec (stage 5): the Vec carries the text's
+// loan, so the text is closed only after the Vec.
+import "../../../library/wasm-span.wy"
+import "../../../library/wasm-string.wy"
+import "../../../library/wasm-vec.wy"
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut text = match String.new(&allocator):
+        Ok(empty):
+            empty
+        Err(code):
+            return
+    let _ = text.push_text(&allocator, "red green")
+    let mut all: Vec<Span> = Vec.new()
+    for word in text.span().words():
+        let _ = all.push_mut(&allocator, word)
+    match all.get(1):
+        Ok(word):
+            write_span(&console, word)
+        Err(code):
+            ()
+    console.line("")
+    console.print_int(all.len())
+    all.close()
+    text.close()

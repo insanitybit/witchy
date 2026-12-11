@@ -1,1 +1,1 @@
-a task's input moves into the task, so it holds no references
+the parameter type `T` may not live long enough

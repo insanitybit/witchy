@@ -1,15 +1,15 @@
 # Read-only TUF mirror verification with a private comparison output file.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:25c7d4119810a4ad96f03236642d574ffef1ce468e9071bd2d2e8d9d4d7df6a4b013ed6d867c3de125d421828cc88018
+<standard>/wasm-vec.wy: Allocator ; digest sha384:c5bb7652af61d01f9e45d3fdae24d27b5c08b7807fb084ef020520592bbb53074f345f1546829a82e055ad827d453aef
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:a103e037aa26ed7f92d52cb3615212963dd623e6c651bf093fc19586f59ea8ff1c6394632ccb53bfd74e9633a06cec5c
-<standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:e15df7093844362072b9b830ff3ebf496dc881aff90d2ee57589bbbac8e7d7ccbf69a360df7cdbe6cd0bfae1c6e6dbb1
+<standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
-<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:0fcd07d76a69b821a0075123eee297d88663f39d8d19792692ac5d702d6b9bcf8025ceca127cb00d74e1073efb43821b
-<standard>/wasm-console.wy: Allocator, Console<Read>, Console<Write> ; no unchecked ; digest sha384:7428b915ea2f4e5dc9ae199ba0b3688d8744fb2c7a1b23e14163b5f7b8199361e4b04cc372370cb2cd69e0d743a11106
+<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:9030f9c7820ae6f01ad1e38847f671143f78d5e0748e315ea5d6d15b658198a65a8df563f0d4be8ba0efceffa639871b
+<standard>/wasm-console.wy: Allocator, Console<Read>, Console<Write> ; no unchecked ; digest sha384:0db45cc4c30422aa1b0a5b26974fc596e7318cab7cdeff20ddb5d5ba9947239f54a3aeb31cb084c7f712405372baf329
 <standard>/wasm-text.wy: Allocator ; no unchecked ; digest sha384:dcacd60b8d26c148873d91d468ecb659f8886426427b4d85122daf5bdea4e640f3250deb5a6a6f52ff53757199c668da
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:a39a110906bcd3a605febd95426aa0521b189ea6de3144593155e14ebf9f8ffca37a9242e81ddc7ef6a6b54aa136694a
+<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:ee695e6ce18baeadd4c8d253c7fe8d5681759c80255cdf41a00ae0b4dd214b9db4f8e0848279deaa7463f2db5f3bae5f
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 <standard>/wasm-json.wy: Allocator ; no unchecked ; digest sha384:c258f0ab1e6898cb805750fba1275f45c9bbb2390ede72711cf79d49ba0ca4514eadc76f6b36ad9b18b253e845a5408b
 <standard>/wasm-format.wy: nothing ; no unchecked ; digest sha384:8069730b6382ef9e9e8deddce4367f0d0997406d723a42f811bc83a4279e29acd86d573402f5b11ec5b32a4c64986e2c
@@ -23,33 +23,33 @@ tuf/canonical.wy: Allocator ; no unchecked ; digest sha384:47588df50ae7d0cbc1e26
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:55c5386dcf7f0546e0e8a371412ac9115009f73705177af30f98620037e55c758fd090c83a5b4f3b54e3856dc9dd41f7
 tuf/metadata.wy: Allocator ; no unchecked ; digest sha384:219f752f9e673cf609ec27ef5a3a531993352d7a12861d53984514ae44737b21e31964cbda2e3dca73da4d64ca3227a2
 <standard>/wasm-fs.wy: Allocator, Dir<Read>, File<Read>, File<Write> ; no unchecked ; digest sha384:98a431aff8a85b5d907e32e4fcf21f2e2d954f111c67645d654af50c214a2ffaba40c6207de5ba7c4b1ee6b96bdb935f
-tuf/publication_files.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:177eb1f77286a9691de1bd5c592fe58228af457957317a2dc099a00f1473265c27ced5d3d36b8c0f682f10cd16115161
+tuf/publication_files.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:dcb3ef6823e97aed5d458d5926c43e0f351908676abe8a3a2fd17f6561e9ecc262369b1cb80e7e6018b5a9d380d5a14b
 tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
-<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
+<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:14a023121e1b3c5d94e9cedb600049ae31c48dbf1c27645590e3bb794ec15a85fb71817b780f320d5c6dbe04ff6da925
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
-tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:d41c6ff28139bc0be2e9a06e93ed1de84289e8b443c4768281a9fbbe56fb5944d9731d8b770b675ebf78bf76e2e5ff65
+tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:2960a3b6e10b91eef1ec5f0cba7f1e4da573696c49dfe25f80c4b869341ddf1ed70190ef5370d12f55a5397c79bf49e3
 tuf/delegated_input.wy: Allocator ; no unchecked ; digest sha384:53a3ef7e10bf7b1bfd4ebd87c9732154bf05656266daa9cfa257a09ee823f71f8e5d6b1d112325a4839be573e50d0cb4
 tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14
-tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:0caa275ef79e3c0ed93f2655ba3db61aa3fb31b0a523d216a9d1ac0ddbf4efd14f578da7ac7842c8e870978f6f711e50
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:fa0dc26eafed8a1059b624926053df110136d706dadfa2183c7e7b4ee688193790ee12b50381ee51320c43786543620a
+tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:a68822fa950d460b30016d5b273d3699a45cf311846562182c8b55fbd294ef4d80b8c32250dc793aa662a9a6c0d9557b
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:aea3ecf852b22de8098e74e308fe30aed0ecc836743e140f48bbae897fbc5b6247e1942e6bad0ca6e2639776cf55e5a3
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:1a74d6912c83952ae6bd29cc986c1a48a284358d312c9b1c93ee48fe2f4ba5aad301f21fee0752e1f8a2b87b428f6589
 @webauthn/cose.wy: nothing ; no unchecked ; digest sha384:fa865178c5dda9b0cc2e805e56466913b5deefff9dcec917c258b44504fdbe783131c95d0b9354d438aaccaae67c6e46
 @webauthn: nothing ; no unchecked ; digest sha384:cd12823dff097149672eaecaa3e6c3f3ea6d92c5fbf38dc8892ee0c5b5bc180975e98b167a49b1d567839bc3764a173f
-tuf/webauthn.wy: Allocator ; no unchecked ; digest sha384:03d7484618c03d3a5abf29062707c104ad49940b8f44c9bd6acf39d6573ee3720bad9b6e74935c57074b654c3675b058
-tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:7cba511d43339332a7db6b061db418b02e2a8137ade2ad49a1706168401ff5722a10eaaf393fb0b33857da4c09af175c
+tuf/webauthn.wy: Allocator ; no unchecked ; digest sha384:ddc36d3d63b0a46678b74391e6b3e5d7939c896970ae66a42a0fe37bd09ff2fe90f056360f15b541704a42c5bf937eb4
+tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:1c0b0fa74c1b314f4a201adf85414777680832c472314090869c1fec1510b697a8c3a9df6f6e084d9948f17bf124d11f
 tuf/expiry.wy: nothing ; no unchecked ; digest sha384:fad0e34c741fecc61951b9dc5863c6023b5cd70f55a1e563b414a83b768bea521565b60e0cead8fcdcc5c4549653e154
 tuf/public_key.wy: Allocator ; no unchecked ; digest sha384:df791443d9c3867cdf65f816089b68594a6aa9d09739742c6d8a6363a79a430de8c185b81c6dac569c59518789f8185a
-tuf/signatures.wy: Allocator ; no unchecked ; digest sha384:a1beda31807cdee17722bf48a9f34c89cc32ba41b3cc699dd208f054b8e6f613eaf7ecf1973e98703fcdbbf202095c8c
+tuf/signatures.wy: Allocator ; no unchecked ; digest sha384:8f4e31e32c0cc93607d6c547c35d5b3b54ebd359639080f37027b59d0baf0dcea8de51f1da8df4312d6376a895992455
 tuf/root.wy: Allocator ; no unchecked ; digest sha384:e3af8c140b2ba90f122ee370e9adc1d2fd23515843bed778b24756e91166ee199adb1650f92be10a0e6e34812fdfc9f6
-tuf/delegations.wy: Allocator ; no unchecked ; digest sha384:ff6c2bd1a3031443b6f9ecb6797f4872dbbe157b769f74eaf7cb8df69ca958d7b99d070f201ad2318e64791f9901f65d
-tuf/generation.wy: Allocator ; no unchecked ; digest sha384:a93cf8e538ae7735b42a1b93b25537c061b3aaa3e4cc38f0801a5fdd09f751413d9830f4383422ffb93133eacce6fad8
-tuf/fetch_history.wy: Allocator ; no unchecked ; digest sha384:68fff3c3d96537757fcefc24960cb52b045d93a2eb8f582e56c37286c2b7ad62fd98fc91491431d567f7087927fed809
+tuf/delegations.wy: Allocator ; no unchecked ; digest sha384:564d8368c6410f393103c293dcf0aeed63be2057cdbf66f293692aa5bbfd2084d57f05444ea85210d9b2b1db234358e2
+tuf/generation.wy: Allocator ; no unchecked ; digest sha384:87f77d46224d070fe4033e8271ab85f9f92b682cda222f94b784a9397690baf61a6b8ac602e83ef8cd6261a9823db80d
+tuf/fetch_history.wy: Allocator ; no unchecked ; digest sha384:909e6ad771f209917b164830472f70b42af363ff2b9bf8e429ebc7044bde03fd92b1025c90faf14235075a74cdcdcf56
 tuf/fetch_role_file.wy: nothing ; no unchecked ; digest sha384:f63277720f26810caeb803d36da01812d66e1deee725d6660000387b9860ca91cd54d07b763e47e3cfc4e8101915774c
-tuf/fetch_scope.wy: nothing ; no unchecked ; digest sha384:86ceb791c438acede6117b4818c704457d563a112b931cd3f4b3fad840b03dbbacfe01c2a373ffc1b214ba7372ce8974
-tuf/fetch_refresh.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:19e5879a1ea28e84055049db872c7a1fc01fee3713c322185de81e1c61824512d0992415b3e2f105a4b7696e592bc910
+tuf/fetch_scope.wy: nothing ; no unchecked ; digest sha384:9363b747a9a1f38086d7af2075d04c1e5c7e7f2e4aad8231de4325c24d31ee62e3bc5c76cc645fdd76265e7fab61059b
+tuf/fetch_refresh.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:02e07d86decf901217add30885b41a7bd4bde1c65ea71065679fcb7ad012e2330cca2f572540a0e60f61c39b81d42236
 tuf/fetch_roots.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:96910130e0258d2f09124f1afdb59fe536aaa7e8c646c78da54ccc356ccf0946e65d233b2ca4a65879e6147e5aab6a28
 tuf/publication_roots.wy: nothing ; no unchecked ; digest sha384:69331437d508fe993d35e78ba8e487438b50593f1693e1ad1b7bbaf195129d4d917dd2300df74675da60bdba5d71511b
-tuf/review_generation.wy: Allocator, Dir<Read>, File<Write> ; no unchecked ; digest sha384:e140c37f6112b9e545dcd91ba14a64d64d231f9949ac23f476438846f143c4c72a0073b398e75a0ecda11ce78f34a038
+tuf/review_generation.wy: Allocator, Dir<Read>, File<Write> ; no unchecked ; digest sha384:007dd90e4ec34772e1ef4050e5de0460cddb1a07d69aae264f7939be848c5417b94b78f6f46c0b97fe32a013e8bd051e
 tuf/review_choice.wy: Allocator ; no unchecked ; digest sha384:09876485899088fb76df1be7e67bb070732e0261ddb2f95aaa68ff27357954b819ebd01b5f7db6444a2d71903cfd9182
 tuf/target_path.wy: Allocator ; no unchecked ; digest sha384:1d13689424d73d6c2f2be581e6ee9d61ebbf84b9221a409533502d03dc775d7b927e1dca864f273210921bc1364f7c5d
 tuf/review_target.wy: Allocator, Console<Write>, Dir<Read>, File<Write> ; no unchecked ; digest sha384:a117ec008f69e8111d838496c419cd191f3537950176d4cfa524acaef2f9973892714477117d836946b814367baf16ad

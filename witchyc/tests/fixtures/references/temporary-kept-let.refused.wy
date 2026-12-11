@@ -1,0 +1,27 @@
+// Refused: `px` gives back a reference into `Point(41, 3)`, a value with no name, which is
+// gone where its statement ends; `r` would keep it (Rust: "temporary value dropped while
+// borrowed"). Bind the value with `let` first and lend that.
+import console
+import vec
+import option
+
+type Point:
+    x: U64
+    y: U64
+
+type Holder<'z>:
+    r: &'z U64
+
+type HP<'z>:
+    p: &'z Point
+
+fn px<'a>(p: &'a Point) -> &'a U64:
+    return &(*p).x
+
+impl Point:
+    fn xr(self: &Point) -> &U64:
+        return &(*self).x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let r = px(&Point(41, 3))
+    console.print_int(*r)

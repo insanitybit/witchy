@@ -1,0 +1,11 @@
+// Refused: the result has `x`'s lifetime, and this returns `y`, whose lifetime is another. The
+// refusal says how to allow it: an outlives bound, or one lifetime for both.
+import console
+
+fn first<'a, 'b>(x: &'a U64, y: &'b U64) -> &'a U64:
+    if *y > *x:
+        return y
+    return x
+
+fn main(console: Console<Write>):
+    console.print_int(0)

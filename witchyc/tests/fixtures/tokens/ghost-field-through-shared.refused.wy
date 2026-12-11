@@ -1,0 +1,10 @@
+// A ghost field is changed only through `&mut`: a `&Slot` does not lend its token `&mut`.
+import console
+type Slot:
+    at: *mut U64
+    cell: PointsTo<U64>
+fn f(slot: &Slot, value: U64):
+    ensures true
+    memory.init((*slot).at, &mut (*slot).cell, value)
+fn main(console: Console<Write>):
+    return

@@ -71,7 +71,7 @@ type Pending<R, W>:
 
 // A child's function: runs the work and leaves its result in the slot. Told to stop before
 // it began, it runs nothing and discards the work.
-fn child<R: Any + Discard, W: Any + once fn() -> R>(input: Pending<R, W>) suspends:
+fn child<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(input: Pending<R, W>) suspends:
     let Pending(work, at) = input
     if first_word() == CANCELLED:
         work.discard()
@@ -94,7 +94,7 @@ type PendingLent<R, T, W>:
 // `Scope.spawn` (`keeps lent`): what was lent stays lent, unmoved and unchanged except
 // through itself, until the scope is drained, and the scope drains only when this task has
 // ended. The `Box` is a way to name the address; it owns nothing and is never released.
-fn child_lent<R: Any + Discard, T: Any, W: Any + once fn(&T) -> R>(input: PendingLent<R, T, W>) suspends:
+fn child_lent<R: 'static + Any + Discard, T: 'static + Any, W: 'static + Any + once fn(&T) -> R>(input: PendingLent<R, T, W>) suspends:
     let PendingLent(work, at, lent) = input
     if first_word() == CANCELLED:
         work.discard()
@@ -109,7 +109,7 @@ fn child_lent<R: Any + Discard, T: Any, W: Any + once fn(&T) -> R>(input: Pendin
     before.discard()
 
 // Takes the result out of a slot and gives the slot back.
-fn take_result<R: Any + Discard>(at: *const Option<R>) -> Option<R>:
+fn take_result<R: 'static + Any + Discard>(at: *const Option<R>) -> Option<R>:
     let cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
     return memory.unbox(cell)
 
@@ -117,10 +117,9 @@ fn take_result<R: Any + Discard>(at: *const Option<R>) -> Option<R>:
 // hold up to some number of tasks at once checks before it begins. Err(NoMemory), or
 // Err(NoScheduler) when nothing stepping this task is a runtime.
 pub fn runtime_room(allocator: &Allocator) -> Result<U64, RefusedWhy> suspends:
-    let Ok(asking): U64 = request(allocator) else Err(code):
+    let Ok(asking): Asker = Asker.new(allocator) else Err(code):
         return Err(NoMemory)
-    let room = ask(asking, ROOM, 0, 0)
-    end_request(asking)
+    let room = ask(&asking, ROOM, 0, 0)
     match room:
         Ok(count):
             return Ok(count)
@@ -139,12 +138,12 @@ type Member<R>:
 
 pub sealed type TaskGroup<R>:
     members: Vec<Member<R>>
-    request: U64
+    request: Asker
     allocator: Allocator
     bytes: U64
     live: U64
 
-impl<R: Any + Discard> TaskGroup<R>:
+impl<R: 'static + Any + Discard> TaskGroup<R>:
     // A group for up to `capacity` tasks at once, each with a stack of `bytes`. Err: no memory.
     pub fn new(allocator: &Allocator, capacity: U64, bytes: U64) -> Result<TaskGroup<R>, U64>:
         let Ok(made): Vec<Member<R>> = Vec.with_capacity(allocator, capacity) else Err(code):
@@ -156,7 +155,7 @@ impl<R: Any + Discard> TaskGroup<R>:
             if let Err(_) = members.push_spare_mut(Member(0, 1, 0, 0, none)):
                 unreachable
             index += 1
-        let Ok(request): U64 = request(allocator) else Err(code):
+        let Ok(request): Asker = Asker.new(allocator) else Err(code):
             members.close()
             return Err(1)
         return Ok(TaskGroup(members, request, allocator.share(), bytes, 0))
@@ -170,7 +169,7 @@ impl<R: Any + Discard> TaskGroup<R>:
         return (*group).members.len()
 
     // Starts `work` as a task of the group. Err: why not, with the work, unstarted.
-    pub fn spawn<W: Any + once fn() -> R>(group: &mut TaskGroup<R>, work: W) -> Result<Handle, NotStarted<W>> suspends:
+    pub fn spawn<W: 'static + Any + once fn() -> R>(group: &mut TaskGroup<R>, work: W) -> Result<Handle, NotStarted<W>> suspends:
         let mut index: U64 = 0
         let count = (*group).members.len()
         while index < count && (*group).members[index].state != 0:
@@ -186,11 +185,11 @@ impl<R: Any + Discard> TaskGroup<R>:
             return Err(NotStarted(NoMemory, work))
         let at: *const Option<R> = memory.as_ptr(&cell)
         let kept = memory.box_into_word(cell)
-        let Ok(core): U64 = core(&(*group).allocator, (*group).request) else Err(code):
+        let Ok(core): U64 = core(&(*group).allocator, (*group).request.key()) else Err(code):
             let unused = take_result(at)
             unused.discard()
             return Err(NotStarted(NoMemory, work))
-        let Ok(registration): U64 = ask((*group).request, REGISTER, core, 0) else Err(why):
+        let Ok(registration): U64 = ask(&(*group).request, REGISTER, core, 0) else Err(why):
             core_end(core)
             let unused = take_result(at)
             unused.discard()
@@ -200,14 +199,14 @@ impl<R: Any + Discard> TaskGroup<R>:
         let pending: Pending<R, W> = Pending(work, at)
         let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, child, pending) else Err(back):
             let Pending(unstarted, slot) = back
-            let undone = ask((*group).request, UNREGISTER, registration, 0)
+            let undone = ask(&(*group).request, UNREGISTER, registration, 0)
             core_end(core)
             let unused = take_result(at)
             unused.discard()
             return Err(NotStarted(NoMemory, unstarted))
         core_fill(core, task)
         // The registration was made in this call and nothing has run since: it is there.
-        let started = ask((*group).request, START, registration, 0)
+        let started = ask(&(*group).request, START, registration, 0)
         let generation = (*group).members[index].generation
         (*group).members.index_set(index, Member(1, generation, core, registration, at))
         (*group).live += 1
@@ -215,7 +214,7 @@ impl<R: Any + Discard> TaskGroup<R>:
 
     // The same for work that is lent `lent` (a scope's `spawn`). The scope that calls this
     // keeps what `lent` points at lent until every task of the group has ended.
-    fn spawn_lent<T: Any, W: Any + once fn(&T) -> R>(group: &mut TaskGroup<R>, lent: &T, work: W) -> Result<Handle, NotStarted<W>> suspends:
+    fn spawn_lent<T: 'static + Any, W: 'static + Any + once fn(&T) -> R>(group: &mut TaskGroup<R>, lent: &T, work: W) -> Result<Handle, NotStarted<W>> suspends:
         let mut index: U64 = 0
         let count = (*group).members.len()
         while index < count && (*group).members[index].state != 0:
@@ -229,11 +228,11 @@ impl<R: Any + Discard> TaskGroup<R>:
             return Err(NotStarted(NoMemory, work))
         let at: *const Option<R> = memory.as_ptr(&cell)
         let kept = memory.box_into_word(cell)
-        let Ok(core): U64 = core(&(*group).allocator, (*group).request) else Err(code):
+        let Ok(core): U64 = core(&(*group).allocator, (*group).request.key()) else Err(code):
             let unused = take_result(at)
             unused.discard()
             return Err(NotStarted(NoMemory, work))
-        let Ok(registration): U64 = ask((*group).request, REGISTER, core, 0) else Err(why):
+        let Ok(registration): U64 = ask(&(*group).request, REGISTER, core, 0) else Err(why):
             core_end(core)
             let unused = take_result(at)
             unused.discard()
@@ -244,13 +243,13 @@ impl<R: Any + Discard> TaskGroup<R>:
         let pending: PendingLent<R, T, W> = PendingLent(work, at, target)
         let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, child_lent, pending) else Err(back):
             let PendingLent(unstarted, slot, unused_target) = back
-            let undone = ask((*group).request, UNREGISTER, registration, 0)
+            let undone = ask(&(*group).request, UNREGISTER, registration, 0)
             core_end(core)
             let unused = take_result(at)
             unused.discard()
             return Err(NotStarted(NoMemory, unstarted))
         core_fill(core, task)
-        let started = ask((*group).request, START, registration, 0)
+        let started = ask(&(*group).request, START, registration, 0)
         let generation = (*group).members[index].generation
         (*group).members.index_set(index, Member(1, generation, core, registration, at))
         (*group).live += 1
@@ -265,7 +264,7 @@ impl<R: Any + Discard> TaskGroup<R>:
         let member = (*group).members[handle.index]
         if member.state != 1 || member.generation != handle.generation:
             return
-        let told = ask((*group).request, CANCEL, member.registration, 0)
+        let told = ask(&(*group).request, CANCEL, member.registration, 0)
 
     // Tells every task of the group to stop.
     pub fn cancel_all(group: &mut TaskGroup<R>) suspends:
@@ -273,7 +272,7 @@ impl<R: Any + Discard> TaskGroup<R>:
         while index < (*group).members.len():
             let member = (*group).members[index]
             if member.state == 1:
-                let told = ask((*group).request, CANCEL, member.registration, 0)
+                let told = ask(&(*group).request, CANCEL, member.registration, 0)
             index += 1
 
     // Whether the task has finished, so `join` would not wait. Err(Stale).
@@ -297,7 +296,7 @@ impl<R: Any + Discard> TaskGroup<R>:
         // The state decides, never the wakeup: a task that finished before this wait began
         // is seen here, and one woken for another task's ending waits again.
         while !core_finished(member.core):
-            if pause_for(signal_entry((*group).request)) == CANCELLED:
+            if wait((*group).request.key()) == CANCELLED:
                 return Err(Cancelled)
         return Ok((*group).collect(handle.index))
 
@@ -314,7 +313,7 @@ impl<R: Any + Discard> TaskGroup<R>:
                     let handle = Handle(index, member.generation)
                     return Ok((handle, (*group).collect(index)))
                 index += 1
-            if pause_for(signal_entry((*group).request)) == CANCELLED:
+            if wait((*group).request.key()) == CANCELLED:
                 return Err(Cancelled)
         return Err(Empty)
 
@@ -332,11 +331,11 @@ impl<R: Any + Discard> TaskGroup<R>:
             index += 1
         return None
 
-    // What a task pauses on to be stepped when a task of the group finishes: for an owner
-    // that waits for other things too (`pause(ALSO + group.wait_entry())`), and looks with
-    // `try_next` when it is stepped. The state decides, never the wakeup.
-    pub fn wait_entry(group: &TaskGroup<R>) -> U64:
-        return signal_entry((*group).request)
+    // The key raised when a task of the group finishes: for an owner that waits for other
+    // things too (`let mut node = waiter(group.wait_key())`, `node.also()`), and
+    // looks with `try_next` when it is stepped. The state decides, never the wakeup.
+    pub fn wait_key(group: &TaskGroup<R>) -> U64:
+        return (*group).request.key()
 
     // Takes the result of the finished task in slot `index` and frees the slot.
     fn collect(group: &mut TaskGroup<R>, index: U64) -> Ended<R>:
@@ -357,13 +356,12 @@ impl<R: Any + Discard> TaskGroup<R>:
             return Err(group)
         let TaskGroup(members, request, allocator, bytes, live) = group
         members.close()
-        end_request(request)
         return Ok(())
 
 // Leaving a group's `using` block: every task still running is told to stop and waited for,
 // and each result nobody took is disposed of. Nothing is released while a task of the group
 // can still run. A task that never stops holds the exit up until the run's limits end it.
-impl<R: Any + Discard> Drain for TaskGroup<R>:
+impl<R: 'static + Any + Discard> Drain for TaskGroup<R>:
     fn drain(self: TaskGroup<R>) suspends:
         let mut group = self
         group.cancel_all()
@@ -380,7 +378,7 @@ impl<R: Any + Discard> Drain for TaskGroup<R>:
                 index += 1
             if group.live > 0:
                 // Told to stop or not, this exit waits: the tasks' memory is the group's.
-                let woke = pause_for(signal_entry(group.request))
+                let woke = wait(group.request.key())
         match group.close():
             Ok:
                 return
@@ -408,13 +406,13 @@ pub sealed type Child<G>:
     handle: Handle
 
 // Makes a group the scope of this opening. `brand borrowing(move group) as scope:`.
-pub fn borrowing<G: Fresh, R: Any + Discard>(group: TaskGroup<R>) -> Scope<G, R>:
+pub fn borrowing<G: Fresh, R: 'static + Any + Discard>(group: TaskGroup<R>) -> Scope<G, R>:
     return Scope(group)
 
-impl<G: Brand, R: Any + Discard> Scope<G, R>:
+impl<G: Brand, R: 'static + Any + Discard> Scope<G, R>:
     // Starts `work` as a task of the scope and lends it `lent`, which the scope keeps lent
     // until it is drained. Err: why not, with the work, unstarted.
-    pub fn spawn<T: Any, W: Any + once fn(&T) -> R>(scope: &mut Scope<G, R>, lent: &T, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
+    pub fn spawn<T: 'static + Any, W: 'static + Any + once fn(&T) -> R>(scope: &mut Scope<G, R>, lent: &T, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
         keeps lent
         match (*scope).group.spawn_lent(lent, work):
             Ok(handle):
@@ -423,7 +421,7 @@ impl<G: Brand, R: Any + Discard> Scope<G, R>:
                 return Err(refused)
 
     // Starts work that borrows nothing, as `TaskGroup.spawn` does.
-    pub fn start<W: Any + once fn() -> R>(scope: &mut Scope<G, R>, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
+    pub fn start<W: 'static + Any + once fn() -> R>(scope: &mut Scope<G, R>, work: W) -> Result<Child<G>, NotStarted<W>> suspends:
         match (*scope).group.spawn(work):
             Ok(handle):
                 return Ok(Child(handle))
@@ -458,7 +456,7 @@ impl<G: Brand, R: Any + Discard> Scope<G, R>:
             Err(why):
                 return Err(why)
 
-    // As `TaskGroup.try_next` and `wait_entry`.
+    // As `TaskGroup.try_next` and `wait_key`.
     pub fn try_next(scope: &mut Scope<G, R>) -> Option<Ended<R>>:
         match (*scope).group.try_next():
             Some(pair):
@@ -467,12 +465,12 @@ impl<G: Brand, R: Any + Discard> Scope<G, R>:
             None:
                 return None
 
-    pub fn wait_entry(scope: &Scope<G, R>) -> U64:
-        return (*scope).group.wait_entry()
+    pub fn wait_key(scope: &Scope<G, R>) -> U64:
+        return (*scope).group.wait_key()
 
 // Leaving the scope's `using` block: as a group, every task is told to stop and waited for.
 // Only then does what the tasks were lent stop being lent.
-impl<G: Brand, R: Any + Discard> Drain for Scope<G, R>:
+impl<G: Brand, R: 'static + Any + Discard> Drain for Scope<G, R>:
     fn drain(self: Scope<G, R>) suspends:
         let Scope(group) = self
         group.drain()

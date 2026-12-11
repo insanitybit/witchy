@@ -1,0 +1,20 @@
+// A reference `borrow_mut` gives lives as long as the token's loan (OWNERSHIP-DESIGN §5): the
+// token cannot be consumed while the reference is in use. Here the cell's token is rejoined into
+// the range while the reference is still written through afterwards: refused.
+fn stale(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, one, after) = memory.cell(cells, 0)
+    memory.init(raw, &mut one, 7)
+    let held: &mut U64 = memory.borrow_mut(raw, &mut one)
+    let value = memory.take(raw, &mut one)
+    let joined = memory.unsplit(before, one, after)
+    memory.release(raw, whole, joined, 2)
+    *held = 8
+    return value
+
+fn main(allocator: Allocator):
+    let value = stale(&allocator)

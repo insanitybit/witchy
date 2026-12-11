@@ -2,10 +2,10 @@
 // loan of `p`, which is then written.
 type Point:
     x: U64
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
-fn pick(seen: &Seen) -> &Point:
+fn pick<'a>(seen: &'a Seen<'a>) -> &'a Point:
     return (*seen).point
 fn main():
     let mut p = Point(3)

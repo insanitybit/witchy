@@ -7,19 +7,19 @@ pub type UrlError:
     InvalidPort
     InvalidResource
 
-pub sealed type HttpAuthority:
-    host: Span
+pub sealed type HttpAuthority<'a>:
+    host: Span<'a>
     port: U64
 
-pub sealed type HttpOrigin:
-    authority: Span
-    host: Span
+pub sealed type HttpOrigin<'a>:
+    authority: Span<'a>
+    host: Span<'a>
     port: U64
     secure: Bool
 
-pub sealed type HttpUrl:
-    origin: HttpOrigin
-    resource: Span
+pub sealed type HttpUrl<'a>:
+    origin: HttpOrigin<'a>
+    resource: Span<'a>
 
 impl HttpAuthority:
     pub fn hostname(self: HttpAuthority) -> Span:

@@ -220,12 +220,14 @@ fn an_impl_gives_each_associated_type_of_its_trait_once(){
     // For every type the impl could give: one that names an `Any` parameter may be an owner.
     assert!(refused("impl<T: Any> Seq for Pair<T>:\n    type Item = Pair<T>\n    fn first(self: &Pair<T>) -> Pair<T>:\n        return Pair(self.first, self.second)\n").contains("`Pair<T>` is not copied"));
     with("type Wrap<T>:\n    n: U64\n\nimpl<T> Seq for Wrap<T>:\n    type Item = Pair<T>\n    fn first(self: &Wrap<T>) -> Pair<T>:\n        return self.first()\n").unwrap();
-    // Never a reference or a view, unless it is declared `Borrowed`; at the impl, and where an instance gives one.
-    let view="type View:\n    s: &Square\n\ntype Wrap<T>:\n    n: U64\n\n";
-    assert!(refused(&format!("{view}impl Seq for Holder:\n    type Item = View\n    fn first(self: &Holder) -> View:\n        return self.first()\n")).contains("this associated type is a stored value"));
-    assert!(refused("impl Seq for Holder:\n    type Item = &U64\n    fn first(self: &Holder) -> &U64:\n        return self.first()\n").contains("this associated type is a stored value"));
-    assert!(refused(&format!("{view}impl<T> Seq for Wrap<T>:\n    type Item = T\n    fn first(self: &Wrap<T>) -> T:\n        return self.first()\n\nfn count<I: Seq>(seq: &I) -> U64:\n    return 1\n\nfn run(wrap: Wrap<View>) -> U64:\n    return count(&wrap)\n")).contains("this associated type is a stored value"));
-    assert!(refused("trait Bad:\n    type Item<T>\n").contains("no type parameters of its own"));
+    // A reference or a view names its lifetime: the impl's own. Given through the impl's type
+    // parameter, it is the type argument's.
+    let view="type View<'a>:\n    s: &'a Square\n\ntype Wrap<T>:\n    n: U64\n\n";
+    assert!(refused(&format!("{view}impl Seq for Holder:\n    type Item = View\n    fn first(self: &Holder) -> View:\n        return self.first()\n")).contains("missing lifetime specifier"));
+    assert!(refused("impl Seq for Holder:\n    type Item = &U64\n    fn first(self: &Holder) -> &U64:\n        return self.first()\n").contains("missing lifetime specifier"));
+    with("type Held<'a>:\n    s: &'a Square\n\nimpl<'a> Seq for Held<'a>:\n    type Item = &'a Square\n    fn first(self: &Held<'a>) -> &'a Square:\n        return self.s\n").unwrap();
+    with(&format!("{view}impl<T> Seq for Wrap<T>:\n    type Item = T\n    fn first(self: &Wrap<T>) -> T:\n        return self.first()\n\nfn count<I: Seq>(seq: &I) -> U64:\n    return 1\n\nfn run(wrap: Wrap<View>) -> U64:\n    return count(&wrap)\n")).unwrap();
+    assert!(refused("trait Bad:\n    type Item<T>\n").contains("takes lifetime parameters only"));
     assert!(refused("trait Bad:\n    type Item = U64\n").contains("an associated type has no default"));
     assert!(refused("trait Bad:\n    const SIZE: U64\n").contains("a trait has no associated constants"));
 }
@@ -353,12 +355,12 @@ fn owning_opaque_iterator_requires_and_uses_its_discard_bound() {
 
 #[test]
 fn opaque_result_retains_only_its_declared_input_loan() {
-    let source = "trait Read:\n    fn read(self: &Self) -> U64\n\ntype View:\n    number: &U64\n\nimpl Read for View:\n    fn read(self: &View) -> U64:\n        let number = self.number\n        return *number\n\nfn make(input: &U64, scratch: &U64) -> impl Read:\n    borrows from input\n    return View(input)\n\nfn main():\n    let mut input: U64 = 3\n    let mut scratch: U64 = 4\n    let view = make(&input, &scratch)\n    scratch = 5\n    let _ = view.read()\n";
+    let source = "trait Read:\n    fn read(self: &Self) -> U64\n\ntype View<'a>:\n    number: &'a U64\n\nimpl<'a> Read for View<'a>:\n    fn read(self: &View<'a>) -> U64:\n        let number = self.number\n        return *number\n\nfn make<'a>(input: &'a U64, scratch: &U64) -> impl Read + 'a:\n    return View(input)\n\nfn main():\n    let mut input: U64 = 3\n    let mut scratch: U64 = 4\n    let view = make(&input, &scratch)\n    scratch = 5\n    let _ = view.read()\n";
     let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
     super::instances::prepare(logical).unwrap();
     let wrong_origin = source.replace("return View(input)", "return View(scratch)");
     let diagnostic = super::check::program(&super::parse(&wrong_origin).unwrap()).err().unwrap();
-    assert!(diagnostic.message.contains("borrows from `scratch`"), "{}", diagnostic.message);
+    assert!(diagnostic.message.contains("borrowed from `scratch`"), "{}", diagnostic.message);
     let live_loan = source.replace("scratch = 5", "input = 5");
     assert!(super::check::program(&super::parse(&live_loan).unwrap()).is_err());
     let dangling = source.replace("return View(input)", "let local: U64 = 7\n    return View(&local)");
@@ -454,29 +456,28 @@ fn main(allocator: Allocator) -> Result<(), U64>:
 }
 
 #[test]
-fn hidden_sum_variants_share_the_opaque_returns_borrow_clause() {
+fn hidden_sum_variants_share_the_opaque_returns_lifetime() {
     let source = r#"
 trait Tell:
-    fn tell(self: Self) -> U64
+    fn tell(self: &Self) -> U64
 
-impl<T: Borrowed> Tell for T:
-    fn tell(self: T) -> U64:
+type Choice<'a>:
+    Empty
+    Present(&'a U64)
+
+impl<'a> Tell for Choice<'a>:
+    fn tell(self: &Choice<'a>) -> U64:
         return 7
 
-type Choice:
-    Empty
-    Present(&U64)
-
-fn view(input: &U64, other: &U64) -> impl Tell:
-    borrows from input
+fn view<'a>(input: &'a U64, other: &U64) -> impl Tell + 'a:
     return Present(input)
 
 fn main():
     return
 "#;
-    let diagnostic = super::check::program(&super::parse(source).unwrap()).err().unwrap();
-    assert!(diagnostic.message.contains("stored values cannot contain references"), "{}", diagnostic.message);
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
     let wrong_origin = source.replace("return Present(input)", "return Present(other)");
     let diagnostic = super::check::program(&super::parse(&wrong_origin).unwrap()).err().unwrap();
-    assert!(diagnostic.message.contains("borrows from `other`"), "{}", diagnostic.message);
+    assert!(diagnostic.message.contains("borrowed from `other`"), "{}", diagnostic.message);
 }

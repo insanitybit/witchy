@@ -1,0 +1,10 @@
+// A permission token is not a type argument (OWNERSHIP-DESIGN §5): generic code such as `Vec<T>`
+// may copy or drop a value of its type parameter.
+import vec
+
+fn keep(cells: PointsToRange<U64>) -> Vec<PointsToRange<U64>>:
+    let all: Vec<PointsToRange<U64>> = Vec.new()
+    return all
+
+fn main():
+    return

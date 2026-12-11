@@ -1,9 +1,10 @@
-// Refused: through a `&mut` to a view, a field holding a reference (or the whole view) is not
-// changed; a callee could plant a reference that lives shorter than the caller's view.
+// Refused: through a `&mut` to a view, a field holding a reference (or the whole view) is
+// changed only to what the place may hold: `other`'s lifetime is not the view's, and a callee
+// could otherwise plant a reference that lives shorter than the caller's view.
 type Point:
     x: U64
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
 fn swap_in(s: &mut Seen, other: &Point):
     (*s).point = other

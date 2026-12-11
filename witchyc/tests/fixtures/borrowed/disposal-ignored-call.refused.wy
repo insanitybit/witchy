@@ -2,8 +2,8 @@
 import console
 import vec
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
 
 // Disposal reads what the value borrows.
@@ -19,7 +19,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
         let _ = items.push_mut(allocator, index + 40)
     return items
 
-fn make(numbers: &Vec<U64>, allocator: &Allocator) -> Result<Both, U64>:
+fn make<'a>(numbers: &'a Vec<U64>, allocator: &'a Allocator) -> Result<Both<'a>, U64>:
     return Ok(Both(numbers, filled(allocator, 3)))
 
 fn main(console: Console<Write>, allocator: Allocator):

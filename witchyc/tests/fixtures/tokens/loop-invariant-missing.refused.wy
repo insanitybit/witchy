@@ -1,0 +1,27 @@
+// A loop that reassigns its token locals knows of them only what its invariants say: without
+// `token_full(rest) == 0`, the cell each pass initializes is not known to be empty.
+fn fill(raw: *mut U64, cells: PointsToRange<U64>, n: U64) -> PointsToRange<U64>:
+    requires n <= 1000
+    requires memory.token_id(cells) == memory.box_id(raw) && memory.raw_index(raw) == 0
+    requires memory.token_start(cells) == 0 && memory.token_len(cells) == n && memory.token_full(cells) == 0
+    ensures memory.token_id(result) == old(memory.box_id(raw))
+    ensures memory.token_start(result) == 0 && memory.token_len(result) == n && memory.token_full(result) == n
+    let mut (done, rest) = memory.split(cells, 0)
+    let mut i: U64 = 0
+    while i < n:
+        invariant i <= n
+        invariant memory.token_id(done) == old(memory.box_id(raw)) && memory.token_id(rest) == old(memory.box_id(raw))
+        invariant memory.token_start(done) == 0 && memory.token_len(done) == i && memory.token_full(done) == i
+        invariant memory.token_start(rest) == i && memory.token_len(rest) == n - i
+        let mut (gap, cell, after) = memory.cell(rest, 0)
+        let at = memory.wrapping_add(raw, i)
+        memory.init(at, &mut cell, i * 2)
+        let (empty, tail) = memory.split(after, 0)
+        let grown = memory.join(done, gap)
+        done = memory.unsplit(grown, cell, empty)
+        rest = tail
+        i += 1
+    return memory.join(done, rest)
+
+fn main():
+    return

@@ -1,0 +1,14 @@
+// An `Option<&mut U64>` given by value: the sum holds the loan while the call runs.
+import console
+
+fn bump(x: Option<&mut U64>):
+    match x:
+        Some(r):
+            *r += 1
+        None:
+            ()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 5
+    bump(Some(&mut a))
+    console.print_int(a)

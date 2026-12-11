@@ -18,6 +18,8 @@ pub(super) fn declarations(
         }
     }
     let mut layouts = Types::new(program)?;
+    let shapes = super::lifetimes::Shapes::of(program, &layouts.interior_names)?;
+    layouts.positional = shapes.positional();
     // A brand that holds no authority would be a capability in name only.
     for name in &program.capabilities {
         let ty = layouts.named_record(name).ok_or_else(|| error("capability type missing"))?;
@@ -43,12 +45,12 @@ pub(super) fn declarations(
                 match t {
                     a::Type::Named(n, args) if args.is_empty() && generics.contains(n) => a::Type::Named("U64".into(), Vec::new()),
                     a::Type::Named(n, args) => a::Type::Named(n.clone(), args.iter().map(|t| unit(t, generics)).collect()),
-                    a::Type::Borrow { mutable, inner } => a::Type::Borrow { mutable: *mutable, inner: Box::new(unit(inner, generics)) },
+                    a::Type::Borrow { mutable, inner, lifetime } => a::Type::Borrow { mutable: *mutable, inner: Box::new(unit(inner, generics)), lifetime: lifetime.clone() },
                     a::Type::Slice(inner) => a::Type::Slice(Box::new(unit(inner, generics))),
                     a::Type::Array { element, length } => a::Type::Array { element: Box::new(unit(element, generics)), length: *length },
                     a::Type::Record(fields) => a::Type::Record(fields.iter().map(|(n, t)| (n.clone(), unit(t, generics))).collect()),
                     a::Type::Union(tags) => a::Type::Union(tags.iter().map(|(n, t)| (n.clone(), t.as_ref().map(|t| unit(t, generics)))).collect()),
-                    a::Type::Unit => a::Type::Unit,
+                    a::Type::Unit | a::Type::Lifetime(_) => t.clone(),
                 }
             }
             for (_, t) in &fields {
@@ -81,6 +83,9 @@ pub(super) fn declarations(
     let mut signatures = BTreeMap::new();
     let mut main = None;
     let mut secret_slots = Vec::new();
+    // Each file's function names and sum variants, read once for the type parameter names
+    // below (a scan of every declaration for each type parameter was the dearest part).
+    let mut named_in_file: Option<(BTreeSet<(u32, &str)>, BTreeSet<(u32, &str)>)> = None;
     // Scan every selected declaration before lowering any function. No proof,
     // contract, predicate or type declaration is silently eliminated.
     for declaration in &program.declarations {
@@ -112,7 +117,18 @@ pub(super) fn declarations(
         let mut type_names=BTreeSet::new();
         // A variant of another file's sum does not take a type parameter's name (review of a
         // program: `type Op: E` broke the library's `Result<T, E>`); one of this file's does.
-        let own_variant=|name:&str| program.declarations.iter().any(|d| matches!(d, a::Declaration::Sum{variants,module,..} if *module==f.module && variants.iter().any(|(v,_)| v==name)));
+        if !f.generics.is_empty() && named_in_file.is_none() {
+            let (mut functions, mut variants) = (BTreeSet::new(), BTreeSet::new());
+            for d in &program.declarations {
+                match d {
+                    a::Declaration::Function(other) => { functions.insert((other.module, other.name.as_str())); }
+                    a::Declaration::Sum { variants: each, module, .. } => variants.extend(each.iter().map(|(v, _)| (*module, v.as_str()))),
+                    _ => {}
+                }
+            }
+            named_in_file = Some((functions, variants));
+        }
+        let own_variant=|name:&str| named_in_file.as_ref().is_some_and(|(_, variants)| variants.contains(&(f.module, name)));
         for name in &f.generics {
             let available=layouts.parameter_name_free_of_types(name)&&(layouts.parameter_name_available(name)||!own_variant(name));
             // A derive's method takes its type parameters from the deriving file (they are the
@@ -120,7 +136,7 @@ pub(super) fn declarations(
             let home=program.derived.iter().find(|d| d.recipe.contains(&f.span.start) && d.recipe_module==f.module && f.name.split('.').next()==Some(d.target.as_str())).map_or(f.module,|d|d.module);
             if (!available&&!program.private.get(name).is_some_and(|file|*file!=home))||name==&f.name||!type_names.insert(name)||f.parameters.iter().any(|(n,_)|n==name)
                 // A function of the parameter's own file: another file's `fn T()` does not take the name.
-                ||program.declarations.iter().any(|d|matches!(d,a::Declaration::Function(other) if &other.name==name && other.module==f.module)) {
+                ||named_in_file.as_ref().is_some_and(|(functions, _)| functions.contains(&(f.module, name.as_str()))) {
                 return Err(error("duplicate or conflicting function type parameter"));
             }
         }
@@ -128,10 +144,12 @@ pub(super) fn declarations(
         for (i,any) in f.any.iter().enumerate(){if *any{layouts.declare_any(definition,i as u32);}}
         for (i,bounds) in f.bounds.iter().enumerate(){
             // A function value taken by value (`f: fn(U64) -> U64`) may be a closure that
-            // captured a reference: its type is a `Borrowed` parameter no source names. Work to
-            // run once holds none.
+            // captured a reference, held as a view; so is a generic associated type's value,
+            // which may borrow what gave it. Work to run once holds none.
             let function=f.generics[i].starts_with("#F")&&!f.any[i]&&!bounds.iter().any(|b|crate::compiler::methods::once_bound(b));
-            if super::borrowed_bound(bounds)||function{layouts.declare_borrowed(definition,i as u32);}
+            if bounds.iter().any(|b|b==super::LENT)||function{layouts.declare_borrowed(definition,i as u32);}
+            if super::static_bound(bounds){layouts.declare_static(definition,i as u32);}
+            if bounds.iter().any(|b|b=="?Move"){layouts.declare_unmoved(definition,i as u32);}
         }
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {
@@ -143,7 +161,10 @@ pub(super) fn declarations(
                     .collect::<BTreeSet<_>>()
             });
             let mut seen = BTreeSet::new();
-            for bound in bounds {
+            // `+ 'a`: a lifetime the hidden value may borrow at (check/lifetimes.rs `read`).
+            let traits_named: Vec<&a::Type> = bounds.iter().filter(|bound| !matches!(bound, a::Type::Lifetime(_))).collect();
+            if traits_named.is_empty() { return Err(error("an opaque return names a trait its hidden type implements (`impl Trait + 'a`)")); }
+            for bound in traits_named.iter().copied() {
                 let a::Type::Named(name, arguments) = bound else {
                     return Err(error("an opaque return bound names a trait"));
                 };
@@ -171,7 +192,7 @@ pub(super) fn declarations(
             if f.required || f.name == "main" {
                 return Err(error("this declaration cannot define an opaque return type"));
             }
-            bounds.iter().map(a::Type::render).collect::<Vec<_>>()
+            traits_named.iter().map(|bound| bound.render()).collect::<Vec<_>>()
         } else {
             Vec::new()
         };
@@ -246,6 +267,23 @@ pub(super) fn declarations(
                 })
                 .collect::<Result<Vec<_>>>()?
         };
+        // A `!Move` value is never passed by value (OWNERSHIP-DESIGN §8, case 3): a parameter takes
+        // it lent. One is returned only as made in the caller's place (`return Waiter(...)`), which
+        // a type parameter's value cannot be.
+        if layouts.any_immovable() {
+            for ((name, written), t) in f.parameters.iter().zip(&params) {
+                if layouts.immovable_type(*t) {
+                    let shown = written.render();
+                    if f.name.rsplit_once('.').is_some_and(|(_, method)| method == "discard") {
+                        return Err(error(format!("`{shown}` is `!Move`, so it is disposed of in place: its `discard` takes it lent, `fn discard(self: &mut {shown})`, and the fields are disposed of after it")));
+                    }
+                    return Err(error(format!("the parameter `{name}` takes a `{shown}` by value, and `{shown}` is `!Move`: it stays where it was made; take it lent (`{name}: &{shown}` or `&mut {shown}`)")));
+                }
+            }
+            if matches!(result, Ty::Param { .. }) && layouts.immovable_type(result) {
+                return Err(error(format!("`{}` returns a value of a `?Move` type parameter: a `!Move` value is returned only as made in the caller's place (`return Waiter(...)`), which generic code cannot write", f.name.split('@').next().unwrap_or(&f.name))));
+            }
+        }
         for (index, default) in f.defaults.iter().enumerate() {
             if let Some(d) = default && matches!(d.kind, a::Expression::SourceSite(_)) && params.get(index) != Some(&Ty::U64) {
                 return Err(Diagnostic::new("W0401", d.span.clone(), "a source-site parameter has type U64"));
@@ -283,7 +321,7 @@ pub(super) fn declarations(
             });
         }
         layouts.made_at(&f.span)?;
-        let (borrows, past) = variant_sources(f, &params, result, &layouts)?;
+        let reading = super::lifetimes::read(f, &params, result, &shapes, &layouts)?;
         let keeps = kept_parameters(f, &params)?;
         let record=contracted&&crate::compiler::record_contract::eligible(definition,f.generics.len(),&params,result,&layouts);
         let memory=contracted&&{let plain=layouts.plain(result)?;crate::compiler::memory_contract::eligible(definition,f.generics.len(),&params,plain,&layouts)};
@@ -295,7 +333,12 @@ pub(super) fn declarations(
             return Err(error("a function with a contract cannot use a record that holds a reference yet"));
         }
         // Only the memory proof knows what a returned `&mut` reference lets its holder change.
-        if contracted && !memory && layouts.lends_unique(result) {
+        // A slot claimed from a pool or an arena's chunks given `&` is the exception (an
+        // arena's `alloc`): with no parameter lent `&mut`, the reference can only be a claimed
+        // slot, which no proof follows (scalar_vc/tokens.rs).
+        let claims = params.iter().any(|t| matches!(t, Ty::Borrow { mutable: false, .. }) && layouts.holds_pool(*t))
+            && !params.iter().any(|t| layouts.lends_unique(*t));
+        if contracted && !memory && layouts.lends_unique(result) && !claims {
             return Err(error("a function with a contract returns a `&mut` reference only when its proof is about an Allocation"));
         }
         // Any other contract, generic or not, is a claim about numbers (`scalar_vc`).
@@ -320,19 +363,18 @@ pub(super) fn declarations(
                     opaque_bounds,
                     module: f.module,
                     public: f.public,
+                    sealed: f.sealed,
                     home: program.derived.iter().find(|d| d.recipe.contains(&f.span.start) && d.recipe_module == f.module && f.name.split('.').next() == Some(d.target.as_str())).map_or(f.module, |d| d.module),
                     at: f.span.start,
                     names: f.parameters.iter().map(|(n, _)| n.clone()).collect(),
                     defaults: f.defaults.clone(),
                     view: f.parameters.iter().map_while(|(n, t)| n.strip_prefix("self#").map(|field| (field.to_string(), matches!(t, a::Type::Borrow { mutable: true, .. })))).collect(),
-                    borrows,
-                    past,
+                    reading,
                     keeps,
                     pure: f.pure,
                     shape: super::Shape::of(f),
                     projections,
                     required: f.required,
-                    way_in: false,
                 },
             )
             .is_some()
@@ -342,6 +384,6 @@ pub(super) fn declarations(
     }
     *at = None;
     layouts.validate_reference_storage()?;
-    ways_in(&mut signatures, &layouts);
+    super::lifetimes::conforms(program, &signatures, &shapes, &layouts)?;
     Ok(CheckedDeclarations { layouts, signatures, main, secret_slots })
 }

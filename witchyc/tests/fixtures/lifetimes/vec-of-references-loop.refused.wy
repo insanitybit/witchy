@@ -1,0 +1,13 @@
+// Refused: each iteration's value ends with its iteration, and the Vec outside the loop holds a
+// reference to it (stage 5).
+import console
+import vec
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut all: Vec<&U64> = Vec.new()
+    for i in 0..3:
+        let x: U64 = i
+        let _ = all.push_mut(&allocator, &x)
+    console.print_int(all.len())
+    all.close()

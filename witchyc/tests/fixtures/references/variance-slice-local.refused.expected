@@ -1,0 +1,1 @@
+borrowed value does not live long enough: this writes a reference to `y` into what `js` points at

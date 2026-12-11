@@ -1,10 +1,10 @@
-// Refused: in generic code too, a field of a `Bag<T>` (`T: Borrowed`) lent whole is not changed.
+// Refused: in generic code too, a field of a `Bag<T>` lent whole is not changed.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -49,11 +49,11 @@ type Bag<T>:
 trait Inner:
     fn inner(self: &Self) -> Peek
 
-impl<T: Borrowed> Inner for Bag<T>:
+impl<T> Inner for Bag<T>:
     fn inner(self: &Bag<T>) -> Peek:
         return Peek(&self.own, 0)
 
-fn bad<T: Borrowed>(allocator: &Allocator, x: T) -> U64:
+fn bad<T>(allocator: &Allocator, x: T) -> U64:
     let mut bag = Bag(x, filled(allocator, 3))
     let p = bag.inner()
     let items = p.items

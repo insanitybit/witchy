@@ -2,7 +2,7 @@
 // and functions that use it; a `Held` given a view is a view.
 import console
 
-type Held<T: Borrowed>:
+type Held<T: Any>:
     value: T
 
 fn main(console: Console<Write>):

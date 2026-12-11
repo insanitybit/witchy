@@ -1,0 +1,8 @@
+// Binding the token to another name moves it: the first name is used no more.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let other = token
+        let a = GhostCell.new(&token, 1)

@@ -17,11 +17,11 @@ pub type PackageFile:
     content_at: U64
     content_len: U64
 
-pub type PackageHeader:
-    name: Span
-    version: Span
-    requirements: Span
-    after_requires: Span
+pub type PackageHeader<'a>:
+    name: Span<'a>
+    version: Span<'a>
+    requirements: Span<'a>
+    after_requires: Span<'a>
     multi: Bool
 
 pub fn package_header(payload: Span) -> Result<PackageHeader, PackageError>:
@@ -46,7 +46,7 @@ pub fn package_header(payload: Span) -> Result<PackageHeader, PackageError>:
     let requirements = exact.tail.part(0, exact.tail.len() - tail.len())
     return Ok(PackageHeader(name, version, requirements, tail, multi))
 
-fn skip_requirements(lines: Span, package: Span) -> Result<Span, PackageError>:
+fn skip_requirements<'a>(lines: Span<'a>, package: Span<'a>) -> Result<Span<'a>, PackageError>:
     let mut tail = lines
     let mut previous = lines.part(0, 0)
     while tail.starts_with_text("requires "):
@@ -81,10 +81,10 @@ pub fn declares_dependency(requirements: Span, name: Span) -> Bool:
         tail = row.tail
     return false
 
-pub fn file_name(payload: Span, file: &PackageFile) -> Span:
+pub fn file_name<'a>(payload: Span<'a>, file: &PackageFile) -> Span<'a>:
     return payload.part((*file).name_at, (*file).name_at + (*file).name_len)
 
-pub fn file_content(payload: Span, file: &PackageFile) -> Span:
+pub fn file_content<'a>(payload: Span<'a>, file: &PackageFile) -> Span<'a>:
     return payload.part((*file).content_at, (*file).content_at + (*file).content_len)
 
 pub fn package_files(payload: Span, record: Span, files: &mut Vec<PackageFile>, allocator: &Allocator) -> Result<U64, PackageError>:

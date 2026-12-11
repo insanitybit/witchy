@@ -1,0 +1,1 @@
+lifetime may not live long enough: this returns a value borrowed from `pair` (`'r`), where the signature promises `'l`: write `'r: 'l`, or give `pair` the lifetime `'l`, and a caller keeps it lent while the result is in use

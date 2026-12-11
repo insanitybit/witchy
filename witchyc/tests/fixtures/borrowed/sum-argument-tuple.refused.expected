@@ -1,1 +1,0 @@
-a sum that holds a reference (`Option<&T>`, `Result<Span, E>`) lives in a local: no record, tuple or Vec holds one, in generic code given one as a type argument too; `match` on it and keep what it holds

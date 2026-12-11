@@ -1,0 +1,39 @@
+// Refused: as bound-tie-result, with `x: &T`: what `*x` holds is made into the `R` (review of
+// stage 3, `a5`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Holder<'z>:
+    r: &'z U64
+
+trait Conv<R>:
+    fn conv<'a>(self: &'a Self) -> R
+
+impl<'b> Conv<&'b U64> for Holder<'b>:
+    fn conv<'a>(self: &'a Holder<'b>) -> &'b U64:
+        return self.r
+
+fn go<T: Conv<R>, R>(x: &T) -> R:
+    return x.conv()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = filled(&allocator, 3, 40)
+    let h = Holder(v.cell(1))
+    let r = go(&h)
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    console.print_int(*r)
+    junk.close()

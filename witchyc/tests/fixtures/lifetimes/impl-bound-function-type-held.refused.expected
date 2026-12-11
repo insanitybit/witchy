@@ -1,0 +1,1 @@
+lifetime may not live long enough: this function value gives a result that may borrow what it holds, and the function type it is given for gives a result borrowed from one call's arguments only (`F: fn(&T) -> &U`): give a function value whose result borrows its argument, or name the value's lifetime in the function type's result

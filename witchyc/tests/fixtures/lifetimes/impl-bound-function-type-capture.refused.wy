@@ -1,0 +1,67 @@
+// Refused: an impl's own bound `F: fn(&Vec<U64>) -> &U64` (the result is each call's argument's) is
+// given a value whose `call` gives back what it holds (review of stage 4, `t3`; it printed freed
+// memory).
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+impl<'a> fn(&Vec<U64>) -> &'a U64 for Holder<'a>:
+    fn call(self: &Holder<'a>, w: &Vec<U64>) -> &'a U64:
+        return (*self).r
+type Wrap<F>:
+    f: F
+trait Gets:
+    fn get<'w>(self: &Self, w: &'w Vec<U64>) -> &'w U64
+impl<F: fn(&Vec<U64>) -> &U64 nosuspend> Gets for Wrap<F>:
+    fn get<'w>(self: &Wrap<F>, w: &'w Vec<U64>) -> &'w U64:
+        let f = (*self).f
+        return f(w)
+fn go<'w, G: Gets>(g: &G, w: &'w Vec<U64>) -> &'w U64:
+    return g.get(w)
+fn main(console: Console<Write>, allocator: Allocator):
+    let w = fill(&allocator, 50)
+    let v = fill(&allocator, 40)
+    let x = Wrap(Holder(&v[1]))
+    let r = go(&x, &w)
+    v.close()
+    junk(&allocator)
+    console.print_int(*r)
+    w.close()

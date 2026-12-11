@@ -1,0 +1,11 @@
+; Binding a field over a place the matched value still borrows ends the loan of a field
+; bound later: refused.
+(struct W (lt a) (n int) (r (& a int)))
+(fn bind_over_borrowed (params) (result int)
+  (locals (b int) (rb (& e int)) (x (W c)) (r (& d int)) (v int))
+  (body
+    (let b 1)
+    (let rb (& b))
+    (let x (con W 5 (copy rb)))
+    (match x (W (b r) (let v (copy (* r)))))
+    (return (copy v))))

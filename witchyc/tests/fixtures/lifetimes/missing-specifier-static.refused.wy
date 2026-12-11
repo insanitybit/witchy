@@ -1,0 +1,9 @@
+// Refused, as rustc refuses it: a result that is a reference with no parameter to borrow from
+// is `'static`, and says so.
+import console
+
+fn name() -> &str:
+    return "witchy"
+
+fn main(console: Console<Write>):
+    console.line(name())

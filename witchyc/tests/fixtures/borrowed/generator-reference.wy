@@ -1,11 +1,11 @@
 // A `gen fn` copies a parameter of a type parameter's type into each step, so a bare reference
-// is given for a `Borrowed` one as a view is: no reference to it is made.
+// is given for a type parameter as a view is: no reference to it is made.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -43,7 +43,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-gen fn counted<T: Borrowed>(x: T, limit: U64) -> U64:
+gen fn counted<T>(x: T, limit: U64) -> U64:
     let mut n: U64 = 0
     while n < limit:
         yield n

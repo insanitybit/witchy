@@ -90,6 +90,23 @@ which file declares the name: "`alpha_internal` is declared in a file this one d
 Fixtures: `tests/fixtures/packages/reach-*.wy` (each leak form, refused, and what a program may
 use), `tests/fixtures/modules/reach-*.wy` (one package's files).
 
+## Functions a package keeps to itself
+
+`pub sealed fn name(...)` offers a function to the other files of its own package and to no
+file of any other: a call from another package's file (a program's, for a standard library
+function) is refused at the name, bare or qualified (`gate.kept(5)`); as a method of the first parameter's type it is not offered at all.
+`sealed fn` without `pub` is refused: a function without `pub` is its own file's already.
+
+The standard library uses it where a function takes a number that names memory: the
+runtime's requests that name a task's core by its address (`ask`, `core`, `core_fill`,
+`core_finished`, `core_end` in `wasm-scheduler.wy`), which the library's task groups make.
+A program asks its scheduler through an `Asker` it owns (`raise(&asker, key)`), which no
+number stands for ([the wait queue](wasm-scheduler-waiters.md)).
+
+Fixtures: `tests/fixtures/packages/sealed-ok.wy`, `packages/sealed-fn.refused.wy`,
+`modules/sealed-without-pub.refused.wy`, `waiters/sealed-core.refused.wy`,
+`waiters/sealed-ask.refused.wy`.
+
 ## One of each name, per file
 
 Within one file a top-level name is declared once; a second declaration is refused where

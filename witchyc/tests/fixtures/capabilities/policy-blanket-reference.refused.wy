@@ -6,7 +6,7 @@ import "parts/speak_borrowed.wy"
 type Rec:
     a: U64
 
-fn drive<T: Borrowed + Say>(t: T, c: &Console<Write>):
+fn drive<T: Say>(t: T, c: &Console<Write>):
     t.say(c)
 
 fn main(console: Console<Write>):

@@ -1,0 +1,24 @@
+// As parametric-forwarded, with a `&mut` beside the `T`.
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn keep<T>(t: T, x: &mut U64) -> T:
+    *x += 1
+    return t
+
+fn f<T>(t: T, x: &mut U64) -> T:
+    return keep(t, x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 3
+    let mut s: U64 = 0
+    let r = f(&a, &mut s)
+    console.print_int(*r)

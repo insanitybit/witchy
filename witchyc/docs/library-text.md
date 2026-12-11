@@ -124,12 +124,12 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Console<Read>.continuation` | `(input: &Console<Read>) -> U64` | The low six bits of the next byte, or 256 if it does not continue a scalar's encoding. |
 | `Console<Read>.read_line` | `(input: &Console<Read>, allocator: &Allocator, line: &mut String) -> .[Line \| End \| NotText \| NoRoom]` | Append the next line of input to `line`, without its newline. |
 | `push_u64` | `(text: &mut String, allocator: &Allocator, number: U64) -> Result<(), U64>` | Appends the decimal digits of `number`. |
-| `Console<Write>.show` | `<T: Borrowed + Show>(console: &Console<Write>, value: T) -> ()` | One value, by its `Show`. |
-| `Console<Write>.print` | `<F: Borrowed + Format>(console: &Console<Write>, message: F) -> ()` | A format and the end of the line: `console.print("total ${t}")`. |
-| `Console<Write>.write_format` | `<F: Borrowed + Format>(console: &Console<Write>, message: F) -> ()` | A format with no end of line: `console.write_format("${word}:")`. |
+| `Console<Write>.show` | `<T: Show>(console: &Console<Write>, value: T) -> ()` | One value, by its `Show`. |
+| `Console<Write>.print` | `<F: Format>(console: &Console<Write>, message: F) -> ()` | A format and the end of the line: `console.print("total ${t}")`. |
+| `Console<Write>.write_format` | `<F: Format>(console: &Console<Write>, message: F) -> ()` | A format with no end of line: `console.write_format("${word}:")`. |
 | `Console<Write>.display` | `<T: Any + Display>(console: &Console<Write>, value: &T) -> ()` | One value, lent, by its `Display`: `console.display(&user)`. |
 | `Console<Write>.println` | `<T: Any + Display>(console: &Console<Write>, value: &T) -> ()` | The same and the end of the line: `console.println(&user)`. |
-| `String.push_format` | `<F: Borrowed + Format>(self: &mut String, allocator: &Allocator, message: F) -> Result<(), U64>` | Appends a format's text. |
+| `String.push_format` | `<F: Format>(self: &mut String, allocator: &Allocator, message: F) -> Result<(), U64>` | Appends a format's text. |
 
 ## `import int` (library/wasm-int.wy)
 

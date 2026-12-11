@@ -11,10 +11,10 @@ pub type ReviewGeneration:
     generation: VerifiedTopLevel
     checkpoint_size: U64
 
-type ReviewCheckpoint:
+type ReviewCheckpoint<'a>:
     version: U64
-    pin: &String
-    destination: &File<Write>
+    pin: &'a String
+    destination: &'a File<Write>
 
 pub fn review_generation(source: &Dir<Read>, root: &TrustedRoot, timestamp: &String, latest: U64, latest_pin: &String, floor: RootFloor, reserved: &[U8], destination: &File<Write>, now: U64, allocator: &Allocator) -> Result<ReviewGeneration, U64>:
     let checkpoint = ReviewCheckpoint(latest, latest_pin, destination)

@@ -4,20 +4,20 @@
 import console
 import vec
 
-type Mark:
+type Mark<'a>:
     id: U64
-    out: &Console<Write>
+    out: &'a Console<Write>
 
 impl Discard for Mark:
     fn discard(self: Mark):
         let Mark(id, out) = self
         out.print_int(900 + id)
 
-type Guard<F>:
+type Guard<'a, F>:
     work: F
-    out: &Console<Write>
+    out: &'a Console<Write>
 
-impl<F: Any + Borrowed + Discard> Discard for Guard<F>:
+impl<F: Any + Discard> Discard for Guard<F>:
     fn discard(self: Guard<F>):
         let Guard(work, out) = self
         out.print_int(7)

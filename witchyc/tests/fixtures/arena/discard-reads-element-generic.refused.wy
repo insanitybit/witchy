@@ -1,0 +1,40 @@
+// Refused: as `discard-reads-element`, with the offending `discard` reached through a generic
+// one: `Holder<T>`'s hand-written `discard` calls `T`'s. The values are put in the arena by
+// generic code, which cannot see `Link`; the check runs where the arena is disposed of, on
+// `Arena<Holder<Link>>`, since `b`'s link points at `a`.
+import console
+import arena
+
+type Link<'a>:
+    to: Option<&'a Holder<Link<'a>>>
+
+impl<'a> Discard for Link<'a>:
+    fn discard(self: Link<'a>):
+        let Link(to) = self
+        if let Some(other) = to:
+            let seen = other.n
+            let _ = seen + 1
+
+type Holder<T>:
+    n: U64
+    item: T
+
+impl<T: Any + Discard> Discard for Holder<T>:
+    fn discard(self: Holder<T>):
+        let Holder(n, item) = self
+        item.discard()
+
+fn keep<'a, T: Any + Discard>(allocator: &Allocator, arena: &'a Arena<Holder<T>>, n: U64, item: T) -> Option<&'a Holder<T>>:
+    match arena.alloc(allocator, Holder(n, item)):
+        Ok(made):
+            return Some(&*made)
+        Err(back):
+            back.discard()
+            return None
+
+fn main(console: Console<Write>, allocator: Allocator):
+    using arena: Arena<Holder<Link>> = Arena.new():
+        let first = keep(&allocator, &arena, 1, Link(None))
+        let second = keep(&allocator, &arena, 2, Link(first))
+        if let Some(b) = second:
+            console.print_int(b.n)

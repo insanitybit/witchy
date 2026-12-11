@@ -1,0 +1,35 @@
+// An impl for every type, its method called on a view: any type parameter may be given one.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+type Wrap<T>:
+    inner: T
+    tag: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+trait Twice:
+    fn twice(self: Self) -> Wrap<Self>
+
+impl<T> Twice for T:
+    fn twice(self: T) -> Wrap<T>:
+        return Wrap(self, 2)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let w = Peek(&numbers, 0).twice()
+    console.print_int(w.tag)
+    numbers.close()

@@ -2,13 +2,11 @@
 import console
 import vec
 
-type Piece:
-    Source(&[U64])
-    Decoded(&[U64])
+type Piece<'i, 's>:
+    Source(&'i [U64])
+    Decoded(&'s [U64])
 
-fn piece(input: &[U64], scratch: &mut [U64], i: U64) -> Piece:
-    borrows Source from input
-    borrows Decoded from scratch
+fn piece<'input, 'scratch>(input: &'input [U64], scratch: &'scratch mut [U64], i: U64) -> Piece<'input, 'scratch>:
     if input.len() > 0:
         scratch[i] = 7
         return Decoded(&*scratch)

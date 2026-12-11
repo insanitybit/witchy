@@ -51,7 +51,18 @@ impl Checker<'_> {
     pub(super) fn assign(&mut self, out: &mut Vec<Stmt>, target: &a::Expr, operation: &str, value: &a::Expr) -> Result<()> {
         // A refusal here is about the target (adversarial review round 13).
         self.at = target.span.clone();
+        let rebinding = match &target.kind {
+            a::Expression::Name(name) if operation == "=" => self.scope.get(name).copied().filter(|local| self.rebinds(local)).map(|local| (name.clone(), local)),
+            _ => None,
+        };
+        if let a::Expression::Name(name) = &target.kind && self.layouts.any_immovable() && let Some(local) = self.scope.get(name).copied() && self.layouts.immovable_type(local.ty) {
+            return Err(self.immovable_assigned(local.ty));
+        }
+        if let Some((name, local)) = rebinding { return self.rebind(out, &name, local, value); }
+        self.rebind_here = false;
         let place = self.place(target)?;
+        // A `!Move` value is never assigned over: the old one would be moved out of its place.
+        if self.layouts.any_immovable() && self.layouts.immovable_type(place.ty) { return Err(self.immovable_assigned(place.ty)); }
         // A field is written beside loans of the value's other fields (adversarial
         // review round 13); the whole value, or a field it is part of, still conflicts.
         let id = self.loan_id(&place);
@@ -69,29 +80,65 @@ impl Checker<'_> {
             }
             return Err(error("assignment requires a mutable root or unique referent: a `let` is never changed; declare it with `let mut` (or pass `&mut` to change a caller's value)"));
         }
-        // Through a `&mut` to a view, only what holds no reference changes: a callee
-        // could otherwise plant a reference that lives shorter than the caller's view.
-        if place.pointer && self.layouts.lends(place.ty) && matches!(self.locals[place.root as usize].ty, Ty::Borrow { mutable: true, pointee } if self.layouts.lends(pointee.ty())) {
-            return Err(error("through a `&mut` to a value that holds a reference, only its fields that hold none are changed"));
-        }
-        // A whole record that holds `&` references may be given a new value, but only one
-        // that borrows from what the variable already borrows. Its loans then never
-        // change, so a loop that assigns it lends on every pass what it lent on the first.
-        let rebound = self.layouts.lends(place.ty);
-        if rebound && !(matches!(place.ty, Ty::Aggregate(_)) && place.projections.is_empty() && !place.pointer
-            && !self.layouts.lends_unique(place.ty) && operation == "=" && !self.modelled()) {
-            // A value of a `Borrowed` type parameter may be a reference itself.
-            if self.layouts.borrowed_parameter(place.ty) { return Err(error("a value of a `Borrowed` type parameter is bound once with `let`, as a reference is; it cannot be assigned")); }
-            return Err(error("a reference is bound once with `let`; it cannot be assigned"));
+        // A generator's step puts a local it keeps back in its field (`KEPT`), which no program
+        // names: checking the body as written found that what it borrows is outside the
+        // generator, given by its caller for as long as the generator lives (OWNERSHIP-DESIGN §8).
+        let kept = matches!(&target.kind, a::Expression::Field(_, field) if field.starts_with(crate::parser::generator::KEPT));
+        // A whole local that holds `&` references is given new loans in place of its old ones
+        // (`rebind`, above). One whose disposal reads what it borrows, or one in a function
+        // with a contract, is not: it may be given a new value only one that borrows from what
+        // it already borrows, so its loans never change.
+        let lends = self.layouts.lends(place.ty);
+        let whole = matches!(place.ty, Ty::Aggregate(_)) && place.projections.is_empty() && !place.pointer
+            && !self.layouts.lends_unique(place.ty) && operation == "=" && !self.modelled();
+        // A part of a value, or a value reached through a reference, that holds references: what
+        // is written there joins the loans of what it is written into (`write_into`), and through
+        // a reference into what a parameter points at it must be what that place may hold.
+        let written_into = lends && !whole && !kept;
+        let rebound = lends && whole && !kept;
+        if written_into {
+            // A value of a generic associated type (`I.Item` of a `LendingIterator`) may be a
+            // reference itself.
+            if self.layouts.borrowed_parameter(place.ty) { return Err(error("a value of a generic associated type (`I.Item` of a `LendingIterator`) is bound once with `let`, as a reference is; it cannot be assigned")); }
+            // A proof reads a reference as the value it points at, so a function with a contract
+            // never changes one. A `&mut` is held by one holder: replacing one in place would
+            // need the old loan ended there (a strong update), which is not followed.
+            if self.modelled() || operation != "=" || self.layouts.lends_unique(place.ty) { return Err(error("a reference is bound once with `let`; it cannot be assigned")); }
         }
         self.unsealed_write(&place, false)?;
         if self.layouts.properties(place.ty).copy { self.available(&place)?; }
         let mark = self.carried.len();
+        let written = value.span.clone();
+        self.parted = None;
         let value = self.expect(value, place.ty)?;
+        if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); self.write_into(&place, &written)?; }
+        // A value of a type parameter (or a record of one) assigned another: the name keeps
+        // what either borrowed. (A value that holds references has joined it in `write_into`.)
+        if !rebound && !written_into && !kept && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {
+            let added: Vec<u32> = self.carried[mark..].to_vec();
+            self.lend_again(&added);
+            let held = self.holds.entry(place.root).or_default();
+            for root in added { if !held.loans.contains(&root) { held.loans.push(root); } }
+            held.positions = None;
+            held.through = None;
+            held.variants = None;
+            // A holder given loans: a join, which branches and loops merge (`joins`).
+            self.joins += 1;
+        }
         if rebound {
             let held = self.holds.get(&place.root).cloned().unwrap_or_default();
-            if self.carried[mark..].iter().any(|root| root & UNIQUE != 0 || !held.iter().any(|kept| kept & !UNIQUE == *root)) {
+            if self.carried[mark..].iter().any(|root| root & UNIQUE != 0 || !held.loans.iter().any(|kept| kept & !UNIQUE == *root)) {
                 return Err(error("a record that holds a reference is assigned only a value that borrows from what it already borrows: bind the new value with `let`"));
+            }
+            // And of a type with several lifetimes, at each of them (§4.1): a field read later
+            // takes only its position's loans.
+            if let Some(old) = &held.positions {
+                let new = match self.parted.take() { Some((at, h)) if at == written && same_loans(&h.loans, &self.carried[mark..]) => h.positions, _ => None };
+                let fits = match new {
+                    Some(new) => new.len() == old.len() && new.iter().zip(old).all(|(n, o)| n.iter().all(|loan| o.contains(loan))),
+                    None => self.carried[mark..].iter().all(|loan| old.iter().all(|o| o.contains(loan))),
+                };
+                if !fits { return Err(error("a record with several lifetime parameters is assigned only a value that borrows, at each of them, from what it already borrows there: bind the new value with `let`")); }
             }
         }
         if place.ty == Ty::F64 && matches!(operation, "+=" | "-=") {
@@ -138,6 +185,58 @@ impl Checker<'_> {
             self.steps.insert(place.root);
         }
         out.push(Stmt::StorePlace(place, operation, value));
+        Ok(())
+    }
+    /// `name = value` of a local that `rebinds`: the local's loans become the value's (strong
+    /// update). Where the local belongs to the block being checked (`rebind_here`), its old loans
+    /// end unless something else holds them; a local of a block around this one, assigned in a
+    /// branch or a loop's body, keeps both (the union the paths meet with). Through a local that
+    /// holds a reference, what was reborrowed through it (a loan on the local itself) is about
+    /// the referent it held before: those loans end, and every holder of one holds the local's
+    /// own loans too (`borrow`, `inherit`), which keep that referent lent.
+    fn rebind(&mut self, out: &mut Vec<Stmt>, name: &str, local: Local, value: &a::Expr) -> Result<()> {
+        let own = std::mem::take(&mut self.rebind_here);
+        if !local.mutable {
+            return Err(error(format!("assignment requires a mutable root or unique referent: `{name}` is bound with `let`, which is never changed; declare it with `let mut`")));
+        }
+        let reference = matches!(local.ty, Ty::Borrow { .. });
+        // A record's own storage may be lent (`&record`, `&mut record.count`): that conflicts.
+        // A reference local is never lent itself, only reborrowed through.
+        let place = Place { root: local.id, identity: local.id, root_ty: local.ty, ty: local.ty, pointer: false, mutable: true, projections: Vec::new() };
+        if !reference { let id = self.loan_id(&place); self.access(id, true)?; }
+        let mark = self.carried.len();
+        let written = value.span.clone();
+        self.parted = None;
+        let value = self.expect(value, local.ty)?;
+        let mark = mark.min(self.carried.len());
+        if reference { self.kill_through(local.id); }
+        let mark = mark.min(self.carried.len());
+        let given: Vec<u32> = self.carried[mark..].to_vec();
+        let positions = match self.parted.take() { Some((at, held)) if at == written && same_loans(&held.loans, &given) => held.positions, _ => None };
+        let alive = self.holds.contains_key(&local.id);
+        if own && !alive {
+            // Not in use since its last read: bound afresh, as a `let` is.
+            self.bound = Some((name.to_string(), local.id));
+            if positions.is_some() { self.pending_parts = Some((local.id, Held { loans: given, variants: None, positions, through: None })); }
+        } else if own {
+            self.drop_holder(local.id);
+            self.lend_again(&given);
+            self.holds.insert(local.id, Held { loans: given, variants: None, positions, through: None });
+        } else {
+            let held = self.holds.entry(local.id).or_default();
+            let added: Vec<u32> = given.into_iter().filter(|loan| !held.loans.contains(loan)).collect();
+            held.loans.extend(added.iter().copied());
+            held.positions = None;
+            held.through = None;
+            held.variants = None;
+            self.lend_again(&added);
+        }
+        self.joins += 1;
+        let properties = self.layouts.properties(local.ty);
+        if !properties.copy && self.flow.held(local.id).is_some() { self.flow.reinitialize(local.id, properties.implicit_discard)?; }
+        // A reference local is set as a `let` sets it; a record or sum is stored to its place,
+        // as before (an owner one replaced).
+        out.push(if reference { Stmt::Set(local.id, value) } else if properties.copy { Stmt::StorePlace(place, None, value) } else { Stmt::Replace(local.id, place, value) });
         Ok(())
     }
 }

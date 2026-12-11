@@ -1,0 +1,16 @@
+// Refused: a Vec takes a reference in either branch, and holds both after the `if` (stage 5).
+import console
+import vec
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 5
+    let b: U64 = 1
+    let mut all: Vec<&U64> = Vec.new()
+    if b == 1:
+        let _ = all.push_mut(&allocator, &a)
+    else:
+        let _ = all.push_mut(&allocator, &b)
+    a = 6
+    console.print_int(all.len())
+    all.close()

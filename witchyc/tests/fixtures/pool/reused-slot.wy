@@ -1,0 +1,39 @@
+// A removed slot is used again by the next `insert`, at the next generation: the old id still
+// finds nothing, though its slot holds a value again, and the new id finds the new value.
+import console
+import pool
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand Id.pool<U64>() as mut numbers:
+        let Ok(first) = numbers.insert(&allocator, 1) else Err(back):
+            numbers.close()
+            return
+        let _ = numbers.remove(first)
+        let Ok(second) = numbers.insert(&allocator, 2) else Err(back):
+            numbers.close()
+            return
+        // One slot in all: the second value is where the first was.
+        let mut slots: U64 = 0
+        for id in numbers.ids():
+            slots += 1
+        console.print_int(slots)
+        match numbers.get(first):
+            Some(n):
+                console.print_int(*n)
+            None:
+                console.line("old id: none")
+        match numbers.get(second):
+            Some(n):
+                console.print_int(*n)
+            None:
+                console.line("new id: none")
+        // Again: a third occupant, and both earlier ids find nothing.
+        let _ = numbers.remove(second)
+        let Ok(third) = numbers.insert(&allocator, 3) else Err(back):
+            numbers.close()
+            return
+        if !numbers.contains(first) && !numbers.contains(second):
+            console.line("both old ids: none")
+        if let Some(n) = numbers.get(third):
+            console.print_int(*n)
+        numbers.close()

@@ -1,0 +1,22 @@
+// `impl Read + '_`: the elided lifetime is the one lifetime among the parameters, as for any
+// result.
+import console
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type View<'a>:
+    number: &'a U64
+
+impl<'a> Read for View<'a>:
+    fn read(self: &View<'a>) -> U64:
+        let number = self.number
+        return *number
+
+fn view(input: &U64) -> impl Read + '_:
+    return View(input)
+
+fn main(console: Console<Write>):
+    let input: U64 = 41
+    let borrowed = view(&input)
+    console.print_int(borrowed.read())

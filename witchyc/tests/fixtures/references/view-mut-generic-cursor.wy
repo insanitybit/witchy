@@ -2,8 +2,8 @@
 // no reference: it changes the position, and the slice field is refused to it anyway.
 import console
 
-type Cursor<T>:
-    items: &[T]
+type Cursor<'a, T>:
+    items: &'a [T]
     at: U64
 
 fn skip<T>(c: &mut Cursor<T>):

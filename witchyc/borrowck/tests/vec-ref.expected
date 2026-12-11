@@ -1,0 +1,13 @@
+vec_len: accepted
+vec_ptr: accepted
+set_len: accepted
+set_ptr: accepted
+len_ref: accepted
+buf_ref: accepted
+len_mut: accepted
+use_vec: accepted
+copy_token_out: refused: cannot copy `(*v).whole`: its type is not `Copy`; move the whole local instead
+write_token_in: refused: writing `(*v).buf` would discard the permission token it holds
+write_through_shared: refused: cannot assign to `(*v).len`, which is behind a `&` reference
+free_while_borrowed: refused: cannot move out of `v` because it is borrowed: `v` is borrowed (line 111) and the loan is held by `l`, which is used later
+write_while_shared: refused: cannot use `v` because it was mutably borrowed: `v` is borrowed (line 132) and the loan is held by `lm`, which is used later

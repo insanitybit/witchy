@@ -1,1 +1,1 @@
-an associated type has no type parameters of its own
+an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters

@@ -1,0 +1,29 @@
+// Many holders share one cell (OWNERSHIP-DESIGN §6): two records hold a `&GhostCell` to the
+// same counter, and a change made through one holder with the token is seen through the other.
+// The token, not the holders, decides who may write.
+import console
+import ghost
+
+type Holder<'a, G>:
+    name: U64
+    counter: &'a GhostCell<G, U64>
+
+fn bump<'a, G: Brand>(token: &mut GhostToken<G>, holder: &Holder<'a, G>):
+    let value = holder.counter.borrow_mut(token)
+    *value = *value * 10 + holder.name
+
+fn read<'a, G: Brand>(token: &GhostToken<G>, holder: &Holder<'a, G>) -> U64:
+    let value = *holder.counter.borrow(token)
+    return value
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let counter = GhostCell.new(&token, 0)
+        let left = Holder(1, &counter)
+        let right = Holder(2, &counter)
+        bump(&mut token, &left)
+        console.print_int(read(&token, &right))
+        bump(&mut token, &right)
+        bump(&mut token, &left)
+        console.print_int(read(&token, &left))
+        console.print_int(read(&token, &right))

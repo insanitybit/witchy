@@ -1,0 +1,21 @@
+// A `for` over a `LendingIterator`: each item borrows the counter for one step, and its loan
+// ends where the loop's body does, so the next step may change the counter.
+import console
+
+type Counter:
+    n: U64
+    at: U64
+
+impl LendingIterator for Counter:
+    type Item<'s> = &'s U64
+    fn next<'s>(self: &'s mut Counter) -> Option<&'s U64>:
+        if self.at >= 3:
+            return None
+        self.at += 1
+        self.n += 10
+        return Some(&self.n)
+
+fn main(console: Console<Write>):
+    let mut c = Counter(0, 0)
+    for item in c:
+        console.print_int(*item)

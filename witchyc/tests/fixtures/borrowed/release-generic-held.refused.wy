@@ -4,8 +4,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -45,7 +45,7 @@ fn look(p: Peek) -> U64:
 
 trait Pick<A>:
     fn pick(self: &Self, n: &U64) -> &A
-fn through<A, P: Pick<A>>(p: &P, n: &U64) -> &A:
+fn through<'a, A, P: Pick<A>>(p: &'a P, n: &'a U64) -> &'a A:
     return p.pick(n)
 fn outer<A, P: Pick<A>>(p: &P) -> U64:
     let mut n: U64 = 1

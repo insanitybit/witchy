@@ -1,0 +1,9 @@
+// `memory.ghost_mut` is `GhostCell`'s own: no other code makes a `&mut` from a `&`.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = GhostCell.new(&token, 1)
+        let m = memory.ghost_mut(&a)
+        *m = 2

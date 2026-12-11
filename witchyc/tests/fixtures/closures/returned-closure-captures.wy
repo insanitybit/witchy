@@ -1,0 +1,29 @@
+// A function returns a closure that captured its reference parameter: the function type in
+// the result is a compiler-made type, which captures every parameter's lifetime (as Rust 2024's
+// `impl Fn`), so `fn adder<'a>(by: &'a U64) -> fn(U64) -> U64` needs no `+ 'a`.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn adder<'a>(by: &'a U64) -> fn(U64) -> U64:
+    return fn(n: U64) -> U64: n + *by
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let add = adder(&v[1])
+    console.print_int(add(2))
+    v.close()

@@ -1,0 +1,1 @@
+memory.ghost_mut is `GhostCell<G, T>`'s own

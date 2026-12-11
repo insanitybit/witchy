@@ -58,8 +58,13 @@ precondition as the shared form). Through it:
 A unique slice is lent on, not copied: passed to a function, it is usable again once the
 call's result no longer needs it, and an operation whose result holds no reference
 (`len`, `s[i]`) ends its loan at once, so `s[0] + s[1]` reads it twice. It may be given
-where a `&[T]` is expected. Two parts, two element references, or a shared and a unique
-slice of one array are never in use together (no split operation yet). An element that is
+where a `&[T]` is expected. `s.split_at(at)` and `s.split_at_mut(at)` divide a
+named slice into the elements before `at` and those from it, as a tuple of two slices of the
+same kind; `at` is a name or a number, and `at <= s.len()` is checked like an index. The parts
+are disjoint, so two unique parts are in use together; the slice they came from is lent while
+either is. A `Vec<T>` is split through its slice: `let all = v.as_mut_slice()`, then
+`all.split_at_mut(at)`. Otherwise two element references, or a shared and a unique slice of one
+array, are never in use together. An element that is
 an owner cannot be overwritten through a slice: the old value would be lost. A String
 has no `as_mut_bytes`: writing bytes could break its UTF-8 invariant. Fixtures:
 `slices/mut*.wy`.
@@ -120,7 +125,6 @@ is read as its two-word value, not as a pointer place (check.rs).
 
 ## Next
 
-- A proved split of a unique slice into two disjoint parts (`split_at`).
 - Writing an owner element, handing the old one back (as `memory.exchange` does).
 
 ### Borrowed text performance

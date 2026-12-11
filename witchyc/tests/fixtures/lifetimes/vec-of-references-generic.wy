@@ -1,0 +1,20 @@
+// Generic code pushes a value of its type parameter, a reference here, into a local's Vec through
+// `&mut` (stage 5): the Vec joins its loan.
+import console
+import vec
+import string
+
+fn keep<T>(allocator: &Allocator, v: &mut Vec<T>, x: T):
+    let _ = v.push_mut(allocator, x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 5
+    let mut all: Vec<&U64> = Vec.new()
+    keep(&allocator, &mut all, &a)
+    console.print_int(all.len())
+    match all.get(0):
+        Ok(r):
+            console.print_int(*r)
+        Err(e):
+            ()
+    all.close()

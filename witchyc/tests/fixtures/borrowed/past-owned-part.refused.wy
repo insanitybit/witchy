@@ -15,17 +15,16 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
     return items
 
 // A view over a Vec with a cursor of its own.
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
     zero: U64
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
 
-fn pick(b: &Both) -> Result<&U64, U64>:
-    borrows Ok from past b
+fn pick<'b>(b: &Both<'b>) -> Result<&'b U64, U64>:
     return (*b).own.at(0)
 
 fn main(console: Console<Write>, allocator: Allocator):

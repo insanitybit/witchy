@@ -1,0 +1,216 @@
+// Values that live as long as the arena they are put in (`import arena`, docs/library-arena.md,
+// OWNERSHIP-DESIGN §7):
+//
+//     let arena: Arena<Node> = Arena.new()
+//     let Ok(a) = arena.alloc(&allocator, Node(1)) else Err(back):
+//         ...
+//
+// `alloc` takes the arena lent `&` and gives `&mut T` for as long as that loan: many results are
+// in use at once, and none outlives the arena. Nothing is freed one at a time. Consuming the
+// arena (`discard`, or the end of a `using` that bound it) disposes of every value in it, newest
+// first, and then gives back every allocation it made.
+//
+// At run time an arena is three cells: the newest chunk's header (null before the first
+// `alloc`), the first free slot in that chunk and the number of slots in it. A chunk is two
+// allocations: a header of one cell, which names the chunk before it, the slots, their count and
+// how many hold values; and the slots. The first chunk has 8 slots and each later one twice its predecessor's. Chunks
+// never move, so a value's address is good for as long as the arena is.
+//
+// What lets `alloc` lend a slot through `&` is `chunks`, a ghost field (no bytes): the
+// permissions for every chunk, newest first. Each chunk's slots are a pool whose claimed slots
+// are the values handed out (`memory.chunk_claim`); every chunk below the newest has every slot
+// claimed. The type's invariant ties the three cells to the newest chunk, and each operation's
+// requirements are proved where it is written.
+import interior
+
+// A chunk's header: the header of the chunk before it (null for the first chunk), the slots,
+// how many there are, and how many of them hold values once the chunk is not the newest (all of
+// them: a chunk is followed by another only when it is full).
+type ChunkHeader<T>:
+    previous: *mut ChunkHeader<T>
+    slots: *mut T
+    capacity: U64
+    used: U64
+
+// Values of type `T` that live as long as the arena: `alloc` lends each one for the arena's
+// loan. Its `discard` disposes of them, newest first, then gives back the storage.
+pub sealed type Arena<T>:
+    head: Cell<*mut ChunkHeader<T>>
+    next: Cell<U64>
+    count: Cell<U64>
+    chunks: GhostChunks<ChunkHeader<T>>
+    invariant memory.cell_value(next) == memory.chunk_claimed(chunks)
+    invariant memory.cell_value(count) == memory.chunk_capacity(chunks)
+    invariant memory.pointer_bits(memory.cell_value(head)) == memory.chunk_address(chunks)
+    invariant memory.box_id(memory.cell_value(head)) == memory.chunk_id(chunks)
+    invariant (memory.chunk_count(chunks) == 0 && memory.chunk_address(chunks) == 0 && memory.chunk_capacity(chunks) == 0) || (memory.chunk_count(chunks) > 0 && memory.raw_index(memory.cell_value(head)) == 0 && memory.chunk_address(chunks) > 0 && memory.chunk_capacity(chunks) > 0)
+    invariant memory.chunk_claimed(chunks) <= memory.chunk_capacity(chunks)
+    invariant memory.chunk_used(chunks) == memory.chunk_capacity(chunks)
+
+impl<T: Any> Arena<T>:
+    // An empty arena. It takes no allocator and cannot fail: the first `alloc` allocates.
+    pub fn new() -> Arena<T>:
+        let head: Cell<*mut ChunkHeader<T>> = Cell.new(memory.null_ptr())
+        let next: Cell<U64> = Cell.new(0)
+        let count: Cell<U64> = Cell.new(0)
+        return Arena(head, next, count, memory.chunks())
+
+    // Put `value` in the arena and lend it `&mut` for as long as the arena is lent here.
+    // Err: no room, and the value comes back; the arena is as it was.
+    pub fn alloc<'a>(self: &'a Arena<T>, allocator: &Allocator, value: T) -> Result<&'a mut T, T>:
+        if room(self, allocator) == 0:
+            return Err(value)
+        let next = self.next.get()
+        let head = self.head.get()
+        let header = memory.chunk_header(&self.chunks, head)
+        let slot = memory.wrapping_add(header.slots, next)
+        let made = memory.chunk_claim(&self.chunks, slot, value)
+        self.next.set(next + 1)
+        return Ok(made)
+
+// Room for one more value: when the newest chunk is full or there is none, a new newest chunk,
+// twice the size of the last (8 slots for the first). 0: no room, and the arena is as it was.
+fn room<T: Any>(arena: &Arena<T>, allocator: &Allocator) -> U64:
+    ensures result == 0 || memory.chunk_claimed(arena.chunks) < memory.chunk_capacity(arena.chunks)
+    let count = arena.count.get()
+    if arena.next.get() != count:
+        return 1
+    if count > 1099511627776:
+        return 0
+    let mut size: U64 = 8
+    if count > 0:
+        size = count * 2
+    let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, size)
+    let Ok(slots) = made else Err(code):
+        return 0
+    let made_header: Result<Allocation<ChunkHeader<T>>, U64> = memory.try_allocate(allocator, 1)
+    let Ok(header) = made_header else Err(code):
+        let (raw, whole, cells) = memory.into_parts(slots)
+        memory.release(raw, whole, cells, size)
+        return 0
+    let (raw, whole, cells) = memory.into_parts(slots)
+    let (header_raw, header_whole, header_cells) = memory.into_parts(header)
+    let mut (before, cell, after) = memory.cell(header_cells, 0)
+    memory.init(header_raw, &mut cell, ChunkHeader(arena.head.get(), raw, size, size))
+    let pool = memory.pool(cells)
+    memory.chunk_push(&arena.chunks, header_raw, header_whole, before, cell, after, whole, pool)
+    arena.head.set(header_raw)
+    arena.count.set(size)
+    arena.next.set(0)
+    return 1
+
+impl<T: Any + Discard> Discard for Arena<T>:
+    // Every value's `discard`, newest first; then every allocation is given back. No value's
+    // storage is given back until every value has been disposed of.
+    fn discard(self: Arena<T>):
+        teardown(self)
+
+// The arena taken apart in two passes. The first (`empty`) goes from the newest chunk to the
+// oldest and disposes of each chunk's values, the last first, leaving the slots past them alone
+// (they never held one); it turns each header round to name the chunk after it, so the second
+// (`release`) goes from the oldest chunk to the newest and gives back each chunk's slots and
+// header. When the second pass ends there are no chunks left: every allocation the arena made
+// was given back once.
+fn teardown<T: Any + Discard>(arena: Arena<T>):
+    ensures true
+    let Arena(head, next, count, chunks) = arena
+    let newest = head.get()
+    let used = next.get()
+    empty(chunks, newest, used)
+
+// The first pass, from the chunk at `at` (the newest, with `used` values) down; then the second.
+fn empty<T: Any + Discard>(chunks: GhostChunks<ChunkHeader<T>>, header: *mut ChunkHeader<T>, used: U64):
+    requires memory.pointer_bits(header) == memory.chunk_address(chunks)
+    requires (memory.chunk_count(chunks) == 0 && memory.chunk_address(chunks) == 0) || (memory.chunk_count(chunks) > 0 && memory.box_id(header) == memory.chunk_id(chunks) && memory.raw_index(header) == 0 && memory.chunk_address(chunks) > 0 && memory.chunk_capacity(chunks) > 0 && used == memory.chunk_claimed(chunks))
+    let mut full = chunks
+    let mut at = header
+    let mut left = used
+    let mut emptied: GhostChunks<ChunkHeader<T>> = memory.chunks()
+    let mut after: *mut ChunkHeader<T> = memory.null_ptr()
+    while memory.ptr_address(at) != 0:
+        invariant memory.pointer_bits(at) == memory.chunk_address(full)
+        invariant (memory.chunk_count(full) == 0 && memory.chunk_address(full) == 0) || (memory.chunk_count(full) > 0 && memory.box_id(at) == memory.chunk_id(full) && memory.raw_index(at) == 0 && memory.chunk_address(full) > 0 && memory.chunk_capacity(full) > 0 && left == memory.chunk_claimed(full))
+        invariant memory.pointer_bits(after) == memory.chunk_address(emptied) && memory.box_id(after) == memory.chunk_id(emptied) && memory.chunk_bound(emptied) == 0
+        invariant (memory.chunk_count(emptied) == 0 && memory.chunk_address(emptied) == 0) || (memory.chunk_count(emptied) > 0 && memory.raw_index(after) == 0 && memory.chunk_address(emptied) > 0 && memory.chunk_claimed(emptied) == 0 && memory.chunk_used(emptied) == 0)
+        let mut (rest, header_whole, before, cell, beyond, slots_whole, pool) = memory.chunk_pop(full)
+        let seen: &ChunkHeader<T> = memory.borrow(at, &cell)
+        let previous = seen.previous
+        let slots = seen.slots
+        let capacity = seen.capacity
+        let (claimed, unclaimed) = memory.pool_parts(pool)
+        let drained = drain(slots, claimed, left)
+        let cells = memory.join(drained, unclaimed)
+        let none = memory.pool(cells)
+        let _ = memory.take(at, &mut cell)
+        memory.init(at, &mut cell, ChunkHeader(after, slots, capacity, 0))
+        memory.chunk_push(&emptied, at, header_whole, before, cell, beyond, slots_whole, none)
+        after = at
+        at = previous
+        full = rest
+        left = in_use(&full, at)
+    memory.chunks_end(full)
+    release(emptied, after)
+
+// How many values the newest chunk holds, when it is not the newest of an arena (its header
+// says); 0 when there is no chunk.
+fn in_use<T: Any>(chunks: &GhostChunks<ChunkHeader<T>>, header: *mut ChunkHeader<T>) -> U64:
+    requires memory.pointer_bits(header) == memory.chunk_address(chunks)
+    requires (memory.chunk_count(chunks) == 0 && memory.chunk_address(chunks) == 0) || (memory.chunk_count(chunks) > 0 && memory.box_id(header) == memory.chunk_id(chunks) && memory.raw_index(header) == 0 && memory.chunk_address(chunks) > 0)
+    ensures memory.chunk_count(chunks) == 0 || result == memory.chunk_used(chunks)
+    ensures memory.chunk_count(chunks) == old(memory.chunk_count(chunks)) && memory.chunk_address(chunks) == old(memory.chunk_address(chunks))
+    ensures memory.chunk_id(chunks) == old(memory.chunk_id(chunks)) && memory.chunk_capacity(chunks) == old(memory.chunk_capacity(chunks))
+    ensures memory.chunk_claimed(chunks) == old(memory.chunk_claimed(chunks)) && memory.chunk_used(chunks) == old(memory.chunk_used(chunks))
+    ensures memory.chunk_bound(chunks) == old(memory.chunk_bound(chunks))
+    if memory.ptr_address(header) == 0:
+        return 0
+    let seen: &ChunkHeader<T> = memory.chunk_header(chunks, header)
+    return seen.used
+
+// The second pass: each chunk's slots and header given back, from the one at `at` on.
+fn release<T: Any>(chunks: GhostChunks<ChunkHeader<T>>, header: *mut ChunkHeader<T>):
+    requires memory.pointer_bits(header) == memory.chunk_address(chunks) && memory.chunk_bound(chunks) == 0
+    requires (memory.chunk_count(chunks) == 0 && memory.chunk_address(chunks) == 0) || (memory.chunk_count(chunks) > 0 && memory.box_id(header) == memory.chunk_id(chunks) && memory.raw_index(header) == 0 && memory.chunk_address(chunks) > 0 && memory.chunk_claimed(chunks) == 0 && memory.chunk_used(chunks) == 0)
+    let mut left = chunks
+    let mut at = header
+    while memory.ptr_address(at) != 0:
+        invariant memory.pointer_bits(at) == memory.chunk_address(left) && memory.chunk_bound(left) == 0
+        invariant (memory.chunk_count(left) == 0 && memory.chunk_address(left) == 0) || (memory.chunk_count(left) > 0 && memory.box_id(at) == memory.chunk_id(left) && memory.raw_index(at) == 0 && memory.chunk_address(left) > 0 && memory.chunk_claimed(left) == 0 && memory.chunk_used(left) == 0)
+        let mut (rest, header_whole, before, cell, beyond, slots_whole, pool) = memory.chunk_pop(left)
+        let seen: &ChunkHeader<T> = memory.borrow(at, &cell)
+        let previous = seen.previous
+        let slots = seen.slots
+        let capacity = seen.capacity
+        let (claimed, unclaimed) = memory.pool_parts(pool)
+        let cells = memory.join(claimed, unclaimed)
+        memory.release(slots, slots_whole, cells, capacity)
+        let _ = memory.take(at, &mut cell)
+        let whole = memory.unsplit(before, cell, beyond)
+        memory.release(at, header_whole, whole, 1)
+        at = previous
+        left = rest
+    memory.chunks_end(left)
+
+// The `used` values of a chunk taken out and disposed of, the last first; the slots come back
+// empty.
+fn drain<T: Any + Discard>(slots: *mut T, claimed: PointsToRange<T>, used: U64) -> PointsToRange<T>:
+    requires memory.token_id(claimed) == memory.box_id(slots) && memory.raw_index(slots) == 0
+    requires memory.token_start(claimed) == 0 && memory.token_len(claimed) == used && memory.token_full(claimed) == used
+    ensures memory.token_id(result) == old(memory.box_id(slots)) && memory.token_start(result) == 0
+    ensures memory.token_len(result) == used && memory.token_full(result) == 0
+    let mut (full, done) = memory.split(claimed, used)
+    let mut left = used
+    while left > 0:
+        invariant left <= used
+        invariant memory.token_id(full) == old(memory.box_id(slots)) && memory.token_id(done) == old(memory.box_id(slots))
+        invariant memory.token_start(full) == 0 && memory.token_len(full) == left && memory.token_full(full) == left
+        invariant memory.token_start(done) == left && memory.token_len(done) == used - left && memory.token_full(done) == 0
+        let mut (before, cell, after) = memory.cell(full, left - 1)
+        let at = memory.wrapping_add(slots, left - 1)
+        let value = memory.take(at, &mut cell)
+        value.discard()
+        let (kept, edge) = memory.split(before, left - 1)
+        let tail = memory.join(after, done)
+        done = memory.unsplit(edge, cell, tail)
+        full = kept
+        left -= 1
+    return memory.join(full, done)

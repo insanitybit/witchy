@@ -1,0 +1,11 @@
+// `memory.exchange` moves the old value out and the new in.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>):
+    let mut a = Node(1)
+    let old = memory.exchange(&mut a, Node(2))
+    console.print_int(a.mark)

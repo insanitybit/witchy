@@ -98,10 +98,10 @@ fn targets_link(snapshot: &Metadata, allocator: &Allocator) -> Result<MetadataRe
         return Err(CandidateGenerationInvalid)
     return Ok(found)
 
-type Candidate:
-    timestamp: &String
-    snapshot: &String
-    targets: &String
+type Candidate<'a>:
+    timestamp: &'a String
+    snapshot: &'a String
+    targets: &'a String
 
 fn read_history(repo: Repository, root: &TrustedRoot, trust: &ReleaseTrust, candidate: Candidate, now: U64, reserved: &[U8], allocator: &Allocator) -> Result<PublicationResult, PublicationError>:
     let path = literal_path(allocator, "metadata/timestamp.json")?

@@ -1,0 +1,1 @@
+the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates: `type Item = &'a U64` names it, and `Unit1` and the trait's arguments do not, so one value of `Unit1` could give a `Item` of any lifetime: name it in the type (`impl<'a> Iterator for Unit1<'a>`), or give `type Item` the lifetime `'static`

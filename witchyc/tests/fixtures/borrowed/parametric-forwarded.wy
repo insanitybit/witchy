@@ -1,0 +1,24 @@
+// A generic function forwarding a `T` through a helper that also takes a reference: the result
+// names only `T`, so the reference is free, in the helper's caller and in its body.
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+type Holder:
+    n: U64
+
+fn keep<T>(t: T, x: &Holder) -> T:
+    return t
+
+fn f<T>(t: T, x: &Holder) -> Option<T>:
+    return Some(keep(t, x))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

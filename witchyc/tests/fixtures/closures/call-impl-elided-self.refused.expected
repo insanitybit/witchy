@@ -1,0 +1,1 @@
+lifetime may not live long enough: this returns a value borrowed from `self`, where the result's elided lifetime is `q`'s: give `self` and the result one lifetime (`self: &'a T` and `-> &'a U`), and `q` too if the result may be either, and a caller keeps it lent while the result is in use

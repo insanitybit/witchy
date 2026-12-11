@@ -1,0 +1,24 @@
+// A proof that holds an arena's chunks follows the values of `Cell`s, but only where no second
+// name can reach the same cell: here `a` and `b` are one cell, so after `b.set(2)` the value is
+// 2, and a proof that took `a.get()` to be 1 would be wrong. Neither cell is followed, and the
+// `ensures` is not proved.
+import console
+import interior
+
+type Header:
+    previous: *mut Header
+    slots: *mut U64
+    capacity: U64
+    used: U64
+
+fn both(a: &Cell<U64>, b: &Cell<U64>) -> U64:
+    ensures result == 1
+    let chunks: GhostChunks<Header> = memory.chunks()
+    a.set(1)
+    b.set(2)
+    memory.chunks_end(chunks)
+    return a.get()
+
+fn main(console: Console<Write>):
+    let cell: Cell<U64> = Cell.new(0)
+    console.print_int(both(&cell, &cell))

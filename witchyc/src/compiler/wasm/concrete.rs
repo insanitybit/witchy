@@ -1,6 +1,6 @@
 //! Sole logical-body -> concrete layout/register/frame boundary. No AST or ownership recheck.
 use crate::compiler::{logical_body as s, logical_place, semantic_types::{Types, LayoutEntry, Kind as SemanticKind}};
-use super::{ir as c, layout::{Layouts, Kind}, place::{Place,Projection}, frame::Frame, match_arm::Arm, borrow::Pointee};
+use super::{ir::{self as c, StorageOp}, layout::{Layouts, Kind}, place::{Place,Projection}, frame::Frame, match_arm::Arm, borrow::Pointee};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -13,7 +13,10 @@ struct Lower<'a> { types:&'a Types, layouts:Layouts, mapping:HashMap<s::Ty,c::Ty
     tasks:Option<u32>,
     /// The locals of the function being lowered that are indexed in place (`a[i]`): they live
     /// in the frame, so an element is reached at its address instead of chosen among locals.
-    indexed:std::collections::BTreeSet<u32> }
+    indexed:std::collections::BTreeSet<u32>,
+    /// The records and sums being laid out, outermost first, and the layouts taken ahead for
+    /// those of them a reference inside them points back at (`Layouts::reserve_aggregate`).
+    building:Vec<s::Ty>, forward:HashMap<s::Ty,c::Ty> }
 impl Lower<'_> {
     fn ty(&mut self, ty:s::Ty)->Result<c::Ty> {
         self.depth+=1; let concrete=self.shape(ty); self.depth-=1; let concrete=concrete?;
@@ -37,7 +40,17 @@ impl Lower<'_> {
             s::Ty::Unit=>c::Ty::Unit,s::Ty::Bool=>c::Ty::Bool,s::Ty::Unsigned(s)=>c::Ty::Unsigned(s),s::Ty::I64=>c::Ty::I64,s::Ty::F64=>c::Ty::F64,
             s::Ty::Host(crate::compiler::host::Host::Stderr)=>return Err(error("Stderr requires a native target")),
             s::Ty::Console=>c::Ty::Console,s::Ty::Input=>c::Ty::Input,s::Ty::Host(h)=>c::Ty::Host(h),s::Ty::Allocator=>c::Ty::Allocator,
-            s::Ty::Borrow{mutable,pointee}=>{ let t=self.ty(pointee.ty())?;
+            // A permission token, and a reference to one, are erased: nothing at run time.
+            s::Ty::Token(..) | s::Ty::Borrow{pointee:s::Pointee::Token(..),..}=>c::Ty::Unit,
+            s::Ty::Borrow{mutable,pointee}=>{
+                // A reference back to a record or sum being laid out (`prev: Option<&'a Node<'a>>`
+                // in `Node`): its layout's place is taken now and written when it is known.
+                let target=pointee.ty();
+                if self.building.contains(&target) && !self.mapping.contains_key(&target) {
+                    let reserved=match target { s::Ty::Sum(_)=>self.layouts.reserve_sum()?, _=>self.layouts.reserve_aggregate()? };
+                    self.forward.insert(target,reserved); self.mapping.insert(target,reserved);
+                }
+                let t=self.ty(target)?;
                 c::Ty::Borrow{mutable,pointee:Pointee::from_ty(t).ok_or_else(|| error("unsupported concrete borrow pointee"))?} },
             s::Ty::Slice(i)=>{ let element=self.ty(self.types.slice_element(i))?; self.layouts.slice(element)? },
             s::Ty::Pointer(_, _)=>c::Ty::Unsigned(crate::compiler::scalar::Scalar::U32),
@@ -46,12 +59,25 @@ impl Lower<'_> {
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
                 let kind=a.kind.clone(); let fields=a.fields.clone();
                 let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n) };
-                let fields=fields.into_iter().map(|f| Ok((f.name,self.ty(f.ty)?))).collect::<Result<Vec<_>>>()?;
-                self.layouts.aggregate(kind,fields)? },
+                // A unit field is refused; an erased token's field is unit too, and is kept
+                // (layout.rs `aggregate`).
+                if fields.iter().any(|f| f.ty==s::Ty::Unit) { return Err(error("unit or duplicate aggregate field")); }
+                self.building.push(ty);
+                let fields=fields.into_iter().map(|f| Ok((f.name,self.ty(f.ty)?))).collect::<Result<Vec<_>>>();
+                self.building.pop();
+                let into=self.forward.remove(&ty).map(|t| match t { c::Ty::Aggregate(i)=>i, _=>unreachable!() });
+                self.layouts.aggregate_into(kind,fields?,into)? },
             s::Ty::Sum(_)=>{ let sum=self.types.sum(ty).expect("semantic sum"); let arms=sum.arms.clone(); let names=sum.names.clone(); let name=self.types.type_name(ty)?;
-                let arms=arms.into_iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>()?; self.layouts.sum_layout(name,arms,names)? },
+                self.building.push(ty);
+                let arms=arms.into_iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>();
+                self.building.pop();
+                let into=self.forward.remove(&ty).map(|t| match t { c::Ty::Sum(i)=>i, _=>unreachable!() });
+                self.layouts.sum_layout_into(name,arms?,names,into)? },
         };
-        self.layouts.remember(concrete,self.types.properties(ty)); self.mapping.entry(ty).or_insert(concrete); Ok(concrete)
+        // An erased token is unit: what unit is (copied, dropped freely) does not change.
+        let erased = matches!(ty, s::Ty::Token(..) | s::Ty::Borrow{pointee:s::Pointee::Token(..),..});
+        self.layouts.remember(concrete,self.types.properties(if erased { s::Ty::Unit } else { ty }));
+        self.mapping.entry(ty).or_insert(concrete); Ok(concrete)
     }
     /// The byte stride of a slice's elements, from the slice reference's type.
     fn stride(&mut self,slice:s::Ty)->Result<u32> {
@@ -77,6 +103,61 @@ impl Lower<'_> {
         self.waiting.push((layout, pointee.element));
         self.finish_pointees()?;
         Ok(layout)
+    }
+    /// A permission token operation: tokens are erased, so only its run-time operands are
+    /// evaluated (each token operand is a place, check/calls/memory.rs `token_operand`, and is
+    /// dropped here). An allocation's owner and the raw pointer `into_parts` gives are one word.
+    fn token(&mut self, op: crate::compiler::operations::BoxOp, id: u32, vs: Vec<s::Expr>, locals: &[u32], ty: c::Ty) -> Result<c::Value> {
+        use crate::compiler::operations::BoxOp;
+        let element = self.element_layout(id)?;
+        let unit = || c::Expr { ty: c::Ty::Unit, kind: c::Value::Unit };
+        let word = |value: c::Expr| c::Expr { ty: c::Ty::Unsigned(crate::compiler::scalar::Scalar::U32), kind: c::Value::BoxOp(BoxOp::PointerAddress, element, vec![value]) };
+        // A token operand is a place with no index (check/calls/memory.rs): nothing to evaluate,
+        // and it is never lowered. Only these operands are.
+        let runtime: &[usize] = match op {
+            BoxOp::IntoParts | BoxOp::FromParts | BoxOp::TokenTake | BoxOp::TokenBorrow | BoxOp::TokenBorrowMut => &[0],
+            BoxOp::Release => &[0, 3],
+            BoxOp::TokenInit | BoxOp::TokenSlice | BoxOp::TokenSliceMut => &[0, 2],
+            BoxOp::Split | BoxOp::Cell => &[1],
+            BoxOp::PoolClaim | BoxOp::ChunkClaim => &[1, 2],
+            BoxOp::ChunkHeader => &[1],
+            _ => &[],
+        };
+        let mut lowered = Vec::new();
+        for (at, value) in vs.into_iter().enumerate() { if runtime.contains(&at) { lowered.push(self.expr(value, locals)?); } }
+        let mut lowered = lowered.into_iter();
+        let mut next = || lowered.next().expect("a checked run-time operand");
+        Ok(match op {
+            BoxOp::IntoParts => c::Value::Aggregate(vec![word(next()), unit(), unit()]),
+            BoxOp::FromParts => c::Value::BoxOp(BoxOp::PointerAddress, element, vec![next()]),
+            BoxOp::Release => {
+                let (raw, capacity) = (next(), next());
+                c::Value::Storage { op: StorageOp::ReleaseAllocation, receiver: Box::new(raw), index: Box::new(capacity), value: None, buffer: self.buffer(id)? }
+            }
+            BoxOp::Split | BoxOp::Cell => {
+                let at = c::Expr { ty: c::Ty::Unit, kind: c::Value::Discard(Box::new(next())) };
+                let mut parts = vec![at, unit()];
+                if op == BoxOp::Cell { parts.push(unit()); }
+                c::Value::Aggregate(parts)
+            }
+            BoxOp::Join | BoxOp::Unsplit | BoxOp::PoolNew | BoxOp::PoolAdd | BoxOp::ChunksNew | BoxOp::ChunkPush | BoxOp::ChunksEnd => c::Value::Unit,
+            BoxOp::ChunkPop => c::Value::Aggregate((0..7).map(|_| unit()).collect()),
+            // The slot is claimed as a pool's is; the header is lent as a token's cell is.
+            BoxOp::ChunkClaim => { let (pointer, value) = (next(), next()); c::Value::BoxOp(BoxOp::PoolClaim, element, vec![pointer, value]) }
+            BoxOp::ChunkHeader => c::Value::BoxOp(BoxOp::TokenBorrow, element, vec![next()]),
+            BoxOp::PoolParts => c::Value::Aggregate(vec![unit(), unit()]),
+            BoxOp::PoolClaim => { let (pointer, value) = (next(), next()); c::Value::BoxOp(op, element, vec![pointer, value]) }
+            BoxOp::TokenInit => { let (pointer, value) = (next(), next()); c::Value::BoxOp(op, element, vec![pointer, value]) }
+            // `&[T]` is two words: a reference to the first cell, as `borrow` gives one, then
+            // the count (as `SliceOf` above).
+            BoxOp::TokenSlice | BoxOp::TokenSliceMut => {
+                let (pointer, length) = (next(), next());
+                let first = self.layouts.flat(ty)[0];
+                let lend = if op == BoxOp::TokenSlice { BoxOp::TokenBorrow } else { BoxOp::TokenBorrowMut };
+                c::Value::Aggregate(vec![c::Expr { ty: first, kind: c::Value::BoxOp(lend, element, vec![pointer]) }, length])
+            }
+            _ => c::Value::BoxOp(op, element, vec![next()]),
+        })
     }
     fn buffer(&mut self, id: u32) -> Result<u32> {
         if !self.types.element_layouts()[id as usize].direct {
@@ -106,6 +187,13 @@ impl Lower<'_> {
     }
     fn expr(&mut self,e:s::Expr,locals:&[u32])->Result<c::Expr> {
         let ty=self.ty(e.ty)?;
+        // A permission token, or a reference to one, read or lent from a place: erased. Such a
+        // place has no storage (its type is unit), and reaching it evaluates nothing.
+        if matches!(e.ty, s::Ty::Token(..) | s::Ty::Borrow { pointee: s::Pointee::Token(..), .. })
+            && matches!(&e.kind, s::Value::ReadPlace(p) | s::Value::Move { place: p, .. } | s::Value::Address(p)
+                if p.projections.iter().all(|step| matches!(step, logical_place::Projection::Field { .. }))) {
+            return Ok(c::Expr { ty, kind: c::Value::Unit });
+        }
         let kind=match e.kind {
             s::Value::StaticStr(bytes)=>{self.layouts.static_text=true; c::Value::StaticStr(bytes)},
             s::Value::Unit=>c::Value::Unit,s::Value::U64(n)=>c::Value::U64(n),s::Value::Bool(b)=>c::Value::Bool(b),
@@ -143,9 +231,10 @@ impl Lower<'_> {
             },
             s::Value::Widen(v) | s::Value::ProofUtf8(v) => c::Value::Widen(Box::new(self.expr(*v, locals)?)),
             s::Value::Float(op,vs)=>c::Value::Float(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
+            s::Value::BoxOp(op, id, vs) if op.token() => self.token(op, id, vs, locals, ty)?,
             s::Value::BoxOp(op, id, vs) => {
                 use crate::compiler::operations::BoxOp;
-                self.layouts.allocation_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::IntoInner);
+                self.layouts.allocation_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::AllocateWith | BoxOp::IntoInner);
                 let element = if op == BoxOp::FreshPosition {
                     self.layouts.position_ids = true;
                     0
@@ -306,7 +395,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
         let backtrace = interpolation_backtrace_name(definition, &name);
         (name, backtrace)
     }).unzip();
-    let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&plan.types);
+    let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default(),building:vec![],forward:HashMap::new()};lower.layouts.initialize(&plan.types);
     // A library may name `Console<Read>` in functions the program never reaches: the module
     // imports the input function only when an emitted function holds the grant or a reference to it.
     let input=plan.instances.iter().any(|i|i.function.locals.iter().any(|l|matches!(l.ty,s::Ty::Input|s::Ty::Borrow{pointee:s::Pointee::Input,..})));
@@ -361,7 +450,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     // count here, since one indexed in place lives in the frame and only lowering says which:
     // the count never refuses what lowering would accept. Laid out apart, so nothing about these
     // bodies reaches the module (an Allocation one names must not make it import the allocator).
-    let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};
+    let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default(),building:vec![],forward:HashMap::new()};
     for i in &plan.unreached {
         let name=i.function.name.split('#').next().unwrap_or("").split('@').next().unwrap_or("").to_string();
         let at=i.function.locals.iter().find_map(|l| l.span).or(Some(i.function.span).filter(|span| *span!=(0,0))).map(|(s,e)| s..e).unwrap_or(0..0);
@@ -447,7 +536,7 @@ fn granted_by_main(types:&Types, params:&[s::Ty], holders:&[(String,std::ops::Ra
 pub(super) fn test_layouts(source:&str, requests:&[crate::ast::Type])->Result<(Layouts,Vec<c::Ty>)> {
     let syntax=crate::compiler::parse(source)?; let mut types=Types::new(&syntax)?;
     let ids=requests.iter().map(|t|types.ty(t)).collect::<Result<Vec<_>>>()?;
-    let mut lower=Lower{types:&types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&types);
+    let mut lower=Lower{types:&types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default(),building:vec![],forward:HashMap::new()};lower.layouts.initialize(&types);
     for entry in &types.order {
         match *entry {
             LayoutEntry::Value(t) => { lower.ty(t)?; }

@@ -1,10 +1,10 @@
-// Refused: the record of a `gen fn` with a `Borrowed` type parameter is a view.
+// Refused: the record of a `gen fn` given a view for its type parameter holds what it borrows.
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
@@ -17,7 +17,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-gen fn twice<T: Borrowed>(x: T) -> U64:
+gen fn twice<T>(x: T) -> U64:
     yield 1
     yield 2
 

@@ -10,7 +10,7 @@ gen fn totals<I: Any + Iterator<Item = U64>>(source: I) -> U64:
     yield total
     yield total + 1
 
-gen fn firsts<I: Any + Borrowed + Iterator<Item = U64>>(source: I, each: U64) -> U64:
+gen fn firsts<I: Any + Iterator<Item = U64>>(source: I, each: U64) -> U64:
     let mut round: U64 = 0
     while round < 3:
         let mut sum: U64 = 0

@@ -1,0 +1,22 @@
+// Refused: an opaque return names no lifetime, so its hidden value borrows nothing of its
+// caller's; `View(input)` borrows `input`. Write `impl Read + 'a`.
+import console
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type View<'a>:
+    number: &'a U64
+
+impl<'a> Read for View<'a>:
+    fn read(self: &View<'a>) -> U64:
+        let number = self.number
+        return *number
+
+fn view<'a>(input: &'a U64) -> impl Read:
+    return View(input)
+
+fn main(console: Console<Write>):
+    let input: U64 = 41
+    let borrowed = view(&input)
+    console.print_int(borrowed.read())

@@ -1,0 +1,55 @@
+; A record with two lifetimes (LIFETIMES-DESIGN 4.1): each field carries its own loans.
+(struct Pair (lt a b) (left (& a int)) (right (& b int)))
+
+(fn split (lt a b) (params (x (& a int)) (y (& b int))) (result (Pair a b))
+  (locals (p (Pair c d)))
+  (body
+    (let p (con Pair (copy x) (copy y)))
+    (return (move p))))
+
+; Reading `p.left` gives only the loans of `'a`: `y` is free once `p` is dead.
+(fn left_only (params) (result int)
+  (locals (x int) (y int) (rx (& a int)) (ry (& b int)) (p (Pair c d)) (l (& e int)) (v int))
+  (body
+    (let x 1) (let y 2)
+    (let rx (& x)) (let ry (& y))
+    (let p (call split (copy rx) (copy ry)))
+    (let l (copy (. p left)))
+    (let y 7)
+    (let v (copy (* l)))
+    (return (copy v))))
+
+; Writing `x` while the left reference is still to be read: refused.
+(fn left_then_write (params) (result int)
+  (locals (x int) (y int) (rx (& a int)) (ry (& b int)) (p (Pair c d)) (l (& e int)) (v int))
+  (body
+    (let x 1) (let y 2)
+    (let rx (& x)) (let ry (& y))
+    (let p (call split (copy rx) (copy ry)))
+    (let l (copy (. p left)))
+    (let x 7)
+    (let v (copy (* l)))
+    (return (copy v))))
+
+; Returning a value of `'b` where the signature promises `'a`: refused.
+(fn wrong_side (lt a b) (params (x (& a int)) (y (& b int))) (result (& a int))
+  (body (return (copy y))))
+
+; With `'b: 'a` it is allowed.
+(fn right_side (lt a b) (outlives (b a)) (params (x (& a int)) (y (& b int))) (result (& a int))
+  (body (return (copy y))))
+
+; Choosing per variant: a result that borrows one argument and not the other.
+(type Choice (lt a b) (Left (& a int)) (Right (& b int)))
+(fn choose (lt a b) (params (x (& a int)) (y (& b int)) (flag int)) (result (Choice a b))
+  (locals (c (Choice d e)))
+  (body
+    (if (copy flag)
+      (then (let c (con Left (copy x))))
+      (else (let c (con Right (copy y)))))
+    (return (move c))))
+
+; A returned reference to a local: refused.
+(fn dangling (params) (result (& static int))
+  (locals (x int) (r (& a int)))
+  (body (let x 1) (let r (& x)) (return (copy r))))

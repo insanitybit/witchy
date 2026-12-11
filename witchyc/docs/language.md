@@ -145,7 +145,7 @@ fn first_step(roads: &Graph, allocator: &Allocator) -> Result<(), U64>:
 ```
 
 The `brand` keyword opens a scope and binds the result to the name after
-`as`. In `brand roads.nodes() as nodes:`, the method declares one
+`as`; `as mut name` binds it mutable (`brand GhostToken.new() as mut token:`). In `brand roads.nodes() as nodes:`, the method declares one
 `Fresh` parameter. Each opening site supplies a distinct, unnameable type
 argument. Only the opening expression may call that function. Helpers
 declare `G: Brand` to accept an existing brand inferred from their arguments.
@@ -163,6 +163,15 @@ bounds, occupancy, and any reuse of slots.
 [Runnable graph example](../tests/fixtures/brands/graph-first-step.wy) ·
 [Cross-opening refusal](../tests/fixtures/brands/same-graph-twice.refused.wy) ·
 [Escape refusal](../tests/fixtures/brands/escape.refused.wy)
+
+`GhostToken<G>` and `GhostCell<G, T>` (`import ghost`) give exclusive mutation over many shared
+values at no run-time cost. `brand GhostToken.new() as mut token:` makes the one token of a
+new brand; it is never copied. A `GhostCell<G, T>` of that brand is reached through `&` from
+anywhere, and its value is read with `cell.borrow(&token)` and changed with
+`cell.borrow_mut(&mut token)`: the borrow checker's rules for the single token decide when any
+cell of the brand can change. Each reference a cell lends lives no longer than the cell's loan
+or the token's. `GhostCell.borrow_mut2(&mut token, &a, &b)` lends two cells at once, after one
+compare that they are not the same cell. [GhostToken and GhostCell](library-ghost.md)
 
 ## Control flow
 
@@ -267,14 +276,48 @@ console.print_int(points[i].x)            // an element's field by index
 cells[0].count += 10
 ```
 
-A returned view keeps its backing storage lent. A function can specify the
-origin of a loan for a particular result variant with `borrows Ok from left`,
-or for the whole result with `borrows from left`.
+Lifetimes are written as Rust writes them (`fn first<'a>(x: &'a U64, y: &U64) -> &'a U64`,
+`type Span<'a>`, `'static`, `'a: 'b`, `T: 'a`), with Rust's elision rules, and a signature
+the rules leave unclear is refused with the one to write ("missing lifetime specifier"). A
+result keeps lent what its lifetimes name and nothing else; a sum's variants may name
+different ones (`Result<&'l U64, &'r U64>`), and a `match` on the call then frees the other
+input in each arm. A record or sum with several lifetimes (`type Pair<'a, 'b>`) keeps what
+it holds at each apart, in a local, a call's result and a field read through a reference to
+it, and a value built at a `return` is held to its result part by part, inside a variant,
+an `Option` or an alias too. A bound's lifetimes are written (`I: Iterator<Item = &'a U64>`),
+and a value made through a bound (`T: Conv<R>` giving an `R` of a `T`) carries what it is
+made of. A type parameter may be given a reference unless it is bounded `'static`; a `&mut`
+argument and another whose type names the same lifetime or type parameter must borrow the
+same things (invariance), except that a local written so joins what is written. Invariance is
+read from each type's variance, as Rust's: a lifetime under a `&mut`, or in a type changed
+through `&` (`GhostCell`, `Arena`, `Shared`, read from the library's own code), at any depth
+(`Some(&mut w)`, a record holding one, by-value `self`, `&Job<'a, G>` holding a `&GhostCell`),
+is held so too, and what is written through it joins what it points at. A record may
+hold a `&'a mut` field (a cursor), and a `Vec`, `Box` or `HashMap` may hold references and
+views (`Vec<&'a U64>`, `Vec<Span>`): the container keeps what they borrow lent until its last
+use. A returned view keeps its backing storage lent.
+A record field may borrow a sibling field's heap contents (`words: Vec<&'self.text str>`)
+when that sibling is a `String`, `Vec` or `Box`, whose contents stay where they are when the
+record moves; the borrows are taken with `text.deref()` before the record is built, the
+owner field is not changed while the record exists, and `'self.text` is named only where a
+value is read, never inside a `Shared`, `GhostCell` or `Arena` or behind `&mut`
+([self-borrowing records](wasm-references.md#a-record-that-borrows-its-own-field),
+[`StableDeref`](library-stable-deref.md)).
+A record that says `impl !Move for Name` is made in its final place (a `let`, a field of
+another `!Move` record, `memory.try_box_with`) and never moved: lent, never passed by value;
+a function returning one says `return Name(...)`; it is not assigned over, and it is
+disposed of in place, its `discard` taking it `&mut`. A type parameter that says `T: ?Move`
+may be given one ([values that never move](wasm-references.md#values-that-never-move-move)).
+No sum, array, tuple or anonymous record holds one.
+The scheduler's waiters are such values, linked by address
+([the wait queue](wasm-scheduler-waiters.md)).
 Destructuring a view can expose the individual loans it holds. An inherent
 method can use a view receiver such as `self: Self { &mut count }` to borrow
 only the listed fields.
+[Lifetimes](wasm-references.md#lifetimes) ·
 [Result loans](wasm-references.md#where-a-variant-borrows-from) ·
 [View receivers](wasm-references.md#methods-that-borrow-some-fields-view-receivers) ·
+[Stored references](wasm-references.md#references-held-in-records-and-containers) ·
 [Views](wasm-views.md)
 
 ## Typed storage and links
@@ -293,6 +336,29 @@ returns the value if allocation fails.
 initialized prefix. `String` uses a `Vec<U8>` with a UTF-8 invariant. Collections
 with gaps can store explicit `Option<T>` entries. [Pointer memory](pointer-memory.md) ·
 [Box allocation and borrowing](../examples/source-cell-contract.wy)
+
+An allocation can also be taken out of owner mode. `memory.into_parts(owner)` gives a
+raw base pointer and permission tokens: an `AllocationToken<T>` for the allocation and
+a `PointsToRange<T>` over its cells. Ranges split into smaller ranges and single
+`PointsTo<T>` cells, and join back. A cell is initialized, taken, or lent as `&T` or
+`&mut T` through a pointer and its token. A token is linear, it is erased before code
+generation, and it lives in locals, tuples, sums such as `Option` and record fields
+(ghost fields, which take no memory), never in a container or a generic function's type.
+A reference lent from a token lives as long as the token's loan. A full range is lent as a
+slice (`memory.borrow_slice_mut`), and a `GhostPool<T>` lends cells `&mut` through a shared
+reference (`memory.claim`). Every token operation is proved in a function with a scalar
+contract. `memory.from_parts` restores the owner, and `memory.release` frees the
+allocation in token mode. [Permission tokens](pointer-memory.md#permission-tokens)
+
+An `Arena<T>` (`import arena`) holds values for as long as it lives: `arena.alloc(&allocator,
+value)` lends each one `&mut` through `&arena`, so many are in use at once, and `discard`
+disposes of them, newest first, and gives back every chunk. It is written in Witchy over
+`GhostChunks<H>`, the permission tokens of its chunks. [Arenas](library-arena.md)
+
+`Cell<T>` (`import interior`) holds a copied value that changes through a shared reference:
+`Cell.new(value)`, `cell.get()`, `cell.set(value)`, `cell.replace(value)` and
+`cell.into_inner()`. Its value is never lent, so no reference into it outlives a `set`; it holds
+only `'static` values, and its field is reached only through these methods.
 
 `Box<T>` owns one initialized heap value. `Option<Box<T>>` represents an
 optional owner. A typed raw pointer can name the allocation after its owner is
@@ -354,6 +420,14 @@ Proof models support different forms of state and control flow.
 [Source contracts](wasm-source-contracts.md) ·
 [Scalar proofs](wasm-scalar-proofs.md) · [Predicates](wasm-spec-predicates.md)
 
+- **Contracts through `&mut`**: for `counter: &mut U64`, `requires *counter < 1000`
+  speaks of entry; in an `ensures`, `*counter` is the value at return and `old(*counter)`
+  the value on entry (fields as `(*p).left` or `p.left`, a Vec's length as `v.len()`). A
+  caller learns the `ensures` as facts about the place it lent and forgets everything
+  else about that place; what it did not lend keeps what was known. `old` is refused
+  outside `ensures` and loop invariants, and a function returning `&mut` takes no
+  contract. [Contracts through `&mut`](wasm-scalar-proofs.md#contracts-through-mut) ·
+  `tests/fixtures/mut-contracts/`
 - `pure fn` limits authority through parameters, including nested capabilities.
   It can compute and trap. [Purity](wasm-capabilities.md#pure-fn)
 - `nopanic fn` checks that the function and what it calls cannot trap from
@@ -492,8 +566,8 @@ and the [Wasmtime host](wasm-production-build.md).
 | Numeric widths, checked conversions, bitwise operations, signed numbers, and F64 | [Numbers](#values), [bits](wasm-bits.md), [signed](wasm-signed.md), [F64](wasm-f64.md) |
 | Constants, literal defaults, argument labels, and caller-site defaults | [Constants](wasm-constants.md), [functions](wasm-functions.md), [package tests](#package-tests) |
 | Type arguments written at a call (`zero<U64>()`, `value.method<Bool>(x)`) | [Generic functions](wasm-generic-functions.md#type-arguments-written-at-a-call) |
-| Generic functions and records, the kinds `Any` and `Borrowed` (a view, a closure or generator that borrows, a sum that holds a reference), trait bounds, `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md), [kinds](wasm-views.md) |
-| Traits with type parameters and associated types, several impls of one trait for a type chosen by the trait's arguments, and `borrows` clauses on a trait's method | [Traits](wasm-traits.md) |
+| Generic functions and records, the kind `Any`, `T: 'static`, type arguments that borrow (a view, a closure or generator that borrows, a sum that holds a reference), trait bounds, associated types with lifetimes (`type Item<'a>`), `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md), [type arguments that borrow](wasm-views.md#a-view-as-a-type-argument) |
+| Traits with type parameters and associated types, several impls of one trait for a type chosen by the trait's arguments, and lifetimes on a trait's method | [Traits](wasm-traits.md) |
 | Methods, equality, ordering, and operators through traits with an `Output` | [Methods](wasm-methods.md), [traits and operators](wasm-traits.md#operators) |
 | Nominal records, aliases, tuples, structural records, sums, and anonymous unions | [Data types](#records-sums-and-tuples), [sums](wasm-sums.md), [anonymous unions](wasm-unions.md) |
 | Target-dependent branches with `static if` | [Target selection](wasm-derive.md#target-selection-in-ordinary-code) |
@@ -501,12 +575,17 @@ and the [Wasmtime host](wasm-production-build.md).
 | `HashKey`, `Equivalent<K>`, and query types by reference | [Key law](wasm-derive.md#the-key-law), [KeyMap](library-collections.md#import-keymap-librarywasm-keymapwy) |
 | Match guards, nested patterns, `if let`, `while let`, conditional expressions, and value-producing blocks | [Sums and matching](wasm-sums.md), [value-producing blocks](wasm-choose.md) |
 | `Result` and `Option`, refutable `let`, and propagation with `?` | [Results](wasm-results.md), [matching](wasm-sums.md), [propagation fixture](../tests/fixtures/try/chain.wy) |
-| Ranges, `for`, `Iterator`, `Walk` and `WalkMut`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md), [iterator fixtures](../tests/fixtures/iterators/) |
-| `map` and `filter` over any `Iterator` (`import iter`). `map`'s function gives no reference; `filter`'s items are copied values, `filter_owned`'s owners with `Discard`; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
+| Ranges, `for`, `Iterator`, `LendingIterator`, `Walk` and `WalkMut`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md), [iterator fixtures](../tests/fixtures/iterators/) |
+| `map` and `filter` over any `Iterator` (`import iter`). `map`'s function may give a reference; `filter`'s items are copied values, `filter_owned`'s owners with `Discard`; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
 | Moves, `Discard`, `using`, owner records (one that also borrows keeps its loans to its disposal), exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
-| Shared and unique references, loan lifetimes, result borrowing (`borrows from p`, `borrows Variant from p`, `borrows from past p`), owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
+| Shared and unique references, references to values that hold references at any depth (`&'a Node<'a>`, `Option<&'a Node<'a>>` fields, writes through them), lifetimes (`'a`, `'static`, `'a: 'b`, `T: 'a`, `for<'a>`, elision), result borrowing by variant, owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
+| Values made in place and never moved (`impl !Move`, `T: ?Move`, `memory.try_box_with`, `memory.address`) | [Values that never move](wasm-references.md#values-that-never-move-move), [the wait queue](wasm-scheduler-waiters.md), [fixtures](../tests/fixtures/immovable/) |
+| Records whose fields borrow a sibling's heap contents (`'self.field`), and `StableDeref` | [Self-borrowing records](wasm-references.md#a-record-that-borrows-its-own-field), [`StableDeref`](library-stable-deref.md), [fixtures](../tests/fixtures/self-reference/) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
+| Pools of values reached by storable, branded ids with 32-bit generations (`import pool`: `Pool<G, T>`, `Id<G>`) | [Pools](library-pool.md), [pool fixtures](../tests/fixtures/pool/) |
+| Arenas: values lent `&mut` through `&arena`, disposed of together (`import arena`: `Arena<T>`) | [Arenas](library-arena.md), [arena fixtures](../tests/fixtures/arena/) |
+| One aliased structure changed through a single branded token (`import ghost`: `GhostToken<G>`, `GhostCell<G, T>`, `borrow_mut2`) | [GhostToken and GhostCell](library-ghost.md), [ghost fixtures](../tests/fixtures/ghost/) |
 | Pointer storage, initialization, and bulk slice copies and fills | [Storage](#typed-storage-and-links), [proved allocation operations](wasm-proof-memory.md), [slice operations](design-slices.md#operations-built) |
 | Heap boxes, weak links, and proofs of linked-list membership | [Linked storage](wasm-linked-storage.md) |
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |
@@ -548,7 +627,8 @@ Not built yet, each refused with a message that says what to write instead:
 
 | Not yet | Write |
 |---|---|
-| A sum that holds a reference behind `&`, or in a record, tuple, `Vec`, closure or generator | `match` on it and keep what it holds |
+| A reference, or a value that holds one, in an array | a `Vec`, or a tuple |
+| A reference to a reference (`&&T`, `&mut &T`) | a reference to a record that holds the inner one |
 | An adapter over an adapter whose closure holds a capability | step the inner one where it is made |
 
 A proved function cannot yet take or hold a record that holds a reference (a `Span`):

@@ -1,11 +1,11 @@
-// `next` of a sequence that owns its items: `borrows Some from self` lets the item point into what the
+// `next` of a sequence that owns its items: the item's lifetime, `self`'s, lets it point into what the
 // `&mut` receiver points at, and a caller keeps the receiver lent, uniquely, while the item is in use.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -44,15 +44,14 @@ fn look(p: Peek) -> U64:
             return 999
 
 trait Steps:
-    type Item: Borrowed
-    fn next(self: &mut Self) -> Option<Self.Item>
+    type Item<'s> where Self: 's
+    fn next<'s>(self: &'s mut Self) -> Option<Self.Item<'s>>
 type Owned:
     v: Vec<U64>
     at: U64
 impl Steps for Owned:
-    type Item = &U64
-    fn next(self: &mut Owned) -> Option<&U64>:
-        borrows Some from self
+    type Item<'s> = &'s U64
+    fn next<'s>(self: &'s mut Owned) -> Option<&'s U64>:
         match self.v.at(self.at):
             Ok(n):
                 self.at += 1

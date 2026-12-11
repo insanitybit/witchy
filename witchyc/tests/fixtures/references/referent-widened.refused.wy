@@ -1,0 +1,20 @@
+// A result `&'r T` is read through for only what `T` names: here `'b`. Returning `x`, whose
+// referent holds `'c`, would let `main` read `v`'s cell as `d`'s after `v` is closed.
+import console
+import vec
+
+type Slot<T>:
+    x: T
+
+fn widen<'r, 'b, 'c>(x: &'r Slot<&'c U64>, y: &'b U64) -> &'r Slot<&'b U64>:
+    return x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let d: U64 = 7
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 40)
+    let s: Slot<&U64> = Slot(&v[0])
+    let p = widen(&s, &d)
+    let q = (*p).x
+    v.close()
+    console.print_int(*q)

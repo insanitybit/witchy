@@ -1,0 +1,37 @@
+// A value made through a bound carries what it is made of: `make` gives a `Holder` of the
+// `&'a U64` it is given, and `go` an `&U64` of the `Holder`.
+import console
+import vec
+
+type Holder<'z>:
+    r: &'z U64
+
+trait FromRef<X>:
+    fn from_ref(r: X) -> Self
+
+impl<'a> FromRef<&'a U64> for Holder<'a>:
+    fn from_ref(r: &'a U64) -> Holder<'a>:
+        return Holder(r)
+
+trait Conv<R>:
+    fn conv(self: Self) -> R
+
+impl<'a> Conv<&'a U64> for Holder<'a>:
+    fn conv(self: Holder<'a>) -> &'a U64:
+        return self.r
+
+// A `T` made from what a parameter borrows, at the lifetime the bound names.
+fn make<'a, T: FromRef<&'a U64>>(x: &'a U64) -> T:
+    return T.from_ref(x)
+
+// An `R` made from a `T`: it carries what `x` does.
+fn go<T: Conv<R>, R>(x: T) -> R:
+    return x.conv()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let _ = numbers.push_mut(&allocator, 41)
+    let h: Holder = make(numbers.cell(0))
+    let r = go(h)
+    console.print_int(*r)
+    numbers.close()

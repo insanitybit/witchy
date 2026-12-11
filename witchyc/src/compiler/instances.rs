@@ -90,17 +90,22 @@ impl Builder {
         for (at,(parameter,t)) in self.functions[definition.0 as usize].type_parameters.iter().zip(&arguments).enumerate(){
             if !self.types.concrete(*t){return Err(error("unbound function type parameter has no concrete layout"));}
             let any=matches!(parameter.family,ParameterFamily::AnyStorage);
+            // A `!Move` type for a parameter that says `?Move` (checked where it is called).
+            if self.types.immovable_type(*t)&&self.types.unmoved_param(definition,at as u32){continue;}
+            // Any type parameter may be given a reference or a value that holds one; one bounded
+            // `'static` is given only values that borrow nothing, which the call's loans show
+            // (lifetimes.rs `statics`), so a text literal is one. Work to run once that is
+            // bounded `'static` holds no reference at all: a task keeps it past every frame.
             // As in check.rs: a function type's parameter, or `Self` of a call trait's `call`.
-            // As in check.rs: never the result `R`, the last.
-            if parameter.work{self.types.work_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?;continue;}
+            if parameter.work{self.types.work_argument(*t,any,self.types.may_borrow(parameter.ty))?;continue;}
             let callable=parameter.name.starts_with("#F")||(call_trait&&at+1<count);
             // As in check.rs: an associated type.
-            if !callable&&parameter.name.contains('.'){self.types.associated_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?;continue;}
+            if !callable&&parameter.name.contains('.'){self.types.associated_argument(*t,any,true)?;continue;}
             let (params,result)=(self.functions[definition.0 as usize].params.clone(),self.functions[definition.0 as usize].result);
             if !callable&&any&&self.types.unsized_str(*t)&&self.types.only_lent(&params,result,definition,at as u32){continue;}
-            if !callable&&any&&parameter.calls&&self.types.authority_in(*t,0){self.types.held_call_argument(*t,self.types.borrowed_parameter(parameter.ty))?;continue;}
+            if !callable&&any&&parameter.calls&&self.types.authority_in(*t,0){self.types.held_call_argument(*t,self.types.may_borrow(parameter.ty))?;continue;}
             if call_trait&&at>0&&at+1<count&&name.starts_with("WitchyFn"){self.types.call_argument(*t,any)?}
-            else if callable{self.types.callable_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}else{self.types.function_argument(*t,any,self.types.borrowed_parameter(parameter.ty))?}
+            else if callable{self.types.callable_argument(*t,any,self.types.may_borrow(parameter.ty))?}else{self.types.function_argument(*t,any,true)?}
         }
         // A `nosuspend` type parameter is given only a type whose methods never pause, however
         // this instance was reached (through a trait, from code that names no impl).
@@ -246,7 +251,7 @@ impl Builder {
                 // record it would make of a value no record holds), at the nearest call written in
                 // code that is not generic. A limit of the whole program has no call.
                 let placed=|mut refusal:Diagnostic|{
-                    let given=refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE||refusal.message==super::semantic_types::REFERENCE_TO_SUM;
+                    let given=refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE;
                     let here=if given{gave}else{args.is_empty()&&!refusal.message.starts_with("the program needs")};
                     if here&&refusal.span==(0..0){if given||refusal.message.contains(super::effects::NEVER_PAUSES){refusal.code="W0401";}refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal};
                 let instance=self.register(call.definition,call.substitutions.clone()).map_err(placed)?;call.instance=Some(instance);
@@ -331,16 +336,6 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let reached=b.pending.len();b.limit=usize::MAX;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
     b.types.validate_reference_storage()?;
-    // Nothing points at a sum that holds a reference: every type of an instance came through
-    // `substitute`, which refuses it; read again here so that no other way in is trusted.
-    for instance in &b.pending {
-        let Some(function)=instance.body.as_ref() else { continue };
-        for t in function.locals.iter().map(|local|local.ty).chain(function.params.iter().copied()).chain(std::iter::once(function.result)) {
-            if let Ty::Borrow{pointee,..}=t&&matches!(pointee.ty(),Ty::Sum(_))&&b.types.lends(pointee.ty()) {
-                return Err(Diagnostic::new("W0401",function.span.0..function.span.1,super::semantic_types::REFERENCE_TO_SUM));
-            }
-        }
-    }
     b.types.validate_brand_values(b.pending.iter().filter_map(|instance| instance.body.as_ref()).flat_map(|function| {
         function.locals.iter().map(|local| local.ty).chain(std::iter::once(function.result))
     }))?;

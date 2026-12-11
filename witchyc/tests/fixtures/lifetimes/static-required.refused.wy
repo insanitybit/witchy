@@ -1,0 +1,16 @@
+// Refused: a parameter of lifetime `'static` keeps what it is given for as long as the program
+// runs, and a reference into a local String lives only as long as the String.
+import console
+import string
+
+fn keep(text: &'static str) -> &'static str:
+    return text
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut held = made
+    let _ = held.push_text(&allocator, "abc")
+    let kept = keep(held.as_str())
+    console.line(kept)
+    held.close()

@@ -1,0 +1,1 @@
+lifetime may not live long enough: this returns a value borrowed from `input` (`'a`), where the signature's result names no lifetime this could be: name `'a` in the result where this is returned, and a caller keeps it lent while the result is in use

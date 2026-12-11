@@ -1,0 +1,13 @@
+// A `!Move` value is never passed by value: a parameter of its type is refused.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn show(node: Node) -> U64:
+    return node.mark
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    console.print_int(show(a))

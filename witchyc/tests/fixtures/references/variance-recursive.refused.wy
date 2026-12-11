@@ -1,0 +1,66 @@
+// Refused: a recursive record (`next: Option<&'a Rec<'a, G>>`) holding a `&GhostCell` and a
+// value: variance read to a fixed point through the recursion (found probing variance, 2026-12-11).
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+type Rec<'a, G>:
+    c: &'a GhostCell<G, O<'a>>
+    next: Option<&'a Rec<'a, G>>
+    x: &'a V<'a>
+
+fn put<'a, G: Brand>(r: &Rec<'a, G>, t: &mut GhostToken<G>):
+    match (*r).next:
+        Some(n):
+            put(n, t)
+        None:
+            let c = (*r).c
+            let m = c.borrow_mut(t)
+            *m = O(Some((*r).x))
+
+fn go<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let v = V(&x)
+    let cell: GhostCell<G, O> = GhostCell.new(token, O(Some(&v)))
+    if true:
+        let v1 = fill(allocator, 50)
+        let u = V(&v1[1])
+        let e = Rec(&cell, None, &u)
+        let l = Rec(&cell, Some(&e), &u)
+        put(&l, token)
+        v1.close()
+    junk(allocator)
+    let p = cell.borrow(token)
+    match p.o:
+        Some(w):
+            let r = w.r
+            console.print_int(*r)
+        None:
+            console.print_int(0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        go(&console, &allocator, &mut token)

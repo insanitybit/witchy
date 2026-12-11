@@ -1,0 +1,28 @@
+// Four cells in token mode (OWNERSHIP-DESIGN §5). One cell's token is split out, the cell
+// initialized through it, read through a reference whose lifetime is the token's loan, written
+// through a unique one, taken back out, and the range rejoined and released in token mode.
+import console
+
+fn round_trip(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures result == 9
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 4)
+    let Ok(owner) = allocation else Err(code):
+        return 9
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, one, after) = memory.cell(cells, 2)
+    let at = memory.wrapping_add(raw, 2)
+    memory.init(at, &mut one, 7)
+    let seen: &U64 = memory.borrow(at, &one)
+    console.print_int(*seen)
+    let changed: &mut U64 = memory.borrow_mut(at, &mut one)
+    *changed = *changed + 1
+    let taken = memory.take(at, &mut one)
+    console.print_int(taken)
+    let joined = memory.unsplit(before, one, after)
+    let back = memory.from_parts(raw, whole, joined)
+    let (base, all, empty) = memory.into_parts(back)
+    memory.release(base, all, empty, 4)
+    return 9
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(round_trip(&console, &allocator))

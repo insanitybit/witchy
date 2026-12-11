@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -49,10 +49,10 @@ impl Mk for Peek:
     fn mk(v: &Vec<U64>) -> Peek:
         return Peek(v, 0)
 
-fn idm<T: Borrowed>(p: &mut T) -> &mut T:
+fn idm<T>(p: &mut T) -> &mut T:
     return p
 
-fn bad<T: Borrowed + Mk + Step>(allocator: &Allocator, w: T) -> U64:
+fn bad<T: Mk + Step>(allocator: &Allocator, w: T) -> U64:
     let mut local = filled(allocator, 5)
     let mut t: T = T.mk(&local)
     let r = idm(&mut t)

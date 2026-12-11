@@ -1,0 +1,88 @@
+; GhostCell result lifetimes (OWNERSHIP-DESIGN §6): every result's lifetime bounds both the
+; token's loan and the cell's. A long-lived token with a short-lived cell is refused through
+; `borrow`, `borrow_mut` and `borrow_mut2`.
+(struct GhostToken (brand int))
+(struct GhostCell (value int))
+(struct Two (lt t) (a (&mut t int)) (b (&mut t int)))
+
+(extern cell_borrow (lt a) (params (c (& a GhostCell)) (token (& a GhostToken))) (result (& a int)))
+(extern cell_borrow_mut (lt a) (params (c (& a GhostCell)) (token (&mut a GhostToken))) (result (&mut a int)))
+(extern borrow_mut2 (lt t) (params (token (&mut t GhostToken)) (a (& t GhostCell)) (b (& t GhostCell)))
+  (result (Two t)))
+
+; Both cells and the token live as long as the results: accepted.
+(fn both_live (params) (result int)
+  (locals (token GhostToken) (c1 GhostCell) (c2 GhostCell) (rt (&mut a GhostToken))
+          (r1 (& b GhostCell)) (r2 (& c GhostCell)) (two (Two d)) (x (&mut e int)) (y (&mut f int)))
+  (body
+    (let token (con GhostToken 0))
+    (let c1 (con GhostCell 1))
+    (let c2 (con GhostCell 2))
+    (let rt (&mut token))
+    (let r1 (& c1))
+    (let r2 (& c2))
+    (let two (call borrow_mut2 (move rt) (copy r1) (copy r2)))
+    (match two
+      (Two (x y)
+        (<- (* x) 10)
+        (<- (* y) 20)))
+    (return 0)))
+
+; The cell's scope ends while the result is still used: refused, through each of the three.
+(fn short_cell_borrow (params) (result int)
+  (locals (token GhostToken) (c GhostCell) (rt (& a GhostToken)) (rc (& b GhostCell)) (r (& c int)) (v int))
+  (body
+    (let token (con GhostToken 0))
+    (let c (con GhostCell 1))
+    (let rt (& token))
+    (let rc (& c))
+    (let r (call cell_borrow (copy rc) (copy rt)))
+    (end c)
+    (let v (copy (* r)))
+    (return (copy v))))
+
+(fn short_cell_borrow_mut (params) (result int)
+  (locals (token GhostToken) (c GhostCell) (rt (&mut a GhostToken)) (rc (& b GhostCell)) (r (&mut c int)))
+  (body
+    (let token (con GhostToken 0))
+    (let c (con GhostCell 1))
+    (let rt (&mut token))
+    (let rc (& c))
+    (let r (call cell_borrow_mut (copy rc) (move rt)))
+    (end c)
+    (<- (* r) 5)
+    (return 0)))
+
+(fn short_cell_borrow_mut2 (params) (result int)
+  (locals (token GhostToken) (c1 GhostCell) (c2 GhostCell) (rt (&mut a GhostToken))
+          (r1 (& b GhostCell)) (r2 (& c GhostCell)) (two (Two d)) (x (&mut e int)) (y (&mut f int)))
+  (body
+    (let token (con GhostToken 0))
+    (let c1 (con GhostCell 1))
+    (let c2 (con GhostCell 2))
+    (let rt (&mut token))
+    (let r1 (& c1))
+    (let r2 (& c2))
+    (let two (call borrow_mut2 (move rt) (copy r1) (copy r2)))
+    (end c2)
+    (match two
+      (Two (x y) (<- (* x) 10)))
+    (return 0)))
+
+; While the two results are live the token cannot be lent again.
+(fn token_twice (params) (result int)
+  (locals (token GhostToken) (c1 GhostCell) (c2 GhostCell) (rt (&mut a GhostToken))
+          (r1 (& b GhostCell)) (r2 (& c GhostCell)) (two (Two d)) (rt2 (&mut g GhostToken))
+          (x (&mut e int)) (y (&mut f int)))
+  (body
+    (let token (con GhostToken 0))
+    (let c1 (con GhostCell 1))
+    (let c2 (con GhostCell 2))
+    (let rt (&mut token))
+    (let r1 (& c1))
+    (let r2 (& c2))
+    (let two (call borrow_mut2 (move rt) (copy r1) (copy r2)))
+    (let rt2 (&mut token))
+    (match two
+      (Two (x y) (<- (* x) 10)))
+    (return 0)))

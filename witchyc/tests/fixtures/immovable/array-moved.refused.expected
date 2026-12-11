@@ -1,0 +1,1 @@
+`Node` is `!Move`: an array's elements move with it and are copied in and out of it; hold each in a `let`, a field of a `!Move` record or a `Box`

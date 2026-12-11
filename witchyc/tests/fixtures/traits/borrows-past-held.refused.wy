@@ -25,17 +25,16 @@ fn first(o: &Own) -> &U64:
             return &o.zero
 
 trait Source:
-    type Item: Borrowed
-    fn pull(self: &mut Self) -> Option<Self.Item>:
-        borrows Some from past self
+    type Item
+    fn pull<'s>(self: &'s mut Self) -> Option<Self.Item>
 
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
 
-impl Source for Cells:
-    type Item = &U64
-    fn pull(self: &mut Cells) -> Option<&U64>:
+impl<'a> Source for Cells<'a>:
+    type Item = &'a U64
+    fn pull(self: &mut Cells<'a>) -> Option<&'a U64>:
         let v = (*self).v
         match v.at((*self).at):
             Ok(n):
@@ -44,7 +43,7 @@ impl Source for Cells:
             Err(e):
                 return None
 
-fn second<S: Borrowed + Source>(source: S) -> Option<S.Item>:
+fn second<S: Source>(source: S) -> Option<S.Item>:
     let mut held = source
     let a = held.pull()
     return held.pull()

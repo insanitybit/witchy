@@ -1,0 +1,12 @@
+// Two cells lent `&mut` at once need `borrow_mut2`: `borrow_mut` lends the token `&mut` each time.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = GhostCell.new(&token, 1)
+        let b = GhostCell.new(&token, 2)
+        let x = a.borrow_mut(&mut token)
+        let y = b.borrow_mut(&mut token)
+        *x = 3
+        *y = 4

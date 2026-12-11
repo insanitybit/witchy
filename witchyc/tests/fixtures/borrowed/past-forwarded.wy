@@ -16,14 +16,13 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
     return items
 
 // A view over a Vec with a cursor of its own.
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
     zero: U64
 
 impl Cells:
-    fn step(self: &mut Cells) -> Option<&U64>:
-        borrows Some from past self
+    fn step<'s>(self: &mut Cells<'s>) -> Option<&'s U64>:
         let v = (*self).v
         match v.at((*self).at):
             Ok(n):
@@ -32,12 +31,11 @@ impl Cells:
             Err(e):
                 return None
 
-type Pair:
-    inner: Cells
+type Pair<'a>:
+    inner: Cells<'a>
     count: U64
 
-fn step(p: &mut Pair) -> Option<&U64>:
-    borrows Some from past p
+fn step<'p>(p: &mut Pair<'p>) -> Option<&'p U64>:
     (*p).count += 1
     return (*p).inner.step()
 

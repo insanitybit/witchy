@@ -1,0 +1,19 @@
+// A callable's result may hold a reference: with no reference argument, the elided lifetime
+// is the one its value holds (`Keep<'a, T>`'s), with type parameters of the impl's own.
+import console
+
+fn apply<F: fn(U64) -> &U64>(f: &F) -> U64:
+    let got = f(1)
+    return *got
+
+type Keep<'a, T>:
+    held: &'a T
+
+impl<T: Any> fn(U64) -> &T for Keep<T>:
+    fn call(self: &Keep<T>, a0: U64) -> &T:
+        return (*self).held
+
+fn main(console: Console<Write>):
+    let n: U64 = 9
+    let keep = Keep(&n)
+    console.print_int(apply(&keep))

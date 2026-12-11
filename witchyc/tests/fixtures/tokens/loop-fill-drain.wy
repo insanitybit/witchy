@@ -1,0 +1,68 @@
+// A loop that initializes every cell of a range, and one that takes every value out again
+// (OWNERSHIP-DESIGN §5): each pass splits one cell off the empty part, fills or empties it, and
+// rejoins it to the other part, reassigning both token locals; the invariants state the parts.
+import console
+
+fn fill(raw: *mut U64, cells: PointsToRange<U64>, n: U64) -> PointsToRange<U64>:
+    requires n <= 1000
+    requires memory.token_id(cells) == memory.box_id(raw) && memory.raw_index(raw) == 0
+    requires memory.token_start(cells) == 0 && memory.token_len(cells) == n && memory.token_full(cells) == 0
+    ensures memory.token_id(result) == old(memory.box_id(raw))
+    ensures memory.token_start(result) == 0 && memory.token_len(result) == n && memory.token_full(result) == n
+    let mut (done, rest) = memory.split(cells, 0)
+    let mut i: U64 = 0
+    while i < n:
+        invariant i <= n
+        invariant memory.token_id(done) == old(memory.box_id(raw)) && memory.token_id(rest) == old(memory.box_id(raw))
+        invariant memory.token_start(done) == 0 && memory.token_len(done) == i && memory.token_full(done) == i
+        invariant memory.token_start(rest) == i && memory.token_len(rest) == n - i && memory.token_full(rest) == 0
+        let mut (gap, cell, after) = memory.cell(rest, 0)
+        let at = memory.wrapping_add(raw, i)
+        memory.init(at, &mut cell, i * 2)
+        let (empty, tail) = memory.split(after, 0)
+        let grown = memory.join(done, gap)
+        done = memory.unsplit(grown, cell, empty)
+        rest = tail
+        i += 1
+    return memory.join(done, rest)
+
+fn drain(raw: *mut U64, cells: PointsToRange<U64>, n: U64) -> (U64, PointsToRange<U64>):
+    requires n <= 1000
+    requires memory.token_id(cells) == memory.box_id(raw) && memory.raw_index(raw) == 0
+    requires memory.token_start(cells) == 0 && memory.token_len(cells) == n && memory.token_full(cells) == n
+    ensures memory.token_id(result.1) == old(memory.box_id(raw))
+    ensures memory.token_start(result.1) == 0 && memory.token_len(result.1) == n && memory.token_full(result.1) == 0
+    let mut (left, todo) = memory.split(cells, 0)
+    let mut total: U64 = 0
+    let mut j: U64 = 0
+    while j < n:
+        invariant j <= n
+        invariant total <= j * 1000
+        invariant memory.token_id(left) == old(memory.box_id(raw)) && memory.token_id(todo) == old(memory.box_id(raw))
+        invariant memory.token_start(left) == 0 && memory.token_len(left) == j && memory.token_full(left) == 0
+        invariant memory.token_start(todo) == j && memory.token_len(todo) == n - j && memory.token_full(todo) == n - j
+        let mut (gap, cell, after) = memory.cell(todo, 0)
+        let at = memory.wrapping_add(raw, j)
+        let v = memory.take(at, &mut cell)
+        total = total + v % 1000
+        let (empty, tail) = memory.split(after, 0)
+        let grown = memory.join(left, gap)
+        left = memory.unsplit(grown, cell, empty)
+        todo = tail
+        j += 1
+    return (total, memory.join(left, todo))
+
+fn go(console: &Console<Write>, allocator: &Allocator, n: U64) -> U64:
+    requires n <= 1000
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, n)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let full = fill(raw, cells, n)
+    let (total, empty) = drain(raw, full, n)
+    memory.release(raw, whole, empty, n)
+    return total
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator, 4))

@@ -11,7 +11,7 @@ import scheduler
 import task_group
 
 fn wait_forever(own: Allocator) -> U64 suspends:
-    while pause_for(signal_entry(4242)) != CANCELLED:
+    while wait(4242) != CANCELLED:
         report(0)
     report(1)
     return 1
@@ -62,7 +62,7 @@ fn quick(own: Allocator) suspends:
         return
 
 fn idle(own: Allocator) suspends:
-    while pause_for(signal_entry(4243)) != CANCELLED:
+    while wait(4243) != CANCELLED:
         report(0)
     report(1000)
 

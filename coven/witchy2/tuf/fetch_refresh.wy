@@ -14,8 +14,8 @@ import span
 import string
 import text
 
-pub type MetadataWindow:
-    floor: RootFloor
+pub type MetadataWindow<'a>:
+    floor: RootFloor<'a>
     root_version: U64
     retired_at: U64
 
@@ -92,7 +92,7 @@ fn compare_timestamp_floor(timestamp: &Metadata, raw: &String, stored: Span, win
         return Err(1)
     return Ok(())
 
-fn applicable_timestamp(stored: Span, window: MetadataWindow) -> Result<Span, U64>:
+fn applicable_timestamp<'a>(stored: Span<'a>, window: MetadataWindow<'a>) -> Result<Span<'a>, U64>:
     let empty = stored.part(0, 0)
     let floor = window.floor
     if stored.is_empty():

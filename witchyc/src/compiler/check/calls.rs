@@ -34,9 +34,9 @@ impl Checker<'_> {
             // `memory.exchange(&mut a, &mut b)`: the one way to put a new owner where a `&mut` reference
             // points, since both places hold a value before and after. It needs no heap.
             a::Expression::Field(receiver, method)
-                if method == "exchange" && matches!(&receiver.kind, a::Expression::Name(name) if name == "memory")
+                if method == "exchange" && matches!(&receiver.kind, a::Expression::Name(name) if name == "memory"
                     && !self.scope.contains_key("memory") && !self.signatures.contains_key("memory")
-                    && !self.layouts.has_record("memory") => {
+                    && !self.layouts.has_record("memory") || name == crate::parser::generator::MEMORY) => {
                 let [left, right] = args else { return Err(error("memory.exchange takes two `&mut` references")); };
                 if self.modelled() && self.record_proof.is_none() { return Err(error("this memory proof model does not support `memory.exchange`")); }
                 let mut places = Vec::new();
@@ -47,10 +47,15 @@ impl Checker<'_> {
                         _ => return Err(error("memory.exchange takes two `&mut` references")),
                     };
                     if !place.mutable { return Err(error("memory.exchange needs two values that can change: a `let mut`, or what a `&mut` reference points at")); }
+                    if self.layouts.any_immovable() && self.layouts.immovable_type(place.ty) { return Err(self.immovable_assigned(place.ty)); }
                     // The same authority as an assignment to the place: a field of a sealed or
                     // invariant-bearing type is written only where its type allows, and nothing is lent.
                     self.unsealed_write(&place, false)?;
-                    self.access(place.identity, true)?;
+                    // A field is written beside loans of the value's other fields, as an
+                    // assignment writes it (`&(*self).keep` beside `(*self).kept`, review of the
+                    // generator lowering); the whole value, or a field it is part of, still conflicts.
+                    let id = self.loan_id(&place);
+                    self.access(id, true)?;
                     self.available(&place)?;
                     places.push(place);
                 }
@@ -60,14 +65,21 @@ impl Checker<'_> {
                     .map(|pair| match pair { (Projection::Field { ordinal: one }, Projection::Field { ordinal: other }) => Some(one != other), _ => None })
                     .find(|step| *step != Some(false)) == Some(Some(true));
                 if !(places[0].identity == places[1].identity && parted) {
-                    let saved = (self.loans.clone(), self.carried.len());
-                    let both = self.loan(places[0].identity, true).and_then(|()| self.loan(places[1].identity, true));
+                    let saved = (self.lent(), self.carried.len());
+                    // Each is lent as `&mut place` lends it: the field path, so a loan of
+                    // another field of the same value stays (`&(*self).keep` beside
+                    // `&mut (*self).kept`, review of the generator lowering).
+                    let (one, other) = (self.loan_id(&places[0]), self.loan_id(&places[1]));
+                    let both = self.loan(one, true).and_then(|()| self.loan(other, true));
                     self.unlend(saved);
                     both?;
                 }
                 let (right, left) = (places.pop().expect("two places"), places.pop().expect("two places"));
                 if left.ty != right.ty { return Err(error("memory.exchange takes two values of one type")); }
                 if self.layouts.lends(left.ty) { return Err(error("memory.exchange takes storable values, not values that hold a reference")); }
+                // A token is never written in place, through a reference or not: it is moved to
+                // the operation that consumes it (OWNERSHIP-DESIGN §5).
+                if self.layouts.holds_token(left.ty) { return Err(error("a permission token is not exchanged in place: it is moved, and only a token operation consumes it")); }
                 (Ty::Unit, Value::Exchange(left, right))
             }
             a::Expression::Name(name) if matches!(name.as_str(), "Ok" | "Err")
@@ -76,7 +88,9 @@ impl Checker<'_> {
                 let arms = self.layouts.result_sum(ty).ok_or_else(|| error("Result constructor requires a Result context"))?.arms.clone();
                 let [payload] = args else { return Err(error("Result constructor requires one payload")); };
                 let arm = u8::from(name == "Err");
+                let mark = self.carried.len();
                 let payload = self.expect(payload, arms[arm as usize])?;
+                if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }
             a::Expression::Name(_) | a::Expression::Field(..) if let Some(named) = self.constructor(callee) => {
@@ -93,7 +107,17 @@ impl Checker<'_> {
                         &together
                     }
                 };
+                let mark = self.carried.len();
                 let payload = self.expect(payload, payload_ty)?;
+                if args.len() == 1 && let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
+                // A sum with several lifetime parameters: the payload's loans are at the
+                // positions the variant's declared type names (§4.1).
+                if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && let Some(part) = table.parts.get(arm as usize) {
+                    let loans = self.carried[mark..].to_vec();
+                    let named = if part.named.is_empty() { (0..table.count).collect() } else { part.named.clone() };
+                    let positions = (0..table.count).map(|k| if named.contains(&k) { loans.clone() } else { Vec::new() }).collect();
+                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None }));
+                }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }
             a::Expression::Name(name)
@@ -120,11 +144,38 @@ impl Checker<'_> {
                     return Err(error(format!("record constructor arity mismatch: `{}` has {} field{}, and {} {} given",
                         name.split('@').next().unwrap_or(name), fields.len(), if fields.len() == 1 { "" } else { "s" }, args.len(), if args.len() == 1 { "is" } else { "are" })));
                 }
+                let standing = !self.layouts.standing(ty).is_empty();
+                if standing { self.standing_literal(ty, args)?; }
+                let mark = self.carried.len();
+                let mut each: Vec<(Vec<u32>, Option<Vec<Vec<u32>>>)> = Vec::new();
                 let values = args
                     .iter()
                     .zip(fields)
-                    .map(|(arg, field)| self.expect(arg, field.ty))
+                    .map(|(arg, field)| {
+                        let before = self.carried.len();
+                        self.parted = None;
+                        let value = self.expect(arg, field.ty)?;
+                        let inner = match self.parted.take() { Some((at, held)) if at == arg.span && same_loans(&held.loans, &self.carried[before..]) => held.positions, _ => None };
+                        each.push((self.carried[before..].to_vec(), inner));
+                        Ok(value)
+                    })
                     .collect::<Result<Vec<_>>>()?;
+                if standing { self.standing_values(ty, args, &each.iter().map(|(loans, _)| loans.clone()).collect::<Vec<_>>())?; }
+                if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each.iter().map(|(loans, _)| loans.clone()).collect())); }
+                // A type with several lifetime parameters: each field's loans are at the
+                // positions its declared type names (§4.1).
+                if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && table.parts.len() == each.len() {
+                    let mut positions: Vec<Vec<u32>> = vec![Vec::new(); table.count];
+                    for ((loans, inner), part) in each.iter().zip(&table.parts) {
+                        match (inner, &part.inner) {
+                            (Some(inner), Some(map)) if inner.len() == map.len() => for (loans, outer) in inner.iter().zip(map) { for k in outer { positions[*k].extend(loans.iter().copied()); } },
+                            _ => for k in &part.named { positions[*k].extend(loans.iter().copied()); },
+                        }
+                    }
+                    let loans = self.carried[mark..].to_vec();
+                    for loan in &loans { if !positions.iter().any(|p| p.contains(loan)) { for p in &mut positions { p.push(*loan); } } }
+                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None }));
+                }
                 (ty, Value::Aggregate(values))
             }
             a::Expression::Name(name)
@@ -157,10 +208,10 @@ impl Checker<'_> {
                 let Ty::Slice(id) = self.layouts.slice_of(element)? else { unreachable!() };
                 (Ty::Borrow { mutable, pointee: Pointee::Slice(id) }, Value::SliceOf(place, length))
             }
-            a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") && matches!(self.hint(receiver).or_else(|| self.call_hint(receiver)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) => {
+            a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "split_at" | "split_at_mut" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") && matches!(self.hint(receiver).or_else(|| self.call_hint(receiver)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) => {
                 // As for a call: a result that holds no reference (`len`, `s[i]`) ends the loan
                 // reading the slice took, so `s[0] + s[1]` reads a unique slice twice.
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
+                let (saved, mark) = (self.lent(), self.carried.len());
                 let slice = self.expr(receiver)?;
                 let Ty::Borrow { pointee: Pointee::Slice(id), mutable } = slice.ty else { unreachable!("checked above") };
                 let utf8 = self.layouts.is_str(id);
@@ -197,7 +248,7 @@ impl Checker<'_> {
                     ("at", [index]) => {
                         let index = self.expect(index, Ty::U64)?;
                         let element = self.layouts.slice_element(id);
-                        let pointee = Pointee::from_ty(element).ok_or_else(|| error("a slice's element is storable"))?;
+                        let pointee = Pointee::from_ty(element).ok_or_else(|| error(REFERENCE_ELEMENT))?;
                         let result = self.layouts.result([Ty::Borrow { mutable, pointee }, Ty::U64])?;
                         (result, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Result))
                     }
@@ -207,23 +258,42 @@ impl Checker<'_> {
                     // counter below the length read once: no test.
                     (crate::compiler::iteration::WALK_MUT, [index]) if mutable => {
                         let index = self.expect(index, Ty::U64)?;
-                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error("a slice's element is storable"))?;
+                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error(REFERENCE_ELEMENT))?;
                         (Ty::Borrow { mutable: true, pointee }, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Walk))
                     }
                     (crate::compiler::iteration::WALK, [index]) if !mutable => {
                         let index = self.expect(index, Ty::U64)?;
-                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error("a slice's element is storable"))?;
+                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error(REFERENCE_ELEMENT))?;
                         (Ty::Borrow { mutable: false, pointee }, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Walk))
                     }
                     ("cell", [index]) => {
                         let index = self.expect(index, Ty::U64)?;
-                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error("a slice's element is storable"))?;
+                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error(REFERENCE_ELEMENT))?;
                         (Ty::Borrow { mutable, pointee }, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Trap))
                     }
                     ("part", [from, to]) => {
                         let from = self.expect(from, Ty::U64)?;
                         let to = self.expect(to, Ty::U64)?;
                         (slice.ty, Value::SlicePart(Box::new(slice), Box::new(from), Box::new(to)))
+                    }
+                    // `s.split_at(at)` and `s.split_at_mut(at)`: the elements before `at` and from
+                    // it, as two slices that both hold the slice's loan; `at > len` traps. The
+                    // parts never overlap, so two unique parts are in use together, as two ranges
+                    // split from one are (docs/pointer-memory.md, "Permission tokens").
+                    ("split_at" | "split_at_mut", [at]) => {
+                        if method == "split_at_mut" && !mutable { return Err(error("`split_at_mut` splits a unique slice (`&mut [T]`); a shared one is split with `split_at`")); }
+                        if method == "split_at" && mutable { return Err(error("a unique slice (`&mut [T]`) is split with `split_at_mut`")); }
+                        let named = |e: &Expr| matches!(&e.kind, Value::ReadPlace(p) | Value::Move { place: p, .. }
+                            if !p.pointer && p.projections.iter().all(|step| matches!(step, crate::compiler::logical_place::Projection::Field { .. })));
+                        if !named(&slice) { return Err(error(format!("`{method}` splits a slice that has a name: bind it with `let` first"))); }
+                        let at = self.expect(at, Ty::U64)?;
+                        if !(matches!(at.kind, Value::U64(_)) || named(&at)) { return Err(error(format!("`{method}` takes a position that is a name or a number: bind it with `let` first"))); }
+                        let length = Expr { ty: Ty::U64, kind: Value::SliceLen(Box::new(slice.clone())) };
+                        let zero = Expr { ty: Ty::U64, kind: Value::U64(0) };
+                        let before = Expr { ty: slice.ty, kind: Value::SlicePart(Box::new(slice.clone()), Box::new(zero), Box::new(at.clone())) };
+                        let after = Expr { ty: slice.ty, kind: Value::SlicePart(Box::new(slice.clone()), Box::new(at), Box::new(length)) };
+                        let pair = self.layouts.anonymous(vec![("0".into(), slice.ty), ("1".into(), slice.ty)])?;
+                        (pair, Value::Aggregate(vec![before, after]))
                     }
                     ("part_proved", [from, to]) => {
                         let from = self.expect(from, Ty::U64)?;
@@ -243,7 +313,7 @@ impl Checker<'_> {
                         let source = self.expect(source, Ty::Borrow { mutable: false, pointee: Pointee::Slice(id) })?;
                         (Ty::Unit, Value::SliceCopy(Box::new(slice), Box::new(source)))
                     }
-                    _ => return Err(error("a slice has `len()`, `at(index)`, `cell(index)`, `s[index]`, `part(from, to)` and, a unique one, `copy_from(source)`")),
+                    _ => return Err(error("a slice has `len()`, `at(index)`, `cell(index)`, `s[index]`, `part(from, to)`, `split_at(at)` and, a unique one, `split_at_mut(at)` and `copy_from(source)`")),
                 };
                 self.keep(saved, mark, ty);
                 (ty, value)
@@ -350,7 +420,7 @@ impl Checker<'_> {
                     self.borrowed_place(receiver)?
                 } else { self.place(receiver)? };
                 self.available(&place)?;
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 let lent = self.loan(place.identity, false);
                 self.unlend(saved);
                 lent?;
@@ -370,7 +440,7 @@ impl Checker<'_> {
                 }
                 self.available(&place)?;
                 let [arg] = args else { return Err(error(match method.as_str() { "print_byte" => "print_byte takes one U8", "print_word" => "print_word takes one U64: eight bytes, the lowest first", _ => "print_int takes one U64" })); };
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 self.loan(place.identity, false)?;
                 let value = self.expect(arg, wanted);
                 self.unlend(saved);
@@ -389,7 +459,7 @@ impl Checker<'_> {
                 // (`fn() -> (): serve(socket)`). Its function is the closure record's own
                 // `call_once`, a named non-generic function whose input is the record.
                 if let [allocator, bytes, work] = args {
-                    let saved = (self.loans.clone(), self.carried.len());
+                    let saved = (self.lent(), self.carried.len());
                     let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
                     self.unlend(saved);
                     let allocator = allocator?;
@@ -422,6 +492,9 @@ impl Checker<'_> {
                     if self.layouts.lends(input_ty) || matches!(input_ty, Ty::Borrow { .. }) {
                         return Err(error("a task's input moves into the task, so it holds no references"));
                     }
+                    if let Some(shown) = self.unbounded_parameter(input_ty) {
+                        return Err(error(format!("the parameter type `{shown}` may not live long enough: a task's input moves into the task, which may outlive this call, and a value of `{shown}` may be a reference; bound it `{shown}: 'static`")));
+                    }
                     let ty = self.layouts.result([Ty::Host(crate::compiler::host::Host::Task), input_ty])?;
                     return Ok(Expr { ty, kind: Value::TaskSpawn { allocator: Box::new(allocator), bytes: Box::new(bytes), entry: Box::new(entry) } });
                 }
@@ -438,7 +511,7 @@ impl Checker<'_> {
                 if matches!(&work.kind, a::Expression::Name(name) if self.signatures.get(&self.function_named(name)).is_some_and(|sig| sig.requires)) {
                     return Err(error("a task's function has no `requires`: nothing shows it when the task starts; check the input in the function instead"));
                 }
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
                 self.unlend(saved);
                 let allocator = allocator?;
@@ -454,6 +527,9 @@ impl Checker<'_> {
                 if self.layouts.lends(input_ty) || matches!(input_ty, Ty::Borrow { .. }) {
                     return Err(error("a task's input moves into the task, so it holds no references"));
                 }
+                if let Some(shown) = self.unbounded_parameter(input_ty) {
+                    return Err(error(format!("the parameter type `{shown}` may not live long enough: a task's input moves into the task, which may outlive this call, and a value of `{shown}` may be a reference; bound it `{shown}: 'static`")));
+                }
                 let ty = self.layouts.result([Ty::Host(crate::compiler::host::Host::Task), input_ty])?;
                 (ty, Value::TaskSpawn { allocator: Box::new(allocator), bytes: Box::new(bytes), entry: Box::new(entry) })
             }
@@ -464,7 +540,7 @@ impl Checker<'_> {
                 && !self.scope.contains_key("provider") && !self.signatures.contains_key("provider") && !self.layouts.has_record("provider") => {
                 let Some((op, slices)) = crate::compiler::host::HostOp::public(method) else { return Err(error("unknown public crypto operation: use `import crypto`")) };
                 if args.len() != slices.len() { return Err(error("a public crypto operation takes one slice per input and output")); }
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 let mut given = Vec::new();
                 for (arg, mutable) in args.iter().zip(slices.iter()) {
                     let Ty::Slice(id) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
@@ -489,7 +565,7 @@ impl Checker<'_> {
                 let wanted = match operand { crate::compiler::host::Operand::Slices(slices) => slices.len(), _ => usize::from(matches!(operand, crate::compiler::host::Operand::Given(_) | crate::compiler::host::Operand::Bytes(_) | crate::compiler::host::Operand::Words | crate::compiler::host::Operand::Handle(_))) };
                 if args.len() != wanted { return Err(error("a raw host operation takes one number, slice or handle, or nothing (a signer's `raw_sign`, two slices)")); }
                 let result = match out { Out::Nothing => Ty::Unit, Out::Number => Ty::U64, Out::Handle(h) => Ty::Host(h) };
-                let saved = (self.loans.clone(), self.carried.len());
+                let saved = (self.lent(), self.carried.len());
                 let (receiver_place, receiver_value) = if op.consumes() {
                     if by_reference { return Err(error("this host operation consumes the handle itself")); }
                     let moved = a::Expr { kind: a::Expression::Unary("move", receiver.clone()), span: receiver.span.clone() };
@@ -647,3 +723,7 @@ impl Checker<'_> {
         self.finish_expression(t, kind)
     }
 }
+
+/// A reference into a slice whose elements are references (`&[&U64]`, a `Vec<&U64>`'s): it
+/// would be a `&&U64`, which no type is.
+const REFERENCE_ELEMENT: &str = "this slice's elements are references, and a reference to one would be a reference to a reference, which no type is: read each element by index (`items[i]`, `items.get(i)`), which gives the reference itself, or walk `0..items.len()`";

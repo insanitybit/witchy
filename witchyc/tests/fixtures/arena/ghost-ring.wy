@@ -1,0 +1,61 @@
+// Nodes in an arena that point at each other in a cycle (OWNERSHIP-DESIGN §7, "Cycles"): each
+// node is a `GhostCell` the arena holds, and its link is set after both ends are made, through
+// the brand's token. The ring is walked twice round, then each value is changed through it.
+import console
+import arena
+import ghost
+
+type Node<'a, G> derive(Discard):
+    value: U64
+    next: Option<&'a GhostCell<G, Node<'a, G>>>
+
+fn make<'a, G: Brand>(allocator: &Allocator, token: &GhostToken<G>, nodes: &'a Arena<GhostCell<G, Node<'a, G>>>, value: U64) -> Option<&'a GhostCell<G, Node<'a, G>>>:
+    match nodes.alloc(allocator, GhostCell.new(token, Node(value, None))):
+        Ok(made):
+            return Some(&*made)
+        Err(back):
+            let node = back.into_inner()
+            node.discard()
+            return None
+
+fn link<'a, G: Brand>(token: &mut GhostToken<G>, from: &'a GhostCell<G, Node<'a, G>>, to: &'a GhostCell<G, Node<'a, G>>):
+    let node = from.borrow_mut(token)
+    node.next = Some(to)
+
+fn walk<'a, G: Brand>(console: &Console<Write>, token: &GhostToken<G>, start: &'a GhostCell<G, Node<'a, G>>, steps: U64):
+    let mut at = start
+    for i in 0..steps:
+        let node = at.borrow(token)
+        console.print_int(node.value)
+        match node.next:
+            Some(next):
+                at = next
+            None:
+                return
+
+fn ring<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    using nodes: Arena<GhostCell<G, Node<G>>> = Arena.new():
+        let Some(a) = make(allocator, token, &nodes, 1) else None:
+            return
+        let Some(b) = make(allocator, token, &nodes, 2) else None:
+            return
+        let Some(c) = make(allocator, token, &nodes, 3) else None:
+            return
+        link(token, a, b)
+        link(token, b, c)
+        link(token, c, a)
+        walk(console, token, a, 6)
+        let mut at = a
+        for i in 0..3:
+            let node = at.borrow_mut(token)
+            node.value = node.value * 10
+            match node.next:
+                Some(next):
+                    at = next
+                None:
+                    return
+        walk(console, token, b, 3)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        ring(&console, &allocator, &mut token)

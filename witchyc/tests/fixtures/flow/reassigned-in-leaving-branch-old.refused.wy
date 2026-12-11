@@ -1,0 +1,24 @@
+// Refused: the branch that gives `r` a reference into `w` leaves the function, but the other
+// path goes on with `r` pointing into `v`, which is closed before `r` is read
+import console
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let w = fill(&allocator, 50)
+    let mut r = &v[1]
+    if w.len() == 4:
+        r = &w[1]
+        v.close()
+        console.print_int(*r)
+        w.close()
+        return
+    v.close()
+    console.print_int(*r)
+    w.close()

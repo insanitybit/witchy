@@ -53,19 +53,20 @@ pub(super) fn overlaps(trait_name: &str, earlier: usize) -> String {
 pub(super) const FROM: &str = "From";
 
 /// The trait a bound names: `Equivalent` for `Equivalent<K>`.
-pub(super) fn bound_name(bound: &str) -> &str { bound.split_once('<').map_or(bound, |(name, _)| name) }
+pub(crate) fn bound_name(bound: &str) -> &str { bound.split_once('<').map_or(bound, |(name, _)| name) }
 
 /// `Self` replaced by the implementing type, and a trait's own parameters by its arguments.
 fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
     match ty {
-        a::Type::Named(name, arguments) if arguments.is_empty() && names.contains_key(name) => names[name].clone(),
+        // `Self.Item<'a>` as `Self.Item`: lifetimes are not types.
+        a::Type::Named(name, arguments) if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && names.contains_key(name) => names[name].clone(),
         a::Type::Named(name, arguments) => a::Type::Named(name.clone(), arguments.iter().map(|t| for_type(t, names)).collect()),
-        a::Type::Borrow { mutable, inner } => a::Type::Borrow { mutable: *mutable, inner: Box::new(for_type(inner, names)) },
+        a::Type::Borrow { mutable, inner, lifetime } => a::Type::Borrow { mutable: *mutable, inner: Box::new(for_type(inner, names)), lifetime: lifetime.clone() },
         a::Type::Array { element, length } => a::Type::Array { element: Box::new(for_type(element, names)), length: *length },
         a::Type::Slice(inner) => a::Type::Slice(Box::new(for_type(inner, names))),
         a::Type::Record(fields) => a::Type::Record(fields.iter().map(|(n, t)| (n.clone(), for_type(t, names))).collect()),
         a::Type::Union(variants) => a::Type::Union(variants.iter().map(|(n, t)| (n.clone(), t.as_ref().map(|t| for_type(t, names)))).collect()),
-        a::Type::Unit => a::Type::Unit,
+        a::Type::Unit | a::Type::Lifetime(_) => ty.clone(),
     }
 }
 
@@ -95,7 +96,7 @@ impl Written {
             a::Type::Array { element, .. } => self.read(element, at)?,
             a::Type::Record(fields) => for (_, field) in fields { self.read(field, at)?; },
             a::Type::Union(variants) => for (_, held) in variants { if let Some(held) = held { self.read(held, at)?; } },
-            a::Type::Unit => {}
+            a::Type::Unit | a::Type::Lifetime(_) => {}
         }
         Ok(())
     }
@@ -124,9 +125,10 @@ impl Written {
     }
 }
 
-/// The bounds of the type parameter an associated type becomes: `Borrowed`, where the trait
-/// declares it so. (`Any` is kept beside the bounds.)
-fn kinds(output: &a::AssociatedType) -> Vec<String> { if output.borrowed { vec!["Borrowed".to_string()] } else { Vec::new() } }
+/// The bounds of the type parameter an associated type becomes: a generic associated type
+/// (`type Item<'a>`) is held as a view, its value borrowing what gave it. (`Any` is kept beside
+/// the bounds.)
+fn kinds(output: &a::AssociatedType) -> Vec<String> { if output.lifetimes.is_empty() { Vec::new() } else { vec![crate::compiler::check::LENT.to_string()] } }
 
 /// Whether any bound here may give or bind an associated type.
 fn projects(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
@@ -149,6 +151,13 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
             let (trait_name, arguments, mut bindings) = crate::parser::parse_bound(bound).map_err(|e| Diagnostic::new("W0401", at.clone(), e.message))?;
             for output in &declared.outputs {
                 let bound_to = bindings.iter().position(|(name, _)| *name == output.name).map(|index| bindings.remove(index).1);
+                // A generic associated type (`type Item<'a>`) gives a type per lifetime: bound to
+                // one type parameter, that parameter would stand for every item and borrow from
+                // none of the steps (review of stage 3, `g6`). Rust: E0107.
+                if bound_to.is_some() && !output.lifetimes.is_empty() {
+                    let shown = trait_name.split('@').next().unwrap_or(&trait_name);
+                    return Err(refused(at, format!("missing generics for associated type `{shown}.{}`: it is a generic associated type (`type {}<{}>`), whose type depends on the step that gives it, so a bound cannot bind it to one type: name it where it is used, `{}.{}<'a>`, with the lifetime of the `&'a mut` it is given by", output.name, output.name, output.lifetimes.join(", "), generics[parameter], output.name)));
+                }
                 if bindings.iter().any(|(name, _)| *name == output.name) { return Err(refused(at, format!("a bound binds each associated type once: `{}` is bound twice in `{bound}`", output.name))); }
                 found.push((parameter, trait_name.clone(), arguments.clone(), output, bound_to));
             }
@@ -207,21 +216,6 @@ fn inherit(method: &mut a::Function, wanted: &[a::Function], at: &std::ops::Rang
     // A pure trait method is read by contracts as a value of its receiver: each implementation
     // must be pure too, so two calls on an unchanged receiver agree.
     if signature.pure && !method.pure { return Err(refuse(at, "the trait's method is `pure`: so is every implementation of it (`pure fn`)")); }
-    // What the trait says its method's result borrows from is every implementation's word:
-    // generic callers free the arguments it leaves out, so each body is held to it. The
-    // clauses are the trait's, with each parameter by the name this method gives it.
-    let said = |f: &a::Function| f.borrows.iter().any(|clause| clause.variant != crate::parser::KEEPS);
-    if said(signature) {
-        if said(method) {
-            let clause = method.borrows.iter().find(|clause| clause.variant != crate::parser::KEEPS).map_or(at, |clause| &clause.span);
-            return Err(refuse(clause, "the trait says what this method's result borrows from, for every implementation: write no `borrows` clause here"));
-        }
-        let renamed = |name: &String| signature.parameters.iter().position(|(wanted, _)| wanted == name).and_then(|index| method.parameters.get(index)).map_or_else(|| name.clone(), |(given, _)| given.clone());
-        let taken: Vec<a::Borrows> = signature.borrows.iter().filter(|clause| clause.variant != crate::parser::KEEPS).map(|clause| a::Borrows {
-            variant: clause.variant.clone(), from: clause.from.iter().map(renamed).collect(), past: clause.past.iter().map(renamed).collect(), implied: true, span: at.clone(),
-        }).collect();
-        method.borrows.extend(taken);
-    }
     if signature.requires.is_empty() && signature.ensures.is_empty() { return Ok(()); }
     if signature.parameters.iter().zip(&method.parameters).any(|((wanted, _), (given, _))| wanted != given) {
         return Err(refuse(at, "an implementation of a trait method with a contract names its parameters as the trait does"));
@@ -251,8 +245,8 @@ fn matches_trait(header: &Header, methods: &[(a::Function, std::ops::Range<usize
         // Callers see only the trait's signature, so they could not be asked to establish more.
         if !method.requires.is_empty() { return Err(refuse(at, "an implementation of a trait method cannot add `requires`")); }
         let same = signature.parameters.len() == method.parameters.len()
-            && signature.parameters.iter().zip(&method.parameters).all(|((_, wanted), (_, given))| for_type(wanted, &header.names) == *given)
-            && for_type(&signature.result, &header.names) == method.result;
+            && signature.parameters.iter().zip(&method.parameters).all(|((_, wanted), (_, given))| for_type(wanted, &header.names).erased() == given.erased())
+            && for_type(&signature.result, &header.names).erased() == method.result.erased();
         if !same { return Err(refuse(at, "this method's parameters and result must match the trait's, with `Self` as the implementing type")); }
     }
     if header.declared.methods.iter().any(|m| !methods.iter().any(|(given, _)| given.name == m.name)) { return Err(refuse(span, "an impl of a trait provides every method of the trait")); }
@@ -328,7 +322,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     out.push(a::Declaration::Function(method));
                 }
             }
-            a::Declaration::Impl { mut generics, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
+            a::Declaration::Impl { mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
                 // `impl<K: Eq> Equivalent<K> for K`: a trait for every type that meets the bounds.
                 // Its methods are one generic function per method, under a name no source spells.
@@ -337,7 +331,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 // `impl Show for &str`: a trait whose `Self` is taken by value, for borrowed UTF-8.
                 // Its methods are `&str.name`; `impl Hash for str` (`self: &Self`) gives `str.name`.
                 let no_arguments: Vec<a::Type> = Vec::new();
-                let str_borrow = implements.is_some() && matches!(&target, a::Type::Borrow { mutable: false, inner } if matches!(&**inner, a::Type::Named(n, inner) if n == "str" && inner.is_empty()));
+                let str_borrow = implements.is_some() && matches!(&target, a::Type::Borrow { mutable: false, inner, .. } if matches!(&**inner, a::Type::Named(n, inner) if n == "str" && inner.is_empty()));
                 // `impl<A: Discard, B: Discard> Discard for (A, B)`: the compiler's own, for every
                 // anonymous record of one shape; its methods are `{0,1}.name`.
                 let shape: Vec<a::Type>;
@@ -349,7 +343,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         shape = kept.iter().map(|(_, ty)| ty.clone()).collect();
                         (a::shape_name(kept.iter().map(|(label, _)| label.as_str())), &shape)
                     }
-                    a::Type::Named(owner, arguments) => (owner.clone(), arguments),
+                    a::Type::Named(owner, arguments) => { shape = arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).cloned().collect(); (owner.clone(), &shape) }
                     _ if str_borrow => ("&str".to_string(), &no_arguments),
                     // `impl Discard for ()`: a trait for the unit type, whose methods are `().name`.
                     a::Type::Unit if implements.is_some() => ("()".to_string(), &no_arguments),
@@ -392,7 +386,17 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // parameters as names.
                     let names = std::iter::once(("Self".to_string(), target.clone())).chain(declared.generics.iter().cloned().zip(trait_arguments.iter().cloned()))
                         .chain(outputs.iter().map(|(output, given, _)| (format!("Self.{output}"), given.clone()))).collect::<BTreeMap<_, _>>();
-                    matches_trait(&Header { declared, names }, &methods, &span)?;
+                    // A `!Move` record is disposed of in place: its `discard` takes it `&mut`
+                    // (OWNERSHIP-DESIGN §8, case 3).
+                    let in_place = trait_name == "Discard" && matches!(&target, a::Type::Named(name, arguments) if arguments.is_empty() && program.immovable.iter().any(|(n, _)| n == name));
+                    if in_place {
+                        for (method, at) in &methods {
+                            let lent = matches!(method.parameters.as_slice(), [(_, a::Type::Borrow { mutable: true, inner, .. })] if **inner == target) && method.result == a::Type::Unit && method.name == "discard" && method.generics.is_empty();
+                            if !lent { let shown = bare.split('@').next().unwrap_or(bare); return Err(refused(at, format!("`{shown}` is `!Move`, so it is disposed of in place: its `discard` is `fn discard(self: &mut {shown})`, and its fields are disposed of after it"))); }
+                        }
+                    } else {
+                        matches_trait(&Header { declared, names }, &methods, &span)?;
+                    }
                     if !declared.generics.is_empty() {
                         // The call traits (`fn(A) -> R`, one for each number of arguments) all give
                         // `call`, and the call-once traits `call_once`: one count for the type's
@@ -413,7 +417,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     }
                     program.implements.push(a::Implements {
                         header, trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: if blanket { format!("#{}", generics[0]) } else { owner.clone() }, self_type: target.clone(),
-                        number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any), declared.outputs.iter().any(|o| o.name == *output && o.borrowed))).collect(), projections: projections.clone(),
+                        number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any), true)).collect(), projections: projections.clone(),
                         bounds: bounds.clone(), module: file(&methods, &span), at: span.start, derived: declared_at.contains(&span.start), parameters: generics.clone(), any: any.clone(),
                     });
                     for (method, _) in &mut methods { method.projections = projections.clone(); }
@@ -432,13 +436,12 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         if *kept && method.parameters.iter().any(|(n, t)| n.starts_with("self#") && matches!(t, a::Type::Borrow { mutable: true, .. })) {
                             return Err(refuse(&at, "a type with an invariant is changed only in a function whose proof covers it: a view receiver may lend its fields shared (`&field`), not `&mut`"));
                         }
-                        let a::Type::Named(_, applied) = &target else { unreachable!("checked above") };
-                        let names: BTreeMap<String, a::Type> = parameters.iter().cloned().zip(applied.iter().cloned()).collect();
+                        let names: BTreeMap<String, a::Type> = parameters.iter().cloned().zip(arguments.iter().cloned()).collect();
                         // A field that is itself a shared reference is passed as it is, and the body
                         // reads it without a dereference (adversarial review round 23).
                         let mut passed = Vec::new();
                         for (parameter, ty) in method.parameters.iter_mut() {
-                            let a::Type::Borrow { inner, mutable } = ty else { continue };
+                            let a::Type::Borrow { inner, mutable, .. } = ty else { continue };
                             let a::Type::Named(marker, field) = inner.as_ref() else { continue };
                             if marker != "#FieldOf" { continue; }
                             let [a::Type::Named(field, _)] = field.as_slice() else { continue };
@@ -496,6 +499,13 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     method.generics = generics.iter().cloned().chain(method.generics).collect();
                     method.any = any.iter().copied().chain(method.any).collect();
                     method.bounds = bounds.iter().cloned().chain(method.bounds).collect();
+                    // And the block's lifetimes, before the method's own.
+                    method.lifetimes = a::Lifetimes {
+                        names: lifetimes.names.iter().cloned().chain(method.lifetimes.names).collect(),
+                        inherited: lifetimes.names.len(),
+                        outlives: lifetimes.outlives.iter().cloned().chain(method.lifetimes.outlives).collect(),
+                        types: lifetimes.types.iter().cloned().chain(method.lifetimes.types).collect(),
+                    };
                     // A type's own method may have associated types of its own bounds, and of its block's.
                     if implements.is_none() { project_function(&mut method, &traits)?; }
                     out.push(a::Declaration::Function(method));

@@ -1,11 +1,12 @@
-// Refused: an impl for every type, whose parameter is not declared `Borrowed`, is no impl
+// Refused: an impl for every type whose method stores its value in an array is no impl
 // for a view: called as a method, and asked for by a bound.
+// Arrays store no reference yet (stage 5 stores them in Vecs, records and boxes).
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -30,7 +31,7 @@ impl<T> Twice for T:
         let all: [T; 2] = [self, self]
         return 2
 
-fn use_it<X: Borrowed + Twice>(x: X) -> U64:
+fn use_it<X: Twice>(x: X) -> U64:
     return x.twice()
 
 fn main(console: Console<Write>, allocator: Allocator):

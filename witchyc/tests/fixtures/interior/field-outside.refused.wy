@@ -1,0 +1,6 @@
+// A `Cell<T>`'s value changes through `&`: it is read with `get()`, never as a field.
+import console
+import interior
+fn main(console: Console<Write>):
+    let c = Cell.new(1)
+    console.print_int(c.value)

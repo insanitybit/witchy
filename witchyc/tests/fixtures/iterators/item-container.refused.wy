@@ -2,13 +2,13 @@
 import console
 import vec
 
-type Cells:
-    items: &Vec<U64>
+type Cells<'a>:
+    items: &'a Vec<U64>
     at: U64
 
-impl Iterator for Cells:
-    type Item = &U64
-    fn next(self: &mut Cells) -> Option<&U64>:
+impl<'a> Iterator for Cells<'a>:
+    type Item = &'a U64
+    fn next(self: &mut Cells<'a>) -> Option<&'a U64>:
         let items = self.items
         match items.at(self.at):
             Ok(n):

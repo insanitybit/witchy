@@ -1,0 +1,14 @@
+// A range is lent as a slice only when every cell holds a value: these cells are empty.
+fn go(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let s: &[U64] = memory.borrow_slice(raw, &cells, 2)
+    let x = s[1]
+    memory.release(raw, whole, cells, 2)
+    return x
+
+fn main(allocator: Allocator):
+    let v = go(&allocator)

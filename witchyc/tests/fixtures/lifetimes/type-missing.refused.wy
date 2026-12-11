@@ -1,0 +1,10 @@
+// Refused, as rustc refuses it: a type that holds a reference declares a lifetime for it.
+import console
+import string
+
+type Named:
+    name: &String
+    count: U64
+
+fn main(console: Console<Write>):
+    console.print_int(0)

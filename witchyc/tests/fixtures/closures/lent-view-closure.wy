@@ -1,15 +1,23 @@
-// A closure that captured a callable lent to its maker holds a reference: it is given on
-// by value to `F: Borrowed + fn(...)`, which calls it (lent as `&fn(...)` it is refused).
 import console
+// A closure that captured a callable lent to its maker holds a reference: it is given on
+// by value to `F: fn(...)`, or lent on as `&fn(...)`, and called either way.
 
-fn apply<F: Borrowed + fn(U64) -> U64>(f: F, n: U64) -> U64:
+fn apply<F: fn(U64) -> U64>(f: F, n: U64) -> U64:
+    return f(n)
+
+fn apply_lent(f: &fn(U64) -> U64, n: U64) -> U64:
     return f(n)
 
 fn relay(g: &fn(U64) -> U64, n: U64) -> U64:
     let again = fn(m: U64) -> U64: g(g(m))
     return apply(again, n)
 
+fn relay_lent(g: &fn(U64) -> U64, n: U64) -> U64:
+    let again = fn(m: U64) -> U64: g(g(m))
+    return apply_lent(&again, n)
+
 fn main(console: Console<Write>):
     let k: U64 = 5
     let f = fn(n: U64) -> U64: n + k
     console.print_int(relay(&f, 1))
+    console.print_int(relay_lent(&f, 2))

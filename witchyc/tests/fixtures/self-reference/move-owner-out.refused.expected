@@ -1,0 +1,1 @@
+`text` of `Parsed` is borrowed by the record's own `words` (`'self.text`): it is read only while the record exists, never moved out; take the record apart to change it (`let Parsed(...) = value`)

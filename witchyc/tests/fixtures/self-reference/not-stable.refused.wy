@@ -1,0 +1,12 @@
+// Only an owner whose heap contents stay put when it moves may be borrowed by a sibling.
+import console
+import span
+import string
+import vec
+
+type Bad:
+    n: U64
+    seen: &'self.n U64
+
+fn main(console: Console<Write>):
+    console.line("unreachable")

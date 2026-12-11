@@ -1,0 +1,33 @@
+// As `pool-two-parameters`, with one pool reached through a record parameter (review of P1b,
+// `p12`): `h.pool` and `q` are one pool here.
+import console
+type Holder:
+    pool: GhostPool<U64>
+    n: U64
+fn two(h: &Holder, q: &GhostPool<U64>, raw: *mut U64, console: &Console<Write>):
+    requires memory.token_id(h.pool) == memory.box_id(raw) && memory.raw_index(raw) == 0 && memory.token_start(h.pool) == 0 && memory.token_full(h.pool) == 0 && memory.token_len(h.pool) == 2
+    requires memory.token_id(q) == memory.box_id(raw) && memory.token_start(q) == 0 && memory.token_full(q) == 0 && memory.token_len(q) == 2
+    ensures memory.token_id(h.pool) == old(memory.token_id(h.pool)) && memory.token_start(h.pool) == 0 && memory.token_full(h.pool) == 1 && memory.token_len(h.pool) == 2
+    let a = memory.claim(&(*h).pool, raw, 1)
+    let b = memory.claim(q, raw, 2)
+    *a = 10
+    *b = 20
+    console.print_int(*a)
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let h = Holder(memory.pool(cells), 4)
+    two(&h, &h.pool, raw, console)
+    let Holder(pool, n) = h
+    let (claimed, rest) = memory.pool_parts(pool)
+    let mut (none, one, tail) = memory.cell(claimed, 0)
+    let x = memory.take(raw, &mut one)
+    let low = memory.unsplit(none, one, tail)
+    let all = memory.join(low, rest)
+    memory.release(raw, whole, all, 2)
+    return x
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

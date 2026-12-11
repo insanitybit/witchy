@@ -1,4 +1,4 @@
-// Refused: a reference is no associated type, unless the trait declares it `Borrowed`.
+// Refused: a reference is an associated type only with its lifetime named.
 import console
 import string
 import vec
@@ -11,8 +11,8 @@ trait Source:
 type Pair<T> derive(Discard):
     left: T
     right: T
-type View:
-    s: &String
+type View<'a>:
+    s: &'a String
 type Wrap<T>:
     n: U64
 impl<T> Seq for Wrap<T>:

@@ -1,10 +1,10 @@
-// `borrows from a` on a result of a `Borrowed` type parameter: the other view given by value is free.
+// A result of type `A` carries only what `a` carries: the other view, of type `B`, is free.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -42,8 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn pick<T: Borrowed>(a: T, b: T) -> T:
-    borrows from a
+fn pick<A, B>(a: A, b: B) -> A:
     return a
 fn main(console: Console<Write>, allocator: Allocator):
     let mut numbers = filled(&allocator, 5)

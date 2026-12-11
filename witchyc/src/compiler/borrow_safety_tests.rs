@@ -101,7 +101,7 @@ fn nested(v: &mut Open):
     modules(&SEALED.replace("sealed type", "type"), client).unwrap();
 }
 
-const NESTED: &str = r#"type Deep = Result<Result<&U64, U64>, U64>
+const NESTED: &str = r#"type Deep<'a> = Result<Result<&'a U64, U64>, U64>
 
 fn wrap(value: &U64) -> Deep:
     return Ok(Ok(value))
@@ -131,12 +131,12 @@ fn nested_sums_reject_local_origins_on_direct_bound_and_matched_returns() {
         "    let x: U64 = 41\n    match wrap(&x):\n        Ok(inner):\n            return Ok(inner)\n        Err(code):\n            return Err(code)\n",
     ] {
         refused(
-            &format!("{NESTED}fn escape() -> Deep:\n{body}{MAIN}"),
+            &format!("{NESTED}fn escape() -> Deep<'static>:\n{body}{MAIN}"),
             "must borrow from a reference parameter",
         );
     }
     refused(
-        &format!("{NESTED}fn escape(x: &mut U64) -> Deep:\n    return Ok(Ok(&*x))\n{MAIN}"),
+        &format!("{NESTED}fn escape<'a>(x: &mut U64, y: &'a U64) -> Deep<'a>:\n    return Ok(Ok(&*x))\n{MAIN}"),
         "into what the `&mut` parameter `x` points at",
     );
 }
@@ -173,16 +173,16 @@ fn nested_sums_preserve_parameter_origins_and_end_loans_after_last_use() {
 
 #[test]
 fn declared_sums_carry_references_at_arbitrary_sum_depth() {
-    let types = r#"type Leaf:
-    Seen(&U64)
+    let types = r#"type Leaf<'a>:
+    Seen(&'a U64)
     Missing
 
-type Branch:
-    Inside(Leaf)
+type Branch<'a>:
+    Inside(Leaf<'a>)
     Outside
 
-type Crown:
-    Top(Branch)
+type Crown<'a>:
+    Top(Branch<'a>)
     Bare
 
 fn wrap(value: &U64) -> Crown:
@@ -191,13 +191,13 @@ fn wrap(value: &U64) -> Crown:
 "#;
     refused(
         &format!(
-            "{types}fn escape() -> Crown:\n    let x: U64 = 1\n    return Top(Inside(Seen(&x)))\n{MAIN}"
+            "{types}fn escape() -> Crown<'static>:\n    let x: U64 = 1\n    return Top(Inside(Seen(&x)))\n{MAIN}"
         ),
         "must borrow from a reference parameter",
     );
     refused(
         &format!(
-            "{types}fn escape() -> Crown:\n    let mut x: U64 = 1\n    let held = wrap(&x)\n    x = 2\n    return held\n{MAIN}"
+            "{types}fn escape() -> Crown<'static>:\n    let mut x: U64 = 1\n    let held = wrap(&x)\n    x = 2\n    return held\n{MAIN}"
         ),
         "this value is lent",
     );
@@ -209,29 +209,35 @@ fn wrap(value: &U64) -> Crown:
 
 #[test]
 fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
+    // A sum that holds `&` references is stored as any value that holds them is: in a record,
+    // a generic record, an anonymous record and an allocation, and behind a reference
+    // (docs/decisions.md, 2026-12-11). Its loans are followed as the holder's.
     for source in [
-        "fn store(value: Allocation<Result<Result<&U64, U64>, U64>>):\n    return\n",
-        "type Keep:\n    value: Result<Result<&U64, U64>, U64>\n",
+        "type Keep<'a>:\n    value: Result<Result<&'a U64, U64>, U64>\n",
         "type Keep<T>:\n    value: T\n\nfn store(value: Keep<Result<Result<&U64, U64>, U64>>):\n    return\n",
         "fn store(value: .{held: Result<Result<&U64, U64>, U64>}):\n    return\n",
-        "fn store(value: [Result<Result<&U64, U64>, U64>; 2]):\n    return\n",
         "fn read(value: &Result<Result<&U64, U64>, U64>):\n    return\n",
         "fn write(value: &mut Result<Result<&U64, U64>, U64>):\n    return\n",
+        "type Tree<'a>:\n    Fork(Allocation<Node<'a>>)\n    Seen(Result<Result<&'a U64, U64>, U64>)\n\ntype Node<'a>:\n    tree: Tree<'a>\n",
+    ] {
+        checked(&format!("{source}{MAIN}")).unwrap();
+    }
+    for source in [
+        // An array or tuple holds no reference yet.
+        "fn store(value: [Result<Result<&U64, U64>, U64>; 2]):\n    return\n",
         // The Allocation sees an incomplete recursive sum before Seen is built.
-        "type Tree:\n    Fork(Allocation<Tree>)\n    Seen(Result<Result<&U64, U64>, U64>)\n",
-        "type Tree:\n    Fork(Allocation<Node>)\n    Seen(Result<Result<&U64, U64>, U64>)\n\ntype Node:\n    tree: Tree\n",
+        "type Tree<'a>:\n    Fork(Allocation<Tree<'a>>)\n    Seen(Result<Result<&'a U64, U64>, U64>)\n",
+        // A sum that holds a `&mut` is no record field.
+        "type Keep<'a>:\n    value: Option<&'a mut U64>\n",
     ] {
         assert!(checked(&format!("{source}{MAIN}")).is_err(), "{source}");
     }
-    // Value-level address construction also checks containment.
-    refused(
-        &format!(
-            "{NESTED}fn escape(x: &U64):\n    let held = wrap(x)\n    let address = &held\n{MAIN}"
-        ),
-        "not at a value that holds a reference",
-    );
+    // An allocation that holds one is an owner, closed as any is.
+    refused(&format!("fn store(value: Allocation<Result<Result<&U64, U64>, U64>>):\n    return\n{MAIN}"), "still holds an owner");
+    // A local sum that holds one is lent whole, as a view is.
+    checked(&format!("{NESTED}fn look(x: &U64) -> U64:\n    let held = wrap(x)\n    let address = &held\n    return 1\n{MAIN}")).unwrap();
     checked(&format!(
-        "type Tree:\n    Fork(Allocation<Tree>)\n    Leaf(U64)\n{MAIN}"
+        "type Tree<'a>:\n    Fork(Allocation<Tree<'a>>)\n    Leaf(U64)\n{MAIN}"
     ))
     .unwrap();
 }
@@ -280,7 +286,7 @@ fn clear_storage(storage: &mut Allocation<U8>):
 
 #[test]
 fn references_extracted_by_value_still_protect_the_callers_source() {
-    let extract = r#"fn extract(value: Deep, fallback: &U64) -> &U64:
+    let extract = r#"fn extract<'a>(value: Deep<'a>, fallback: &'a U64) -> &'a U64:
     match value:
         Ok(inner):
             match inner:
@@ -315,7 +321,7 @@ fn references_extracted_by_value_still_protect_the_callers_source() {
     // The error arm of `?` is an implicit return and must check nested origins.
     refused(
         &format!(
-            "fn wrap_error(x: &U64) -> Result<U64, Result<&U64, U64>>:\n    return Err(Ok(x))\n\nfn escape() -> Result<U64, Result<&U64, U64>>:\n    let x: U64 = 41\n    let value = wrap_error(&x)?\n    return Ok(value)\n{MAIN}"
+            "fn wrap_error(x: &U64) -> Result<U64, Result<&U64, U64>>:\n    return Err(Ok(x))\n\nfn escape() -> Result<U64, Result<&'static U64, U64>>:\n    let x: U64 = 41\n    let value = wrap_error(&x)?\n    return Ok(value)\n{MAIN}"
         ),
         "must borrow from a reference parameter",
     );
@@ -323,7 +329,7 @@ fn references_extracted_by_value_still_protect_the_callers_source() {
 
 #[test]
 fn nested_references_keep_owners_live_until_the_last_use() {
-    let library = r#"type View = Result<Result<&Box<U64>, U64>, U64>
+    let library = r#"type View<'a> = Result<Result<&'a Box<U64>, U64>, U64>
 
 fn wrap(buffer: &Box<U64>) -> View:
     return Ok(Ok(buffer))

@@ -1,0 +1,1 @@
+a function that claims from or adds to a pool is given at most one parameter that reaches a `GhostPool` through a reference

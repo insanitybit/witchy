@@ -1,0 +1,11 @@
+// A ghost field's token is not moved out from behind a reference: it stays in the record.
+import console
+type Slot:
+    at: *mut U64
+    cell: PointsTo<U64>
+fn f(slot: &mut Slot) -> PointsTo<U64>:
+    ensures true
+    let Slot(a, c) = *slot
+    return c
+fn main(console: Console<Write>):
+    return

@@ -1,0 +1,1 @@
+a permission token (`PointsTo<T>`, `PointsToRange<T>`, `AllocationToken<T>`, `GhostPool<T>`, `GhostChunks<H>`) is never stored in memory or a generic function's type

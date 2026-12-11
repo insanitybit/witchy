@@ -5,8 +5,7 @@ import span
 import string
 import vec
 
-fn first_line(lines: &mut Lines) -> Option<Span>:
-    borrows Some from past lines
+fn first_line<'lines>(lines: &mut Lines<'lines>) -> Option<Span<'lines>>:
     return lines.next()
 
 fn show(console: &Console<Write>, line: Option<Span>):
@@ -16,16 +15,14 @@ fn show(console: &Console<Write>, line: Option<Span>):
         None:
             console.print_int(0)
 
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
 
-fn at_of(c: &mut Cells) -> &U64:
-    borrows from c
+fn at_of<'c>(c: &'c mut Cells) -> &'c U64:
     return &(*c).at
 
-fn outer(c: &mut Cells) -> &U64:
-    borrows from past c
+fn outer<'c>(c: &mut Cells<'c>) -> &'c U64:
     return at_of(c)
 
 fn main(console: Console<Write>, allocator: Allocator):

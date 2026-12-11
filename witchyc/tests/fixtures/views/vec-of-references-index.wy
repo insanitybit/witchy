@@ -1,0 +1,26 @@
+// Accepted: a `Vec<&U64>` read by index gives the reference itself (`all[0]`, `all.index(0)`,
+// and `all[i]` in a counted walk). Its slice `&[&U64]` was lowered with no pointee for its
+// first element and stopped the compiler (review of stage 5, `a2`, `a2c`).
+import console
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let mut all: Vec<&U64> = Vec.new()
+    let _ = all.push_mut(&allocator, &v[1])
+    let _ = all.push_mut(&allocator, &v[3])
+    let r = all[0]
+    console.print_int(*r)
+    let s = all.index(1)
+    console.print_int(*s)
+    for i in 0..all.len():
+        let t = all[i]
+        console.print_int(*t)
+    all.close()
+    v.close()

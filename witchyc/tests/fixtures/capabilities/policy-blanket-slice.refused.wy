@@ -3,7 +3,7 @@
 import console
 import "parts/speak_borrowed.wy"
 
-fn drive<T: Borrowed + Say>(t: T, c: &Console<Write>):
+fn drive<T: Say>(t: T, c: &Console<Write>):
     t.say(c)
 
 fn main(console: Console<Write>):

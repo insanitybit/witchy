@@ -1,7 +1,7 @@
 // No proof reads a record that holds a reference yet: a clause does not name one (given
 // whole and handed on unread, it is allowed: contract-span.wy).
-type Pair:
-    left: &U64
+type Pair<'a>:
+    left: &'a U64
     right: U64
 
 fn right(pair: Pair, n: U64) -> U64:

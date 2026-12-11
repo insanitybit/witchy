@@ -1,0 +1,55 @@
+// `F: fn(&'a U64) -> &'a U64` is given an identity closure: the bound names the argument's lifetime
+// in its result, so giving it back is what the function type says (review of stage 4, `y5`; Rust
+// accepts it).
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+fn ap<'a, F: fn(&'a U64) -> &'a U64>(f: F, d: &'a U64) -> &'a U64:
+    return f(d)
+fn main(console: Console<Write>, allocator: Allocator):
+    let long = fill(&allocator, 50)
+    let short = fill(&allocator, 40)
+    let by: &U64 = &short[1]
+    let r = ap(fn(n: &U64) -> &U64: n, &long[0])
+    short.close()
+    console.print_int(*r)
+    long.close()

@@ -1,0 +1,9 @@
+// A token is never written through a reference (OWNERSHIP-DESIGN §5): the token a `&mut` points
+// at is the one lent, and only a token operation consumes it.
+fn swap(first: &mut PointsTo<U64>, second: PointsTo<U64>) -> PointsTo<U64>:
+    ensures true
+    *first = second
+    return second
+
+fn main():
+    return

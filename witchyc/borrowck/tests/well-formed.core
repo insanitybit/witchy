@@ -1,0 +1,15 @@
+; `put` writes a `&mut` through a `&mut`: the Witchy compiler refuses the write (W0401, through
+; a `&mut` to a value that holds a reference only its fields that hold none are changed), and
+; so does the checker. `count` writes a number field of the same record through a `&mut`, which
+; both accept.
+(struct MH (lt a) (r (&mut a int)) (n int))
+
+(fn put (lt a b) (params (s (&mut a (MH b))) (y (&mut b int))) (result int)
+  (body
+    (<- (. (* s) r) (move y))
+    (return 0)))
+
+(fn count (lt a b) (params (s (&mut a (MH b)))) (result int)
+  (body
+    (<- (. (* s) n) 3)
+    (return 0)))

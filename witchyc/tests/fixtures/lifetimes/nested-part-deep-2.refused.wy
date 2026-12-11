@@ -1,0 +1,86 @@
+// Refused: a part of the result five or more types deep is held to its own lifetimes, not to
+// the union of the whole's (second review of stage 3, `v6`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn right<'l, 'r>(pair: &Pair<'l, 'r>) -> &'l U64:
+    return (*pair).left
+
+type E1<'a, 'b>:
+    S1(E2<'a, 'b>)
+    N1
+
+type E2<'a, 'b>:
+    S2(E3<'a, 'b>)
+    N2
+
+type E3<'a, 'b>:
+    S3(E4<'a, 'b>)
+    N3
+
+type E4<'a, 'b>:
+    S4(E5<'a, 'b>)
+    N4
+
+type E5<'a, 'b>:
+    S5(E6<'a, 'b>)
+    N5
+
+type E6<'a, 'b>:
+    S6(Pair<'a, 'b>)
+    N6
+
+fn mk<'a, 'b>(x: &'a U64, y: &'b U64) -> E1<'a, 'b>:
+    return S1(S2(S3(S4(S5(S6(Pair(y, x)))))))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let w = filled(&allocator, 3, 50)
+    let v = filled(&allocator, 3, 40)
+    let q = mk(w.cell(0), v.cell(1))
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    match q:
+        N1:
+            console.print_int(0)
+        S1(x1):
+            match x1:
+                N2:
+                    console.print_int(0)
+                S2(x2):
+                    match x2:
+                        N3:
+                            console.print_int(0)
+                        S3(x3):
+                            match x3:
+                                N4:
+                                    console.print_int(0)
+                                S4(x4):
+                                    match x4:
+                                        N5:
+                                            console.print_int(0)
+                                        S5(x5):
+                                            match x5:
+                                                N6:
+                                                    console.print_int(0)
+                                                S6(x6):
+                                                    let got = x6.left
+                                                    console.print_int(*got)
+    junk.close()
+    w.close()

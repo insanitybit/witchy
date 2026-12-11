@@ -1,0 +1,16 @@
+// A `gen fn` keeps its locals in the generator between steps, and the generator moves: a
+// `!Move` local kept past a `yield` is refused where the generator is declared.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+gen fn marks(n: U64) -> U64:
+    let node: Node = Node(n)
+    yield n
+    yield node.mark
+
+fn main(console: Console<Write>):
+    for x in marks(3):
+        console.print_int(x)

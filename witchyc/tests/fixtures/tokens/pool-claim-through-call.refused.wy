@@ -1,0 +1,30 @@
+// A claimed cell's reference passed through a function keeps the pool lent (review of P1b,
+// `p21`): the pool cannot be taken apart and released while `a` is still written.
+import console
+import vec
+fn pass<'a>(x: &'a mut U64) -> &'a mut U64:
+    return x
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let pool = memory.pool(cells)
+    let a = pass(memory.claim(&pool, raw, 1))
+    let (claimed, rest) = memory.pool_parts(pool)
+    let mut (none, one, tail) = memory.cell(claimed, 0)
+    let x = memory.take(raw, &mut one)
+    let low = memory.unsplit(none, one, tail)
+    let all = memory.join(low, rest)
+    memory.release(raw, whole, all, 2)
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(allocator, 100)
+    let _ = v.push_mut(allocator, 200)
+    *a = 999
+    console.print_int(v[0])
+    console.print_int(v[1])
+    v.close()
+    return x
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

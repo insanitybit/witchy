@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -49,7 +49,7 @@ trait Pick:
 impl Pick for Holder:
     fn pick(self: &Holder, n: &U64) -> &U64:
         return n
-fn through<P: Any + Pick>(p: &P, n: &U64) -> &U64:
+fn through<'a, P: Any + Pick>(p: &'a P, n: &'a U64) -> &'a U64:
     return p.pick(n)
 fn main(console: Console<Write>, allocator: Allocator):
     let mut n: U64 = 1

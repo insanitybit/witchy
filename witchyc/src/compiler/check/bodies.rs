@@ -34,9 +34,12 @@ pub(super) fn checked_program(
     target: crate::parser::Target,
 ) -> Result<Program> {
     let mut expanded = prepare(program)?;
+    let _remembered = super::lifetimes::Remembered::begin();
     loop {
         let mut required = BTreeSet::new();
+        let started = crate::compiler::loan_time::on().then(std::time::Instant::now);
         let result = check_bodies(&expanded, at, &mut required, target);
+        if let Some(started) = started { crate::compiler::loan_time::check(started.elapsed()); }
         if required.is_empty() { return result; }
         // A body can discover a proof requirement through its resolved operand types.
         // Rebuild signatures too, so every caller consumes the same checked contract.
@@ -76,19 +79,10 @@ fn check_bodies(
         let blanket = i.target.starts_with('#');
         let placed = |mut refusal: Diagnostic| { if refusal.span == (0..0) { refusal.span = i.at..i.at + 4; } refusal };
         let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
-        // A callable takes values or references (a `&mut` is lent for the call, as to any
-        // function: `Shared.update`) and gives a result that
-        // holds no reference: any other is never usable (calls through the trait refuse it), so
-        // it is refused where it is written.
-        let call_trait = i.trait_name.strip_prefix("WitchyFn").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        if !blanket && call_trait && let Some((result, _)) = arguments.split_last()
-            && (layouts.lends(*result) || matches!(result, Ty::Borrow { .. })) {
-            return Err(placed(error("a callable takes values or references, and its result holds no reference")));
-        }
         // `impl Hash for str`: a type with no size of its own is read behind a reference.
         let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
             Ok(this) => this,
-            Err(refusal) => match layouts.ty_in(&a::Type::Borrow { mutable: false, inner: Box::new(i.self_type.clone()) }, IMPL, &i.parameters) {
+            Err(refusal) => match layouts.ty_in(&a::Type::borrow(false, i.self_type.clone()), IMPL, &i.parameters) {
                 Ok(Ty::Borrow { pointee, .. }) => pointee.ty(),
                 _ => return Err(placed(refusal)),
             },
@@ -96,23 +90,18 @@ fn check_bodies(
         let mut outputs = Vec::with_capacity(i.outputs.len());
         for (name, given, any, borrowed) in &i.outputs {
             let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
-            // An associated type admits what a type parameter of its kinds does: `type Item`
-            // a copied value, `type Item: Any` an owner too, `type Item: Borrowed` a reference
-            // or a value that holds one; never a capability. Read here for every type the
-            // impl could give: one that names an `Any` parameter of the impl may be an owner,
-            // one that names a `Borrowed` parameter may hold a reference, and the rest of it
-            // is read with a number for each parameter (a `&str` for a `Borrowed` one). What a
+            // An associated type admits what a type parameter of its kind does: `type Item` a
+            // copied value, `type Item: Any` an owner too; either a reference or a value that
+            // holds one; never a capability. Read here for every type the impl could give: one
+            // that names an `Any` parameter of the impl may be an owner, and the rest of it is
+            // read with a number for each parameter. What a
             // parameter is given is admitted again where each instance is made
             // (`associated_argument`).
             let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
             let copied = || placed(error(format!("`{}` is not copied, and `{}` declares `type {name}`, a copied value: declare it `type {name}: Any` in the trait to give an owner", given.render(), shown(&i.trait_name))));
             let may_own = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if i.any.get(index as usize).copied().unwrap_or(true)));
             if may_own && !any { return Err(copied()); }
-            let lent = |index: usize| i.bounds.get(index).is_some_and(|bounds| super::borrowed_bound(bounds));
-            let may_borrow = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if lent(index as usize)));
-            if may_borrow && !borrowed { return Err(placed(error(format!("`{}` may hold a reference, and `{}` declares `type {name}`, a stored value: declare it `type {name}: Borrowed` in the trait to give a reference or a value that holds one", given.render(), shown(&i.trait_name))))); }
-            let text = layouts.str_borrow();
-            let numbers = (0..i.parameters.len().max(1)).map(|index| if lent(index) { text } else { Ty::U64 }).collect::<Vec<_>>();
+            let numbers = vec![Ty::U64; i.parameters.len().max(1)];
             let read = layouts.substitute(ty, IMPL, &numbers).map_err(placed)?;
             if let Err(refusal) = layouts.associated_argument(read, *any, *borrowed) {
                 return Err(if refusal.message.contains("Copy storage") || refusal.message.contains("is not copied") { copied() }
@@ -134,6 +123,29 @@ fn check_bodies(
             trait_name: i.trait_name.clone(), owner: if blanket { format!("#{}", i.trait_name) } else { i.target.clone() }, blanket, number: i.number,
             parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),
         });
+    }
+    // Only the standard library implements `StableDeref` (the parser refuses any other impl).
+    let stable: BTreeSet<&str> = program.implements.iter().filter(|i| i.trait_name == "StableDeref").map(|i| i.target.as_str()).collect();
+    for declaration in &program.declarations {
+        let a::Declaration::Record { name, fields, span, .. } = declaration else { continue };
+        if fields.iter().all(|(_, t)| t.self_owners().is_empty()) { continue; }
+        let shown = name.split('@').next().unwrap_or(name);
+        let record = layouts.ty_in(&a::Type::Named(name.clone(), Vec::new()), IMPL, &[]).map_err(|mut e| { if e.span == (0..0) { e.span = span.clone(); } e })?;
+        let types: Vec<Ty> = layouts.get(record).map(|r| r.fields.iter().map(|f| f.ty).collect()).unwrap_or_default();
+        for (field, owner) in layouts.standing(record).to_vec() {
+            let (owner_name, owner_ty) = (&fields[owner as usize].0, types[owner as usize]);
+            let owner_type = &fields[owner as usize].1;
+            let stable_deref = matches!(owner_ty, Ty::OwnedBox(_)) || matches!(owner_type, a::Type::Named(n, _) if stable.contains(n.as_str()));
+            if !stable_deref && layouts.immovable_type(record) {
+                return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows `{owner_name}` itself, in the record: `{shown}` is `!Move`, so that would stay valid, but no such record can be made yet (a reference field holds a reference from the start, and the record's own place is known only once it is made). Link by address (`memory.address`), as `Waiter` does (library/wasm-scheduler.wy), or keep `{owner_name}` on the heap")));
+            }
+            if !stable_deref {
+                return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows the heap contents of `{owner_name}`, a `{}`, which is not `StableDeref`: a field may borrow only what a `String`, a `Vec` or a `Box` keeps in an allocation of its own, which stays where it is when the record moves", owner_type.render())));
+            }
+            if layouts.lends_unique(types[field as usize]) {
+                return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` holds a `&mut` reference: a field borrows a sibling's heap contents shared; a unique one is not built yet", fields[field as usize].0)));
+            }
+        }
     }
     // No two impls of one trait fit one type and argument list: the second declared is refused.
     // Their headers are compared, never their bounds, so an impl for every type overlaps a
@@ -174,7 +186,7 @@ fn check_bodies(
     for declaration in &program.declarations {
         let a::Declaration::Function(f) = declaration else { continue; };
         // Placed at the function, naming the bound (it had no place: a library's was found nowhere).
-        if let Some(bound) = f.bounds.iter().flatten().find(|bound| !traits.contains(crate::compiler::methods::bound_name(bound)) && !matches!(bound.as_str(), "Brand" | "Fresh" | "Borrowed")) {
+        if let Some(bound) = f.bounds.iter().flatten().find(|bound| !traits.contains(crate::compiler::methods::bound_name(bound)) && !matches!(bound.as_str(), "Brand" | "Fresh" | "'static" | "?Move" | super::LENT)) {
             let shown = crate::compiler::methods::bound_name(bound).split('@').next().unwrap_or(bound);
             return Err(Diagnostic::new("W0401", f.span.clone(), format!("a type parameter bound names a declared trait or `Any`: `{shown}` in `{}` is not a trait this program has", f.name.split('@').next().unwrap_or(&f.name))));
         }
@@ -184,6 +196,14 @@ fn check_bodies(
         // so two would name the same numbering (review: `issue<A: Fresh, B: Fresh>` let their rows mix).
         if f.bounds.iter().filter(|bounds| bounds.iter().any(|b| b == "Fresh")).count() > 1 {
             return Err(Diagnostic::new("W0401", f.span.clone(), "a function has one `Fresh` type parameter: an opening makes one new numbering, so a second would be the same one. Open twice for two"));
+        }
+        // A function whose result is `!Move` makes it in its caller's place: each `return` gives
+        // a literal of the record (OWNERSHIP-DESIGN §8, case 3).
+        if let a::Type::Named(result, arguments) = &f.result && arguments.is_empty() && program.immovable.iter().any(|(name, _)| name == result) {
+            let shown = result.split('@').next().unwrap_or(result);
+            if let Some(at) = immovable_return(&f.body, result) {
+                return Err(Diagnostic::new("W0401", at, format!("`{shown}` is `!Move`, so a function returning one makes it in its caller's place: `return {shown}(...)` is the one form of `return` it has (a local would be moved, and a call's result passed on is not built yet)")));
+            }
         }
         for (index, bounds) in f.bounds.iter().enumerate() {
             if !bounds.iter().any(|b| b == "Fresh") { continue; }
@@ -206,7 +226,10 @@ fn check_bodies(
     }).transpose()?;
     LATER.with(|later| later.borrow_mut().clear());
     let has_opaque_returns = signatures.values().any(|signature| !signature.opaque_bounds.is_empty());
-    let checkpoint = (!has_opaque_returns && crate::compiler::compiler_session::active())
+    // Checking only deferred generators' bodies (check/generators.rs): no other body, and no
+    // checkpoint of a check that is not whole.
+    let collecting = super::generators::collecting();
+    let checkpoint = (!has_opaque_returns && crate::compiler::compiler_session::active() && !collecting)
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
         })).flatten();
@@ -275,6 +298,7 @@ fn check_bodies(
         let a::Declaration::Function(f) = declaration else {
             continue;
         };
+        if collecting && !f.name.contains(crate::parser::generator::BODY) { continue; }
         *at = (f.span != (0..0)).then(|| f.span.clone());
         let span = at.clone();
         // One function at a time: a refusal is kept and the rest are still checked, so one
@@ -288,7 +312,7 @@ fn check_bodies(
         let mut one = || -> Result<()> {
             let sig = &signatures[&f.name];
             let assertion_result = program.test_members.contains(&f.module).then_some(required_result).flatten();
-            let own_freed = sig.freed(&layouts);
+            crate::compiler::early_exit::forget_guards();
             let mut checker = Checker {
                 test_edges: &program.test_edges, assertion_result,
                 signatures: &signatures,
@@ -337,6 +361,7 @@ fn check_bodies(
                 locals: Vec::new(),
                 flow: Flow::default(),
                 loops: Vec::new(),
+                edges: Vec::new(),
                 yields: Vec::new(),
                 chosen: Vec::new(),
                 held: None,
@@ -360,25 +385,36 @@ fn check_bodies(
                 carried: Vec::new(),
                 split: None,
                 pending_parts: None,
+                reread: None,
+                pending_through: None,
+                parted: None,
+                built: None,
                 returned_at: 0..0,
                 returned_payload_at: None,
-                local_parts: BTreeMap::new(),
-                own_borrows: sig.borrows.clone(),
-                own_freed,
-                own_past: sig.past.clone(),
+                own: sig.reading.clone(),
                 own_keeps: sig.keeps.clone(),
                 scope_kept: Vec::new(),
                 kept_sink: false,
                 dropping: false,
+                disposing: None,
+                in_place: false,
                 temporaries: Vec::new(),
+                lent_copies: Vec::new(),
+                guard_match: None,
                 hoisting: false,
                 loop_starts: Vec::new(),
                 parameter_names: f.parameters.iter().map(|(name, _)| name.clone()).collect(),
                 holds: BTreeMap::new(),
+                joins: 0,
+                joined: Vec::new(),
+                rebind_here: false,
+                killed: Vec::new(),
                 try_exit: None,
                 clause_limit: std::cell::RefCell::new(None),
                 adopt: Vec::new(),
                 opened_views: Vec::new(),
+                standing_copies: Vec::new(),
+                jump_released: Vec::new(),
                 bound: None,
                 bounds: sig.bounds.clone(),
                 projections: sig.projections.clone(),
@@ -387,7 +423,6 @@ fn check_bodies(
                 fresh_for: None,
                 static_selves: BTreeMap::new(),
                 type_arguments: BTreeMap::new(),
-                temporary_lends: BTreeMap::new(),
                 opened: false,
                 for_reach: BTreeSet::new(),
                 for_outer: None,
@@ -446,11 +481,22 @@ fn check_bodies(
             for ((name, _), t) in f.parameters.iter().zip(&sig.params) {
                 let local = checker.new_local(*t, false, None)?;
                 if checker.layouts.views(*t) { checker.view_parameters.insert(local.id); }
-                if checker.layouts.lends(*t) && !matches!(t, Ty::Borrow { .. }) {
+                if checker.layouts.carries(*t) && !matches!(t, Ty::Borrow { .. }) {
                     // A by-value sum can carry references supplied by the caller.
                     // Its parameter identity stands for those external origins, not
                     // for the address of the parameter's own local carrier slots.
-                    checker.holds.insert(local.id, vec![local.id]);
+                    let held = match checker.positional(*t) {
+                        // What it carries at each lifetime position stands apart (`Lifetime::Part`).
+                        Some(count) => {
+                            let parts: Vec<u32> = (0..count).map(|k| checker.path_loan(local.id, vec![PART + k as u32])).collect();
+                            Held { loans: parts.clone(), variants: None, positions: Some(parts.iter().map(|loan| vec![*loan]).collect()), through: None }
+                        }
+                        // A value of a type parameter: what it carries is the caller's, apart
+                        // from the parameter's own place (`&x` points into this frame).
+                        None if !checker.layouts.lends(*t) => Held::whole(vec![checker.path_loan(local.id, vec![THROUGH])]),
+                        None => Held::whole(vec![local.id]),
+                    };
+                    checker.holds.insert(local.id, held);
                 }
                 if { checker.local_names.insert(local.id, name.clone()); checker.scope.insert(name.clone(), local).is_some() } {
                     return Err(error("duplicate parameter"));
@@ -518,7 +564,7 @@ fn check_bodies(
                 })
             }else{None};
             checker.scalar_proof = contract.as_ref().is_some_and(|c|c.memory.is_none()&&c.record.is_none());
-            if checker.scalar_proof && let Some(name) = invariant_escape(f, &sig.params, &|ty| checker.scalar_invariant(ty)) {
+            if checker.scalar_proof && let Some(name) = invariant_escape(f, &sig.params, checker.layouts, &|ty| checker.scalar_invariant(ty)) {
                 return Err(Diagnostic::new("W0401", f.span.clone(), format!("`{name}`'s fields are written here, which may break its type's invariant until the function returns: use it only through its fields (`(*{name}).field`), not lent, read whole or with a method called on it")));
             }
             checker.memory_proof = contract.as_ref().is_some_and(|c|c.memory.is_some());
@@ -566,6 +612,8 @@ fn check_bodies(
             source_body = crate::compiler::using::mutable_patterns(source_body);
             source_body = crate::compiler::using::parameters(source_body, &taken, &f.result)?;
             checker.note_disposers(&source_body);
+            // `witchyc emit-core`: the body as the checker reads it (core_emit.rs).
+            if super::core_emit::recording() { super::core_emit::record_body(&f.name, &source_body); }
             let checked = checker.block(&source_body);
             // Fail closed: a caller that asked for a hint and went on without one must not decide
             // what the program means, or which refusal is shown, once the work has run out.
@@ -604,13 +652,14 @@ fn check_bodies(
                 if checker.layouts.authority_in(hidden, 0) {
                     return Err(error("an opaque return cannot hide capability authority"));
                 }
-                if checker.layouts.lends(hidden) {
-                    if sig.borrows.is_empty() {
-                        return Err(error("a borrowing opaque return requires a whole-result `borrows from` clause"));
-                    }
-                } else if !sig.borrows.is_empty() {
-                    return Err(error("the hidden type of this opaque return holds no reference"));
+                // Its caller holds a value of a type that moves: a `!Move` value is made in the
+                // place it stays in, and the hidden type would let it be moved there.
+                if checker.layouts.immovable_type(hidden) {
+                    let shown = checker.layouts.type_name(hidden).unwrap_or_default();
+                    return Err(error(format!("`{shown}` is `!Move`, and an opaque return's value moves as any value does: return the `{shown}` by its own type, built in the caller's place, or behind a `Box`")));
                 }
+                // What the hidden value borrows was held to the lifetimes the opaque type
+                // captures (`impl Trait + 'a`) at each `return` (`returned_sources`).
                 let properties = checker.layouts.properties(hidden);
                 if !properties.copy && !properties.implicit_discard
                     && !public_bounds.iter().any(|bound| bound.name == "Discard" && bound.inputs.is_empty())
@@ -620,7 +669,7 @@ fn check_bodies(
                 let arguments = sig.generics.iter().enumerate().map(|(index, _)| Ty::Param {
                     owner: sig.definition, index: index as u32,
                 }).collect();
-                checker.layouts.declare_opaque_traits(sig.definition, public_bounds);
+                checker.layouts.declare_opaque_traits(sig.definition, &f.name, public_bounds);
                 let opaque = checker.layouts.opaque_return(sig.definition, arguments, hidden);
                 wrap_opaque_returns(&mut body, opaque);
                 resolved_opaque = Some(opaque);
@@ -657,6 +706,7 @@ fn check_bodies(
             });
             Ok(())
         };
+        let timing = crate::compiler::loan_time::on().then(|| (std::time::Instant::now(), crate::compiler::loan_time::spent()));
         let outcome = if first.is_none() { one() } else {
             // After a refusal, state another function left may not hold: a panic ends the list.
             let hook = std::panic::take_hook();
@@ -690,11 +740,17 @@ fn check_bodies(
         if outcome.is_ok() && let Some(opaque) = resolved_opaque {
             signatures.get_mut(&f.name).expect("checked signature").result = opaque;
         }
+        if let Some((started, (loans, spans))) = timing {
+            let (now, counted) = crate::compiler::loan_time::spent();
+            crate::compiler::loan_time::function(&f.name, (now - loans, counted - spans), started.elapsed().as_nanos() as u64);
+        }
+        if super::core_emit::recording() { super::core_emit::record_outcome(&f.name, &outcome); }
         if needs_contract.get() && f.name!="main" && f.ensures.is_empty() {
             required.insert(f.name.clone());
         }
         if let Err(mut e) = outcome {
             if e.span == (0..0) && let Some(span) = span { e.span = span; }
+            if collecting { super::generators::refused(&f.name, &e); }
             // The same refusal at the same place, made again in another function (a type's
             // invariant outside the clauses' vocabulary is resolved for each function that
             // receives the type), is said once.
@@ -703,7 +759,8 @@ fn check_bodies(
             if said {}
             else if first.is_none() { first = Some(e); }
             else { LATER.with(|later| later.borrow_mut().push(e)); }
-            if LATER.with(|later| later.borrow().len()) >= 20 { break; }
+            // `emit-core` takes every function's verdict, past the twenty a build reports.
+            if LATER.with(|later| later.borrow().len()) >= 20 && !super::core_emit::recording() { break; }
         }
     }
     *at = None;
@@ -752,6 +809,27 @@ fn overlap(layouts: &mut Types, earlier: &Impl, later: &Impl) -> Result<bool> {
     };
     let (first, second) = (read(layouts, earlier)?, read(layouts, later)?);
     Ok(first.len() == second.len() && layouts.unifiable(&first, &second, IMPL, count, ANY))
+}
+
+/// The first `return` in these statements whose value is not a literal of `record` (a `!Move`
+/// result, OWNERSHIP-DESIGN §8, case 3), with where.
+fn immovable_return(body: &[a::Statement], record: &str) -> Option<std::ops::Range<usize>> {
+    for statement in body {
+        let found = match statement {
+            a::Statement::Return(Some(value), keyword) => {
+                let literal = matches!(&value.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if n == record));
+                if literal { None } else { Some(if value.span != (0..0) { value.span.clone() } else { keyword.clone() }) }
+            }
+            a::Statement::If { yes, no, .. } => immovable_return(yes, record).or_else(|| immovable_return(no, record)),
+            a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => immovable_return(body, record),
+            a::Statement::Match { arms, .. } => arms.iter().find_map(|arm| immovable_return(&arm.body, record)),
+            a::Statement::Guard { failure, .. } => immovable_return(&failure.body, record),
+            a::Statement::Choose { inner, .. } => immovable_return(std::slice::from_ref(&**inner), record),
+            _ => None,
+        };
+        if found.is_some() { return found; }
+    }
+    None
 }
 
 fn wrap_opaque_returns(body: &mut [Stmt], opaque: Ty) {

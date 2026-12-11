@@ -118,6 +118,38 @@ impl Checker<'_> {
                 ty = Ty::U64;
                 continue;
             }
+            // A permission token's parts, and the cell a raw pointer designates (scalar_vc/tokens.rs).
+            if name.starts_with("#token_") || *name == "#raw_index" {
+                use crate::compiler::scalar_vc::{TOKEN_ID, TOKEN_START, TOKEN_LEN, TOKEN_FULL, TOKEN_CAP, TOKEN_VALUE, RAW_INDEX};
+                if let Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Token(..), .. } = ty { ty = match ty { Ty::Borrow { pointee, .. } => pointee.ty(), _ => unreachable!() }; }
+                let (step, part) = match (*name, ty) {
+                    ("#raw_index", Ty::Pointer(..)) => (RAW_INDEX, Ty::U64),
+                    ("#token_value", Ty::Token(crate::compiler::logical_body::Ghost::PointsTo, id)) => (TOKEN_VALUE, self.layouts.element_layouts()[id as usize].element),
+                    ("#token_capacity", Ty::Token(crate::compiler::logical_body::Ghost::Allocation, _)) => (TOKEN_CAP, Ty::U64),
+                    ("#token_id", Ty::Token(..)) => (TOKEN_ID, Ty::U64),
+                    ("#token_start" | "#token_full", Ty::Token(crate::compiler::logical_body::Ghost::PointsTo | crate::compiler::logical_body::Ghost::Range | crate::compiler::logical_body::Ghost::Pool, _)) => (if *name == "#token_start" { TOKEN_START } else { TOKEN_FULL }, Ty::U64),
+                    ("#token_len", Ty::Token(crate::compiler::logical_body::Ghost::Range | crate::compiler::logical_body::Ghost::Pool, _)) => (TOKEN_LEN, Ty::U64),
+                    _ => return None,
+                };
+                path.push(step);
+                ty = part;
+                continue;
+            }
+            // An arena's chunks (scalar_vc `CHUNK_COUNT`), and the value a `Cell` holds: its
+            // one field, read by name in no other way outside its file.
+            if let Some(step) = match (*name, ty) {
+                (_, Ty::Token(crate::compiler::logical_body::Ghost::Chunks, _)) => match *name {
+                    "#chunk_count" => Some(crate::compiler::scalar_vc::CHUNK_COUNT), "#chunk_address" => Some(crate::compiler::scalar_vc::CHUNK_ADDRESS),
+                    "#chunk_id" => Some(crate::compiler::scalar_vc::CHUNK_ID), "#chunk_capacity" => Some(crate::compiler::scalar_vc::CHUNK_CAP),
+                    "#chunk_claimed" => Some(crate::compiler::scalar_vc::CHUNK_CLAIMED), "#chunk_used" => Some(crate::compiler::scalar_vc::CHUNK_USED), "#chunk_bound" => Some(crate::compiler::scalar_vc::CHUNK_BOUND), _ => None },
+                _ => None,
+            } { path.push(step); ty = Ty::U64; continue; }
+            if *name == "#cell_value" {
+                if self.layouts.record_name(ty) != Some("Cell") || self.layouts.sealed_in(ty).is_none_or(|home| !self.reach.standard(home)) { return None; }
+                path.push(0);
+                ty = self.layouts.get(ty)?.fields.first()?.ty;
+                continue;
+            }
             if matches!(*name, "#incarnation" | "#address") && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Allocation(_)) {
                 let identity = *name == "#incarnation";
                 path.push(if identity { crate::compiler::scalar_vc::BOX_ID } else { crate::compiler::scalar_vc::BOX_ADDRESS });

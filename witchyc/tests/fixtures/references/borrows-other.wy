@@ -1,5 +1,5 @@
-// `borrows Ok from left`, `borrows Err from right`: in each arm the other input is free (it was
-// refused: a match handed both inputs' loans to every arm).
+// `choose` gives `Ok` of `left`'s lifetime and `Err` of `right`'s: in each arm the other input is
+// free (it was refused: a match handed both inputs' loans to every arm).
 import console
 import "../modules/parts/choose.wy"
 

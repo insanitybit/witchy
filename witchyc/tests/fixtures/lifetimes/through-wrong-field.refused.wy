@@ -1,0 +1,20 @@
+// Refused: read through a reference to a record with two lifetimes, each field carries the
+// lifetime its type names. `right` is `'r`, which the result `&'l U64` does not promise: a
+// caller would free what it points at while the result is in use.
+import console
+
+type Pair<'l, 'r>:
+    left: &'l U64
+    right: &'r U64
+
+fn right<'l, 'r>(pair: &Pair<'l, 'r>) -> &'l U64:
+    return (*pair).right
+
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let mut kept: &U64 = &a
+    if a == 1:
+        let b: U64 = 2
+        let pair = Pair(&a, &b)
+        kept = right(&pair)
+    console.print_int(*kept)

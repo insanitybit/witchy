@@ -1,0 +1,31 @@
+// A pool of cells claimed through a shared reference (OWNERSHIP-DESIGN §5).
+import console
+
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 3)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let (first, more) = memory.split(cells, 2)
+    let pool = memory.pool(first)
+    memory.pool_add(&pool, more)
+    let a = memory.claim(&pool, raw, 10)
+    let second = memory.wrapping_add(raw, 1)
+    let b = memory.claim(&pool, second, 20)
+    *a = 11
+    *b = 22
+    console.print_int(*a % 1000 + *b % 1000)
+    let (claimed, rest) = memory.pool_parts(pool)
+    let mut (none, one, tail) = memory.cell(claimed, 0)
+    let mut (gap, two, end) = memory.cell(tail, 0)
+    let x = memory.take(raw, &mut one)
+    let y = memory.take(second, &mut two)
+    let high = memory.unsplit(gap, two, end)
+    let low = memory.unsplit(none, one, high)
+    let all = memory.join(low, rest)
+    memory.release(raw, whole, all, 3)
+    return x % 1000 * 1000 + y % 1000
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

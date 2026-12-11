@@ -60,7 +60,7 @@ impl<'a> Catalog<'a> {
         Ok(out)
     }
     pub fn source_type(&mut self,t:&a::Type,owner:FunctionId,generics:&[String])->Result<Ty>{
-        if let a::Type::Borrow{mutable,inner}=t{
+        if let a::Type::Borrow{mutable,inner,..}=t{
             let inner=self.types.ty_in(inner,owner,generics)?;
             Ok(Ty::Borrow{mutable:*mutable,pointee:Pointee::from_ty(inner).ok_or_else(||error(0..0,"unsupported predicate borrowed type"))?})
         }else{self.types.ty_in(t,owner,generics)}
@@ -140,7 +140,7 @@ impl<'a> Catalog<'a> {
                         let owner=self.types.nominal(base).ok_or_else(fail)?;
                         let (id,f)=self.methods.get(super::methods::name(owner,name).as_str()).copied().ok_or_else(fail)?;
                         if !(f.public || f.module==self.module) || f.suspends || f.required {return Err(fail());}
-                        let [(_,a::Type::Borrow{mutable:false,inner})]=f.parameters.as_slice() else{return Err(fail());};
+                        let [(_,a::Type::Borrow{mutable:false,inner,..})]=f.parameters.as_slice() else{return Err(fail());};
                         let receiver=self.source_type(inner,id,&f.generics)?;
                         let mut args=vec![None;f.generics.len()];
                         self.types.unify(receiver,base,id,&mut args)?;
@@ -243,6 +243,10 @@ impl<'a> Catalog<'a> {
         let valid=match(name,args){
             ("pointer_bits"|"box_id",[a]) if matches!(view(a.ty),Ty::Pointer(_, _)|Ty::OwnedBox(_)|Ty::Allocation(_))=>
                 return Some(Ty::U64),
+            ("raw_index",[a]) if matches!(view(a.ty),Ty::Pointer(_, _))=>return Some(Ty::U64),
+            ("token_value",[a])=>{let Ty::Token(super::logical_body::Ghost::PointsTo,id)=view(a.ty) else {return None};return Some(self.types.element_layouts()[id as usize].element)},
+            ("token_id"|"token_start"|"token_len"|"token_full"|"token_capacity",[a]) if matches!(view(a.ty),Ty::Token(..))=>return Some(Ty::U64),
+            ("chunk_count"|"chunk_address"|"chunk_id"|"chunk_capacity"|"chunk_claimed"|"chunk_used"|"chunk_bound",[a]) if matches!(view(a.ty),Ty::Token(super::logical_body::Ghost::Chunks,_))=>return Some(Ty::U64),
             ("member",[a,b])=>matches!(a.ty,Ty::Borrow{mutable:false,..}) && a.ty==b.ty,
             ("variant_value",[s,k])=>{let Kind::Integer(i)=k.kind else{return None};return self.types.sum(view(s.ty))?.arms.get(usize::try_from(i).ok()?).copied()},
             ("capacity",[a])=>{buffer(a)?;return Some(Ty::U64)},
@@ -256,5 +260,5 @@ impl<'a> Catalog<'a> {
         };valid.then_some(Ty::Bool)
     }
 }
-fn path(e:&Expr)->bool{match &e.kind{Kind::Bound(_)=>true,Kind::Method(v,_,_)|Kind::Field(v,_,_)|Kind::Unary("&"|"&mut"|"*",v)=>path(v),Kind::Builtin(n,a)if matches!(n.as_str(),"old"|"variant_index"|"pointer_bits"|"box_id"|"variant_value")=>a.first().is_some_and(path),_=>false}}
+fn path(e:&Expr)->bool{match &e.kind{Kind::Bound(_)=>true,Kind::Method(v,_,_)|Kind::Field(v,_,_)|Kind::Unary("&"|"&mut"|"*",v)=>path(v),Kind::Builtin(n,a)if matches!(n.as_str(),"old"|"variant_index"|"pointer_bits"|"box_id"|"variant_value")||super::contract::token_part(n).is_some()=>a.first().is_some_and(path),_=>false}}
 fn old(e:&Expr)->bool{match &e.kind{Kind::Builtin(n,_)if n=="old"=>true,Kind::Method(v,_,_)|Kind::Field(v,_,_)|Kind::Unary(_,v)=>old(v),Kind::Builtin(_,args)=>args.iter().any(old),_=>false}}

@@ -1,0 +1,7 @@
+// A `Cell<T>` holds only `'static` values: a reference into a local could outlive the local.
+import console
+import interior
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let c = Cell.new(&x)
+    console.print_int(*c.get())

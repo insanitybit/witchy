@@ -1,0 +1,1 @@
+lifetime may not live long enough: this returns a value borrowed from `it` (`'z`), where the result's elided lifetime is `d`'s: name `'z` in the result where this is returned, and a caller keeps it lent while the result is in use

@@ -1,0 +1,11 @@
+// Refused: `T: 'static` takes a value that borrows nothing, and a reference to a local borrows
+// the local.
+import console
+
+fn keep<T: 'static>(value: T) -> T:
+    return value
+
+fn main(console: Console<Write>):
+    let n: U64 = 4
+    let kept = keep(&n)
+    console.print_int(*kept)

@@ -1,0 +1,24 @@
+// Assigned a reference to `d`, `b` keeps `d` lent while `b` is in use.
+import console
+
+type Node<'a>:
+    n: U64
+    next: Option<&'a Node<'a>>
+
+fn link<'a>(node: &mut Node<'a>, to: &'a Node<'a>):
+    (*node).next = Some(to)
+
+fn after(node: Node) -> U64:
+    match node.next:
+        Some(t):
+            return t.n
+        None:
+            return 0
+
+fn main(console: Console<Write>):
+    let c = Node(3, None)
+    let mut b = Node(2, Some(&c))
+    let mut d = Node(4, None)
+    b.next = Some(&d)
+    d.n = 5
+    console.print_int(after(b))

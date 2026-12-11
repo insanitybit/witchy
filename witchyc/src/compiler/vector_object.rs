@@ -73,7 +73,8 @@ fn source(program: &Program) -> Result<String, String> {
             || !f.ensures.is_empty()
             || f.suspends
             || f.nopanic.is_some()
-            || !f.borrows.is_empty()
+            || !f.keeps.is_empty()
+            || !f.lifetimes.names.is_empty()
             || f.defaults.iter().any(Option::is_some)
             || !f.parameters.iter().all(|(_, ty)| ty == &f.result)
         {

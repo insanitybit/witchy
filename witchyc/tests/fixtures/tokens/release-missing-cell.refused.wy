@@ -1,0 +1,12 @@
+// `release` in token mode needs a range that covers the whole capacity, every cell empty
+// (OWNERSHIP-DESIGN §5). This function is given the first three of four cells: the caller would
+// keep the last cell's token, and the allocation would be freed under it. Refused at `release`,
+// naming the requirement not shown.
+fn release_three(raw: *mut U64, whole: AllocationToken<U64>, kept: PointsToRange<U64>):
+    requires memory.box_id(raw) == memory.token_id(whole) && memory.raw_index(raw) == 0
+    requires memory.token_id(kept) == memory.token_id(whole) && memory.token_capacity(whole) == 4
+    requires memory.token_start(kept) == 0 && memory.token_len(kept) == 3 && memory.token_full(kept) == 0
+    memory.release(raw, whole, kept, 4)
+
+fn main():
+    return

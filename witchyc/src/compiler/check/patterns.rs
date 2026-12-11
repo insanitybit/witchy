@@ -45,10 +45,12 @@ impl Checker<'_> {
             }
             let local = self.new_local(payload, false, None)?;
             self.local_names.insert(local.id, name.clone()); if self.at.start > 0 { self.bound_at.insert(name.clone(), self.at.start); } self.scope.insert(name.clone(), local);
-            if self.layouts.lends(payload) && !lent.is_empty() {
-                // The binder is the reference now: it keeps what the matched value borrowed.
+            // The binder is the reference now: it keeps what the matched value borrowed. One that
+            // borrows nothing yet is a holder too: a value written into it through `&` (a
+            // `GhostCell`, a `Shared`) joins it there (`write_readers`, review of the integration).
+            if self.layouts.carries(payload) {
                 self.lend_again(lent);
-                self.holds.insert(local.id, lent.to_vec());
+                self.holds.insert(local.id, Held::whole(lent.to_vec()));
                 self.adopt.push((name.clone(), local.id));
             }
             Some(local.id)
@@ -60,6 +62,8 @@ impl Checker<'_> {
         let result = self.block(&arm.body);
         self.scope = saved;
         let (mut body, returns) = result?;
+        // The binder's scope ends with the arm: nothing outside may still borrow it.
+        if let Some(local) = binder { self.ending(&[local])?; }
         if named.is_some() {
             // Scope was restored above, but binder identity must expire without
             // restoring or forgetting any OUTER move effects.

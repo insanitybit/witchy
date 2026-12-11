@@ -1,0 +1,1 @@
+lifetime may not live long enough: this implementation of `pick` gives a result that may borrow `x`

@@ -1,0 +1,1 @@
+the value given for `words` borrows `other`: the field `words` of `Parsed` borrows only the heap contents of `text`, given in the same literal (`text.deref()`)

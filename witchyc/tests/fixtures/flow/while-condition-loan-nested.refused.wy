@@ -1,0 +1,110 @@
+// Refused: as `while-condition-loan-break`, the `while` inside a `for`
+// (review of B1, `d9`)
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+fn elem<'a>(x: &'a Vec<U64>) -> &'a U64:
+    return x.cell(1)
+
+fn elem_mut<'a>(x: &'a mut Vec<U64>) -> &'a mut U64:
+    return x.cell_mut(1)
+
+fn pick<'a>(x: &'a U64, y: &'a U64) -> &'a U64:
+    return x
+
+fn id_mut<'a>(x: &'a mut Vec<U64>) -> &'a mut Vec<U64>:
+    return x
+
+type W<'a>:
+    x: &'a U64
+
+impl<'a> fn(&mut Slot1<&'a U64>) -> U64 for W<'a>:
+    fn call(self: &W<'a>, p: &mut Slot1<&'a U64>) -> U64:
+        put(p, (*self).x)
+        return 0
+
+fn app<T, F: fn(&mut T) -> U64>(s: &mut T, f: F) -> U64:
+    return f(s)
+
+fn app_ref<T, F: fn(&mut T) -> U64>(s: &mut T, f: &F) -> U64:
+    return f.call(s)
+
+type Box1<F>:
+    f: F
+
+fn app_box<T, F: fn(&mut T) -> U64>(s: &mut T, b: Box1<F>) -> U64:
+    let Box1(f) = b
+    return f(s)
+
+fn px<'a>(p: &'a Point) -> &'a U64:
+    return &(*p).x
+
+impl Point:
+    fn xr(self: &Point) -> &U64:
+        return &(*self).x
+
+fn idv<'a, 'b>(x: &'a mut Vec<&'b U64>) -> &'a mut Vec<&'b U64>:
+    return x
+
+type Bag<'a>:
+    items: Vec<&'a U64>
+
+fn deep2(n: U64) -> U64:
+    let a: [U64; 8] = [n, n, n, n, n, n, n, n]
+    let b: Point = Point(a[1], a[2])
+    return b.x
+
+fn add<'a>(all: &mut Vec<&'a U64>, allocator: &Allocator, x: &'a U64) -> Bool:
+    let _ = all.push_mut(allocator, x)
+    return true
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut all: Vec<&U64> = Vec.new()
+    let v = fill(&allocator, 40)
+    for i in 0..3:
+        while add(&mut all, &allocator, &v[1]):
+            break
+    v.close()
+    junk(&allocator)
+    let x = all[0]
+    console.print_int(*x)
+    all.close()

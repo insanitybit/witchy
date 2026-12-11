@@ -1,0 +1,15 @@
+// Refused: under elision's third rule a method's result borrows from `self` alone, and this one
+// returns its other argument. The refusal names the lifetime to write.
+import console
+
+type Table:
+    cells: [U64; 4]
+
+impl Table:
+    fn either(self: &Table, other: &U64) -> &U64:
+        if *other > 3:
+            return other
+        return &(*self).cells[*other]
+
+fn main(console: Console<Write>):
+    console.print_int(0)

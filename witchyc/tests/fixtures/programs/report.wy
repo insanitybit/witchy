@@ -16,7 +16,7 @@ impl Discard for Stats:
     fn discard(self: Stats):
         return
 
-type Row = .{department: Span, salary: U64}
+type Row<'a> = .{department: Span<'a>, salary: U64}
 
 type Fault = .[Shape | Number | NoRoom]
 

@@ -1,0 +1,1 @@
+`Ticket(..base)` reads the base's other fields into a new `Ticket`, and a `Ticket` has a `discard` of its own

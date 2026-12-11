@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -42,14 +42,14 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn keep<F: Borrowed + Any + once fn(U64) -> U64>(f: F) -> F:
+fn keep<F: Any + once fn(U64) -> U64>(f: F) -> F:
     return f
 trait Mk:
     fn mk(v: &Vec<U64>) -> Self
 impl Mk for Peek:
     fn mk(v: &Vec<U64>) -> Peek:
         return Peek(v, 0)
-fn bad<T: Borrowed + Mk + Step>(allocator: &Allocator, w: T) -> U64:
+fn bad<T: Mk + Step>(allocator: &Allocator, w: T) -> U64:
     let local: Vec<U64> = filled(allocator, 3)
     let x: T = T.mk(&local)
     let f = fn(n: U64) -> U64:

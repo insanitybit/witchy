@@ -1,0 +1,28 @@
+// The value given to `claim` is made by a call that claims from the same pool (review of P1b,
+// `p15`): the pool is read after the value, so the proof does not reuse the cell it claimed.
+import console
+fn poke(p: &GhostPool<U64>, raw: *mut U64) -> U64:
+    requires memory.token_id(p) == memory.box_id(raw) && memory.raw_index(raw) == 0 && memory.token_start(p) == 0 && memory.token_full(p) == 0 && memory.token_len(p) == 2
+    ensures result == 10
+    ensures memory.token_id(p) == old(memory.token_id(p)) && memory.token_start(p) == 0 && memory.token_full(p) == 1 && memory.token_len(p) == 2
+    let a = memory.claim(p, raw, 1)
+    *a = 10
+    return 10
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let pool = memory.pool(cells)
+    let a = memory.claim(&pool, raw, poke(&pool, raw))
+    console.print_int(*a)
+    let (claimed, rest) = memory.pool_parts(pool)
+    let mut (none, one, tail) = memory.cell(claimed, 0)
+    let x = memory.take(raw, &mut one)
+    let low = memory.unsplit(none, one, tail)
+    let all = memory.join(low, rest)
+    memory.release(raw, whole, all, 2)
+    return x
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

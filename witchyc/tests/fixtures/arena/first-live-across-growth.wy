@@ -1,0 +1,23 @@
+// The first `alloc`'s result stays live while the arena grows a second chunk (8 slots, then
+// 16), and is read and written afterwards. Chunks never move, so the reference is still good;
+// `alloc` takes `&self`, so many results are live at once.
+import console
+import arena
+
+type Node derive(Discard):
+    value: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let arena: Arena<Node> = Arena.new()
+    let Ok(first): &mut Node = arena.alloc(&allocator, Node(1)) else Err(back):
+        return
+    let mut total: U64 = 0
+    for i in 2..13:
+        let Ok(made): &mut Node = arena.alloc(&allocator, Node(i)) else Err(back):
+            return
+        total += made.value
+    console.print_int(total)
+    console.print_int(first.value)
+    first.value = 100
+    console.print_int(first.value)
+    arena.discard()

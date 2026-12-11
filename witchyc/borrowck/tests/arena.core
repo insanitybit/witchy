@@ -1,0 +1,40 @@
+; The arena's claim and park (OWNERSHIP-DESIGN §5, §7): `claim` returns a parked token
+; lent for the caller's loan on the pool, and `borrow_mut` through it gives a reference
+; with that lifetime. Two results are held at once; the arena cannot be consumed while
+; one is live.
+(struct Arena (next int))
+(extern claim (lt a) (params (arena (& a Arena)) (cell int)) (result (&mut a pt)))
+(extern raw_of (lt a) (params (arena (& a Arena))) (result raw))
+(extern consume (params (arena Arena)) (result int))
+
+(type Got (lt a) (Got (&mut a int)))
+(fn alloc (lt a) (params (arena (& a Arena)) (i int)) (result (&mut a int))
+  (locals (raw raw) (perm (&mut b pt)) (r (&mut c int)))
+  (body
+    (let raw (call raw_of (copy arena)))
+    (let perm (call claim (copy arena) (copy i)))
+    (let r (call borrow_mut (copy raw) (move perm)))
+    (return (move r))))
+
+(fn two_live (params) (result int)
+  (locals (arena Arena) (ra (& a Arena)) (x (&mut b int)) (y (&mut c int)) (u int))
+  (body
+    (let arena (con Arena 0))
+    (let ra (& arena))
+    (let x (call alloc (copy ra) 0))
+    (let y (call alloc (copy ra) 1))
+    (<- (* x) 1)
+    (<- (* y) 2)
+    (<- (* x) 3)
+    (let u (call consume (move arena)))
+    (return 0)))
+
+(fn consume_while_live (params) (result int)
+  (locals (arena Arena) (ra (& a Arena)) (x (&mut b int)) (u int))
+  (body
+    (let arena (con Arena 0))
+    (let ra (& arena))
+    (let x (call alloc (copy ra) 0))
+    (let u (call consume (move arena)))
+    (<- (* x) 1)
+    (return 0)))

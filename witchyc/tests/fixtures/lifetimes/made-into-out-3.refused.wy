@@ -1,0 +1,52 @@
+// Refused: a value of the caller's type parameter made through an out-parameter (`&mut X`)
+// from a local borrow, where the call's result carries nothing (second review of stage 3,
+// `h3`; it printed freed memory).
+// Since stage 5 the local written through `&mut` joins that loan, so `v` is not closed while
+// it is in use.
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Holder<'z>:
+    r: &'z U64
+
+trait FromRef<X>:
+    fn from_ref(r: X) -> Self
+    fn show(self: &Self) -> U64
+
+impl<'a> FromRef<&'a U64> for Holder<'a>:
+    fn from_ref(r: &'a U64) -> Holder<'a>:
+        return Holder(r)
+    fn show(self: &Holder<'a>) -> U64:
+        let r = self.r
+        return *r
+
+fn helper<'a, X: FromRef<&'a U64>>(r: &'a U64, out: &mut X):
+    *out = X.from_ref(r)
+
+fn g<'s, T: FromRef<&'s U64>>(allocator: &Allocator, d: &'s U64) -> T:
+    let mut t = T.from_ref(d)
+    let v = filled(allocator, 3, 40)
+    for i in 0..1:
+        helper(v.cell(i + 1), &mut t)
+    v.close()
+    return t
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let d: U64 = 5
+    let h: Holder = g(&allocator, &d)
+    let junk = filled(&allocator, 3, 900)
+    console.print_int(h.show())
+    junk.close()

@@ -1,0 +1,24 @@
+// Refused: nor through a generic `put`.
+import console
+
+type Slot<'a>:
+    item: &'a U64
+
+fn choose<'x, T>(flag: Bool, p: &'x mut T, q: &'x mut T) -> &'x mut T:
+    if flag:
+        return p
+    return q
+
+fn put<T>(slot: &mut T, value: T):
+    *slot = value
+
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let mut sa = Slot(&a)
+    let mut sb = Slot(&a)
+    let mut b: U64 = 7
+    let r = choose(a > 0, &mut sa, &mut sb)
+    put(r, Slot(&b))
+    b = 9
+    let got = sa.item
+    console.print_int(*got)

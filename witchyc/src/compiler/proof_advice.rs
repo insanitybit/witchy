@@ -262,7 +262,7 @@ pub(super) fn invariants_of(program: &a::Program, f: &a::Function) -> Vec<Range<
             a::Type::Borrow { inner, .. } | a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => names(inner, out),
             a::Type::Record(fields) => for (_, t) in fields { names(t, out); },
             a::Type::Union(tags) => for t in tags.iter().filter_map(|(_, t)| t.as_ref()) { names(t, out); },
-            a::Type::Unit => {}
+            a::Type::Unit | a::Type::Lifetime(_) => {}
         }
     }
     let mut types = Vec::new();

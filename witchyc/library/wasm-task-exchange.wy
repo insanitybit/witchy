@@ -31,7 +31,8 @@
 // - Answered: `call` returns the reply, which the task disposes of as it winds down.
 //
 // Each command and each reply is consumed or disposed of exactly once, so both types are
-// disposable (`Discard`).
+// disposable (`Discard`). Both are `'static`: a command crosses to another task through the
+// desk, which no loan follows, so one that borrows could be read after what it borrows is gone.
 import "wasm-vec.wy"
 import "wasm-option.wy"
 import "wasm-tasks.wy"
@@ -245,18 +246,18 @@ pub type TakeError:
 // The server's end.
 pub sealed type Exchange<C, R>:
     desk: U64
-    request: U64
+    request: Asker
     commands: *const Option<C>
     replies: *const Option<R>
 
 // A task's end: one request at a time.
 pub sealed type Port<C, R>:
     desk: U64
-    request: U64
+    request: Asker
     commands: *const Option<C>
     replies: *const Option<R>
 
-impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
+impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Exchange<C, R>:
     // An exchange that holds up to `capacity` requests. Err: no memory.
     pub fn new(allocator: &Allocator, capacity: U64) -> Result<Exchange<C, R>, U64>:
         let commands: *const Option<C> = memory.null_ptr()
@@ -288,22 +289,18 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
                     if let Err(_) = slots.push_spare_mut(*value):
                         unreachable
                 slot += 1
-        let mut asking: U64 = 0
         if !failed:
-            match request(allocator):
-                Ok(word):
-                    asking = word
+            match Asker.new(allocator):
+                Ok(asking):
+                    let boxed: Result<Box<Desk>, Desk> = memory.try_box(allocator, Desk(slots, 0, 0, true, 0))
+                    match boxed:
+                        Ok(owner):
+                            return Ok(Exchange(memory.box_into_word(owner), asking, commands, replies))
+                        Err(lost):
+                            let Desk(back, sequence, ports, open, held) = lost
+                            slots = back
                 Err(code):
                     failed = true
-        if !failed:
-            let boxed: Result<Box<Desk>, Desk> = memory.try_box(allocator, Desk(slots, 0, 0, true, 0))
-            match boxed:
-                Ok(owner):
-                    return Ok(Exchange(memory.box_into_word(owner), asking, commands, replies))
-                Err(lost):
-                    let Desk(back, sequence, ports, open, held) = lost
-                    slots = back
-                    end_request(asking)
         let mut made_slots: U64 = 0
         while made_slots < slot:
             cell_end(slots[made_slots * WIDTH + COMMAND], commands)
@@ -326,15 +323,16 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
 
     // A port for a task: move it into the task's work. Err: no memory.
     pub fn port(exchange: &mut Exchange<C, R>, allocator: &Allocator) -> Result<Port<C, R>, U64>:
-        let Ok(asking): U64 = request(allocator) else Err(code):
+        let Ok(asking): Asker = Asker.new(allocator) else Err(code):
             return Err(1)
         desk_ports_add((*exchange).desk, true)
         return Ok(Port((*exchange).desk, asking, (*exchange).commands, (*exchange).replies))
 
-    // What the server waits on for a command, with whatever else it waits on:
-    // `pause(ALSO + listener_entry)` and then `pause_for(exchange.entry())`.
-    pub fn entry(exchange: &Exchange<C, R>) -> U64:
-        return signal_entry(commands_key((*exchange).desk))
+    // The key raised when a command comes, for the server to wait on with whatever else it
+    // waits on: `let mut node = waiter(exchange.key())`, `pause(ALSO + listener_entry)` and then
+    // `node.wait()`.
+    pub fn key(exchange: &Exchange<C, R>) -> U64:
+        return commands_key((*exchange).desk)
 
     // The next command, if one waits: the one handed over first. A command whose task has
     // gone is disposed of here, unapplied, and the one after it is looked at.
@@ -342,7 +340,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
         let mut freed = false
         let found = (*exchange).take(&mut freed)
         if freed:
-            if let Err(_) = raise((*exchange).request, room_key((*exchange).desk)):
+            if let Err(_) = raise(&(*exchange).request, room_key((*exchange).desk)):
                 match found:
                     Some(pair):
                         let (ticket, command) = pair
@@ -380,7 +378,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
                 Some(pair):
                     return Ok(pair)
                 None:
-                    if pause_for((*exchange).entry()) == CANCELLED:
+                    if wait((*exchange).key()) == CANCELLED:
                         return Err(Stopped)
         return Err(Stopped)
 
@@ -389,7 +387,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
     pub fn reply(exchange: &mut Exchange<C, R>, ticket: Ticket, reply: R) suspends:
         let key = (*exchange).answer(ticket, reply)
         if key != 0:
-            let raised = raise((*exchange).request, key)
+            let raised = raise(&(*exchange).request, key)
 
     // Places or disposes of a reply: the signal to raise, or 0 for none.
     fn answer(exchange: &mut Exchange<C, R>, ticket: Ticket, reply: R) -> U64:
@@ -417,10 +415,10 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
             return
         let mut slot: U64 = 0
         while slot < desk_capacity(desk):
-            let raised = raise((*exchange).request, desk_get(desk, slot, COMMAND))
+            let raised = raise(&(*exchange).request, desk_get(desk, slot, COMMAND))
             slot += 1
-        let raised = raise((*exchange).request, room_key(desk))
-        let told = raise((*exchange).request, shut_key(desk))
+        let raised = raise(&(*exchange).request, room_key(desk))
+        let told = raise(&(*exchange).request, shut_key(desk))
 
     // Marks the exchange shut and settles every slot: false when it had shut already.
     fn shut_slots(exchange: &mut Exchange<C, R>) -> Bool:
@@ -457,14 +455,13 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
             cell_end(slots[slot * WIDTH + REPLY], replies)
             slot += 1
         slots.close()
-        end_request(asking)
         return Ok(())
 
 // Leaving an exchange's `using` block: it shuts, and the exit waits until every port has
 // closed. Open the exchange before the group whose tasks hold its ports: the group's block
 // is then inside the exchange's and has drained first, so nothing is left to wait for. A
 // port held anywhere else keeps this exit running the other tasks until it closes.
-impl<C: Any + Discard, R: Any + Discard> Drain for Exchange<C, R>:
+impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Drain for Exchange<C, R>:
     fn drain(self: Exchange<C, R>) suspends:
         let mut exchange = self
         exchange.shut()
@@ -476,7 +473,7 @@ impl<C: Any + Discard, R: Any + Discard> Drain for Exchange<C, R>:
             Err(left):
                 unreachable
 
-impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
+impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Port<C, R>:
     // Hands `command` over and waits for its reply. Err: why there is none.
     pub fn call(port: &mut Port<C, R>, command: C) -> Result<R, CallError<C>> suspends:
         let desk = (*port).desk
@@ -488,11 +485,11 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
                 return Err(Closed(command))
             slot = desk_find_free(desk)
             if slot == count:
-                if pause_for(signal_entry(room_key(desk))) == CANCELLED:
+                if wait(room_key(desk)) == CANCELLED:
                     return Err(Cancelled(command))
         // The handoff: from here the command is the server's.
         let cell = desk_get(desk, slot, COMMAND)
-        if let Err(_) = raise((*port).request, commands_key(desk)):
+        if let Err(_) = raise(&(*port).request, commands_key(desk)):
             return Err(NoScheduler(command))
         cell_put(cell, command)
         desk_queue(desk, slot)
@@ -502,7 +499,7 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
             if state == REPLIED:
                 let given = cell_take(desk_get(desk, slot, REPLY), (*port).replies)
                 desk_free(desk, slot)
-                let raised = raise((*port).request, room_key(desk))
+                let raised = raise(&(*port).request, room_key(desk))
                 match given:
                     Some(reply):
                         return Ok(reply)
@@ -511,7 +508,7 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
             if state == SHUT:
                 desk_free(desk, slot)
                 return Err(Dropped)
-            if pause_for(signal_entry(cell)) == CANCELLED:
+            if wait(cell) == CANCELLED:
                 let now = desk_get(desk, slot, STATE)
                 if now == QUEUED:
                     desk_set(desk, slot, STATE, WITHDRAWN)
@@ -525,19 +522,19 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
     pub fn is_shut(port: &Port<C, R>) -> Bool:
         return !desk_open((*port).desk)
 
-    // What a task pauses on to be stepped when the exchange shuts. A task that waits for
-    // something else with no request of its own (an idle connection) adds this with
-    // `pause(ALSO + port.shut_entry())` and checks `is_shut` when it is stepped.
-    pub fn shut_entry(port: &Port<C, R>) -> U64:
-        return signal_entry(shut_key((*port).desk))
+    // The key raised when the exchange shuts. A task that waits for something else with no
+    // request of its own (an idle connection) adds a waiter for it (`let mut node =
+    // waiter(port.shut_key())`, `node.also()`) and checks `is_shut` when it is
+    // stepped.
+    pub fn shut_key(port: &Port<C, R>) -> U64:
+        return shut_key((*port).desk)
 
     // Closes the port.
     pub fn close(port: Port<C, R>):
         let Port(desk, asking, commands, replies) = port
         desk_ports_add(desk, false)
-        end_request(asking)
 
 // A port that is dropped closes: work holding one can be disposed of unstarted.
-impl<C: Any + Discard, R: Any + Discard> Discard for Port<C, R>:
+impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Discard for Port<C, R>:
     fn discard(self: Port<C, R>):
         self.close()

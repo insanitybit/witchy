@@ -1,0 +1,55 @@
+// Refused: a `GhostCell` bound by `let Ok(c) = ... else`, holding only `'static` text, is
+// written through `borrow_mut` with a reference into `local`: `c` holds it after that, so
+// `local` is not discarded while `c` is read (review of the integration, `v30bc`, `v35`).
+import console
+import vec
+import option
+import ghost
+import shared
+import arena
+import string
+import span
+
+fn text_of(allocator: &Allocator, s: &str) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return Ok(t)
+
+type Slot<'a> derive(Discard):
+    r: &'a str
+
+type Setter<'a>:
+    v: &'a str
+
+impl<'a> fn(&mut Slot<'a>) -> U64 for Setter<'a>:
+    fn call(self: &Setter<'a>, x: &mut Slot<'a>) -> U64:
+        (*x).r = (*self).v
+        return 0
+
+fn first(slot: &mut Slot) -> U64:
+    let b = (*slot).r.as_bytes()
+    return U8.to_u64(b[0])
+
+fn shows(console: &Console<Write>, s: &Shared<Slot>):
+    let Ok(n) = s.update(fn(x: &mut Slot) -> U64: first(x)) else Err(e):
+        unreachable
+    console.print_int(n)
+
+fn mkc<G: Brand, T: Any>(t: &GhostToken<G>, v: T) -> Result<GhostCell<G, T>, U64>:
+    return Ok(GhostCell.new(t, v))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let base = "base-base-base-base"
+    brand GhostToken.new() as mut token:
+        let Ok(c) = mkc(&token, Slot(base)) else Err(e):
+            return
+        if true:
+            let Ok(local) = text_of(&allocator, "local-text") else Err(code):
+                return
+            let m = c.borrow_mut(&mut token)
+            (*m).r = local.as_str()
+            local.discard()
+        let r = c.borrow(&token)
+        console.line((*r).r)

@@ -1,0 +1,30 @@
+// A sum's variant is moved in when the value is made and out when it is matched by value,
+// and the sum moves as a whole: no declared sum holds a `!Move` value (review of the
+// integration, `m13`).
+import console
+
+type Node:
+    home: U64
+    mark: U64
+impl !Move for Node
+
+fn pin(n: &mut Node):
+    (*n).home = memory.address(n)
+
+type S:
+    A(Node)
+    B(U64)
+
+fn main(console: Console<Write>):
+    let mut s = A(Node(0, 1))
+    match &mut s:
+        A(n):
+            pin(n)
+        B(k):
+            console.print_int(9)
+    let t = s
+    match &t:
+        A(n):
+            console.print_int(n.mark)
+        B(k):
+            console.print_int(9)

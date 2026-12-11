@@ -8,13 +8,13 @@ pub type CiRoute:
     Stage
     Receipt
 
-pub type CiRequest:
+pub type CiRequest<'a>:
     route: CiRoute
     length: U64
-    initial: Span
-    headers: Span
+    initial: Span<'a>
+    headers: Span<'a>
 
-pub fn ci_request(bytes: Span, authority: Span) -> Result<CiRequest, U64>:
+pub fn ci_request<'a>(bytes: Span<'a>, authority: Span<'a>) -> Result<CiRequest<'a>, U64>:
     let Ok(line): Halves = bytes.split(10) else Err(rest):
         return Err(400)
     if !line.head.ends_with_text(" HTTP/1.1\r"):

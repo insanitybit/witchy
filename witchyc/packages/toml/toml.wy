@@ -154,8 +154,8 @@ pub type TomlKind:
 
 // A document open for reading. `G` is the opening: a handle from one opening is not taken
 // by another, so a handle is never used on a document it did not come from.
-pub sealed type Doc<G>:
-    tree: &Toml
+pub sealed type Doc<'a, G>:
+    tree: &'a Toml
 
 // A table, an array, or any value of the document opened as `G`.
 pub sealed type Table<G>:

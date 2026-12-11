@@ -1,0 +1,16 @@
+// Refused: `memory.exchange` takes storable values, and a Vec of references is not one yet (stage
+// 5).
+import console
+import vec
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 5
+    let mut all: Vec<&U64> = Vec.new()
+    let mut other: Vec<&U64> = Vec.new()
+    let _ = all.push_mut(&allocator, &a)
+    memory.exchange(&mut all, &mut other)
+    all.close()
+    a = 6
+    console.print_int(other.len())
+    other.close()

@@ -1,0 +1,34 @@
+// `borrow_mut2` (OWNERSHIP-DESIGN §6): two cells changed together through one `&mut` token.
+// The two must be different cells, which one compare of their addresses checks: the same cell
+// twice gives `Same`.
+import console
+import ghost
+
+fn swap<G: Brand>(token: &mut GhostToken<G>, a: &GhostCell<G, U64>, b: &GhostCell<G, U64>) -> Bool:
+    let Apart(both) = GhostCell.borrow_mut2(token, a, b) else Same:
+        return false
+    let GhostPair(x, y) = both
+    let held = *x
+    *x = *y
+    *y = held
+    return true
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = GhostCell.new(&token, 1)
+        let b = GhostCell.new(&token, 2)
+        if swap(&mut token, &a, &b):
+            console.line("swapped")
+        let x = *a.borrow(&token)
+        let y = *b.borrow(&token)
+        console.print_int(x * 10 + y)
+        if !swap(&mut token, &a, &a):
+            console.line("one cell twice: Same")
+        let Apart(both) = GhostCell.borrow_mut2(&mut token, &b, &a) else Same:
+            return
+        let GhostPair(p, q) = both
+        *p += 40
+        *q += 30
+        let after_a = *a.borrow(&token)
+        let after_b = *b.borrow(&token)
+        console.print_int(after_a * 100 + after_b)

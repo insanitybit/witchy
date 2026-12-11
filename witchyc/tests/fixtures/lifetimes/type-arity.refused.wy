@@ -1,0 +1,10 @@
+// Refused: a type given lifetime arguments is given all it declares (or none, where they may be
+// elided).
+import console
+import span
+
+fn first<'a, 'b>(text: Span<'a, 'b>) -> U64:
+    return text.len()
+
+fn main(console: Console<Write>):
+    console.print_int(0)

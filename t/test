@@ -9,10 +9,39 @@ if [ -x "$lean_root/bin/lean" ]; then
 fi
 
 case "${1:-}" in
-    rust|python) suite=$1; shift ;;
+    rust|python|borrowck) suite=$1; shift ;;
     "") suite=all ;;
-    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | python [--resident] [Grimoire test options]]" >&2; exit 2 ;;
+    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | python [--resident] [Grimoire test options] | borrowck]" >&2; exit 2 ;;
 esac
+
+# The loan checker's Lean reference model (witchyc/borrowck/README.md): Lean 4.36.0 from
+# WITCHY_LEAN_BIN, or where `t/bootstrap --proofs` installs it. Nothing here downloads it.
+borrowck_lean=${WITCHY_LEAN_BIN:-}
+if [ -z "$borrowck_lean" ]; then
+    for candidate in "$PWD"/witchyc/.tools/lean-4.36.0-*/bin; do
+        if [ -x "$candidate/lean" ]; then borrowck_lean=$candidate; break; fi
+    done
+fi
+borrowck_tests() {
+    # The model's own tests and proof, then the compiler's verdicts against the model's on
+    # every fixture (witchyc/tools/core-compare.py) and on the generated programs of 2000
+    # fixed seeds (witchyc/tools/gen-loans.py).
+    t/compiler-cargo build --bin witchyc &&
+    (
+        export PATH="$borrowck_lean:$PATH"
+        cd witchyc/borrowck
+        lake build >/dev/null && sh run-tests.sh && sh check-proof.sh
+    ) &&
+    mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+        witchyc/tools/core-compare.py --witchyc "$CARGO_TARGET_DIR/release/witchyc" \
+        --checker witchyc/borrowck/.lake/build/bin/witchy-borrowck \
+        --allow witchyc/borrowck/compare-allowlist.txt witchyc/tests/fixtures &&
+    mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+        witchyc/tools/gen-loans.py run --seeds 0:2000 --quiet \
+        --witchyc "$CARGO_TARGET_DIR/release/witchyc" \
+        --checker witchyc/borrowck/.lake/build/bin/witchy-borrowck \
+        --allow witchyc/borrowck/compare-gen-allowlist.txt
+}
 
 proof_tools="$(pwd -P)/target/test-proofs"
 if [ -f "$proof_tools/ready-binding.txt" ]; then
@@ -30,6 +59,14 @@ host_tests() {
 }
 
 status=0
+if [ "$suite" = borrowck ]; then
+    if [ -z "$borrowck_lean" ]; then
+        echo "t/test borrowck needs Lean 4.36.0: run t/bootstrap --proofs, or set WITCHY_LEAN_BIN" >&2
+        exit 1
+    fi
+    borrowck_tests || status=$?
+    exit "$status"
+fi
 if [ "$suite" != python ]; then
     host_pid=
     if [ "$#" -eq 0 ]; then
@@ -63,6 +100,13 @@ if [ "$suite" != python ]; then
         else
             host_tests || status=$?
         fi
+    fi
+fi
+if [ "$suite" = all ]; then
+    if [ -n "$borrowck_lean" ]; then
+        borrowck_tests || status=$?
+    else
+        echo "Skipping the reference model comparison: no Lean 4.36.0 (t/bootstrap --proofs)" >&2
     fi
 fi
 if [ "$suite" != rust ]; then

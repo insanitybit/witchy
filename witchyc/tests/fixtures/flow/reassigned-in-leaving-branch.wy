@@ -1,0 +1,25 @@
+// A local from before a branch that leaves the function, assigned in that branch: nothing after
+// the branch runs on its path, so the new value's loans replace the old ones there, and `v` is
+// free to close (review of stage B1, `r3`; Rust accepts it).
+import console
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let w = fill(&allocator, 50)
+    let mut r = &v[1]
+    if w.len() == 5:
+        r = &w[1]
+        v.close()
+        console.print_int(*r)
+        w.close()
+        return
+    console.print_int(*r)
+    v.close()
+    w.close()

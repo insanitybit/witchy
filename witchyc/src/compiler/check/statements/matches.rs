@@ -12,7 +12,9 @@ impl Checker<'_> {
     ) -> Result<(Stmt, bool)> {
         let matched_at = value.span.clone();
         let try_site = value.span.clone();
+        let guarded = self.guard_match.take().map(|(_, copies)| copies).filter(|_| crate::compiler::early_exit::guarded(&matched_at));
         self.split = None;
+        self.parted = None;
         // `let name: Type = value?`: the written type says what `value` is a Result of.
         let wanted = arms.iter().find(|arm| arm.variant == "Ok").and_then(|arm| match (arm.binding.as_deref(), arm.body.first()) {
             (Some(held), Some(a::Statement::Bind { ty: Some(ty), value: a::Expr { kind: a::Expression::Unary("move", inner), .. }, .. }))
@@ -71,12 +73,21 @@ impl Checker<'_> {
         let split = self.split.take();
         let lent = std::mem::take(&mut self.carried);
         let parts = match (&value.kind, split) {
-            (Value::Call(call), Some((at, definition, kept, parts))) if at == matched_at && call.definition == definition && same_loans(&kept, &lent) => Some(parts),
+            (Value::Call(call), Some((at, definition, held))) if at == matched_at && call.definition == definition && same_loans(&held.loans, &lent) => held.variants,
             // A local bound to such a call, matched whole.
-            (Value::ReadPlace(place) | Value::Move { place, .. }, _) if place.projections.is_empty() && !place.pointer
-                && self.local_parts.get(&place.root).is_some_and(|(kept, _)| same_loans(kept, &lent)) => self.local_parts.get(&place.root).map(|(_, parts)| parts.clone()),
+            (Value::ReadPlace(place) | Value::Move { place, .. }, _) if place.projections.is_empty() && !place.pointer =>
+                self.holds.get(&place.root).filter(|held| same_loans(&held.loans, &lent)).and_then(|held| held.variants.clone()),
             _ => None,
         };
+        // A sum with several lifetime parameters whose loans are known position by position:
+        // each variant's binder takes the positions its payload's type names (§4.1).
+        let parted = self.parted.take();
+        let parts = parts.or_else(|| {
+            let (at, held) = parted?;
+            if at != matched_at || !same_loans(&held.loans, &lent) || held.positions.is_none() { return None; }
+            let table = self.layouts.nominal(value.ty).and_then(|name| self.layouts.positional.get(name))?;
+            Some(table.parts.iter().map(|part| held.at(&part.named)).collect())
+        });
         self.release(&lent);
         // As for an `if`: a reference last used in the matched value is in use in no arm.
         // A binder that is a reference into the matched value lends again for itself, below.
@@ -107,6 +118,17 @@ impl Checker<'_> {
             }
         }
         if handed_back && self.layouts.result_sum(matched).is_none() { return Err(error("`?` follows a Result value")); }
+        // A refutable `let` or a `?`: the values its statement borrowed with no name are gone
+        // where the `let` ends, before the rest of the block that the success arm holds. A
+        // binder that may borrow one is refused, as a `let` that keeps such a reference is.
+        if let Some(copies) = guarded && through.is_none() {
+            let made: Vec<u32> = self.lent_copies.get(copies..).map(<[u32]>::to_vec).unwrap_or_default();
+            let success = arms.first().and_then(|arm| self.layouts.sum(matched).and_then(|sum| sum.names.iter().position(|n| *n == arm.variant)));
+            let lends = success.map_or(true, |k| self.layouts.lends(payloads[k]));
+            if lends && lent.iter().any(|root| made.contains(&self.decode(*root).0)) {
+                return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
+            }
+        }
         let mut converting: Option<String> = None;
         if handed_back {
             // The error leaves as it is, so it must already be the function's own error type.
@@ -192,7 +214,11 @@ impl Checker<'_> {
         let loans = self.loans.clone();
         let mut changes = Vec::new();
         let holds = self.holds.clone();
-        let mut falling: Option<BTreeMap<u32, Vec<u32>>> = None;
+        let mut falling: Option<BTreeMap<u32, Held>> = None;
+        let mut going: Vec<BTreeMap<u32, Held>> = Vec::new();
+        let joins_before = self.joins;
+        let killed_before = self.killed.len();
+        let jumped_mark = self.jump_released.len();
         for (tag, arm) in selected.into_iter().enumerate() {
             self.flow = starting.clone();
             self.loans = loans.clone();
@@ -210,6 +236,11 @@ impl Checker<'_> {
             // match: what any holder lends, from this block or one around it, is used
             // there only if the arm itself names the holder.
             let leaves = leaves_function(body);
+            // An arm that goes on ends such a name only for its own body: the name's last use is
+            // this match, and it is released once where the match ends, whichever arm ran. Its
+            // holder is put back after the arm, so the arms' loan changes, added together, do
+            // not release it here and again there (generated differential testing, 2026-12-11).
+            let restore: Vec<(u32, Held)> = if leaves { Vec::new() } else { unread.iter().filter_map(|local| self.holds.get(local).map(|held| (*local, held.clone()))).collect() };
             if leaves { unread.extend(self.unread_holders(body)); }
             for local in unread { self.drop_holder(local); }
             if leaves { self.adopt_read_holders(body); }
@@ -219,19 +250,35 @@ impl Checker<'_> {
             let checked = self.match_arm(arm.expect("checked above"), payloads[tag], own, covered[tag]);
             self.try_exit = outer_try;
             let (arm, arm_returns) = checked?;
+            self.restore_jumped(jumped_mark, arm_returns);
+            for (local, held) in restore {
+                if self.holds.contains_key(&local) { continue; }
+                self.lend_again(&held.loans);
+                self.holds.insert(local, held);
+            }
             cleanups.push(if arm_returns { Vec::new() } else { self.cleanup_candidates(&starting, None) });
             let change = self.loan_change(&loans);
             // An arm that leaves the function shapes nothing after the match: its loans
             // and holders are not carried on (they may have been ended early, above).
             // (`leaves`, not `arm_returns`: a `break` or `continue` goes on after the loop.)
-            if !leaves { changes.push(change); falling = Some(self.holds.clone()); }
+            if !leaves { changes.push(change); falling = Some(self.holds.clone()); if self.joins != joins_before { going.push(self.holds.clone()); } }
             lowered.push(arm);
             flows.push((self.flow.clone(), arm_returns));
             all_return &= arm_returns;
         }
         self.loans = loans;
-        self.holds = falling.unwrap_or(holds);
+        self.holds = falling.unwrap_or_else(|| holds.clone());
         for change in &changes { self.apply_loan_change(change); }
+        // `going` was kept only from an arm after a join: one kept means a later arm joined, and
+        // the earlier arms' holds are the base's for the loans they did not join.
+        if self.joins != joins_before { self.join_branch_holds(&holds, &going.iter().collect::<Vec<_>>()); }
+        // Loans an arm ended through a reference it assigned: a holder keeps each where any arm
+        // that goes on still holds it; an arm before the first join holds what it began with.
+        if self.killed.len() > killed_before && !changes.is_empty() {
+            let mut branches: Vec<&BTreeMap<u32, Held>> = going.iter().collect();
+            if going.len() < changes.len() { branches.push(&holds); }
+            self.rejoin_killed(killed_before, &branches);
+        }
         // An owner some continuing arm handed on is disposed of at the end of each arm that
         // still holds it, so every path reaches the join without it.
         for index in 0..flows.len() {

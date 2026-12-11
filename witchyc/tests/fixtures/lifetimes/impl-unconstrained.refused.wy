@@ -1,0 +1,29 @@
+// Refused: `impl<'a> Iterator for Unit1` with `type Item = &'a U64` names a lifetime nothing in
+// the impl fixes, so a caller could choose any (Rust's E0207; review of stage 3, `h3`).
+import tasks
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Unit1:
+    n: U64
+
+impl<'a> Iterator for Unit1:
+    type Item = &'a U64
+    fn next(self: &mut Unit1) -> Option<&'a U64>:
+        return None
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

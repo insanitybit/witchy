@@ -11,7 +11,7 @@ fn total(numbers: Vec<U64>) suspends:
     numbers.close()
     report(sum)
 
-fn start<W: Any + once fn() -> ()>(allocator: &Allocator, work: W) -> Result<Task, U64>:
+fn start<W: 'static + Any + once fn() -> ()>(allocator: &Allocator, work: W) -> Result<Task, U64>:
     match Task.spawn(allocator, 2048, work):
         Ok(task):
             return Ok(task)

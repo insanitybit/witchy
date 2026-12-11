@@ -1,0 +1,1 @@
+`Node` is `!Move`, and an opaque return's value moves as any value does: return the `Node` by its own type, built in the caller's place, or behind a `Box`

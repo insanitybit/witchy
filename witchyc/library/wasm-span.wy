@@ -12,22 +12,22 @@ import "wasm-hash.wy"
 import "wasm-result.wy"
 import "wasm-simd.wy"
 
-pub sealed type Span:
-    bytes: &[U8]
+pub sealed type Span<'a>:
+    bytes: &'a [U8]
 
 // What `split` gives: the part before the separator and the part after it.
-pub type Halves = .{head: Span, tail: Span}
+pub type Halves<'a> = .{head: Span<'a>, tail: Span<'a>}
 
 // The words of a Span, each in turn: `for word in view.words():`. `at`: the byte the next
 // word is looked for from.
-pub sealed type Words:
-    rest: Span
+pub sealed type Words<'a>:
+    rest: Span<'a>
     at: U64
 
 // The lines of a Span, each without its `\n` (or `\r\n`): `for line in view.lines():`.
 // `at`: the byte the next line starts at.
-pub sealed type Lines:
-    rest: Span
+pub sealed type Lines<'a>:
+    rest: Span<'a>
     at: U64
 
 impl String:
@@ -260,12 +260,12 @@ pub fn contains_span<V: Any>(map: &HashMap<String, V>, key: Span) -> Bool:
     return find_by_span(map, key).is_ok()
 
 // The value of the key with these bytes. Err: none.
-pub fn get_by_span<V: Any>(map: &HashMap<String, V>, key: Span) -> Result<&V, U64>:
+pub fn get_by_span<'m, V: Any>(map: &'m HashMap<String, V>, key: Span) -> Result<&'m V, U64>:
     // The map's own one-probe lookup (it found the cell, then looked it up again).
     return map.get(&key)
 
 // The value of the key with these bytes, to change in place. Err: none.
-pub fn get_mut_by_span<V: Any>(map: &mut HashMap<String, V>, key: Span) -> Result<&mut V, U64>:
+pub fn get_mut_by_span<'m, V: Any>(map: &'m mut HashMap<String, V>, key: Span) -> Result<&'m mut V, U64>:
     // The map's own one-probe lookup (it found the cell, then looked it up again).
     return map.get_mut(&key)
 
@@ -297,12 +297,11 @@ impl HashKey for Span:
 fn blank(byte: U8) -> Bool:
     return byte == 32 || byte == 10 || byte == 13 || byte == 9
 
-impl Iterator for Words:
-    type Item = Span
+impl<'t> Iterator for Words<'t>:
+    type Item = Span<'t>
     // The next word, and past it. The word is part of what the Span views and no part of the
     // `Words`, so it may be kept across the next step, or returned.
-    pub fn next(self: &mut Words) -> Option<Span>:
-        borrows Some from past self
+    pub fn next(self: &mut Words<'t>) -> Option<Span<'t>>:
         let bytes = (*self).rest.bytes
         let mut from = (*self).at
         while from < bytes.len() && blank(bytes[from]):
@@ -332,12 +331,11 @@ fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
         at += 1
     return at
 
-impl Iterator for Lines:
-    type Item = Span
+impl<'t> Iterator for Lines<'t>:
+    type Item = Span<'t>
     // The next line, without its `\n` (or `\r\n`), and past the newline. As a word, the line
     // may be kept or returned.
-    pub fn next(self: &mut Lines) -> Option<Span>:
-        borrows Some from past self
+    pub fn next(self: &mut Lines<'t>) -> Option<Span<'t>>:
         let bytes = (*self).rest.bytes
         let from = (*self).at
         if from >= bytes.len():
@@ -394,9 +392,9 @@ fn fold_case(byte: U64) -> U64:
     return byte
 
 // `for byte in &view:` walks the bytes.
-impl Walk for Span:
+impl<'a> Walk for Span<'a>:
     type Item = U8
     // The byte at `index`. Err(1): past the end.
-    pub fn at(self: &Span, index: U64) -> Result<&U8, U64>:
+    pub fn at(self: &Span<'a>, index: U64) -> Result<&'a U8, U64>:
         let bytes = (*self).bytes
         return bytes.at(index)

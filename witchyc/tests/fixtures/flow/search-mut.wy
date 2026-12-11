@@ -1,0 +1,23 @@
+// A loop that returns a `&mut` element found by search, the element borrowed afresh on each
+// pass: accepted today.
+import console
+import vec
+
+fn first_at_least(v: &mut Vec<U64>, limit: U64) -> Result<&mut U64, U64>:
+    let mut i: U64 = 0
+    while i < v.len():
+        if let Ok(x) = v.at_mut(i):
+            if *x >= limit:
+                return Ok(x)
+        i += 1
+    return Err(0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut v): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(e):
+        return
+    let _ = v.push_spare_mut(3)
+    let _ = v.push_spare_mut(9)
+    if let Ok(x) = first_at_least(&mut v, 5):
+        *x = 0
+    if let Ok(x) = v.at(1):
+        console.print("${*x}")

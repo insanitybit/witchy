@@ -1,8 +1,0 @@
-// Refused: work run once gives back a value that holds no reference.
-import console
-
-fn run(work: once fn() -> &U64) -> U64:
-    return 1
-
-fn main(console: Console<Write>):
-    console.print_int(1)

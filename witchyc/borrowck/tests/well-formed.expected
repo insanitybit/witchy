@@ -1,0 +1,2 @@
+put: refused: cannot write `(*s).r` through a reference: it holds a `&mut`, and through a `&mut` to a value that holds a reference only its fields that hold none are changed
+count: accepted

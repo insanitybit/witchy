@@ -10,8 +10,8 @@ pub sealed type Tests:
     count: U64
 
 // The cases of a suite, each in turn. `at`: the next one.
-pub sealed type CaseList:
-    tests: &Tests
+pub sealed type CaseList<'a>:
+    tests: &'a Tests
     at: U64
 
 pub fn empty_tests() -> Tests:
@@ -30,9 +30,9 @@ impl Tests:
     pub fn collect(self: &Tests) -> CaseList:
         return CaseList(self, 0)
 
-impl Iterator for CaseList:
+impl<'a> Iterator for CaseList<'a>:
     type Item = TestCase
-    pub fn next(self: &mut CaseList) -> Option<TestCase>:
+    pub fn next(self: &mut CaseList<'a>) -> Option<TestCase>:
         let suite = (*self).tests
         let at = (*self).at
         if at >= (*suite).count:
@@ -61,12 +61,12 @@ pub sealed type TestGrants:
 pub fn grant_service(commands: Console<Write>, replies: Console<Read>) -> TestGrants:
     return TestGrants(commands, replies)
 
-pub sealed type BoundTest:
-    commands: &Console<Write>
+pub sealed type BoundTest<'a>:
+    commands: &'a Console<Write>
     ticket: U64
 
-pub type TestBinding:
-    Bound(BoundTest)
+pub type TestBinding<'a>:
+    Bound(BoundTest<'a>)
     Blocked(U64)
 
 fn text_arg(out: &Console<Write>, value: &str):

@@ -2,7 +2,7 @@
 import "../../../library/wasm-span.wy"
 import "../../../library/wasm-string.wy"
 
-fn bad(text: String) -> Span:
+fn bad(text: String) -> Span<'static>:
     return text.span()
 
 fn main(console: Console<Write>, allocator: Allocator):

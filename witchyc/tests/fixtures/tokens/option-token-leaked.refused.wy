@@ -1,0 +1,13 @@
+// A token inside an `Option` is still linear: a `Some` left unconsumed loses it.
+fn go(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 1)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let (all, none) = memory.split(cells, 1)
+    let o: Option<PointsToRange<U64>> = Some(none)
+    memory.release(raw, whole, all, 1)
+    return 0
+fn main(allocator: Allocator):
+    let v = go(&allocator)

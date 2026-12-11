@@ -3,10 +3,10 @@
 import console
 import vec
 
-type Drain:
+type Drain<'a>:
     items: Vec<U64>
     at: U64
-    out: &Console<Write>
+    out: &'a Console<Write>
 
 impl Iterator for Drain:
     type Item = U64
@@ -24,7 +24,7 @@ impl Discard for Drain:
         out.print("discarded at ${at}")
         items.close()
 
-fn drain(console: &Console<Write>, allocator: &Allocator, count: U64) -> Result<Drain, U64>:
+fn drain<'a>(console: &'a Console<Write>, allocator: &'a Allocator, count: U64) -> Result<Drain<'a>, U64>:
     let mut items: Vec<U64> = Vec.with_capacity(allocator, count)?
     for n in 0..count:
         if let Err(back) = items.push_mut(allocator, n * 10):

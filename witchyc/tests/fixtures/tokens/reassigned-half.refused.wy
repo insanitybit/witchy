@@ -1,0 +1,24 @@
+// A reassigned token local holds what was assigned: after `r = a`, `r` covers half the cells, and
+// releasing it is refused.
+fn go(allocator: &Allocator) -> (U64, PointsToRange<U64>):
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 4)
+    let Ok(owner) = allocation else Err(code):
+        let e: Allocation<U64> = memory.empty_allocation()
+        let (r0, w0, c0) = memory.into_parts(e)
+        let (x0, y0) = memory.split(c0, 0)
+        memory.release(r0, w0, x0, 0)
+        return (0, y0)
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut r = cells
+    let (a, b) = memory.split(r, 2)
+    r = a
+    memory.release(raw, whole, r, 4)
+    return (1, b)
+
+fn sink(b: PointsToRange<U64>) -> U64:
+    return sink(b)
+
+fn main(allocator: Allocator):
+    let (n, b) = go(&allocator)
+    let m = sink(b)

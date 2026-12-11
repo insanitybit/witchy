@@ -1,1 +1,1 @@
-this returns a value that may point into what `self` refers to, which `past self` rules out
+missing lifetime specifier: `type Item = &U64` holds a reference, and an associated type names the lifetime it borrows for

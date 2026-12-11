@@ -1,0 +1,9 @@
+// `brand ... as token:` binds the token immutable: it is lent `&mut` only when opened `as mut`.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as token:
+        let a = GhostCell.new(&token, 1)
+        let x = a.borrow_mut(&mut token)
+        *x = 7

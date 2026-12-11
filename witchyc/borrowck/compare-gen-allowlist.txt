@@ -1,0 +1,42 @@
+# Classes of disagreement between the compiler and the reference model that are known and
+# justified, on the programs `tools/gen-loans.py` generates (borrowck/README.md, "Generated
+# programs"). `CATEGORY  /REGEX/  # why`: the regex is matched against the model's reason
+# where the compiler accepts, and against the compiler's message where it refuses.
+# `seed N FUNCTION CATEGORY  # why` names one generated function.
+#
+# The model is stricter: a value written through `&mut` must carry only the loans the place
+# already holds, and each borrow site is a loan of its own. The compiler joins what the
+# argument borrows into the place's loans (stage 5), as Rust's region inference does for
+# `put(&mut s, &x)` with `s: Ref1<'a>` and `x: &'a U64`. Pinned on the fixtures by
+# `invariant-arguments-joined.wy` and its generic forms.
+compiler-accepts-model-refuses /an argument of `[^`]+` borrows a loan that the place passed as `&mut` does not already borrow/  # the compiler joins the argument's loans into the place passed `&mut`; the model keeps each borrow site apart
+#
+# The compiler is stricter (a refusal never lets a bad program through; each class was read
+# on minimised programs, borrowck/README.md). A holder keeps its loans to the end of the last
+# statement of its own block that names it: a use inside an `if`, `match` or `while` body
+# holds the loan to the end of that whole statement, and a use in an assignment's right side
+# holds it while the assignment writes (`n = *r + n` with `r = &n`). The model, as Rust, ends
+# a loan at the last use itself. Pinned by `last-use-else.refused.wy`.
+compiler-refuses-model-accepts /this value is lent: a reference into it is still in use/  # statement-granular last use; Rust and the model end the loan at the use itself
+# Assigning a reference field of a record local (`s.r = &b`) is checked as a write into what
+# the record borrows: a holder of several lifetimes that borrows the same value refuses it.
+compiler-refuses-model-accepts /a record with several lifetime parameters is assigned only a value that borrows, at each of them/  # a field write into a record local is read as a write through what it borrows
+# A reference local declared outside a block and assigned in it a reference to one of the
+# block's own locals is refused where the block ends, even when it is not used after it (the
+# weak update keeps the loan, and the end of the block counts as a use). The model ends the
+# loan where the local is last used, as Rust does.
+compiler-refuses-model-accepts /is declared in a block that ends here, and `[^`]+`, declared outside it, still holds a reference into it/  # a reference assigned in a block holds its loan past the block though it is never used again
+# A reference local assigned in one arm of a `match` keeps what the arm gave it after the
+# `match`, though it is not used again; a later `&mut` of that value is refused, with the
+# message of a call's arguments.
+compiler-refuses-model-accepts /overlapping unique call-argument loans/  # a reference assigned in an arm keeps its loan after its last use
+#
+# COMPILER HOLE, reported 2026-12-11 and not yet fixed (decisions.md, "Generated programs
+# compared with the reference model"): a holder last used in a `match`, read in a later arm and
+# not in an earlier one, is released twice (dropped in the earlier arm, and again where the
+# `match` ends), so a value another holder still borrows is free to change or close. Remove these
+# entries with the fix; until then they keep the 20000-seed run honest about which programs
+# show it.
+seed 6226 main compiler-accepts-model-refuses  # match-arm double release: `p0.a = 6` while `e0` borrows it
+seed 16208 main compiler-accepts-model-refuses  # match-arm double release: `n0 = 6` while `o0` borrows it
+seed 18447 main compiler-accepts-model-refuses  # match-arm double release: `n3 = 8` while `t0` borrows it

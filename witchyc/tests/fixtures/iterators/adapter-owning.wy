@@ -8,10 +8,10 @@ import iter
 import shared
 
 // A sequence that owns a Vec and counts, in a cell it is lent, each time it is discarded.
-type Counted:
+type Counted<'a>:
     items: Vec<U64>
     at: U64
-    closed: &Shared<U64>
+    closed: &'a Shared<U64>
 
 impl Iterator for Counted:
     type Item = U64
@@ -31,7 +31,7 @@ impl Discard for Counted:
         let _ = closed.update(fn(n: &mut U64) -> U64: bump(n))
         items.close()
 
-fn counted(closed: &Shared<U64>, allocator: &Allocator) -> Counted:
+fn counted<'a>(closed: &'a Shared<U64>, allocator: &'a Allocator) -> Counted<'a>:
     let mut items: Vec<U64> = Vec.new()
     for i in 0..5:
         let _ = items.push_mut(allocator, i)
@@ -60,13 +60,13 @@ impl fn(U64) -> U64 for Times:
     fn call(self: &Times, n: U64) -> U64:
         return n * self.by
 
-fn first<I: Any + Borrowed + Discard + Iterator<Item = U64>>(source: I) -> U64:
+fn first<I: Any + Discard + Iterator<Item = U64>>(source: I) -> U64:
     for n in source:
         if n > 0:
             return n
     return 0
 
-fn none<I: Any + Borrowed + Discard + Iterator<Item = U64>>(source: I) -> U64:
+fn none<I: Any + Discard + Iterator<Item = U64>>(source: I) -> U64:
     return 7
 
 fn main(console: Console<Write>, allocator: Allocator):

@@ -1,0 +1,36 @@
+// `right(&pair)` of `fn right<'l, 'r>(pair: &Pair<'l, 'r>) -> &'l U64` keeps lent only what `pair`
+// holds at `'l`: `v`, held at `'r`, may close while the result is in use (review of stage 3, `e9`,
+// refused before).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn right<'l, 'r>(pair: &Pair<'l, 'r>) -> &'l U64:
+    return (*pair).left
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let w = filled(&allocator, 3, 50)
+    let v = filled(&allocator, 3, 40)
+    let pair = Pair(w.cell(2), v.cell(1))
+    let kept = right(&pair)
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    console.print_int(*kept)
+    junk.close()
+    w.close()

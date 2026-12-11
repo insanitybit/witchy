@@ -1,0 +1,15 @@
+// A closure returning a reference into its argument, through a higher-ranked `fn(&T) -> &U`
+// bound (elided per call, Rust's `for<'x>`).
+import console
+
+type Point:
+    x: U64
+    y: U64
+
+fn pick<F: fn(&Point) -> &U64>(p: &Point, f: F) -> U64:
+    let y = f(p)
+    return *y
+
+fn main(console: Console<Write>):
+    let p = Point(3, 4)
+    console.print_int(pick(&p, fn(q: &Point) -> &U64: &q.y))

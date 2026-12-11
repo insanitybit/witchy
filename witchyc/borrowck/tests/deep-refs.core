@@ -1,0 +1,100 @@
+; References to values that hold references, at any depth: copied out through references,
+; read, and kept live across writes to what they reach.
+(struct Holder (lt a) (r (& a int)))
+(struct Outer (lt a b) (h (& a (Holder b))))
+(type Item (lt a) (Some (& a int)) (None))
+(struct Pick (lt a b) (it (& a (Item b))))
+
+; A reference to a record that holds a reference, copied out through a reference.
+(fn deep (lt x y z) (params (o (& x (Outer y z)))) (result (& y (Holder z)))
+  (body
+    (return (copy (. (* o) h)))))
+
+; The number two references below a local, read through copies: accepted, and it runs.
+(fn deep_read (params) (result int)
+  (locals (n int) (rn (& a int)) (hd (Holder b)) (rh (& c (Holder d))) (ou (Outer e f))
+          (ro (& g (Outer h i))) (rh2 (& j (Holder k))) (rn2 (& l int)) (v int))
+  (body
+    (let n 7)
+    (let rn (& n))
+    (let hd (con Holder (copy rn)))
+    (let rh (& hd))
+    (let ou (con Outer (copy rh)))
+    (let ro (& ou))
+    (let rh2 (call deep (copy ro)))
+    (let rn2 (copy (. (* rh2) r)))
+    (let v (copy (* rn2)))
+    (return (copy v))))
+
+; Writing the number while the deep copy still reads it: refused.
+(fn deep_write_bottom (params) (result int)
+  (locals (n int) (rn (& a int)) (hd (Holder b)) (rh (& c (Holder d))) (ou (Outer e f))
+          (ro (& g (Outer h i))) (rh2 (& j (Holder k))) (rn2 (& l int)) (v int))
+  (body
+    (let n 7)
+    (let rn (& n))
+    (let hd (con Holder (copy rn)))
+    (let rh (& hd))
+    (let ou (con Outer (copy rh)))
+    (let ro (& ou))
+    (let rh2 (call deep (copy ro)))
+    (:= n 8)
+    (let rn2 (copy (. (* rh2) r)))
+    (let v (copy (* rn2)))
+    (return (copy v))))
+
+; Replacing the middle record while the deep copy still reads it: refused.
+(fn deep_write_middle (params) (result int)
+  (locals (n int) (rn (& a int)) (hd (Holder b)) (rh (& c (Holder d))) (ou (Outer e f))
+          (ro (& g (Outer h i))) (rh2 (& j (Holder k))) (rn2 (& l int)) (v int))
+  (body
+    (let n 7)
+    (let rn (& n))
+    (let hd (con Holder (copy rn)))
+    (let rh (& hd))
+    (let ou (con Outer (copy rh)))
+    (let ro (& ou))
+    (let rh2 (call deep (copy ro)))
+    (:= hd (con Holder (copy rn)))
+    (let rn2 (copy (. (* rh2) r)))
+    (let v (copy (* rn2)))
+    (return (copy v))))
+
+; A sum holding a reference, behind a reference in a record, copied out and matched.
+(fn pick_read (params) (result int)
+  (locals (n int) (rn (& a int)) (it (Item b)) (ri (& c (Item d))) (pk (Pick e f))
+          (rp (& g (Pick h i))) (ri2 (& j (Item k))) (it2 (Item l)) (x (& m int)) (v int))
+  (body
+    (let n 5)
+    (let v 0)
+    (let rn (& n))
+    (let it (con Some (copy rn)))
+    (let ri (& it))
+    (let pk (con Pick (copy ri)))
+    (let rp (& pk))
+    (let ri2 (copy (. (* rp) it)))
+    (let it2 (copy (* ri2)))
+    (match it2
+      (Some (x) (let v (copy (* x))))
+      (None () (let v 0)))
+    (return (copy v))))
+
+; Writing the number while the matched reference still reads it: refused.
+(fn pick_write (params) (result int)
+  (locals (n int) (rn (& a int)) (it (Item b)) (ri (& c (Item d))) (pk (Pick e f))
+          (rp (& g (Pick h i))) (ri2 (& j (Item k))) (it2 (Item l)) (x (& m int)) (v int))
+  (body
+    (let n 5)
+    (let v 0)
+    (let rn (& n))
+    (let it (con Some (copy rn)))
+    (let ri (& it))
+    (let pk (con Pick (copy ri)))
+    (let rp (& pk))
+    (let ri2 (copy (. (* rp) it)))
+    (let it2 (copy (* ri2)))
+    (:= n 6)
+    (match it2
+      (Some (x) (let v (copy (* x))))
+      (None () (let v 0)))
+    (return (copy v))))

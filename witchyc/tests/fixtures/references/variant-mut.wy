@@ -1,0 +1,19 @@
+// A sum's variant holds a `&mut` reference, and is consumed through it.
+import console
+
+type Step<'a>:
+    Here(&'a mut U64)
+    Done
+
+fn bump(s: Step):
+    match s:
+        Here(r):
+            *r += 1
+        Done:
+            ()
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 5
+    let s = Here(&mut a)
+    bump(s)
+    console.print_int(a)

@@ -1,0 +1,14 @@
+// An allocation is released once (OWNERSHIP-DESIGN §5): `release` consumes the allocation token
+// and the range, so a second `release` of the same allocation has neither.
+fn twice(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    memory.release(raw, whole, cells, 2)
+    memory.release(raw, whole, cells, 2)
+    return 0
+
+fn main(allocator: Allocator):
+    let value = twice(&allocator)

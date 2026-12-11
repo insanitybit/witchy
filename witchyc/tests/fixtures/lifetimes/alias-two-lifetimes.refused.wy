@@ -1,0 +1,26 @@
+// Refused: one parameter whose type holds two lifetimes in an alias is held as one loan set
+// in the body, so `p.l.r`, of `'x`, is not returned as `'y` (review of stage 2, `al8`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Holder<'z>:
+    r: &'z U64
+type Pr<'a, 'b> = .{l: Holder<'a>, r: &'b U64}
+
+fn pick<'x, 'y>(p: Pr<'x, 'y>) -> &'y U64:
+    return p.l.r
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

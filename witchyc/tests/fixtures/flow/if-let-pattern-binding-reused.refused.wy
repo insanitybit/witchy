@@ -1,0 +1,57 @@
+// Refused: `all` keeps a reference to `n` past its block, where another binding takes its
+// storage
+// (review of stage 5, a variant of `k3`)
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut all: Vec<&U64> = Vec.new()
+    let o: Result<U64, U64> = Ok(41)
+    if let Ok(n) = o:
+        let _ = all.push_mut(&allocator, &n)
+    let o2: Result<U64, U64> = Ok(901)
+    if let Ok(m) = o2:
+        let mr = &m
+        if let Ok(r) = all.get(0):
+            console.print_int(*r)
+        console.print_int(*mr)
+    all.close()

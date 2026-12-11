@@ -1,1 +1,1 @@
-this returns a value that borrows from `console`
+a value with no name owns something, and control leaves here

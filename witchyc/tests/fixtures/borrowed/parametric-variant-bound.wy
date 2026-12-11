@@ -1,0 +1,28 @@
+// As parametric-variant, with the result bound with `let` before the `match`.
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn pick<T>(t: T, x: &U64) -> Result<T, U64>:
+    if *x > 100:
+        return Err(*x)
+    return Ok(t)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 7
+    let mut b: U64 = 9
+    let r = pick(&a, &b)
+    match r:
+        Ok(v):
+            b = 50
+            console.print_int(*v)
+            console.print_int(b)
+        Err(e):
+            console.print_int(e)

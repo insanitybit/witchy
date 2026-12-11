@@ -1,0 +1,26 @@
+// Refused: a place chosen between two through `&mut` is written a value that borrows `b`: both
+// places take that loan on (stage 3's join rule, read as loans), so `b` is not changed while
+// `sa` is in use.
+import console
+
+type Slot<'a>:
+    item: &'a U64
+
+fn choose<'x, 'a>(flag: Bool, p: &'x mut Slot<'a>, q: &'x mut Slot<'a>) -> &'x mut Slot<'a>:
+    if flag:
+        return p
+    return q
+
+fn put<'a>(slot: &mut Slot<'a>, value: &'a U64):
+    *slot = Slot(value)
+
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let mut sa = Slot(&a)
+    let mut sb = Slot(&a)
+    let mut b: U64 = 7
+    let r = choose(a > 0, &mut sa, &mut sb)
+    *r = Slot(&b)
+    b = 9
+    let got = sa.item
+    console.print_int(*got)

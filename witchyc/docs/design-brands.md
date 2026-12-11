@@ -68,7 +68,8 @@ and [Wasmtime build and launch](wasm-production-build.md).
 
 A brand identifies an issuing scope. Two handles to successive occupants of
 one slot could have the same brand. An arena that reuses slots must check
-generations or guarantee that old handles are unusable before reuse.
+generations or guarantee that old handles are unusable before reuse. `import pool` does the first: each slot keeps a
+generation that removal advances ([pools](library-pool.md)).
 Sealed constructors can restrict issuance to the arena. References are
 subject to separate loan rules. A live reference into storage prevents a
 conflicting reset or move when that operation needs exclusive access to the

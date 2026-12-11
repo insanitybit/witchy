@@ -1,0 +1,1 @@
+borrowed value does not live long enough: this writes a reference to `c` into what `node` points at

@@ -1,0 +1,25 @@
+// A cell may hold an owner (OWNERSHIP-DESIGN §6): a `Vec` changed in place through the token,
+// read through it, then disposed of with the cell.
+import console
+import ghost
+import vec
+
+fn push<G: Brand>(allocator: &Allocator, token: &mut GhostToken<G>, cell: &GhostCell<G, Vec<U64>>, value: U64):
+    let items = cell.borrow_mut(token)
+    if let Err(back) = items.push_mut(allocator, value):
+        return
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        let empty: Vec<U64> = Vec.new()
+        let cell = GhostCell.new(&token, empty)
+        let alias = &cell
+        push(&allocator, &mut token, &cell, 4)
+        push(&allocator, &mut token, alias, 5)
+        let items = alias.borrow(&token)
+        console.print_int(items.len())
+        let Ok(last) = items.get(1) else Err(code):
+            return
+        console.print_int(last)
+        cell.discard()
+        console.line("discarded")

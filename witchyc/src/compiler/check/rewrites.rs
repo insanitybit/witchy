@@ -112,11 +112,11 @@ impl Checker<'_> {
     pub(super) fn snapshot(&self) -> Snapshot {
         Snapshot {
             flow: self.flow.clone(), loans: self.loans.clone(), holds: self.holds.clone(), carried: self.carried.clone(), scope: self.scope.clone(),
-            locals: self.locals.len(), nodes: self.nodes, temporaries: self.temporaries.len(), scope_kept: self.scope_kept.len(),
+            locals: self.locals.len(), nodes: self.nodes, temporaries: self.temporaries.len(), lent_copies: self.lent_copies.len(), scope_kept: self.scope_kept.len(),
             local_names: self.local_names.clone(), moved_at: self.moved_at.clone(), bound_at: self.bound_at.clone(), steps: self.steps.clone(),
-            overwrites: self.overwrites.clone(), addressed: self.addressed.clone(), paths: self.paths.clone(), local_parts: self.local_parts.clone(),
-            own: (self.own_borrows.clone(), self.own_freed.clone(), self.own_past.clone(), self.own_keeps.clone()),
-            temporary_lends: self.temporary_lends.clone(), adopt: self.adopt.clone(),
+            overwrites: self.overwrites.clone(), addressed: self.addressed.clone(), paths: self.paths.clone(),
+            own: (self.own.clone(), self.own_keeps.clone()),
+            adopt: self.adopt.clone(),
             calls: (self.calls.len(), self.sites.len(), self.call_spans.len()),
         }
     }
@@ -127,11 +127,11 @@ impl Checker<'_> {
     }
     pub(super) fn restore(&mut self, saved: Snapshot) {
         (self.flow, self.loans, self.holds, self.carried, self.scope) = (saved.flow, saved.loans, saved.holds, saved.carried, saved.scope);
-        self.locals.truncate(saved.locals); self.nodes = saved.nodes; self.temporaries.truncate(saved.temporaries); self.scope_kept.truncate(saved.scope_kept);
+        self.locals.truncate(saved.locals); self.nodes = saved.nodes; self.temporaries.truncate(saved.temporaries); self.lent_copies.truncate(saved.lent_copies); self.scope_kept.truncate(saved.scope_kept);
         (self.local_names, self.moved_at, self.bound_at, self.steps) = (saved.local_names, saved.moved_at, saved.bound_at, saved.steps);
-        (self.overwrites, self.addressed, self.paths, self.local_parts) = (saved.overwrites, saved.addressed, saved.paths, saved.local_parts);
-        (self.own_borrows, self.own_freed, self.own_past, self.own_keeps) = saved.own;
-        (self.temporary_lends, self.adopt) = (saved.temporary_lends, saved.adopt);
+        (self.overwrites, self.addressed, self.paths) = (saved.overwrites, saved.addressed, saved.paths);
+        (self.own, self.own_keeps) = saved.own;
+        self.adopt = saved.adopt;
         self.calls.truncate(saved.calls.0); self.sites.truncate(saved.calls.1); self.call_spans.truncate(saved.calls.2);
     }
     /// A local holding a shared reference to a Copy value.
@@ -242,15 +242,17 @@ impl Checker<'_> {
 }
 
 /// `Checker::snapshot`.
+#[derive(Clone)]
 pub(super) struct Snapshot {
     flow: Flow,
     loans: BTreeMap<u32, (usize, usize)>,
-    holds: BTreeMap<u32, Vec<u32>>,
+    holds: BTreeMap<u32, Held>,
     carried: Vec<u32>,
     scope: BTreeMap<String, Local>,
     locals: usize,
     nodes: usize,
     temporaries: usize,
+    lent_copies: usize,
     scope_kept: usize,
     local_names: BTreeMap<u32, String>,
     moved_at: BTreeMap<u32, usize>,
@@ -259,9 +261,7 @@ pub(super) struct Snapshot {
     overwrites: BTreeSet<u32>,
     addressed: BTreeSet<u32>,
     paths: Vec<(u32, Vec<u32>)>,
-    local_parts: BTreeMap<u32, (Vec<u32>, Vec<Vec<u32>>)>,
-    own: (Vec<Option<Vec<usize>>>, Vec<usize>, Vec<usize>, Vec<usize>),
-    temporary_lends: BTreeMap<u32, Vec<u32>>,
+    own: (std::rc::Rc<Reading>, Vec<usize>),
     adopt: Vec<(String, u32)>,
     calls: (usize, usize, usize),
 }

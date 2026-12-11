@@ -1,0 +1,1 @@
+missing generics for associated type `LendingIterator.Item`: it is a generic associated type (`type Item<'a>`), whose type depends on the step that gives it, so a bound cannot bind it to one type: name it where it is used, `I.Item<'a>`, with the lifetime of the `&'a mut` it is given by

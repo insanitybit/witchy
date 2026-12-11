@@ -106,6 +106,9 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-scheduler.wy", include_str!("../../library/wasm-scheduler.wy")),
     ("wasm-task-group.wy", include_str!("../../library/wasm-task-group.wy")),
     ("wasm-shared.wy", include_str!("../../library/wasm-shared.wy")),
+    ("wasm-interior.wy", include_str!("../../library/wasm-interior.wy")),
+    ("wasm-ghost.wy", include_str!("../../library/wasm-ghost.wy")),
+    ("wasm-arena.wy", include_str!("../../library/wasm-arena.wy")),
     ("wasm-task-exchange.wy", include_str!("../../library/wasm-task-exchange.wy")),
     ("wasm-json-typed.wy", include_str!("../../library/wasm-json-typed.wy")),
     ("wasm-http-client.wy", include_str!("../../library/wasm-http-client.wy")),
@@ -125,6 +128,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-grouped-hashmap.wy", include_str!("../../library/wasm-grouped-hashmap.wy")),
     ("wasm-keymap.wy", include_str!("../../library/wasm-keymap.wy")),
     ("wasm-graph.wy", include_str!("../../library/wasm-graph.wy")),
+    ("wasm-pool.wy", include_str!("../../library/wasm-pool.wy")),
     ("wasm-heap.wy", include_str!("../../library/wasm-heap.wy")),
     ("wasm-big.wy", include_str!("../../library/wasm-big.wy")),
     ("wasm-int.wy", include_str!("../../library/wasm-int.wy")),
@@ -254,6 +258,29 @@ pub(super) fn standard_text(bundled: &str) -> bool {
     let rewritten = |line: &str| line.strip_prefix("import ").is_some_and(|rest| {
         let words: Vec<&str> = rest.split_whitespace().collect();
         words.len() == 3 && words[1].bytes().all(|b| b.is_ascii_digit()) && words[2] == "1"
+    });
+    STANDARD.iter().any(|(_, text)| {
+        let (mut ours, mut shipped) = (bundled.lines(), text.lines());
+        loop {
+            match (ours.next(), shipped.next()) {
+                (None, None) => return true,
+                (Some(a), Some(b)) if a == b || (b.starts_with("import ") && rewritten(a)) => continue,
+                _ => return false,
+            }
+        }
+    })
+}
+
+/// Whether a file's text in the bundle is a shipped file's, however it was imported: every line
+/// the shipped file's, except its imports, which `include` rewrites to positions in the bundle
+/// (`import NAME FILE KIND` for one imported by name, `import FILE` by path). A file imported by
+/// path counts as well as one imported by name: the parser lets such a file state
+/// `impl StableDeref` (OWNERSHIP-DESIGN §8).
+pub(super) fn shipped_text(bundled: &str) -> bool {
+    let number = |word: &&str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    let rewritten = |line: &str| line.strip_prefix("import ").is_some_and(|rest| {
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        (words.len() == 1 && number(&words[0])) || (words.len() == 3 && number(&words[1]) && number(&words[2]))
     });
     STANDARD.iter().any(|(_, text)| {
         let (mut ours, mut shipped) = (bundled.lines(), text.lines());
@@ -802,6 +829,13 @@ pub(super) fn legacy_digests(parts: &[Part], base: &Path) -> Result<Vec<(String,
 
 /// Where each bundled file begins.
 pub(super) fn starts(parts: &[Part]) -> Vec<usize> { parts.iter().map(|part| part.start).collect() }
+/// Per file of the bundle, in module order: whether it is one of the compiler's own modules,
+/// by `import vec` or by its path in a checkout (`import "../library/wasm-vec.wy"`, as the
+/// fixtures do) with the shipped text.
+pub(super) fn standard_files(parts: &[Part]) -> Vec<bool> {
+    parts.iter().map(|part| standard(&part.path).is_some()
+        || STANDARD.iter().any(|(file, text)| part.path.file_name().is_some_and(|n| n == *file) && part.raw == *text)).collect()
+}
 /// Each file of the bundle by the path a policy names it with, in module order: where it is on
 /// disk (its canonical identity), relative to the working directory when under it, so
 /// `app/../deps/c.wy` is `deps/c.wy` (review: it took `app/`'s line) and a path through a symlink

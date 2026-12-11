@@ -1,13 +1,13 @@
-// A sum of a value that owns and borrows is discarded through a `Borrowed` type parameter, a
+// A sum of a value that owns and borrows is discarded through a type parameter, a
 // sum inside a sum too: each `discard` runs once, by the call and by the end of a scope.
 import console
 import vec
 import option
 import shared
 
-type Counted:
+type Counted<'a>:
     items: Vec<U64>
-    closed: &Shared<U64>
+    closed: &'a Shared<U64>
 
 fn bump(n: &mut U64) -> U64:
     *n += 1
@@ -19,7 +19,7 @@ impl Discard for Counted:
         let _ = closed.update(fn(n: &mut U64) -> U64: bump(n))
         items.close()
 
-fn counted(closed: &Shared<U64>, allocator: &Allocator) -> Counted:
+fn counted<'a>(closed: &'a Shared<U64>, allocator: &'a Allocator) -> Counted<'a>:
     let mut items: Vec<U64> = Vec.new()
     for i in 0..5:
         let _ = items.push_mut(allocator, i)
@@ -32,10 +32,10 @@ fn count(closed: &Shared<U64>) -> U64:
         Err(_):
             return 99
 
-fn end<T: Any + Borrowed + Discard>(x: T):
+fn end<T: Any + Discard>(x: T):
     x.discard()
 
-fn moved<T: Any + Borrowed>(x: T) -> T:
+fn moved<T: Any>(x: T) -> T:
     return x
 
 fn main(console: Console<Write>, allocator: Allocator):

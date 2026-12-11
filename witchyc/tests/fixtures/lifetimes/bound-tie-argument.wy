@@ -1,0 +1,37 @@
+// A trait's type parameter given a reference, `Call<&'a U64, &'a U64>`: the result borrows what
+// the argument does (review of stage 3, `c8`, refused before).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+trait Call<A, R>:
+    fn call(self: &Self, a: A) -> R
+
+type Id1:
+    n: U64
+
+impl<'a> Call<&'a U64, &'a U64> for Id1:
+    fn call(self: &Id1, a: &'a U64) -> &'a U64:
+        return a
+
+fn keep<T, R, F: Call<T, R>>(x: T, f: &F) -> R:
+    return f.call(x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = filled(&allocator, 3, 40)
+    let i = Id1(0)
+    let r = keep(v.cell(1), &i)
+    console.print_int(*r)
+    v.close()

@@ -1,0 +1,76 @@
+// Accepted: a value flows into a place written through `&mut` whose lifetime it outlives (the
+// sound forms of the second review of stage 3's `m22`, `i1`, `c3`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Holder<'z>:
+    r: &'z U64
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+fn fill<T>(s: &Slot1<T>, out: &mut T):
+    *out = (*s).x
+
+// The place and the value share one lifetime.
+fn stash_at<'s, S: Stash<&'s U64>>(s: &mut S, r: &'s U64):
+    s.stash(r)
+
+fn swap_at<'s>(a: &mut Slot1<&'s U64>, b: &mut Slot1<&'s U64>):
+    swap1(a, b)
+
+fn fill_at<'s>(s: &Slot1<Holder<'s>>, out: &mut Holder<'s>):
+    fill(s, out)
+
+// A longer lifetime declared to outlive the place's.
+fn stash_longer<'s, 'l: 's>(s: &mut Slot1<&'s U64>, r: &'l U64):
+    s.stash(r)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = filled(&allocator, 3, 40)
+    let mut slot = Slot1(v.cell(0))
+    stash_at(&mut slot, v.cell(1))
+    let r1 = slot.peek()
+    console.print_int(*r1)
+    let mut other = Slot1(v.cell(2))
+    swap_at(&mut slot, &mut other)
+    let r2 = slot.peek()
+    console.print_int(*r2)
+    let r3 = other.peek()
+    console.print_int(*r3)
+    let mut keep = Holder(v.cell(0))
+    let s = Slot1(Holder(v.cell(2)))
+    fill_at(&s, &mut keep)
+    let kept = keep.r
+    console.print_int(*kept)
+    stash_longer(&mut slot, v.cell(0))
+    let r4 = slot.peek()
+    console.print_int(*r4)
+    v.close()

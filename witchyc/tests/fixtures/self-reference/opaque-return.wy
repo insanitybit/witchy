@@ -1,0 +1,30 @@
+// A record that borrows its own field is returned as an opaque value: it moves whole, as it may.
+import console
+import string
+
+trait Len:
+    fn size(self: &Self) -> U64
+
+type Parsed:
+    text: String
+    first: &'self.text str
+
+impl Len for Parsed:
+    fn size(self: &Parsed) -> U64:
+        return (*self).first.len()
+
+impl Discard for Parsed:
+    fn discard(self: Parsed):
+        let Parsed(text, first) = self
+        text.discard()
+
+fn parse(allocator: &Allocator) -> impl Len + Discard:
+    let Ok(text): String = String.from_str(allocator, "hello") else Err(e):
+        unreachable
+    let first = text.deref()
+    return Parsed(text, first)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let p = parse(&allocator)
+    console.print_int(p.size())
+    p.discard()

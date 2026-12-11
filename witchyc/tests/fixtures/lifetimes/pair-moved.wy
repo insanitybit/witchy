@@ -1,0 +1,16 @@
+// A `Pair` moved to another name keeps its positions: `q.left` borrows `x` alone.
+import console
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut y: U64 = 2
+    let pair = Pair(&x, &y)
+    let q = pair
+    let l = q.left
+    y = 5
+    console.print_int(*l)
+    console.print_int(y)

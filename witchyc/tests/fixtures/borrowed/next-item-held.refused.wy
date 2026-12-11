@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -43,14 +43,14 @@ fn look(p: Peek) -> U64:
             return 999
 
 trait Steps:
-    type Item: Borrowed
-    fn next(self: &mut Self) -> Option<Self.Item>
-type Cells:
-    v: &Vec<U64>
+    type Item<'s> where Self: 's
+    fn next<'s>(self: &'s mut Self) -> Option<Self.Item<'s>>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
 impl Steps for Cells:
-    type Item = &U64
-    fn next(self: &mut Cells) -> Option<&U64>:
+    type Item<'s> = &'s U64
+    fn next<'s>(self: &'s mut Cells) -> Option<&'s U64>:
         let v = self.v
         match v.at(self.at):
             Ok(n):

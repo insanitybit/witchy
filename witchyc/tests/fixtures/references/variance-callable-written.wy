@@ -1,0 +1,63 @@
+// Accepted: `variance-callable-reference.refused.wy`, the cell read while what the value
+// borrows is still there.
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+type Job<'a, G>:
+    c: &'a GhostCell<G, O<'a>>
+    x: &'a V<'a>
+
+impl<'a, G: Brand> fn(&mut GhostToken<G>) -> U64 for Job<'a, G>:
+    fn call(self: &Job<'a, G>, t: &mut GhostToken<G>) -> U64:
+        let c = (*self).c
+        let m = c.borrow_mut(t)
+        *m = O(Some((*self).x))
+        return 1
+
+fn run<G: Brand, F: fn(&mut GhostToken<G>) -> U64>(f: &F, t: &mut GhostToken<G>):
+    let _ = (*f).call(t)
+
+fn go<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let v = V(&x)
+    let v1 = fill(allocator, 50)
+    let u = V(&v1[1])
+    let cell: GhostCell<G, O> = GhostCell.new(token, O(Some(&v)))
+    let j = Job(&cell, &u)
+    run(&j, token)
+    let p = cell.borrow(token)
+    match p.o:
+        Some(w):
+            let r = w.r
+            console.print_int(*r)
+        None:
+            console.print_int(0)
+    v1.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        go(&console, &allocator, &mut token)

@@ -1,0 +1,24 @@
+// Refused: a `&mut` inside a returned sum keeps the lifetimes of the value it points at:
+// `&'r mut Slot<&'c U64>` is no `&'r mut Slot<&'b U64>` for `'c: 'b`.
+// (review of 2026-12-11)
+import console
+
+type Slot<T>:
+    x: T
+
+type R<'r, 'b>:
+    Has(&'r mut Slot<&'b U64>)
+    Not
+
+fn widen<'r, 'b, 'c>(x: &'r mut Slot<&'c U64>, y: &'b U64) -> R<'r, 'b>:
+    return Has(x)
+
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let mut s = Slot(&a)
+    let b: U64 = 2
+    match widen(&mut s, &b):
+        Has(m):
+            console.print_int(1)
+        Not:
+            return

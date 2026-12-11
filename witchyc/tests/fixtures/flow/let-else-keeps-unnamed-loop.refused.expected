@@ -1,0 +1,1 @@
+a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it

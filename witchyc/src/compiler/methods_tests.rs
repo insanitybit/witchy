@@ -37,7 +37,9 @@ fn an_impl_block_is_for_every_instance_of_a_declared_type_or_for_one(){
 fn a_copy_value_with_no_name_is_borrowed_where_it_is_written(){
     checked("fn run(pair: Pair<U64>) -> U64:\n    return pair.swap().head()\n").unwrap();
     checked("fn double(value: &U64) -> U64:\n    return *value * 2\n\nfn run() -> U64:\n    return double(&21) + double(&(1 + 2)) + Counter(4).value()\n").unwrap();
-    checked("fn pick(value: &U64) -> &U64:\n    return value\n\nfn run() -> U64:\n    let kept = pick(&7)\n    return *kept\n").unwrap();
+    checked("fn pick(value: &U64) -> &U64:\n    return value\n\nfn double(value: &U64) -> U64:\n    return *value * 2\n\nfn run() -> U64:\n    return double(pick(&7))\n").unwrap();
+    // It is gone where its statement ends: a reference to it is not kept past that.
+    assert!(refused("fn pick(value: &U64) -> &U64:\n    return value\n\nfn run() -> U64:\n    let kept = pick(&7)\n    return *kept\n").contains("still borrowed where its statement ends"));
 }
 #[test]
 fn a_borrowed_temporary_is_shared_and_copy(){

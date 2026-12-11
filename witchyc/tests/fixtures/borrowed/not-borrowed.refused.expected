@@ -1,1 +1,0 @@
-a reference, or a value that holds one (a view such as `Span`, a generator over a borrowed container, a closure that captured a reference), is a type argument only for a type parameter declared `Borrowed`: write `T: Borrowed`, or `T: Any + Borrowed` where it may own something too (here `T`)

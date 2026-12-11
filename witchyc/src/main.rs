@@ -1,6 +1,6 @@
 use std::{env, fs, process::ExitCode};
 
-const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml [--manifest-digest=SHA256|--reviewed-manifest-stdin]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
+const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml [--manifest-digest=SHA256|--reviewed-manifest-stdin]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc emit-core FILE\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
 
 fn is_native_target(argument: &str) -> bool {
     matches!(argument, "--target=native" | "--target=macos-arm64" | "--target=linux-arm64" | "--target=linux-x86-64")
@@ -95,8 +95,14 @@ fn main() -> ExitCode {
     // The front end recurses over the program's expressions and blocks. Its syntax limits bound
     // that, and this thread's stack is sized for them in any build: the main thread's 8 MiB was
     // not (a development build overflowed it on 60 nested calls).
+    let started = std::time::Instant::now();
     match std::thread::Builder::new().name("witchyc".into()).stack_size(witchy_two::compiler::COMPILER_STACK).spawn(run) {
-        Ok(compiler) => compiler.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Ok(compiler) => {
+            let status = compiler.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            // `WITCHY_LOAN_TIMES=1`: the loan check's time per function, beside the whole check's and the run's.
+            witchy_two::compiler::loan_time::report(started.elapsed());
+            status
+        }
         Err(error) => { eprintln!("cannot start compiler worker: {error}"); ExitCode::FAILURE }
     }
 }
@@ -421,6 +427,13 @@ fn run() -> ExitCode {
         return match witchy_two::compiler::caps_diff_files(old.as_ref(), new.as_ref()) {
             Ok((report, widened)) => { print!("{report}"); if widened { ExitCode::FAILURE } else { ExitCode::SUCCESS } },
             Err(error) => { eprintln!("{error}"); ExitCode::from(2) }
+        };
+    }
+    // The core form of each function for the Lean reference model (borrowck/README.md).
+    if let [command, input] = args.as_slice() && command == "emit-core" {
+        return match witchy_two::compiler::emit_core_file(input.as_ref()) {
+            Ok(core) => { print!("{core}"); ExitCode::SUCCESS },
+            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };
     }
     if let [command, input] = args.as_slice() && command == "wasm-ir" {

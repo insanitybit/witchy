@@ -149,11 +149,11 @@ fn stage_bundle(tools: &Exec, args: &Args, token: &String, body: &[U8], allocato
     using digest: String = digest_text(body, allocator)?:
         return exchange(tools, args, token, header.name, &digest, "/v1/ci/stage", body, allocator)
 
-type Server:
-    origin: &String
-    endpoint: &String
-    ca: &String
-    pin: &String
+type Server<'a>:
+    origin: &'a String
+    endpoint: &'a String
+    ca: &'a String
+    pin: &'a String
 
 fn exchange(tools: &Exec, args: &Args, token: &String, name: Span, digest: &String, route: Text, body: &[U8], allocator: &Allocator) -> Result<String, U64>:
     using origin: String = argument(args, 1, allocator)?:

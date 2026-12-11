@@ -1,0 +1,17 @@
+// Accepted: `o = Some(&b)` replaces what `o` held, so `a` is free to change while `o` is still
+// read (stage B1).
+import console
+import option
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let b: U64 = 2
+    let mut o: Option<&U64> = None
+    o = Some(&a)
+    o = Some(&b)
+    a = 3
+    match o:
+        Some(r):
+            console.print_int(*r)
+        None:
+            console.line("none")

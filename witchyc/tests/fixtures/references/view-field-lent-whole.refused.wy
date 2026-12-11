@@ -1,8 +1,8 @@
 // Refused: the view is lent through its field while it is replaced whole.
 type Point:
     x: U64
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
 fn main():
     let p = Point(1)

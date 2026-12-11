@@ -1,0 +1,44 @@
+// A `&mut` cursor reassigned in a loop over a recursive Box list (OWNERSHIP-DESIGN §4, stage
+// B1). Strong update replaces the cursor's loans on each assignment, the reborrow through the old
+// cursor ends with it, and the loop is checked to a fixpoint.
+import console
+
+type List:
+    Cons(U64, Box<List>)
+    Nil
+
+fn last(list: &mut List) -> &mut List:
+    let mut cur = list
+    while let Cons(_, next) = cur:
+        cur = memory.box_mut(next)
+    return cur
+
+fn release(list: List):
+    match list:
+        Cons(n, rest):
+            release(memory.unbox(rest))
+        Nil:
+            ()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Box<List>, List> = memory.try_box(&allocator, Nil)
+    let Ok(tail) = made else Err(back):
+        release(back)
+        return
+    let mid: Result<Box<List>, List> = memory.try_box(&allocator, Cons(2, tail))
+    let Ok(middle) = mid else Err(back):
+        release(back)
+        return
+    let mut list = Cons(1, middle)
+    let end = last(&mut list)
+    match end:
+        Cons(n, _):
+            console.line("not the end")
+        Nil:
+            console.line("at the end")
+    match list:
+        Cons(n, rest):
+            console.print_int(n)
+            release(memory.unbox(rest))
+        Nil:
+            console.line("empty")

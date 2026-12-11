@@ -1,0 +1,28 @@
+// A generic `apply` returns what a `fn(&Vec<U64>) -> &U64` gives at its argument's lifetime:
+// the result borrows the argument, not the function value.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn apply<F: fn(&Vec<U64>) -> &U64>(f: F, v: &Vec<U64>) -> &U64:
+    return f(v)
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let r = apply(fn(w: &Vec<U64>) -> &U64: &w[2], &v)
+    console.print_int(*r)
+    v.close()

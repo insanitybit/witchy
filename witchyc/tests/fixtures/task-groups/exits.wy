@@ -8,7 +8,7 @@ import scheduler
 import task_group
 
 fn wait_forever(own: Allocator) -> U64 suspends:
-    while pause_for(signal_entry(777)) != CANCELLED:
+    while wait(777) != CANCELLED:
         report(0)
     report(1000)
     return 1

@@ -1,0 +1,32 @@
+// A library generator named only inside a deferred `gen fn` (`flatten`, inside `outer`,
+// which keeps a reference past a `yield`) is lowered too: it once kept its stand-in, which
+// yields nothing (review of the generator lowering).
+import console
+import vec
+import iter
+
+gen fn each<T: Any>(items: &Vec<T>) -> &T:
+    for item in items:
+        yield item
+
+gen fn outer<'a>(rows: &'a Vec<Vec<U64>>) -> U64:
+    let kept: &'a Vec<Vec<U64>> = rows
+    yield 7
+    let mut total: U64 = 0
+    for item in flatten(each(kept)):
+        total += *item
+    yield total
+
+fn row(allocator: &Allocator, from: U64, count: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in from..from + count:
+        let _ = items.push_mut(allocator, i)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    let _ = rows.push_mut(&allocator, row(&allocator, 1, 2))
+    let _ = rows.push_mut(&allocator, row(&allocator, 10, 3))
+    for n in outer(&rows):
+        console.print_int(n)
+    rows.discard()

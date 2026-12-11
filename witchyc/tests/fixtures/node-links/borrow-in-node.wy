@@ -1,0 +1,23 @@
+// A node that points at the node before it, held in an allocation: `Option<&'a Node<'a>>` is a
+// field like any other reference. The chain is read back through the box.
+import console
+import option
+
+type Node<'a>:
+    prev: Option<&'a Node<'a>>
+    item: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let first = Node(None, 1)
+    let second = Node(Some(&first), 2)
+    let made: Result<Box<Node>, Node> = memory.try_box(&allocator, Node(Some(&second), 3))
+    match made:
+        Ok(b):
+            let third = memory.unbox(b)
+            console.print_int(third.item)
+            let mut at = third.prev
+            while let Some(node) = at:
+                console.print_int(node.item)
+                at = node.prev
+        Err(back):
+            console.print_int(0)

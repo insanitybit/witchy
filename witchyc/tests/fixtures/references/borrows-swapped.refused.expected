@@ -1,1 +1,1 @@
-borrows from `right`, which the function's `borrows` clause for this variant does not name
+lifetime may not live long enough: this returns a value borrowed from `right` (`'right`), where the signature promises `'left`

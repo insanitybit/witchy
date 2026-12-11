@@ -50,6 +50,7 @@ impl Checker<'_> {
             return self.expr_inner(&call, expected);
         }
         if let Some(call) = self.static_call(expr)? { return self.expr_inner(&call, expected); }
+        if let Some(value) = self.deref_call(expr, expected)? { return Ok(value); }
         if let Some(call) = self.method_call(expr)? { return self.expr_inner(&call, expected); }
         if let Some(explicit) = self.through(expr) { return self.expr_inner(&explicit, expected); }
         if let Some(inner) = self.collapsed(expr, expected) { return self.expr_inner(inner, expected); }
@@ -170,6 +171,7 @@ impl Checker<'_> {
                 let takes = matches!(&expr.kind, a::Expression::Field(base, field) if matches!(&base.kind, a::Expression::Name(name)
                     if self.scope.get(name).is_some_and(|local| self.layouts.sole_owner_field(local.ty).is_some_and(|owner| owner.name == *field)
                         && self.sealed_reach(local.ty) && (self.layouts.invariants(local.ty).is_none() || self.record_proof.is_some() || self.memory_proof))));
+                if !self.layouts.properties(place.ty).copy { self.standing_write(&place, "moved out")?; }
                 if !self.layouts.properties(place.ty).copy && !takes {
                     // Why not, where the record does hold this one owner.
                     let holder = match &expr.kind {
@@ -195,28 +197,57 @@ impl Checker<'_> {
                 }
                 // Through a reference to a view, a reference read out depends on what the
                 // reference holds, which includes the view's own loans.
-                if !place.pointer || self.layouts.lends(place.ty) { self.inherit(place.root); }
+                if !place.pointer || self.layouts.lends(place.ty) { self.inherit_place(&place, &expr.span); }
+                // A value of a type parameter read through a reference carries what the referent
+                // holds: of a loan on a parameter, what that parameter's value borrows.
+                else if self.layouts.carries(place.ty) && let Some(held) = self.holds.get(&place.root).map(|held| held.loans.clone()) {
+                    let inner: Vec<u32> = held.into_iter().map(|root| {
+                        let (id, _) = self.decode(root);
+                        if id < self.parameters { self.path_loan(id, vec![THROUGH]) } else { root & !UNIQUE }
+                    }).collect();
+                    self.lend_again(&inner);
+                    self.carried.extend(inner);
+                }
                 // Through a parameter, what is read points where the caller's value does: the value
                 // depends on a loan of the parameter, so a `return` is judged by where it came from
-                // (review of `borrows`: `return Source((*view).text)` carried no loan at all, and a
-                // caller trusting the clause freed what the view pointed into).
-                if place.pointer && self.layouts.lends(place.ty) && place.root < self.parameters && !self.holds.contains_key(&place.root) {
-                    let entry = (place.root, vec![THROUGH]);
-                    let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
-                    let root = FIELD_LOAN + index as u32;
-                    self.lend_again(&[root]);
-                    self.carried.push(root);
+                // (a review found `return Source((*view).text)` carried no loan at all, and a
+                // caller trusting the signature freed what the view pointed into).
+                if place.pointer && self.layouts.carries(place.ty) && place.root < self.parameters && !self.holds.contains_key(&place.root) {
+                    // A field of a record with several lifetimes, read through a reference
+                    // parameter: what it carries at each lifetime position its type names.
+                    let parts = self.through_parts(&place);
+                    let whole = place.projections.is_empty() && parts.is_some();
+                    let paths: Vec<Vec<u32>> = match parts {
+                        Some(parts) => parts.into_iter().map(|k| vec![THROUGH, PART + k as u32]).collect(),
+                        None => vec![vec![THROUGH]],
+                    };
+                    let mut roots = Vec::new();
+                    for path in paths {
+                        let root = self.path_loan(place.root, path);
+                        self.lend_again(&[root]);
+                        self.carried.push(root);
+                        roots.push(root);
+                    }
+                    // The whole record (`*pair`): what it carries at each position is known.
+                    if whole { self.parted = Some((expr.span.clone(), Held { loans: roots.clone(), variants: None, positions: Some(roots.iter().map(|root| vec![*root]).collect()), through: None })); }
                 }
+                // Read out of a record's `'self` field, it points into the record's own heap
+                // contents (standing.rs).
+                self.standing_read(&place);
                 (place.ty, Value::ReadPlace(place))
             }
             a::Expression::Record(fields) => {
                 let hints = expected.filter(|ty| self.layouts.is_anonymous(*ty)).map(|ty| self.layouts.get(ty).unwrap().fields.clone());
                 let mut values: Vec<(String, Expr)> = Vec::new();
+                let mut each: Vec<Vec<u32>> = Vec::new();
                 for (label, value) in fields {
                     let hint = hints.as_ref().and_then(|fields| fields.iter().find(|field| field.name == *label)).map(|field| field.ty);
+                    let before = self.carried.len();
                     let value = self.expr_expected(value, hint)?;
+                    each.push(self.carried[before.min(self.carried.len())..].to_vec());
                     values.push((label.clone(), value));
                 }
+                if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each)); }
                 // Fields are stored in label order. Writing them in another order is fine
                 // while no operand has an effect whose position could be observed.
                 let ordered = values.windows(2).all(|pair| pair[0].0 < pair[1].0);
@@ -246,6 +277,9 @@ impl Checker<'_> {
                         return Err(error("owner extraction requires a direct field of a bound owned record"));
                     };
                     let local = *self.scope.get(name).ok_or_else(|| error("unknown owner extraction binding"))?;
+                    if self.layouts.any_immovable() && !self.in_place && (self.layouts.immovable_type(local.ty) || self.layouts.sole_owner_field(local.ty).is_some_and(|owner| owner.name == *field && self.layouts.immovable_type(owner.ty))) {
+                        return Err(self.immovable_moved(name, local.ty));
+                    }
                     let owner = self.layouts.sole_owner_field(local.ty).ok_or_else(|| error("owner extraction requires a bound one-owner record; open a record with several owners using `let Name(a, b) = value`"))?;
                     if owner.name != *field { return Err(error("owner extraction requires the sole non-Copy field")); }
                     self.unsealed(local.ty)?;
@@ -255,6 +289,8 @@ impl Checker<'_> {
                     let place = self.place(value)?;
                     self.flow.consume(local.id).map_err(|d| moved_named(d, name, earlier))?; // consumes WHOLE wrapper, Copy remainder discarded
                     self.moved_at.insert(local.id, if value.span.start > 0 { value.span.start } else { self.at.start });
+                    // A `&mut` taken out of a record keeps what the record held (stage 5).
+                    if self.layouts.carries(place.ty) { self.inherit_place(&place, &value.span); }
                     return Ok(Expr { ty: place.ty, kind: Value::Extract { wrapper: local.id, place } });
                 }
                 let a::Expression::Name(name) = &value.kind else { return Err(error("move requires a bound name")); };
@@ -264,6 +300,13 @@ impl Checker<'_> {
                 if name.starts_with("?if") && matches!(local.ty, Ty::Borrow { mutable: false, .. }) { return self.expr(value); }
                 if matches!(local.ty, Ty::Borrow { .. }) { return Err(error("cannot move a borrowed reference or owner through it")); }
                 if self.layouts.properties(local.ty).copy { return self.expr(value); }
+                // A `!Move` value stays where it was made (OWNERSHIP-DESIGN §8, case 3). The one
+                // move is the language's own: a `return` of a literal that had to be worked out
+                // before the scope's disposals (`?using`, `?leave`, in its caller's place still),
+                // and a disposal in place taking the fields out after `discard` ran.
+                if self.layouts.any_immovable() && self.layouts.immovable_type(local.ty) && !self.in_place && !name.starts_with("?using") && !name.starts_with("?leave") {
+                    return Err(self.immovable_moved(name, local.ty));
+                }
                 // A scope whose work borrows ends where it was opened: moved on, it could
                 // outlive what it was lent.
                 if !self.kept_sink && !name.starts_with("?temporary") && self.scope_kept.iter().any(|(holder, _)| *holder == local.id) {
@@ -275,7 +318,7 @@ impl Checker<'_> {
                 let place = self.place(value)?;
                 self.flow.consume(local.id).map_err(|d| moved_named(d, name, earlier))?;
                 self.moved_at.insert(local.id, if value.span.start > 0 { value.span.start } else { self.at.start });
-                self.inherit(local.id);
+                self.inherit_place(&place, &expr.span);
                 (local.ty, Value::Move { slot: local.id, place })
             }
             a::Expression::Unary("!", value) => (
@@ -464,14 +507,27 @@ impl Checker<'_> {
                 let index = self.expect(index, Ty::U64)?;
                 (element, Value::Index(Box::new(value), Box::new(index), len))
             }
+            // `&mut *cursor.buffer`, `&*self.buffer`: a reborrow of a `&mut` held in a record.
+            a::Expression::Unary(op @ ("&" | "&mut"), _) if let Some(field) = self.held_unique(expr) => {
+                let Some(Ty::Borrow { pointee, .. }) = self.hint(field) else { unreachable!() };
+                let mutable = *op == "&mut";
+                let ty = Ty::Borrow { mutable, pointee };
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let reborrow = self.reborrow_field(field, ty, mutable);
+                if reborrow.is_err() { self.loans = saved.loans.clone(); }
+                let reborrow = reborrow?;
+                if mutable && let Value::ReadPlace(place) = &reborrow.kind { self.lasting(place, false)?; }
+                self.keep(saved, mark, ty);
+                (ty, reborrow.kind)
+            }
             a::Expression::Unary("&", target) if Self::place_syntax(target) => {
                 // A shared reference to a place is a value: it lends the place's root, or, when
                 // the place is reached through a reference, whatever that reference borrows.
                 let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
                 let ty = Ty::Borrow { mutable: false, pointee };
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
+                let (saved, mark) = (self.lent(), self.carried.len());
                 let address = self.argument(expr, ty);
-                if address.is_err() { self.loans = saved.clone(); }
+                if address.is_err() { self.loans = saved.loans.clone(); }
                 let address = address?;
                 self.keep(saved, mark, ty);
                 (ty, address.kind)
@@ -480,9 +536,9 @@ impl Checker<'_> {
                 // A unique reference to a place, kept as a value.
                 let pointee = self.hint(target).and_then(Pointee::from_ty).ok_or_else(|| error("a reference needs a place whose type is known"))?;
                 let ty = Ty::Borrow { mutable: true, pointee };
-                let (saved, mark) = (self.loans.clone(), self.carried.len());
+                let (saved, mark) = (self.lent(), self.carried.len());
                 let address = self.argument(expr, ty);
-                if address.is_err() { self.loans = saved.clone(); }
+                if address.is_err() { self.loans = saved.loans.clone(); }
                 let address = address?;
                 if let Value::Address(place) = &address.kind { self.lasting(place, false)?; }
                 self.keep(saved, mark, ty);

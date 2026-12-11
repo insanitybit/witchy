@@ -1,0 +1,29 @@
+// Refused: `put<'a>(s: &mut Slot1<&'a U64>, x: &'a U64)` writes the reference itself into the
+// place, so the loan `&b` took is held by `s` (a hole before stage 5: the place was held to what
+// `b` borrows, nothing, and printed 7).
+import console
+import vec
+
+type Slot1<T>:
+    x: T
+
+fn stash<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn put<'a>(s: &mut Slot1<&'a U64>, x: &'a U64):
+    stash(s, x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let mut s: Slot1<&U64> = Slot1(&a)
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 901)
+    let mut b: U64 = 9
+    put(&mut s, &b)
+    b = 7
+    v.close()
+    let mut w: Vec<U64> = Vec.new()
+    let _ = w.push_mut(&allocator, 5)
+    let r = s.x
+    console.print_int(*r)
+    w.close()

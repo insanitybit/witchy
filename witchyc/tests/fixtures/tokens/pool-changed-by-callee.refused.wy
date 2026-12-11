@@ -1,0 +1,27 @@
+// A callee given a pool lent `&` may claim from it: nothing known of the pool survives the call
+// except what the callee's `ensures` says, so the second call's `requires` is not proved.
+import console
+type Holder:
+    pool: GhostPool<U64>
+fn poke(h: &Holder, raw: *mut U64):
+    requires memory.token_id(h.pool) == memory.box_id(raw) && memory.raw_index(raw) == 0 && memory.token_start(h.pool) == 0 && memory.token_full(h.pool) == 0 && memory.token_len(h.pool) == 2
+    ensures true
+    let a = memory.claim(&(*h).pool, raw, 1)
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let h = Holder(memory.pool(cells))
+    poke(&h, raw)
+    poke(&h, raw)
+    let Holder(pool) = h
+    let (claimed, rest) = memory.pool_parts(pool)
+    let all = memory.join(claimed, rest)
+    let back = memory.from_parts(raw, whole, all)
+    let (r2, w2, c2) = memory.into_parts(back)
+    memory.release(r2, w2, c2, 2)
+    return 1
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

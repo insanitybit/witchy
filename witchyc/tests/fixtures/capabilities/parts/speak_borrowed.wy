@@ -4,6 +4,6 @@ import console
 pub trait Say:
     fn say(self: Self, c: &Console<Write>)
 
-impl<K: Borrowed> Say for K:
+impl<K> Say for K:
     fn say(self: K, c: &Console<Write>):
         c.print_int(77)

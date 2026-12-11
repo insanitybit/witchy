@@ -120,7 +120,12 @@ impl Emitter<'_> {
     }
     pub(super) fn pointer(&mut self, out: &mut Vec<u8>, place: &Place) {
         if place.pointer { get(out, place.root); }
-        else {
+        else if self.base.is_none() && self.frame.bytes == 0 {
+            // Every addressed root takes no bytes (a tuple or record of permission tokens alone):
+            // there is no frame, and no access reads through the address. The top of the stack
+            // stands for it.
+            Self::i32_const(out, crate::compiler::wasm::frame::HIGH);
+        } else {
             get(out, self.base.expect("addressed root has a frame"));
             // An offset of zero adds nothing (`i32.const 0; i32.add` was written for it).
             let root = self.frame.roots[&place.root];

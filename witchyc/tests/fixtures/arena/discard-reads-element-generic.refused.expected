@@ -1,0 +1,2 @@
+`arena` holds references into itself, and disposing of it may follow one
+reaches `Arena<Holder<Link>>` to `Holder<Link>` to `item: Link`

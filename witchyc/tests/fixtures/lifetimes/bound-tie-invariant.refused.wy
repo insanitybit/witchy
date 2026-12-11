@@ -1,0 +1,47 @@
+// Refused: `u.conv()` may be written through `slot: &mut Slot<T>` (`U: Conv<T>`), so `u` is at an
+// invariant position beside it: it may borrow only what `keep` already does (review of stage 3,
+// `f2`). Since stage 5 the caller's local `keep` joins what `u` borrows, so `v` is not closed while
+// `keep` is in use.
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Holder<'z>:
+    r: &'z U64
+
+trait Conv<R>:
+    fn conv(self: Self) -> R
+
+impl<'a> Conv<&'a U64> for Holder<'a>:
+    fn conv(self: Holder<'a>) -> &'a U64:
+        return self.r
+
+type Slot<T>:
+    x: T
+
+fn outer<T, U: Conv<T>>(slot: &mut Slot<T>, u: U):
+    (*slot).x = u.conv()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let w = filled(&allocator, 3, 50)
+    let mut keep = Slot(w.cell(0))
+    let v = filled(&allocator, 3, 40)
+    outer(&mut keep, Holder(v.cell(1)))
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    let r = keep.x
+    console.print_int(*r)
+    junk.close()
+    w.close()

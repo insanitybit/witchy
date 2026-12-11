@@ -1,6 +1,6 @@
 // A name an opening gave a reference to keeps the record's loan while it is in use.
-type Pair:
-    left: &U64
+type Pair<'a>:
+    left: &'a U64
     right: U64
 
 fn main(console: Console<Write>):

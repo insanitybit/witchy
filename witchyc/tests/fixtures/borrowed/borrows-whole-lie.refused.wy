@@ -1,10 +1,10 @@
-// Refused: the body returns a reference to a parameter its `borrows from` clause does not name.
+// Refused: the body returns a reference to a parameter whose lifetime its result does not name.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -42,8 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn first(v: &Vec<U64>, d: &U64) -> &U64:
-    borrows from v
+fn first<'v>(v: &'v Vec<U64>, d: &U64) -> &'v U64:
     return d
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(1)

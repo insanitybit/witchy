@@ -1,10 +1,10 @@
-// A `borrows` clause for a variant that holds a `Borrowed` type parameter.
+// A lifetime for a variant beside one that holds a value of a type parameter.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -42,9 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn pick<T: Borrowed>(a: T, b: &Vec<U64>) -> Result<T, &U64>:
-    borrows Ok from a
-    borrows Err from b
+fn pick<'b, T>(a: T, b: &'b Vec<U64>) -> Result<T, &'b U64>:
     if b.len() > 100:
         return Err(b.cell(0))
     return Ok(a)

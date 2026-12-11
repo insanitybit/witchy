@@ -6,9 +6,9 @@ import string
 type Inner:
     data: [U8; 4]
 
-type Mixed:
+type Mixed<'a>:
     inner: Inner
-    text: &String
+    text: &'a String
 
 fn leak(text: &String, b: U8) -> &U8:
     let m = Mixed(Inner([b, b, b, b]), text)

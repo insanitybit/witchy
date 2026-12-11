@@ -1,0 +1,33 @@
+// The forms of `reads.wy` that the reference model can check (`witchyc emit-core`,
+// borrowck/README.md): a receiver lent `&mut` after an argument reads it, and a reference read
+// out of a record before the record is lent `&mut` in the same call.
+import console
+import vec
+
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+
+fn swap_in<'a>(y: &'a U64, s: &mut Ref1<'a>) -> U64:
+    let old = (*s).r
+    (*s).r = y
+    return *old
+
+fn bump(x: &mut U64, by: U64):
+    *x = *x + by
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut items: Vec<U64> = Vec.new()
+    let _ = items.push_mut(&allocator, 5)
+    let _ = items.push_mut(&allocator, items.len() * 10)
+    let first = items.cell(1)
+    console.print_int(*first)
+    let mut count: U64 = 3
+    bump(&mut count, count + 1)
+    console.print_int(count)
+    let a: U64 = 7
+    let mut s = Ref1(&a, 1)
+    console.print_int(swap_in(s.r, &mut s))
+    let got = s.r
+    console.print_int(*got)
+    items.close()

@@ -1,1 +1,1 @@
-this value is lent: a reference into it is still in use
+a value with no name is still borrowed where its statement ends

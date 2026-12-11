@@ -9,14 +9,14 @@ import "wasm-hashmap.wy"
 // growth hashes the key's whole input (`HashKey`) under it. Generated from `HashMap` above with
 // only that changed; `HashMap` itself is unchanged.
 // A walk over a map's entries (`KeyMap.entries`): the map, and the cell to look at next.
-pub sealed type KeyMapEntries<K, V>:
-    map: &KeyMap<K, V>
+pub sealed type KeyMapEntries<'a, K, V>:
+    map: &'a KeyMap<K, V>
     cell: U64
 
-impl<K: Any + HashKey + Eq, V: Any> Iterator for KeyMapEntries<K, V>:
-    type Item = &Entry<K, V>
+impl<'a, K: Any + HashKey + Eq, V: Any> Iterator for KeyMapEntries<'a, K, V>:
+    type Item = &'a Entry<K, V>
     // The next entry at or after the cell, which moves past it.
-    pub fn next(self: &mut KeyMapEntries<K, V>) -> Option<&Entry<K, V>>:
+    pub fn next(self: &mut KeyMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>:
         let map = self.map
         let cells = (*map).cells.capacity()
         while self.cell < cells:
@@ -84,7 +84,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
 
     // `find` for a key of any type that compares with keys and hashes as they do
     // (`Equivalent<K>`): a Text literal finds a String key without making a String.
-    pub fn find_by<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<U64, U64>:
+    pub fn find_by<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<U64, U64>:
         let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
@@ -105,7 +105,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
         return Err(capacity)
 
     // Whether a value is stored under this key.
-    pub fn contains<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Bool:
+    pub fn contains<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Bool:
         match map.find_by(key):
             Ok(index):
                 return true
@@ -115,7 +115,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
     // A reference to the value stored under this key.
     // The same probe as `find`, handing back the cell it stops at rather than
     // looking it up a second time. Err: as `find`'s.
-    pub fn get<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<&V, U64>:
+    pub fn get<'m, Q: Any + HashKey + Equivalent<K>>(map: &'m KeyMap<K, V>, key: &Q) -> Result<&'m V, U64>:
         let capacity = (*map).cells.capacity()
         if capacity == 0:
             return Err(0)
@@ -137,7 +137,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
 
     // A reference to the value stored under this key, for changing it where it is.
     // The map and the key stay lent while the reference is used.
-    pub fn get_mut<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<&mut V, U64>:
+    pub fn get_mut<'m, Q: Any + HashKey + Equivalent<K>>(map: &'m mut KeyMap<K, V>, key: &Q) -> Result<&'m mut V, U64>:
         // One probe that hands back the cell it stops at, as HashMap's.
         let capacity = (*map).cells.capacity()
         if capacity == 0:
@@ -188,7 +188,7 @@ impl<K: Any + HashKey + Eq, V: Any> KeyMap<K, V>:
 
     // Take a key and its value out. Entries that probed past the emptied cell are put back
     // so that every remaining key is still found from its own starting cell.
-    pub fn remove<Q: Any + Borrowed + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>:
+    pub fn remove<Q: Any + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<Entry<K, V>, U64>:
         let found = map.find_by(key)?
         let taken = (*map).cells.take(found)?
         (*map).count -= 1

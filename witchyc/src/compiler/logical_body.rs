@@ -8,6 +8,32 @@ pub(super) enum PointerKind {
     Mut,
 }
 
+/// A permission token's kind (OWNERSHIP-DESIGN §5, docs/pointer-memory.md, "Permission tokens"). A token is
+/// linear and ghost: moved, never copied or dropped, and erased before code generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Ghost {
+    /// `PointsTo<T>`: one cell of an allocation in token mode.
+    PointsTo,
+    /// `PointsToRange<T>`: a run of contiguous cells of one allocation.
+    Range,
+    /// `AllocationToken<T>`: the allocation as a whole, which only `from_parts` and
+    /// `release` consume.
+    Allocation,
+    /// `GhostPool<T>`: cells' tokens kept for claiming through a shared reference.
+    Pool,
+    /// `GhostChunks<H>`: an arena's chunks (OWNERSHIP-DESIGN §7), newest first, each a header
+    /// cell of type `H` and a pool of slots, kept for claiming through a shared reference.
+    Chunks,
+}
+impl Ghost {
+    pub fn name(self) -> &'static str {
+        match self { Self::PointsTo => "PointsTo", Self::Range => "PointsToRange", Self::Allocation => "AllocationToken", Self::Pool => "GhostPool", Self::Chunks => "GhostChunks" }
+    }
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name { "PointsTo" => Self::PointsTo, "PointsToRange" => Self::Range, "AllocationToken" => Self::Allocation, "GhostPool" => Self::Pool, "GhostChunks" => Self::Chunks, _ => return None })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Ty {
     Unit,
@@ -32,6 +58,8 @@ pub(super) enum Ty {
     /// number indexes the slice types (semantic_types `slices`).
     Slice(u32),
     Borrow { mutable: bool, pointee: Pointee },
+    /// A permission token for cells of element layout `u32` (`Ghost`). No bytes at run time.
+    Token(Ghost, u32),
 }
 impl Ty {
     pub const U64: Self = Self::Unsigned(Scalar::U64);
@@ -315,6 +343,7 @@ pub(super) enum Pointee {
     Aggregate(u32),
     Sum(u32),
     Slice(u32),
+    Token(Ghost, u32),
 }
 impl Pointee {
     pub fn from_ty(ty: Ty) -> Option<Self> {
@@ -335,11 +364,12 @@ impl Pointee {
             Ty::Aggregate(index) => Some(Self::Aggregate(index)),
             Ty::Sum(index) => Some(Self::Sum(index)),
             Ty::Slice(index) => Some(Self::Slice(index)),
+            Ty::Token(kind, id) => Some(Self::Token(kind, id)),
             _ => None,
         }
     }
     pub fn ty(self) -> Ty {
-        match self { Self::Unit=>Ty::Unit, Self::Param(owner,index)=>Ty::Param{owner,index}, Self::Unsigned(s) => Ty::Unsigned(s), Self::I64 => Ty::I64, Self::F64 => Ty::F64, Self::Bool => Ty::Bool, Self::Console => Ty::Console, Self::Input => Ty::Input, Self::Allocator => Ty::Allocator, Self::Host(h) => Ty::Host(h), Self::Allocation(id) => Ty::Allocation(id), Self::OwnedBox(id) => Ty::OwnedBox(id), Self::Pointer(kind, id) => Ty::Pointer(kind, id), Self::Aggregate(index) => Ty::Aggregate(index), Self::Sum(index) => Ty::Sum(index), Self::Slice(index) => Ty::Slice(index) }
+        match self { Self::Unit=>Ty::Unit, Self::Param(owner,index)=>Ty::Param{owner,index}, Self::Unsigned(s) => Ty::Unsigned(s), Self::I64 => Ty::I64, Self::F64 => Ty::F64, Self::Bool => Ty::Bool, Self::Console => Ty::Console, Self::Input => Ty::Input, Self::Allocator => Ty::Allocator, Self::Host(h) => Ty::Host(h), Self::Allocation(id) => Ty::Allocation(id), Self::OwnedBox(id) => Ty::OwnedBox(id), Self::Pointer(kind, id) => Ty::Pointer(kind, id), Self::Aggregate(index) => Ty::Aggregate(index), Self::Sum(index) => Ty::Sum(index), Self::Slice(index) => Ty::Slice(index), Self::Token(kind, id) => Ty::Token(kind, id) }
     }
 }
 

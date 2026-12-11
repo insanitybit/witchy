@@ -1,0 +1,37 @@
+// Refused: `r` is given `pb` on one path, whose `left` is a reference into `v`: after the
+// `if`, `r.left` may borrow `v` as well as `w`
+// (stage B1: a weak update moves loans between positions; review of stage 3, `o4`)
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let w = filled(&allocator, 3, 50)
+    let v = filled(&allocator, 3, 40)
+    let pa = Pair(w.cell(0), v.cell(1))
+    let pb = Pair(v.cell(1), w.cell(0))
+    let mut r = pa
+    if w.len() > 0:
+        r = pb
+    let got = r.left
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    console.print_int(*got)
+    junk.close()
+    w.close()

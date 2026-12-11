@@ -5,8 +5,7 @@ import span
 import string
 import vec
 
-fn first_line(lines: &mut Lines) -> Option<Span>:
-    borrows Some from past lines
+fn first_line<'lines>(lines: &mut Lines<'lines>) -> Option<Span<'lines>>:
     return lines.next()
 
 fn show(console: &Console<Write>, line: Option<Span>):

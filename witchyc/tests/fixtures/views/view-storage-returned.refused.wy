@@ -3,9 +3,9 @@
 import console
 import string
 
-type Mixed:
+type Mixed<'a>:
     data: [U8; 4]
-    text: &String
+    text: &'a String
 
 impl Mixed:
     fn local_part(self: &Mixed) -> &[U8]:

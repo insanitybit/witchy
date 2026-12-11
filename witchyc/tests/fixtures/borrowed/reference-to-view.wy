@@ -1,0 +1,34 @@
+// A reference to a view is a type argument as any reference is: generic code given `&Peek`
+// holds what it borrows for the caller, which keeps `numbers` lent while the call runs.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look<T>(x: T) -> U64:
+    let kept = x
+    return 1
+
+fn at_of<'a>(p: &'a Peek<'a>) -> U64:
+    let items = (*p).items
+    return items.len() + (*p).at
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let p = Peek(&numbers, 0)
+    console.print_int(look(&p))
+    console.print_int(at_of(&p))
+    numbers.close()

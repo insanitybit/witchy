@@ -1,0 +1,19 @@
+// A text literal is `&'static str`: a function with no reference parameter may return one, and
+// a parameter of lifetime `'static` takes one, which may be kept past every local.
+import console
+
+fn greeting() -> &'static str:
+    return "hello"
+
+fn keep(text: &'static str) -> &'static str:
+    return text
+
+fn pick(flag: Bool) -> &'static str:
+    if flag:
+        return keep(greeting())
+    return "other"
+
+fn main(console: Console<Write>):
+    let kept = pick(true)
+    console.line(kept)
+    console.line(pick(false))

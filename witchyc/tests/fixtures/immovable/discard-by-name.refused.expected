@@ -1,0 +1,1 @@
+a `Node` is disposed of where its scope ends, in place, and its `discard` runs then: it is not called by name

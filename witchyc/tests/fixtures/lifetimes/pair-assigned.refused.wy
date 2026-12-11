@@ -1,0 +1,16 @@
+// Refused: a `Pair` is assigned only a value that borrows, at each lifetime, what it
+// already borrows there; here the two are crossed.
+import console
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let mut pair = Pair(&x, &y)
+    pair = Pair(&y, &x)
+    let l = pair.left
+    y = 4
+    console.print_int(*l)

@@ -1,0 +1,7 @@
+// `split_at_mut` takes a mutable slice: a shared slice gives shared parts through `split_at`.
+import console
+fn main(console: Console<Write>):
+    let a: [U64; 4] = [1, 2, 3, 4]
+    let s = a.slice()
+    let (l, r) = s.split_at_mut(2)
+    console.print_int(l[0])

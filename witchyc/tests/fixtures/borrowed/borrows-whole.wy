@@ -1,11 +1,11 @@
-// `borrows from v` speaks of a whole result that is no sum: here a `&U64` into what a `&mut` parameter
+// A lifetime shared by `v` and the result speaks of a whole result that is no sum: here a `&U64` into what a `&mut` parameter
 // points at. The parameter left out is free when the call returns.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -43,8 +43,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn first(v: &mut Vec<U64>, d: &U64) -> &U64:
-    borrows from v
+fn first<'v>(v: &'v mut Vec<U64>, d: &U64) -> &'v U64:
     match v.at(0):
         Ok(n):
             return n

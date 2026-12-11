@@ -1,0 +1,1 @@
+`Node` is `!Move`, and `S` holds one in a variant: a sum's value is moved as a whole, and its payload in and out of it, where a `!Move` value is made in its place and never moved (OWNERSHIP-DESIGN §8); hold it behind a `Box` or a reference

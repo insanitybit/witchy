@@ -98,7 +98,7 @@ fn device(wire: &Shared<Wire>) -> U64 suspends:
 // The read. It returns only when the device has acknowledged.
 fn read_late(wire: &Shared<Wire>) -> U64 suspends:
     let sent = change(wire, 0)
-    while pause_for(signal_entry(777)) != CANCELLED:
+    while wait(777) != CANCELLED:
         report(0)
     let asked = change(wire, 1)
     while look(wire) != 3:

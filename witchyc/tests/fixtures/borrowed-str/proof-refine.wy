@@ -1,4 +1,4 @@
-fn reborrow(buffer: &Allocation<U8>, text: &str) -> &str:
+fn reborrow<'a>(buffer: &'a Allocation<U8>, text: &'a str) -> &'a str:
     ensures result.len() == text.len()
     proof:
         auto

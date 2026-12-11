@@ -1,0 +1,25 @@
+// Refused: a closure's result holds a reference, and it takes none and captures none for it to
+// be borrowed from.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let get = fn() -> &Allocator: &allocator
+    let a = get()
+    junk(a)

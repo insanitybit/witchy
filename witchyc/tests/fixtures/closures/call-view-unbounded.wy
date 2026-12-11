@@ -1,0 +1,24 @@
+// A function value is called with a view: `Keeps<A>` keeps nothing of its argument, and
+// its result holds no reference.
+import console
+import vec
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+type Keeps<A>:
+    last: U64
+
+impl<A> fn(A) -> U64 for Keeps<A>:
+    fn call(self: &Keeps<A>, item: A) -> U64:
+        return self.last
+
+fn apply<T, F: fn(T) -> U64>(item: T, f: F) -> U64:
+    return f(item)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    let keeps: Keeps<Peek> = Keeps(4)
+    console.print_int(apply(Peek(&numbers, 0), keeps))
+    numbers.close()

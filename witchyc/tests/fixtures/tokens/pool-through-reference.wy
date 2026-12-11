@@ -1,0 +1,65 @@
+// Claiming through a shared reference (OWNERSHIP-DESIGN §5): `claim_next` takes the pool lent
+// `&` and claims one cell; its `ensures` says how the pool changed, and the caller's proof reads
+// the pool afresh after each call. A loop claims the rest, its invariant over the pool's parts.
+import console
+
+fn claim_next(pool: &GhostPool<U64>, raw: *mut U64, at: U64, value: U64):
+    requires memory.token_id(pool) == memory.box_id(raw) && memory.raw_index(raw) == 0 && memory.token_start(pool) == 0
+    requires memory.token_full(pool) == at && at < memory.token_len(pool)
+    ensures memory.token_full(pool) == old(memory.token_full(pool)) + 1
+    ensures memory.token_len(pool) == old(memory.token_len(pool))
+    ensures memory.token_id(pool) == old(memory.token_id(pool)) && memory.token_start(pool) == 0
+    let next = memory.wrapping_add(raw, at)
+    let cell = memory.claim(pool, next, value)
+    *cell = *cell % 1000 + 1
+
+fn drain(raw: *mut U64, cells: PointsToRange<U64>, n: U64) -> (U64, PointsToRange<U64>):
+    requires n <= 1000
+    requires memory.token_id(cells) == memory.box_id(raw) && memory.raw_index(raw) == 0
+    requires memory.token_start(cells) == 0 && memory.token_len(cells) == n && memory.token_full(cells) == n
+    ensures memory.token_id(result.1) == old(memory.box_id(raw))
+    ensures memory.token_start(result.1) == 0 && memory.token_len(result.1) == n && memory.token_full(result.1) == 0
+    let mut (left, todo) = memory.split(cells, 0)
+    let mut total: U64 = 0
+    let mut j: U64 = 0
+    while j < n:
+        invariant j <= n
+        invariant total <= j * 1000
+        invariant memory.token_id(left) == old(memory.box_id(raw)) && memory.token_id(todo) == old(memory.box_id(raw))
+        invariant memory.token_start(left) == 0 && memory.token_len(left) == j && memory.token_full(left) == 0
+        invariant memory.token_start(todo) == j && memory.token_len(todo) == n - j && memory.token_full(todo) == n - j
+        let mut (gap, cell, after) = memory.cell(todo, 0)
+        let at = memory.wrapping_add(raw, j)
+        let v = memory.take(at, &mut cell)
+        total = total + v % 1000
+        let (empty, tail) = memory.split(after, 0)
+        let grown = memory.join(left, gap)
+        left = memory.unsplit(grown, cell, empty)
+        todo = tail
+        j += 1
+    return (total, memory.join(left, todo))
+
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 4)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let pool = memory.pool(cells)
+    claim_next(&pool, raw, 0, 5)
+    claim_next(&pool, raw, 1, 6)
+    let mut i: U64 = 2
+    while i < 4:
+        invariant i <= 4
+        invariant memory.token_id(pool) == memory.box_id(raw) && memory.token_start(pool) == 0
+        invariant memory.token_full(pool) == i && memory.token_len(pool) == 4
+        claim_next(&pool, raw, i, i * 10)
+        i += 1
+    let (claimed, rest) = memory.pool_parts(pool)
+    let all = memory.join(claimed, rest)
+    let (total, empty) = drain(raw, all, 4)
+    memory.release(raw, whole, empty, 4)
+    return total
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

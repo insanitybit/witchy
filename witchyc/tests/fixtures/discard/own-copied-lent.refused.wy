@@ -3,9 +3,9 @@
 import console
 import vec
 
-type Watch:
-    seen: &Vec<U64>
-    out: &Console<Write>
+type Watch<'a>:
+    seen: &'a Vec<U64>
+    out: &'a Console<Write>
 
 impl Discard for Watch:
     fn discard(self: Watch):

@@ -1,10 +1,11 @@
-// Refused: a value of a `Borrowed` type parameter is not an array element.
+// Refused: a value of a type parameter is an array element, so it is given no view.
+// Arrays store no reference yet (stage 5 stores them in Vecs, records and boxes).
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
@@ -17,7 +18,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn keep<T: Borrowed>(x: T) -> U64:
+fn keep<T>(x: T) -> U64:
     let pair: [T; 2] = [x, x]
     return 1
 

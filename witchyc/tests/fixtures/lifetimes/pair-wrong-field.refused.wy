@@ -1,0 +1,15 @@
+// Refused: a function returns `p.right`, of `'b`, where it promises `'a`.
+import console
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn wrong<'a, 'b>(p: Pair<'a, 'b>) -> &'a U64:
+    return p.right
+
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let y: U64 = 2
+    let pair = Pair(&x, &y)
+    console.print_int(*wrong(pair))

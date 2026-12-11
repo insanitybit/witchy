@@ -8,8 +8,8 @@ import option
 import iter
 import string
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Point:

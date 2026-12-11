@@ -1,0 +1,58 @@
+// Refused: `s: &Shared<O<'a>>` beside a function value carrying `'a` that `update` runs on
+// the cell's value (found probing variance, 2026-12-11).
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+type SetO<'a>:
+    u: &'a V<'a>
+
+impl<'a> fn(&mut O<'a>) -> U64 for SetO<'a>:
+    fn call(self: &SetO<'a>, o: &mut O<'a>) -> U64:
+        *o = O(Some((*self).u))
+        return 1
+
+fn put<'a>(s: &Shared<O<'a>>, f: SetO<'a>):
+    let _ = s.update(f)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let x: U64 = 7
+    let v = V(&x)
+    let Ok(s) = Shared.new(&allocator, O(Some(&v))) else Err(e):
+        return
+    if true:
+        let v1 = fill(&allocator, 50)
+        let u = V(&v1[1])
+        put(&s, SetO(&u))
+        v1.close()
+    junk(&allocator)
+    let o = s.into_inner()
+    match o.o:
+        Some(w):
+            let r = w.r
+            console.print_int(*r)
+        None:
+            console.print_int(0)

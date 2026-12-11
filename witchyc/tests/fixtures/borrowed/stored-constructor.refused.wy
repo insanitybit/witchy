@@ -1,10 +1,12 @@
-// Refused: a generic record that stores its type parameter takes no view for it.
+// Refused: a generic record that stores its type parameter, given a view, outlives it.
+// Since stage 5 the record may store the view; it then borrows `numbers`, and its scope's end
+// discards it, so `numbers` is not closed first.
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:

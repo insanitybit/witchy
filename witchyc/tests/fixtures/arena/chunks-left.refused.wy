@@ -1,0 +1,16 @@
+// Ending an arena's chunks says every allocation they hold was given back: a function given
+// chunks it knows nothing of cannot end them, since some may still be there.
+import console
+
+type Header:
+    previous: *mut Header
+    slots: *mut U64
+    capacity: U64
+    used: U64
+
+fn drop_all(chunks: GhostChunks<Header>):
+    ensures true
+    memory.chunks_end(chunks)
+
+fn main(console: Console<Write>):
+    console.print_int(1)

@@ -1,0 +1,1 @@
+lifetime may not live long enough: this `call` gives a result that may borrow `self` itself, and a function value's result borrows only its arguments and what the value holds (its captures): give the result a lifetime of an argument, or return an owned value

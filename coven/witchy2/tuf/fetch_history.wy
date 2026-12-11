@@ -24,10 +24,10 @@ pub type FetchFloor:
     timestamp: String
     snapshot: String
 
-pub type RootFloor:
+pub type RootFloor<'a>:
     version: U64
-    pin: Span
-    metadata: Span
+    pin: Span<'a>
+    metadata: Span<'a>
 
 pub fn read_root_floor(wire: Span, latest: U64) -> Result<RootFloor, U64>:
     if wire.is_empty():
@@ -54,9 +54,9 @@ fn valid_root_pin(pin: Span) -> Bool:
             return false
     return true
 
-pub type FetchFloorParts:
-    timestamp: Span
-    snapshot: Span
+pub type FetchFloorParts<'a>:
+    timestamp: Span<'a>
+    snapshot: Span<'a>
 
 pub fn split_fetch_floor(wire: Span) -> Result<FetchFloorParts, U64>:
     let Ok(fields): Halves = wire.split(10) else Err(rest):

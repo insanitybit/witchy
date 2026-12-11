@@ -1,0 +1,1 @@
+not proved: ensures (*v).len() == old((*v).len()) + 2

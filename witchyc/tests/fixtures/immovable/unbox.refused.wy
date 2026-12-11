@@ -1,0 +1,13 @@
+// A boxed `!Move` value stays in its box: `memory.unbox` would move it out.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Box<Node>, ()> = memory.try_box_with(&allocator, fn() -> Node: Node(1))
+    let Ok(b): Box<Node> = made else Err(none):
+        return
+    let n = memory.unbox(b)
+    console.print_int(n.mark)

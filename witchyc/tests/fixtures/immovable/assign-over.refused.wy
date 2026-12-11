@@ -1,0 +1,11 @@
+// A `!Move` value is never assigned over: the old one would be disposed of and the new moved in.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>):
+    let mut a = Node(1)
+    a = Node(2)
+    console.print_int(a.mark)

@@ -1,0 +1,51 @@
+// Refused: a function value given by value writes what it holds into the arena given
+// beside it behind `&`, a value of a type parameter of its bound.
+// (review of 2026-12-11)
+import console
+import vec
+import arena
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type N<'a> derive(Discard):
+    n: U64
+    data: Option<&'a V<'a>>
+
+type Pusher<'a>:
+    x: &'a V<'a>
+
+impl<'a> once fn(&Arena<N<'a>>, &Allocator) -> U64 for Pusher<'a>:
+    fn call_once(self: Pusher<'a>, ar: &Arena<N<'a>>, allocator: &Allocator) -> U64:
+        let Pusher(x) = self
+        let Ok(made) = ar.alloc(allocator, N(5, Some(x))) else Err(_):
+            return 0
+        return 1
+    fn discard(self: Pusher<'a>):
+        return
+
+fn lent<T: Any, F: Any + once fn(&T, &Allocator) -> U64>(work: F, value: &T, allocator: &Allocator) -> U64:
+    return work(value, allocator)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let x: U64 = 7
+    let v = V(&x)
+    using arena: Arena<N> = Arena.new():
+        let _ = arena.alloc(&allocator, N(1, Some(&v)))
+        if true:
+            let v1 = fill(&allocator, 50)
+            let u = V(&v1[1])
+            let _ = lent(Pusher(&u), &arena, &allocator)
+            v1.close()
+        console.print_int(7)

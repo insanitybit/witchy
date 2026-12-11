@@ -20,10 +20,9 @@ fn main():
 Type parameters are scoped by FunctionId and parameter index. The fixed initial
 family is Copy, non-unit/nonzero storage with alignment at most eight. A parameter
 has these semantic constraints, never a guessed U8/zero-width layout. Under `T: Any`
-owners are type arguments too, and `()` is one; a borrowed reference or a view is not. Under
-`T: Borrowed` a `&` reference or a view is a type argument, and the body holds a `T` as a view
-is held; `T: Any + Borrowed` takes owners as well
-([wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed)). Record template parameter
+owners are type arguments too, and `()` is one. A `&` reference or a view is a type argument
+for any type parameter not bounded `'static`, and the body reads a value of `T` as one that
+borrows what its caller lent ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument)). Record template parameter
 scope remains separate. Duplicate/conflicting parameter names and generic main
 refuse. Existing source function contracts, invariants and unsafe features remain
 refused; generic ownership checking does not prove Vec functional contracts.
@@ -111,8 +110,8 @@ A function is given all of its type parameters or none; a method is given its ow
 impl block's followed by its own. A parameter the signature does not spell (a `fn(..)`
 parameter's type, an `impl Trait` parameter's) is not in the list, and an associated type
 (`I.Item`) follows from the type it is of. A written type is held to what an inferred one
-is: the kind the parameter admits (`Any`, `Borrowed`), its bounds, the impl chosen and the
-loans a `Borrowed` argument carries. It must agree with the arguments and with what the
+is: the kind the parameter admits (`Any`, `'static`), its bounds, the impl chosen and the
+loans an argument that borrows carries. It must agree with the arguments and with what the
 result is used as.
 
 `<` opens type arguments when it follows a function's or method's name with nothing

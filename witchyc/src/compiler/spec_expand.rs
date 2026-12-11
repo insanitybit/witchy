@@ -61,7 +61,7 @@ pub(super) fn render(e:&Expr,c:&Catalog,bindings:&BTreeMap<Binder,a::Expr>,origi
             let callee=if matches!(name.as_str(),"old"|"variant_index"){a::Expr{kind:a::Expression::Name(name.clone()),span:span.clone()}}else{
                 a::Expr{kind:a::Expression::Field(Box::new(a::Expr{kind:a::Expression::Name("memory".into()),span:span.clone()}),name.clone()),span:span.clone()}};
             let mut args=args.iter().map(|a|render(a,c,bindings,origin.clone())).collect::<Result<Vec<_>>>()?;
-            if matches!(name.as_str(),"pointer_bits"|"box_id"|"variant_index"|"variant_value") {
+            if matches!(name.as_str(),"pointer_bits"|"box_id"|"variant_index"|"variant_value") || super::contract::token_part(name).is_some() {
                 let first=args.remove(0);
                 return Ok(project_snapshot(first,&span,|first|{args.insert(0,first);a::Expression::Call(Box::new(callee),args)}));
             }

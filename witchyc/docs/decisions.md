@@ -119,7 +119,7 @@ the line.
 - **`I64` is its own kind of value in the compiler, not `U64` with a flag** (2026-11-15). Witchy 1 has a signed `Int`, and real programs need negative numbers. The operations are a separate `Signed` form in the checked program, so every proof model that reads numbers as naturals meets a form it does not know and treats the result as unknown, rather than a familiar form with a different meaning. Proving over signed values needs an integer reading in the models and is a later step. Only the 64-bit width for now; overflow traps, as for unsigned.
 - **No implicit conversion between signed and unsigned** (2026-11-15). `I64.from` and `to_u64` in the library check and return a `Result`; `from_bits` and `bits` reinterpret and say so in their names.
 - **A record may hold `&` references; it is then a value that lives in locals** (2026-11-15). Slices, spans and cursors need it, and without it every text operation copied. The earlier refusal dated from when the reference test was shallow; the deep test that replaced it already covered records, and all loan paths use it. Keeping views out of memory entirely (no stored form, nothing points at one) is what lets the existing rules carry over: there is no place where a reference could sit without the checker knowing which local holds it.
-- **A view variable is assigned only what borrows from what it already borrows** (2026-11-15). A cursor loop needs `rest = rest.tail()`. Letting an assignment add loans would need the loop body checked again with the loans from its end, and the checker is one pass. With the subset rule the variable's loans are fixed at its `let`, so one pass is enough. The cost is a new `let` for a view of something else.
+- **A view variable is assigned only what borrows from what it already borrows** (2026-11-15). A cursor loop needs `rest = rest.tail()`. Letting an assignment add loans would need the loop body checked again with the loans from its end, and the checker is one pass. With the subset rule the variable's loans are fixed at its `let`, so one pass is enough. The cost is a new `let` for a view of something else. Replaced on 2026-12-11: loops are checked to a fixpoint and an assignment gives a local new loans in place of its old ones ("Flow-sensitive loans", below); the subset rule is left only for a value whose disposal reads what it borrows and in a function with a contract.
 - **Opening a view is refused rather than made to work** (2026-11-15). Each name would need its own copy of the loans. That is a small extension of the single bound name the checker tracks per statement, but it also reaches patterns with several names, and I preferred a refusal I could test today.
 - **An I64 is an integer in a scalar proof, and its arithmetic must be shown not to trap** (2026-11-15). The first version left I64 results unknown, which was sound for the claims but meant a function with a contract could trap on signed overflow while its unsigned arithmetic was shown safe. Reading I64 as `Int` restores one rule for both kinds. Division is left unknown rather than mapped to the proof language's `/`, which rounds differently; getting that wrong would make false claims provable.
 - **A clause reads `result.field` and Bool fields; nothing new is written to state them** (2026-11-15). A function that returns a record could not say anything about it, so a caller knew nothing of a pair it was handed. The returned record is followed by the code that follows a record written to a local, under a root no local has, and a caller reads the clause through the rule that already carried per-variant values. A Bool field is a proposition, as a Bool name is, and is never a number.
@@ -4798,7 +4798,7 @@ With it:
 
 Fixtures: `borrowed/` (21 run, 106 refused); `references/view-mut-generic*.refused.wy`,
 `views/lent-*.wy` and `traits/associated-type-*.refused.wy` say the new refusals. Docs:
-[wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed).
+[wasm-views.md](wasm-views.md#a-view-as-a-type-argument).
 
 ## `for` goes by `Iterator`, `Walk` and `WalkMut`; generators are iterators (2026-12-09)
 
@@ -5261,3 +5261,2767 @@ is checked first with an empty body and its call edges kept (bounds, `nosuspend`
 `wasm-caps`); a source a call does not make is bound for the loop; where the rewrite is
 refused the loop as written is checked and used. 400M items of `map` over a range: 641 ms
 to 122 ms (by hand 121). Compile time within noise. [wasm-iteration.md](wasm-iteration.md#map-and-filter).
+
+## Measuring the loan check (2026-12-10)
+
+`WITCHY_LOAN_TIMES=1` in `witchyc`'s environment makes it write, to standard error after
+everything else, one line per function body checked (`loan-time function NAME loan_us=…
+adjusted_us=… spans=… check_us=…`) and a total: loan time, the whole check (`check::program`,
+every round of it), and the whole run from `main`'s start (`compile_us`). Unset, nothing is printed and nothing
+changes but one relaxed load per timed function. A variable, not a flag, so that any command
+and any harness that builds can be measured without new arguments.
+
+The loan check is not a pass of its own: the body checker takes, holds and ends loans as it
+types each statement. What the figure counts is the time inside the functions that do only loan
+work, each timed from entry to exit, and only the outermost when they nest: `check/loans.rs`
+(except the move checks `available`, `discardable` and `expire_*`), all of
+`check/loan_flow.rs`, the last-use scans of `lending.rs` (`last`, `last_held`, `held`), the
+loan-shape walks of `semantic_types.rs` (`lends`, `lends_shared`, `lends_unique`,
+`holds_borrowed_parameter`, `can_hold`, past their answers for types that
+cannot hold a reference), each signature's lifetime reading (`check/lifetimes.rs`, once per
+signature, outside bodies), and in a named call the part after the
+arguments are checked that decides which loans the result keeps. Not counted: loan
+bookkeeping written inline in the type checker (an argument's loan taken as the argument is
+checked, a `let` recording what it holds), and move checking (`flow.rs`). So it is a floor on
+the loan check's cost. Loan-shape questions asked outside any body (declarations, code
+generation) are reported apart (`outside_bodies_loan_us`).
+
+Timing a span costs about one clock read inside it (16 ns here); the HTTP example times
+81,000 spans, so the raw figure is about 1.3 ms high on 4.6 ms. The report measures the
+clock at its end and gives the adjusted figures, the raw ones less one read per span; the
+baselines in [benchmarks.md](benchmarks.md#loan-check-baseline-2026-12-10) quote both. With
+the variable set, whole compile time rises 2-4%; unset, it is within noise of the
+uninstrumented compiler.
+
+## Pending fixtures (2026-12-10)
+
+`tests/pending/` holds fixtures for features not built yet, each stating the verdict the
+feature must give: the same layout and naming as `tests/fixtures/` (a fixture sits under the
+directory it will land in), written in the syntax the design proposes. The fixture run never
+reads them (`all-fixtures` and `run-fixtures.py` callers list `tests/fixtures`).
+`scripts/run-pending.py` runs them on demand, through `run-fixtures.py`, and lists those that
+already give their verdict. The stage that builds a feature moves its fixtures into
+`tests/fixtures` with the same relative path, in the same change; `run-pending.py` fails if a
+name is in both places. A pending fixture's `.expected` may change when its stage lands (the
+exact refusal text is the stage's to settle), but not its verdict without a recorded reason.
+
+The first set is OWNERSHIP-DESIGN's review cases for stages P1, D2, D3, S1, S2 and B1, and
+the examples of LIFETIMES-DESIGN §5 and §3.3: `tokens/`, `ghost/`, `arena/`,
+`self-reference/`, `generators/`, `iterators/`, `lifetimes/`, `closures/`, `flow/`.
+
+## Today's flow verdicts, pinned (2026-12-10)
+
+`tests/fixtures/flow/` records what the one-pass checker accepts today of the cases a
+flow-sensitive checker is built for, so a later change to loans shows up as a changed
+verdict. Accepted: NLL problem case #3 with the match inline (`problem-case-3.wy`) and with
+the borrow bound by `let` before an `if let` (`problem-case-3-let.wy`), the same through a
+map's `get_mut` (`map-get-or-insert.wy`), a loop returning a `&mut` element found by search
+(`search-mut.wy`), and a loop that returns the borrow on one path and changes the place and
+tries again on the other (`retry-loop.wy`); Rust's NLL refuses the first and the last, and
+Polonius accepts them. All rest on a branch that leaves the function ending the loans it does
+not read. Refused: a `&mut` cursor reassigned in a loop over a Box list
+(`cursor-reassign.refused.wy`), because a local holding a reference is never assigned again
+("reference/Unit bindings are not addressable places"). Its intended verdict is
+`tests/pending/flow/cursor-last.wy`. Since 2026-12-11 that verdict is today's: `cursor-last.wy` runs
+from `tests/fixtures/flow/`, and `cursor-reassign.refused.wy` is deleted.
+
+## `import pool`: storable ids on brands alone (2026-12-10)
+
+`Pool<G, T>` and `Id<G>` (library/wasm-pool.wy, [library-pool.md](library-pool.md)) are an
+ordinary library module; the compiler only lists the file among the standard modules. An id
+is a sealed record of a slot and a 32-bit generation; `remove` advances the slot's generation,
+so an id used after its value was removed finds nothing even once the slot is refilled, and
+the brand refuses an id of one opening used with another. Generations wrap after 2^32
+removals from one slot: a wrong answer then, never a memory error (every access is through
+`Vec`'s checked operations).
+
+The design's `brand Pool.new() as mut pool:` is spelled `brand Id.pool<Player>() as opened:`
+then `let mut pool = opened`: an opening binds an immutable name, and since a call that
+writes type arguments writes all of them while a `Fresh` one cannot be written, the opener
+sits on `Id<G>`'s impl (its one parameter the `Fresh` one) with `T` its own. Two small
+compiler changes would give the design's spelling, `as mut` in an opening and leaving a
+`Fresh` parameter out of written type arguments; neither was needed, so neither was made.
+
+`T: Any`, owners included; `discard()` for `T: Discard`, `close()` for copied values.
+`insert` reserves room in all three vectors before it changes anything, so it fails whole
+and `remove` needs no allocator. No invariant clauses: the agreement of the three vectors is
+bookkeeping, not memory safety; the two arms only broken bookkeeping could reach end in
+`unreachable`. A pool of values whose `discard` prints cannot be written (a capability is not
+a type argument), so `pool/disposal.wy` shows disposal by the heap being whole again.
+
+## Loan sets per lifetime position (2026-12-10)
+
+LIFETIMES-DESIGN.md stage 1: the checker reads lifetimes out of today's signatures and
+carries loans per position, with nothing new written and, by its gate, no verdict changed.
+A lifetime is a set of loans. Each parameter has at most two: `Own(p)`, the loan a caller's
+`&place` or `&mut place` takes on the place itself, and `Inner(p)`, what the value given
+already borrows (the references a referent holds, or every loan of a value given whole). A
+signature's result has one position per variant when its clauses speak of variants, else
+one, and each position lists the lifetimes a value there may carry (`Signature::reading`,
+`check/lifetimes.rs`, read once per signature after all are declared). Today's signatures
+are read as if annotated: with no clause, every parameter's lifetimes except those the
+types alone rule out; `borrows [V] from p` is `Own(p)` and `Inner(p)` at `V`; `from past p` is
+`Inner(p)` alone; `keeps` is unchanged.
+
+A call instantiates each position to the loans its arguments took at the lifetimes written
+there and ends the rest (`check/calls/named.rs`); a holder keeps one set per position of its
+type (`Held`: the whole, and a variant's own set for a sum a call split, which replaces the
+separate `local_parts` table); a `return` is held to the positions (`returned_sources`,
+which now also makes the "no reference in the result's type can point into" check). A loan
+in a body names its lifetime by its id: a parameter's own id or field path is `Own`, a
+`THROUGH` loan or any loan of a parameter given whole is `Inner`.
+
+Deleted: `Signature::freed`, `Signature::borrows`, `Signature::past` and `Signature::way_in`
+(one `Reading` replaces them), `ways_in`, `named_by_borrows`, the call-time "as given"
+judgement (an argument freed by the types given at a call when they named no type
+parameter), the reading at every call of whether the result holds a `Borrowed` type
+parameter or a type parameter given a reference (`held`), the call-time view-storage
+walk (`owns_storage_of` over the instantiated result at every call), and the separate
+`past` block, now one routine (`free_own`) used for both `past` and a view whose storage the
+result cannot reach. In place of the "as given" judgement, a function with a way in reads its
+type parameters as any type at all, so a parameter whose type and result type are both
+fixed is still ruled out (`references/points-trait.wy`, `borrowed/release-as-given.wy`);
+before, that took concrete types at the call.
+
+Kept, as the reading of an unannotated result until Rust's elision replaces it in stage 2:
+the shape comparison (`can_hold`, `references`, `owns_storage_of`) and whether a function
+has a way into a value of a type parameter. Both run once per signature now, not at every
+call. Kept also, as the one place a call still judges types given there: at a position of a
+`Borrowed` type parameter, an argument the types rule out stays lent where its referent
+could hold what the given type points at, or where that type is not known
+(`borrowed/mut-beside-result-held.refused.wy`; `Types::may_lend_to` is now asked only
+there). Read purely by positions (§4.6), `count<T:
+Borrowed>(x: T, seen: &mut U64) -> T` lets `seen` go, soundly, since the body cannot make a
+`T` of it; that fixture would then compile. Its verdict is pinned, so the conservative word
+stays until a stage that may change verdicts decides it.
+
+Two readings differ from before without changing any fixture's or probe's verdict, both in
+the conservative direction or held by the body: a call that gives a type parameter not
+declared `Borrowed` a type that holds a reference (`Self` given a view) now keeps every
+argument lent and splits no variants; and a function with a way in has its fixed-type
+parameters ruled out in every caller, and its body held to that. A view's storage is no
+longer freed where the result mentions a type parameter, which could be the view itself.
+Gates: every fixture's verdict and full compile output unchanged, its obligations (each
+statement's SHA-256) unchanged; the 2,187 review probes' verdicts unchanged.
+
+## Rust's lifetimes, written (2026-12-10)
+
+LIFETIMES-DESIGN.md stage 2. This reverses three recorded decisions: `decisions.md:41`
+("References end at their last use, with no lifetime names"), `decisions.md:42` ("A returned
+reference borrows from every `&` parameter. No elision rules"), and TYPES-DESIGN.md principle
+P3 with sign-off decision 1 ("No lifetime parameters; loans stay on bindings"). Loans still
+end at their last use and are still held by bindings; what changed is that a signature says,
+in Rust's words, which arguments its result may borrow.
+
+**The surface is Rust's.** Lifetime parameters on functions, types, impls and trait methods;
+`&'a T`, `&'a mut T` (so `&'a [T]`, `&'a str`); lifetime arguments to types, elidable in
+signatures; `'_`; `'static`, with a text literal a `&'static str`; `'a: 'b`, `T: 'a`, `T:
+'static`; `for<'a>` before a function type. A function type's own lifetimes are read and
+erased: a call of one keeps what it did, until stage 4.
+
+**Meaning is stage 1's loan sets** (`check/lifetimes.rs`, `read`). `'a` is the union of
+`Own`/`Inner` lifetimes at every parameter position where it is written; `&'x T` makes
+everything inside `T` outlive `'x`; `'a: 'b` and `T: 'a` are edges, closed to a fixed point. A
+type parameter is a set of its own: a result naming `T` carries `Inner` of every parameter
+whose type names `T` (§4.6). `'static` lifetimes are the arguments that must carry no loan.
+A result has one position per variant when its variants name different lifetimes.
+
+**Elision is Rust's four rules.** A method whose receiver is `self: &...` gives an elided
+result its receiver's lifetime; otherwise the one lifetime among the parameters; otherwise
+"missing lifetime specifier", with the signature to write (`'a` everywhere, or `'static` when
+no parameter has a lifetime). A required trait method that writes no lifetime and gives `Self`
+or an associated type (`Iterator.next`) gives what every argument lends, until stage 3 makes
+`Iterator` Rust's: an implementation may own what it gives.
+
+**Types declare their lifetimes.** A user type that holds a reference, or a type with
+lifetimes, declares them and names them; refused in rustc's words where it does not, where one
+is unused, undeclared, or the arity is wrong. A type the compiler writes (closure, generator)
+declares none: its references have one implicit lifetime, and in a result it captures every
+parameter's, as `impl Trait` does. Function types are skipped in both.
+
+**Checks added at a call** (`calls/named.rs`): an argument at a `'static` lifetime carries no
+loan ("`x` does not live long enough: argument requires that `x` is borrowed for `'static`");
+and `&'a mut T` is invariant: an argument sharing a lifetime with what a `&mut` parameter's
+referent names may carry only what that place already borrows ("lifetime may not live long
+enough (an invariant position)"). An implementation of a trait method promises no more than
+the trait at each position (`conforms`), except the call traits.
+
+**Messages open with rustc's phrase**, then say Witchy's fix: "lifetime may not live long
+enough: this returns a value borrowed from `y` (`'b`), where the signature promises `'a`:
+write `'b: 'a`, or give `y` the lifetime `'a`, ...".
+
+**Deleted, no deprecation:** `borrows [Variant] from [past] p` clauses, their parsing,
+validation and every message; the unannotated default (every parameter the types did not rule
+out) and its shape reading (`can_hold`, `owns_storage_of`, `may_lend_to`); the "way in"
+reading of bounds; the call-time conservative word at a `Borrowed` position; the parser's
+"Witchy has no lifetime parameters" refusal. `Borrowed` stays until stage 3.
+
+**Migration.** Every `borrows` clause became lifetimes by script (`Ok from a` → a lifetime on
+`a` named in `Ok`'s payload; `past p` → the lifetime of what `p`'s referent holds,
+`next(self: &mut Words<'t>) -> Option<Span<'t>>`). Every signature elision then refused was
+given one lifetime on every parameter and the result (or `'static`), which is what the old
+default meant, and narrowed by hand where the old default had ruled a parameter out by type.
+Every type holding a reference gained `<'a>`, in the library (`Span`, `Halves`, `Words`,
+`Lines`, `HashMapEntries`, `KeyMapEntries`, `Nodes`, `Neighbors`, `PoolIds`, `CaseList`,
+`BoundTest`, `RequestHead`, the TLS and URL views), the fixtures, Coven, the examples and the
+Rust tests' sources. Coven's policies were repinned for the new digests of the library and of
+their own migrated files, nothing else.
+
+**Review of stage 1 (fixed here).** Freeing what a reference a call gave pointed into, by
+what the owner with no name it borrowed was recorded to hold (`free_past`, the `Value::Call`
+case), ran to a use after free (`pass(&both(&v)).head()` and seven variants): deleted. A
+reference a call gave is kept whole, and the owner with no name stays lent to the end of its
+statement, as rustc keeps a temporary ("a value with no name is still borrowed where its
+statement ends"):
+`borrowed/temporary-chain-*.refused.wy`, `past-through-call-temporary.refused.wy` (it was
+`past-through-call.wy`, accepted). Ten accepts the stage 1 review found new
+(a result of a type parameter frees arguments that do not name it) are the rule, sound by
+parametricity, and pinned: `borrowed/parametric-*.wy`, `view-storage-generic.wy`. A trait
+method giving `Self` given a view keeps every argument lent
+(`borrowed/trait-self-variant-lends.refused.wy`).
+
+**Verdicts changed:** `borrowed/mut-beside-result-held.refused.wy` is now
+`mut-beside-result-generic.wy`, accepted (`count<T: Borrowed>(x: T, seen: &mut U64) -> T`
+frees `seen`: the body cannot make a `T` of it, the §4.6 reading stage 1 predicted);
+`past-through-call.wy` refused, above. Deleted with the clauses they tested:
+`references/borrows-no-variant.refused.wy`, `borrows-not-lending.refused.wy`,
+`borrowed/past-mixed.refused.wy`. Every other fixture keeps its verdict; about twenty
+refusals' texts changed to the new words. `tests/pending/lifetimes/missing-lifetime.refused.wy`
+now holds and moved to `tests/fixtures/lifetimes/`; `pair.wy` (one loan set per lifetime of a
+held value) and `cursor-field.wy` (`&mut` fields) stay pending.
+
+**Compile time.** Each type's validation and each signature's reading are made once per
+whole-program check (`lifetimes::Remembered`): the check reads its declarations again when a
+body finds a function needs a contract, and only contracts change then. A signature whose
+result holds no reference, with no lifetime written, no bound and no `&mut` to a value that
+holds a lifetime, is not walked. Interleaved A/B against the stage before, three runs of 21:
+every focus program within ±1%.
+
+**Limits kept.** A value held in a local carries one set of loans, so a `Pair<'a, 'b>`
+keeps both lent and a reference a call gave is kept whole (stage 3). `T: 'a` adds edges only.
+
+## Several lifetimes per value, `T: 'static`, and lending iterators (2026-12-10)
+
+LIFETIMES-DESIGN.md stage 3. Each verdict change is listed below with its reason.
+
+**`Borrowed` is deleted.** The kind, its parsing (`T: Borrowed`, `type Item: Borrowed`), its
+reserved name, its admission checks and every message about it are deleted. The library, the
+fixtures, the derives and the docs were rewritten without it. Any type parameter may now be
+given a `&` reference or a value that holds one, as in Rust; `T: 'static` is the one way to
+refuse that. The body is checked once with the parametric reading of stage 2 (§4.6): a
+result that holds a `T` carries what the arguments whose types name `T` carry. This is sound
+because a body can make a `T` only from a `T` it was given. What the kind also enforced is
+now enforced by the caller or where the instance is made:
+
+- **Stored references.** Generic code that keeps a value of its type parameter in a `Vec`,
+  `Buffer`, `Box` or array is refused where an instance gives it a reference, on the line of
+  the call written in code that is not generic ("references are not stored yet"). This stays
+  until stored references are built.
+- **Assignment and `&mut`.** A `T` may be assigned, and `*slot = value` written through
+  `&mut T`. Invariance now covers type parameters. A `&mut` parameter whose referent names a
+  type parameter makes every other parameter naming it invariant. At a call, the arguments
+  there must borrow the same set of things. Reference arguments are judged by what their
+  referent holds.
+  - Where the `&mut` is invariant only through a type parameter (`generic_only`), the body's
+    own parameters are taken as given. Their caller was held to the rule already.
+- **Invariant joins.** Two arguments at one invariant position must borrow equal sets: the
+  check runs both ways (`lifetimes/invariant-*.refused.wy`). The union Rust would infer is
+  not computed. `invariant-arguments.refused.wy` is a program Rust accepts, refused here on
+  purpose and recorded.
+- **Tasks.** Work for a task is `'static` (`W: 'static + Any + once fn() -> ()` in
+  `wasm-tasks.wy`, `wasm-scheduler.wy`, `wasm-task-group.wy`, and the HTTP server's `X` and
+  `C`). `Task.spawn` refuses work that holds a type parameter of its function not bounded
+  `'static`.
+- **`T: 'static` on a caller's type parameter.** A caller's own type parameter is given where
+  `'static` is asked only if it is bounded `'static` too. Otherwise the call is refused with
+  "the parameter type `U` may not live long enough" (rustc's words).
+
+**Traits.**
+
+- **Required methods.** A required method that writes no lifetime and gives `Self` or an
+  associated type now gives what its arguments whose types name `Self`, the trait's type
+  parameters or an associated type borrow. It no longer gives every argument's loans.
+  - An impl whose result borrows anything else is refused where it is written.
+  - `Iterator` is Rust's: an item does not keep the iterator lent.
+  - `LendingIterator` (`type Item<'a> where Self: 'a`, `fn next<'a>(self: &'a mut Self)`) is
+    for a sequence whose items borrow it. A `for` over one ends each item's loan at the end
+    of the body (`iterators/lending-for.wy`, `lending-two-held.refused.wy`).
+  - Given where an `Iterator` is asked, one is refused with a message that names the
+    difference.
+- **Associated types.** One that holds a reference names its lifetime: the impl's own, or a
+  generic associated type's. An elided one is refused ("missing lifetime specifier").
+- **Stricter impls.** An impl method that asks `'static` of a lifetime its trait leaves free
+  is refused ("impl has stricter requirements than trait"). Generic code calls it by the
+  trait's signature, so a caller could hand it a borrowed value it then keeps forever: a use
+  after free the stage 2 review found (`lifetimes/impl-static-*.refused.wy`, eight
+  variants).
+  - Exempt: `'static` that an impl's own `impl<R: 'static>` asks for. That bound says which
+    types implement the trait, and the type argument met it where the impl was chosen.
+
+**Loans of generic values in the body.** A value of a type parameter is followed where
+it can become a concrete type that holds a reference: a by-value parameter of generic type
+holds a `THROUGH` loan, the caller's, and `&x` of it is still this frame's. A reference
+parameter to one gives a `THROUGH` loan to what is read or called through it. Without this,
+`lines.next()` of `lines: &mut I` with `I: Iterator<Item = Span>` gave a `Span` that
+borrowed nothing (review probe round 4 `c8`, a use after free that the deletion of `Borrowed`
+opened, `lifetimes/generic-through-mut.refused.wy`).
+
+A `THROUGH` loan stands for the caller's data beyond the referent, so changing or lending
+the referent no longer overlaps it (`let hold = *a; *a = *b` in `swap<T>`). Values of a
+type parameter that no type makes concrete (the result is `T` itself) still carry nothing
+at a return. The parametric reading already holds them to the parameters that name `T`.
+
+**Results of bounds.** A type parameter that an associated type is bound to (`R` of `F:
+Make<T, Out = R>`) carries what the bounded parameter and the bound's type arguments carry
+(`lifetimes/bound-result.refused.wy`, round 4 `i2`). A function type's result parameter (`R`
+of `W: once fn(U64) -> R`) is given no type that holds a reference, since a function value
+gives none ("a function value's result holds no reference", `closures/once-result-view.refused.wy`,
+round 4 `inf2` to `inf5` and `i1`).
+
+**Several lifetimes per value.** A record or sum with several lifetime parameters keeps what
+it holds at each one apart:
+
+- in a local (`Held::positions`);
+- in a call's result;
+- in a field read from a value given by value (`Lifetime::Part`);
+- in a field read through a reference parameter to such a record (`(*self).left` of `self:
+  &Pair<'l, 'r>` carries `'l` alone, `Reading::through`).
+
+A body that holds several lifetimes of one parameter as one set (an alias's `Pr<'x, 'y>`,
+`&Holder<'a, 'b>`) may return from it at a position only where each of those lifetimes
+outlives one written there (`Reading::body`). This closes the stage 2 review's `al8`
+(`lifetimes/alias-two-lifetimes.refused.wy`). `tests/pending/lifetimes/pair.wy` now holds and
+moved to the fixtures.
+
+**Generators.** A generator that yields a reference into what it holds by value (a `&` of a
+by-value parameter, or a method called on one) lends from its own record. It is made a
+`LendingIterator` with an `Own` and an `Inner` step reading, not an `Iterator`. The stage 2
+review's `gz1` and `gz2` gave a reference into a generator that had been moved or dropped
+(`iterators/generator-points-in.refused.wy`, `lending-generator-map.refused.wy`).
+
+**Verdicts changed, refused to accepted** (29 fixtures, renamed where the name said
+"not borrowed"). Each was refused only for the missing `Borrowed`, or for a rule the kind
+alone required, and each is sound by the parametric reading together with the caller-side
+rules above:
+
+- `borrowed/not-borrowed` → `any-parameter-view`;
+- `assigned`, `assigned-field`, `assigned-record`;
+- `borrows-variant-generic-lie` → `variant-generic-made` (the impl that lied is now refused
+  where it is written, `lent-made.refused.wy`);
+- `contract`;
+- `not-borrowed-blanket-method` → `blanket-method-view`;
+- `not-borrowed-forwarded` → `forwarded-associated`;
+- `not-borrowed-generator` → `generator-given-view`;
+- `not-borrowed-impl-trait` → `impl-trait-view`;
+- `not-borrowed-impl` → `impl-given-view`;
+- `not-borrowed-inner` → `forwarded-view`;
+- `not-borrowed-associated-type` → `associated-view`;
+- `once-work-not-borrowed` → `once-work-view`;
+- `replaced-field`, `replaced-impl`, `replaced-swap`;
+- `sum-argument-any`, `sum-argument-unbounded`, `type-named-borrowed`;
+- `closures/call-view-unbounded`;
+- `generic/type-arguments-kind` → `type-arguments-reference`;
+- `iterators/filter-two-items`;
+- `traits/associated-type-view-instance`, `traits/borrows-impl-only`;
+- `views/lent-in-record`, `views/lent-returned`;
+- `references/view-borrowed-generic-mut`.
+
+About forty refusals changed only their words.
+
+**Refused to accepted among the stage 2 review probes:** `pf1` and `pf3`. A type parameter
+fixed by a closure's result holds no reference, because a closure returns none yet.
+
+**Probe verdicts against stage 2.** Of the 2,187 migrated review probes, 18 went from refused
+to accepted. All are generic code that a type parameter's old kind alone refused:
+
+- writes through `&mut T` and `memory.exchange` of two `T`s (`am1` to `am5`, `am12`, in two
+  rounds);
+- an impl for `Wrap<T>` that writes its field (`g8`);
+- an `Add` impl for `Wrap<T>` that reads only numbers (`aa2`, `aa3`);
+- work run once that captures a value of a type parameter and is run at once (`c7c`).
+
+None of them instantiates a view where one could escape, and the caller-side invariance
+rules above hold the writes.
+
+Seven went from accepted to refused, each as Rust refuses it: an impl result that borrows
+what its trait does not name (`t3`); an associated type with an elided lifetime (`h6`,
+`native/associated-type`); a lending generator given as an `Iterator` (`y6`); and task work
+of an unbounded type parameter (`caps/k1`). The unmigrated set (2,187) changed only in
+`y6`, `k1` and `c7c`.
+
+**Over-refusals kept, recorded:**
+
+- `invariant-arguments.refused.wy` (equal sets, above);
+- `messages/generic-method-on-reference-result.refused.wy`;
+- three of the review's probes: `or1` (the `'static` check counts a reference argument's own
+  loan), `bo10` (`&(*x).inner` reborrowed), and `c2` (a closure's lifetimes, stage 4).
+
+**Limits kept.** `&mut` record fields (`cursor-field.wy`) and stored references stay pending.
+Several lifetimes behind more than one reference are still held as one set.
+
+## Values made through a bound, bounds that name their lifetimes, results part by part (2026-12-11)
+
+The review of stage 3 found programs that freed what a result still pointed into. Each is a
+refusal fixture now. Its lettered name is in the fixture's comment.
+
+**A value made through a bound carries what it is made of.** The entry above said that a
+generic body can make a `T` only from a `T` it was given. That is false where a bound gives
+a method that makes one: `fn go<T: Conv<R>, R>(x: T) -> R` returns `x.conv()`, an `R` made of
+`x`. The result read as borrowing nothing, so the caller closed the `Vec` the `R` pointed
+into (`a1` to `a11`, `c9`, `j4`). Two rules fix it.
+
+- **Ties.** Each trait method that takes one type and gives another ties them:
+  - every type name in its parameters is tied to every name in its result;
+  - it is tied to every name behind a `&mut` parameter;
+  - a bound maps these ties onto the function's type parameters and lifetimes;
+  - a bound on a trait the program does not define ties its arguments both ways.
+
+  The ties join the lifetime sets as the outlives edges do. A result that holds an `R` made
+  of `x` therefore keeps lent what `x` borrows (`lifetimes/bound-tie*.wy`). A `&mut`
+  parameter tied the same way is an invariant position (`f2`, `f3`,
+  `bound-tie-invariant*.refused.wy`).
+- **A `T` made from what is not a `T`.** It lives as long as the caller's data, as Rust's
+  `T: 'fn` says. This applies when the call's argument types do not name `T`, as in
+  `T.from_ref(v.cell(1))` of `T: FromRef<&'a U64>`. The argument may then borrow only what
+  the calling function's own `T` may: what its signature lets `T` hold. A loan on the body's
+  own value is refused ("`v` is given to `from_ref`, which makes of it a value of `T`", `j3`,
+  `j7`, `j11`, `j12`, `made-from-local*.refused.wy`). Such a value is not followed as a holder
+  in the body. Its caller was held to its signature.
+
+**A bound's lifetimes are written.** `T: FromRef<&U64>` and `I: Iterator<Item = Span>` named
+no lifetime. The tie above had nothing to join them to, and each probe of the family freed
+what an item held (`j3`, `j6`, `j8`, `l2`, `l6`, `l10`, `l11`, `l13`, `l15`). Rust refuses
+them (E0637, E0106), and so does this compiler now: "missing lifetime specifier: `Span` in
+the bound `Iterator<Item = Span>` names no lifetime" (`bound-elided-*.refused.wy`). The bound
+names one the function or impl declares (`I: Iterator<Item = Span<'x>>`), which the result
+may name too. That form was refused before as "use of undeclared lifetime" when a bound was
+parsed again (`l1`, `l8`, `l12`). It parses now (`bound-own-lifetime.wy`). Four fixtures were
+rewritten with the lifetime named, each with the same verdict: `borrowed/sum-argument.wy`,
+`generators/yield-view.wy`, `iterators/generic.wy` and
+`lifetimes/generic-through-mut.refused.wy`. `borrowed/next-item.wy` bound a lending item to a
+type parameter (below) and takes its concrete sequence now.
+
+**A generic associated type is not bound to a type parameter.** `I: LendingIterator<Item =
+R>` gave an `R` that hid the step each item borrows. Generic code then held two items, or
+used one after the sequence was closed (`g1`, `g6`, `g11` to `g13`). Rust refuses the binding
+("missing generics for associated type"), and so does this compiler. The item is named where
+it is used, `I.Item<'a>`, with the lifetime of the `&'a mut I` it comes from
+(`iterators/lending-named.wy`, `lending-binding*.refused.wy`).
+
+**An impl's lifetime is constrained.** `impl<'a> Iterator for Unit1: type Item = &'a U64`
+let each caller choose `'a` (`h3`). It is refused as Rust's E0207: "the lifetime parameter
+`'a` is not constrained by the impl trait, self type, or predicates". A generic associated
+type's own lifetimes are exempt.
+
+**A result built at a `return` is held part by part.** A result can name different lifetimes
+below its top, as in a record inside a variant, an `Option` or an alias of an anonymous
+record. Each construction written at the `return` is then held to the lifetime its part
+names. Before this, `return Both(Pair(y, x))` for an `Either<'a, 'b>` was held to the union
+(`q4`, `q10`, `s5`, `s7`, `pair-swap-variant.refused.wy` and the refusals beside it). The
+signature's shape is read once, into `Reading::nest`, and only where the result names two
+lifetimes or type parameters. It does not reach into a type the compiler writes, and stops at
+depth four.
+
+**A record read whole through a reference keeps its parts.** Both of these are run fixtures
+now, and Rust accepts both:
+
+- `sw(*pair)` of `pair: &Pair<'l, 'r>` carries each field at its own lifetime (`e5`, `e7`,
+  `e10`, `e11`, `pair-read-whole.wy`, `pair-reference-rebuilt.wy`);
+- `right(&pair)` keeps lent only what the result's lifetime names (`e9`,
+  `pair-reference-part.wy`).
+
+**A trait's type parameter given a reference** (`impl<'a> Call<&'a U64, &'a U64> for Id1`) is
+judged by what the argument carries, the reference included. The impl is accepted (`c8`,
+`bound-tie-argument.wy`). Before this, it was refused as borrowing more than the trait's
+result names.
+
+**Messages.** A value that holds two lifetimes as one set said "borrowed from `o` (`'a`)
+where the signature promises `'a`", which contradicts itself (`e5`, `q14`, `s4`). It now
+says what happened: "`o`, which holds `'a` and `'b` as one set of loans here". A value of a
+type parameter that writes no lifetime of its own is named by the lifetimes its set holds,
+"borrowed from `it` (`'z`)". `alias-two-lifetimes.refused.expected` changed its words.
+
+**`&x` of a value of a type parameter** carries the loans of what `x` holds, kept apart from
+the loan on `x` itself (`l15` with the lifetime named, `bound-item-*.refused.wy`).
+
+**Over-refusals kept.**
+
+- `n6` to `n8`: `impl Tr for Holder<'static>` is still refused as stricter than its trait.
+  Accepting it needs impl selection that compares lifetimes at each instance. Rust does that
+  selection, and this compiler does not yet.
+- `q7` and `q14`: a match binder of a variant that holds a `Pair<'a, 'b>` holds both
+  lifetimes as one set.
+- a caller's local of an alias with two lifetimes holds them as one set.
+- `pm/round4/c9b` went from accepted to refused, as an elided bound.
+
+**Verdicts.** Every other review probe of stages 1, 2 and 3, and all 2,187 migrated probes
+in both sets, kept its verdict. Four stage 3 probes went from refused to accepted: `e7`,
+`e9`, `e10` and `e11`, above, and none other.
+
+## Second review of stage 3: three use-after-free classes (2026-12-11)
+
+The second review of the stage 3 compiler found programs that printed freed memory (901) in
+three classes, and four suspicious shapes. Each is fixed by one rule, not per case, and each
+witness is a refusal fixture now.
+
+**What flows into a place behind `&mut` carries only what outlives the place.** A value
+written into a place whose type names a lifetime or a type parameter behind `&mut` must
+carry only loans whose lifetimes outlive that place's: a symbolic loan (a parameter's) is
+compared through the outlives relation, a loan on a local is refused where the place outlives
+the function, and a loan the place already holds passes. The place's own lifetimes are read
+from the signature into `Reading::places`. Before this the check compared loan sets, which
+held at a caller but not in a callee, where the loans are symbolic.
+
+- Class 2: a `&mut Self` trait method given an argument at an unrelated lifetime (`m22`,
+  `m28`, `m23`, `m18`, `i8`). The path for generic methods dropped the parameter's loans.
+  `invariant-trait-method-*.refused.wy`.
+- Class 3: in a callee, a `&mut` place's lifetime was never compared with a loan from a
+  parameter, since type unification ignores lifetimes (`i1` to `i6`, `c3`, `m37`, `m40`,
+  `m41`). `invariant-callee-place-*.refused.wy`; the same calls with the lifetimes tied or
+  declared to outlive (`'l: 's`) run, `invariant-places.wy`.
+
+The refusal is rustc's, with the fix: "lifetime may not live long enough (an invariant
+position): the value given for `x` borrows what `r` holds (`'q`), and `s`, written through
+`&mut` here, holds values of its own lifetime (`'s`), which this function's signature does
+not say ... outlives: give ... the place's lifetime, or declare that its lifetime outlives the
+place's (`'b: 'a`)".
+
+**A value of the body's own type parameter is made only of what it may carry** (class 1).
+The check that a call making a `T` from an argument borrows only what `T` may carry
+(`made_into`) was skipped where the argument's type named the result's type (`m1`, `m9`,
+`m10`, `m11`, `m33` to `m35`, `h1`, `h4`, `i9`) and where the result carried nothing, an
+out-parameter (`m17`, `h2`, `h3`). It now applies to every flow into a `T`.
+`made-into-named-*.refused.wy`, `made-into-out-*.refused.wy`. Library code that writes a
+value through `&mut` given to a callback (`f.call(&mut (*slot).value)`, `cell.replace`,
+`slot.take()`) passes because what a place given that way holds is judged by what it points
+at, its content, not the loan on the place.
+
+**An associated type left unbound is its parameter's.** `C.Out` of `C: Conv<T>` read as
+borrowing nothing, so `through(&c, v.cell(1))` with an impl whose `Out` is `&'a U64` printed
+freed memory, on the stage 3 compiler too. The result's position now carries what `C` and
+the parameters its bound names carry (`traits/associated-output-tied.refused.wy`).
+
+**A value not built at a `return` is held to the part it is given for** (`q2`, `q5`, `q8`,
+suspicious in the review). `return Both(p)` of a local `p`, or `Some(ident(...))`, gave its
+loans no part to be held to. A local of a record with several lifetimes is held field by
+field, from what it holds at each; any other value, every loan at every leaf of the part.
+`nested-part-value-*.refused.wy`; `nested-part-value.wy` runs the sound forms. Kept as an
+over-refusal: a call's result written inside the variant (`Both(ident(Pair(x, y)))`) is
+held at every leaf; bound with `let` first it is held part by part.
+
+**A part below the depth read is held narrowly** (`v5` to `v7`, a `Pair<'a, 'b>` five
+variants deep). The result's shape was read four types deep and then held as one leaf with
+the union of its lifetimes, so a swapped pair passed. The shape is now read eight deep, and a
+part below that may carry only what every lifetime it names allows (the intersection);
+a whole is collapsed to one leaf only where that allows no more than each part.
+`nested-part-deep-*.refused.wy`.
+
+**Verdicts.** All 28 witnesses that printed 901 are refused, as are `q2`, `q5`, `q8` and `v5`
+to `v7`. Three probes that ran a safe value went from accepted to refused, each refused by
+rustc: `c2` and `m30` write a value of one lifetime into a place of another through a trait
+method, and `h5` makes a `T` of `'s` from a local's borrow. No other review probe of stages
+1 to 3, nor any of the 2,187 migrated probes, changed its verdict through these fixes.
+
+## Closures and function types with lifetimes (2026-12-11)
+
+Stage L4 of LIFETIMES-DESIGN. A closure, a function type and a written `call` may give back a
+reference or a value that holds one. The refusals "a closure gives back no reference", "a
+callable takes values or references, and its result holds no reference", "a function value's
+result holds no reference" and the lent-callable rule ("a value that holds a reference ... is
+passed by value, not lent through `&`") are deleted, with the checks they guarded: a result
+argument kept from holding loans (`declare_result`, `result_argument`), and the parser's
+erasing of a function type's lifetimes.
+
+**Elision, per call.** A call method's result is elided as Rust elides a function's, with
+`self` left out: the one lifetime among the reference arguments goes to the result; with
+none, the result borrows what the callable holds, its one implicit lifetime; with several,
+"missing lifetime specifier". A `call` whose result borrows `self` itself is refused ("this
+`call` gives a result that may borrow `self` itself"): a function value is called through a
+reference that lasts one call. A closure that gives back a capture where its result is its
+argument's is refused with a message of its own, since a closure cannot name lifetimes.
+
+**`fn adder<'a>(by: &'a U64) -> fn(U64) -> U64`** (`c2`) is accepted as written, with no
+`+ 'a`: a compiler-made type in a result captures every lifetime of the parameters, as Rust
+2024's `impl Trait` does. This was already the rule for a generator; a closure follows it.
+The alternative, Rust's `impl Fn(U64) -> U64 + 'a`, would add syntax for a bound that the
+capture rule already gives.
+
+**A function-type bound keeps its lifetimes.** `F: fn(&T) -> &U` is higher-ranked, its result
+the call's: generic code's `f(v)` borrows `v` and not `f` (`k4`), and a type given for `F`
+is checked where it is given to give back nothing it holds. A bound whose result is fixed
+outside the call (`F: fn(&T) -> R`) lets the argument go when the call returns, so a type
+given for it must not give back a reference argument (`k18`, `k20`; Rust's "implementation
+is not general enough"). A caller's own type parameter is given on only where its bound says
+the same.
+
+**`map` and `filter` yield references** (`map-references.wy`, `map-reference.wy`). `flatten`
+is not written: an inner sequence is a generator local that is not a number or a Bool, which
+generators do not hold yet; `tests/pending/iterators/flatten.wy` stays pending.
+
+**Verdicts.** Turned to run fixtures, each sound by the rules above: `callable-generic-lent-
+result`, `view-result`, `view-result-reference`, `once-parameter-lends` (closures), the
+lent `again` in `lent-view-closure.wy` (lent as any view is; the closure that captures `g`
+holds a loan that outlives `g`'s), `iterators/map-reference.wy`, and from pending
+`closures/returns-reference.wy` and `iterators/map-references.wy`. Still refused with new
+words: `closures/lent-result.refused.wy` and `once-result-view.refused.wy` (each frees what
+the result borrows, now caught by the loan). Review probes from refused to accepted:
+`pm/q9` and `pm/round2/q9` (a closure lent as `&fn`), `pm/round4/g6` (`map` with a
+closure giving back its argument); each holds its source until the last use.
+
+## Review of stage 4: an implementation is held to its trait's whole signature (2026-12-11)
+
+The review of stage 4 found four ways to print freed memory, each one an implementation whose
+lifetimes said more than its trait's (or its function type's) and a caller that read only the
+trait. They are closed in one place, `conforms_once` (`check/lifetimes.rs`), for every trait
+method, the call traits included:
+
+- **Stricter requirements** (`u1`, `u2`): an implementation's `'static` on an argument the
+  trait leaves free is refused, as before for ordinary traits and now for a written `impl fn(A)
+  -> R for T` too. Rust: "impl has stricter requirements than trait".
+- **Tied arguments** (`i8`, `i5`, `i3`, `i6`): an implementation whose lifetimes let one
+  argument be written into what a `&mut` argument points at (`Reading::places`) where the
+  trait's do not is refused. Rust's E0195. Only `&mut` parameters are compared: a place
+  reached through `&` is not written, and comparing it refused the library's list cursors.
+- **The function type of a written call impl** is read as a function with the header's types
+  and only the impl's own lifetimes (`call_header`), so each elided lifetime is the call's, and
+  the `call` method is held to it like any trait method. Closures' call methods are the
+  compiler's and are not compared.
+- **A function-type bound on an impl** (`t1`, `t3`): `impl<F: fn(&Vec<U64>) -> R, R> Runs<R>
+  for Runner<F, R>` checks the type given for `F` against the function type where the impl is
+  chosen (`satisfies_once`), as a function's own bound always was (`function_type_given`).
+
+Two paths the review called suspicious are closed conservatively: an invariant place whose
+type is the caller's own type parameter is no longer skipped as "holds nothing", and a
+function value given for `F: fn(&T) -> R` that gives back what its argument points at is
+refused unless the bound names that lifetime in its result.
+
+Over-refusals fixed with them, each run as a fixture: a local that reborrows a `&mut`
+parameter whole (`let t = s; put(t, x)`) is read as that parameter's place (`q4`); `put(&mut
+w.s, ..)` of a part of a view lends the part on its path and joins the whole (`q1`); `F:
+fn(&'a U64) -> &'a U64` takes an identity closure, since the bound names the argument's
+lifetime in the result (`y5`, as Rust). `q3`, `q5` and `q6` follow from stage 5's join below.
+The deep-part message ("write `'a: 'a`") now names the other lifetimes the part must outlive.
+Turned to refusals that ran safely before, both as Rust refuses them: `u4` (a call impl asking
+`'static`) and `t6` (a value whose `call` gives what it holds, for a bound whose result is the
+call's).
+
+## References stored in records and containers (2026-12-11)
+
+Stage 5 of the lifetimes design. A record or sum may hold `&'a mut T`; a `Vec`, `Box`,
+allocation or record may hold `&T` and values that hold them, generic code's type parameters
+included. "References are not stored yet" is deleted with every check that said it.
+
+**The join.** A value written through `&mut` into a place the caller holds directly (a local,
+or a part of one, that holds its references itself and not behind a reference) joins the
+local's holder: the local's loans become the union, on the path that wrote it, and branches
+union again where they meet. The local is the place, so its set covers what was written on
+every path. Anything else (a place behind a reference, a `&mut` chosen from two places) is the old
+rule: what is written must already be there,
+or be allowed by the signature. This is the Lean model's rule: at a join a live holder's
+invariant slots carry equal sets, not the union, and the counterexample is a holder chosen
+from two places, whose union a write through it would reach only one of
+(`invariant-holder-*.refused.wy`). Two arguments at one invariant position each join what the
+other borrows, so both end with one set (`invariant-arguments-joined.wy`).
+
+A loan of what the function was given joins only a local whose type shows its lifetimes
+(`Vec<&U64>`): handed back, the result check reads it. A local of a type parameter's type is
+not read for them, and the old rule holds there (`invariant-trait-method-2.refused.wy`, which
+the first draft of the join turned into a run printing 901).
+
+A joined loan can outlive the block of what it borrows; the block's end now refuses that
+("borrowed value does not live long enough: `x` is declared in a block that ends here, and
+`all`, declared outside it, still holds a reference into it").
+
+**Written references themselves.** `put<'a>(s: &mut Slot1<&'a U64>, x: &'a U64)` writes the
+reference `x`, not what it points at, so the caller holds the loan `&b` took, not what `b`
+borrows. Before, `put(&mut s, &b); b = 7` was accepted and `s` read 7
+(`written-reference-itself.refused.wy`).
+
+**`&mut` fields.** A record that holds one is the loan's one holder. `&mut *r.field` and a call
+through the field reborrow: the loan is on the record, a child of it, so the record is used
+again after the child's last use. Through `&` of the record, or a binding without `mut`, the
+field is not borrowed mutably. A record that holds a `&mut` is no type argument and no
+container element: generic code could copy it. A field holding `Option<&mut T>` stays refused
+(a sum that holds a reference lives in a local), and so does a record field that points at a
+value that holds a reference (`&'a Span<'b>`, `&'a mut Vec<&'b T>`, `&'a [Span]`): loans stay
+two levels deep, as `design-references-to-views.md` says.
+
+**A self-referential record is refused** where it is built: moving the owner into the record
+while a reference into it is lent is "this value is lent" (`self-referential-returned.refused.wy`),
+the model's second rule, its own locals live while it moves.
+
+**Cursor reassignment** (`cur = memory.box_mut(next)` in a loop, `tests/pending/flow/cursor-
+last.wy`) is left for strong updates. Killing the old loan at the assignment is sound only
+when the new loan is a child of the old one and the loop is checked to a fixpoint; this stage
+does neither, and `cursor-reassign.refused.wy` stays. Stage B1 does both ("Flow-sensitive loans", below).
+
+**Verdicts.** Turned to run fixtures, each holding its loans by the join: `borrowed/stored-vec`,
+`stored-record`, `stored-box`, `stored-any`, `stored-anonymous`, `closure-stores`,
+`lifetimes/invariant-arguments-joined` and `-generic-joined`, `references/view-mut-generic-
+joined`, `views/unique`, `views/stored`, and from pending `lifetimes/cursor-field`. Still
+refused, now where the source is used while the holder is (it was refused at the call):
+`borrowed/replaced*`, `stored-constructor`, `lifetimes/bound-tie-invariant*`,
+`invariant-generic`, `invariant-widening`, `made-into-out-1`..`3`,
+`references/view-mut-generic-nested`. Still refused with new words: arrays and tuples
+(`stored-array`, `not-borrowed-*`), `derive/discard-stored-view` (`Peek` has no `Discard`),
+`views/contract-view-unique` (a contract does not read a record that holds a reference). Review
+probes from refused to accepted: `pm/o7`, `o15`, `o21`, `p1` (a raw pointer to a view: it
+carries no loan, and recovering a reference needs the owner's), `pm/q8` (a `Vec` of closures
+that capture a reference), `pm/round6/a5` (a `Vec<&U64>` of filtered items), each holding its
+source until the last use; `pm/v1`, `v8`, `v11`, `v16`, `v17` stay refused.
+
+## Flow-sensitive loans (2026-12-11)
+
+Stage B1 of the ownership design (OWNERSHIP-DESIGN.md §4). Four changes to the loan check, and
+the use-after-free classes the review of stage 5 found, each pinned as a refusal.
+
+**Liveness, not the last mention.** A local that holds loans keeps them until its last live
+use: a later `x = value` that does not read `x` ends the old value's life there, so a use
+after it is of the new value (`lending::last_live`). Before, any later mention of the name kept
+the old loans.
+
+**Strong update.** `x = value` of a `let mut` local that holds references, in the block that
+declares it, gives `x` the value's loans in place of its old ones: `r = &b` frees `a` from
+`r` (`flow/reassigned-reference.wy`, `reassigned-option.wy`, `reassigned-pair.wy`). A `let`
+binding is never changed ("declare it with `let mut`"). A reference local reassigned has
+every loan reborrowed through it killed: a reborrow's holder keeps what the reference itself
+held (the reborrow inherits it), so a loan rooted at the old reference reaches nothing the
+holder did not already hold. That is the cursor: `cursor = &mut (*cursor).next` makes a loan
+that is a child of the old one, and the old one ends with the assignment
+(`flow/cursor-last.wy`, from `tests/pending/flow/`; `cursor-reassign.refused.wy` is deleted).
+In a block inside the one that declares it, the assignment is a weak update: the local keeps
+its old loans as well, since another path may not run it, and at the join a local whose
+loans moved between positions holds them at every position (`reassigned-in-branch.refused.wy`,
+`reassigned-in-branch-positions.refused.wy`). Rust accepts a reassignment in a branch or loop
+body whose old value is dead; this checker refuses it while the local is still read after the
+branch (`view_tests`, the loop over `bump(&mut b)`). The old subset rule ("assigned only a value
+that borrows from what it already borrows") is deleted for these locals; it stays for a value
+whose disposal reads what it borrows, and in a function with a contract.
+
+**Loops to a fixpoint.** A loop body is checked again with each holder from outside the loop
+also holding what the previous pass gave it, until no holder gains a loan or moves one between
+positions, at most 8 passes; past that the loop is refused naming the holder ("this loop's
+loans are not stable after 8 passes"). Field paths named by loans carried round are kept
+across passes. The loop's exit state is its head's, joined with every `break` (see "Loop edges",
+below, for `continue`). Across the fixture corpus and every review
+probe set the most passes any loop takes is 2. The joins at `if`, `match` and loop heads keep
+the Lean model's rule: a holder's invariant slots carry equal sets at a join, and a killed loan
+is put back at a join from any branch that still held it. The review's loop witnesses printed
+901: a reference pushed into `all` on one pass into a `v` a later pass closed and replaced
+(`loop-reassigned-lender*.refused.wy`), grew (`loop-grown-lender*.refused.wy`) or changed
+(`loop-changed-lender.refused.wy`), and a field written through `&mut` the next pass while
+another field kept a reference to it (`loop-field-written-lent.refused.wy`).
+
+**A pattern's bindings end with their block.** A name bound by an arm's pattern (`Ok(n):`,
+`if let`, `while let`) is a local of the arm's block; a holder outside it that keeps a
+reference to it is refused where the block ends, as for a `let` there
+(`*-pattern-binding*.refused.wy`).
+
+**Function types that take `&mut`.** A call through `F: fn(&mut T) -> R` may write what the
+function value holds into what the argument points at, so `f`'s loans flow into that place,
+invariantly, as if `f` were an argument beside it: `app(&mut s, W(&v[1]))` keeps `v` lent while
+`s` is (`function-bound-writes-held*.refused.wy`). `Shared.update` is the same rule: its
+function is given the cell's state, so what the function value holds outlives the cell's
+contents (`shared-update-writes-held.refused.wy`). A function value whose `call` ties its
+arguments (`impl<'a> fn(&mut Slot1<&'a U64>, &'a U64) -> U64`) is not given for a bound that
+leaves them apart (`F: fn(&mut Slot1<&U64>, &U64) -> U64`): a caller through the bound has the
+second argument free when the call returns while the first still holds it ("implementation is
+not general enough", `function-bound-not-general.refused.wy`). Its own type parameter bounded
+by a function type is held to the same comparison. Named alike in both places, it is given
+(`function-bound-tied.wy`).
+
+**Smaller.** A `Vec<&U64>` read by index (`all[0]`, `all.index(0)`, a counted walk) stopped the
+compiler lowering its slice `&[&U64]`; it runs (`views/vec-of-references-index.wy`). `for r in
+&all` over one is refused with a reason: the element would be a `&&U64`, which no type is
+(`for-over-vec-of-references*.refused.wy`). A `&mut` local that reborrows a local container
+whole (`let r = &mut all`) is that container for what is written through it
+(`flow/reborrow-whole-container.wy`).
+
+Not done: a `Vec<&U64>` given to a generic function that moves out of a place behind `&mut`
+(`swap1<T>`) is refused because plain `T` is copied there; the review's self-referential move
+(`let P(a, b) = p` while `p.refs` borrows `p.nums`) stays refused, as in Rust.
+
+## Loop edges, temporaries and invariant results (2026-12-11)
+
+The review of stage B1 found a use after free the stage made, a dangling reference to a value
+with no name, an over-refusal, and (from the Lean model) a rule Rust has that the checker did
+not.
+
+**A loop's head is the join of every way back to it.** A loop body whose last statement is
+`continue`, or whose branches all end in `continue` or `break`, counted as one that "returns",
+and the loop was checked once: what the first pass gave a holder from before the loop was not
+held on the second (19 witnesses printed 901 or a stale value). The head is now joined with
+the body's end where it can be reached and with the holders at every `continue` of the pass;
+the exit with the head (the condition found false) and the holders at every `break`. A loop
+with no way back to its head is checked once. Only where a holder grew since the pass began
+(`joins`) are the holders at a `continue` or `break` kept; a value written into a local of a
+type parameter by assignment now counts as such a join too (it gave the holder loans without
+counting one). The witnesses are pinned as `flow/loop-continue-*.refused.wy`,
+`loop-branches-break-or-continue`, `loop-match-*`, `loop-while-let-continue*`,
+`loop-for-break-or-continue`, `loop-if-else-continue`, `loop-nested-continue`, and
+`loop-*break-carries-loan` for the exit.
+
+**A value with no name that owns nothing is gone where its statement ends.** `px(&Point(i + 41,
+3))` and `Point(..).xr()` lend a frame cell made for the statement; a reference to it kept by a
+`let`, an assignment or a container read the next pass's value (`j11` printed 42 42). A
+reference to it held by anything where the statement ends is refused, with the words an owner
+with no name already had ("a value with no name is still borrowed where its statement ends",
+`references/temporary-kept-*.refused.wy`). Rust extends a temporary that a `let` lends itself
+(`let r = &Point(1, 2)`); Witchy refuses that form already ("a reference lends a variable, a
+field or an element"), so there is no extension to keep. Rust also promotes a constant
+(`pick(&77)` is `'static` there); Witchy does not, and `references/temporary.wy` now uses the
+reference within its statement (`double(pick(&77))`) where it kept it in a `let`.
+
+**A branch that leaves the function updates strongly.** A holder from around a branch that
+returns on every path, which the branch reads, is the branch's own (`adopt_read_holders`); one
+assigned there was given a weak update, so `r = &w[1]; v.close()` kept `v` lent though `r` no
+longer pointed into it (`r3`; Rust accepts it). Nothing after such a branch runs on its path,
+so the assignment is a strong update there (`flow/reassigned-in-leaving-branch.wy`, and
+`-used`, `-old` refusals for the new and the old loans).
+
+**A returned `&mut` is invariant in what it points at.** `fn widen<'r, 'b, 'c: 'b>(x: &'r mut
+Slot1<&'c U64>) -> &'r mut Slot1<&'b U64>` returning `x` was accepted (with or without `'c: 'b`;
+the review's `w2`, `w4`, `w9`, `w13`): the result's loans were held only to `'r`. Its callers
+were refused at their calls, and no exploit was found, but the Lean model shows the rule
+unsound: a caller writes a `&'b` value where the place holds `&'c` ones. The signature is read
+for each `&mut` of the result that points at a type naming a lifetime (`Tied`): per reference
+parameter, the field paths into its referent whose type is that type, each with whether the
+lifetimes written there are the result's, each pair the same name or each outliving the other;
+and per parameter, whether every lifetime inside it is every one under the result's `&mut`s.
+At a `return`, a loan on a parameter at a known field path is held to the first, any other
+loan of the parameter (a call's result, a value read through it) to the second
+(`lifetimes/invariant-result-*.refused.wy`, `invariant-result-equal.wy`). The second is
+stricter than Rust where a call gives back a part of a referent with several lifetimes
+(`first(x)` of a `Bag2<'b, 'c>` as `&mut Vec<&'b U64>`): it is refused, and `&mut (*x).first`
+written in the body is accepted. A shared result (`&'r Slot1<&'b U64>` from `&'r Slot1<&'c
+U64>`) is covariant and not checked here; its callers hold `x`'s loans as before.
+
+
+## Review of B1: a `while` condition's loans, chained calls, and `let`-else temporaries (2026-12-11)
+
+**A `while` condition is part of every pass.** A condition that gives an outer holder a loan
+(`while add(&mut all, &allocator, &v[1]): break`) lost it at the loop's exit: the head was
+taken before the condition, but the loop's edges counted joins from after it, so a body that
+only left by `break` or `continue` recorded nothing, and the exit went back to the head as it
+was before the condition ran. `v.close()` then freed what `all` still read (the review's `d1`,
+`d3`, `d5`, `d7`, `d9`, `r7`, `f8`, 40 of the 45 generated `h_*` and, with no heap, `e2`, `f12`,
+`x10`; all printed 901). Now the head for the fixpoint is the state before the condition, the
+edges count joins from there, and the condition-false exit takes the state after the condition.
+Loans only grow, so the fixpoint still ends (`flow/while-condition-loan-*.refused.wy`;
+`while-condition-loan-kept.wy` runs).
+
+**A loan joined to a holder outlives the call that read it.** An operation whose result holds
+no reference puts the loans back as they were before its operands were read (`keep`,
+`unlend`). A loan an operand wrote into a holder (`join_held`) was put back with them: in
+`c.update(W(&v[1])).is_ok()` the `Shared` cell kept a reference into `v` that nothing held
+lent (`q11`, 901; `let _ = c.update(..)` was refused, the chained call was not). The snapshot
+those put back (`Lent`) now carries how many joins there had been, and the joins made since are
+lent again; a result that holds a reference does not take them as its own
+(`flow/shared-update-loan-kept-by-chained-call.refused.wy`, `shared-update-loan-chained-kept.wy`).
+
+**A refutable `let` and `?` end their temporaries where the `let` ends.** Both are checked as a
+`match` whose success arm holds the rest of the block, so a value the statement borrowed with
+no name (`let Some(r) = optref(&Point(n, 3)) else None:`, `let r = resref(&Point(n, 3))?`) lived
+to the block's end, and the name kept a reference to a frame cell the next pass wrote (Rust
+refuses this, E0716). The `match`es the rewrite makes are noted (`early_exit::guarded`); in one,
+a binder whose payload holds a reference, where the matched value borrows such a value, is
+refused with the words a `let` already had (`y7`, `y10`, `y12`, `y16`;
+`flow/let-else-keeps-unnamed*.refused.wy`, `try-keeps-unnamed*.refused.wy`). A `?` inside a
+larger expression (`f(resref(&Point(1, 2))?)`) is refused too, where Rust would let the
+temporary last to the end of `f(..)`: the rest of the block is in the same arm.
+
+## Permission tokens: the operations and their rules (stage P1a, 2026-12-11)
+
+**Every token operation is a `memory.*` intrinsic, proved in a scalar contract.** `into_parts`,
+`from_parts`, `release`, `split`, `join`, `cell`, `unsplit`, `init`, `take`, `borrow` and
+`borrow_mut` are `BoxOp`s marked `proved()`. The checker types them and keeps a lent token's
+loan in the reference `borrow` and `borrow_mut` give (`keep`, as `memory.box_ref` does). The
+scalar proof states each one's `requires` where it is written. A library of methods on the
+token types was the alternative. It would have needed the method-call machinery to accept
+erased receivers. The intrinsics also follow `memory.raw_ref`, the one proved raw access that
+already existed (docs/pointer-memory.md, "Permission tokens").
+
+**A token is a handful of numbers in the scalar proof, and the full cells are a count.** Each
+token is followed as its allocation identity, first cell, length, the number of its cells that
+hold values, an `AllocationToken`'s capacity and a `PointsTo`'s value (`scalar_vc/tokens.rs`).
+A raw pointer already carried its allocation identity and cell index (`BOX_ID`, `RAW_INDEX`).
+A count of full cells is exact for every operation. A split divides it under the two parts'
+lengths, a join adds, `init` needs 0 and `take` needs 1, and `release` needs 0 over the whole
+range. Two Booleans (all full, all empty) were the previous plan. The count proves more with
+the same `omega` and one leaf fewer. A per-cell map, as the memory model keeps for an owner,
+is what `split_at_mut` over partly full ranges would need. Nothing here needs it yet.
+
+**Token-mode facts appear only in functions that hold a token.** An allocation made by
+`memory.try_allocate` or `memory.empty_allocation` is known to have its capacity and no full
+cell only where some local's type holds a token (`Context::tokens`). Everywhere else the
+facts are not added, so a program that uses no token produces byte-identical Lean
+obligations. The fixture snapshots compare every obligation's statement before and after.
+
+**The release capacity is given at run time and proved equal.** An `Allocation<T>` is one
+word, the address. `release(raw, whole, range, capacity)` frees `capacity` cells, as
+`memory.release_allocation` does. The proof shows that `capacity` equals the
+`AllocationToken`'s. Keeping the capacity in a run-time value beside the raw pointer would
+have changed the owner's layout.
+
+**Tokens live in locals and tuples, nowhere else.** `Types::storable` refuses any type that
+holds a token, so no generic container, record or function type parameter takes one, and
+neither does an allocation, box, array or slice. Generic code may copy or drop its `T`. A
+declared record or sum field of a token type is refused too. Ghost fields are the next stage
+(P1b). Tuples hold tokens, because `into_parts`, `split` and `cell` return them. On Wasm a
+token field is a field of unit type, with no bytes and no slot. The concrete layout accepts it
+only as an erased token. A token is never written in place: an assignment through a
+reference is already refused for any owner, and `memory.exchange` of tokens is refused.
+Token operands are given by name (a local, a tuple field, or a reference local). The code
+generator therefore drops them without evaluating anything.
+
+**Tokens are Wasm only for now.** The native backends refuse a program that uses one. Native
+needs zero-lane layouts for the token types. Nothing in the gates exercises tokens there.
+
+**`main` cannot use tokens.** A token operation needs a scalar contract. A function other
+than `main` without `ensures` is given one, as for `memory.raw_ref`, and `main` is not.
+The pending fixtures that ran the round trip in `main` moved to `tests/fixtures/tokens/` with
+the round trip in a helper.
+
+## Permission tokens: slices, ghost fields, pools, `Cell<T>` and native (stage P1b, 2026-12-11)
+
+**A range is lent as a slice only when every cell is full; there is no per-cell model.** The
+proof follows a range's full cells as a count. `borrow_slice` and `borrow_slice_mut` require
+the count to equal the length, so a slice never reaches an empty cell. A per-cell model would
+let one range mix full and empty cells, at the cost of a quantified fact per range in every
+token function's obligations. Code that fills cells keeps a full part and an empty part, which
+the loop fixtures show is enough. `split_at_mut` on a slice is built on the slice, not on
+tokens: two `SlicePart`s of one named slice, disjoint by construction, with the slice lent
+while either is in use. A tuple may now hold a `&mut`, as a record field may, so that the
+parts come back as a pair. Probes of two `&mut` to one place in a tuple, a tuple moved twice
+and a tuple of `&mut` returned from a local are all refused. `Vec<T>` gains no `split_at_mut` of its own:
+adding a library method changes the listing of every program and the Wasm of some, so a
+`Vec` is split through `as_mut_slice()`.
+
+**A ghost field is any field of a token type; there is no `ghost` keyword.** The type already
+says the field is erased, and a keyword would have needed a parser change for no information.
+`role` gives a token field no leaves and one owner, so the record is linear and an array of it
+is refused. The fixture `tokens/record-field.refused.wy`, which refused any token field, is
+deleted: that refusal is replaced by the ghost-field rules, whose refusals are
+`ghost-field-leaked`, `ghost-field-moved-out` and `ghost-field-through-shared`.
+
+**Tokens in sums are a feature, not a refusal.** P1a's docs said a token was never a type
+argument, but `Option<PointsTo<T>>`, `Result<..>` and a declared sum of tokens were accepted
+(review of P1a, probes `h05`, `op3`, `op5`, `q02`, `le3`, `le4`). They are sound: a sum that
+holds a token is linear, `storable` still refuses any container or generic function's type that
+holds one, and the payload's parts are followed through `match` and contracts. The docs now say
+so, and `tokens/option-token.wy`, `tokens/result-token.wy` and the refusals
+`option-token-leaked` and `option-token-in-vec` pin it. A `&mut` parameter of a tuple that
+holds tokens (probes `dr05`, `al4`) is allowed and documented.
+
+**A reassigned token local keeps the assigned token's parts.** `r = memory.join(a, b)` was a
+`Replace` statement, which forgot every fact about `r`, so a loop that split and rejoined a range
+could not be proved (review probes `ra1`, `ra2`, `sl3`, `lc5`). A whole-local assignment of a
+value that holds a token is now followed as a `let` is. `ra2` (`r = a`, half the cells) stays
+refused, now by the proof: `tokens/reassigned-half.refused.wy`.
+
+**A pool is claimed by one fused operation that inits and lends.** OWNERSHIP-DESIGN §5 describes
+claim-and-park: take a cell's token out of the pool, init it, and park it back while a `&mut`
+is out. Here `memory.claim(&pool, pointer, value)` does all of it at once and keeps no
+separate token in the caller's hands, so a parked cell cannot be taken or released while its
+reference lives. The pool is followed as a range whose first `TOKEN_FULL` cells are claimed,
+so claims come in order and `pool_parts` gives the claimed prefix (full) and the rest (empty).
+A pool lent `&` changes: the proof forgets a pool's parts after any call given a reference that
+reaches it and after a shared reference to it is kept, and a loop's head knows a pool only
+through invariants. These rules are added only where `Context::tokens` holds, so other programs'
+obligations are unchanged.
+
+**`Cell<T>` is a library type over two primitives.** `library/wasm-interior.wy` declares a
+sealed `Cell<T>` with `get`, `set`, `replace` and `into_inner`. `memory.cell_get` and
+`memory.cell_set` copy the value through a `&Cell<T>`, and the checker allows them only on the
+standard library's `Cell` in its own file. Sealing alone let another file read the field
+(`places.rs` refused only capabilities), and a read of a field the proof thinks a shared loan
+freezes is unsound once `set` changes it through `&`, so naming `Cell`'s field outside its file
+is refused. `T: 'static` keeps references out, and `get` is unknown to the proof. The file is not
+loaded unless imported, so programs that do not use it are unchanged.
+
+**Native lowers tokens with zero lanes.** A token, and a reference to one, has no lanes; token
+places are skipped where they are read and written; the operations lower to their pointer
+loads and stores. Checked native builds call `witchy_checked_cell` for `init`, `take` and
+`borrow`, which finds the live allocation that holds the cell and checks its state as the
+owner's paths do, so Wasm and native run the token fixtures to the same output.
+
+## Permission tokens: fixes from the review of P1b (2026-12-11)
+
+**A `&mut` result keeps the shared loans its arguments took at its lifetime.** A call whose
+result held only `&mut` references released every shared loan its arguments took, on the
+reasoning that no `&mut` is made from a `&`. `memory.claim` makes one (a pool lent `&`), and so
+does `GhostCell.borrow_mut` (D2, below): `pass(memory.claim(&pool, raw, 1))` let the pool be taken
+apart and released while the claimed reference was still written, which overwrote a new `Vec` on
+Wasm (review `p21`, `p22`). The shortcut is deleted, so a result keeps what the signature's
+lifetimes name, shared or unique, as in Rust. Every fixture keeps its verdict; the witnesses are
+`tokens/pool-claim-through-call.refused.wy` and `ghost/borrow-mut-through-call.refused.wy`. A
+signature that writes one lifetime on a `&` and a `&mut` parameter and on a `&mut` result
+(`fn pick<'a>(x: &'a A, y: &'a mut B) -> &'a mut C`) now keeps `x`'s source lent while the
+result is in use, as Rust does; it was released before.
+
+**A function that changes a pool through `&` is given at most one parameter that reaches a pool
+through a reference.** The proof follows a pool by the place its operand names, so two
+parameters `p: &GhostPool<T>` and `q: &GhostPool<T>` given one pool were counted as two, and
+both claimed cell 0 (review `p01`, `p16`, which read freed memory, and `p12`, with one of them a
+field of a `&Holder`). `claim` and `pool_add` are refused in a function with two or more
+parameters whose types hold a pool and a reference. A per-pool identity in the proof, with
+pool parameters proved distinct, was the alternative; no program needs two lent pools yet.
+Within a body, a second reference to a pool kept in a local already makes the pool's parts
+unknown (`tokens/pool-through-alias.refused.wy`). Witnesses: `pool-two-parameters`,
+`pool-record-and-parameter`.
+
+**`claim` reads the pool after its value is made.** The proof read the pool's claimed count,
+then the value operand's effects, then wrote count + 1: a value made by a call that claims from
+the same pool (`memory.claim(&pool, raw, poke(&pool, raw))`, review `p15`) was given the cell the
+call had claimed. The pointer and the value are now evaluated first, as the code does, and the
+call's effect on the pool leaves its parts unknown (`pool-claim-value-claims.refused.wy`).
+
+**A local that takes no bytes has an address on both targets.** A tuple or record of tokens
+alone has no slot, so lending it (`fill(&mut t)` with `t: (PointsTo<U64>, PointsTo<U64>)`,
+documented as allowed) crashed the Wasm emitter, which had no frame, and native refused it
+(review `n02`, `n04`). Nothing reads through such an address: Wasm gives the top of the stack and
+native gives 0 (`tokens/token-tuple-lent.wy`, `tokens/ghost-only-record-lent.wy`, run on both).
+
+**`memory.as_ptr` of a `Cell` stays allowed** (review `c27`). The pointer turns back into a
+reference only through `memory.raw_ref` and `memory.raw_mut`, which need a live loan of the same
+type and a proof of its address, so it reaches the cell as `&Cell<T>` or `&mut Cell<T>` gives
+it, never its field.
+
+## `GhostToken` and `GhostCell` (stage D2, 2026-12-11)
+
+**A library module with one primitive, not compiler types.** `library/wasm-ghost.wy` (`import
+ghost`) declares `GhostToken<G>`, `GhostCell<G, T>` and their methods in Witchy. The one thing
+Witchy code cannot say is "lend `&mut` through `&`", so `memory.ghost_mut(cell)` does it, and
+only `GhostCell`'s own file names it (as `memory.cell_get` is `Cell`'s). On both targets it is the
+cell's address: the value is the cell's one field, at offset 0. Every `borrow_mut` takes the
+brand's token `&mut` for the same lifetime, which is the whole soundness argument, as in the
+paper.
+
+**`GhostToken` and `GhostCell` are never copied; the compiler knows them by name.** A record
+whose fields are all copied is copied, so a token (one `Bool`) and a cell of a number would
+have been, giving two tokens of one brand or a read of a cell without the token. The standard
+library's two types (sealed, declared in a standard file) are `unique` in the semantic types:
+moved, never copied, dropped as their fields would be, never an array element, and storable as
+one owner is. That is the `Cell` precedent: a library type with one rule the compiler enforces
+by name. A `copy` marker on declarations was the alternative; nothing else needs it. Naming a
+`GhostCell`'s field outside its file is refused, as for `Cell`.
+
+**The token is a byte, not erased.** A record needs a field and a field cannot be `()`. Tokens of
+P1 are erased because the compiler builds them; a `GhostToken` is a library record. It sits in
+its owner's frame and nothing reads it. Erasing it would need a zero-size record kind, which
+nothing else needs yet.
+
+**Brands, as the design says, not closures over lifetimes.** `brand GhostToken.new() as mut
+token:` opens the brand: `GhostToken.new` has a `Fresh` parameter, so only an opening calls it,
+and the opening is the brand's whole scope. An opening may now bind its name mutable, `as mut`
+(parser), which the pool's spelling also wanted: the pool fixtures and docs now open with `brand
+Id.pool<Player>() as mut players:` in place of `as opened:` followed by `let mut players =
+opened`.
+
+**`borrow_mut2` compares the two addresses and gives `Same` for one cell twice.** The design
+asks for a proof obligation at the call. No proof knows two references' addresses, and a
+function given two references cannot state that they differ, so the library compares them:
+one compare per call, the type's one run-time check. It gives a sum, `BothMut<'t, T>`:
+`Apart(GhostPair(x, y))` or `Same`. An `Option<(&mut T, &mut T)>` was refused (a sum's type
+argument holds no `&mut`), and trapping on one cell twice would hide a failure the caller can
+handle.
+
+**Each result is bounded by the cell's loan and the token's.** The signatures write one
+lifetime on the cell, the token and the result, so a result keeps both loans. That needed the
+`&mut`-result fix above: before it, `borrow_mut`'s result kept the token and dropped the cell,
+so a cell could be moved, or returned from the frame that owned it, while written
+(`cell-moved-while-lent`, `borrow-mut-outlives-cell`).
+
+**Still pending: the doubly linked list.** `tests/pending/ghost/doubly-linked.wy` needs record
+fields `Option<&'a GhostCell<G, Node<'a, G>>>`: a sum holding a reference, to a value holding
+references. Records hold neither yet (docs/design-references-to-views.md); that is the lifetimes
+work's, not D2's. Records holding `&'a GhostCell<G, U64>` work (`ghost/aliases.wy`).
+
+## `Arena<T>` and `GhostChunks<H>` (stage D3, 2026-12-11)
+
+**The arena is library code over a new ghost kind; nothing about it is trusted.**
+`library/wasm-arena.wy` (`import arena`) is written in Witchy with permission tokens. What it
+could not say with P1's tokens is "a list of chunks, each a header and a pool of slots, of any
+length", so the compiler gained `GhostChunks<H>` (logical_body `Ghost::Chunks`) with six
+operations: `memory.chunks`, `chunk_push`, `chunk_header`, `chunk_claim`, `chunk_pop` and
+`chunks_end`. Each one's requirements are proved in the scalar proof (scalar_vc/tokens.rs);
+on Wasm and native they are a pool claim, a token borrow or nothing at all.
+
+**The proof keeps a stack, not the map of §7.** The design keys the chunks by each header's
+allocation. The proof keeps the newest chunk exactly (count; header address and allocation;
+slots' allocation, count, claimed and in use) and the one below it by what its header says.
+Two facts make that enough: every chunk below the newest has as many slots claimed as its
+header says are in use, and `chunk_bound` bounds what every older header says. So popping a
+chunk tells the proof what the next one is, and an arena needs only the newest chunk in its
+invariant. A map would need quantifiers that `omega` does not take.
+
+**The header type is the arena's, and the compiler checks its shape.** §7 writes
+`GhostChunks<T>` with an `Option` header pointer. `*mut T` carries no capacity and the proof reads
+the header's fields, so the type is `GhostChunks<H>` with `H` a record of four fields (previous
+header, slots, count, in use), checked where a chunk operation is written
+(`arena/chunk-header-layout.refused.wy`). The previous header is a raw pointer, null for the
+oldest chunk, as `memory.null_ptr()` is elsewhere.
+
+**Discard in two passes, newest first.** The first pass disposes of each chunk's values, last
+first, and turns each header round to name the chunk after it, pushing the emptied chunk on a
+second `GhostChunks`; the second pass gives back each chunk's slots and header, oldest first.
+So no storage is given back until every value has been disposed of, and the tail of the
+newest chunk is never touched. `chunks_end` at the end of each pass is the proof that every
+allocation was given back once (`arena/chunks-left.refused.wy`).
+
+**`Cell` values are followed where a function holds chunks.** The arena's cursors are `Cell`s
+(`alloc` takes `&self`), and the invariant ties them to the chunks: `memory.cell_value(next) ==
+memory.chunk_claimed(chunks)`. So in a function that holds `GhostChunks` (only there, so no
+other function's obligations change), `Cell.new`, `get` and `set` are read as a field's. A
+call given `&` to something holding a cell or chunks forgets it, as for a pool, and a loop
+head forgets it. A cell is followed only in a local the function owns or through its one
+parameter that reaches a cell by reference: two parameters may be one cell
+(`arena/cells-aliased.refused.wy`).
+
+**Invariants on types changed through `&`.** A type whose fields change through `&` (it
+holds a cell or a pool) is shown to keep its invariant at the exit of a function given it `&`,
+as a `&mut` one is. A `&` parameter may be used whole before the first statement that writes
+one of its fields (the arena's `alloc` calls `room(self, ..)` first); a `&mut` one is as
+before.
+
+**Smaller changes.**
+- A recursive record's properties are its fields' (`ChunkHeader<T>` names itself by a raw
+  pointer, so it is copied). Before, any record that reached itself was neither copied nor
+  implicitly discarded, which made `Cell<*mut ChunkHeader<T>>` impossible.
+- A function with a scalar contract may return `&mut` when a parameter lent `&` holds a pool
+  or chunks and no parameter is lent `&mut`: the reference can only be a claimed slot.
+- `chunk_push` is one goal, not eight: each part alone repeated the function's facts and the
+  arena's `empty` went over the statement budget.
+- The token storage message (`tokens/vec-element.refused.expected`) now lists `GhostChunks<H>`.
+
+**Not done: values that hold references, and the transitive disposal check.** `alloc` gives
+`&'a mut T`, and a reference to a value that holds a reference is not a type yet, so an
+arena of views is refused where `alloc` is called. Without such values no `discard` can
+read a reference into the arena, and the check §7 describes has nothing to refuse; it comes
+with references to views, as do `tests/pending/arena/derived-node.wy`,
+`discard-reads-element*.refused.wy` and `tests/pending/ghost/doubly-linked.wy` (the same
+blocker). `tests/pending/arena/teardown-reverse.wy` waits too: a value in an arena cannot hold
+a `Console` or a reference to a log, so a printing `discard` cannot be written;
+`arena/teardown-sizes.wy` checks teardown with values that own boxes instead.
+
+**`Pool<G, T>` was done in D1.** `library/wasm-pool.wy` has §7's branded ids with 32-bit
+generations; D3 changes nothing there.
+
+## References to values that hold references, at any depth, and D3's disposal check (2026-12-11)
+
+**The two-level rule is gone.** A reference may point at a value that holds references, at any
+depth: `&'a W<'a>` where `W<'a>` holds `&'a V<'a>`, a record field `Option<&'a Node<'a>>`, a
+sum that holds a `&` in a record, an anonymous record, a `Vec` or an allocation, a reference to
+a view as a type argument (`Box<&R>`, `same(seen)` with `seen: &Seen`), `Arena<Node<'a>>`,
+`&'a GhostCell<G, Node<'a, G>>`. The refusals that kept loans one level deep are deleted, not
+kept behind a switch: "a reference points at a storable value, not at a value that holds a
+reference", "a record field is no `Option` or `Result` (a sum) that holds a reference",
+"through such a reference only its fields that hold none are changed", and the "pass the
+value itself" refusal of a reference to a view as a type argument. Still refused: a reference
+to a reference (`&&T`, `&mut &T`: "a reference points at a storable value, not at another
+reference"), a reference or a value holding one in an array, a sum holding a `&mut` in a
+record, an allocation of a recursive sum that holds a reference, a `&mut` field reassigned,
+and any reference assigned in a function with a contract.
+
+**No new depth of loans: the loans stay a flat set, read through every level.** The checker
+does not track loans per level (a loan on a loan). A holder's loans are still one set, and
+each rule reads a value as carrying all of them however many levels down it was reached:
+
+- *Reading.* What is read through a reference carries the reference's loans (`inherit_place`),
+  so a node read through `&'r Node<'a>` keeps both `'r`'s and `'a`'s loans. One refinement: what
+  is read through the result of a call `-> &'r T` (not a sum, not a record with several
+  lifetimes) carries only what the arguments lend at the lifetimes `T` names
+  (`Reading::referent`, kept in `Held::through` and forgotten the moment the holder takes on
+  any loan). Without it a node read through `cell.borrow_mut(token)` kept the token lent, and a
+  walk along `GhostCell` links could not take the token again. The callee is held to it
+  (`returned_referent`): a returned reference whose referent holds references may borrow, from
+  what a parameter holds, only at those lifetimes. The first version of this did not check
+  the callee; the review's rerun of the older probe sets found it (`w15`, `c1`, `c3`, `c4`:
+  `fn widen<'r, 'b, 'c>(x: &'r Slot<&'c U64>, y: &'b U64) -> &'r Slot<&'b U64>: return x` let a
+  caller read a closed vector's cell through `'b`). Fixed before anything else;
+  `references/referent-widened.refused.wy`.
+- *Writing.* A write through a reference into a value that holds references (`(*node).next =
+  Some(to)`, `*seen = other`, `link(&mut b, &c)`; and a value given `&` to a `GhostCell` or an
+  `Arena`, which change through `&`) is a write into every value the reference may reach: the
+  roots of its loans, and the roots of theirs, transitively (`write_targets`). Each of those,
+  and every local holding a loan on one (`write_readers`), takes on the written value's loans
+  (`write_into`, `join_held`). So `b.next = Some(&d)` keeps `d` lent while `b`, or anything that
+  read through `b`, is in use. Where a reached value is what a parameter points at, its caller
+  holds it, so the written value must borrow only at lifetimes the place already holds
+  (`Reading::places_all`: the lifetimes and type parameters named under each reference
+  parameter, intersected), and never a local of the function. This is invariance (Rust's
+  `&'a mut T` is invariant in `T`) read as loans. A `GhostCell` or `Arena` behind `&` is
+  invariant in what it holds too (`INTERIOR`), as Rust's `UnsafeCell<T>` is.
+- *A brand names no loans.* `G: Brand` (and `Fresh`) carries an empty set: without that, the
+  invariance of a `GhostCell<G, T>` tied the token's lifetime to `T`'s.
+
+The single-level loan model suffices because a write reaches every value it may land in
+rather than the one it does, and a read takes every loan of what it was read through. That
+over-approximates (below) and never under-approximates where a loan's root is a local or a
+parameter.
+
+**Arena disposal is checked where the arena is disposed of, by flow (dropck).** An arena
+whose values point at each other holds loans on itself (`alloc` takes `&self`, and the value
+given is written into it). At its disposal (the end of `using`, `arena.discard()`, a scope's
+end), those loans are subtracted, and the disposal is allowed only if it can follow no
+reference: `Types::disposal_follows` walks the arena's type and names the first path to a
+`discard` that may read one. A hand-written `discard` in the program (at any depth: a field
+of a derived record, a type argument behind `impl<T: Discard> Discard for Holder<T>`), a
+closure's or generator's disposal, or a type parameter's, may; derived disposal and the
+library's never do. Refused with the path, e.g. "the disposal of `Arena<Holder<Link>>` reaches
+`Arena<Holder<Link>>` to `Holder<Link>` to `Link`, whose `discard` is written by hand"
+(`arena/discard-reads-element*.refused.wy`). Two choices made here:
+
+- *The check is made at the disposal, on the arena's concrete type, not where the type is
+  named.* `Arena<T>` of a `T` whose `discard` reads a reference is fine while nothing in the
+  arena points into it (`teardown-reverse.wy`: eleven values each logging through `&'l Log`
+  outside the arena, disposed of newest first). Rust's `#[may_dangle]` reaches the same
+  verdicts by type; checking by flow accepts the arena whose values point outward and refuses
+  only one that holds loans on itself. Generic code holding such an arena sees `T` and is
+  refused (a type parameter may follow).
+- *The library's disposals are trusted to follow no reference.* `library_discard` lists the
+  `Discard` impls of library files (`Vec`, `GhostCell`, `Arena`...), which dispose of
+  values one by one and never read through a reference they hold. This is the library's
+  promise, not a proof; a library `discard` that reads a reference would need taking off it.
+
+D3's pending fixtures are fixtures now: `arena/derived-node.wy`, `arena/ghost-ring.wy`
+(three `GhostCell` nodes linked in a ring in an arena), `arena/teardown-reverse.wy`,
+`arena/discard-reads-element.refused.wy` and `-generic.refused.wy`, `ghost/doubly-linked.wy`.
+Each runs on Wasm, native and native-checked. The paths `tests/pending/...` in the D2 and D3
+entries above are where they waited.
+
+**Smaller changes.**
+- A recursive record's or sum's properties are settled when it is complete
+  (`settle_properties`); before, `GhostCell<G, Node<G>>` read a half-built `Node` and was
+  thought to hold an owner.
+- `GhostChunks<ChunkHeader<T>>` holds `T` for the loan walks (`token_holds`), so `Arena<T>`
+  carries `T`'s loans.
+- `derive(Discard)` bounds only the type parameters held in owning fields; a brand `G` is no
+  longer required to be `Discard`.
+- A loop's widening of loans is cumulative across passes; without it a write in a loop could
+  join loans on one pass and drop them on the next.
+- A field assignment of a value that holds references no longer lends its loans twice (a
+  `d` assigned into `b.next` stayed lent after `b`'s last use, "root access conflicts with an
+  active call-argument loan").
+- `VIEW_ITSELF` of a `&` parameter is the caller's (`external_origin`), so `return
+  Some(&*made)` of a reference parameter is accepted; of a `&mut` one it is still refused.
+
+**Over-refusals kept** (each sound, each recorded by a probe in the review):
+- A reference to a reference (`&mut &'a T`) is still no type. `&mut Node<'a>` covers what it
+  would be used for.
+- A value read through a local reference carries the loan on the local too, so it cannot
+  outlive the local even where the referent's loans would let it (`let r = &w; let v = (*r).f`
+  keeps `w` lent while `v` is in use).
+- A closure that captures `&u` and writes it through its `&mut` argument is refused at the
+  closure ("the value given for `v` borrows what `self` holds"): a closure's signature has no
+  lifetime tying the two.
+- An arena's scope end is a use of what its values borrow even with derived disposal: closing
+  a vector its values point into before the arena ends is refused.
+- `GhostCell<G, T>` and `Arena<T>` are invariant in `T` even behind `&` where nothing writes.
+
+**The Lean model must follow.** The Lean model of the checker (branch
+`cobrien/ownership-lean`, entry "Move fragment conditions into the checker") assumes the
+two-level rule: no reference to a value that holds references, no sum holding a reference in
+a stored position, no write of a reference-holding value through a reference. It must be
+extended before it covers what the compiler now accepts:
+
+1. `&'a T` and `&'a mut T` where `T` holds references (a view, a sum holding `&`, a record
+   with such a field), at any depth, as parameters, results, locals, record and sum fields,
+   `Vec`/allocation elements and type arguments (`&`-only for type arguments).
+2. A sum that holds `&` references as a record field, an anonymous record's field, an
+   allocation or `Vec` element, and behind a reference.
+3. Writes of a value that holds references into a part of a local (`b.next = Some(&d)`) or
+   through a reference (`(*node).next = Some(to)`, `*seen = other`): every reachable value and
+   every reader joins the written loans; through a parameter the loans must be within
+   `places_all`.
+4. Interior-mutable referents (`GhostCell`, `Arena`) behind `&`: invariant in all inner
+   lifetimes and non-brand type parameters; a value passed to their `&self` methods is a
+   write into them.
+5. The `through` refinement of a call's `-> &'r T` result, with `returned_referent` as the
+   callee-side obligation.
+6. Self-loans at disposal: loans a local holds on itself are released at its disposal when
+   `disposal_follows` finds no path.
+
+Programs that use none of these give the same obligations byte for byte: the fixture
+snapshots against the D3 compiler differ only in the fixtures that use them (and two port
+numbers in net fixtures' logs).
+
+## A place inside a parameter given by value (review of the previous entry, 2026-12-11)
+
+*Its rule is replaced by variance: see "Places read by variance" below.*
+
+**The hole.** The previous entry let a record, a sum, a tuple or a `Vec` hold a `&mut`, or a
+`&` to a `GhostCell` or an `Arena`, and pass it by value. A parameter was an invariant place
+only where its type was itself a reference (`Reading::invariant` was read for `&mut T` and
+`&T` of an `INTERIOR` type), so a call given `Some(&mut w)`, `H(&mut w)`, `(&mut w, 1)`,
+`Ok(&mut w)`, `CellRef(&cell)`, a `Vec<&GhostCell<..>>`, by-value `self`, or a value of a type
+parameter given a `CellRef`, joined nothing: `fn set<'a>(h: Option<&'a mut W<'a>>, u: &'a
+V<'a>)` wrote `u` into `w`, the caller closed what `u` borrowed and read `w.f` (901 on Wasm,
+garbage natively). The callee was fine by its signature (`places_all` of `h` holds `'a`); the
+caller never learned the write happened. Seventeen witnesses in the review, and an `Arena` one
+that was accepted but not observed.
+
+**The rule.** A parameter given by value is an invariant place (`Reading::instanced`) where
+its type holds, at any depth (record fields, sum variants, type arguments, by the declared
+types' bodies: `writes_through`), a `&mut` or a `&` to an `INTERIOR` type; or names a type
+parameter the function can act on, one that has a bound or is named by a bound's arguments
+(`c: R` of `R: Poke<X, G>`, `x: X` beside it). Its others are the parameters that share a
+lifetime with it, name a type parameter of its bounds' families, or are tied to one; all of
+them where a family has a function-type bound (a function value's arguments are each call's,
+so any parameter may reach what it writes); and itself, for what it carries besides the place
+(`H(&mut w, &u)` writes `u` into `w`). Beside such a place, a `&` to a value of a type
+parameter of its family (`value: &T` beside `work: F` of `F: once fn(&T, ..)`) is one too: `T`
+may be given an `Arena`.
+
+At the call (`named_call`), such a place is read on the types given: one that reaches no
+`&mut` and no `&` to a value changed through `&` (`Types::lends_writable`) is skipped, so
+`set(None, ..)` of a `U64` or a closure that captures only `&` costs nothing. Otherwise what it
+writes into is the roots of the argument's unique loans, of its loans on a `GhostCell` or a
+value holding a pool or an arena's chunks, and of a parameter of this function handed on that
+holds such a place; with each other argument of a writable type, the same. Every value those
+reach (`write_targets`) and every holder of one (`write_readers`) joins what the others and
+the place itself carry, as a `&mut` place behind a reference already did. A parameter of the
+caller reached so is held to its `places_all`, unless the caller's own signature reads it as
+such a place with the written value's parameter among its others: then its own callers join.
+That is how a function that hands such a parameter on with a value of its own is refused
+(`by-value-forwarded.refused.wy`: "`u` borrows `v1`, and `h` reaches what `h` points at").
+
+A function type's own `call` and `call_once` (`WitchyFn1.call`, `WitchyOnce1.call_once`) are
+not read so: their arguments' lifetimes are each call's, and an implementation that writes one
+into another, or into what it holds, is refused where it is chosen ("implementation is not
+general enough"). Reading them so refused `fn g<R, W: once fn(&Vec<U64>) -> R>(w: W)` calling
+`w(&v)` of a local `v`, which Rust accepts; the caller of `g` is the one that joins what `g`
+was given into what `w` holds.
+
+**A function value's `&` argument.** A generic body may hold a value of `T` itself (moved
+in by value), lend it `&` to a function value of its own (`F: once fn(&T, &Allocator)`), which
+puts what it holds into it (`T` given an `Arena`), and hand it back. Found while probing the
+rule above: the result carried only what the `T` parameter did. `bound_ties` already let a
+function type's `&mut` arguments take on what the function value holds (review of stage 5,
+`j4`); a `&` argument to an `INTERIOR` type, or to one that names a type parameter, does so
+now too, so a `T` there may carry what an `F` does (`by-value-generic-arena.refused.wy`).
+
+**The result.** `tied` (a returned `&mut` keeps the lifetimes of what it points at) looked into
+the result's references and type arguments, not into a declared type's fields or variants:
+`fn widen<'r, 'b, 'c>(x: &'r mut Slot<&'c U64>, y: &'b U64) -> R<'r, 'b>: return Has(x)`, with
+`R`'s variant `Has(&'r mut Slot<&'b U64>)`, was accepted. It now walks those bodies too, where
+they hold a `&mut` (`by-value-returned-sum.refused.wy`).
+
+**Fixtures.** `references/by-value-*.refused.wy`, one per witness class: record, option (given
+whole, a named `&mut`, in a loop), result, tuple, a record in an option, a record moved in, by-
+value `self`, a record carrying its own value, a forwarding function, `&mut Vec`, `Option<&mut
+T>` with `replace`, `&GhostCell` in a record, an option, a `Vec`, and behind a trait-bounded
+type parameter, `&Arena` in a record, given beside a function value and handed back through
+one, and the returned sum. Each printed 901, or was accepted unobserved, before. Two
+accepted companions run on Wasm, native and native-checked: `by-value-written.wy` and `by-value-ghost-written.wy` (the same
+writes, read while what they borrow is still there). No existing fixture changed verdict;
+the review probe sets flip only the witnesses and `t3` (some probe files whose shared header
+holds `widenm` are now refused there first). Programs that use none of this give the same
+obligations byte for byte (the snapshot differs only in the new fixtures and net fixtures'
+port numbers); compile time is within noise.
+
+**Kept, recorded.**
+- *Two lifetimes in a wrapper* (`H2<'x, 'a>` with `m: &'x mut W<'a>`, writing a `&'a V<'a>`)
+  is still refused in the callee: `places_all` is the intersection over every lifetime in the
+  parameter's type, so `'x` takes part though only `'a` is under the `&mut`. Rust accepts it.
+  Not fixed here: it needs `places_all` per position under each `&mut`, and the refusal is
+  sound.
+- *Others are over-approximated.* Every lifetime of a by-value place is read as invariant,
+  including a `&mut`'s own (`'x` above, covariant in Rust), and a family with a function-type
+  bound makes every parameter another. Each makes a caller join more than Rust would, never
+  less.
+- *A type parameter given behind `&` in a generic caller* is not looked into at the call (it
+  is a place of that caller's own signature, which its callers read).
+
+## Places read by variance (supersedes the previous entry, 2026-12-11)
+
+**Why.** The previous entry decided which parameters are places from a list of cases: a
+`&mut` or a `&` to an `INTERIOR` type (`GhostCell`, `Arena`, by name) inside a value given by
+value (`Reading::instanced`, `writes_through`, `Types::lends_writable`,
+`Types::changes_through_ref`), plus families for type parameters beside one (`shared_generic`,
+`beside`). Each case left the next open. The review found five classes still accepted and
+observed (901):
+
+- *H1* a `&Vec<GhostCell<..>>` given inside an `Option`: the cells are held by value, so the
+  list never matched;
+- *H2* a `&[GhostCell<..>]` slice in a record: `writes_through` did not walk slices;
+- *H3* a `&R` of a trait-bounded `R`, and a `&F` of a callable `F` holding a `&GhostCell`: a
+  type parameter behind `&` was not looked into;
+- *H4* `&Shared<T>`: `Shared` changes through `&` and was not in the list;
+- *H5* `&Job<'a, G>` holding both the `&GhostCell` and the value written into it: a parameter
+  behind `&` was never among its own others.
+
+**The rule.** Rust's: variance, and a call whose invariant lifetimes join.
+
+- *Variance per declared type* (`Shapes::read_variance`), in each lifetime and type
+  parameter, read from fields and variants to a fixed point (`Var`: bivariant, covariant,
+  contravariant, invariant). `&'a T` is covariant in both; `&'a mut T` invariant in `T`; a
+  function type contravariant in its arguments; `*mut T`, `GhostPool`, `GhostChunks`
+  invariant. A type not declared in Witchy (`Box`, `Allocation`, `Result`) owns what it holds
+  and is covariant.
+- *Changed through `&` is read from the library, not from names.* A sealed type is interior
+  (invariant in every parameter, as Rust's `UnsafeCell<T>`) where a function of its own file
+  takes it `&` and calls a memory primitive that changes memory behind a shared reference
+  (`cell_set`, `ghost_mut`, `claim`, `pool_add`, `chunk_push`, `chunk_claim`,
+  `box_from_word`: `semantic_types::changed_through_shared`). The library gives `Cell`,
+  `GhostCell`, `Arena` and `Shared`; no user program can add one, since the primitives are
+  refused outside the library (`primitive-outside`). `Types::interior` and
+  `Types::reaches_invariant` read it on the types given at a call.
+- *A type parameter the body can act on* (a bound other than a brand, or named by a bound's
+  arguments) is invariant wherever it is named, with its bound's family: it may be given a
+  type changed through `&` and its methods may write. A family with a function-type bound
+  makes every parameter another. A function type's own `call` is not read so (as before).
+- *Places.* A parameter is a place (`Reading::invariant`) where its type names a non-static
+  lifetime or such a type parameter at an invariant position, at any depth. Its others are
+  every parameter that names one of those lifetimes or type parameters, or carries a loan of
+  one, and itself. A parameter whose type names no lifetime is left out (`generic_only`).
+- *At the call* (`named_call`), a place given a type that reaches no invariant position is
+  skipped. Otherwise what is written into is the roots of its unique loans, and of its shared
+  loans on values that reach an invariant position behind `&` (`written_root`); behind a `&`
+  or a `&mut` to a value that reaches one (`j: &Job<'a, G>`, `&mut Job<'a, G>`), the roots of
+  what that reference borrows. What the others carry, and what the place carries itself
+  (what its start values hold, past the values written into), joins every value reached and
+  every holder of one. A parameter of the caller reached so is held to `places_all`, unless
+  the caller's own signature lists the written value's parameter among that place's others
+  (`joined_by_caller`): its callers join.
+- *`places_all`* of a place is the intersection over the lifetimes and type parameters at its
+  invariant positions only, not every name in its type: `h: H2<'x, 'a>` with `m: &'x mut
+  W<'a>` may be written a `&'a V<'a>` by the signature. (The write itself is still refused by
+  the positional rule for records with several lifetime parameters, below.)
+
+*A slice's elements carry what they hold* (`Types::carries` walks `[T]`'s element). Before,
+a `&[Job<'a, G>]` parameter was read as holding nothing: a call given `js.as_slice()` joined
+nothing into the cells its elements reach (printed 901), and a body could write a reference
+to its own local into a cell reached through the slice's elements, a dangling reference after
+the return (`variance-slice-local.refused.wy`). Now the body is held to the parameter's
+`places_all` there. A value read out of a slice by index carries the slice's own loan (`Own`),
+not what its elements hold, so a body that writes an element's `&'a` value into an element's
+`&'a GhostCell` is refused ("this writes a value that borrows `js` into what `js` points
+at"), where Rust accepts it. That over-refusal was there before for a `&[&'a V<'a>]` beside
+a cell; lifting it needs an index read to carry `Inner` as a read through `*` does.
+
+Deleted outright: `Reading::instanced`, `writes_through`, `written_through`, `writers`,
+`Types::lends_writable`, `Types::changes_through_ref`, the `INTERIOR` list and `interior_in`,
+`shared_generic` and `beside`. `tied` (a returned `&mut`) and `bound_ties` read variance
+instead.
+
+**Fixtures.** Refused, each printing 901 or accepted unobserved before:
+`references/variance-ghost-in-vec` (H1), `variance-ghost-slice` (H2),
+`variance-trait-reference` and `variance-callable-reference` (H3), `variance-shared` (H4),
+`variance-record-carries-both` (H5), and found while probing: `variance-trait-unique`
+(`&mut R`), `variance-record-pointer` (`let jr = &j`), `variance-record-temporary`
+(`&Job(..)` built in the argument), `variance-record-forwarded`, `variance-recursive`,
+`variance-method` (`&self`), `variance-shared-function`, `variance-slice-local`. Accepted, run on Wasm, native and
+native-checked: `variance-callable-written`, `variance-record-pointer-written`,
+`variance-ghost-slice-written`, `variance-unique-record-written`, `variance-recursive-read`.
+The 21 `by-value-*.refused.wy` and both accepted companions keep their verdicts; no existing
+fixture changed verdict.
+
+**Verdicts that changed elsewhere.** In the review probe sets, accepted to refused: the
+H1–H5 witnesses; `j04` and `l08`, which forward a local into the caller's place (Rust refuses
+both: the local does not live for the place's lifetime); `m10`, `Arena` reached through `&Job`
+(accepted unobserved before; Rust refuses, the arena is invariant). Refused to accepted, each
+sound because the only refusal lifted is one Rust does not make and the loans still join where
+a write can land:
+
+- `variance-ghost-slice-written`: the slice's cells reach the written value only through the
+  cell's invariant `T`; the caller joins `u` into the cells and reads them while `u`'s loan is
+  alive. Before, the callee was refused because every name in the parameter's type took part
+  in `places_all`.
+- `variance-unique-record-written`: `&mut Job<'a, G>` writing its own value into its own
+  cell; the caller joins what `j` carries into the cell, as for `&Job`. Before, the token's
+  unique loan joined the cell too (a reference to a value that holds no reference was skipped
+  only beside a place given by value) and the cell's read was refused; a `&mut
+  GhostToken<G>` holds nothing that can be written anywhere.
+- `variance-recursive-read`: `Rec<'a>` with `next: Option<&'a Rec<'a>>` is covariant, so a
+  `&Rec` beside a shorter-lived value is no place; nothing can be written through it.
+
+**Kept, recorded.**
+- *Two lifetimes in a wrapper* (`z16`: `H2<'x, 'a>`, `(*h.m).f = u`) passes `places_all` now
+  but is refused by the rule that a record with several lifetime parameters, whose loans are
+  kept by position, is written only a value that borrows what it already borrows at each.
+  Rust accepts it. Lifting it needs the write to join at the position written; the refusal is
+  sound.
+- *A type parameter the body can act on is invariant even where Rust's would not be* (a
+  bound whose methods only read): a caller joins more than Rust would, never less.
+- `invariants.rs` still names `Cell` for its proof obligations (`holds_cell`): that is what the
+  proof models, not which places a call writes.
+- *The Lean model* must follow: item 4 of the earlier entry's list ("interior-mutable
+  referents behind `&`") becomes "variance per declared type, with sealed types changed
+  through `&` invariant in every parameter", and the call's others are the parameters naming
+  an invariant lifetime, the place itself included.
+
+## Contracts through `&mut` (stage P2, 2026-12-11)
+
+**Most of OWNERSHIP-DESIGN §9 was already built; P2 checks it case by case and pins it.** The
+scalar walk already read `*x` and `old(*x)`, fields through a reference (`(*p).left`, `p.left`)
+and a Vec's length through `&mut` (entries of 2026-11-17 and 2026-11-18), and a caller already
+got the callee's `ensures` about the place it lent and forgot the rest of that place only. P2
+probed every case §9 lists (a swap, an increment with a `requires` on `*x`, a Vec grown by two
+pushes, two levels of pass-through by field, reference and reborrow, a method on
+`self: &mut Self`, a loop invariant over `*x` and `old(*x)`) and each was proved, or refused
+when false, without a change. No syntax was added. `tests/fixtures/mut-contracts/` pins them.
+
+**A `&mut [T]` keeps its length when it is lent.** A slice local lent on (to a call, or to the
+reference an element store `s[i] = v` makes) lost its length, as any place lent `&mut` loses
+what is known of it, so `ensures result < s.len()` after a store was refused. The length belongs
+to the reference, not to the elements it lends, and only assigning the local changes it; that is
+still followed (`slice-length-reassigned.refused.wy`). `forget_lent` and `slice_local` in
+`scalar_vc/facts.rs` keep it; no other key is kept. Obligations change only where a function
+reads a `&mut [T]`'s length after lending the slice.
+
+**No `^x`: a function that returns a `&mut` takes no contract** (the open question of
+OWNERSHIP-DESIGN §12). This was already refused (apart from the library's proofs about an
+`Allocation`), and P2 keeps the refusal. The caller writes through the result after the call
+returns, so a clause about the place it lent would have to speak of a value not yet written, which
+is Creusot's prophecy and needs its own soundness argument. Without a contract the caller follows
+nothing more about what it lent for the rest of the function, except fields the result cannot
+reach by its signature (`narrowed`, kept from 2026-11-24). Revisit when a proved program needs a
+contracted `get_mut` whose clauses speak of the element.
+
+**`old(...)` in a body says what it is.** It was refused as an unknown function. It is now
+refused as the value on entry, written only in an `ensures` or a loop invariant, with the advice
+to copy the value into a `let`. In a `requires` the existing refusal stands.
+
+## Generator locals are lowered after their body is checked (2026-12-11)
+
+A `gen fn` was cut into steps by the parser, before checking, so a local kept between steps
+had to be a number or a Bool: which owners hold a value at each `yield` is a flow fact. Now a
+generator that keeps any other local is lowered in two passes (OWNERSHIP-DESIGN §8 case 2,
+the first half; docs/wasm-generators.md, "Locals kept between steps"). The parser writes a
+stand-in (the record of its parameters, a `next` that gives `None`) and keeps the function as
+written. `compiler::lower_generators` checks each one's body as a function of its own, with a
+marker before each statement, and the checker notes at each marker the locals in scope and
+whether each owner is held. The parser then cuts the body again; each local kept is a field
+`Option<T>`, taken out where a step begins with it held and put back on each way out to a step
+that begins with it held. Where a generator stops, its fields hold exactly the owners the body
+holds there, so its disposal is exact.
+
+- **Two checks, one truth.** The body as written is what is checked for loans and moves;
+  the lowered `next` is checked again, as before, and a refusal there is a bug in the
+  lowering. The kept fields are written only by the lowering, under names no program spells
+  (`gen#kept#x`), and the lowering's put-back of a copy that holds a reference is the one
+  write through `&mut` to a value that holds a reference that the second check lets by
+  (`assignments.rs`): the first check found that what it borrows is outside the generator,
+  which its caller lends for as long as the generator lives. A generator's record may for the
+  same reason hold a field `Option<&T>` (a sum of a copy that lends only `&`), which other
+  records may not. A generator's type is no longer known only after the declarations are
+  read: `Types::new` takes the generator names from the program, so a concrete record is read
+  with them.
+- **What stays refused.** A reference kept past a `yield` into an owner local or an owned
+  parameter, which moves with the generator (the second half of case 2). An owner that holds
+  a reference (`Tagged<'a>`) kept past a `yield`: its field would be an `Option` of a value
+  that holds a reference, which `memory.exchange` does not move; refused by name. An owner
+  moved on some paths to a step's start and not on others: the checker's own disposal at the
+  join makes it gone on every path, so this is not met in practice; it is refused if it is.
+- **Verdicts that changed.** `generators/owner-local.refused.wy` (an array local) and
+  `compose-record.refused.wy` (a record of numbers) were refused only for their locals'
+  types; both are kept now (`local-array.wy`, `compose-record.wy`). `flatten`, pending on
+  references kept between steps, is in `import iter`, over any `Walk` container (`iterators/flatten.wy`). Its items
+  borrow the generator, as `map`'s do, so two are not held at once: that is LIFETIMES-DESIGN
+  §5, not this.
+- **Cost.** A generator nothing names is not checked twice: a library's keeps its stand-in.
+  A program with no generator that keeps such a local is lowered and checked as before.
+
+## Generator lowering: what a review of it found (2026-12-11)
+
+An adversarial review of the two-pass generator lowering (the entry above) found two wrong
+results and a set of programs refused for the lowering's sake, not the program's.
+
+- **A library generator named only inside a deferred one.** `lower_generators` kept the
+  stand-in of a library generator that nothing named, and read only the declarations, where
+  a deferred generator's own body is already its stand-in: `flatten` called only inside such
+  a generator yielded nothing. The bodies as written of the generators being lowered are read
+  too, to a fixed point.
+- **Hygiene.** The lowering wrote `memory.exchange`, which a parameter `memory` of a type with
+  an `exchange` method took (the program trapped), and a field `state`, which a parameter or
+  local `state` duplicated. The module is named `gen#memory` (the checker takes it as
+  `memory.exchange` whatever is in scope) and the field `state#`; no source spells either.
+  `state#` sorts where `state` did, so the records of every generator keep their layout and
+  the code made is the same byte for byte. The program's names are not refused.
+- **A way out written twice.** A step whose statements already leave (`break` in a `match`
+  arm, written as a jump) had another jump appended, and each jump puts the kept owners back:
+  the second was a use of a moved value. Nothing is appended after statements that leave.
+- **Bindings that are not a typed `let`.** A local whose type is a name for a number (`type
+  Count = U64`) was slotted by the parser, which reads types as written, and skipped by the
+  checker, which sees a U64: the checker now notes numbers too, as copies. What `let Pair(a,
+  b) = p`, `let Some(v) = o else`, `let (a, b) = t` and a value `if` or `match` bind was a
+  local of the step that bound it, unknown in the next. When a later `yield` of the same list
+  is followed by a use, it is kept as a typed `let` is, with its type from the record's
+  declaration (passed to the lowering under a key no source spells), the typed value's type,
+  or the type written; with none, it is refused with what to write. A binding no later step
+  names stays the step's own, so those generators are lowered as before.
+- **A closure the generator holds, lent beside a kept owner.** `memory.exchange` lent each
+  place whole, so putting an owner back into `(*self).kept` conflicted with `&(*self).keep`,
+  a closure parameter in use. It now writes and lends each place by its field path, as an
+  assignment and `&mut place` do: a reference to another field of the same value stays in
+  use; one to the place itself, or to the whole value, still refuses it
+  (`exchange/beside.wy`, `lent-field.refused.wy`). Sound for the reason the assignment is:
+  the two fields are disjoint memory, and the place itself is checked as before.
+- **A generator whose parameters are numbers and whose locals are not.** It was taken for a
+  record of numbers (from the tokens, before parsing), and another generator kept it as
+  numbers. A `gen fn` is a generator of numbers only when each `let` of its body binds a
+  number or another such generator, to a fixed point; any `gen fn` not generic and not a
+  method shows its generator as a call's type (`#made`), so another keeps it as any local.
+  The stand-in record now holds a field for each slotted local whose type is written and
+  holds no reference, so a body checked beside it sees an owner where the lowered record will
+  hold one, not a copy.
+- **Verdicts that changed.** `generators/compose-reference.refused.wy` (a generator holding a
+  reference, kept as a local of another) is accepted and run (`compose-reference.wy`): what
+  it borrows is the outer generator's `&` parameter's, which the first check allows. Every
+  review witness is a run fixture (`generators/library-inside-deferred*.wy`,
+  `memory-parameter.wy`, `kept-owner-*.wy`, `kept-generator-*.wy`, `kept-alias*.wy`,
+  `kept-guard.wy`, `kept-opened*.wy`, `kept-closure-condition.wy`, `state-*.wy`), the heap
+  ones stopped after each number of steps in a small heap.
+
+## Records that borrow their own field: `'self.field` and `StableDeref` (stage S1, 2026-12-11)
+
+**A field names a sibling's heap contents as `'self.field`, and nothing else is new syntax.**
+OWNERSHIP-DESIGN §8 case 1. The lexer reads `'self.text` as one lifetime; the parser accepts it
+only in a record field's type, and refuses `'self` alone, `'self` in a sum, an alias or a
+signature, and declaring it. `Shapes` sees a dependent field as `()`, so no signature or
+lifetime walk reaches it, and the type walks that decide whether a record holds loans
+(`loan_fields` in semantic_types.rs) skip it: a `Parsed` holds no loan of its caller's.
+
+**`StableDeref` is a marker trait the standard library implements, not a trait with an
+associated `Target`.** A trait may not name `str` as an associated type, and `Box` impls do not
+resolve yet, so `String` and `Vec` get `impl StableDeref` and an inherent `deref`, and `Box` is
+`StableDeref` by the language with `deref` rewritten to `memory.box_ref`. Marker traits and
+impls (`trait Name`, `impl Trait for Type` with no block) parse for this. A program's
+`impl StableDeref` is refused by the parser: the proof model has no addresses, so nothing checks
+the claim, and it is left to the library's reviewers. A library file imported by path counts
+when its text is, line for line, a shipped file (`files::shipped_text`, which accepts both
+rewritten import forms); a text read with no bundle (the compiler's own unit tests) has no files
+to tell apart and is not checked. `x.deref()` is told apart only for the standard library's own
+`deref`, so a library imported by path gives an ordinary borrow, and the literal refuses it.
+Changing `wasm-vec.wy` and `wasm-string.wy` repinned their digests in Coven's policies.
+
+**`x.deref()` on a local makes a loan on a path of its own (`DEREF`, loans.rs), which overlaps
+every other loan of the local.** So until the literal it is an ordinary shared borrow; only the
+literal tells it apart from `&x`. The literal rule (standing.rs) is the design's: every loan on
+the moved local reaches the heap through `deref`, every holder moves into the literal, into a
+field naming `'self.F` for the field receiving the local; then those loans end. A value given
+to a dependent field that borrows anything else is refused, so the record holds no outside loan.
+
+**A plain reference holder is not used after the literal.** A `Vec<&str>` holder moves in; a
+`&str` is copied, and its copy would keep reading the heap after the record (and so the owner)
+is gone without any loan saying so. The checker requires the literal to be the copy's last use.
+
+**Reading through a dependent field gives a loan on the record (or on what the reference to it
+borrows); writing, `&mut` and moving out are refused for both fields while the record exists.**
+Taking the record apart hands the dependent a loan on the owner binding, so ordinary rules
+follow. `&mut` of a dependent field would let a function store a reference with another life
+there, and `&mut` of the owner would let it grow and move the bytes; moving the whole record,
+or exchanging it whole, moves the dependents with the owner and is allowed. The invariance rule
+for `&mut` arguments counts a dependent field's loan, so `steal(&p.words, &mut out)` keeps `p`
+lent while `out` is in use.
+
+**Dependents are disposed of first.** The field-by-field disposal at a scope's end, and
+`derive(Discard)`, take the dependents first (last declared first), then the other fields. A
+hand-written `Discard` gets no reordering; one that disposes of the owner first is refused by
+the existing loan rules, because the dependent binding borrows it.
+
+**Not built, and refused:** type or lifetime parameters on such a record (what a caller's
+lifetime would mean beside `'self` is not settled); `&'self.F mut`; a field naming two owners
+or `'self` beside another lifetime; an owner field that is itself a dependent.
+
+## Generators keep references into an owner local's heap contents (stage S2, 2026-12-11)
+
+**A reference kept past a `yield` may point into what an owner local of a `StableDeref` type
+keeps on the heap.** OWNERSHIP-DESIGN §8 case 2, the part where the generator still moves.
+The checked body as written (the two-pass lowering above) records, for each place a step
+may begin, which kept locals borrow which owner's heap contents: a holder whose every loan of a
+body local is on that local's `DEREF` path (`x.deref()`, stage S1). The generator's record does
+not borrow itself; what it keeps of such an owner is a sealed record the lowering writes,
+`Record#kept#owner#n`, with the owner and each dependent as fields, each lifetime of a
+dependent's type replaced by `'self.owner`, and one `Option` of it in the generator's record
+for each set of dependents a step begins with. A step takes the record out and apart; every
+way out of a step to one that begins with it builds it again by a record literal. S1's
+literal rule then checks, at every way out, that each loan on the owner is on its heap and
+that each holder of one goes into a dependent field. Nothing new is trusted: a wrong lowering
+is refused by the checker, not run.
+
+**Dependents are disposed of before their owner.** The lowering writes an `impl Discard` for
+each kept record that takes it apart; the end of that scope disposes of the last bound first,
+the dependents, then the owner. Putting the owner first is refused by the existing rules
+(tried while building it). Where a step leaves for one that does not begin with a dependent
+(a `break`, the end of a loop's body), the lowering ends the dependents explicitly before
+it puts the owner back alone; it writes those disposals only for a generator that keeps such
+a record, so every other generator's lowering is unchanged.
+
+**A copy's loans end at its scope's end, on that path (weakened refusal; statements.rs).** The
+checker ended a copied holder's loans (a `&str`, a `Words<'_>`) only at its last use. A step
+that leaves through a branch, with a dependent in scope and read later on the other path,
+then left the owner lent where the lowering puts it back alone. Now a scope's end
+(`using::DROP`) of a local copy that holds loans ends them there. This is sound: the walk
+(using.rs) writes the disposal where the name goes out of scope, so nothing on that path
+reads it again. The first form of it was not: a scope's end before a `break` or `continue`
+in one branch released the loans on the path past the branch too, where the copy is still in
+use (`let r = text.deref(); if c: continue; text.push_text(...); use(r)` was accepted). A
+branch that leaves for the loop now holds again, at its end, what its scope's ends released
+of holders still in scope (`restore_jumped`), so the join is as before
+(`borrow-order/continue-keeps-loan*.refused.wy`: an `if`, an `else`, a `match` arm).
+
+**The literal's copy rule does not hold for the lowering's own record (standing.rs).** S1
+requires a record literal to be the last use of a copied holder it takes in. A kept record is
+built only where a step leaves, and the next step takes it apart into names of its own, so
+nothing reads the old copy; its literal (named with `#kept#`, which no source spells) is
+exempt.
+
+**A `yield` of a value that borrows an owner's heap contents is refused**: a later step may
+dispose of the owner while the caller holds the item (`kept-heap-yielded.refused.wy`). An
+item that holds no reference is not checked for it, whatever reading it took.
+
+**Verdict changes.** Accepted now: a reference, a view, a slice, an inner generator, a record or
+anonymous record, kept past a `yield`, that borrows an owner local's heap contents through
+`deref` (`generators/kept-heap-*.wy`, `two-points-finish.wy`, moved from `tests/pending`).
+The refusal of a reference into the generator's state says what is kept and how to borrow the
+heap instead. Refused now that ran before: none among the fixtures; the soundness hole above
+existed only during this stage.
+
+**Not built, and refused:** a reference into the generator's own state (S3); what an owned
+parameter keeps on the heap (the generator lends the parameter to each step, so the parameter
+is not a local the record can take); an owner whose type or a dependent's names a type
+parameter of the generator (a record with `'self` fields has none); a `Box` owner (the end of
+a scope cannot dispose of a `Box` yet, so no generator keeps one); a dependent that is an
+`Option` or other sum holding the reference (a record field cannot hold one); a value that
+borrows two owners' heap contents, or one owner's and what a `&` parameter points at; an
+owner that itself borrows another's heap contents (no program reaches this yet: making one
+takes an allocator, which a generator does not take).
+
+## Review of S1: a copied holder is given to one `'self` field and named nowhere else (2026-12-11)
+
+**The hole.** `standing_literal` (check/standing.rs) released each holder's `deref` loans before
+the literal's arguments were checked, and a copied holder was forbidden only in later
+statements. A copied `&str`, `&[T]` or `&T` from `x.deref()` could so be given to a dependent
+field of a different owner, to a field naming no `'self` at all, or be used elsewhere in the
+same statement (a call beside the literal, a field of a record around it, a method on it, a
+generic function, across a `yield` in a generator), and outlive `x` inside a record that no
+longer kept it: the review's witnesses ran and printed freed memory.
+
+**The rule.** In a statement that builds a record with `'self` fields, a local given to a
+dependent field is named exactly once in the whole statement (`standing_once`, run before the
+statement is checked, so before anything is released). Any other occurrence, before the
+literal or after, inside it or around it, is refused with the name and the record. A single
+occurrence in a field of another owner or in a non-`'self` field was already refused (the
+holder is moved into the literal while lent elsewhere). The lowering's own kept records
+(`#kept#`) are exempt: they name kept locals as many times as they have fields, and the next
+step takes them apart. Witnesses: `self-reference/given-twice-*.refused.wy` (ten),
+`generators/kept-heap-given-twice.refused.wy`. No accepted fixture changed.
+
+**Two lowering names no longer leak.** A `break` or `continue` that leaves a loop which yields,
+with a reference into an owner's heap kept past the `yield`, gave "`a` is moved into
+`G#kept#a#0`": on the jump's way out the owner is still lent to the loop's own holds. It is
+now refused in words: not built yet (`generators/kept-heap-break*.refused.wy`). Accepting it
+needs the jump to release the loop's holds before the kept record is built; that is the next
+step if a program needs it. A kept local that borrows one owner at one place the generator
+stops and another owner at another (`seen = b.deref()` after `seen = a.deref()`) gave
+"unknown name `seen`": the lowering put it in two records and named it where neither bound
+it. It is refused before lowering (`generators/kept-heap-owner-switch.refused.wy`).
+
+## Values that never move: `impl !Move`, and the scheduler's waiters (stage S3, 2026-12-11)
+
+**`impl !Move for Name`, for a record with no parameters, in the record's file.** OWNERSHIP-DESIGN
+§8 case 3. The parser takes it as a declaration of its own (it implements no trait) and the
+type table keeps the set. A record holding a `!Move` field inline must say it too: it cannot
+be moved either, and saying so keeps the property visible where the type is declared. `!Move`
+sums are refused (an arm moves in and out).
+
+**Made in place: a `let`, a field of another `!Move` record, a box.** A function returning one
+has the one `return` form `return Name(...)` (a closure's body likewise is the literal). Both
+targets return the record as they return any (multi-value on Wasm, the indirect result on
+native, as the size decides): no address of a `!Move` value can be taken before it is in its
+final place, so building the literal in registers and storing it there is the same as building
+it there. We did not add a result pointer for Wasm: it would change nothing any program can
+observe, and it would be a second return convention to keep. `return other_fn()` is refused,
+not built: it would be sound for the same reason, and is left until a program needs it.
+
+**`memory.try_box_with(&allocator, fn() -> T: ...)`** (`BoxOp::AllocateWith`): allocates, and only
+in the success arm runs the work and stores what it makes. The work must hold nothing that
+needs disposing, since a failed allocation never runs it (refused otherwise, generic `W: Any`
+work included). Its result is `Result<Box<T>, ()>`. A `Box` of a `!Move` value is moved as any
+box (the value stays where it is); at the box's scope end the value's `discard` runs in the
+box, its fields are disposed of, and the box is freed (`dispose_box_in_place`). `memory.unbox`
+of one is refused; `memory.try_box` of one is refused by the `Result` it needs.
+
+**Never moved.** The move of a local, a field move, a destructuring `let`, assignment over a
+place (through `&mut` too), `memory.exchange`, a parameter by value, a sum, a tuple, an array,
+a `Vec`, a closure capture and an unbox are refused for a `!Move` type. Scope-end disposal is
+in place: the record's hand-written `discard` (`fn discard(self: &mut T)`; by value is
+refused) runs with every field there, then the fields are disposed of, the last first,
+dependents before what they borrow, `!Move` fields in place in turn. The checker builds this
+from the place itself (`dispose_in_place`), so no move is ever written; an explicit `discard`
+call is refused. A shared reference field (a `'self` field's `&str`) ends by doing nothing
+there, so a `!Move` record that holds one and an owner is disposed of field by field, where a
+movable one still has to be taken apart (`immovable/self-heap.wy`).
+
+**`T: ?Move`.** A type parameter is a type whose values move. A record's or a function's
+parameter that says `?Move` may be given a `!Move` type; such a parameter's values are neither
+copied nor implicitly discarded, a parameter of its type by value and a result of it are
+refused, so generic code holds one only behind a reference or a box. Every other parameter
+refuses a `!Move` argument with the parameter's name. This follows Rust's `?Sized` shape
+rather than adding a `Move` trait to every bound (no existing signature changes).
+
+**Not built, and refused clearly.** A `'self.field` naming a `!Move` record's own inline field:
+the borrow would stay valid, but no such record can be made (a reference field holds a
+reference from the first moment, before the record's address exists, and a record cannot hold
+`Option<&T>`). Linking by address is what the runtime needed. A generator holding a reference
+into its own state across a `yield`: not natural here, because a generator is a value that is
+returned from its `gen fn` and moved into a `for`; the existing refusal stands and says to
+borrow an owner's heap contents instead. A `!Move` local in a `gen fn` is refused (its state
+moves).
+
+**The wait queue.** The scheduler kept a `Vec` of (key, slot) pairs, scanned on every raise
+and on every step of a task with waits, and compacted each round. Now a wait is a `Waiter`
+(`links: Links<Waiter>`, `key`, `task`) in the waiting task's frame, which the scheduler links
+by address into one intrusive doubly-linked list whose head is a boxed `Waiter`. `signal_entry`
+is gone, replaced by `wait(key)`, `waiter(key)`, `node.wait()` and `node.also()`;
+`group.wait_entry`, `scope.wait_entry`, `exchange.entry` and `port.shut_entry` became
+`wait_key`, `key` and `shut_key` (no old forms kept). The fixtures that used the old calls were
+rewritten to the new ones, their outputs unchanged. `pass()` keeps its own entry.
+
+**What is unchecked in it, and the argument.** (1) The scheduler reads and writes a waiter
+through `memory.box_from_word(address)` and gives the word back, as it does a request: sound
+because a linked waiter is in the frame of a task the scheduler steps; that task's waits are
+unlinked whenever it is stepped (`forget`), a waiter leaving its scope still linked unlinks
+itself in its in-place `discard`, and every task finishes before the scheduler closes.
+(2) `memory.address` gives the word. (3) A waiter's entry names an address, so a program must
+not be able to make one up: `PauseToken` (every `pause`) now also clears bit 58 of a token in
+the waiters' class (slots 2^50 to 2^51, alone or after `ALSO`), as it already cleared the
+scheduler's class; only `memory.pause_forwarded`, which the waiter's `wait`/`also` and `join`'s
+handing-up use, pauses unmasked (`waiters/forged.wy` lays out a fake waiter, pauses on its
+address, and finds nothing written). `Waiter` and `Links` are sealed, so no other file writes
+their fields. `join` hands up its tasks' tokens unmasked: they came from those tasks' own
+pauses. A program's own stepper that re-pauses with a task's token through `pause` loses the
+waiter's class: the wait then reads as an entry the host does not know, and the task is
+stepped again and waits again (slower, never unsound).
+
+## Review of S3: one task per waiter, no forged requests, no copied `!Move` values (2026-12-11)
+
+**Two tasks lent one waiter lost a wakeup.** `node.wait()` and `node.also()` took `&Waiter`,
+so two tasks could hold one waiter and the second relinked it under its own slot: the first
+never woke (Stalled). They take `&mut Waiter` now, so a waiter is one task's while it waits;
+a boxed one handed to another task becomes that task's when it waits on it, which `link`
+records (the slot is rewritten, the place stays). Witnesses: `waiters/shared.refused.wy`,
+`waiters/handed-over.wy`.
+
+**Requests were numbers, and numbers name memory.** `raise(word, key)`, `ask`, `end_request`
+and the core requests (`core`, `core_fill`, `core_finished`, `core_end`) took the address of an
+`Ask` or a `Core` as a `U64`, which the scheduler then wrote through: a program could name any
+address and have the scheduler write there. `Waiter.entry()` handed out a stack address.
+Now: `Ask` is private; a program owns an `Asker` (sealed, holding the `Ask`'s box, given back
+by its `discard`) and raises through it, `raise(&asker, key)`; `asker.key()` is the address as
+a number, for keys only. The requests that still take an address are `pub sealed fn`, a new
+form: offered to the files of the declaring package only, refused at the name from any other
+(bare or qualified; as a method it is not offered). `sealed fn` without `pub` is refused.
+`entry()` is gone; the waiter's entry is private to the scheduler's file. Task groups and the
+exchange hold an `Asker`. Witnesses: `waiters/sealed-core.refused.wy`,
+`waiters/sealed-ask.refused.wy`, `waiters/raise-number.refused.wy`, `waiters/entry.refused.wy`,
+`packages/sealed-*.wy`, `modules/sealed-without-pub.refused.wy`.
+
+**A raise while a joining task was parked was lost.** The scheduler unlinked a task's waiters
+whenever it was stepped for anything else; `join` steps the woken child first and hands the
+other waits up after it, so a child that reported 1024 times parked the joiner with its
+waiters gone, and a raise then found nobody (Stalled). Waiters now stay linked until raised or
+out of scope; a stale wakeup is a wakeup for nothing, which every wait already absorbs. A
+parked task goes on from its report with a word of its own (`RESUME`); a wakeup queued before
+it was parked is put behind it and reaches the pause that ends the step. A task that linked a
+waiter is flagged, and its waiters still linked are unlinked when it finishes (a box it gave
+away), so the list never outlives what it points at, and `close` traps if it is not empty.
+Each step no longer walks the list; the count of a task's entries counts the host's only.
+Witnesses: `waiters/join-parked.wy` (two raises in one step and in two, and a short run),
+`waiters/outlives-runtime.wy` (without the unlink at finish it traps in `close`).
+
+**Record spread copied what may not be copied.** `Node(..base)` read a `!Move` base's fields
+into a second `Node`, and a record with a `discard` of its own into a second owner of what
+the `discard` gives back (two disposals). Both are refused at the spread, naming the type and
+saying what to write instead. Witnesses: `immovable/spread.refused.wy`,
+`fields/spread-discard.refused.wy`.
+
+**Smaller ones.** `memory.try_box_with(&a, make)` with a closure kept in a local was refused as
+a call with the wrong count; it is called through a loan now (`immovable/box-with-local.wy`).
+`using` on a `!Move` value is refused in words (`using` hands the value to `discard`;
+`immovable/using.refused.wy`). A `Waiter` local in a `gen fn` gave a whole-program message about
+`Option`'s parameter; it is refused at the generator, naming the local
+(`immovable/generator-local.refused.wy`).
+
+**Policies.** `wasm-tasks.wy` changed on this branch; the Coven policies naming it are repinned,
+and only those lines. The scheduler's `pause_forwarded` is its own file's, so `wasm-tasks.wy`
+keeps "no unchecked", which `wasm-caps` confirms. Unrelated digests the repin tool also moved are left as they were.
+
+**Left as found.** A `!Move` record whose `discard` is trivial or absent cannot be boxed on
+wasm ("pointees require concrete storage"); the compiler before this review refused it the same way.
+
+## The ownership branches brought together (2026-12-11)
+
+`cobrien/ownership-s3` (P2, S1, S2a, S2, S3) was merged into the line that has D2, D3,
+references to values that hold references, places given by value and variance. Where both
+changed the same rule, both are kept:
+
+**A `'self` field and variance.** `Shapes` reads each type's variance from its whole shape,
+`'self` fields included, before it hides them as `()` from signatures: a type parameter named
+only there keeps the variance its use there gives it. The lifetime `'self.F` is no parameter
+of the record, so it has no variance to read, and nothing outside the record can shorten it:
+a record with a `'self` field has no type or lifetime parameters (S1), and a write to a
+dependent field is refused however it is reached (by name, through `&mut Held`, through a
+`&mut` held in a record given by value) because the refusal is on the field, not on the path
+(`write_into`, which now admits writes through `&mut` into values that hold references, comes
+after it). Probes of each path were refused.
+
+**A call that writes into a place holding loans.** The loans a `'self` field's place stands for
+(`standing_loans`) are added for each reference given beside the place, as S1 did; the place
+itself, which `write_into`'s call rule now also visits, takes none of its own standing loans.
+
+**A generator's kept locals.** The step's write back into a kept field (`KEPT`) is neither a
+`write_into` nor a join of loans: what it borrows was checked as the body was written (§8). The
+generator-only exception for a kept `Option` of a copy that holds `&` references is gone, as
+any record may now hold a sum of `&` references; a sum that holds a `&mut` is still refused.
+
+**Disposal.** `derive(Discard)` disposes of dependent fields first and leaves fields that hold
+only shared references as they are. A `!Move` record, like `GhostToken` and `GhostCell`, is
+never copied whatever its fields; `Arena<T>` and `GhostCell<G, T>` do not say `?Move`, so a
+`!Move` value is refused in either. The checker keeps both D3's `disposing` (what a local holds
+on itself does not keep it lent from its own disposal) and S3's `in_place`.
+
+**Policies.** Coven's policies are S3's; the library files changed on the other line
+(`wasm-arena.wy`, `wasm-ghost.wy`, `wasm-interior.wy`, `wasm-pool.wy`) are pinned by none of
+them, and the Coven suite passes as merged.
+
+## The loan checker in Lean (2026-12-10)
+
+OWNERSHIP-DESIGN §9, P3 and P4: `witchyc/borrowck/` is a Lake project with the core
+language, an executable checker (`witchy-borrowck`), an operational semantics over heap
+cells with loans read the Tree Borrows way, and a soundness proof against it. The concrete
+form is s-expressions, because the model needs a parser that cannot be wrong, not a
+syntax. A token operation whose `requires` fails ends in `contract`, not a bad state: the
+compiler proves those clauses, so the checker is not asked to. Three rules changed while
+writing it, each refusing more. At a join, a live `&mut` holder's invariant slots must
+carry equal loan sets; a union let a write through the joined reference give one referent
+a borrow its own set did not record. A returned value's own locals count as live while it
+is moved, so a record holding a loan taken through its own reference cannot leave by
+return. And overwriting a whole local checks the loans on it, which the model's first
+version missed. The proof covers loops, branches, matches, records with several
+lifetimes, `&mut`, strong update, `end`, and calls (next entry). It does not cover token
+operations or reborrows through a reference. Those are checked, and run in the corpus, but
+are not proven. Counterexamples and the proven fragment: [borrowck/README.md](../borrowck/README.md).
+
+## Calls in the loan checker's proof (2026-12-10)
+
+The soundness proof of `witchyc/borrowck/` now covers calls to functions with bodies,
+recursion included (by fuel), calls to functions known only by their signature, lifetime
+instantiation, the return check and `'a: 'b`. A run is a stack of frames. Each suspended
+frame keeps its own invariant for the locals live after its call. The frames' storage is
+disjoint. A callee's lifetime parameter `'i` means what the caller's loans in `'i`'s base
+set point at: the set of the place passed `&mut` at an invariant position, or else the
+union of the covariant arguments (`baseSet`). The checker's `instOK` makes every argument's
+loans part of that set, and makes the set part of the result's instantiation for every
+lifetime the result's lifetime allows. This is what the return check needs across frames.
+A started function may take any parameter types of the fragment, given a state in which
+its arguments are well typed against frames below it (`CallPre`). No rule changed: every
+call rule held in the fragment as written. Token operations stay outside the proof: they
+need a second invariant (one live owner token per allocation, a token in one local at a
+time), and reborrows need loan chains in the invariant.
+
+## Token operations in the loan checker's proof (2026-12-10)
+
+The soundness proof of `witchyc/borrowck/` now covers the token operations that create no
+loan: `alloc`, `free`, `into_parts`, `from_parts`, `release`, `split`, `join`, `cell` and
+`unsplit`. A checked program in the fragment never uses a dead token and never frees
+twice. The second invariant is physical, not a property of the checker's states. It
+speaks of the cells of every frame's storage and of the token table (`TokInv`). A token
+in a cell is in the table, appears once in its cell, and has that cell's allocation as
+its ghost `home`. A live token never names frame storage. A live owner or
+`AllocationToken` names a live allocation, and no other live owner or `AllocationToken`
+names the same one. A value on the move (an operand, the arguments, a result, a returned
+value) is in flight: its tokens are distinct and in no cell. So the tokens an operation
+consumes are held by no local, and every local's tokens stay alive. `free` and `release`
+find their allocation live because the token they consume is the only whole token on it.
+We kept the checker's states out of the invariant because a held token's liveness follows
+from where it sits in memory, whatever the checker thinks of the local. No checker rule
+changed. `borrow`, `borrow_mut`, `init` and `take` stay outside: their reference's loan
+has the token's loan as parent, which needs the loan chains that reborrows need. 40 of the
+corpus's 60 function bodies are now in the fragment, up from 34.
+
+## Loan chains in the loan checker's proof (2026-12-10)
+
+The proof's memory invariant now describes the loan table as a forest, not as a set of
+root loans (`LoanTree` in `witchyc/borrowck/Borrowck/Proof/Inv.lean`). A loan's parent is
+older, exists, is `&mut` if the child is, and holds the child's target. Two valid loans
+that overlap, with one of them `&mut`, are on one chain. A loan is valid when every loan on
+its chain is active. That is what the semantics' `validLoan` already checks, and what
+Tree Borrows requires. The old fact, that two active overlapping loans are both shared, is
+now a lemma (`LoanTree.disj`). It is proved from the forest and from the field `roots`,
+which still says every loan is parentless. `roots` is the one fact that keeps reborrows and
+the four token operations that create a child loan out of the fragment. It is deleted, not
+weakened, when they come in. Two other changes prepare for that step. A value's typing
+(`LVOK`, `ValOK`) now reads the whole memory, because a reborrow's validity depends on the
+cell that holds its parent reference. A function's meaning for its lifetime parameters
+(`Ext`) now carries a second relation, `pin`, for the reborrows a caller pins through a
+reference. It is empty for now. No checker rule changed, and no statement of the two
+soundness theorems changed. 40 of the corpus's 60 function bodies are in the fragment, as
+before.
+
+## The loan forest without the roots field (2026-12-10)
+
+The field `roots` of the proof's `LoanTree` is deleted. Nothing in the memory invariant
+says any longer that a loan has no parent. The forest is now proved to survive every step
+on its own terms. Deactivation keeps it, because a chain whose loans are all active
+afterwards was the same chain before and was valid then (`chain_deact`). A new loan keeps
+it when the access before it revoked every valid conflicting loan off its parent's chain
+(`LoanTree.newLoan`, stated for any parent). The facts that still need a parentless loan
+now say so in their own statements. These are the target of an active loan
+(`MemOK.targets`), the loans an access spares (`KeepFor`, `Frozen`) and an access through
+a reference (`keep_target`). A reference's typing already records that its loan is a root,
+so every caller has the fact. This is the step's stopgap. Reborrows replace "root" in those
+statements with "valid chain, pinned where its parent is held", as `BRIEF-NEXT.md`
+describes. The step also proves the two facts about revocation that reborrows rest on.
+An access by the owner that spares every root on a valid chain leaves the chain valid,
+since it could end a child only by ending its parent (`validLoan_revoke_none`). An access
+through a valid loan ends only valid loans strictly below that loan
+(`revokes_some_desc`). So the checker has to protect a reborrow from two things only: the
+owner's accesses to its root, and accesses through one of its ancestors, which is what a
+pin records. No checker rule, semantics rule or theorem statement changed, and the
+fragment is unchanged at 40 of 60.
+
+## The reborrow invariant: chains, pins and in-flight references (2026-12-10)
+
+The proof's typing of a reference moves from "its loan is a root" to "its loan's chain is
+in force". The design is fixed and its lemmas are proved; the switch itself is not yet made,
+so the fragment is unchanged at 40 of 60. A reference's loan has a chain of ancestors.
+Each element is active, is covered by a member of the reference's loan set that witnesses a
+place containing the element's target with a kind no weaker, and is pinned wherever its
+`&mut` parent is held in a cell. A pin is a deref site of the running frame whose holder is
+that cell, or for a caller's loan, the caller's own pin (`Ext.pin`). The reference's top
+loan keeps a witness for its own place and pointee, possibly a field of the witnessed place
+(`SubAt`). Deref sites never act as witnesses, only as pins. That keeps `SiteWit` as it is
+and lets a moved or overwritten holder end its sites' pins without touching anyone's
+witnesses. Two consequences follow for the invariant. The memory records which cell holds
+each `&mut` loan, and only one does (`RefInv`). A value in flight that carries `&mut` loans
+must not be the parent of an edge in a chain some local or caller holds (`Unpinned`), so
+storing it cannot leave a chain element unpinned. The checker already gives both: moving
+a holder conflicts with its deref sites, and the kill rule drops deref sites when the
+holder is overwritten. The analysis found no checker rule to change.
+
+## The loan checker's proof typed by loan chains (2026-12-11)
+
+The proof now types a reference by its loan chain, as the reborrow invariant entry above
+describes, and the whole proof builds again with no `sorry` and only Lean's three standard
+axioms. The fragment is unchanged at 40 of 60 function bodies: no checker rule,
+`Semantics.lean`, `Fragment.lean` or theorem statement changed. `Inv` gains `RefInv`, and
+the call boundary carries `Unpinned` both ways. `CallPre.unp` holds for the arguments, with
+the caller's live locals folded into the stack. `CallPost` (and the callee's `RetPost`)
+holds for the result after the callee's storage is freed. Freeing storage keeps a value
+unpinned because it changes no loan and no cell's contents, only liveness. A builtin
+result holds no loan at all, so it is trivially unpinned. A token step now records that no
+cell gains a reference (`TokStep.refs`). That needed `TokStep.newAlloc` to take the number
+of uninitialized cells instead of arbitrary cells, which is the only way it is used.
+Reborrows through a dereference are the next step and are what move the fragment.
+
+## Reborrows through a dereference in the loan checker's proof (2026-12-11)
+
+The proven fragment now admits a borrow of a place behind a reference a local holds
+(`x := &*r`, `x := &mut *r.f`): `rvOK` no longer requires `!p.deref`. That brings the
+fragment from 40 to 47 of the corpus's 60 function bodies. No checker rule and no
+semantics changed. The proof builds with no `sorry` and only Lean's three standard axioms.
+
+- **The new loan is a child.** `borrowPlace` takes the loan with the holder's loan `l0` as
+  parent. The access through `l0` has ended every valid loan that overlaps the target and
+  conflicts with the new one, unless it is on `l0`'s chain (`revoke_conf`). That is what
+  `LoanTree.newLoan` needs, so the memory facts hold with no "every overlapping loan is
+  shared" premise (`MemOK.newLoan_child`). The new loan is not a root, so `targets` and the
+  suspended frames' `loansNew` say nothing about it (`Frozen.newLoan_child`).
+  `newLoan_keep`, `keepFor_newLoan`, `noEdge_newLoan` and `unpinned_newLoan` now take any
+  parent older than the new loan.
+- **The new reference's chain** is the new loan over `l0`'s chain. `l0`'s chain is in force
+  for the holder's set for the reference's lifetime, and the checker puts that set into
+  the new reference's set. The new loan is covered by the holder's top witness: the target
+  is the holder's target or a field of it (`SubAt.deref`), and a `&mut` reborrow goes
+  through a `&mut` holder, which the checker's existing refusal of `&mut *r` for a shared
+  `r` gives (now part of `checkAssign_borrow`). When `l0` is `&mut`, the only cell holding
+  it is the holder (`RefInv`), and the reborrow site is the pin there.
+- **The holder read spares every chain.** The checker checks the access against the
+  locals live after the assignment, which need not include the holder (`r = &mut *r`, or a
+  holder that dies here). The proof no longer needs it to: the owner's read of the cell
+  holding a reference cannot end a loan of any chain (`keep_holder_self`), because a
+  borrow site's place has a pointee type, whose fields are numbers, while the holder's
+  place has a reference type (`site_not_holder`). A symbolic witness is on a caller's
+  storage, off this frame's cells.
+- **Returning a reborrow** needed nothing new. The return check already lets a loan of a
+  holder site leave (`retLoanOK`), and `RetPost` types the result with the callee's sites
+  filtered to witnesses (`canWit`): a reborrow site witnesses nothing and its pins are on
+  freed storage.
+
+Still outside: references to references (pointees with lifetime arguments) and the token
+operations that create a loan (`borrow`, `borrow_mut`, `init`, `take`).
+
+## Token intervals and heap cells in the loan checker's proof (2026-12-11)
+
+The token invariant of the loan checker's proof (`witchyc/borrowck`) now says what the
+token operations that create a loan (`borrow`, `borrow_mut`, `init`, `take`) will need.
+No checker rule, semantics or fragment changed: still 47 of 60 corpus bodies. The proof
+builds with no `sorry` and only Lean's three standard axioms.
+
+- **`TokInv` is `TokBase` plus two fields.** The old five fields are `TokBase`, which the
+  single-token steps (`killTok`, `newTok`, `freeAlloc`, `newAlloc`) still preserve one at a
+  time. The new fields do not hold between those steps (killing the `AllocationToken`
+  before the range in `from_parts` breaks them), so each token operation proves them for
+  its result as a whole.
+- **`Ivl`: the parts' intervals.** Every live `PointsTo` or `PointsToRange` has
+  `lo ≤ hi`; two on one allocation are disjoint or one is empty; a nonempty one has the
+  allocation's live `AllocationToken` with `hi` at or above its own. Empty ranges are
+  allowed to overlap anything, because splitting at zero gives two that both start at
+  zero. Each operation is proved through `Room tk aid lo hi` (cells free of every live part
+  and inside the `AllocationToken` when nonempty): a consumed part leaves room for its
+  cells (`TokInv.room`), room is closed under sub-intervals and under joining adjacent
+  room, and a new part in room keeps `Ivl` (`Ivl.newPart'`). `from_parts` and `release`
+  use `only_whole_range` (with the `AllocationToken` and a range covering it all, no other
+  part is nonempty), and `free` and `into_parts` use `noPart_owner`.
+- **`HeapCells`: the heap holds numbers.** A live allocation that is not frame storage
+  holds only numbers and uninitialized cells. `take` returns such a cell as an `int`, and
+  `borrow` reads one, so this is what types them. Frame storage that is freed stops
+  being live, so the field survives returns and `end`.
+- **The loan side is designed, not built.** The loan that `borrow` takes is on the heap
+  cell with the token cell's loan as parent: the first edge whose child is not inside its
+  parent. The plan (in the session notes) generalises "root" to "anchor" (a root or such a
+  heap edge), keeps every parent of a heap edge on a chain of ordinary edges, so a chain
+  has at most one heap edge, and types a heap anchor from the token in its parent's cell.
+
+## Heap edges in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) takes the first two steps towards `borrow`,
+`borrow_mut`, `init` and `take`. No checker rule or semantics changed and no rule was
+found unsound; the fragment still covers 47 of 60 corpus bodies, because those four
+operations are still outside it. The proof builds with no `sorry` and only Lean's three
+standard axioms.
+
+- **`PointsTo` is a pointee.** `ptOK` admits `.base .pt`, so `&pt` and `&mut pt` (the
+  argument the four operations take) are in the fragment. A place of that type holds a
+  token (`PtVal` of `.base .pt` is a token). The checker already refuses copying a token
+  (`isCopy`) and writing a place whose type holds one (`hasTok`), and the proof now uses
+  both: `checkWrite_deref` returns the `hasTok` refusal, and the copy and write cases
+  conclude that their pointee is not `pt` (`ne_pt_of_copy`, `ne_pt_of_noTok`), so the
+  value moved is still a number.
+- **A heap edge in the loan forest.** `ParentOK` lets a child sit on another allocation
+  than its parent when the parent's chain has only edges that stay inside their parents
+  (`Pure`). So a chain crosses at most one heap edge. `chain_within'` gives, for a loan
+  on a chain, either containment or the heap edge between them; `chain_within` keeps the
+  old statement for a pure chain; `chain_anchor` finds the lowest anchor (a root or a
+  heap edge's child). `revokes_via_edge` keeps its statement: an access inside the
+  parent's target cannot reach a loan below a heap edge, because the two are on
+  different allocations. The owner's access spares a valid chain when it spares every
+  anchor (`spared_of_root` over `Anchor`).
+- **Scaffolding, on purpose.** `LoanTree.inside` says that no edge is a heap edge yet;
+  `LoanTree.pure` derives `Pure` from it for the two places that still locate a target
+  through the root (`ref_target`, the write through a reference). The next step deletes
+  the field and types a heap anchor: the build then fails exactly where a heap edge must
+  be handled.
+
+## Typing heap references in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) takes the third step towards `borrow`,
+`borrow_mut`, `init` and `take`. No checker rule or semantics changed and no rule was
+found unsound; the fragment still covers 47 of 60 corpus bodies. The proof builds with
+no `sorry` and only Lean's three standard axioms.
+
+- **The scaffolding is gone.** `LoanTree.inside` and `LoanTree.pure` are deleted; every
+  place that located a target through a root now also handles an anchor that is a heap
+  edge's child.
+- **A loan below a heap edge needs no borrow site.** `ElOK`'s cover is `CovW ∨ ¬ Pure`.
+  The planned separate predicate for heap edges was dropped: a reborrow below a heap
+  edge is also below it, and `¬ Pure` says exactly that.
+- **A heap top.** A reference's top is `TopWit ∨ HeapTop`: a number on the heap, at a
+  whole cell, reached through an impure chain. `ref_target` gains that case, and the
+  write through a reference splits on it (`TokInv.setCell_heap`, `HeapInv.write_int`).
+- **Two invariants.** `HeapAid` (in `MemOK`): a heap edge's child is not on the frames'
+  allocations, so frame accesses spare it. `HeapInv` (in `Inv`): a valid heap edge's
+  parent, while live, holds a live `PointsTo` whose interval's first cell is the child's
+  address, and that cell holds a number. `Ivl.pt` (a `PointsTo` is nonempty) supports
+  it. Every step, call and return keeps both.
+
+## The heap operations in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) now covers `borrow`, `borrow_mut`, `init`
+and `take`, so every token operation is in the fragment. No checker rule or semantics
+changed and no rule was found unsound; the fragment covers 52 of 60 corpus bodies (the
+eight left take references to references). The proof builds with no `sorry` and only
+Lean's three standard axioms.
+
+- **Why the invariant grew.** The second access of each operation (to the heap cell,
+  through the reference's loan `l0`) could, as far as the loan forest alone says, end a
+  valid loan on that cell whose heap edge leaves a `&mut` loan strictly above `l0` on the
+  token's cell: a shared `borrow` through a reborrow of the token after a `borrow_mut`
+  took its edge. Nothing physical excluded it, so two facts now do. `LoanTree.heap`: a
+  `&mut` loan with a valid heap edge below it (`HeapKid`) has no other valid descendant
+  on its own target; `borrow_mut`'s first access ended them. `RefInv.heap`: a held `&mut`
+  loan has no heap edge below it, because `borrow_mut` consumes the reference it takes
+  its edge through (values in flight carry the same fact in `Unpinned.heap`).
+- **Tokens in frames are alive.** `HomeOK` now says that a token in a frame's cell is
+  alive, so an operation reading the token through a reference never meets a dead token.
+  Killing a token requires that no frame cell holds it, which the operations that kill
+  tokens already had (the token is in flight).
+- **One access lemma for all four.** `Inv.heapop` keeps the invariant across both
+  accesses; `heap_access` adds the use of the reference (`permCell`). `init` and `take`
+  then write a heap cell that no valid heap edge names: the second access ended every one
+  off `l0`'s chain, and `l0`'s chain is pure and on the token's frame cell
+  (`heap_cell_free`). `borrow` and `borrow_mut` take a heap edge from `l0`; the result's
+  chain is the new loan, covered by being impure, over `l0`'s chain, whose cover moves
+  from the argument's loan set into the result's instantiation (`contrib_sub_baseSet`,
+  `baseSet_sub_inst`).
+- **`builtinOK` is gone.** With every operation covered, the fragment test no longer
+  names token operations. The proof splits the operations that do not reach a heap cell
+  (`tokOp`) from the four that do.
+
+## References to references in the loan checker: two rules and a plan (2026-12-11)
+
+Starting the last step of the loan checker's proof (`witchyc/borrowck`), pointees that hold
+references, two checker rules changed. The proof itself is unchanged and still covers the
+fragment without references to references (52 of the corpus's 62 bodies); it builds with no
+`sorry` and only Lean's three standard axioms.
+
+- **A borrow may not reach a loan on its own place.** `s.f = &s.g` followed by
+  `r = &mut s`, with `s` not used again, was accepted: the only live holder of the loan on
+  `s.g` was `r`, through its pointee's set, and the access check skips the local being
+  assigned. A write to `(*r).g` then ended the loan and `*(*r).f` used it (a run reached
+  `revoked`). A borrow now refuses when a loan in the borrowed place's sets for the
+  pointee's lifetimes conflicts with the borrow itself. Rust refuses the same program,
+  since the loan's lifetime appears in `r`'s type. Corpus case `reach_self`; the shared
+  version, `reach_self_shared`, stays accepted.
+- **Equal sets at invariant positions of a write through `&mut`.** A write through `&mut`
+  checked only that the value's sets are subsets of the place's. At a position invariant
+  in the written place's type (a stored `&mut`'s pointee) it now needs equal sets, as a
+  field write already did and as Rust's subtyping does. No program was found that the
+  old rule accepted and this one refuses: the sets the checker keeps at invariant slots
+  are exact, and a stored `&mut`'s own site must already be in the place's set, which
+  blocks re-taking it. The proof needs the equality all the same: after storing `w`
+  through `h` into `z`, `z`'s set for `w`'s pointee must be no larger than what `w`'s
+  target records, and only equality carries that through `h`.
+- **The plan for the proof** (recorded in the session notes): compare pointees up to
+  erasure in witnesses; type the targets of a live holder's references deeply (everything
+  reachable through them, under the holder's own sets, since a pointee's lifetimes are
+  already in the holder's lifetime space); and keep, for each live holder's `&mut` to a
+  live local, the holder's pointee sets included in the local's (equal at the local's
+  invariant slots), across frames through the callers' meanings of symbolic loans. The
+  join rule, the field-write rule and the call rule are exactly what keeps that equality.
+
+## Records holding references behind references in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) now covers references to records and sums
+whose fields are references, with any lifetime arguments: borrowing such a place, reborrowing
+through a reference to it, and copying or writing its number fields through the reference.
+58 of the corpus's 63 bodies are in the fragment, up from 52 of 62. It builds with no `sorry`
+and only Lean's three standard axioms.
+
+- **Contents behind a reference are typed by their owner only.** A target's value is
+  described by its shape (`PtVal`: numbers where the fields are numbers, references where
+  they are references), and a holder's witness compares pointees up to lifetimes
+  (`SubAt`, `TopLoc`): a site's pointee is in its root's lifetimes, a reference's in its
+  holder's. So the fragment still keeps out a copy or a write, through a reference, of a
+  place whose type holds a reference (`flatOK`). Those need the deep typing and the
+  inclusion of a holder's pointee sets in the owner's from the plan of the previous entry;
+  the five corpus bodies left out (`put`, `put_other`, `join_two`, `reach_self`,
+  `reach_self_shared`) are exactly those.
+- **A reborrow checks its holder's own loans.** `&*s.f` reads `s.f`. The access check covers
+  the locals live afterwards; the proof needs the read to spare `s`'s own chains as well,
+  which before followed from no loan ever lying on a cell that holds a reference. A
+  reborrow now also refuses when a loan in `s`'s own sets on a place of a local (not behind
+  a reference) conflicts with a read of `s.f`. No program was found that it refuses: such
+  a loan would have to be stored into `s` past the write check, which counts the stored
+  value's holders as live. Loans behind the reference are left out of the check, so a
+  record that stores a reborrow through one of its fields and reborrows through that field
+  again stays accepted (`reborrow_own`).
+
+## Invariant result positions in the loan checker (2026-12-11)
+
+The loan checker's model (`witchyc/borrowck`) let a returned value carry, at each result
+position, any lifetime the position's lifetime allowed: the lifetime itself or one that
+outlives it. At a position behind `&mut` (invariant) that is unsound. With
+`widen<'r, 'c: 'b, 'b>(x: &'r mut Slot<'c>, y: &'b i32) -> &'r mut Slot<'b>` returning `x`, a
+caller can write a borrow of `b` through the result into a slot whose own set records only
+the caller's `'c` loans, then overwrite `b` while the slot still reads it. Rust refuses
+`widen`, since `&mut T` is invariant in `T`.
+
+- **Decision:** at an invariant result position with lifetime `'a`, a return requires the
+  returned set to contain `'a` and to hold nothing else but loans taken through a reference
+  a local held. The proof needs the first half as well: what the caller instantiates `'a`
+  with must equal, not only include, what the returned position borrows.
+- **Also:** after a match binder is written, the matched value's remaining sets drop the
+  loans taken through the binder's old value, as every holder's sets already did.
+- **Evidence:** `return-widen.core` (the probe refused at `widen`, and the same caller
+  refused at the call when the signature has one lifetime). No other corpus verdict changed.
+- **Proof:** `CallPre` now carries the suspended frames' `InvW` and each argument's `ValW` at
+  the callee's own loans, and `CallPost` and a return hand them back for the result. The
+  proven fragment also requires a lifetime behind `&mut` in a result to be behind `&mut` in
+  some parameter (`sigOK`): the caller then instantiates it with exactly the `&mut`
+  argument's set, which is what a returned `&mut` may be written through. No accepted corpus
+  body is left out by it; `widen` is. 59 of the corpus's 66 bodies are in the fragment.
+
+## Writing references through `&mut` in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) left out every write, through a
+reference, of a place whose type holds a reference (`flatOK`). `put` in `invariance.core`,
+which stores a shared reference into a `Slot` through a `&mut Slot`, was outside it.
+
+- **Decision:** the proof covers a write through a `&mut` of a value whose loans are all
+  shared: a place of a copyable type, or of a type without references. The value is typed
+  in the holder's sets by the write check's inclusion rule, and moved into the target
+  local's sets by the holder's `ValW` (the `&mut` inclusion invariant). Writing a `&mut`
+  through a `&mut` stays outside the fragment (`wrOK`): the moved loan would gain a holder
+  in another frame's storage.
+- **Evidence:** `put`, `put_other`, `join_two` (`invariance.core`) and `attack`
+  (`return-widen.core`) are now in the fragment: 63 of the corpus's 66 bodies. No checker
+  rule changed and no verdict changed.
+- **Proof:** a write may now add a holder of a shared loan (`OnlyAt` admits new `RefAt`s of
+  shared loans; a value's typing depends only on the holders of `&mut` loans). The
+  remaining fragment conditions are `flatOK` for copies, `wrOK`, and `sigOK`.
+
+## Results behind `&mut` in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) required a lifetime behind `&mut`
+in a result to be behind `&mut` in some parameter (`sigOK`), so that the caller instantiated
+it with exactly the `&mut` argument's set. `widen` (`return-widen.core`), whose body the
+checker refuses, was outside the fragment because of its signature.
+
+- **Decision:** the proof drops the condition instead of turning it into a checker rule. The
+  Witchy compiler accepts signatures it would refuse (`mutual` in the ownership fixture
+  `lifetimes/invariant-result-equal.wy`, which the compiler builds, returns `&'r mut Slot1<&'b U64>` from a parameter
+  `&'r mut Slot1<&'c U64>` with `'b: 'c, 'c: 'b`), and Rust accepts such signatures too, so
+  it is not a language restriction. A callee's loan `'i` now stands for everything the caller
+  instantiates `'i` with, not only its own arguments' contributions, so a returned `&mut`
+  position is typed by the caller's set for it whatever the parameters hold.
+- **Also:** the fragment now requires every outlives bound to name a lifetime parameter. It
+  is well-formedness of the same kind as the types' (the parser already refuses an unknown
+  lifetime), and it makes `'a: 'b` transitive as the checker computes it (`upClosure`
+  iterates a fixed number of rounds).
+- **Evidence:** `widen` is now in the fragment: 64 of the corpus's 66 bodies. No checker rule
+  changed and no verdict changed. The remaining fragment conditions are `flatOK` for copies
+  and `wrOK`.
+
+## References read through references in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) refused, as a fragment condition,
+any copy through a reference of a place whose type holds a reference (`flatOK`): what lies
+behind a reference was typed only by its owner. `reach_self` and `reach_self_shared`
+(`self-borrow.core`), which copy a `&int` through a reference, were outside the fragment.
+
+- **Decision:** the invariant now types what a holder's references point at in the holder's
+  own sets, one level deep ((A), `TgtOK`), and relates each `&mut` to a record or sum with
+  the live `&mut` holders above it on its loan chain ((B), `InvB`), so a write through the
+  lower one keeps the upper one's (A). `flatOK` becomes: a place copied through a reference
+  holds only references to places holding no reference (`Ty.refsFlat`). One level suffices
+  for the corpus; (A) at every depth would need reachability through targets for recursive
+  records and is not attempted.
+- **Rejected:** tying (A) to the target local's abstract sets. A join can grow a target's
+  covariant slot on one path while the holder's invariant slot stays put (accepted
+  `join_cov`), so the target-centric form is not preserved at joins. The holder-centric form
+  only needs the holder's sets, which joins only grow. Tightening `wrOK` to "no reference is
+  written through a reference" instead of building (B) would have dropped four bodies
+  (`put`, `put_other`, `join_two`, `attack`).
+- **Evidence:** all 66 of the corpus's bodies are in the fragment. No checker rule changed
+  and no verdict changed. `CallPre` gains the suspended frames' `InvB` and each argument's
+  `ValB` (`b`, `vb`); `soundness_run` discharges them for number arguments. The remaining
+  fragment conditions are `flatOK` for deep copies and `wrOK`.
+
+## The loan checker's proof assumes only the checker's verdict and the pointee kinds (2026-12-11)
+
+The soundness theorem of the loan checker's model (`witchyc/borrowck`) took a fragment
+condition (`inFragment`) beside the checker's verdict. Most of it was well-formedness a
+lowering always produces; two parts (`flatOK`, `wrOK`) were shapes outside the proof.
+
+- **Decision:** the checker checks well-formedness before the forward pass (`fnWF`,
+  `checkProgram`): declared records, lifetime variables of the declaration, outlives bounds
+  on parameters, parameters as the first locals, existing locals, distinct borrow sites, and
+  the token operations' records first. It refuses a copy through a reference of a place
+  holding a reference to a value that holds a reference (`flatOK`), and a write through a
+  reference of a place whose type holds a `&mut` (`wrOK`). The theorem's hypothesis is
+  `checkProgram P = .ok ()` and `inFragment P`, which now only restricts pointee kinds: a
+  reference points at a number, a `PointsTo`, or a record or sum of numbers and references.
+- **Evidence for the two refusals:** the Witchy compiler refuses every program that has
+  them. A copy that breaks `flatOK` needs a record field holding a reference to a value
+  that holds a reference; `witchyc` refuses `Slot1<&'b Holder<'b>>` and
+  `type Outer<'a>: h: &'a Holder<'a>` with W0403 (`a reference points at a storable value,
+  not at a value that holds a reference: a record field cannot hold a reference to a
+  view`). A write that breaks `wrOK` writes a value holding a `&mut` through a reference to
+  a value that holds it; `witchyc` refuses `(*s).r = y` and `*s = MH(y)` with
+  `type MH<'z>: r: &'z mut U64` (W0401, `through a \`&mut\` to a value that holds a
+  reference, only its fields that hold none are changed`), and a `&mut` in a generic
+  container with W0403. Rust accepts both shapes; the compiler is stricter, so the model
+  follows it.
+- **Rejected:** proving `flatOK` and `wrOK` away. (A) at every depth needs reachability
+  through targets for recursive records, and a `&mut` stored through a `&mut` gains a holder
+  in another frame's local; neither is needed for a program the compiler accepts.
+  Refusing the pointee kinds outside `ptOK` was rejected too: the compiler forms
+  `&Vec<U64>`, so that stays a fragment condition until the proof types addresses and
+  whole-allocation tokens behind references.
+- **Corpus:** no verdict changed; `tests/well-formed.core` adds one refusal of each.
+
+## Equal lifetimes at invariant result positions in the loan checker (2026-12-11)
+
+The return rule required a position behind `&mut` in the result with lifetime `'a` to
+borrow exactly `'a`. `mutual` returns `&'r mut Slot1<&'c U64>` as `&'r mut Slot1<&'b U64>`
+with `'b: 'c` and `'c: 'b`; Rust and `witchyc` accept it, the model refused it.
+
+- **Decision:** at such a position the returned set may hold, instead of `'a`, any lifetime
+  equal to it (each outlives the other, by `upClosure`), and nothing else of the caller's
+  (`sameLt`, `retInvOK`). The proof gives the meanings of the lifetime parameters the
+  outlives bounds (`ExtOutl`, in `CallPre` and the running invariant): a call's meanings
+  satisfy them because `instOK` puts every outliving lifetime's set inside the outlived
+  one's (`inst_sub_inst`). Equal lifetimes then have equal meanings, so the returned
+  `&mut` leaves witness exactly the result lifetime's own loan (`ret_W`, `ret_B`).
+- **Evidence:** `mutual.core` (accepted, with a caller that writes through the result and
+  one that writes another loan through it, refused at the write); `witchyc` builds and runs
+  the Witchy translation. `one_way`, with only `'c: 'b`, stays refused, as `widen` in
+  `return-widen.core`.
+
+## The loan checker's proof assumes only the checker's verdict (2026-12-11)
+
+The soundness theorem of the loan checker's model (`witchyc/borrowck`) still took
+`inFragment P`, which kept references to addresses, `PointsToRange`, `AllocationToken` and
+`Allocation`, and to records holding them, outside the proof. The compiler forms such
+references (`&Vec<U64>`).
+
+- **Decision:** the fragment condition and `Fragment.lean` are deleted. The theorem is
+  `soundness (P) (hcheck : checkProgram P = .ok ())`. The shape of a value behind a
+  reference (`PtVal`, `BShape`) covers every base type: a number, an address, or some token.
+  The witnesses (`Wit`, `SiteWit`) and the memory invariant no longer carry `ptOK`.
+- **Decision:** a record behind a reference is typed by `TgtVal`, not by the full value
+  typing: every field is typed for its type, except that a field holding a token is only
+  some token, of no known kind and not known to be alive. Reason: the checker never copies
+  a token out through a reference nor writes one through it (`isCopy`, `hasTok`), so a
+  token's kind is never read there; a token reborrowed through a reference is checked by
+  the token operation that uses it, and a mismatch only makes a run stuck, never bad.
+  Tracking the kinds would need the token table inside (A) and every token step to keep it.
+- **Decision:** a copy or write through a reference is typed by `hasTok`, not by the field
+  being a number. A number or an address written through a `&mut` replaces a value of the
+  same kind (`NumLV`).
+- **Rejected:** keeping `inFragment` until the token kinds behind references are tracked.
+  No checker rule depends on them, so nothing would be gained.
+- **Corpus:** no verdict changed. `tests/vec-ref.core` adds a `Vec` record (an address, a
+  `PointsToRange`, an `AllocationToken`, a length) used through shared and `&mut`
+  references: read, written, reborrowed and passed to calls, and refusals for copying a
+  token out, writing a token in, writing through a shared reference, giving the tokens back
+  while a reference is used, and using the vector while a `&mut` from it is used.
+
+## The compiler's loan verdicts compared with the reference model (2026-12-11)
+
+OWNERSHIP-DESIGN §9 and §11 ask that the Lean model (`witchyc/borrowck`) and the compiler
+agree on every fixture and review probe from stage P3 on. Until now the model had its own
+corpus only.
+
+- **Decision:** `witchyc emit-core FILE` writes each function of the program's own files
+  (not the standard library's) in the model's core language, with the compiler's verdict,
+  or says why it is outside the model by one of a fixed list of reasons; it never writes an
+  approximate translation. It reads each body as the checker read it: `check_bodies`
+  records the body and the verdict only while `emit-core` runs (one thread-local test per
+  function otherwise), and with it on every function is checked, past the twenty a build
+  reports. `tools/core-compare.py` runs it and the model's checker on every program and
+  sorts each function into agreement, disagreement, outside (by reason) or not checked.
+  `t/test borrowck`, and `t/test` when Lean is installed, runs the model's tests and proof
+  check and the comparison on every fixture, failing on a disagreement that
+  `borrowck/compare-allowlist.txt` does not justify.
+- **Decision:** a type parameter in a generic body is a shared reference with a lifetime of
+  its own (`(& g0_0 int)`), as the compiler reads it; `&T`, a bound that ties lifetimes
+  (a function type, a trait with type arguments or a lifetime, a brand) and a container
+  whose type argument no field holds (`Vec<T>`) stay outside.
+- **Decision:** a compiler refusal that is not about loans (types, visibility, proofs,
+  sealed types, the disposal rules for a value with no name) is matched by its message and
+  counted outside, not as a disagreement; any other refusal is a loan refusal, so a new
+  kind shows up as a disagreement.
+- **Rejected:** translating constructs the core lacks (a record inside a record, a
+  reference to a reference, arrays, `for` loops, compiler memory operations) by a nearby
+  core form. A wrong translation would make agreement mean nothing; such functions are
+  counted outside instead.
+- **Findings:** on the fixtures, 6337 of 14492 functions are inside the model (43.7%); all
+  of them agree but nine, which the allowlist justifies. The model is stricter in two ways:
+  it keeps two places passed `&mut` at one invariant lifetime apart where the compiler joins
+  them (stage 5), and a reborrow `&(*p).x` through a shared parameter carries a loan on its
+  own site, so it cannot be written through `&mut` where Rust and the compiler take it at
+  `p`'s lifetime. The compiler is stricter by five rules each pinned by its own fixture. On
+  the review probes (60% inside) one more kind appears: a shared result covariant in a
+  lifetime the callee does not relate (`widen`, earlier entry), which the model refuses as
+  Rust does; the compiler's callers keep the argument's loans, and no probe or new witness
+  (a value read through the result, stored through `&mut`, or passed on) was accepted. No
+  compiler soundness hole was found. The other probe disagreements are the compiler being
+  stricter, by the rules above or by checking at a call what a callee may do with a type
+  argument (a `Task` made from a borrowing `K` by a trait method), which a per-function
+  model with the callee's signature does not see. Four emitter mistranslations were found
+  and fixed by the comparison: a slice of references (`&mut [&'c U64]`) was read as a slice
+  of numbers, since `carries` does not look into a slice; a `match`'s temporaries live until the `match` ends, but those of the
+  `match` a `?` or `let ... else` became end with its `let`; `let x = *call(..)`'s
+  temporaries end after the read; a call trait's `call` takes its result's elided lifetime
+  from its arguments without `self`.
+- **Cost:** none for a build: the hooks are a thread-local test per function. The
+  comparison takes about 40 s on the fixtures.
+
+## The comparison with the reference model after the merge (2026-12-11)
+
+`emit-core` and `core-compare.py` met the checker of S1–S3, variance and places given by value.
+A field naming `'self.F` is outside the model with a reason of its own (`field borrowing its
+own record`): the core has no lifetime a record owns. The `!Move` refusals and the refusal of
+a `pub sealed fn` called from outside its package are not about loans and are counted as such
+(`values that never move`, `visibility`). Two disagreements are new and allowed, both with the
+model stricter: an `Err(1)` at `Result<&'p mut Peek<'a>, U64>` (the model wants the invariant
+position to borrow exactly its lifetime, even where a variant holds no reference), and
+`mid(H(&mut w), ..)` of `H<'a>` holding `&'a mut W<'a>` (the model, as Rust, keeps `w` lent
+for all of `'a`; the compiler ends the loan at the call, sound because a `&mut` is never
+stored after its record is built). `invariant-join.refused.wy`'s `put` is accepted by both now
+that writes through `&mut` into values holding references are checked, and left the allowlist.
+
+## Deep copies through references in the loan checker (2026-12-11)
+
+The checker refused a copy through a reference of a place holding a reference to a value that
+holds a reference (`flatOK`, `Ty.refsFlat`), because invariant (A) typed only the first level
+behind a holder's reference. `witchyc` at cbe1a62f accepts the shape: a record
+`Outer<'a, 'b>` with `h: &'a Holder<'b>` read through `&Outer` and then through the copied
+`&Holder` builds and runs, and so does a record holding `&Item<'b>` for a sum `Item` with a
+reference variant. Rust accepts both.
+
+- **Decision:** `flatOK` is deleted; the copy is accepted. (A) holds at every depth
+  (`DeepOK`): every node reached from a holder's target through active shared references
+  (`Below`, `ShrHop`) holds a value of its pointee type in the holder's sets at the node's
+  lifetime arguments. Reachability covers records that reach themselves; no depth bound.
+  `TgtLoan` (a loan a holder's target reaches) follows the same reach (`LoanBelow`).
+- **Reason the proof closes:** below the first hop every reference is shared. A write
+  through a `&mut` revokes every shared loan overlapping what it writes and the `&mut`'s
+  chain holds only `&mut` loans, so no node below the first hop changes under a holder
+  (`hshK` in `WriteDeref`); the first level is kept as before by (B). A heap cell holds no
+  record, so a write to one changes no node. A copied value's references are shared, so
+  their reach is the holder's, one hop down (`TgtOK.of_below`).
+- **Kept:** `wrOK`. `witchyc` at cbe1a62f refuses a write of a `&mut` through a `&mut` to a
+  value that holds it (W0401, for `(*v).f = x` and `*v = M(x)`), so the model and the
+  compiler still agree; Rust accepts it. Proving it away needs holder uniqueness for a
+  `&mut` stored through a `&mut` into another frame's local.
+- **Corpus:** `tests/deep-refs.core` accepts a copy two references deep and through a
+  reference to a record holding a reference to a sum, and runs both; it refuses writing the
+  number at the bottom or replacing the middle record while the deep copy is used, and
+  writing the number while the reference matched out of the sum is used. `witchyc` at
+  cbe1a62f gives the same verdicts (W0401 for the three refusals). `deep` leaves
+  `tests/well-formed.core`.
+
+## Opaque returns meet lifetimes (2026-12-11)
+
+`main`'s opaque returns (`-> impl Trait`) said what the hidden value borrows with `borrows from`,
+which the lifetimes work removed. They now say it as Rust does, with lifetimes:
+
+- **Decision:** a lifetime is a bound of the opaque type (`impl Read + 'a`, `'_` elided as
+  any result is), and one written in a bound's arguments or bindings (`impl Iterator<Item =
+  &'a U64>`) counts too. `lifetimes::read` reads the result as a record holding a `&'x ()` for
+  each such lifetime, each bound's arguments, and a value of each of the function's type
+  parameters: so the result has one position, the set those name. Each `return` is held to
+  it (`returned_sources`, as for any result), and a caller keeps the arguments at it lent.
+- **Decision:** every type parameter is captured, a lifetime only where named: Rust's rule
+  before the 2024 edition for lifetimes, and its rule in every edition for type parameters.
+  Capturing every lifetime would keep `scratch` lent in `opaque-borrowed.wy`, which `main`'s
+  fixture frees; `use<..>` to narrow is not needed while nothing is captured unasked.
+- **Decision:** the hidden type is not `!Move`: the caller's opaque value is an ordinary
+  record that moves, and a `!Move` value inside it would move with it.
+- **Rejected:** keeping `borrows from` for opaque returns alone (no deprecation; one way to
+  say what a result borrows).
+- **Left as found:** a hidden value that holds a `&mut` is refused where a trait method is
+  called on it ("a `&mut` reference, or a value that holds one, is not a type argument"), as a
+  type argument holding one is anywhere.
+
+## Places read by variance at impls and function-type bounds; `'static` exchange commands (review of variance, 2026-12-11)
+
+**An impl's places are its invariant parameters, not only its `&mut` ones.** Conformance of a
+trait method (`lifetimes::conforms`) compared what may be written into each parameter only
+where the parameter was `&mut`. A `&self` that reaches a value changed through `&` (a
+`GhostCell`, a `Shared`) or a `self` given by value that holds such a place is a place too, as
+the previous entry reads calls: an impl writing `x: &'a U64` into its cell, for a trait whose
+`x` is each call's, let a generic caller hand it a reference to its own local. Every parameter
+in `Reading::invariant` is compared now, except one invariant only through a type parameter
+(`generic_only`: the body writes there only values its caller gave). The same holds where a
+value is given for a function-type bound (`ties_given`): every invariant parameter of its
+`call`, the value itself included. Where the value itself would keep an argument the bound
+leaves each call's, it is refused as Rust does ("implementation is not general enough").
+Witnesses: `references/variance-call-impl-cell.refused.wy`, `variance-call-impl-sugar`,
+`variance-trait-shared-self`, `variance-trait-by-value-self`, `variance-trait-shared-update`.
+
+**`Exchange<C, R>` and `Port<C, R>` take `'static` commands and replies.** The desk passes a
+command to another task through a word and a raw pointer, which no loan follows, so a command
+that borrowed a task's local was read by the server after the task freed it (a printed freed
+value). Their impls say `C: 'static, R: 'static`, as Rust's channels to spawned tasks do; no
+fixture or library caller passes one that borrows
+(`task-exchange/borrowed-command.refused.wy`).
+
+**Left as found.** A `gen fn` that hands its own `&'a Shared<O<'a>>` and `&'a V<'a>` to a
+function writing one into the other is refused in its step: the generator's record has one
+lifetime for all it holds, so the step cannot tell that both are `'a` and holds the write to
+its caller's place. Telling them apart needs a lifetime per field in the record.
+
+## Compile time of the ownership work: reading declarations once (2026-12-11)
+
+Measured by instructions retired (`/usr/bin/time -l`, steady under load, which wall time on a
+shared machine was not), the ownership branch cost more outside function bodies than in
+them: the check before the bodies (`declarations`, the lifetimes of each signature, the
+types' variance) grew from about 5.7 ms on `examples/http/users.wy` before the ownership work
+to 10.6 ms. Three readings were done more than once and are now done once, with every
+verdict, diagnostic and output unchanged (the fixture corpus and the review probes compared
+byte for byte):
+
+- **The records changed through `&`** (`semantic_types::changed_through_shared`) were read
+  by `Types::new` and again by `Shapes::of` for variance. `Types` keeps them
+  (`interior_names`) and `Shapes::of` takes them.
+- **Variance** is a fixed point over every type; a type with no lifetime and no type
+  parameter has none to read, and each other type's parts are written out once, not on every
+  round.
+- **A type parameter's name** was checked against every declaration of the program for each
+  type parameter of each function (is it a function or a sum variant of the same file?). The
+  file's function and variant names are gathered once, at the first generic function.
+
+`lifetimes::read_once` no longer works out each bound's family of type parameters where no
+parameter names a type parameter: nothing reads the families then.
+
+Left as measured: the library's own growth (the scheduler's `Waiter`, disposed in place,
+and its new functions) is code the checker reads in every program that imports it, and the
+remaining cost is spread over the ownership checks themselves, none of them above a fraction
+of a percent in a profile.
+
+**The rewrites before checking move statements instead of copying them** (2026-12-11, later
+the same day). The walk that places scope-end disposals and expands `using` blocks
+(`using::parameters`) took each block by reference and copied every statement it passed on,
+at every depth; the `?` and refutable-`let` rewrite (`early_exit::rewrite`) copied the rest of
+the block at each exit it took out, and was run again on each success arm, so a function with
+many `?`s had its tail copied once per `?`; the counting-`for` rewrite copied the loop body.
+Each now has a form that takes the block by value (`Walk::block`, `usings`, `within`,
+`early_exit::rewrite_owned`, `iteration::rewrite_owned`) and moves what it does not change; the
+forms that take a reference, for blocks the checker reads in place, copy only when there is
+something to rewrite. The rewritten bodies are the same.
+- **`lifetimes::read`**, measured by reading every signature again a hundred times: about
+  1.8% of the instructions of a build (`examples/echo/tasks.wy`, `users.wy`, `compose.wy`).
+  A signature the quick test passes (two in three) costs about 6,000 instructions; the others
+  about 55,000, spread over many small collections, none of them a fifth of it. Taken out
+  without changing a reading: a reference's referent is walked onto the end of its holder's
+  lists, not into lists of its own; a type parameter's set is looked up without formatting
+  its `#T` key; the fixed point over outlives edges and `reaches` copy no sets or names; a
+  result's nesting is not copied at each level; the quick reading asks once which parameter names
+  which type parameter. The slow reading is 13% cheaper. Interning its lifetimes was not done:
+  the rest of the cost is not in comparing or copying names.
+- **Checked:** every fixture's verdict and output, every review probe's verdict, and every
+  reading of every signature in the 3607 corpus programs and 3441 review probes (each
+  `Reading` printed and compared) are unchanged, byte for byte.
+- **Measured** (instructions retired, the fixture and example corpus of 2873 programs that
+  exist in both trees): against the first ownership stage (L0) the branch was +3.19% (built
+  +2.49%, refused +4.29%) and is +1.12% (built +0.59%, refused +1.95%); against the commit
+  before this change, -2.05% over 3607 programs. Against L0: `users.wy` -2.17%, `library-2`
+  -5.76%, `compose.wy` +1.09%, `shapes.wy` +2.07% (a small program: most of it is reading the
+  library's declarations).
+- **Refused programs** cost relatively more because the check is a larger part of a build that
+  stops there, not because a refusal does work again. The eight refused fixtures that cost
+  55-120% more than at L0 are ones whose source (seven) or refusal (one) changed since, and
+  are refused later in the build than L0 refused them (in a body, after the library's bodies
+  are checked, or after parsing).
+
+## `!Move` inside sums and arrays; `'self` fields at invariant positions; holders bound by patterns (review of the integration, 2026-12-11)
+
+**A `!Move` value is never a sum's payload or an array's element.** `immovable_type`
+recognised a `!Move` record and a `?Move` type parameter, and the refusals of moving, copying
+and storing one asked only that. A declared sum holding one (`type S: A(Waiter)`) and an array
+of them (`[Node; 2]`) moved freely: the scheduler followed a linked `Waiter` into a dead frame
+(`m19`, `m26`), and a pinned node's address changed (`m06`, `m13`, `m14`, `m16`, `m22` to
+`m25`). A declared sum now refuses a variant whose payload is `!Move` where its type is made,
+as a built-in sum (`Result`, `Option`), a tuple and an anonymous record already did, and as a
+record that does not say `impl !Move` does; an array refuses a `!Move` element. A sum's value
+moves as a whole, its payload moves in when it is made and out when it is matched by value,
+and an array's elements are copied in and out, so neither can hold a value made in its place.
+`immovable_type` reads a sum's arms too, so a generic sum at a `?Move` parameter is caught where
+it is matched or moved.
+- **Rejected:** `impl !Move for` a sum. It would need a sum made in its place (a variant
+  constructor built in the caller's place, as `return Node(...)` is), matching by reference
+  only, and a disposal that takes the payload apart in place; nothing in the library needs it.
+  A `Box<Waiter>` in a variant is the way to hold one.
+- **Found on the way:** after the library's recursive types settled their properties to a
+  fixed point (`settle_properties`), every record's properties were read again from its fields,
+  which forgot `impl !Move`: a `!Move` record of numbers became copied, and `let b = n` moved it
+  in any program that imports `vec`, `ghost` or `arena`. The fixed point keeps a `!Move` record
+  uncopied (`immovable/moved-with-library.refused.wy`). One correct program is refused by this:
+  `let n = if c: Node(0, 1) else: Node(0, 2)` (`m04`) moves the `if`'s value into `n`
+  (`immovable/if-value.refused.wy`); a function that returns `Node(...)` is the way.
+- Witnesses: `immovable/in-sum`, `waiter-in-sum`, `array-moved`, `array-in-option`,
+  `moved-with-library`, `if-value` (all `.refused.wy`).
+
+**A `'self.field` lifetime is never at an invariant position.** `type R: text: String; slot:
+Shared<Slot<'self.text>>` let `rr.slot.update(Setter(local.deref()))` store a reference to a
+short-lived local where the field claims `'self.text` (`v05`, `v07`, `v09` to `v11`, `v38`,
+`v41`, `v42`). A `'self` record's dependents carry no loans of the caller's (they are "the
+record's own"), so nothing joined the written loan to the record. Read by variance (the
+previous entries), a dependent field whose type places `'self.F` at an invariant position
+(inside a `Shared`, `GhostCell`, `Arena`, `Cell`, a program's record holding one, or behind
+`&mut`) is refused where the type is read (`lifetimes::read_types`).
+- **Rejected for now:** the exact rule, that a value written there must borrow only `F`'s heap
+  contents. It needs the write to know which record's `F` the place belongs to; no fixture or
+  library type wants a `'self` field that is written through `&`. Two correct probes are
+  refused by the simple rule (`v03`, `v04`: they write `'static` text there).
+- Witnesses: `self-reference/written-shared`, `written-arena`, `written-moved`,
+  `written-nested` (all `.refused.wy`).
+
+**A holder bound by a refutable pattern is a holder.** A `GhostCell` or `Shared` bound by
+`let Ok(c) = ... else`, `if let` or a `match` arm, holding only `'static` data there, had no
+entry in the loan flow's holders: the binder was given one only when the matched value
+borrowed something. A value written into it through `&` (`update`, `borrow_mut`) found no
+holder to join (`write_readers`, `join_held`), so the local it borrowed could be discarded
+while the cell was read (`v12`, `v15` to `v19`, `v27`, `v28`, `v30bc`, `v35`; pre-existing since
+the first interior-container stage). A pattern's binder whose type may carry a loan is a holder
+from the start, empty if it borrows nothing, as a `let`'s is.
+- Witnesses: `references/variance-shared-let-else`, `variance-shared-if-let`,
+  `variance-shared-match-arm`, `variance-ghost-let-else` (all `.refused.wy`); the accepted
+  control `references/variance-shared-let-else-written.wy`.
+
+**A name last used in a `match` is released once.** An arm that does not read a name whose
+last use is the match ended its loan for the arm's body (`drop_holder`, so a `?`'s failure arm
+does not keep a `using` value lent). The arms' loan changes are added together, and the holders
+after the match are the last continuing arm's: where an earlier arm dropped the name and a later
+one read it, the drop counted once in the changes and the match's end released it again, so a
+value counted free while another name still borrowed it (`v.close()` accepted with `r0` live,
+then `*r0` read the freed cell; found by generated differential testing against the Lean model,
+seeds 6226, 16208, 18447). An arm that goes on now puts such a holder back once its body is
+checked, before its loan change is read: the name is released exactly once, where the match
+ends. An arm that leaves the function is unchanged. Witness
+`borrow-order/match-arm-release.refused.wy`; control `borrow-order/match-arm-release.wy`.
+
+**Reports name an opaque result by its bounds and function** (`impl Read returned by view`,
+not `opaque result of function #248`; `traits/opaque-not-static.refused.wy`).
+- **Left as found:** an opaque result never satisfies `'static`, even where its hidden value
+  and its captured lifetimes borrow nothing (`o32`, `o33` are refused rightly, as they borrow).
+
+## Generated programs compared with the reference model (2026-12-11)
+
+OWNERSHIP-DESIGN §9 asks that CI run both checkers on generated programs as well as fixtures.
+
+- **Decision:** `tools/gen-loans.py` writes one program per seed (Python's `random.Random(seed)`,
+  so a seed names the same program everywhere) inside what `emit-core` writes: numbers, records
+  and sums of numbers and references, borrows and reborrows, field reads and writes, `if`,
+  `match`, `while` with `break`/`continue`, helpers with lifetime parameters at shared and
+  invariant positions and outlives bounds, returned references, and a `Vec<U64>` read by `cell`
+  and closed. It follows its own loans to write a program both checkers should accept, then for
+  three seeds in four makes one change at the boundary (a use after a conflicting access, a
+  lifetime swapped or a bound dropped, a write under a reborrow, a block's local kept past the
+  block, a `Vec` closed under a reference, two statements swapped). `main` is accepted by both
+  on 44% of seeds and refused by both on 52%.
+- **Decision:** its allowlist (`borrowck/compare-gen-allowlist.txt`) names classes by the text of
+  the refusal, not programs, since seeds are many and minimised programs of one class differ.
+  A class may cover the model being stricter or the compiler being stricter, each read on
+  minimised programs; a compiler hole is never a class, only a list of seeds, and a listed seed
+  in the range run that no longer disagrees fails the run. `t/test borrowck` runs seeds 0 to
+  1999 (about 15 s).
+- **Decision:** disagreements are minimised by deleting lines and compound statements while the
+  function keeps its category and its reason with names taken out, and while the rest of the
+  program stays inside the model (and accepted, where the compiler accepts, so that it builds).
+  `--execute` builds and runs those on Wasm and native.
+- **Findings (seeds 0 to 19999):** 90066 of 90072 functions inside the model; 823 disagreements.
+  310 are the model's stricter invariant rule (a value written through `&mut` carries a loan the
+  place does not hold yet). 510 are the compiler being stricter: statement-granular last use
+  (476), a field write into a record local read as a write into what it borrows (25), a
+  reference assigned in an inner block held past the block (7) or past a `match` arm (2). Three
+  are a compiler hole, below. Two emitter mistranslations were found and fixed: a reference
+  argument the compiler checks after the others (wasm-borrow-order.md) was lent first, and a
+  place read for its value was read after the arguments that follow it
+  (`borrow-order/reads-core.wy`).
+- **Left as found (a hole, reported):** in `statements/matches.rs` a name last used in a `match`
+  that an arm does not read is dropped in that arm (its loans released), the arms' loan changes
+  are added, and the holds after the `match` are the last arm's. When a later arm reads the name
+  it is still held there and released again where the `match` ends, so a shared count reaches
+  zero while another holder borrows the value: `let r0 = v.cell(0)`, `let r1 = v.cell(0)`, a
+  `match` whose first arm does not read `r1` and whose second does, then `v.close()` and `*r0`
+  is accepted and reads freed memory (prints what a new `Vec` wrote there, Wasm and native).
+  Seeds 6226, 16208 and 18447 show it and are listed in the allowlist until it is fixed; none
+  is among the CI seeds.

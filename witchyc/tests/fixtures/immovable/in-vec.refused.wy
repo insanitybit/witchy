@@ -1,0 +1,12 @@
+// A `Vec`'s elements move (it grows by copying them): no `Vec` of a `!Move` type.
+import console
+import vec
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v: Vec<Node> = Vec.new()
+    console.print_int(v.len())
+    v.close()

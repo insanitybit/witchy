@@ -1,0 +1,29 @@
+// A `GhostCell` is changed through `&`: writing a reference to `u` into the cell through the
+// token makes the cell hold it, and `u`'s block ends before the cell is read.
+import console
+import ghost
+import option
+
+type Seen<'a>:
+    r: &'a U64
+
+type Slot<'a>:
+    seen: Option<&'a Seen<'a>>
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let x: U64 = 3
+        let v = Seen(&x)
+        let cell = GhostCell.new(&token, Slot(Some(&v)))
+        if true:
+            let y: U64 = 6
+            let u = Seen(&y)
+            let slot = cell.borrow_mut(&mut token)
+            (*slot).seen = Some(&u)
+        let slot = cell.borrow(&token)
+        match slot.seen:
+            Some(s):
+                let r = s.r
+                console.print_int(*r)
+            None:
+                return

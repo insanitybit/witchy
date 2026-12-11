@@ -1,0 +1,13 @@
+// `StableDeref` is a fact the standard library states; a program does not.
+import console
+import span
+import string
+import vec
+
+type Mine:
+    n: U64
+
+impl StableDeref for Mine
+
+fn main(console: Console<Write>):
+    console.line("unreachable")

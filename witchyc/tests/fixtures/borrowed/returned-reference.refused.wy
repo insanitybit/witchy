@@ -1,10 +1,10 @@
-// Refused: a reference to a parameter of a `Borrowed` type points into this call's frame.
+// Refused: a reference to a parameter of a type parameter's type points into this call's frame.
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
@@ -17,7 +17,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn bad<T: Borrowed>(x: T) -> &T:
+fn bad<T>(x: T) -> &'static T:
     return &x
 
 fn main(console: Console<Write>, allocator: Allocator):

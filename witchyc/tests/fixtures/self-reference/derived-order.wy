@@ -1,0 +1,49 @@
+// `derive(Discard)` disposes of the fields that borrow a sibling's heap contents first, whatever
+// order they are declared in: `echo` reads the text it borrows as it goes, after making a text of its
+// own that could take the place of a text already gone.
+import console
+import span
+import string
+import vec
+
+type Echo<'a>:
+    console: Console<Write>
+    allocator: Allocator
+    seen: &'a str
+
+impl<'a> Discard for Echo<'a>:
+    fn discard(self: Echo<'a>):
+        let Echo(console, allocator, seen) = self
+        let Ok(fresh): String = String.new(&allocator) else Err(code):
+            return
+        let mut other = fresh
+        let _ = other.push_text(&allocator, "XXXXXXXXXXXXX")
+        console.line(seen)
+        other.discard()
+
+type Pair derive(Discard):
+    echo: Echo<'self.text>
+    text: String
+
+fn split<'t>(allocator: &Allocator, text: &'t str) -> Result<Vec<&'t str>, U64>:
+    let mut words: Vec<&'t str> = Vec.new()
+    for word in Span.of(text.as_bytes()).words():
+        let Ok(piece) = word.as_str() else Err(code):
+            words.close()
+            return Err(code)
+        match words.push_mut(allocator, piece):
+            Ok(done):
+                continue
+            Err(back):
+                words.close()
+                return Err(1)
+    return Ok(words)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "one two three")
+    console.line("built")
+    let echo = Echo(console, allocator, text.deref())
+    let pair = Pair(echo, text)

@@ -38,9 +38,10 @@ entries, which it polls together.
 | `RunError` | `NoMemory`, `InsideTask`, `Stalled`, `BadLimits`. `impl From<RunError> for U64` gives a number for each (1 to 4), which `?` calls in a function whose errors are numbers: `Runtime.new(&allocator)?` in a `main` that returns `Result<(), U64>`. |
 | `Discard` | A runtime's memory is given back when its scope ends. No task is left then: a runtime waits in `block_on` and nowhere else. |
 | `pass()` | In a task: lets every task already queued run first. |
-| `signal_entry(key)` | The entry a task pauses on to wait for `key`, a number below 2^48 (an address the waiter owns, by convention). |
-| `raise(request, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered for the waits that begin among the steps it was raised in. |
-| `ask(request, ROOM, 0, 0)` | How many more tasks the scheduler stepping this task can step. `runtime_room(&allocator)` of `import task_group` asks it. |
+| `wait(key)`, `waiter(key)` | Waits for `key`, a number below 2^48 (an address the waiter owns, by convention), to be raised: the wait is a `Waiter` in the task's own frame ([the wait queue](wasm-scheduler-waiters.md)). |
+| `Asker.new(&allocator)` | What a task asks its scheduler through: an owner, given back when its scope ends. `asker.key()` is a number no other live asker has. |
+| `raise(&asker, key)` | Steps every task waiting on `key`. A key raised while nobody waits is remembered for the waits that begin among the steps it was raised in. |
+| `runtime_room(&allocator)` | (`import task_group`) How many more tasks the scheduler stepping this task can step. The requests that name a task's core by its address (`ask`, `core`, `core_fill`, `core_finished`, `core_end`) are `pub sealed fn`: the standard library's task groups make them, and no program can ([sealed functions](wasm-modules.md#functions-a-package-keeps-to-itself)). |
 
 Rules the scheduler keeps:
 
@@ -56,7 +57,9 @@ Rules the scheduler keeps:
   waits for after waking and waits again if it has not changed.
 - A task being cancelled is handed `CANCELLED` at every pause until it finishes.
 - A task that reports 1024 times in one turn is queued behind the others, and keeps what
-  it already waits on (`net/parked-keeps-waits.wy`).
+  it already waits on (`net/parked-keeps-waits.wy`). A wakeup queued for it before it was
+  parked is handed to the pause that ends its step, not to the report it goes on from
+  (`waiters/join-parked.wy`).
 - The host waits on at most 4096 entries. A task whose wait would pass that is stepped
   again as if its entry had closed.
 
@@ -89,7 +92,7 @@ unanswered, and a group in it starts nothing (`NoScheduler`).
 | `group.join(handle)` | Waits until that task has finished and takes its result: `Completed(R)`, or `Unstarted` when it was told to stop before it began. `Err(Stale)`: the result was already taken. `Err(Cancelled)`: the task waiting was told to stop. |
 | `group.next()` | Waits until some task has finished and takes its result, with its handle. `Err(Empty)`: the group holds none. |
 | `group.try_next()` | Takes the result of a task that has finished, with its handle, without waiting. `None`: none has finished since the last was taken. |
-| `group.wait_entry()` | The entry a task pauses on to be stepped when a task of the group finishes: for an owner that waits for other things too (`pause(ALSO + group.wait_entry())`) and looks with `try_next` when it is stepped. |
+| `group.wait_key()` | The key raised when a task of the group finishes: for an owner that waits for other things too (`let mut node = waiter(group.wait_key())`, `node.also()`) and looks with `try_next` when it is stepped. |
 | `group.finished(handle)` | Whether `join` would not wait. |
 | `group.cancel(handle)`, `group.cancel_all()` | Tells a task to stop: its pauses return `CANCELLED` from then on. It stays in the group until it finishes, and its result is still taken. |
 | `group.len()`, `group.capacity()` | Tasks held (running, or finished with a result not yet taken), and the most it holds. |

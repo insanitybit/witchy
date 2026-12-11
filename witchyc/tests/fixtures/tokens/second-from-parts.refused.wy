@@ -1,0 +1,19 @@
+// At capacity zero, splitting the empty range at 0 gives two ranges that each cover the whole
+// capacity and are each all empty (OWNERSHIP-DESIGN §5). Owner mode is still restored only once:
+// the second `from_parts` is refused because the allocation token, which only `from_parts` and
+// `release` consume, was moved by the first.
+fn twice() -> U64:
+    ensures true
+    let owner: Allocation<U64> = memory.empty_allocation()
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let (left, right) = memory.split(cells, 0)
+    let first = memory.from_parts(raw, whole, left)
+    let second = memory.from_parts(raw, whole, right)
+    let (a, whole_a, cells_a) = memory.into_parts(first)
+    memory.release(a, whole_a, cells_a, 0)
+    let (b, whole_b, cells_b) = memory.into_parts(second)
+    memory.release(b, whole_b, cells_b, 0)
+    return 0
+
+fn main():
+    return

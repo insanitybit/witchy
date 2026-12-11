@@ -168,8 +168,7 @@ pub fn delegated_role_name(parent: &Metadata, index: U64) -> Result<&String, U64
     let role = roles.item(index)?
     return role_name(role)
 
-pub fn named_role(parent: &Metadata, name: &String) -> Result<&Json, U64>:
-    borrows Ok from parent
+pub fn named_role<'parent>(parent: &'parent Metadata, name: &String) -> Result<&'parent Json, U64>:
     let roles = delegated_roles(parent)?
     match roles:
         Array(assigned):
@@ -181,8 +180,7 @@ pub fn named_role(parent: &Metadata, name: &String) -> Result<&Json, U64>:
             ()
     return Err(1)
 
-pub fn role_for_package(parent: &Metadata, package: Span) -> Result<&String, U64>:
-    borrows Ok from parent
+pub fn role_for_package<'parent>(parent: &'parent Metadata, package: Span) -> Result<&'parent String, U64>:
     let roles = delegated_roles(parent)?
     match roles:
         Array(assigned):

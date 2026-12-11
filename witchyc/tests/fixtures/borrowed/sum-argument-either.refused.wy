@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -31,7 +31,7 @@ fn value(found: Option<&U64>) -> U64:
         None:
             return 999
 
-fn either<T: Borrowed>(x: T, y: T, first: Bool) -> T:
+fn either<T>(x: T, y: T, first: Bool) -> T:
     if first:
         return x
     return y

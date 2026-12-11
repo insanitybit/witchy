@@ -1,4 +1,4 @@
-// A Span given to generic code that reads it through `&T`: its type parameter is `Borrowed`.
+// A Span given to generic code that reads it through `&T`: any type parameter takes one.
 import console
 import span
 import string
@@ -7,7 +7,7 @@ import hash
 type Box<T>:
     item: T
 
-fn digest<T: Any + Borrowed + Hash>(x: &T) -> U64:
+fn digest<T: Any + Hash>(x: &T) -> U64:
     return x.hash() % 1000
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):

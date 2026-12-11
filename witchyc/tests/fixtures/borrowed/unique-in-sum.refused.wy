@@ -4,8 +4,8 @@ import vec
 import option
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
@@ -18,7 +18,7 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn hold<T: Borrowed>(x: T) -> U64:
+fn hold<T>(x: T) -> U64:
     return 2
 
 fn main(console: Console<Write>, allocator: Allocator):

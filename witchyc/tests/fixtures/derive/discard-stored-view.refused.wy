@@ -1,5 +1,7 @@
 // Refused: a derived `Discard` takes a value that holds a reference only for a type parameter
 // the type holds whole. One it stores in a `Vec` is a stored value's.
+// Since stage 5 a Vec stores a view; the derived `Discard` asks `Peek: Discard`, which it
+// does not derive.
 import console
 import vec
 
@@ -7,8 +9,8 @@ type Bag<T> derive(Discard):
     all: Vec<T>
     tag: U64
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn main(console: Console<Write>, allocator: Allocator):

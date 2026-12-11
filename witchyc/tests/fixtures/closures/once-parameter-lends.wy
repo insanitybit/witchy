@@ -1,0 +1,10 @@
+// Work run once may give back a reference: one its argument lends.
+import console
+
+fn run(work: once fn(&U64) -> &U64, n: &U64) -> U64:
+    let got = work(n)
+    return *got
+
+fn main(console: Console<Write>):
+    let n: U64 = 4
+    console.print_int(run(once fn(r: &U64) -> &U64: r, &n))

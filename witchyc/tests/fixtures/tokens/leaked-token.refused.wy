@@ -1,0 +1,9 @@
+// A permission token is linear (OWNERSHIP-DESIGN §5): never dropped silently. Here the range is
+// split and only its first part handed back: the rest's token would be lost. Refused.
+fn first_part(cells: PointsToRange<U64>) -> PointsToRange<U64>:
+    requires memory.token_len(cells) >= 1
+    let (kept, last) = memory.split(cells, 1)
+    return kept
+
+fn main():
+    return

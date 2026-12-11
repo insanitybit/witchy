@@ -1,0 +1,1 @@
+lifetime parameters or bounds on method `go` do not match the trait declaration: this implementation may write what `x` borrows into what `s` points at, which the trait's signature keeps apart, so a generic caller has `x` free again when the call returns while `s` still holds it: write the trait's lifetimes in this signature

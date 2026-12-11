@@ -100,6 +100,10 @@ impl Context<'_> {
             }
             if *field == BOX_ID && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Allocation(_)) { ty = Ty::U64; continue; }
             if *field == BOX_ADDRESS && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Allocation(_)) { ty = Ty::U64; continue; }
+            if (TOKEN_ID..TOKEN_VALUE).contains(field) && matches!(ty, Ty::Token(..) | Ty::Allocation(_)) { ty = Ty::U64; continue; }
+            if (CHUNK_COUNT..=CHUNK_USED + BELOW).contains(field) && matches!(ty, Ty::Token(crate::compiler::logical_body::Ghost::Chunks, _)) { ty = Ty::U64; continue; }
+            if *field == TOKEN_VALUE && let Ty::Token(_, id) = ty { ty = self.types.element_layouts()[id as usize].element; continue; }
+            if *field == RAW_INDEX && matches!(ty, Ty::Pointer(..)) { ty = Ty::U64; continue; }
             if *field == SLICE_LENGTH { ty = Ty::Unsigned(crate::compiler::scalar::Scalar::U64); continue; }
             ty = if (ARM..OBSERVED_FLOOR).contains(field) { *self.types.sum(ty)?.arms.get((field - ARM) as usize)? }
                 else { self.types.get(ty)?.fields.get(*field as usize)?.ty };
@@ -120,12 +124,28 @@ impl Context<'_> {
     /// come at any later point, so nothing under that path is followed again.
     pub(super) fn lend_under(&mut self, root: u32, path: Vec<u32>) {
         self.lent.insert(root);
-        self.forget(root, &path);
+        self.forget_lent(root, &path);
         self.lent_under.entry(root).or_default().push(path);
+    }
+    /// What is lent with `&mut` (to a call, or to a reference that is kept) is forgotten, except
+    /// the length of a slice local lent whole: a `&mut [T]` lends its elements, and nothing
+    /// written through it changes how many there are (only assigning the local does, which
+    /// `forget` follows).
+    pub(super) fn forget_lent(&mut self, root: u32, path: &[u32]) {
+        let length = self.slice_local(root, path).then(|| self.state.get(&(root, vec![SLICE_LENGTH])).cloned()).flatten();
+        self.forget(root, path);
+        if let Some(length) = length { self.state.insert((root, vec![SLICE_LENGTH]), length); }
+    }
+    /// Whether `path` of `root` is a local holding a slice reference, whole.
+    pub(super) fn slice_local(&self, root: u32, path: &[u32]) -> bool {
+        path.is_empty() && self.function.locals.get(root as usize).is_some_and(|local| local.id == root
+            && matches!(local.ty, Ty::Borrow { pointee: Pointee::Slice(_), .. }))
     }
     /// Whether a kept `&mut` may change this scalar part: it is under a lent path, holds one
     /// (a whole value read as one number), or is something computed from a value that holds one.
+    /// A slice local's length is never one (`forget_lent`).
     pub(super) fn unfollowed(&self, key: &Key) -> bool {
+        if key.1 == [SLICE_LENGTH] && self.slice_local(key.0, &[]) { return false; }
         self.lent_under.get(&key.0).is_some_and(|paths| paths.iter().any(|lent|
             key.1.starts_with(lent) || lent.starts_with(&key.1) || depends_on(&key.1, lent)))
     }

@@ -15,17 +15,16 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
     return items
 
 // A view over a Vec with a cursor of its own.
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
     zero: U64
 
-fn zero_of(c: &Cells) -> &U64:
+fn zero_of<'a>(c: &'a Cells<'a>) -> &'a U64:
     return &c.zero
 
 impl Cells:
-    fn own(self: &mut Cells) -> &U64:
-        borrows from past self
+    fn own<'s>(self: &mut Cells<'s>) -> &'s U64:
         return zero_of(self)
 
 fn main(console: Console<Write>, allocator: Allocator):

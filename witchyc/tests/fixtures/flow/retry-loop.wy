@@ -1,0 +1,25 @@
+// A loop that returns a `&mut` borrow on one path and changes the place on the other, then
+// tries again: Polonius accepts this, NLL does not.
+import console
+import vec
+
+fn first_big<'a>(v: &'a mut Vec<U64>, allocator: &'a Allocator) -> Result<&'a mut U64, U64>:
+    let mut tries: U64 = 0
+    while tries < 4:
+        match v.at_mut(0):
+            Ok(x):
+                if *x > 10:
+                    return Ok(x)
+            Err(e):
+                let nothing = e
+        let _ = v.insert_at(allocator, 0, tries * 6)
+        tries += 1
+    return Err(tries)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    if let Ok(x) = first_big(&mut v, &allocator):
+        console.print_int(*x)
+        *x = 0
+    console.print_int(v.len())
+    v.close()

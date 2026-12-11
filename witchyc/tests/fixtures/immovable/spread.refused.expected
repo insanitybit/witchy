@@ -1,0 +1,1 @@
+`Node(..base)` reads the base's other fields into a new `Node`, and a `Node` is `!Move`

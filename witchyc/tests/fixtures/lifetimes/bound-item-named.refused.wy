@@ -1,0 +1,46 @@
+// Refused: the item of `f<'z, I: Peek<Item = Holder<'z>>>(it: I, d: &U64) -> Holder<'z>` keeps
+// what `it` borrows lent while it is in use (review of stage 3, `l15`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Holder<'z>:
+    r: &'z U64
+
+trait Peek:
+    type Item
+    fn peek(self: &Self) -> Self.Item
+
+type It<'z>:
+    src: &'z Vec<U64>
+
+impl<'z> Peek for It<'z>:
+    type Item = Holder<'z>
+    fn peek(self: &It<'z>) -> Holder<'z>:
+        return Holder(self.src.cell(1))
+
+fn f<'z, I: Peek<Item = Holder<'z>>>(it: I, d: &U64) -> Holder<'z>:
+    return it.peek()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = filled(&allocator, 3, 40)
+    let d: U64 = 1
+    let i = It(&v)
+    let h = f(i, &d)
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    let r = h.r
+    console.print_int(*r)
+    junk.close()

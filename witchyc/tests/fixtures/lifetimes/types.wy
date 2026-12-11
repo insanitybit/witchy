@@ -1,0 +1,27 @@
+// A type with two lifetimes, and an `impl` that names them: `left` gives what the `'l` reference
+// points at, and a caller keeps lent what that names.
+import console
+
+type Pair<'l, 'r>:
+    left: &'l U64
+    right: &'r U64
+
+impl<'l, 'r> Pair<'l, 'r>:
+    fn left(self: &Pair<'l, 'r>) -> &'l U64:
+        return (*self).left
+    fn larger(self: &Pair<'l, 'r>) -> U64:
+        let left = (*self).left
+        let right = (*self).right
+        if *left > *right:
+            return *left
+        return *right
+
+fn make<'a>(x: &'a U64, y: &'a U64) -> Pair<'a, 'a>:
+    return Pair(x, y)
+
+fn main(console: Console<Write>):
+    let a: U64 = 3
+    let b: U64 = 8
+    let pair = make(&a, &b)
+    let l = pair.left()
+    console.print_int(*l + pair.larger())

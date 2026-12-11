@@ -1,1 +1,1 @@
-an associated type names each of its kinds once
+an associated type is declared `type Name`, for a copied value, or `type Name: Any`, for an owner too

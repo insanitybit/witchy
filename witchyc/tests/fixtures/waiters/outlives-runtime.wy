@@ -1,0 +1,51 @@
+// A waiter stays linked until its key is raised or its scope ends, so a boxed one can still
+// be linked when its task finishes: the work links one (`also`), is stepped for something else
+// (`pass`), and gives the box back out of `block_on`. A task's waiters still linked are
+// unlinked when it finishes, so the box is disposed of after the runtime is gone, writing
+// nothing into the runtime's memory.
+import console
+import tasks
+import scheduler
+
+type Mine:
+    node: Waiter
+    k: U64
+impl !Move for Mine
+
+type Held:
+    boxed: Box<Mine>
+
+impl Discard for Held:
+    fn discard(self: Held):
+        let Held(boxed) = self
+
+fn work(own: Allocator) -> Option<Held> suspends:
+    let made: Result<Box<Mine>, ()> = memory.try_box_with(&own, fn() -> Mine: Mine(waiter(55), 5))
+    let Ok(mut boxed): Box<Mine> = made else Err(none):
+        return None
+    if true:
+        let mine = memory.box_mut(&mut boxed)
+        (*mine).node.also()
+    pass()
+    return Some(Held(boxed))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let kept = outside(&allocator, own)
+    match kept:
+        Some(held):
+            let Held(boxed) = held
+            let mine = memory.box_ref(&boxed)
+            console.print_int((*mine).k)
+        None:
+            console.line("none")
+
+// The runtime's scope ends here; what the work gave back outlives it.
+fn outside(allocator: &Allocator, own: Allocator) -> Option<Held>:
+    let Ok(mut runtime): Runtime = Runtime.with_limits(allocator, 4, 16384) else Err(why):
+        return None
+    match runtime.block_on(fn() -> Option<Held>: work(own)):
+        Ok(given):
+            return given
+        Err(why):
+            return None

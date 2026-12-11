@@ -1,7 +1,7 @@
 //! `"total ${t}, ready ${r}"` (book: tour-values.md) is a value of its own: a format
 //! (docs/design-format.md). It builds no text. The literal becomes a sealed record
 //! `Format#<at><P0, P1, ..>` holding the values in order, with
-//! `impl<P0: Borrowed + Show, ..> Format for Format#<at><P0, ..>`, whose `write_to` and `push_onto` write
+//! `impl<P0: Show, ..> Format for Format#<at><P0, ..>`, whose `write_to` and `push_onto` write
 //! the text pieces and each value's `Show` (library/wasm-console.wy). Library functions
 //! consume it: `console.print(message)` (no allocator) and
 //! `text.push_format(&allocator, message)`. Nothing in the compiler knows their names.
@@ -140,7 +140,7 @@ impl Parser {
         let quoted = |run: &str| format!("\"{}\"", run.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t"));
         let mut source = format!("sealed type WitchyFormat<{}>:\n", parameters.join(", "));
         for (i, p) in parameters.iter().enumerate() { source.push_str(&format!("    v{i}: {p}\n")); }
-        let bounded: Vec<String> = parameters.iter().map(|p| format!("{p}: Borrowed + Show")).collect();
+        let bounded: Vec<String> = parameters.iter().map(|p| format!("{p}: Show")).collect();
         let this = format!("WitchyFormat<{}>", parameters.join(", "));
         source.push_str(&format!("impl<{}> Format for {this}:\n", bounded.join(", ")));
         source.push_str(&format!("    fn write_to(self: {this}, console: &Console<Write>):\n"));

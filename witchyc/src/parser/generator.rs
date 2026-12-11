@@ -8,9 +8,46 @@ use std::ops::Range;
 
 /// The name a generator's `yield` carries in `Statement::Yield`, which no source can spell.
 pub(super) const YIELD: &str = "gen#";
+/// A place a step may begin, numbered (`GeneratorFacts`): `Statement::Yield` with this name and
+/// the number, before each statement of a list the body is cut in. The checker notes what is
+/// held there; the lowering reads it.
+pub(crate) const MARK: &str = "gen#mark#";
+/// A `yield` in the body checked as written (`shadow`), followed by the names of the
+/// parameters the generator holds by value, comma-separated: the checker checks the value
+/// as an item and refuses a reference kept across it into what the generator holds.
+pub(crate) const STEP: &str = "gen#yield#";
+/// Whether a `Statement::Yield` is a place or a step of a deferred generator's body checked as
+/// written, not the value of a `let x = match`.
+pub(crate) fn placed(name: &str) -> bool { name.starts_with(MARK) || name.starts_with(STEP) }
+/// The parameter of the body checked as written that has the item's type.
+pub(crate) const ITEM: &str = "gen#item";
+/// The name of the body checked as written: `Stages#body` for the record `Stages`.
+pub(crate) const BODY: &str = "#body";
+/// Where a step leaves for another state, before the state is written: replaced by what puts
+/// the locals kept in the record back (`Flattener::slot`).
+const EXIT: &str = "gen#exit#";
+/// `results` under this and a record's name: its fields, for `let Pair(a, b) = p` in a generator
+/// lowered once its body is checked (compiler/mod.rs `lower_generators`). No source spells it.
+pub(crate) const RECORD: &str = "#record ";
+/// The prefix of a slotted local's field (`kept_field`).
+pub(crate) const KEPT: &str = "gen#kept#";
+/// Between a generator's record name and an owner's: the record that keeps the owner beside what
+/// borrows its heap contents (`Flattener::slot`). No source spells it.
+pub(crate) const KEPT_RECORD: &str = "#kept#";
+/// The method of a scope's end disposal (compiler/using.rs `DROP`): what the lowering writes where a
+/// copy ends before its step leaves.
+pub(crate) const SCOPE_END: &str = "?drop";
+/// The module `memory`, as the lowering names it for `memory.exchange`: a name no source can
+/// spell, so a binding of the program's own named `memory` does not take the call (review of
+/// the lowering: a parameter `memory` of a type with an `exchange` method did).
+pub(crate) const MEMORY: &str = "gen#memory";
 /// Where a finished generator stays.
 const DONE: u64 = u64::MAX;
 const STATE: &str = "gen#state";
+/// The record's field that says where it stopped: a name no source can spell, so a parameter
+/// or a local may be called `state` (review of the lowering: the field was `state`). Fields are
+/// laid out in the order of their names, and this one keeps the place `state` had.
+const STOPPED: &str = "state#";
 const VALUE: &str = "gen#value";
 /// `container.#walked_at(index)`: `container.at(index)` once the checker has found the
 /// container's `Walk` (compiler/iteration.rs `WALKED_AT`). No source spells the name.
@@ -32,7 +69,7 @@ fn refuse(at: &Range<usize>, message: &str) -> Diagnostic { Diagnostic::new("W01
 pub(super) fn built_in(name: &str) -> bool {
     matches!(name, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool" | "Text" | "Result" | "Option" | "Allocation" | "Allocator"
         | "Clock" | "Console" | "Read" | "Write" | "Env" | "Args" | "Exec" | "File" | "Dir" | "Group" | "Listener" | "Socket" | "Net" | "Rand"
-        | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Borrowed" | "Brand" | "Fresh" | "Iterator" | "Walk" | "WalkMut")
+        | "Run" | "Secret" | "SecretStore" | "Task" | "Self" | "Any" | "Brand" | "Fresh" | "Iterator" | "LendingIterator" | "Walk" | "WalkMut")
 }
 /// What a local of a generator may be: a value the record can hold and copy.
 pub(super) fn scalar(ty: &Type) -> bool {
@@ -79,6 +116,19 @@ struct Flattener {
     /// What each step yields: the yielded value is checked as one (a generic record's
     /// constructor takes its type from it).
     element: Type,
+    /// Locals that are not numbers or Bools, in the order bound: each is held in an `Option`
+    /// field between steps where it is kept, and in a local of the step that runs. With its
+    /// type and whether it is a `let mut`.
+    slotted: Vec<(String, Type, bool)>,
+    /// Per state: the place in the body it begins at (`MARK`).
+    entries: Vec<Option<u32>>,
+    /// Whether a jump says where it goes (`EXIT`), for the slotted locals.
+    slots: bool,
+    /// Whether this is the lowering of a checked body (`Lowering::Checked`), not the stand-in.
+    checked: bool,
+    /// The records that keep an owner local beside the locals that borrow its heap contents
+    /// (`slot`).
+    kept: Vec<Declaration>,
 }
 
 impl Flattener {
@@ -92,7 +142,14 @@ impl Flattener {
     fn set(&self, target: Expr, value: Expr) -> Statement { Statement::Assign { target, operation: "=", value } }
     /// Go to `state` on the dispatcher's next turn.
     fn jump(&self, state: u64) -> Vec<Statement> {
-        vec![self.set(self.name(STATE), self.expr(Expression::Integer(state))), Statement::Continue(0..0)]
+        let mut out = self.exit(state);
+        out.extend([self.set(self.name(STATE), self.expr(Expression::Integer(state))), Statement::Continue(0..0)]);
+        out
+    }
+    /// Where a step leaves for `state`: the slotted locals that state keeps go back first.
+    fn exit(&self, state: u64) -> Vec<Statement> {
+        if !self.slots { return Vec::new(); }
+        vec![Statement::Yield { name: format!("{EXIT}{state}"), value: self.expr(Expression::Integer(0)) }]
     }
     /// The type a local's value shows, as an ordinary `let` would take it: a whole number is a
     /// U64, a decimal an F64, a comparison a Bool, a name its own type, and arithmetic the type
@@ -112,7 +169,9 @@ impl Flattener {
             }
             Expression::Unary("-" | "~", inner) => self.evident(inner),
             Expression::Call(callee, _) => match &callee.kind {
-                Expression::Name(name) if !self.locals.iter().any(|(n, _)| n == name) && !self.parameters.contains(name) => self.results.get(name).cloned().flatten(),
+                // A plain function's result, or the generator a `gen fn` makes (`MADE`).
+                Expression::Name(name) if !self.locals.iter().any(|(n, _)| n == name) && !self.parameters.contains(name) => self.results.get(name).cloned().flatten()
+                    .or_else(|| self.results.get(&format!("{}{name}", crate::parser::MADE)).cloned().flatten()),
                 // A number type's conversions: `U8.to_u64(b)` is a U64, `U8.truncate(n)` a U8
                 // (a gen fn local held them only with the type written out).
                 Expression::Field(receiver, method) => match &receiver.kind {
@@ -131,14 +190,23 @@ impl Flattener {
             _ => None,
         }
     }
+    /// A `return` of the body: where a step leaves for the finished state, which keeps nothing.
+    fn ended(&self) -> Vec<Statement> {
+        let mut out = self.exit(0);
+        out.extend(self.finish());
+        out
+    }
     fn finish(&self) -> Vec<Statement> {
-        vec![self.set(self.field("state"), self.expr(Expression::Integer(DONE))), Statement::Return(Some(self.name("None")), 0..0)]
+        vec![self.set(self.field(STOPPED), self.expr(Expression::Integer(DONE))), Statement::Return(Some(self.name("None")), 0..0)]
     }
     fn save(&self) -> Vec<Statement> {
         self.locals.iter().map(|(name, _)| self.set(self.field(name), self.name(name))).collect()
     }
-    fn block(&mut self, statements: Vec<Statement>) -> u64 {
+    fn block(&mut self, statements: Vec<Statement>) -> u64 { self.block_at(statements, None) }
+    /// A state that begins at the place `entry` (`MARK`).
+    fn block_at(&mut self, statements: Vec<Statement>, entry: Option<u32>) -> u64 {
         self.blocks.push(statements);
+        self.entries.push(entry);
         self.blocks.len() as u64 - 1
     }
 
@@ -146,11 +214,35 @@ impl Flattener {
     /// found before any state is made, since states are made from the end and a `yield`
     /// saves every local.
     fn collect(&mut self, statements: &[Statement]) -> Result<(), Diagnostic> {
-        for statement in statements {
+        for (index, statement) in statements.iter().enumerate() {
+            // `let Pair(a, b) = p`, `let Some(v) = o else`, `let (a, b) = t`, `let v: T = if`:
+            // a name these bind that is named past a later `yield` of this list is kept as a
+            // typed `let`'s is (review of the lowering: it was bound in the step that made it and
+            // unknown in the next). Each is bound in the step as written.
+            if let Some(bound) = self.destructured(statement) {
+                let rest = &statements[index + 1..];
+                if !contains_yield(rest) { continue; }
+                let later = format!("{rest:?}");
+                let at = match statement { Statement::Open { value, .. } | Statement::Guard { value, .. } | Statement::OpenFields { value, .. } => value.span.clone(), _ => self.span.clone() };
+                for (name, ty, mutable) in bound {
+                    if name == "_" || !later.contains(&format!("Name({name:?})")) { continue; }
+                    if self.locals.iter().any(|(n, _)| *n == name) || self.slotted.iter().any(|(n, _, _)| *n == name) || self.parameters.contains(&name) { return Err(refuse(&at, "a `gen fn` names each of its locals once")); }
+                    let ty = match ty {
+                        Some(ty) => ty,
+                        // The stand-in keeps nothing; the lowering needs the type.
+                        None if !self.checked => Type::Unit,
+                        None => return Err(refuse(&at, &format!("`{name}` is kept past a `yield` and its type is not written where it is bound: bind it with its type first, `let {name}: T = ...`, or write the type (`let Some({name}): T = value else ...`, `let {name}: T = if ...`)"))),
+                    };
+                    self.slotted.push((name, ty, mutable));
+                }
+                continue;
+            }
             match statement {
-                Statement::Bind { name, ty, value, .. } => {
+                // `let _ = value` binds nothing: the value goes where its statement ends.
+                Statement::Bind { name, .. } if name == "_" => {}
+                Statement::Bind { name, ty, value, mutable, .. } => {
                     let shown = if ty.is_none() { self.evident(value) } else { None };
-                    let Some(ty) = ty.as_ref().or(shown.as_ref()) else { return Err(refuse(&value.span, "a local of a `gen fn` names its type unless its value shows it: `let mut n: U64 = start * 2`")) };
+                    let Some(ty) = ty.as_ref().or(shown.as_ref()) else { return Err(refuse(&value.span, "a local of a `gen fn` names its type unless its value shows it: `let mut n: U64 = start * 2`, `let mut seen: Vec<U64> = Vec.new()`")) };
                     // A generator of numbers is a record of numbers: kept between steps as they are.
                     let generator = matches!(ty, Type::Named(n, args) if args.is_empty() && self.results.contains_key(&format!("#generator {n}")));
                     // The local starts as a generator made by its function (`default`), so that name must
@@ -159,8 +251,10 @@ impl Flattener {
                         && (self.parameters.contains(function) || self.locals.iter().any(|(l, _)| l == function)) {
                         return Err(refuse(&value.span, &format!("`{function}` here names a parameter or local, not the generator function that makes this `{n}`: rename it")));
                     }
-                    if !scalar(ty) && !generator { return Err(refuse(&value.span, "a local of a `gen fn` is a number or a Bool: the generator keeps it between steps. An owner it needs across steps is a parameter, handed back by `finish`")); }
-                    if self.locals.iter().any(|(n, _)| n == name) || self.parameters.contains(name) { return Err(refuse(&value.span, "a `gen fn` names each of its locals once")); }
+                    if self.locals.iter().any(|(n, _)| n == name) || self.slotted.iter().any(|(n, _, _)| n == name) || self.parameters.contains(name) { return Err(refuse(&value.span, "a `gen fn` names each of its locals once")); }
+                    // Anything else is kept where it is held between steps, by what checking the
+                    // body finds there (`slot`).
+                    if !scalar(ty) && !generator { self.slotted.push((name.clone(), ty.clone(), *mutable)); continue; }
                     self.locals.push((name.clone(), ty.clone()));
                 }
                 Statement::If { yes, no, .. } if yields(statement) => { self.collect(yes)?; self.collect(no)?; }
@@ -183,23 +277,62 @@ impl Flattener {
         Ok(())
     }
 
+    /// The names a binding that is not a plain `let` binds, each with its type where it is
+    /// written or shown by a record's declaration or a typed local or parameter, and whether it
+    /// is `mut`. `None` for any other statement.
+    fn destructured(&self, statement: &Statement) -> Option<Vec<(String, Option<Type>, bool)>> {
+        let split = |name: &str| match name.strip_prefix("mut ") { Some(bare) => (bare.to_string(), true), None => (name.to_string(), false) };
+        // The written type of a name the value is: a local of this list's level or a parameter.
+        let typed = |value: &Expr| match &value.kind {
+            Expression::Name(name) => self.slotted.iter().map(|(n, t, _)| (n, t)).chain(self.locals.iter().map(|(n, t)| (n, t))).chain(self.parameter_types.iter().map(|(n, t)| (n, t)))
+                .find(|(n, _)| *n == name).map(|(_, t)| t.clone()),
+            _ => None,
+        };
+        let named = |fields: &[(String, Type)], label: &str| fields.iter().find(|(l, _)| l == label).map(|(_, t)| t.clone());
+        Some(match statement {
+            Statement::Open { record, names, .. } => {
+                let fields = match self.results.get(&format!("{RECORD}{record}")) { Some(Some(Type::Record(fields))) if fields.len() == names.len() => Some(fields.clone()), _ => None };
+                names.iter().enumerate().map(|(index, name)| { let (name, mutable) = split(name); (name, fields.as_ref().map(|f| f[index].1.clone()), mutable) }).collect()
+            }
+            Statement::Guard { value, variant, binding, ty, .. } => {
+                let (name, mutable) = split(binding);
+                let shown = ty.clone().or_else(|| match (typed(value), variant.as_str()) {
+                    (Some(Type::Named(sum, arguments)), "Some") if sum == "Option" && arguments.len() == 1 => Some(arguments[0].clone()),
+                    (Some(Type::Named(sum, arguments)), "Ok") if sum == "Result" && arguments.len() == 2 => Some(arguments[0].clone()),
+                    (Some(Type::Named(sum, arguments)), "Err") if sum == "Result" && arguments.len() == 2 => Some(arguments[1].clone()),
+                    _ => None,
+                });
+                vec![(name, shown, mutable)]
+            }
+            Statement::OpenFields { fields, value, mutable, ty } => {
+                let whole = match ty.clone().or_else(|| typed(value)) { Some(Type::Record(fields)) => Some(fields), _ => None };
+                fields.iter().map(|(label, name)| (name.clone(), whole.as_ref().and_then(|w| named(w, label)), *mutable)).collect()
+            }
+            Statement::Choose { mutable, name, ty, .. } => vec![(name.clone(), ty.clone(), *mutable)],
+            _ => return None,
+        })
+    }
+
     /// The statements as states; returns the state that starts them. `next` is where they
     /// go after, and `exits` where `break` and `continue` of the loop around them go.
     fn sequence(&mut self, statements: Vec<Statement>, next: u64, exits: Option<(u64, u64)>) -> Result<u64, Diagnostic> {
         // Runs of statements with no `yield` stay as they are, one state each; a statement
         // with a `yield` is cut. Built from the end, so each part knows where it goes next.
-        let mut parts: Vec<(bool, Vec<Statement>)> = Vec::new();
+        // Each part begins at the place marked before its first statement (`MARK`).
+        let mut parts: Vec<(bool, Option<u32>, Vec<Statement>)> = Vec::new();
+        let mut place = None;
         for statement in statements {
+            if let Some(mark) = marked(&statement) { place = Some(mark); continue; }
             let cut = yields(&statement);
-            match parts.last_mut() { Some((false, run)) if !cut => run.push(statement), _ => parts.push((cut, vec![statement])) }
+            match parts.last_mut() { Some((false, _, run)) if !cut => run.push(statement), _ => parts.push((cut, place, vec![statement])) }
         }
         let mut at = next;
-        for (cut, run) in parts.into_iter().rev() {
-            at = if cut { self.cut(run.into_iter().next().expect("one statement"), at, exits)? } else {
+        for (cut, entry, run) in parts.into_iter().rev() {
+            at = if cut { self.cut(run.into_iter().next().expect("one statement"), at, exits, entry)? } else {
                 let mut body = Vec::new();
                 for statement in run { body.extend(self.plain(statement, exits, false)?); }
-                body.extend(self.jump(at));
-                self.block(body)
+                if !(self.slots && leaves(&body)) { body.extend(self.jump(at)); }
+                self.block_at(body, entry)
             };
         }
         Ok(at)
@@ -209,7 +342,8 @@ impl Flattener {
     fn handing(&self, value: Expr, next: u64) -> Vec<Statement> {
         let mut body = vec![Statement::Bind { mutable: false, name: VALUE.into(), ty: Some(self.element.clone()), value, proof: None }];
         body.extend(self.save());
-        body.push(self.set(self.field("state"), self.expr(Expression::Integer(next))));
+        body.extend(self.exit(next));
+        body.push(self.set(self.field(STOPPED), self.expr(Expression::Integer(next))));
         body.push(Statement::Return(Some(self.expr(Expression::Call(Box::new(self.name("Some")), vec![self.name(VALUE)]))), 0..0));
         body
     }
@@ -217,22 +351,25 @@ impl Flattener {
     /// `yield`, run in the arm; the rest are states.
     fn arm(&mut self, mut body: Vec<Statement>, bound: &[String], next: u64, exits: Option<(u64, u64)>) -> Result<Vec<Statement>, Diagnostic> {
         let mut out = Vec::new();
+        let mut place = None;
         while !body.is_empty() && !yields(&body[0]) {
             let statement = body.remove(0);
+            if let Some(mark) = marked(&statement) { place = Some(mark); continue; }
             out.extend(self.plain(statement, exits, false)?);
         }
-        if body.is_empty() { out.extend(self.jump(next)); return Ok(out); }
+        if body.is_empty() { if !(self.slots && leaves(&out)) { out.extend(self.jump(next)); } return Ok(out); }
         let first = body.remove(0);
         // `if *item % 2 == 0: yield *item`: an `if` whose branches each start with their
         // `yield` (or yield nothing) is decided, and its leading `yield` handed out, here in the
         // arm, where the arm's binding is; what follows each `yield` is a state of its own,
         // as is the rest of the arm, and does not name the binding.
+        let leading = |branch: &Vec<Statement>| branch.iter().find(|s| marked(s).is_none()).is_some_and(|s| matches!(s, Statement::Yield { name, .. } if name == YIELD));
         if let Statement::If { condition, yes, no } = &first
-            && [yes, no].iter().all(|branch| branch.first().is_none_or(|s| matches!(s, Statement::Yield { .. })) || !branch.iter().any(yields)) {
+            && [yes, no].iter().all(|branch| branch.iter().all(|s| marked(s).is_some()) || leading(branch) || !branch.iter().any(yields)) {
             let (condition, yes, no) = (condition.clone(), yes.clone(), no.clone());
             let mut tails = format!("{body:?}");
             for branch in [&yes, &no] {
-                let skip = usize::from(matches!(branch.first(), Some(Statement::Yield { .. })));
+                let skip = if leading(branch) { branch.iter().position(|s| marked(s).is_none()).map_or(0, |at| at + 1) } else { 0 };
                 tails.push_str(&format!("{:?}", &branch[skip..]));
             }
             if let Some(name) = bound.iter().find(|n| tails.contains(&format!("Name({n:?})"))) {
@@ -240,13 +377,14 @@ impl Flattener {
             }
             let after = self.sequence(body, next, exits)?;
             let branch = |this: &mut Self, mut branch: Vec<Statement>| -> Result<Vec<Statement>, Diagnostic> {
-                match branch.first() {
-                    Some(Statement::Yield { .. }) => {
+                match leading(&branch) {
+                    true => {
+                        while marked(&branch[0]).is_some() { branch.remove(0); }
                         let Statement::Yield { value, .. } = branch.remove(0) else { unreachable!() };
                         let rest = this.sequence(branch, after, exits)?;
                         Ok(this.handing(value, rest))
                     }
-                    _ => { let at = this.sequence(branch, after, exits)?; Ok(this.jump(at)) }
+                    false => { let at = this.sequence(branch, after, exits)?; Ok(this.jump(at)) }
                 }
             };
             let yes = branch(self, yes)?;
@@ -278,14 +416,14 @@ impl Flattener {
         let after = self.sequence(body, next, exits)?;
         match first {
             Statement::Yield { value, .. } => out.extend(self.handing(value, after)),
-            other => { let at = self.cut(other, after, exits)?; out.extend(self.jump(at)); }
+            other => { let at = self.cut(other, after, exits, place)?; out.extend(self.jump(at)); }
         }
         Ok(out)
     }
 
-    fn cut(&mut self, statement: Statement, next: u64, exits: Option<(u64, u64)>) -> Result<u64, Diagnostic> {
+    fn cut(&mut self, statement: Statement, next: u64, exits: Option<(u64, u64)>, entry: Option<u32>) -> Result<u64, Diagnostic> {
         Ok(match statement {
-            Statement::Yield { value, .. } => { let body = self.handing(value, next); self.block(body) }
+            Statement::Yield { value, .. } => { let body = self.handing(value, next); self.block_at(body, entry) }
             // Each arm runs where its binding is in scope: its first steps, up to and with a
             // leading `yield`, sit in the arm itself; a binding is not kept past that.
             Statement::Match { value, arms } => {
@@ -295,18 +433,19 @@ impl Flattener {
                     arm.body = self.arm(std::mem::take(&mut arm.body), &names, next, exits)?;
                     kept.push(arm);
                 }
-                self.block(vec![Statement::Match { value, arms: kept }])
+                self.block_at(vec![Statement::Match { value, arms: kept }], entry)
             }
             Statement::If { condition, yes, no } => {
                 let yes = self.sequence(yes, next, exits)?;
                 let no = self.sequence(no, next, exits)?;
                 let test = Statement::If { condition, yes: self.jump(yes), no: self.jump(no) };
-                self.block(vec![test])
+                self.block_at(vec![test], entry)
             }
             Statement::While { condition, invariants, body } => {
                 if !invariants.is_empty() { return Err(refuse(&self.span, "a loop of a `gen fn` that yields states no invariants yet")); }
-                // The head is made first so the body can go back to it.
-                let head = self.block(Vec::new());
+                // The head is made first so the body can go back to it. A loop's body leaves
+                // what it found, so the head begins where the loop does.
+                let head = self.block_at(Vec::new(), entry);
                 let start = self.sequence(body, head, Some((next, head)))?;
                 self.blocks[head as usize] = vec![Statement::If { condition, yes: self.jump(start), no: self.jump(next) }];
                 head
@@ -316,8 +455,8 @@ impl Flattener {
                 // Counter and end (evaluated once, as `for` does) are locals; `continue` goes to
                 // the step that moves the counter on, `break` past the loop.
                 let end_name = format!("gen#end{}", start.span.start);
-                let head = self.block(Vec::new());
-                let step = self.block(Vec::new());
+                let head = self.block_at(Vec::new(), entry);
+                let step = self.block_at(Vec::new(), entry);
                 let first = self.sequence(body, step, Some((next, step)))?;
                 let below = self.expr(Expression::Binary("<", Box::new(self.name(&binding)), Box::new(self.name(&end_name))));
                 self.blocks[head as usize] = vec![Statement::If { condition: below, yes: self.jump(first), no: self.jump(next) }];
@@ -326,7 +465,7 @@ impl Flattener {
                 self.blocks[step as usize] = moved;
                 let mut begin = vec![self.set(self.name(&binding), start), self.set(self.name(&end_name), end)];
                 begin.extend(self.jump(head));
-                self.block(begin)
+                self.block_at(begin, entry)
             }
             Statement::For { .. } => return Err(refuse(&self.span, "a `yield` inside a `for` over a container is not supported yet: count with `for i in a..b` or `while`")),
             Statement::Guard { .. } | Statement::Choose { .. } => return Err(refuse(&self.span, "a `yield` inside a `let ... else` or a value `match` is not supported yet: use a `match` statement")),
@@ -340,9 +479,12 @@ impl Flattener {
     /// is keeps its own `break` and `continue` (`inner`).
     fn plain(&mut self, statement: Statement, exits: Option<(u64, u64)>, scoped: bool) -> Result<Vec<Statement>, Diagnostic> {
         Ok(match statement {
+            Statement::Yield { name, .. } if name.starts_with(MARK) => Vec::new(),
+            // A slotted local is bound in the step where it is made, as written.
+            Statement::Bind { ref name, .. } if !scoped && (name == "_" || self.slotted.iter().any(|(n, _, _)| n == name)) => vec![statement],
             // One of the record's locals (`collect`): its binding is an assignment.
             Statement::Bind { name, value, .. } if !scoped => vec![self.set(self.name(&name), value)],
-            Statement::Return(None, _) => self.finish(),
+            Statement::Return(None, _) => self.ended(),
             Statement::Return(Some(value), _) => return Err(refuse(&value.span, "a `gen fn` ends with `return` and no value; it hands out values with `yield`")),
             // Not inside a loop of its own: these leave a loop that was cut into states.
             Statement::Break(_) => match exits { Some((after, _)) => self.jump(after), None => return Err(refuse(&self.span, "`break` outside a loop")) },
@@ -405,7 +547,7 @@ impl Flattener {
     /// a `return` still ends the generator.
     fn inner(&mut self, statement: Statement) -> Result<Vec<Statement>, Diagnostic> {
         Ok(match statement {
-            Statement::Return(None, _) => self.finish(),
+            Statement::Return(None, _) => self.ended(),
             Statement::Return(Some(value), _) => return Err(refuse(&value.span, "a `gen fn` ends with `return` and no value; it hands out values with `yield`")),
             Statement::If { condition, yes, no } => {
                 let mut y = Vec::new(); for s in yes { y.extend(self.inner(s)?); }
@@ -455,6 +597,22 @@ impl Flattener {
     }
 }
 
+/// Whether statements of a step end by leaving it on every path: a jump to another state or the
+/// generator's end, a `break` or `continue` of a loop kept as it is, or a trap. Where the
+/// slotted locals are kept, nothing follows them: a jump after one would put back again what
+/// the first put back (review of the lowering: `break` in a `match` arm put an owner back
+/// twice, "use of a moved value"). A generator of numbers keeps the jump, never run, and the
+/// code it was made into.
+fn leaves(statements: &[Statement]) -> bool {
+    match statements.last() {
+        Some(Statement::Continue(_) | Statement::Break(_) | Statement::Return(..) | Statement::Unreachable(_)) => true,
+        Some(Statement::If { yes, no, .. }) => leaves(yes) && leaves(no),
+        Some(Statement::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|arm| leaves(&arm.body)),
+        Some(Statement::Block(body)) => leaves(body),
+        _ => false,
+    }
+}
+
 fn returns(statement: &Statement) -> bool {
     let any = |body: &[Statement]| body.iter().any(returns);
     match statement {
@@ -469,8 +627,12 @@ fn returns(statement: &Statement) -> bool {
 }
 
 /// The record's field names in order: parameters, locals, then the state.
+/// The field a slotted local is kept in (`KEPT`): a name no program writes, so only the
+/// lowering reads and writes it.
+fn kept_field(local: &str) -> String { format!("{KEPT}{local}") }
+
 fn fields_names(parameters: &[(String, Type)], locals: &[(String, Type)]) -> Vec<String> {
-    parameters.iter().chain(locals).map(|(n, _)| n.clone()).chain(["state".to_string()]).collect()
+    parameters.iter().chain(locals).map(|(n, _)| n.clone()).chain([STOPPED.to_string()]).collect()
 }
 
 /// `for item in container:` with a `yield` in it, as a loop the generator already keeps
@@ -531,9 +693,53 @@ fn containers(statements: Vec<Statement>, span: &Range<usize>, generators: &std:
     Ok(out)
 }
 
+/// Whether a value of a type as written may hold a reference into what a generator holds:
+/// a reference, a type with lifetimes, or a named type this cannot see into. A number, a
+/// Bool, and a value of one of the generator's type parameters may not.
+/// Whether the body makes a reference into the generator's own record: `&arr[0]` of a
+/// parameter taken by value or of a local, or a method called on a parameter taken by value
+/// that is not a number (review of stage 2, `gz1`). Such an item lives no longer than the step
+/// that made it, so the generator lends (Own and Inner of `self`), as one that holds an owner
+/// does.
+fn points_in(f: &Function) -> bool {
+    let reference = |name: &str| f.parameters.iter().any(|(n, t)| n == name && matches!(t, Type::Borrow { .. }));
+    let by_value = |name: &str| f.parameters.iter().any(|(n, t)| n == name && !matches!(t, Type::Borrow { .. }) && !scalar(t));
+    fn root(e: &Expr) -> Option<&str> {
+        match &e.kind {
+            Expression::Name(n) => Some(n),
+            Expression::Field(e, _) | Expression::Index(e, _) => root(e),
+            _ => None,
+        }
+    }
+    let mut found = false;
+    let mut body = f.body.clone();
+    for statement in &mut body {
+        statement.visit_exprs_mut(&mut |e: &mut Expr| {
+            match &e.kind {
+                Expression::Unary("&", inner) => if root(inner).is_some_and(|n| !reference(n)) { found = true; },
+                Expression::Call(callee, _) => if let Expression::Field(receiver, _) = &callee.kind && root(receiver).is_some_and(by_value) { found = true; },
+                _ => {}
+            }
+            found
+        });
+    }
+    found
+}
+fn may_lend(t: &Type, generics: &[String]) -> bool {
+    match t {
+        Type::Unit => false,
+        Type::Borrow { .. } | Type::Slice(_) | Type::Lifetime(_) => true,
+        Type::Named(name, arguments) if arguments.is_empty() => !scalar(t) && !generics.iter().any(|g| g == name || name.split('.').next() == Some(g.as_str())),
+        Type::Named(name, arguments) => matches!(name.as_str(), "Option" | "Result") && arguments.iter().any(|a| may_lend(a, generics)) || !matches!(name.as_str(), "Option" | "Result"),
+        Type::Array { element, .. } => may_lend(element, generics),
+        Type::Record(fields) => fields.iter().any(|(_, t)| may_lend(t, generics)),
+        Type::Union(variants) => variants.iter().any(|(_, t)| t.as_ref().is_some_and(|t| may_lend(t, generics))),
+    }
+}
+
 /// The declarations a `gen fn` becomes: its record, the function that builds one, and the
 /// record's impls: `Iterator`, whose `next` is the body, and `finish` when it holds an owner.
-pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, results: &std::collections::BTreeMap<String, Option<Type>>) -> Result<(Declaration, Function, Vec<Declaration>), Diagnostic> {
+pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, results: &std::collections::BTreeMap<String, Option<Type>>, lowering: Lowering) -> Result<Desugared, Diagnostic> {
     if !f.requires.is_empty() || !f.ensures.is_empty() { return Err(refuse(&span, "a `gen fn` states no contract yet")); }
     // A generator is stepped many times; the brand of an opening is given once, to one call.
     if f.bounds.iter().flatten().any(|b| b == "Fresh") { return Err(refuse(&span, "a `gen fn` makes no new numbering: a `Fresh` type parameter belongs to a function opened once by `with`")); }
@@ -547,7 +753,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     // as an anonymous record of them (docs/wasm-generators.md).
     // A parameter whose type is a type parameter without `Any` (`x: T`) is copied into each
     // step, as generic code copies any such value: a reference or a view given for a
-    // `Borrowed` one is then the step's own, with no reference to it made.
+    // type parameter is then the step's own, with no reference to it made.
     let copied = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && f.generics.iter().zip(&f.any).any(|(g, any)| g == n && !*any));
     let owned: Vec<(String, Type)> = f.parameters.iter().filter(|(_, ty)| !scalar(ty) && !matches!(ty, Type::Borrow { .. }) && !copied(ty)).cloned().collect();
     // `-> Iter<U64>` (the book's spelling) is `-> U64`: what each step yields.
@@ -575,7 +781,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     }
     let mut f = f;
     // Locals that hold a generator of numbers: bound from a call of its function, or typed so.
-    let generator_of = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && results.contains_key(&format!("#generator {n}")));
+    let generator_of = |ty: &Type| stepped_generator(ty, results);
     let mut generators = std::collections::BTreeSet::new();
     fn bound(statements: &[Statement], out: &mut Vec<(String, Option<Type>, Expr)>) {
         for statement in statements {
@@ -593,7 +799,7 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     for (name, ty, value) in bindings {
         let made = match (&ty, &value.kind) {
             (Some(ty), _) => generator_of(ty),
-            (None, Expression::Call(callee, _)) => matches!(&callee.kind, Expression::Name(fun) if results.get(fun).cloned().flatten().is_some_and(|t| generator_of(&t))),
+            (None, Expression::Call(callee, _)) => matches!(&callee.kind, Expression::Name(fun) if made_by(fun, results).is_some_and(|t| generator_of(&t))),
             _ => false,
         };
         if made { generators.insert(name); }
@@ -623,20 +829,41 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         sources.insert(name.clone());
     }
     f.body = containers(std::mem::take(&mut f.body), &span, &generators, &sources)?;
-    let mut flat = Flattener { span: span.clone(), blocks: Vec::new(), locals: Vec::new(), parameters: f.parameters.iter().map(|(n, _)| n.clone()).collect(), parameter_types: f.parameters.clone(), results: results.clone(), element: f.result.clone() };
+    let mut flat = Flattener { span: span.clone(), blocks: Vec::new(), locals: Vec::new(), parameters: f.parameters.iter().map(|(n, _)| n.clone()).collect(), parameter_types: f.parameters.clone(), results: results.clone(), element: f.result.clone(), slotted: Vec::new(), entries: Vec::new(), slots: false, checked: matches!(lowering, Lowering::Checked(..)), kept: Vec::new() };
     // State 0 is the finished one's stand-in: every path that ends goes there.
     let finished = flat.finish();
     let done = flat.block(finished);
     flat.collect(&f.body)?;
-    let start = flat.sequence(f.body, done, None)?;
+    let pointing = points_in(&f);
+    // A local that is not a number or a Bool is kept where the checked body holds it: with
+    // nothing checked yet, the parser writes a stand-in (`Lowering::Plan`) and the generator
+    // is lowered again once its body is checked (`Lowering::Checked`).
+    let deferred = !flat.slotted.is_empty();
+    let body = match &lowering {
+        Lowering::Checked(_, _, first) if deferred => { let mut next = *first; mark(std::mem::take(&mut f.body), &mut next) }
+        _ => std::mem::take(&mut f.body),
+    };
+    flat.slots = deferred && matches!(lowering, Lowering::Checked(..));
+    let start = flat.sequence(body, done, None)?;
+    let stand_in = deferred && matches!(lowering, Lowering::Plan);
+    // The slotted locals kept in the record, each an `Option` of its type.
+    // The stand-in's record has a field for each with its type written, so it is a copy, or an
+    // owner, as the record lowered from the checked body will be (review of the lowering: a
+    // stand-in of numbers was held as a copy by another generator's body, and the record lowered
+    // later holds an owner).
+    let kept = match &lowering {
+        Lowering::Checked(facts, dependents, _) if deferred => flat.slot(facts, dependents, &record, f.module, &f.generics)?,
+        Lowering::Plan if deferred => flat.slotted.iter().filter(|(_, ty, _)| plain_field(ty)).map(|(n, ty, _)| (n.clone(), ty.clone())).collect(),
+        _ => Vec::new(),
+    };
     // next: load, then go round the states.
-    let mut body = vec![Statement::Bind { mutable: true, name: STATE.into(), ty: Some(Type::Named("U64".into(), Vec::new())), value: flat.field("state"), proof: None }];
+    let mut body = vec![Statement::Bind { mutable: true, name: STATE.into(), ty: Some(Type::Named("U64".into(), Vec::new())), value: flat.field(STOPPED), proof: None }];
     for (name, ty) in &f.parameters {
         // A sequence stepped where it is kept.
         if sources.contains(name) { continue; }
         // An owner stays in the record; a step borrows it.
         let (ty, value) = if owned.iter().any(|(n, _)| n == name) {
-            (Type::Borrow { mutable: false, inner: Box::new(ty.clone()) }, flat.expr(Expression::Unary("&", Box::new(flat.field(name)))))
+            (Type::borrow(false, ty.clone()), flat.expr(Expression::Unary("&", Box::new(flat.field(name)))))
         } else { (ty.clone(), flat.field(name)) };
         body.push(Statement::Bind { mutable: false, name: name.clone(), ty: Some(ty), value, proof: None });
     }
@@ -651,53 +878,90 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     turn.extend(flat.finish());
     body.push(Statement::While { condition: flat.expr(Expression::Bool(true)), invariants: Vec::new(), body: turn });
     body.extend(flat.finish());
+    // The stand-in steps nowhere: it is never run, only checked beside the body as written.
+    if stand_in { body = vec![Statement::Return(Some(flat.name("None")), 0..0)]; }
     let named = |n: &str| Type::Named(n.to_owned(), Vec::new());
     // A generic `gen fn` makes a generic record: `Neighbors<G>` for `gen fn neighbors<G: Brand>`.
     let this = Type::Named(record.clone(), f.generics.iter().map(|g| named(g)).collect());
     // A reference yielded by a generator that holds an owner may point into that owner, which
-    // is in the record `self` points at: `borrows Some from self`, as a sequence that owns its
-    // items writes it (docs/wasm-references.md). The checker holds the body and callers to it.
-    let borrows = if !owned.is_empty() && matches!(element, Type::Borrow { .. } | Type::Slice(_)) { vec![Borrows { variant: "Some".into(), from: vec!["self".into()], past: Vec::new(), implied: false, span: span.clone() }] }
-        // With no owner held, what it hands out points where its `&` arguments do and never at
-        // the generator, whose own fields are numbers: an item outlives the next step.
-        else if owned.is_empty() { vec![Borrows { variant: "Some".into(), from: vec!["self".into()], past: vec!["self".into()], implied: true, span: span.clone() }] }
-        else { Vec::new() };
+    // is in the record `self` points at: the item borrows `self` (docs/wasm-references.md), and
+    // so does any item of one that holds an owner. With no owner held, what it hands out points
+    // where its `&` arguments do and never at the generator, whose own fields are numbers: an
+    // item outlives the next step. The checker holds the body and callers to it.
+    // Such a generator lends from itself: its items may borrow the generator, so it is a
+    // `LendingIterator`, not an `Iterator`, whose items outlive the step (LIFETIMES-DESIGN §5.1).
+    // Only a reference, or a value of a type that may hold one, can point into what it holds:
+    // a value of one of its type parameters was given to it, not made of its owners.
+    let lends = may_lend(&element, &f.generics) && (!owned.is_empty() || pointing);
+    let made = Made::Step { lent: lends };
     let next = Function {
-        name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, pure: false, nopanic: None, span: f.span.clone(),
+        name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, span: f.span.clone(),
         suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
-        parameters: vec![("self".into(), Type::Borrow { mutable: true, inner: Box::new(this.clone()) })],
-        result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), ensures: Vec::new(), borrows, projections: Vec::new(),
+        parameters: vec![("self".into(), Type::borrow(true, this.clone()))],
+        result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(),
+        lifetimes: Lifetimes::default(), made: Some(made),
     };
-    // The record: arguments, locals, and where it stopped.
+    // A record that keeps an owner beside what borrows its heap contents is disposed of taken
+    // apart: the names it binds go where the scope ends, last bound first, so what borrows the
+    // owner goes before it (OWNERSHIP-DESIGN §8: "Disposal runs dependents before the fields
+    // they borrow").
+    let mut kept_records = std::mem::take(&mut flat.kept);
+    for declaration in kept_records.clone() {
+        let Declaration::Record { name, fields, .. } = declaration else { continue };
+        let this = Type::Named(name.clone(), Vec::new());
+        let discard = Function {
+            name: "discard".into(), parameters: vec![("self".into(), this.clone())], result: Type::Unit, generics: Vec::new(), any: Vec::new(), bounds: Vec::new(), nosuspend: Vec::new(),
+            body: vec![Statement::Open { record: name.clone(), names: fields.iter().map(|(n, _)| n.clone()).collect(), value: flat.expr(Expression::Unary("move", Box::new(flat.name("self")))) }],
+            defaults: vec![None], keeps: Vec::new(), made: None,
+            ..next.clone()
+        };
+        kept_records.push(Declaration::Impl { generics: Vec::new(), lifetimes: Lifetimes::default(), any: Vec::new(), bounds: Vec::new(), nosuspend: Vec::new(), implements: Some("Discard".into()), trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods: vec![(discard, span.clone())], span: span.clone() });
+    }
+    // The record: arguments, locals, the slotted locals kept, and where it stopped. A slotted
+    // local's field holds it while the generator stops where it is held, and nothing otherwise,
+    // so a generator dropped between steps disposes of exactly those. They are listed last bound
+    // first, the order the end of a scope disposes of them in.
+    let mut locals: Vec<(String, Type)> = if stand_in { Vec::new() } else { flat.locals.clone() };
+    locals.extend(kept.iter().rev().map(|(n, ty)| (kept_field(n), Type::Named("Option".into(), vec![ty.clone()]))));
     let mut fields: Vec<(String, Type)> = f.parameters.clone();
-    fields.extend(flat.locals.iter().cloned());
-    fields.push(("state".into(), named("U64")));
+    fields.extend(locals.iter().cloned());
+    fields.push((STOPPED.into(), named("U64")));
     let mut values: Vec<Expr> = f.parameters.iter().map(|(n, _)| if owned.iter().any(|(o, _)| o == n) { flat.expr(Expression::Unary("move", Box::new(flat.name(n)))) } else { flat.name(n) }).collect();
-    values.extend(flat.locals.iter().map(|(_, ty)| default(ty, &span, results)));
-    values.push(flat.expr(Expression::Integer(start)));
+    let numbers = if stand_in { 0 } else { flat.locals.len() };
+    values.extend(flat.locals.iter().take(numbers).map(|(_, ty)| default(ty, &span, results)));
+    values.extend(kept.iter().map(|_| flat.name("None")));
+    values.push(flat.expr(Expression::Integer(if stand_in { 0 } else { start })));
     let build = flat.expr(Expression::Call(Box::new(flat.name(&record)), values));
-    let field_names = fields_names(&f.parameters, &flat.locals);
+    let field_names = fields_names(&f.parameters, &locals);
     let (generics, any, bounds, nosuspend) = (f.generics.clone(), f.any.clone(), f.bounds.clone(), f.nosuspend.clone());
     let constructor = Function { body: vec![Statement::Return(Some(build), 0..0)], result: this.clone(), ..f };
-    let declaration = Declaration::Record { name: record.clone(), generics: generics.clone(), fields, invariants: Vec::new(), conditions: Vec::new(), sealed: true, module: constructor.module, span: 0..0 };
+    let declaration = Declaration::Record { name: record.clone(), lifetimes: Vec::new(), generics: generics.clone(), fields, invariants: Vec::new(), conditions: Vec::new(), sealed: true, module: constructor.module, span: 0..0 };
     // `finish(self)`: the generator, done with or not, hands back the owner it was given.
-    let mut impls = vec![Declaration::Impl { generics: generics.clone(), any: any.clone(), bounds: bounds.clone(), nosuspend: nosuspend.clone(), implements: Some("Iterator".into()), trait_arguments: Vec::new(), target: this.clone(),
+    let mut impls = vec![Declaration::Impl { generics: generics.clone(), lifetimes: Lifetimes::default(), any: any.clone(), bounds: bounds.clone(), nosuspend: nosuspend.clone(), implements: Some((if lends { "LendingIterator" } else { "Iterator" }).into()), trait_arguments: Vec::new(), target: this.clone(),
         outputs: vec![("Item".into(), element, span.clone())], methods: vec![(next.clone(), span.clone())], span: span.clone() }];
     // A generic generator whose owners are all of its type parameters' types (`source: I`) is
     // discarded when they are: its record is opened and each goes as its scope ends. One
     // that holds an owner of a written type has `finish` alone, as before: whether that type
     // has a `Discard` is not known here.
     let held = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && generics.iter().zip(&any).any(|(g, any)| g == n && *any));
+    // Opened, a slotted local's field ends by the variant it holds: one still held is
+    // disposed of where its scope ends, last bound first.
+    let ending: Vec<Statement> = kept.iter().rev().map(|(n, _)| Statement::Match { value: flat.name(&format!("gen#{}", kept_field(n))), arms: vec![
+        // A kept record (`owner#n`) is bound by its owner's name: a name with `#` in it is left
+        // to the code that made it, and nothing disposes of it where its scope ends.
+        MatchArm { variant: "Some".into(), binding: Some(n.split('#').next().unwrap_or(n).to_string()), body: Vec::new(), nested: None, open: Vec::new() },
+        MatchArm { variant: "None".into(), binding: None, body: Vec::new(), nested: None, open: Vec::new() },
+    ] }).collect();
     if !owned.is_empty() && owned.iter().all(|(_, ty)| held(ty)) {
         let names: Vec<String> = field_names.iter().map(|n| if owned.iter().any(|(o, _)| o == n) { n.clone() } else { format!("gen#{n}") }).collect();
         let bounds: Vec<Vec<String>> = bounds.iter().zip(&any).map(|(bounds, any)| if *any && !bounds.iter().any(|b| b == "Discard") { bounds.iter().cloned().chain(["Discard".to_string()]).collect() } else { bounds.clone() }).collect();
         let discard = Function {
             name: "discard".into(), parameters: vec![("self".into(), this.clone())], result: Type::Unit,
-            body: vec![Statement::Open { record: record.clone(), names, value: flat.expr(Expression::Unary("move", Box::new(flat.name("self")))) }],
-            defaults: vec![None], borrows: Vec::new(),
+            body: [Statement::Open { record: record.clone(), names, value: flat.expr(Expression::Unary("move", Box::new(flat.name("self")))) }].into_iter().chain(ending.clone()).collect(),
+            defaults: vec![None], keeps: Vec::new(), made: None,
             ..next.clone()
         };
-        impls.push(Declaration::Impl { generics: generics.clone(), any: any.clone(), bounds, nosuspend: nosuspend.clone(), implements: Some("Discard".into()), trait_arguments: Vec::new(), target: this.clone(), outputs: Vec::new(), methods: vec![(discard, span.clone())], span: span.clone() });
+        impls.push(Declaration::Impl { generics: generics.clone(), lifetimes: Lifetimes::default(), any: any.clone(), bounds, nosuspend: nosuspend.clone(), implements: Some("Discard".into()), trait_arguments: Vec::new(), target: this.clone(), outputs: Vec::new(), methods: vec![(discard, span.clone())], span: span.clone() });
     }
     if !owned.is_empty() {
         let names: Vec<String> = field_names.into_iter().map(|n| if owned.iter().any(|(o, _)| *o == n) { n } else { format!("gen#{n}") }).collect();
@@ -710,14 +974,430 @@ pub(super) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
             name: "finish".into(), parameters: vec![("self".into(), this.clone())], result,
             body: vec![
                 Statement::Open { record: record.clone(), names, value: flat.expr(Expression::Unary("move", Box::new(flat.name("self")))) },
-                Statement::Return(Some(value), 0..0),
-            ],
-            defaults: vec![None], borrows: Vec::new(),
+            ].into_iter().chain(ending).chain([Statement::Return(Some(value), 0..0)]).collect(),
+            defaults: vec![None], keeps: Vec::new(), made: None,
             ..next
         };
-        impls.push(Declaration::Impl { generics, any, bounds, nosuspend, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods: vec![(finish, span.clone())], span });
+        impls.push(Declaration::Impl { generics, lifetimes: Lifetimes::default(), any, bounds, nosuspend, implements: None, trait_arguments: Vec::new(), target: this, outputs: Vec::new(), methods: vec![(finish, span.clone())], span: span.clone() });
     }
-    Ok((declaration, constructor, impls))
+    Ok(Desugared { record: declaration, constructor, impls, deferred: stand_in, kept: kept_records })
+}
+
+/// Whether a slotted local's type, as written, is a field of the stand-in record: one that holds
+/// no reference and names no associated type (`I.Item`), so a record holds it wherever the local
+/// may be. Only whether the record is a copy follows from these fields; the rest are left out.
+fn plain_field(ty: &Type) -> bool {
+    match ty {
+        Type::Unit | Type::Borrow { .. } | Type::Slice(_) | Type::Lifetime(_) => false,
+        Type::Named(name, arguments) => !name.contains('.') && arguments.iter().all(plain_field),
+        Type::Array { element, .. } => plain_field(element),
+        Type::Record(fields) => fields.iter().all(|(_, t)| plain_field(t)),
+        Type::Union(variants) => variants.iter().all(|(_, t)| t.as_ref().is_none_or(plain_field)),
+    }
+}
+
+/// How `desugar` lowers a generator: as the parser reads it, or with what checking its body
+/// found (`GeneratorFacts`), the places in it numbered from the given one.
+pub(crate) enum Lowering<'a> { Plan, Checked(&'a GeneratorFacts, &'a GeneratorDependents, u32) }
+/// A generator's declarations: its record, the function that makes one, and the record's impls.
+/// `deferred`: these are stand-ins, written again once the body is checked. `kept`: the records
+/// that keep an owner local beside what borrows its heap contents (`Flattener::slot`).
+pub(crate) struct Desugared { pub record: Declaration, pub constructor: Function, pub impls: Vec<Declaration>, pub deferred: bool, pub kept: Vec<Declaration> }
+
+/// The statement at a place a step may begin (`MARK`), and its number.
+fn marked(statement: &Statement) -> Option<u32> {
+    match statement { Statement::Yield { name, .. } => name.strip_prefix(MARK)?.parse().ok(), _ => None }
+}
+/// The body with each place a step may begin marked, numbered from `next`: before each
+/// statement of a list that is cut into states, which is the body and the bodies of the
+/// statements in it that yield (`sequence`). The checked body and the lowering number them alike.
+fn mark(statements: Vec<Statement>, next: &mut u32) -> Vec<Statement> {
+    let mut out = Vec::with_capacity(statements.len() * 2);
+    for statement in statements {
+        out.push(Statement::Yield { name: format!("{MARK}{next}"), value: Expr { kind: Expression::Integer(0), span: 0..0 } });
+        *next += 1;
+        let statement = if !yields(&statement) { statement } else {
+            match statement {
+                Statement::If { condition, yes, no } => { let yes = mark(yes, next); let no = mark(no, next); Statement::If { condition, yes, no } }
+                Statement::While { condition, invariants, body } => Statement::While { condition, invariants, body: mark(body, next) },
+                Statement::For { index, binding, start, end, invariants, body } => Statement::For { index, binding, start, end, invariants, body: mark(body, next) },
+                Statement::Match { value, arms } => Statement::Match { value, arms: arms.into_iter().map(|mut arm| { arm.body = mark(std::mem::take(&mut arm.body), next); arm }).collect() },
+                other => other,
+            }
+        };
+        out.push(statement);
+    }
+    out
+}
+/// Each statement as `each` gives it, inside every body too.
+fn rewrite(statements: Vec<Statement>, each: &mut dyn FnMut(Statement) -> Vec<Statement>) -> Vec<Statement> {
+    let mut out = Vec::with_capacity(statements.len());
+    for statement in statements {
+        let statement = match statement {
+            Statement::If { condition, yes, no } => Statement::If { condition, yes: rewrite(yes, each), no: rewrite(no, each) },
+            Statement::While { condition, invariants, body } => Statement::While { condition, invariants, body: rewrite(body, each) },
+            Statement::For { index, binding, start, end, invariants, body } => Statement::For { index, binding, start, end, invariants, body: rewrite(body, each) },
+            Statement::Match { value, arms } => Statement::Match { value, arms: arms.into_iter().map(|mut arm| { arm.body = rewrite(std::mem::take(&mut arm.body), each); arm }).collect() },
+            Statement::Guard { value, variant, binding, ty, mut failure } => { failure.body = rewrite(std::mem::take(&mut failure.body), each); Statement::Guard { value, variant, binding, ty, failure } }
+            Statement::Using { mutable, name, ty, value, body } => Statement::Using { mutable, name, ty, value, body: rewrite(body, each) },
+            Statement::Block(body) => Statement::Block(rewrite(body, each)),
+            Statement::Choose { mutable, name, ty, inner } => {
+                let mut inner = rewrite(vec![*inner], each);
+                if inner.len() != 1 { out.extend(inner); continue; }
+                Statement::Choose { mutable, name, ty, inner: Box::new(inner.remove(0)) }
+            }
+            other => other,
+        };
+        out.extend(each(statement));
+    }
+    out
+}
+
+impl Flattener {
+    /// With what checking the body found at each place a step begins: the slotted locals the
+    /// record keeps (those held where some step begins; a copied one only where a step that
+    /// begins with it in scope names it), and the code that keeps them. A step takes each one
+    /// it begins with out of its field into a local, and wherever it leaves for another state,
+    /// puts back the ones that state begins with; any other it still holds is disposed of
+    /// where the step ends, as the end of its scope would. Returns them with their types, in
+    /// the order bound.
+    ///
+    /// An owner local of a `StableDeref` type and the kept locals that borrow its heap contents
+    /// where a step begins (`dependents`) are kept together, in a record of the two whose
+    /// dependent fields name `'self.owner` (OWNERSHIP-DESIGN §8, case 2): one record for each
+    /// set of them some step begins with, a field `Option` of it, and its name in place of the
+    /// local's in what this returns. Taking it apart gives the dependents their loans on the
+    /// owner again; building it is the literal check/standing.rs allows only where every loan
+    /// on the owner is on its heap contents and every holder of one goes into the record; and
+    /// it is disposed of dependents first.
+    fn slot(&mut self, facts: &GeneratorFacts, dependents: &GeneratorDependents, record: &str, module: u32, generics: &[String]) -> Result<Vec<(String, Type)>, Diagnostic> {
+        let slotted = self.slotted.clone();
+        let found = |entry: Option<u32>| -> Vec<(String, Kept)> {
+            entry.and_then(|mark| facts.get(&mark)).map(|at| at.iter().filter(|(n, _)| slotted.iter().any(|(s, _, _)| s == n)).cloned().collect()).unwrap_or_default()
+        };
+        let mut kept = std::collections::BTreeSet::new();
+        for (index, block) in self.blocks.iter().enumerate() {
+            let at = found(self.entries[index]);
+            if at.is_empty() { continue; }
+            let mut named = std::collections::BTreeSet::new();
+            for statement in block { statement.clone().visit_exprs_mut(&mut |e| { if let Expression::Name(n) = &e.kind { named.insert(n.clone()); } false }); }
+            for (name, held) in at {
+                if matches!(held, Kept::Held | Kept::Lending | Kept::Maybe) || held == Kept::Copied && named.contains(&name) { kept.insert(name); }
+            }
+        }
+        // Per state: each owner it begins with and the kept locals that borrow its heap
+        // contents there, in the order bound.
+        // A copy that borrows an owner's heap contents where some step begins is carried only
+        // where it does: where it holds no loan the checked body found it no longer in use.
+        let copies: std::collections::BTreeSet<String> = facts.values().flatten().filter(|(_, held)| *held == Kept::Copied).map(|(n, _)| n.clone()).collect();
+        // Every local that borrows an owner's heap contents where some step begins.
+        let borrowing: std::collections::BTreeSet<String> = dependents.values().flatten().map(|(d, _)| d.clone()).collect();
+        let heap_copies: std::collections::BTreeSet<String> = dependents.values().flatten().map(|(d, _)| d.clone()).filter(|d| copies.contains(d)).collect();
+        // A local kept with one owner at one place and another elsewhere (`seen = b.deref()`
+        // after `seen = a.deref()`) would be in two records: refused, not built yet (review of
+        // S2: the lowering named it where neither record bound it).
+        for dependent in &borrowing {
+            let mut owners: Vec<&String> = dependents.values().flatten().filter(|(d, _)| d == dependent).map(|(_, o)| o).collect();
+            owners.sort(); owners.dedup();
+            if let [first, second, ..] = owners[..] && kept.contains(dependent) {
+                return Err(refuse(&self.span, &format!("`{dependent}` is kept past a `yield` and borrows the heap contents of `{first}` at one place the generator stops and of `{second}` at another: a value the generator keeps borrows one owner's throughout, not yet one and then another. Use a local for each")));
+            }
+        }
+        let mut groups: Vec<Vec<(String, Vec<String>)>> = Vec::with_capacity(self.blocks.len());
+        let mut begins: Vec<Vec<(String, Type, bool)>> = Vec::with_capacity(self.blocks.len());
+        for index in 0..self.blocks.len() {
+            let at = found(self.entries[index]);
+            let mut pairs: Vec<(String, String)> = self.entries[index].and_then(|mark| dependents.get(&mark)).map(|pairs| pairs.iter()
+                .filter(|(d, o)| kept.contains(d) && kept.contains(o) && at.iter().any(|(n, held)| n == d && *held != Kept::Gone)).cloned().collect()).unwrap_or_default();
+            // A `let mut` copy that borrows an owner's heap contents elsewhere, here in scope and
+            // given a new value before it is read (so holding no loan): carried beside the owner
+            // it borrows elsewhere, where the step names it.
+            let mut named = std::collections::BTreeSet::new();
+            for statement in &self.blocks[index] { statement.clone().visit_exprs_mut(&mut |e| { if let Expression::Name(n) = &e.kind { named.insert(n.clone()); } false }); }
+            let fresh: Vec<&String> = slotted.iter().map(|(d, _, _)| d).filter(|d| heap_copies.contains(*d) && kept.contains(*d) && named.contains(*d) && !pairs.iter().any(|(e, _)| e == *d)).collect();
+            for d in fresh {
+                if !at.iter().any(|(n, held)| n == d && *held == Kept::Copied) { continue; }
+                let mut owners: Vec<&String> = dependents.values().flatten().filter(|(e, _)| e == d).map(|(_, o)| o).collect();
+                owners.sort(); owners.dedup();
+                if let [owner] = owners[..] && kept.contains(owner) && at.iter().any(|(n, held)| n == owner && *held == Kept::Held) { pairs.push((d.clone(), owner.clone())); }
+            }
+            if let Some((dependent, _)) = pairs.iter().find(|(d, o)| pairs.iter().any(|(e, p)| e == d && p != o)) {
+                return Err(refuse(&self.span, &format!("`{dependent}` is kept past a `yield` and borrows the heap contents of two owners: a value the generator keeps borrows those of one owner, not yet several")));
+            }
+            if let Some((owner, _)) = pairs.iter().find(|(o, _)| pairs.iter().any(|(_, p)| p == o)) {
+                return Err(refuse(&self.span, &format!("`{owner}` is kept past a `yield`, borrows the heap contents of another owner, and its own are borrowed: a value the generator keeps beside its owner is not one others borrow, not yet")));
+            }
+            if let Some((name, _)) = at.iter().find(|(n, held)| *held == Kept::Lending && kept.contains(n) && !pairs.iter().any(|(d, _)| d == n)) {
+                return Err(refuse(&self.span, &format!("`{name}` owns a value and holds a reference, and is kept past a `yield`: a generator keeps between steps an owner that holds no reference, or a copy (a reference, a view), not yet both in one value, unless what it holds a reference to is what an owner local keeps on the heap (`text.deref()`). Keep the owner and the reference in two locals")));
+            }
+            if let Some((name, _)) = at.iter().find(|(n, held)| *held == Kept::Maybe && kept.contains(n)) {
+                return Err(refuse(&self.span, &format!("`{name}` is moved away on some paths to a place this generator may stop and kept on others: it is kept in the generator between steps only where every path holds it. Move it on every path, or on none")));
+            }
+            let mut here: Vec<(String, Vec<String>)> = Vec::new();
+            for (owner, _, _) in &slotted {
+                let borrowing: Vec<String> = slotted.iter().filter(|(d, _, _)| pairs.iter().any(|(e, o)| e == d && o == owner)).map(|(d, _, _)| d.clone()).collect();
+                if !borrowing.is_empty() { here.push((owner.clone(), borrowing)); }
+            }
+            begins.push(slotted.iter().filter(|(n, _, _)| kept.contains(n) && (!heap_copies.contains(n) || pairs.iter().any(|(d, _)| d == n)) && at.iter().any(|(a, held)| a == n && (matches!(held, Kept::Held | Kept::Copied) || *held == Kept::Lending && pairs.iter().any(|(d, _)| d == n)))).cloned().collect());
+            groups.push(here);
+        }
+        // A copy is read out of its field and written back; an owner is exchanged, so the
+        // field is empty while the step holds it.
+        let span = self.span.clone();
+        let e = |kind: Expression| Expr { kind, span: span.clone() };
+        let name = |n: &str| e(Expression::Name(n.to_owned()));
+        let field = |n: &str| e(Expression::Field(Box::new(e(Expression::Unary("*", Box::new(name("self"))))), kept_field(n)));
+        let option = |ty: &Type| Type::Named("Option".into(), vec![ty.clone()]);
+        let exchange = |local: &str, n: &str| Statement::Expr(e(Expression::Call(Box::new(e(Expression::Field(Box::new(name(MEMORY)), "exchange".into()))),
+            vec![e(Expression::Unary("&mut", Box::new(field(n)))), e(Expression::Unary("&mut", Box::new(name(local))))])));
+        let never = || vec![Statement::Unreachable(Site { span: span.clone(), why: Why::Lowered })];
+        // The records of an owner and what borrows it, one for each set some state begins with:
+        // named `Record#kept#owner#n`, kept in the field `gen#kept#owner#n`.
+        let mut shapes: Vec<(String, Vec<String>)> = Vec::new();
+        for here in &groups { for group in here { if !shapes.contains(group) { shapes.push(group.clone()); } } }
+        let shape_name = |group: &(String, Vec<String>)| -> String {
+            let number = shapes.iter().filter(|(o, _)| *o == group.0).position(|g| g == group).unwrap_or(0);
+            format!("{}#{number}", group.0)
+        };
+        let typed = |n: &str| slotted.iter().find(|(s, _, _)| s == n).map(|(_, t, m)| (t.clone(), *m)).expect("a slotted local");
+        let mut records: Vec<(String, Type)> = Vec::new();
+        for group in &shapes {
+            let (owner, borrowing) = group;
+            let (owner_ty, _) = typed(owner);
+            let mut fields = vec![(owner.clone(), owner_ty.clone())];
+            for dependent in borrowing {
+                let (ty, _) = typed(dependent);
+                let lifetime = format!("'self.{owner}");
+                let own = own_lifetimes(&ty, &lifetime);
+                let mut written = Vec::new();
+                own.lifetimes_written(&mut written);
+                // Its type shows where it borrows: a reference, or a type with a lifetime written.
+                if written.is_empty() {
+                    let how = match &ty { Type::Named(name, arguments) if arguments.is_empty() => format!("write its lifetime, `{name}<'_>`"), _ => "keep a reference, or a value of a type with a lifetime parameter".to_string() };
+                    return Err(refuse(&self.span, &format!("`{dependent}` is kept past a `yield` and borrows the heap contents of `{owner}`, and its type `{}` writes no reference or lifetime the generator could name `'self.{owner}` in: {how}", ty.render())));
+                }
+                // A record field holds no sum that holds a reference (S1 keeps to that).
+                if matches!(&ty, Type::Named(name, _) if name == "Option" || name == "Result") || matches!(&ty, Type::Union(_)) {
+                    return Err(refuse(&self.span, &format!("`{dependent}` is kept past a `yield` and borrows the heap contents of `{owner}`, and its type `{}` is a sum that holds a reference, which a generator does not keep yet: keep the reference itself, and match on it before the `yield`", ty.render())));
+                }
+                fields.push((dependent.clone(), own));
+            }
+            if fields.iter().any(|(_, t)| mentions(t, generics)) {
+                return Err(refuse(&self.span, &format!("`{owner}` is kept past a `yield` beside what borrows its heap contents, and their types name a type parameter of the generator: a record that borrows its own field has no type parameters yet")));
+            }
+            let named = format!("{record}{KEPT_RECORD}{}", shape_name(group));
+            self.kept.push(Declaration::Record { name: named.clone(), lifetimes: Vec::new(), generics: Vec::new(), fields, invariants: Vec::new(), conditions: Vec::new(), sealed: true, module, span: 0..0 });
+            records.push((shape_name(group), Type::Named(named, Vec::new())));
+        }
+        let record_of = |group: &(String, Vec<String>)| records.iter().find(|(n, _)| *n == shape_name(group)).map(|(n, t)| (n.clone(), t.clone())).expect("a kept record");
+        // Out of the field: `let mut took = None`, the exchange, and the value it held, which a
+        // step begins with only where the checked body holds it there.
+        let take = |n: &str, ty: &Type, mutable: bool| -> Vec<Statement> {
+            let (took, got) = (format!("gen#took#{n}"), format!("gen#got#{n}"));
+            if copies.contains(n) { return vec![
+                Statement::Guard { value: field(n), variant: "Some".into(), binding: got.clone(), ty: Some(ty.clone()),
+                    failure: MatchArm { variant: "None".into(), binding: None, body: never(), nested: None, open: Vec::new() } },
+                Statement::Bind { mutable, name: n.to_owned(), ty: Some(ty.clone()), value: name(&got), proof: None },
+            ]; }
+            vec![
+                Statement::Bind { mutable: true, name: took.clone(), ty: Some(option(ty)), value: name("None"), proof: None },
+                exchange(&took, n),
+                Statement::Guard { value: name(&took), variant: "Some".into(), binding: got.clone(), ty: Some(ty.clone()),
+                    failure: MatchArm { variant: "None".into(), binding: None, body: never(), nested: None, open: Vec::new() } },
+                Statement::Bind { mutable, name: n.to_owned(), ty: Some(ty.clone()), value: name(&got), proof: None },
+            ]
+        };
+        // An owner and what borrows it, out of their record's field and taken apart.
+        let take_group = |group: &(String, Vec<String>)| -> Vec<Statement> {
+            let (slot, ty) = record_of(group);
+            let (took, got) = (format!("gen#took#{slot}"), format!("gen#got#{slot}"));
+            let Type::Named(record, _) = &ty else { unreachable!() };
+            // A `let mut` reference is taken out under a name of the lowering's and copied into
+            // its own: an opening binds a reference only as it is.
+            let reference = |n: &String| matches!(typed(n), (Type::Borrow { .. }, true));
+            let names = std::iter::once(&group.0).chain(&group.1).map(|n| if reference(n) { format!("gen#opened#{n}") } else if typed(n).1 { format!("mut {n}") } else { n.clone() }).collect();
+            let mut out = vec![
+                Statement::Bind { mutable: true, name: took.clone(), ty: Some(option(&ty)), value: name("None"), proof: None },
+                exchange(&took, &slot),
+                Statement::Guard { value: name(&took), variant: "Some".into(), binding: got.clone(), ty: Some(ty.clone()),
+                    failure: MatchArm { variant: "None".into(), binding: None, body: never(), nested: None, open: Vec::new() } },
+                Statement::Open { record: record.clone(), names, value: e(Expression::Unary("move", Box::new(name(&got)))) },
+            ];
+            for n in group.1.iter().filter(|n| reference(n)) {
+                out.push(Statement::Bind { mutable: true, name: n.clone(), ty: Some(typed(n).0), value: name(&format!("gen#opened#{n}")), proof: None });
+            }
+            out
+        };
+        // Back into the field, which is empty there.
+        let put_value = |slot: &str, ty: &Type, value: Expr| -> Statement {
+            let back = format!("gen#put#{slot}");
+            Statement::Block(vec![
+                Statement::Bind { mutable: true, name: back.clone(), ty: Some(option(ty)), value: e(Expression::Call(Box::new(name("Some")), vec![value])), proof: None },
+                exchange(&back, slot),
+                Statement::Match { value: name(&back), arms: vec![
+                    MatchArm { variant: "Some".into(), binding: Some(format!("gen#stale#{slot}")), body: never(), nested: None, open: Vec::new() },
+                    MatchArm { variant: "None".into(), binding: None, body: vec![Statement::Block(Vec::new())], nested: None, open: Vec::new() },
+                ] },
+            ])
+        };
+        let put = |n: &str, ty: &Type| -> Statement {
+            if copies.contains(n) { return Statement::Assign { target: field(n), operation: "=".into(), value: e(Expression::Call(Box::new(name("Some")), vec![name(n)])) }; }
+            put_value(n, ty, name(n))
+        };
+        // The record built of the owner and what borrows it, moved into its field.
+        let put_group = |group: &(String, Vec<String>)| -> Statement {
+            let (slot, ty) = record_of(group);
+            let Type::Named(record, _) = &ty else { unreachable!() };
+            let values = std::iter::once(&group.0).chain(&group.1).map(|n| name(n)).collect();
+            put_value(&slot, &ty, e(Expression::Call(Box::new(name(record)), values)))
+        };
+        let grouped = |index: usize, n: &str| groups[index].iter().any(|(o, d)| o == n || d.iter().any(|d| d == n));
+        // A local kept on its own where some state begins with it outside a record.
+        let mut alone = std::collections::BTreeSet::new();
+        for index in 0..self.blocks.len() {
+            for (n, _, _) in &begins[index] { if !grouped(index, n) { alone.insert(n.clone()); } }
+        }
+        for index in 0..self.blocks.len() {
+            let body = std::mem::take(&mut self.blocks[index]);
+            let mut body = rewrite(body, &mut |statement| match &statement {
+                Statement::Yield { name, .. } if name.starts_with(EXIT) => {
+                    let target: usize = name[EXIT.len()..].parse().expect("a state");
+                    // What the state it leaves for does not begin with ends here, before the
+                    // owners it does begin with are put back: a copy (a reference, a view, a
+                    // match's binding), whose loans end (a scope's end, for the checker:
+                    // check/statements.rs), and an owner that borrows another's heap contents,
+                    // disposed of as its scope's end would, the last bound first. A name not in
+                    // scope here is passed over. Only where an owner is kept beside what borrows
+                    // it, so the code of any other generator is as it was.
+                    let mut out: Vec<Statement> = if shapes.is_empty() { Vec::new() } else {
+                        copies.iter().filter(|n| !slotted.iter().any(|(s, _, _)| s == *n))
+                            .chain(slotted.iter().rev().map(|(n, _, _)| n).filter(|n| copies.contains(*n) || borrowing.contains(*n)))
+                            .filter(|n| !begins[target].iter().any(|(b, _, _)| b == *n)).map(|n| {
+                            let receiver = e(Expression::Name(n.clone()));
+                            Statement::Dispose { name: n.clone(), call: e(Expression::Call(Box::new(e(Expression::Field(Box::new(receiver), SCOPE_END.into()))), Vec::new())) }
+                        }).collect()
+                    };
+                    out.extend(begins[target].iter().filter(|(n, _, _)| !grouped(target, n)).map(|(n, ty, _)| put(n, ty)));
+                    out.extend(groups[target].iter().map(&put_group));
+                    out
+                }
+                _ => vec![statement],
+            });
+            let mut begin: Vec<Statement> = begins[index].iter().filter(|(n, _, _)| !grouped(index, n)).flat_map(|(n, ty, mutable)| take(n, ty, *mutable)).collect();
+            begin.extend(groups[index].iter().flat_map(&take_group));
+            begin.append(&mut body);
+            self.blocks[index] = begin;
+        }
+        let mut out: Vec<(String, Type)> = slotted.into_iter().filter(|(n, _, _)| alone.contains(n)).map(|(n, ty, _)| (n, ty)).collect();
+        out.extend(records);
+        Ok(out)
+    }
+}
+
+/// The type of a local kept beside the owner whose heap contents it borrows, as its record's
+/// field: every lifetime in it, written or not, is `lifetime` (`'self.owner`).
+fn own_lifetimes(ty: &Type, lifetime: &str) -> Type {
+    match ty {
+        Type::Borrow { mutable, inner, .. } => Type::Borrow { mutable: *mutable, inner: Box::new(own_lifetimes(inner, lifetime)), lifetime: Some(lifetime.to_owned()) },
+        Type::Lifetime(_) => Type::Lifetime(lifetime.to_owned()),
+        Type::Named(name, arguments) => Type::Named(name.clone(), arguments.iter().map(|a| own_lifetimes(a, lifetime)).collect()),
+        Type::Array { element, length } => Type::Array { element: Box::new(own_lifetimes(element, lifetime)), length: *length },
+        Type::Slice(inner) => Type::Slice(Box::new(own_lifetimes(inner, lifetime))),
+        Type::Record(fields) => Type::Record(fields.iter().map(|(n, t)| (n.clone(), own_lifetimes(t, lifetime))).collect()),
+        Type::Union(variants) => Type::Union(variants.iter().map(|(n, t)| (n.clone(), t.as_ref().map(|t| own_lifetimes(t, lifetime)))).collect()),
+        Type::Unit => Type::Unit,
+    }
+}
+/// Whether a type names one of these type parameters.
+fn mentions(ty: &Type, generics: &[String]) -> bool {
+    match ty {
+        Type::Named(name, arguments) => generics.contains(name) || arguments.iter().any(|a| mentions(a, generics)),
+        Type::Borrow { inner, .. } | Type::Slice(inner) => mentions(inner, generics),
+        Type::Array { element, .. } => mentions(element, generics),
+        Type::Record(fields) => fields.iter().any(|(_, t)| mentions(t, generics)),
+        Type::Union(variants) => variants.iter().any(|(_, t)| t.as_ref().is_some_and(|t| mentions(t, generics))),
+        Type::Lifetime(_) | Type::Unit => false,
+    }
+}
+
+/// The body of a deferred generator as written, to be checked (`BODY`): a function of the
+/// stand-in record (`self`, as `next` has it, for the sequences stepped where they are kept),
+/// of each parameter as a step sees it (an owner the generator holds is lent), and of a value
+/// of the item's type. Each place a step may begin is marked (`MARK`) and each `yield` says
+/// which parameters the generator holds (`STEP`).
+pub(crate) fn shadow(d: &DeferredGenerator) -> Result<(Function, u32), Diagnostic> {
+    let mut f = d.function.clone();
+    if let Type::Named(name, arguments) = &f.result && name == "Iter" && arguments.len() == 1 { f.result = arguments[0].clone(); }
+    let copied = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && f.generics.iter().zip(&f.any).any(|(g, any)| g == n && !*any));
+    let owned: Vec<String> = f.parameters.iter().filter(|(_, ty)| !scalar(ty) && !matches!(ty, Type::Borrow { .. }) && !copied(ty)).map(|(n, _)| n.clone()).collect();
+    let iterator = |ty: &Type| matches!(ty, Type::Named(n, a) if a.is_empty() && f.generics.iter().position(|g| g == n).is_some_and(|i| f.bounds[i].iter().any(|b| b == "Iterator" || b.starts_with("Iterator<"))));
+    // The same sequences and generator locals `desugar` finds, so the body is cut alike.
+    let generator_of = |ty: &Type| stepped_generator(ty, &d.results);
+    let mut generators = std::collections::BTreeSet::new();
+    fn bound(statements: &[Statement], out: &mut Vec<(String, Option<Type>, Expr)>) {
+        for statement in statements {
+            match statement {
+                Statement::Bind { name, ty, value, .. } => out.push((name.clone(), ty.clone(), value.clone())),
+                Statement::If { yes, no, .. } => { bound(yes, out); bound(no, out); }
+                Statement::While { body, .. } | Statement::For { body, .. } | Statement::Using { body, .. } | Statement::Block(body) => bound(body, out),
+                Statement::Match { arms, .. } => for arm in arms { bound(&arm.body, out); },
+                _ => {}
+            }
+        }
+    }
+    let mut bindings = Vec::new();
+    bound(&f.body, &mut bindings);
+    for (name, ty, value) in bindings {
+        let made = match (&ty, &value.kind) {
+            (Some(ty), _) => generator_of(ty),
+            (None, Expression::Call(callee, _)) => matches!(&callee.kind, Expression::Name(fun) if made_by(fun, &d.results).is_some_and(|t| generator_of(&t))),
+            _ => false,
+        };
+        if made { generators.insert(name); }
+    }
+    let sources: std::collections::BTreeSet<String> = f.parameters.iter().filter(|(n, ty)| iterator(ty) && stepped_anywhere(&f.body, n)).map(|(n, _)| n.clone()).collect();
+    let body = containers(std::mem::take(&mut f.body), &d.at, &generators, &sources)?;
+    let mut next = d.first_mark;
+    let step = format!("{STEP}{}", owned.join(","));
+    let body = rewrite(mark(body, &mut next), &mut |statement| match statement {
+        Statement::Yield { name, value } if name == YIELD => vec![Statement::Yield { name: step.clone(), value }],
+        other => vec![other],
+    });
+    let this = Type::Named(d.record.clone(), f.generics.iter().map(|g| Type::Named(g.clone(), Vec::new())).collect());
+    let mut parameters = vec![("self".to_string(), Type::borrow(true, this))];
+    for (name, ty) in &f.parameters {
+        if sources.contains(name) { continue; }
+        parameters.push((name.clone(), if owned.contains(name) { Type::borrow(false, ty.clone()) } else { ty.clone() }));
+    }
+    parameters.push((ITEM.into(), f.result.clone()));
+    let mut lifetimes = f.lifetimes.clone();
+    lifetimes.inherited = 0;
+    Ok((Function {
+        name: format!("{}{BODY}", d.record), defaults: vec![None; parameters.len()], parameters, result: Type::Unit, body,
+        inherited: 0, public: false, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), made: None, lifetimes,
+        ..f
+    }, next))
+}
+/// Whether a local of this type holds a generator, stepped by its `next` where it is: one of
+/// numbers (`#generator`), or any a `gen fn` makes (`MADE`).
+fn stepped_generator(ty: &Type, results: &std::collections::BTreeMap<String, Option<Type>>) -> bool {
+    matches!(ty, Type::Named(n, a) if a.is_empty() && (results.contains_key(&format!("#generator {n}"))
+        || results.range(crate::parser::MADE.to_string()..).take_while(|(key, _)| key.starts_with(crate::parser::MADE)).any(|(_, made)| matches!(made, Some(Type::Named(m, _)) if m == n))))
+}
+/// The type a call of `function` shows: a plain function's result, or the generator a `gen fn`
+/// makes.
+fn made_by(function: &str, results: &std::collections::BTreeMap<String, Option<Type>>) -> Option<Type> {
+    results.get(function).cloned().flatten().or_else(|| results.get(&format!("{}{function}", crate::parser::MADE)).cloned().flatten())
+}
+fn stepped_anywhere(statements: &[Statement], name: &str) -> bool {
+    statements.iter().any(|statement| match statement {
+        Statement::For { start, end: None, body, .. } => matches!(&start.kind, Expression::Name(n) if n == name) || stepped_anywhere(body, name),
+        Statement::If { yes, no, .. } => stepped_anywhere(yes, name) || stepped_anywhere(no, name),
+        Statement::While { body, .. } | Statement::For { body, .. } | Statement::Using { body, .. } | Statement::Block(body) => stepped_anywhere(body, name),
+        Statement::Match { arms, .. } => arms.iter().any(|arm| stepped_anywhere(&arm.body, name)),
+        Statement::Guard { failure, .. } => stepped_anywhere(&failure.body, name),
+        _ => false,
+    })
 }
 
 #[cfg(test)]

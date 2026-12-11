@@ -1,1 +1,1 @@
-this returns a reference that borrows from `cur`
+lifetime may not live long enough: this returns a value borrowed from `cur`, where the signature promises `'input`

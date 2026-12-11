@@ -1,9 +1,9 @@
 // Refused: a window over a local array would outlive the function.
-type Window:
-    items: &[U64]
+type Window<'a>:
+    items: &'a [U64]
     start: U64
 
-fn make() -> Window:
+fn make() -> Window<'static>:
     let numbers: [U64; 3] = [1, 2, 3]
     return Window(numbers.slice(), 0)
 

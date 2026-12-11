@@ -1,1 +1,1 @@
-this returns a value that may point into what `c` refers to, which `past c` rules out
+lifetime may not live long enough: this returns a value that borrows from what the `&mut` parameter `c` gave

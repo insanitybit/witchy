@@ -1,0 +1,1 @@
+`'self.text` is the lifetime of what the field `text` of the record being declared owns on the heap: it is written only in the type of another field of that record (`words: Vec<&'self.text str>`)

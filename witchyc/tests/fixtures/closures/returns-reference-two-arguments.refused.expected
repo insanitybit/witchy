@@ -1,0 +1,1 @@
+missing lifetime specifier: this closure's result holds a reference, but its parameters have several lifetimes and it does not say which one it is borrowed from: name one lifetime on that parameter and the result (`fn(a: &'a U64, b: &'a U64) -> &'a U64`, with `'a` declared by the function the closure is written in)

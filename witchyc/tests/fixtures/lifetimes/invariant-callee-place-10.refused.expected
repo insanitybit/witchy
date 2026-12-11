@@ -1,0 +1,1 @@
+lifetime may not live long enough (an invariant position): `x` borrows `r`, and `s2` reaches what `s` points at, which is written here and which its caller holds by `s`'s signature

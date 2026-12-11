@@ -1,0 +1,30 @@
+// Refused: an opaque return captures the function's type parameters, as Rust's does, so what a
+// `T` borrows is borrowed by the result; `input` is not changed while it is in use.
+import console
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type View<'a>:
+    number: &'a U64
+
+impl<'a> Read for View<'a>:
+    fn read(self: &View<'a>) -> U64:
+        let number = self.number
+        return *number
+
+type Wrap<T>:
+    inner: T
+
+impl<T: Read> Read for Wrap<T>:
+    fn read(self: &Wrap<T>) -> U64:
+        return self.inner.read() + 1
+
+fn wrap<T: Read>(value: T) -> impl Read:
+    return Wrap(value)
+
+fn main(console: Console<Write>):
+    let mut input: U64 = 41
+    let wrapped = wrap(View(&input))
+    input = 3
+    console.print_int(wrapped.read())

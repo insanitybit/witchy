@@ -1,0 +1,27 @@
+// A record with two lifetime parameters carries a loan set at each: changing what `right`
+// borrows is allowed while only `left` is in use.
+import console
+
+type Config:
+    port: U64
+
+type Defaults:
+    port: U64
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn split<'a, 'b>(a: &'a Config, b: &'b Defaults) -> Pair<'a, 'b>:
+    return Pair(&a.port, &b.port)
+
+fn main(console: Console<Write>):
+    let config = Config(8080)
+    let mut defaults = Defaults(80)
+    let pair = split(&config, &defaults)
+    let left = pair.left
+    let right = pair.right
+    console.print_int(*left + *right)
+    defaults.port = 3
+    console.print_int(*left)
+    console.print_int(defaults.port)

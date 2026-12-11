@@ -4,8 +4,8 @@
 import console
 import vec
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     out: Console<Write>
 
 impl Discard for Both:

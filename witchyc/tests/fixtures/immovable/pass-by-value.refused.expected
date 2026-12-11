@@ -1,0 +1,1 @@
+the parameter `node` takes a `Node` by value, and `Node` is `!Move`: it stays where it was made; take it lent (`node: &Node` or `&mut Node`)

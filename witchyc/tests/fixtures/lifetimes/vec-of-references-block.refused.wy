@@ -1,0 +1,13 @@
+// Refused: a Vec declared outside a block takes a reference to a value declared in it (stage 5):
+// the value's block ends while the Vec still holds it.
+import console
+import vec
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut all: Vec<&U64> = Vec.new()
+    if true:
+        let a: U64 = 5
+        let _ = all.push_mut(&allocator, &a)
+    console.print_int(all.len())
+    all.close()

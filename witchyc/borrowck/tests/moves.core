@@ -1,0 +1,24 @@
+; Moving a local uninitializes it in the semantics even when its type is Copy, and a match
+; always moves its scrutinee: both end the local's loans and its value.
+(struct P2 (a int) (b int))
+(fn move_copy (params) (result int)
+  (locals (x int) (y int))
+  (body
+    (let x 1)
+    (let y (move x))
+    (return (copy x))))
+(fn match_copy (params) (result int)
+  (locals (p P2) (a int) (b int) (v int))
+  (body
+    (let p (con P2 1 2))
+    (match p (P2 (a b) (let v (copy a))))
+    (let v (copy (. p a)))
+    (return (copy v))))
+(fn match_copy_borrowed (params) (result int)
+  (locals (p P2) (a int) (b int) (v int) (r (& x int)))
+  (body
+    (let p (con P2 1 2))
+    (let r (& (. p a)))
+    (match p (P2 (a b) (let v (copy a))))
+    (let v (copy (* r)))
+    (return (copy v))))

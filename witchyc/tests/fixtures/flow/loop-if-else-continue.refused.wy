@@ -1,0 +1,32 @@
+// Refused: both branches of the `if` ending the body continue, one after giving `r` a
+// reference into `v`, the other after closing `v` and reading `r`
+import console
+import vec
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v = fill(&allocator, 40)
+    let w = fill(&allocator, 50)
+    let mut r = &w[1]
+    for i in 0..3:
+        if i == 2:
+            v.close()
+            junk(&allocator)
+            console.print_int(*r)
+            v = fill(&allocator, 60)
+            continue
+        else:
+            r = &v[1]
+            continue
+    v.close()
+    w.close()

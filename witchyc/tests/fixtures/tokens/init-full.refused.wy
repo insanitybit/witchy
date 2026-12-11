@@ -1,0 +1,18 @@
+// `init` gives a value to an empty cell only (OWNERSHIP-DESIGN §5): initializing a cell twice
+// would lose the first value.
+fn twice(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 1)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, one, after) = memory.cell(cells, 0)
+    memory.init(raw, &mut one, 7)
+    memory.init(raw, &mut one, 8)
+    let value = memory.take(raw, &mut one)
+    let joined = memory.unsplit(before, one, after)
+    memory.release(raw, whole, joined, 1)
+    return value
+
+fn main(allocator: Allocator):
+    let value = twice(&allocator)

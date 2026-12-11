@@ -1,0 +1,58 @@
+// An impl's `pull` gives items that borrow what `self` borrows, as the trait reads
+// `Self.Item`: two are held at once, the source stepped between them.
+import console
+import vec
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Own:
+    items: Vec<U64>
+    zero: U64
+
+fn first(o: &Own) -> &U64:
+    match o.items.at(0):
+        Ok(n):
+            return n
+        Err(e):
+            return &o.zero
+
+// Without a clause on the trait, a generic caller keeps every argument lent.
+trait Source:
+    type Item
+    fn pull(self: &mut Self) -> Option<Self.Item>
+
+type Cells<'a>:
+    v: &'a Vec<U64>
+    at: U64
+
+impl<'a> Source for Cells<'a>:
+    type Item = &'a U64
+    fn pull(self: &mut Cells<'a>) -> Option<&'a U64>:
+        let v = (*self).v
+        match v.at((*self).at):
+            Ok(n):
+                (*self).at += 1
+                return Some(n)
+            Err(e):
+                return None
+
+fn second<S: Source>(source: S) -> Option<S.Item>:
+    let mut held = source
+    let a = held.pull()
+    let b = held.pull()
+    match a:
+        Some(x):
+            return b
+        None:
+            return None
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

@@ -134,11 +134,17 @@ impl Resolve<'_>{
             self.part(&a::Expr { kind:a::Expression::Field(Box::new(target.clone()), "#variant".into()), span:e.span.clone() })?
         },
         a::Expression::Call(c,args) if matches!(&c.kind, a::Expression::Field(base,op)
-            if matches!(&base.kind, a::Expression::Name(n) if n == "memory") && matches!(op.as_str(), "box_id" | "pointer_bits")) => {
+            if matches!(&base.kind, a::Expression::Name(n) if n == "memory") && (matches!(op.as_str(), "box_id" | "pointer_bits") || token_part(op).is_some())) => {
             let [target] = args.as_slice() else { return Err(error("a pointer observation takes one box or raw pointer path")); };
             let a::Expression::Field(_,op) = &c.kind else { unreachable!() };
-            let field = if op == "box_id" { "#incarnation" } else { "#address" };
-            self.part(&a::Expr { kind:a::Expression::Field(Box::new(target.clone()), field.into()), span:e.span.clone() })?
+            let field = match op.as_str() { "box_id" => "#incarnation", "pointer_bits" => "#address", other => token_part(other).expect("guarded") };
+            // `memory.box_id(memory.cell_value(head))`: the value a `Cell` holds is its one field.
+            let target = match &target.kind {
+                a::Expression::Call(c, inner) if matches!(&c.kind, a::Expression::Field(base, op) if matches!(&base.kind, a::Expression::Name(n) if n == "memory") && op == "cell_value") && inner.len() == 1 =>
+                    a::Expr { kind: a::Expression::Field(Box::new(inner[0].clone()), "#cell_value".into()), span: target.span.clone() },
+                _ => target.clone(),
+            };
+            self.part(&a::Expr { kind:a::Expression::Field(Box::new(target), field.into()), span:e.span.clone() })?
         },
         a::Expression::Call(c,args) if matches!(&c.kind,a::Expression::Name(n) if n=="old")&&args.len()==1=>{
             if !self.old{return Err(error("function contracts old is for ensures and loop invariants"));}
@@ -331,4 +337,14 @@ impl Math{
 }
 impl Prop{
     pub fn variables(&self,out:&mut Vec<u32>){match self{Self::Truth(m)=>m.variables(out),Self::Compare(_,a,b)=>{a.variables(out);b.variables(out);},Self::Not(v)=>v.variables(out),Self::Binary(_,a,b)=>{a.variables(out);b.variables(out);},_=>{}}}
+}
+
+/// A permission token's part a contract names (`memory.token_id(cell)`), or the cell a raw
+/// pointer designates (`memory.raw_index(pointer)`), as the field name the clause resolver reads
+/// (check/contracts.rs `clause_field`, scalar_vc `TOKEN_ID`).
+pub(super) fn token_part(name: &str) -> Option<&'static str> {
+    Some(match name { "token_id" => "#token_id", "token_start" => "#token_start", "token_len" => "#token_len",
+        "token_full" => "#token_full", "token_capacity" => "#token_capacity", "token_value" => "#token_value", "raw_index" => "#raw_index",
+        "chunk_count" => "#chunk_count", "chunk_address" => "#chunk_address", "chunk_id" => "#chunk_id", "chunk_capacity" => "#chunk_capacity",
+        "chunk_claimed" => "#chunk_claimed", "chunk_used" => "#chunk_used", "chunk_bound" => "#chunk_bound", "cell_value" => "#cell_value", _ => return None })
 }

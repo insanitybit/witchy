@@ -1,0 +1,29 @@
+// Refused: the Lean model's join counterexample, a record holding a `&mut` to one of two places
+// (`Aim<'a, 'b>` of `&'a mut Slot1<&'b U64>`), chosen in an `if` and written through. The
+// write is through a field of the record, a place behind a reference whose sets the record
+// does not stand for: what is written must borrow only what is already there.
+import console
+import vec
+
+type Slot1<T>:
+    x: T
+
+type Aim<'a, 'b>:
+    slot: &'a mut Slot1<&'b U64>
+
+fn stash<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let x: U64 = 1
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 5)
+    let mut sa: Slot1<&U64> = Slot1(&x)
+    let flag: Bool = true
+    if flag:
+        let cell = v.cell(0)
+        let mut sb: Slot1<&U64> = Slot1(cell)
+        let mut aim = if flag: Aim(&mut sa) else: Aim(&mut sb)
+        stash(&mut *aim.slot, cell)
+    v.close()
+    console.print_int(*sa.x)

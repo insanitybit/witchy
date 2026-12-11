@@ -1,0 +1,15 @@
+// A `!Move` value's `discard` runs where its scope ends, in place: it is not called by name.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+impl Discard for Node:
+    fn discard(self: &mut Node):
+        return
+
+fn main(console: Console<Write>):
+    let mut a = Node(1)
+    a.discard()
+    console.print_int(a.mark)

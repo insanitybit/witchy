@@ -5,8 +5,8 @@ import vec
 import option
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -23,19 +23,19 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn same<T: Borrowed>(x: T) -> T:
+fn same<T>(x: T) -> T:
     return x
 
-fn wrap<T: Borrowed>(x: T) -> Wrap<T>:
+fn wrap<T>(x: T) -> Wrap<T>:
     return Wrap(x, 7)
 
-fn some<T: Borrowed>(x: T) -> Option<T>:
+fn some<T>(x: T) -> Option<T>:
     return Some(x)
 
-fn ok<T: Borrowed>(x: T) -> Result<T, U64>:
+fn ok<T>(x: T) -> Result<T, U64>:
     return Ok(x)
 
-fn pair<T: Borrowed>(x: T) -> (T, U64):
+fn pair<T>(x: T) -> (T, U64):
     return (x, 9)
 
 fn main(console: Console<Write>, allocator: Allocator):

@@ -1,0 +1,73 @@
+// `GhostToken<G>` and `GhostCell<G, T>`: values shared freely and changed through one token per
+// brand (`import ghost`, docs/library-ghost.md, OWNERSHIP-DESIGN §6; the GhostCell paper's API,
+// with Witchy's brands in place of closures over lifetimes):
+//
+//     brand GhostToken.new() as mut token:
+//         let a = GhostCell.new(&token, 1)
+//         let b = GhostCell.new(&token, 2)
+//         *a.borrow_mut(&mut token) += 10
+//         let x = *a.borrow(&token) + *b.borrow(&token)
+//
+// A cell is reached through `&GhostCell<G, T>`, which is copied anywhere. Reading it needs the
+// brand's token lent `&`, writing it the token lent `&mut`. Only an opening makes a token, and a
+// token is never copied, so there is one per brand: the borrow checker's rules for that one
+// token give exclusive mutation over every cell of the brand, with no run-time check. A
+// reference a cell lends lives no longer than either the cell's loan or the token's.
+//
+// A cell's field is reached only in this file, and only through these methods: a proof reads
+// what a cell lends as unknown, and the token's loans say when it can change.
+
+// The one value of its brand `G` that lends `G`'s cells: `&` to read them, `&mut` to change
+// them. Never copied (the compiler knows this type by name), dropped like a `&mut`.
+pub sealed type GhostToken<G>:
+    issued: Bool
+
+// A `T` reached through `G`'s token, at `T`'s own address.
+pub sealed type GhostCell<G, T>:
+    value: T
+
+// Two cells' values, each lent unique: what `GhostCell.borrow_mut2` gives for two cells.
+pub type GhostPair<'t, T>:
+    first: &'t mut T
+    second: &'t mut T
+
+// What `GhostCell.borrow_mut2` gives: both cells' values, or `Same` when the two are one cell.
+pub type BothMut<'t, T>:
+    Apart(GhostPair<'t, T>)
+    Same
+
+impl<G: Fresh> GhostToken<G>:
+    // The token of a brand new at this opening: `brand GhostToken.new() as mut token:`.
+    pub fn new() -> GhostToken<G>:
+        return GhostToken(true)
+
+impl<G: Brand, T: Any> GhostCell<G, T>:
+    // A cell of `token`'s brand holding `value`. The token is read for its brand alone.
+    pub fn new(token: &GhostToken<G>, value: T) -> GhostCell<G, T>:
+        return GhostCell(value)
+
+    // The value, for as long as both the cell and the token are lent.
+    pub fn borrow<'a>(self: &'a GhostCell<G, T>, token: &'a GhostToken<G>) -> &'a T:
+        return &self.value
+
+    // The value, unique for as long as both the cell and the token are lent: the token is lent
+    // `&mut`, so no other cell of the brand is reached meanwhile.
+    pub fn borrow_mut<'a>(self: &'a GhostCell<G, T>, token: &'a mut GhostToken<G>) -> &'a mut T:
+        return memory.ghost_mut(self)
+
+    // Two cells' values, both unique, for as long as the token and both cells are lent.
+    // `Same` when `a` and `b` are one cell: one compare of their addresses.
+    pub fn borrow_mut2<'t>(token: &'t mut GhostToken<G>, a: &'t GhostCell<G, T>, b: &'t GhostCell<G, T>) -> BothMut<'t, T>:
+        if memory.ptr_address(memory.as_ptr(a)) == memory.ptr_address(memory.as_ptr(b)):
+            return Same
+        return Apart(GhostPair(memory.ghost_mut(a), memory.ghost_mut(b)))
+
+    // The value, the cell given up. Needs no token: no one else reaches a cell given by value.
+    pub fn into_inner(self: GhostCell<G, T>) -> T:
+        let GhostCell(value) = self
+        return value
+
+impl<G: Brand, T: Any + Discard> Discard for GhostCell<G, T>:
+    fn discard(self: GhostCell<G, T>):
+        let GhostCell(value) = self
+        value.discard()

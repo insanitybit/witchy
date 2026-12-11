@@ -485,19 +485,40 @@ impl Checker<'_> {
             // result are different parameters, so a reference result could outlive its loan.
             let callable=sig.generics[i].starts_with("#F")||(call_trait&&i+1<sig.generics.len());
             // An associated type (`I.Item`), whatever the impl gave it for this type.
-            // Declared `Borrowed`, or a function value taken by value. `Self` of a trait's
-            // method is whatever implements the trait, a view too: the impl's own method,
-            // which each instance calls, was checked as the type it is.
-            let borrowed=self.layouts.borrowed_parameter(Ty::Param{owner:sig.definition,index:i as u32})||(sig.required&&i==0);
+            // Any type parameter may be given a value that holds a reference (a `'static` one
+            // only values that borrow nothing, which the call's loans show). A function type's
+            // own parameter (`f: fn(U64) -> U64`) takes one where it is held as a view. `Self` of
+            // a trait's method is whatever implements the trait, a view too: the impl's own
+            // method, which each instance calls, was checked as the type it is.
+            let borrowed=true;
+            let lasting=!self.layouts.may_borrow(Ty::Param{owner:sig.definition,index:i as u32});
             if !callable&&sig.generics[i].contains('.'){self.layouts.associated_argument(*t,*any,borrowed)?;continue;}
+            // A function type whose result names no lifetime of the call (`F: fn(&mut T) -> R`)
+            // is given no callable whose result borrows a reference argument: a call through
+            // the bound has that argument free again (calls/named.rs, `per_call_references`).
+            if !(sig.required && i == 0) {
+                for bound in &sig.bounds[i] {
+                    let family = crate::compiler::methods::bound_name(bound);
+                    if !(crate::compiler::methods::call_bound(bound) || crate::compiler::methods::once_bound(bound)) { continue; }
+                    let _ = family;
+                    self.function_type_given(*t, bound, &sig.generics)?;
+                }
+            }
             // Work to run once (`W: WitchyOnce0<()>`, a task's): it takes over what it holds,
             // authority included, and the bound says so; `wasm-caps` follows it.
-            if sig.bounds[i].iter().any(|b|crate::compiler::methods::once_bound(b)){self.layouts.work_argument(*t,*any,borrowed)?;continue;}
+            // A `!Move` type, where the parameter says `?Move` (calls/named.rs refuses it elsewhere):
+            // the generic code holds its values only behind references.
+            if self.layouts.immovable_type(*t) {
+                if sig.bounds[i].iter().any(|b| b == "?Move") { continue; }
+                let shown = self.moveless(*t);
+                return Err(error(format!("`{shown}` is `!Move`, given for the type parameter `{}`, which does not say `?Move`: generic code may move a value of its type parameter unless it says so (`{}: ?Move`)", sig.generics[i], sig.generics[i])));
+            }
+            if sig.bounds[i].iter().any(|b|crate::compiler::methods::once_bound(b)){self.layouts.work_argument(*t,*any,!lasting)?;continue;}
             // `str` itself, held only as `&Q`: `map.get(text)` (Rust's `?Sized` key).
             if !callable && *any && self.layouts.unsized_str(*t) && self.layouts.only_lent(&sig.params,sig.result,sig.definition,i as u32) { continue; }
             if !callable&&*any&&sig.bounds[i].iter().any(|b|crate::compiler::methods::call_bound(b))&&self.layouts.authority_in(*t,0){self.layouts.held_call_argument(*t,borrowed)?;continue;}
             if call_trait&&i>0&&i+1<sig.generics.len()&&sig.bounds[0].iter().any(|b|crate::compiler::methods::call_bound(b)){self.layouts.call_argument(*t,*any)?}
-            else if callable{self.layouts.callable_argument(*t,*any,borrowed)?}else{
+            else if callable{self.layouts.callable_argument(*t,*any,!lasting)?}else{
                 self.layouts.function_argument(*t,*any,borrowed).map_err(|refusal|if refusal.message==crate::compiler::semantic_types::NOT_BORROWED{
                     let name=&sig.generics[i];
                     if name.starts_with('#'){refusal}else{error(format!("{} (here `{name}`)",crate::compiler::semantic_types::NOT_BORROWED))}
@@ -600,12 +621,13 @@ impl Checker<'_> {
         if let Some(inner)=self.collapsed(e,expected){return self.infer_hint(inner,expected,depth+1,visits);}
         if let Some(text)=self.lent_literal(e){return Ok(Some(text));}
         // Slice operations (docs/design-slices.md): `a.slice()`, `s.part(..)`, `s.at(..)`, `s.len()`.
-        if let a::Expression::Call(callee,args)=&e.kind && let a::Expression::Field(receiver,method)=&callee.kind && matches!(method.as_str(),"slice"|"slice_mut"|"part"|"part_proved"|"at"|"cell"|"len"|"as_bytes"|"read_le64"|"index"|"#walk"|"#walk_mut"|"#counted") {
+        if let a::Expression::Call(callee,args)=&e.kind && let a::Expression::Field(receiver,method)=&callee.kind && matches!(method.as_str(),"slice"|"slice_mut"|"part"|"part_proved"|"split_at"|"split_at_mut"|"at"|"cell"|"len"|"as_bytes"|"read_le64"|"index"|"#walk"|"#walk_mut"|"#counted") {
             let receiver_ty=self.infer_hint(receiver,None,depth+1,visits)?;
             let array=receiver_ty.and_then(|t| match self.layouts.get(t).map(|a| a.kind.clone()) { Some(Kind::Array(element,_))=>Some(element), _=>None });
             match (method.as_str(),receiver_ty,array) {
                 ("slice"|"slice_mut",_,Some(element)) if args.is_empty() => { let Ty::Slice(id)=self.layouts.slice_of(element)? else { unreachable!() }; return Ok(Some(Ty::Borrow{mutable:method=="slice_mut",pointee:Pointee::Slice(id)})); }
                 ("part"|"part_proved",Some(t @ Ty::Borrow{pointee:Pointee::Slice(_),..}),_) => return Ok(Some(t)),
+                ("split_at"|"split_at_mut",Some(t @ Ty::Borrow{pointee:Pointee::Slice(_),..}),_) => return Ok(Some(self.layouts.anonymous(vec![("0".into(),t),("1".into(),t)])?)),
                 ("read_le64",Some(Ty::Borrow{pointee:Pointee::Slice(id),..}),_) if !self.layouts.is_str(id) && self.layouts.slice_element(id) == Ty::Unsigned(Scalar::U8) => return Ok(Some(Ty::U64)),
                 ("len",Some(Ty::Borrow{pointee:Pointee::Slice(_),..}),_) => return Ok(Some(Ty::U64)),
                 ("as_bytes", Some(Ty::Borrow { pointee: Pointee::Slice(id), .. }), _) if self.layouts.is_str(id) => {
@@ -677,12 +699,12 @@ impl Checker<'_> {
                         }self.layouts.constructed(n,&fields)?}
                     }}
                 },
-                a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory")&&!self.scope.contains_key("memory")=>{
+                a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory"&&!self.scope.contains_key("memory")||n==crate::parser::generator::MEMORY)=>{
                     match method.as_str(){
                         "wrapping_add" => if let Some(pointer) = args.first() { self.infer_hint(pointer, expected, depth+1, visits)? } else { None },
-                        "try_allocate"|"empty_allocation"|"null_ptr"|"try_box"|"box_from_word"=>expected,"ptr_address"|"fresh_position"|"box_into_word"|"ask"=>Some(Ty::U64),
+                        "try_allocate"|"empty_allocation"|"null_ptr"|"chunks"|"try_box"|"try_box_with"|"box_from_word"=>expected,"ptr_address"|"address"|"fresh_position"|"box_into_word"|"ask"|"pause_forwarded"=>Some(Ty::U64),
                         "get_unchecked"|"take_unchecked"=>if let Some(arg)=args.first(){self.buffer_argument(arg).ok().map(|id|self.layouts.element_layouts()[id as usize].element)}else{None},
-                        "init_unchecked"|"exchange"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"discard_range_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
+                        "init_unchecked"|"exchange"|"init"|"release"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"discard_range_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
                         "read_word_unchecked"=>Some(Ty::U64),
                         _=>None,
                     }
@@ -720,4 +742,148 @@ impl Checker<'_> {
                 if let Some(t)=self.infer_hint(v,context,depth+1,visits)?{Some(self.layouts.array(t,*n)?)}else{None}},_=>None,
         })
     }
+}
+impl Checker<'_> {
+    /// `t`, given for a type parameter bounded by a function type whose result names no lifetime
+    /// of the call: its `call` gives no reference argument back (Rust: "implementation is not
+    /// general enough"), and the caller's own type parameter is bounded the same way.
+    /// `t`, given where a function type is a bound (a function's own type parameter, or an
+    /// impl's): held to that function type's lifetimes.
+    pub(super) fn function_type_given(&self, t: Ty, bound: &str, generics: &[String]) -> Result<()> {
+        let family = crate::compiler::methods::bound_name(bound);
+        self.ties_given(t, family, bound, generics)?;
+        if super::lifetimes::result_names_call_lifetime(bound) { self.call_lifetime_given(t, family) } else { self.per_call_given(t, family, bound) }
+    }
+    /// `t`, given for a function-type bound that takes a `&mut` (`F: fn(&mut Slot<&U64>, &U64)
+    /// -> U64`): its `call` writes into what that argument points at nothing the bound does not
+    /// tie to it. Each lifetime the bound leaves elided is its own at every call, so a `call`
+    /// that writes another argument there, or what the function value holds, is less general
+    /// than the bound, and a caller through the bound has the argument free when the call
+    /// returns while the place still holds it (Rust: "implementation is not general enough";
+    /// review of stage 5, `c16`). What the bound ties (a lifetime or type parameter named in
+    /// both, `fn(&mut Slot<&'a U64>, &'a U64)`) the caller holds to the place.
+    fn ties_given(&self, t: Ty, family: &str, bound: &str, generics: &[String]) -> Result<()> {
+        let Ok(a::Type::Named(_, arguments)) = crate::parser::parse_type(bound) else { return Ok(()) };
+        let count = arguments.len().saturating_sub(1);
+        // What a written type names that a call cannot choose: lifetimes and type parameters.
+        let names_in = |t: &a::Type, generics: &[String]| -> BTreeSet<String> {
+            t.render().split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'' || c == '.')).filter(|w| !w.is_empty())
+                .filter(|w| (w.starts_with('\'') && *w != "'_") || generics.iter().any(|g| g == w || w.split('.').next() == Some(g.as_str())))
+                .map(str::to_string).collect()
+        };
+        let named = |t: &a::Type| names_in(t, generics);
+        let inside = |t: &a::Type| match t { a::Type::Borrow { inner, .. } => named(inner), other => named(other) };
+        let tied = |i: usize, j: usize| { let (a, b) = (inside(&arguments[i]), named(&arguments[j])); a.iter().any(|n| b.contains(n)) };
+        let refuse = |written: usize, from: Option<usize>| {
+            let what = match from { Some(j) => format!("its argument {}", j + 1), None => "what the function value itself holds".to_string() };
+            let fix = if from.is_some() { "name one lifetime in both places of the function type (`fn(&mut Slot<&'a T>, &'a T)`)" } else { "name the value's lifetime where the function type's argument holds it (`F: fn(&mut Slot<&'a T>)`)" };
+            error(format!("implementation is not general enough: this function value's `call` may write {what} into what its argument {} points at, and the function type it is given for (`{}`) leaves their lifetimes apart, so a caller through it has that free again when the call returns while the place still holds it: {fix}, or give a function value that does not write it there", written + 1, shown_function_type(&arguments)))
+        };
+        let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+        if let Ty::Param { owner, index } = t && owner == self.definition {
+            if !arguments[..count].iter().any(|a| matches!(a, a::Type::Borrow { mutable: true, .. })) { return Ok(()); }
+            // The caller's own type parameter: the function type it is bounded by ties no more.
+            for own in self.bounds.get(index as usize).into_iter().flatten().filter(|b| crate::compiler::methods::bound_name(b) == family) {
+                let Ok(a::Type::Named(_, theirs)) = crate::parser::parse_type(own) else { continue };
+                if theirs.len() != arguments.len() { continue; }
+                let mine = |t: &a::Type| names_in(t, &self.generics);
+                let their_named = |t: &a::Type| match t { a::Type::Borrow { inner, .. } => mine(inner), other => mine(other) };
+                for i in (0..count).filter(|i| matches!(theirs[*i], a::Type::Borrow { mutable: true, .. })) {
+                    let place = their_named(&theirs[i]);
+                    for j in (0..count).filter(|j| *j != i) {
+                        if place.iter().any(|n| mine(&theirs[j]).contains(n)) && !tied(i, j) { return Err(refuse(i, Some(j))); }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
+        // A closure's `call` is the compiler's, checked as it is written (its body is held to
+        // its own elided lifetimes).
+        if owner.contains('#') { return Ok(()); }
+        let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
+        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+            // Each place of the `call` (`Reading::invariant`, read by variance): an argument
+            // written `&mut`, and the function value itself where what it reaches changes
+            // through `&` (a `GhostCell`, a `Shared`) or it holds a `&mut` (review of the variance
+            // stage: `impl<'a> fn(&'a U64) for Job<'a, G>` storing its argument in its cell, given
+            // for `fn(&U64)`, whose argument is each call's).
+            for (p, _) in &s.reading.invariant {
+                // Invariant only through a type parameter (`&self` of `Same<T>`, `T: Eq`): what
+                // the body could write there is a value of that parameter its caller gave.
+                if s.reading.generic_only.contains(p) && !(*p >= 1 && matches!(arguments.get(*p - 1), Some(a::Type::Borrow { mutable: true, .. }))) { continue; }
+                let Some(place) = s.reading.places.get(*p) else { continue };
+                for l in place {
+                    let q = l.parameter();
+                    if q == *p || s.reading.statics.contains(l) { continue; }
+                    if *p == 0 {
+                        // The value itself keeps the argument: the bound must name its lifetime
+                        // (one the value's type can name too), not leave it each call's.
+                        if q >= 1 && q - 1 < count && named(&arguments[q - 1]).is_empty() {
+                            return Err(error(format!("implementation is not general enough: this function value's `call` may keep its argument {q} in what the value itself reaches, and the function type it is given for (`{}`) leaves that argument's lifetime each call's own, so a caller through it has the argument free again when the call returns while the value still holds it: name the lifetime in the function type (`fn(&'a T)`), or give a function value that does not keep it", shown_function_type(&arguments))));
+                        }
+                        continue;
+                    }
+                    let i = *p - 1;
+                    if i >= count { continue; }
+                    if q == 0 { if inside(&arguments[i]).is_empty() { return Err(refuse(i, None)); } continue; }
+                    if q - 1 < count && !tied(i, q - 1) { return Err(refuse(i, Some(q - 1))); }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn per_call_given(&self, t: Ty, family: &str, bound: &str) -> Result<()> {
+        // The arguments the bound writes as references: those a call through it has free again.
+        // One whose written lifetime the result names too (`fn(&'a U64) -> &'a U64`) stays lent.
+        let referenced: Vec<usize> = match crate::parser::parse_type(bound) { Ok(a::Type::Named(_, arguments)) => {
+            let result = arguments.last().cloned().unwrap_or(a::Type::Unit);
+            arguments.iter().enumerate().take(arguments.len().saturating_sub(1)).filter(|(_, t)| matches!(t, a::Type::Borrow { .. }) && !super::lifetimes::result_names_argument_lifetime(t, &result)).map(|(k, _)| k + 1).collect()
+        } _ => Vec::new() };
+        if referenced.is_empty() { return Ok(()); }
+        // Whether what argument `i`'s reference points at may hold a reference whose lifetime the
+        // bound leaves elided (each call's own).
+        let written = crate::parser::parse_type(bound).ok();
+        let inner_elided = |i: usize| match &written { Some(a::Type::Named(_, arguments)) => match arguments.get(i - 1) {
+            Some(a::Type::Borrow { inner, .. }) => { let shown = inner.render(); shown.contains('&') && !shown.contains('\'') || shown.contains('<') && !shown.contains('\'') || shown.contains("'_") }
+            _ => true,
+        }, _ => true };
+        let refuse = || error("lifetime may not live long enough: this function value gives back a reference it is given (its result borrows an argument), and the function type it is given for gives a result whose type is fixed outside the call (`F: fn(&T) -> R`), which cannot borrow what one call is lent: return what the argument points at, or give the function type a result that names the argument's lifetime (`fn(&T) -> &U`)");
+        let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+        if let Ty::Param { owner, index } = t && owner == self.definition {
+            if self.bounds.get(index as usize).into_iter().flatten().any(|b| crate::compiler::methods::bound_name(b) == family && super::lifetimes::result_names_call_lifetime(b)) { return Err(refuse()); }
+            return Ok(());
+        }
+        let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
+        let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
+        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+            // What the argument points at holds is lent for the call too, unless the bound names
+            // its lifetime in the result: given back, it is refused as the reference itself is.
+            if referenced.iter().any(|i| matches!(s.params.get(*i), Some(Ty::Borrow { .. })) && s.reading.positions.iter().flatten().any(|l| *l == Lifetime::Own(*i) || (matches!(l, Lifetime::Inner(p) | Lifetime::Part(p, _) if p == i) && inner_elided(*i)))) { return Err(refuse()); }
+        }
+        Ok(())
+    }
+    /// `t`, given for a type parameter bounded by a function type whose result names the call's
+    /// lifetime (`F: fn(&T) -> &U`): its `call` gives nothing the value itself holds (Rust:
+    /// "implementation is not general enough"; a closure's elided result is its argument's, and
+    /// one that gives a capture there is refused where it is written).
+    fn call_lifetime_given(&self, t: Ty, family: &str) -> Result<()> {
+        let refuse = || error("lifetime may not live long enough: this function value gives a result that may borrow what it holds, and the function type it is given for gives a result borrowed from one call's arguments only (`F: fn(&T) -> &U`): give a function value whose result borrows its argument, or name the value's lifetime in the function type's result");
+        let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+        if let Ty::Param { owner, index } = t && owner == self.definition {
+            if self.bounds.get(index as usize).into_iter().flatten().any(|b| crate::compiler::methods::bound_name(b) == family && !super::lifetimes::result_names_call_lifetime(b)) { return Err(refuse()); }
+            return Ok(());
+        }
+        let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
+        let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
+        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+            if s.reading.positions.iter().flatten().any(|l| l.parameter() == 0) { return Err(refuse()); }
+        }
+        Ok(())
+    }
+}
+/// `fn(A, B) -> R` of a function-type bound's arguments, result last.
+fn shown_function_type(arguments: &[a::Type]) -> String {
+    let (result, taken) = arguments.split_last().map_or((String::from("()"), &arguments[..0]), |(r, t)| (r.render(), t));
+    format!("fn({}) -> {result}", taken.iter().map(|t| t.render()).collect::<Vec<_>>().join(", "))
 }

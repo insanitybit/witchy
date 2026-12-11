@@ -1,0 +1,57 @@
+// An owner kept past a `yield` (OWNERSHIP-DESIGN §8): the body is checked as written, and
+// the owner waits in the generator between steps. A generator dropped between steps disposes
+// of exactly the owners it holds where it stopped: stopped after each number of steps, over
+// and over, in a heap that holds only a few of the rows, the heap is whole each time.
+import console
+import vec
+
+type Pile:
+    rows: Vec<Vec<U64>>
+
+impl Iterator for Pile:
+    type Item = Vec<U64>
+    fn next(self: &mut Pile) -> Option<Vec<U64>>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Pile:
+    fn discard(self: Pile):
+        let Pile(rows) = self
+        rows.discard()
+
+gen fn held<I: Any + Iterator<Item = Vec<U64>>>(source: I) -> U64:
+    for row in source:
+        let kept: Vec<U64> = row
+        yield kept.capacity()
+        yield kept.capacity() + 1
+
+fn pile(allocator: &Allocator, first: U64, second: U64) -> Result<Pile, U64>:
+    let Ok(one): Vec<U64> = Vec.with_capacity(allocator, first) else Err(code):
+        return Err(code)
+    let Ok(two): Vec<U64> = Vec.with_capacity(allocator, second) else Err(code):
+        one.close()
+        return Err(code)
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    let _ = rows.push_mut(allocator, one)
+    let _ = rows.push_mut(allocator, two)
+    return Ok(Pile(rows))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(small) = pile(&allocator, 3, 5) else Err(code):
+        return
+    for n in held(small):
+        console.print_int(n)
+    for stop in 0..6:
+        let mut rounds: U64 = 0
+        for round in 0..40:
+            let Ok(rows) = pile(&allocator, 8000, 8000) else Err(code):
+                break
+            let mut steps = held(rows)
+            for step in 0..stop:
+                let _ = steps.next()
+            steps.discard()
+            rounds += 1
+        console.print_int(rounds)

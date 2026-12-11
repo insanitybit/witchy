@@ -1,0 +1,35 @@
+// An `Option` of a view, given to generic code that boxes it: the box holds what the view
+// borrows, and the caller keeps `numbers` lent until the call returns.
+import console
+import vec
+import option
+
+// A view: it reads a Vec it does not own.
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn keep<T>(allocator: &Allocator, x: T) -> U64:
+    let held: Option<T> = Some(x)
+    let boxed: Result<Box<Option<T>>, Option<T>> = memory.try_box(allocator, held)
+    match boxed:
+        Ok(b):
+            let back = memory.unbox(b)
+            return 1
+        Err(back):
+            return 0
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(keep(&allocator, Peek(&numbers, 0)))
+    numbers.close()

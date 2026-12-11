@@ -1,0 +1,22 @@
+// Refused: a reference of another lifetime is collected into a Vec returned at `'a` (stage 5): the
+// local Vec joins its loan, and the result does not name it.
+import console
+import vec
+import string
+
+fn collect<'a>(allocator: &Allocator, x: &'a U64, y: &U64) -> Vec<&'a U64>:
+    let mut all: Vec<&U64> = Vec.new()
+    let _ = all.push_mut(allocator, x)
+    let _ = all.push_mut(allocator, y)
+    return all
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 5
+    let b: U64 = 7
+    let all = collect(&allocator, &a, &b)
+    match all.get(1):
+        Ok(r):
+            console.print_int(*r)
+        Err(e):
+            ()
+    all.close()

@@ -1,0 +1,65 @@
+// Refused: an impl's method ties an argument to what `self` points at (`x: &'a U64` with `self:
+// &mut RS<'a>`), where the trait's `keep(self: &mut Self, x: &U64)` keeps them apart (review of
+// stage 4, `i8`; it printed freed memory). Rust: lifetime parameters or bounds on method do not
+// match the trait.
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+type RS<'a>:
+    s: Slot1<&'a U64>
+trait Keep:
+    fn keep(self: &mut Self, x: &U64)
+impl<'a> Keep for RS<'a>:
+    fn keep(self: &mut RS<'a>, x: &'a U64):
+        put(&mut (*self).s, x)
+fn g<S: Keep>(s: &mut S, allocator: &Allocator):
+    let v = fill(allocator, 50)
+    s.keep(&v[1])
+    v.close()
+fn main(console: Console<Write>, allocator: Allocator):
+    let long = fill(&allocator, 40)
+    let mut s = RS(Slot1(&long[1]))
+    g(&mut s, &allocator)
+    junk(&allocator)
+    let fin = s.s.x
+    console.print_int(*fin)
+    long.close()

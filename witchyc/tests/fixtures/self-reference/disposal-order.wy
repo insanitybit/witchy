@@ -1,0 +1,37 @@
+// A field that borrows a sibling's heap contents is disposed of before that sibling, whatever
+// order the fields are declared in (OWNERSHIP-DESIGN §8: "Disposal runs dependents before the
+// fields they borrow"). `echo` reads the text it borrows as it goes, after making a text of its
+// own: were the text it borrows gone first, the new one could take its bytes' place, and what
+// `echo` reads would be the new one.
+import console
+import string
+
+type Echo<'a>:
+    console: Console<Write>
+    allocator: Allocator
+    seen: &'a str
+
+impl<'a> Discard for Echo<'a>:
+    fn discard(self: Echo<'a>):
+        let Echo(console, allocator, seen) = self
+        let Ok(fresh): String = String.new(&allocator) else Err(code):
+            return
+        let mut other = fresh
+        let _ = other.push_text(&allocator, "XXXXXXXXXXXXXXXXXXXXXXXX")
+        console.line(seen)
+        other.discard()
+
+// Declared before the text it borrows: taken apart field by field, the last first, the text
+// would go first.
+type Pair:
+    echo: Echo<'self.text>
+    text: String
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "the text is still here!!")
+    console.line("built")
+    let echo = Echo(console, allocator, text.deref())
+    let pair = Pair(echo, text)

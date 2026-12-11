@@ -247,6 +247,10 @@ impl Checker<'_> {
             return Diagnostic::new("W0401", span.clone(), format!("unsupported or unknown function: the nearest functions in reach are {listed}"));
         }
         let shown = name.split('@').next().unwrap_or(name);
+        // `old(*x)` names a value on entry, which only a contract can speak of.
+        if shown == "old" {
+            return Diagnostic::new("W0401", span.clone(), "`old(...)` is the value on entry, and is written only in an `ensures` or a loop invariant; in the body, copy the value into a `let` before it changes");
+        }
         Diagnostic::new("W0401", span.clone(), format!("unsupported or unknown function: no function, type or variant named `{shown}` is declared or imported here"))
     }
     /// A type or trait spelled in this file and declared without `pub` in another is refused.

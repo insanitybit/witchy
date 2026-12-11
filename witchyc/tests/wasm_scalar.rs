@@ -337,9 +337,10 @@ fn generic_record_identity_is_nominal_and_width_sensitive() {
     ] {
         rejects(&format!("{prefix}{suffix}"));
     }
-    // Legal since 2026-11-15: a record may hold `&` references and capabilities.
+    // Legal since 2026-11-15: a record may hold `&` references (with a lifetime it declares,
+    // since 2026-12-10) and capabilities.
     for source in [
-        "type R:\n    x: &U64\nfn main():\n    return\n",
+        "type R<'a>:\n    x: &'a U64\nfn main():\n    return\n",
         "type R:\n    x: Console<Write>\nfn main():\n    return\n",
     ] {
         witchy_two::wasm::compile_report(source).unwrap();
@@ -592,7 +593,6 @@ fn aggregate_borrows_reject_permission_identity_and_reference_storage_errors() {
         "type Box<T>:\n    value: T\nfn put(p: &mut Box<U8>):\n    return\nfn main():\n    let mut p: Box<U16> = Box(1)\n    put(&mut p)\n",
         "type R:\n    x: U8\ntype S:\n    x: U8\nfn put(p: &mut R):\n    return\nfn main():\n    let mut p = S(1)\n    put(&mut p)\n",
         "fn put(p: &mut [U8; 2]):\n    return\nfn main():\n    let mut xs: [U8; 3] = [1, 2, 3]\n    put(&mut xs)\n",
-        "type R:\n    x: &U8\ntype Box<T>:\n    value: T\nfn bad(p: Box<&R>):\n    return\nfn main():\n    return\n",
     ] {
         assert!(witchy_two::parser::parse(source).is_ok());
         rejects(source);
@@ -601,7 +601,9 @@ fn aggregate_borrows_reject_permission_identity_and_reference_storage_errors() {
     for source in [
         "type R:\n    x: U8\nfn bad(p: &R):\n    let q = p\nfn main():\n    return\n",
         "type R:\n    x: U8\nfn bad(p: &R) -> &R:\n    return p\nfn main():\n    return\n",
-        "type R:\n    x: U8\ntype Bad:\n    p: &R\nfn main():\n    return\n",
+        "type R:\n    x: U8\ntype Bad<'a>:\n    p: &'a R\nfn main():\n    return\n",
+        // Legal since 2026-12-11: a reference to a value that holds references is a type argument.
+        "type R<'a>:\n    x: &'a U8\ntype Box<T>:\n    value: T\nfn bad(p: Box<&R>):\n    return\nfn main():\n    return\n",
     ] {
         witchy_two::wasm::compile_report(source).unwrap();
     }
@@ -1294,10 +1296,8 @@ fn generic_inference_and_unused_bodies_refuse_without_a_concrete_standin() {
     let e=compile(conflict).unwrap_err();assert_eq!(e.code,"W0402");assert!(e.message.contains("generic type argument conflict"));
     let source="fn id<T>(x: T) -> T:\n    return x\nfn bad(b: Allocation<U8>):\n    let result = id(b)\nfn main():\n    return\n";
     let e=compile(source).unwrap_err();assert_eq!(e.code,"W0403");assert!(e.message.contains("non-unit Copy storage without ownership"));
-    // A reference is a type argument only for a type parameter declared `Borrowed` (2026-12-09).
-    let source="fn id<T>(x: T) -> T:\n    return x\nfn bad(b: Allocation<U8>):\n    let result = id(&b)\nfn main():\n    return\n";
-    assert!(compile(source).unwrap_err().message.contains("only for a type parameter declared `Borrowed`"));
-    let source="fn id<T: Borrowed>(x: T) -> T:\n    return x\nfn good(b: &Allocation<U8>):\n    let result = id(b)\nfn main():\n    return\n";
+    // A reference is a type argument for any type parameter (2026-12-10).
+    let source="fn id<T>(x: T) -> T:\n    return x\nfn good(b: &Allocation<U8>):\n    let result = id(b)\nfn main():\n    return\n";
     compile(source).unwrap();
 }
 

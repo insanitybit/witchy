@@ -1,5 +1,5 @@
 // Refused: a task scope is lent no view. What `spawn` lends its work is a type argument of
-// a type parameter not declared `Borrowed`.
+// a type parameter bounded `'static`.
 import console
 import vec
 import tasks
@@ -7,8 +7,8 @@ import scheduler
 import task_group
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 trait Weigh:
@@ -18,11 +18,11 @@ impl Weigh for Peek:
     fn weigh(self: &Peek) -> U64:
         return self.at
 
-fn weighed<T: Borrowed + Weigh>(value: &T, times: U64) -> U64 suspends:
+fn weighed<T: Weigh>(value: &T, times: U64) -> U64 suspends:
     pass()
     return value.weigh() * times
 
-fn each<T: Borrowed + Weigh>(own: &Allocator, value: &T) -> Result<U64, U64> suspends:
+fn each<T: Weigh>(own: &Allocator, value: &T) -> Result<U64, U64> suspends:
     let group: TaskGroup<U64> = TaskGroup.new(own, 3, 8192)?
     let mut sum: U64 = 0
     brand borrowing(group) as opened:

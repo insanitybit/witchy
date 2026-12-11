@@ -108,9 +108,9 @@ that writes one is refused and told the spelling, as it is for any name that beg
   float literal, as from a declared type.
 - A closure's arguments are numbers, Bools or shared references (`fn(w: &String) ->
   Bool`, `closures/lent-elements.wy` with `import query`'s `count_ref` and `any_ref` over
-  a `Vec<String>`); its result is a number, a Bool or `()`, never a reference: through the
-  call trait an argument and the result are different type parameters, so a reference
-  result could outlive its loan (`lent-result.refused.wy`, a hand-written impl). Its
+  a `Vec<String>`); its result is any type, a shared reference or a value that holds one
+  included, borrowed as [below](#references-a-closure-gives-back) (`returns-reference.wy`,
+  `lent-result.refused.wy`). Its
   captures are numbers, Bools, shared references or slices (a closure holding one is a view:
   it keeps the loan while in use and cannot outlive what it borrows,
   `capture-reference*.wy`), a record declared above it in its file, without type
@@ -119,7 +119,7 @@ that writes one is refused and told the spelling, as it is for any name that beg
   or capabilities (`owner-capture.refused.wy`); a function type in a signature may also name type
   parameters in scope (`fn(T) -> Bool` in a method of `Vec<T>`) and their associated types
   (`fn(I.Item) -> R`). A function value is called with what such a type is given, by value:
-  a view, or a value of a `Borrowed` type parameter (`closures/call-view.wy`). A
+  a view, or a value of a type parameter (`closures/call-view.wy`). A
   closure holds no owner, so nothing is closed through one; a reference it holds is a loan the
   checker follows like any view's.
 - A closure's result type is any type as it is written, a tuple inside it included:
@@ -168,11 +168,10 @@ owner before it returns, as a `return` in a function does
 A closure literal takes what its call is given, by value: numbers, `&` references, a view
 (a record or an `Option` that holds a reference, `fn(o: Option<&U64>) -> U64: ...`), a
 record of numbers, an owner it ends. A view keeps what it borrows lent while it lives, as
-one given to a function does; the closure gives none back, its result being a number, a
-Bool or `()` (`closures/view-parameter.wy`, `view-parameter-lent.refused.wy`,
-`view-result.refused.wy`). A function type written as a parameter's type (`f: fn(U64) ->
-U64`) still takes and gives numbers and Bools; a view goes through a bound (`F: fn(Peek)
--> U64`).
+one given to a function does, and the closure may give it back (`closures/view-parameter.wy`,
+`view-parameter-lent.refused.wy`, `view-result.wy`). A function type written as a
+parameter's type (`f: fn(&Vec<U64>) -> &U64`) takes and gives numbers, Bools and shared
+references; a view goes through a bound (`F: fn(Peek) -> U64`).
 
 A closure has `Discard`. One that took over an owner gives it up exactly once: where it is
 run, where `discard()` is called on it, or where its scope ends, alone or held in a tuple,
@@ -184,10 +183,59 @@ Discard` is ended by it (`closures/discard-counts.wy`, `discard-*.refused.wy`,
 `discard/own-closure.wy`).
 
 A closure that captured a callable lent to its maker (`g: &fn(U64) -> U64`) holds a
-reference, so it is not lent on as `&fn(...)`, which would be a reference to a value that
-holds one; it is given by value to a parameter of a type parameter of its own, `f: F` with
-`F: Borrowed + fn(U64) -> U64`, and the refusal says so
-(`closures/lent-view-closure.wy`, `lent-view-closure.refused.wy`).
+reference. It is given by value to `f: F` with `F: fn(U64) -> U64`, or lent on as
+`&fn(...)`, a reference to a value that holds one, as any view is lent
+(`closures/lent-view-closure.wy`).
+
+## References a closure gives back
+
+A closure, a function type and a written `call` may give back a reference, or a value that
+holds one, as a Rust closure may. The result's lifetime is elided by Rust's rules for a
+function, read per call:
+
+- **One reference argument** (`fn(p: &Point) -> &U64`, `fn(r: &Vec<U64>) ->
+  Option<&Vec<U64>>`): the result borrows what that argument lends, at each call, and no
+  more. The caller keeps the argument lent while the result is in use
+  (`returns-reference.wy`, `returns-reference-freed.refused.wy`). A closure that gives back
+  what it captured there is refused, as rustc refuses it: "this closure gives back what it
+  captured, and its result's elided lifetime is its argument's"
+  (`returns-captured-elided.refused.wy`).
+- **No reference argument** (`fn() -> &U64`, `fn(n: U64) -> &U64`): the result borrows what
+  the closure holds, its captures; the caller keeps their sources lent while the result is in
+  use, after the closure itself is gone (`returns-captured.wy`,
+  `returns-captured-freed.refused.wy`). A closure that holds nothing to borrow from is
+  refused: "missing lifetime specifier" (`returns-reference-no-source.refused.wy`).
+- **Several reference arguments**: refused, "missing lifetime specifier", as for a function
+  (`returns-reference-two-arguments.refused.wy`). A closure declares no lifetimes, so this
+  needs a written impl or a function.
+
+A written `call` follows the same rules (`call-impl-elided-self.refused.wy`) and may name a
+lifetime of its own type (`impl<'a> fn() -> &'a U64 for Holder<'a>`,
+`impl-lifetime-generic-freed.refused.wy`). It does not give back a borrow of `self` itself:
+a function value is called through a reference that lasts one call
+(`call-impl-borrows-self.refused.wy`).
+
+A function returning a closure gives a compiler-made type, which captures every lifetime of
+its parameters, as a Rust 2024 `impl Fn` result does. So the adder is written with no `+ 'a`:
+
+```
+fn adder<'a>(by: &'a U64) -> fn(U64) -> U64:
+    return fn(n: U64) -> U64: n + *by
+```
+
+and the closure, and what it gives, keep `by`'s source lent (`returned-closure-captures.wy`,
+`returned-closure-freed.refused.wy`, `returned-closure-result-freed.refused.wy`).
+
+As a bound, a function type's elided result is the call's: `F: fn(&Vec<U64>) -> &U64` is
+Rust's `for<'x> Fn(&'x Vec<U64>) -> &'x U64`. Generic code calling `f(v)` gets a result
+that borrows `v` and not `f` (`returns-reference-apply.wy`), and the type given for `F`
+must give back nothing it holds (`call-lifetime-result-impl.refused.wy`). A bound whose
+result is fixed outside the call (`F: fn(&Vec<U64>) -> R`) has the argument free again when
+the call returns, so it is given no function value that gives back its argument: "this
+function value gives back a reference it is given" (`per-call-result-outer.refused.wy`,
+`per-call-result-forwarded.refused.wy`; one that reads a value out of it is given,
+`per-call-result-value.wy`), Rust's "implementation is not general enough".
+
 
 ## Closures in generic functions
 
@@ -233,8 +281,9 @@ methods.
   record applied to them.
 - A parameter lent as a function type (`g: &fn(U64) -> U64`) is captured as any shared
   reference is: the closure is generic over that parameter's hidden type, and holds a
-  reference, so it is given where `F: Borrowed` is asked (`closures/captures-callable.wy`,
-  `captures-callable-not-borrowed.refused.wy`). One taken by value (`f: fn(U64) -> U64`)
+  reference, so it is given to a type parameter not bounded `'static`
+  (`closures/captures-callable.wy`); one that captured a capability is refused at the call
+  (`captures-callable-not-borrowed.refused.wy`). One taken by value (`f: fn(U64) -> U64`)
   or an `impl Trait` parameter is not captured by a closure.
 
 Fixtures: `closures/generic-once.wy`, `generic-reusable.wy`, `generic-method.wy`,
@@ -284,7 +333,8 @@ One with no arguments may give back any owned type, not only a number: a
 
 - `once fn(...)` is work run once although it takes nothing over: `once fn(world: &Shared<World>)
   -> U64: play(world)`, the work of a [task that borrows](wasm-borrowed-tasks.md). Work may
-  take shared references as arguments and give back any owned value.
+  take shared references as arguments and give back any owned value, or a shared reference
+  an argument lends (`once-parameter-lends.wy`, `view-result-reference.wy`).
 - A closure's argument may be a `&mut`, lent for the call (`closures/callable-mut.wy`,
   [`Shared.update`](wasm-shared.md)).
 

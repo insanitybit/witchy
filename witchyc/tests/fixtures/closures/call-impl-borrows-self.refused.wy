@@ -1,0 +1,33 @@
+// Refused: a `call` whose result borrows `self` itself: a function value's result borrows only
+// its arguments and what the value holds.
+import console
+import vec
+import option
+import iter
+
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Id:
+    k: U64
+impl fn(&Point) -> &U64 for Id:
+    fn call<'s>(self: &'s Id, q: &Point) -> &'s U64:
+        return &(*self).k
+fn get<F: fn(&Point) -> &U64>(f: F, p: &Point) -> &U64:
+    return f(p)
+fn main(console: Console<Write>, allocator: Allocator):
+    let p = Point(1, 2)
+    let r = get(Id(5), &p)
+    junk(&allocator)
+    console.print_int(*r)

@@ -1,0 +1,24 @@
+// NLL problem case #3 with a map: return the entry's `&mut` when it is there, insert and look
+// it up again when it is not.
+import console
+import hashmap
+
+fn get_or_zero<'a>(map: &'a mut HashMap<U64, U64>, allocator: &'a Allocator, key: U64) -> Result<&'a mut U64, U64>:
+    match map.get_mut(&key):
+        Ok(found):
+            return Ok(found)
+        Err(code):
+            let nothing = code
+    let _ = map.put(allocator, key, 0)
+    return map.get_mut(&key)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut map): HashMap<U64, U64> = HashMap.new(&allocator, 8) else Err(code):
+        return
+    if let Ok(v) = get_or_zero(&mut map, &allocator, 3):
+        *v += 5
+    if let Ok(v) = get_or_zero(&mut map, &allocator, 3):
+        *v += 5
+    if let Ok(v) = map.get(&3):
+        console.print_int(*v)
+    map.discard()

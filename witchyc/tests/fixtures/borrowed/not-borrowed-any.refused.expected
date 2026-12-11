@@ -1,1 +1,1 @@
-is a type argument only for a type parameter declared `Borrowed`
+`Peek` does not implement `Discard`; a record takes it by deriving it

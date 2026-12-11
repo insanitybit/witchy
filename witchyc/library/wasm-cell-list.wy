@@ -130,7 +130,7 @@ impl<T: Any> DoublyLinkedList<T>:
             Some(owner):
                 return Some(memory.raw_ref(owner.first().read(), (*list).head))
 
-    pub nopanic fn next(list: &DoublyLinkedList<T>, from: &Node<T>) -> Option<&Node<T>>:
+    pub nopanic fn next<'a>(list: &'a DoublyLinkedList<T>, from: &'a Node<T>) -> Option<&'a Node<T>>:
         requires member_of(from, list)
         ensures when Some(node) = result:
             member_of(node, list)

@@ -202,12 +202,79 @@ pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMu
     /// to hand an owner through a word (a task's pause token). Unchecked: nothing ties the word
     /// to a live box but the code that passes it.
     IntoWord, FromWord,
+    /// `memory.try_box_with(&allocator, work)`: allocates, and only then runs `work` (the second
+    /// operand, a call) and stores what it makes in the new box, so a `!Move` value is made
+    /// in its box (OWNERSHIP-DESIGN §8, case 3). `Result<Box<T>, ()>`.
+    AllocateWith,
+    /// `memory.address(&value)`: the address of what a reference points at, as a word, for a
+    /// `!Move` value linked by address (library/wasm-scheduler.wy). Unchecked, as `IntoWord`
+    /// is: nothing ties the word to the value but the code that keeps it.
+    AddressOf,
     /// A box given up as a pause token naming a request to the scheduler (`memory.ask`):
     /// its address plus `SCHEDULER_TOKENS`.
     AskToken,
     /// Any other pause's token (a U64, no box): kept out of the scheduler's class by
-    /// losing bit 60 when bits 60 and 61 are set and 62 and 63 clear.
-    PauseToken }
+    /// losing bit 60 when bits 60 and 61 are set and 62 and 63 clear; then kept out of the
+    /// waiters' entries (slots 2^50 to 2^51, alone or after ALSO) by losing bit 58 when it is
+    /// set and bits 63, 62, 60 and 59 are clear. Only `memory.pause_forwarded` pauses with a
+    /// waiter's entry (library/wasm-scheduler.wy), which names an address.
+    PauseToken,
+    /// Permission tokens (OWNERSHIP-DESIGN §5, docs/pointer-memory.md). Each is allowed only in
+    /// a function with a scalar contract, whose proof shows its `requires`; tokens are erased, so
+    /// code evaluates only the run-time operands. The `id` is the tokens' element layout.
+    /// `into_parts(owner)`: `(*mut T, AllocationToken<T>, PointsToRange<T>)`, owner mode left.
+    IntoParts,
+    /// `from_parts(raw, whole, range)`: the `Allocation<T>` again; `range` covers every cell.
+    FromParts,
+    /// `release(raw, whole, range, capacity)`: the storage freed; every cell is empty.
+    Release,
+    /// `split(range, at)`: the cells before `at` and from it, as two ranges.
+    Split,
+    /// `join(left, right)`: two adjacent ranges of one allocation, as one.
+    Join,
+    /// `cell(range, at)`: the range before cell `at`, that cell's `PointsTo<T>`, the range after.
+    Cell,
+    /// `unsplit(before, cell, after)`: what `cell` split, as one range.
+    Unsplit,
+    /// `init(pointer, &mut cell, value)`: an empty cell is given its value.
+    TokenInit,
+    /// `take(pointer, &mut cell)`: a full cell's value, moved out; the cell is empty.
+    TokenTake,
+    /// `borrow(pointer, &cell)` and `borrow_mut(pointer, &mut cell)`: the full cell, lent for
+    /// as long as the token is.
+    TokenBorrow, TokenBorrowMut,
+    /// `borrow_slice(pointer, &range, length)` and `borrow_slice_mut(pointer, &mut range,
+    /// length)`: every cell of a full range, lent as a slice for as long as the range is.
+    TokenSlice, TokenSliceMut,
+    /// `pool(range)`: a `GhostPool<T>` of the range's cells, every one empty and unclaimed.
+    PoolNew,
+    /// `pool_add(&pool, range)`: an empty range just after the pool's cells joins them.
+    PoolAdd,
+    /// `claim(&pool, pointer, value)`: the next unclaimed cell is given `value` and lent `&mut`
+    /// for as long as the pool is; its token stays in the pool, parked and full.
+    PoolClaim,
+    /// `pool_parts(pool)`: the claimed cells, every one full, and the unclaimed ones, empty.
+    PoolParts,
+    /// An arena's chunks (OWNERSHIP-DESIGN §7; check/calls/memory.rs `chunk_call`): `chunks()`
+    /// makes none, `chunk_push(&chunks, ..)` adds a newest chunk through a shared reference,
+    /// `chunk_header(&chunks, raw)` lends the newest header, `chunk_claim(&chunks, pointer,
+    /// value)` claims the newest chunk's next slot as `claim` does, `chunk_pop(chunks)` takes the
+    /// newest chunk off, and `chunks_end(chunks)` ends them when there are none. The `id` is the
+    /// header's element layout, and the slots' for `chunk_claim`.
+    ChunksNew, ChunkPush, ChunkHeader, ChunkClaim, ChunkPop, ChunksEnd,
+    /// `memory.cell_get(cell)` and `memory.cell_set(cell, value)`: the one value of a `Cell<T>`
+    /// (`import interior`), copied out of or into it through a shared reference. Only that
+    /// type's own file names them (check/calls/memory.rs); the `id` is its element layout.
+    CellGet, CellSet,
+    /// `memory.ghost_mut(cell)`: a `GhostCell<G, T>`'s value (`import ghost`) lent `&mut` through
+    /// a shared reference to the cell, whose one field is at offset 0: the same address. Only
+    /// that type's own file names it (check/calls/memory.rs); the `id` is its element layout.
+    GhostMut }
 impl BoxOp {
-    pub fn proved(self) -> bool { matches!(self, Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) }
+    pub fn proved(self) -> bool { matches!(self, Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) || self.token() }
+    /// An operation on permission tokens.
+    pub fn token(self) -> bool { matches!(self, Self::IntoParts | Self::FromParts | Self::Release | Self::Split | Self::Join | Self::Cell | Self::Unsplit
+        | Self::TokenInit | Self::TokenTake | Self::TokenBorrow | Self::TokenBorrowMut | Self::TokenSlice | Self::TokenSliceMut
+        | Self::PoolNew | Self::PoolAdd | Self::PoolClaim | Self::PoolParts
+        | Self::ChunksNew | Self::ChunkPush | Self::ChunkHeader | Self::ChunkClaim | Self::ChunkPop | Self::ChunksEnd) }
 }

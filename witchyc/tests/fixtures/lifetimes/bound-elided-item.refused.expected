@@ -1,0 +1,1 @@
+missing lifetime specifier: `Holder` in the bound `Peek<Item = Holder>` names no lifetime, and a bound's lifetimes are not elided: declare one where the bound is written (the function's or the impl's `<'a>`) and name it there (`Holder<'a>`), or `'static` for data that lives as long as the program

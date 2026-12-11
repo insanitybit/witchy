@@ -1,0 +1,20 @@
+// Refused: a method reborrowing through `&mut self` does not give the field's whole `'a` (Rust:
+// lifetime may not live long enough).
+import console
+import vec
+
+type Cursor<'a>:
+    buffer: &'a mut Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator) -> Vec<U64>:
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(allocator, 5)
+    let _ = v.push_mut(allocator, 6)
+    return v
+impl<'a> Cursor<'a>:
+    fn buf(self: &mut Cursor<'a>) -> &'a mut Vec<U64>:
+        return &mut *self.buffer
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v = filled(&allocator)

@@ -1,0 +1,34 @@
+// A pool's round trip: values put in, read by id, changed in place, taken out, and the rest
+// walked by `ids()`, and the pool closed.
+import console
+import pool
+
+type Player:
+    score: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand Id.pool<Player>() as mut players:
+        let Ok(ada) = players.insert(&allocator, Player(10)) else Err(back):
+            players.close()
+            return
+        let Ok(bo) = players.insert(&allocator, Player(20)) else Err(back):
+            players.close()
+            return
+        let Ok(cy) = players.insert(&allocator, Player(30)) else Err(back):
+            players.close()
+            return
+        if let Some(player) = players.get(bo):
+            console.print_int(player.score)
+        if let Some(player) = players.get_mut(bo):
+            player.score += 5
+        if let Some(player) = players.remove(bo):
+            console.print_int(player.score)
+        console.print_int(players.len())
+        let mut total: U64 = 0
+        for id in players.ids():
+            if let Some(player) = players.get(id):
+                total += player.score
+        console.print_int(total)
+        if players.contains(ada) && players.contains(cy) && !players.contains(bo):
+            console.line("ok")
+        players.close()

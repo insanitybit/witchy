@@ -1,0 +1,65 @@
+// A reference kept past a `yield` into what an owner local keeps on the heap (OWNERSHIP-DESIGN
+// §8, case 2): `words` steps through the bytes of `text`, which the generator owns, across
+// every `yield`. The generator moves between steps; `text`'s bytes do not, and `text` is not
+// changed while `words` borrows them. Stopped after each number of steps, over and over, in a
+// heap that holds only a few of the texts, the heap is whole each time: the generator disposes
+// of `words` and `text` wherever it stops, `words` first.
+import console
+import span
+import string
+import vec
+
+type Lines:
+    rows: Vec<String>
+
+impl Iterator for Lines:
+    type Item = String
+    fn next(self: &mut Lines) -> Option<String>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Lines:
+    fn discard(self: Lines):
+        let Lines(rows) = self
+        rows.discard()
+
+gen fn word_lengths<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let mut words: Words<'_> = Span.of(text.deref().as_bytes()).words()
+        while let Some(word) = words.next():
+            yield word.len()
+        yield text.byte_len() + 1000
+
+fn lines(allocator: &Allocator, padding: U64) -> Result<Lines, U64>:
+    let mut rows: Vec<String> = Vec.new()
+    for text in ["alpha beta", "gamma delta epsilon"]:
+        let Ok(made): String = String.new(allocator) else Err(code):
+            rows.discard()
+            return Err(code)
+        let mut row = made
+        let _ = row.push_text(allocator, text)
+        for i in 0..padding:
+            let _ = row.push_text(allocator, " ")
+        let _ = rows.push_mut(allocator, row)
+    return Ok(Lines(rows))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(small) = lines(&allocator, 0) else Err(code):
+        return
+    for n in word_lengths(small):
+        console.print_int(n)
+    for stop in 0..8:
+        let mut rounds: U64 = 0
+        for round in 0..40:
+            let Ok(rows) = lines(&allocator, 20000) else Err(code):
+                break
+            let mut steps = word_lengths(rows)
+            for step in 0..stop:
+                let _ = steps.next()
+            steps.discard()
+            rounds += 1
+        console.print_int(rounds)

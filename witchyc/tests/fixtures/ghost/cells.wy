@@ -1,0 +1,34 @@
+// `GhostToken` and `GhostCell` (OWNERSHIP-DESIGN §6, `import ghost`): cells read through the
+// brand's token lent `&` and changed through it lent `&mut`, in `main` and in helpers that
+// take the token and the cells with the brand as a type parameter.
+import console
+import ghost
+
+fn add<G: Brand>(token: &mut GhostToken<G>, cell: &GhostCell<G, U64>, by: U64):
+    let value = cell.borrow_mut(token)
+    *value += by
+
+fn sum<G: Brand>(token: &GhostToken<G>, a: &GhostCell<G, U64>, b: &GhostCell<G, U64>) -> U64:
+    let x = *a.borrow(token)
+    let y = *b.borrow(token)
+    return x + y
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = GhostCell.new(&token, 1)
+        let b = GhostCell.new(&token, 2)
+        let first = a.borrow_mut(&mut token)
+        *first += 10
+        let x = *a.borrow(&token)
+        let y = *b.borrow(&token)
+        console.print_int(x + y)
+        for i in 0..3:
+            add(&mut token, &a, i)
+            add(&mut token, &b, 100)
+        console.print_int(sum(&token, &a, &b))
+        let shared = &a
+        let again = &a
+        add(&mut token, shared, 1000)
+        let seen = *again.borrow(&token)
+        console.print_int(seen)
+        console.print_int(a.into_inner() + b.into_inner())

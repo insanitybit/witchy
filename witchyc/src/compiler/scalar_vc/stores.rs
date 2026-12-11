@@ -28,6 +28,16 @@ impl Context<'_> {
                 writes.push(((root, join(path, &[BOX_ID])), Math::Literal(0)));
                 writes.push(((root, join(path, &[BOX_ADDRESS])), Math::Literal(0)));
             }
+            Value::BoxOp(op, _, _) if op.token() => { self.token_op(e, Some((root, path)), writes)?; }
+            // In a function that holds a token, what an allocation made here holds (tokens.rs).
+            Value::EmptyAlloc { .. } if self.tokens => {
+                writes.push(((root, join(path, &[TOKEN_CAP])), Math::Literal(0)));
+                writes.push(((root, join(path, &[TOKEN_FULL])), Math::Literal(0)));
+            }
+            Value::TryAlloc { .. } if self.tokens => {
+                let outcome = self.new_allocation(e)?;
+                if path.is_empty() && !self.lent.contains(&root) { *pending = Some(outcome); }
+            }
             Value::BoxOp(crate::compiler::operations::BoxOp::Enclosing, _, args) => {
                 self.walk(e)?;
                 let (owner, walk) = self.shared_path(&args[0], 0).ok_or_else(|| error("missing checked structural witness"))?;
@@ -162,7 +172,7 @@ impl Context<'_> {
                 for ((arm, rest), value) in &outcome.values { if arm.is_none() { writes.push(((root, join(path, rest)), value.clone())); } }
                 if path.is_empty() && !self.lent.contains(&root) { *pending = Some(outcome); }
             }
-            Value::Move { place, .. } | Value::Extract { place, .. } | Value::ReadPlace(place) | Value::Address(place) if !matches!(e.ty, Ty::Borrow { mutable: true, .. }) && fields(place).is_some() && !self.lent.contains(&place.root) => {
+            Value::Move { place, .. } | Value::Extract { place, .. } | Value::ReadPlace(place) | Value::Address(place) if !matches!(e.ty, Ty::Borrow { mutable: true, .. }) && !self.kept_pool(e) && fields(place).is_some() && !self.lent.contains(&place.root) => {
                 let source = fields(place).expect("guarded");
                 let known = self.state.iter().filter(|((local, fields), _)| *local == place.root && fields.starts_with(&source))
                     .map(|((_, fields), value)| (fields[source.len()..].to_vec(), value.clone())).collect::<Vec<_>>();

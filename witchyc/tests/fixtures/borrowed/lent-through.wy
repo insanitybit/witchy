@@ -1,11 +1,11 @@
-// Generic code lends a value of its `Borrowed` type parameter with `&mut` and hands the
+// Generic code lends a value of its type parameter with `&mut` and hands the
 // reference on; the caller's view is changed in its fields that hold no reference.
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 trait Step:
@@ -31,17 +31,17 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-fn bump<T: Borrowed + Step>(x: &mut T) -> U64:
+fn bump<T: Step>(x: &mut T) -> U64:
     match x.step():
         Ok(v):
             return v
         Err(e):
             return 0
 
-fn twice<T: Borrowed + Step>(x: &mut T) -> U64:
+fn twice<T: Step>(x: &mut T) -> U64:
     return bump(x) + bump(x)
 
-fn read<T: Borrowed>(x: &T) -> T:
+fn read<T>(x: &T) -> T:
     return *x
 
 fn main(console: Console<Write>, allocator: Allocator):

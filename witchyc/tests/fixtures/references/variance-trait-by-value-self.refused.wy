@@ -1,0 +1,67 @@
+// Refused: as variance-trait-shared-self, with `self` given by value (review of variance).
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+type OU<'a> derive(Discard):
+    o: Option<&'a U64>
+
+type Job<'a, G>:
+    c: &'a GhostCell<G, OU<'a>>
+
+// The call impl fixes its argument's lifetime to the cell's 'a ...
+trait Poke<G>:
+    fn poke(self: Self, t: &mut GhostToken<G>, x: &U64) -> U64
+
+impl<'a, G: Brand> Poke<G> for Job<'a, G>:
+    fn poke(self: Job<'a, G>, t: &mut GhostToken<G>, x: &'a U64) -> U64:
+        let c = self.c
+        let m = c.borrow_mut(t)
+        *m = OU(Some(x))
+        return 1
+
+// ... yet is accepted for a bound whose argument lifetime is each call's, and `run` hands it
+// a reference into its own vector.
+fn run<G: Brand, F: Poke<G>>(f: F, t: &mut GhostToken<G>, allocator: &Allocator):
+    let v9 = fill(allocator, 50)
+    let _ = f.poke(t, &v9[1])
+    v9.close()
+
+fn go<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let cell: GhostCell<G, OU> = GhostCell.new(token, OU(Some(&x)))
+    run(Job(&cell), token, allocator)
+    junk(allocator)
+    let p = cell.borrow(token)
+    match p.o:
+        Some(r):
+            console.print_int(*r)
+        None:
+            console.print_int(0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        go(&console, &allocator, &mut token)

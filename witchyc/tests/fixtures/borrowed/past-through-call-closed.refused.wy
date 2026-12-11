@@ -3,10 +3,10 @@ import console
 import vec
 
 // An owner that borrows: its `discard` reads what it borrows.
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
-    console: &Console<Write>
+    console: &'a Console<Write>
 
 impl Discard for Both:
     fn discard(self: Both):
@@ -15,8 +15,7 @@ impl Discard for Both:
         own.close()
 
 impl Both:
-    fn head(self: &Both) -> &U64:
-        borrows from past self
+    fn head<'s>(self: &Both<'s>) -> &'s U64:
         let seen = (*self).seen
         return &seen[0]
     fn mine(self: &Both) -> &U64:
@@ -28,10 +27,10 @@ fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
         let _ = items.push_mut(allocator, index + base)
     return items
 
-fn both(seen: &Vec<U64>, allocator: &Allocator, console: &Console<Write>) -> Both:
+fn both<'a>(seen: &'a Vec<U64>, allocator: &'a Allocator, console: &'a Console<Write>) -> Both<'a>:
     return Both(seen, fill(allocator, 20), console)
 
-fn pass(a: &Both) -> &Both:
+fn pass<'a>(a: &'a Both<'a>) -> &'a Both<'a>:
     return a
 
 fn main(console: Console<Write>, allocator: Allocator):

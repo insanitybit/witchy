@@ -10,12 +10,12 @@ pub type WitnessLayout:
     trust_end: U64
     size: U64
 
-pub type WitnessSnapshot:
-    package: Span
-    policy: Span
-    approval: Span
-    trust: Span
-    publisher: Span
+pub type WitnessSnapshot<'a>:
+    package: Span<'a>
+    policy: Span<'a>
+    approval: Span<'a>
+    trust: Span<'a>
+    publisher: Span<'a>
 
 pub fn witness_layout(request: &Json) -> Result<WitnessLayout, U64>:
     if !count_fields(request, 8):

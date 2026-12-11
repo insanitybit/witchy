@@ -1,0 +1,50 @@
+// Refused: a record holding a `&GhostCell`, given by value: the cell changes through
+// `&`, so it is a place.
+// (review of 2026-12-11)
+import console
+import vec
+import ghost
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+type CellRef<'a, G>:
+    c: &'a GhostCell<G, O<'a>>
+
+fn poke<'a, G: Brand>(cr: CellRef<'a, G>, t: &mut GhostToken<G>, x: O<'a>):
+    let c = cr.c
+    let m = c.borrow_mut(t)
+    *m = x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        let x: U64 = 3
+        let v = V(&x)
+        let cell = GhostCell.new(&token, O(Some(&v)))
+        if true:
+            let v1 = fill(&allocator, 50)
+            let u = V(&v1[1])
+            poke(CellRef(&cell), &mut token, O(Some(&u)))
+            v1.close()
+        junk(&allocator)
+        let p = cell.borrow(&token)
+        match p.o:
+            Some(w):
+                let r = w.r
+                console.print_int(*r)
+            None:
+                return

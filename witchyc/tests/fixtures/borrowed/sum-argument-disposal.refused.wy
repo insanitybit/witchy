@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -31,8 +31,8 @@ fn value(found: Option<&U64>) -> U64:
         None:
             return 999
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
 
 impl Discard for Both:
@@ -40,7 +40,7 @@ impl Discard for Both:
         let Both(seen, own) = self
         own.close()
 
-fn moved<T: Any + Borrowed>(x: T) -> T:
+fn moved<T: Any>(x: T) -> T:
     return x
 
 fn main(console: Console<Write>, allocator: Allocator):

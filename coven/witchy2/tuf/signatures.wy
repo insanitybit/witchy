@@ -126,8 +126,7 @@ fn load_key(id: &String, keys: &Json, allocator: &Allocator) -> Result<Vec<U8>, 
         return Err(InvalidRole)
     return Ok(key)
 
-fn object_member(object: &Json, name: &String) -> Result<&Json, U64>:
-    borrows Ok from object
+fn object_member<'object>(object: &'object Json, name: &String) -> Result<&'object Json, U64>:
     match object:
         Object(entries):
             for entry in entries:
@@ -137,8 +136,7 @@ fn object_member(object: &Json, name: &String) -> Result<&Json, U64>:
             ()
     return Err(1)
 
-fn signature_for(signatures: &Json, name: &String) -> Result<&String, U64>:
-    borrows Ok from signatures
+fn signature_for<'signatures>(signatures: &'signatures Json, name: &String) -> Result<&'signatures String, U64>:
     match signatures:
         Array(entries):
             for entry in entries:

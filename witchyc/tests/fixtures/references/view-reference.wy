@@ -6,15 +6,15 @@ type Point:
     x: U64
     y: U64
 
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
 
 fn total(seen: &Seen) -> U64:
     let point = (*seen).point
     return point.x + point.y + (*seen).n
 
-fn pick(seen: &Seen) -> &Point:
+fn pick<'a>(seen: &'a Seen<'a>) -> &'a Point:
     return (*seen).point
 
 fn main(console: Console<Write>):

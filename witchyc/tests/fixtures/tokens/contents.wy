@@ -1,0 +1,36 @@
+// Proofs about memory contents through tokens (OWNERSHIP-DESIGN §5): `store` says in its
+// `ensures` what the cell holds afterwards, and the caller proves its own `ensures` from the
+// values it reads back through the tokens.
+import console
+
+fn store(pointer: *mut U64, cell: &mut PointsTo<U64>, value: U64):
+    requires memory.box_id(pointer) == memory.token_id(cell) && memory.raw_index(pointer) == memory.token_start(cell)
+    requires memory.token_full(cell) == 0
+    ensures memory.token_full(cell) == 1 && memory.token_value(cell) == value
+    ensures memory.token_id(cell) == old(memory.token_id(cell)) && memory.token_start(cell) == old(memory.token_start(cell))
+    memory.init(pointer, cell, value)
+
+fn sum(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures result == 12
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 12
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, first, after) = memory.cell(cells, 0)
+    let mut (gap, second, rest) = memory.cell(after, 0)
+    let next = memory.wrapping_add(raw, 1)
+    store(raw, &mut first, 5)
+    store(next, &mut second, 7)
+    let a: &U64 = memory.borrow(raw, &first)
+    let b: &U64 = memory.borrow(next, &second)
+    let total = *a + *b
+    let x = memory.take(raw, &mut first)
+    let y = memory.take(next, &mut second)
+    let tail = memory.unsplit(gap, second, rest)
+    let back = memory.unsplit(before, first, tail)
+    memory.release(raw, whole, back, 2)
+    console.print_int(x * y)
+    return total
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(sum(&console, &allocator))

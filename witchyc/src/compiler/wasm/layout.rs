@@ -94,7 +94,7 @@ impl Layouts {
         Ok(index)
     }
     pub fn finish_pointee(&mut self, index: u32, element: Ty) -> Result<()> {
-        if !(self.properties(element).copy || self.supported_linear(element)) || matches!(element, Ty::Tag | Ty::Borrow { .. }) {
+        if !(self.properties(element).copy || self.supported_linear(element)) || matches!(element, Ty::Tag | Ty::Borrow { mutable: true, .. }) {
             return Err(error("pointees require concrete storage: Copy values or one owner"));
         }
         let (stride, alignment) = self.storage(element)?;
@@ -114,7 +114,10 @@ impl Layouts {
             // A task must be closed: it holds its memory, and may hold owners that are paused.
             Ty::Allocation(_) | Ty::OwnedBox | Ty::Host(crate::compiler::host::Host::File(crate::compiler::host::Right::Write) | crate::compiler::host::Host::Task | crate::compiler::host::Host::P384Key) => true,
             // One with a `discard` of its own is an owner whatever it holds, numbers alone too.
-            Ty::Aggregate(_) => self.owner_field(ty).is_some() || self.owner_by_discard(ty),
+            // One that is moved though every field is copied: `GhostToken` and `GhostCell`, which
+            // the semantic types keep from being copied (`Types::unique`).
+            Ty::Aggregate(_) => self.owner_field(ty).is_some() || self.owner_by_discard(ty)
+                || (!self.properties(ty).copy && self.get(ty).is_some_and(|layout| matches!(layout.kind, Kind::Record(_)))),
             Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)) || self.owner_by_discard(ty),
             _ => false,
         }
@@ -143,15 +146,35 @@ impl Layouts {
         }
     }
     /// One tag, then each variant's own carriers side by side.
-    pub fn sum_layout(&mut self, name: String, arms: Vec<Ty>, names: Vec<String>) -> Result<Ty> {
+    /// A record's or sum's place among the layouts, taken before what it holds is laid out: a
+    /// type that reaches itself through a reference (`Node<'a>` holding `Option<&'a Node<'a>>`)
+    /// names its own layout in a field. The layout is written there when it is known
+    /// (`aggregate_into`, `sum_layout_into`).
+    pub fn reserve_aggregate(&mut self) -> Result<Ty> {
+        self.room()?;
+        self.aggregates.push(Aggregate { kind: Kind::Record(String::new()), fields: Vec::new(), flat: Vec::new(), size: 0, alignment: 1, view: false });
+        Ok(Ty::Aggregate(self.aggregates.len() as u32 - 1))
+    }
+    pub fn reserve_sum(&mut self) -> Result<Ty> {
+        self.room()?;
+        self.sums.push(super::sum::Sum { name: String::new(), arms: Vec::new(), names: Vec::new(), starts: Vec::new(), counts: Vec::new(), carriers: Vec::new(), stored: None, arm_offsets: Vec::new(), zero_arm: None });
+        Ok(Ty::Sum(self.sums.len() as u32 - 1))
+    }
+    fn place_sum(&mut self, into: Option<u32>, sum: super::sum::Sum) -> Ty {
+        match into {
+            Some(index) => { self.sums[index as usize] = sum; Ty::Sum(index) }
+            None => { self.sums.push(sum); Ty::Sum(self.sums.len() as u32 - 1) }
+        }
+    }
+    pub fn sum_layout_into(&mut self, name: String, arms: Vec<Ty>, names: Vec<String>, into: Option<u32>) -> Result<Ty> {
         if arms.iter().any(|ty| matches!(ty, Ty::Tag)) {
             return Err(error("a variant cannot hold a tag"));
         }
         if arms.iter().any(|ty| { let p = self.properties(*ty); !p.copy && !p.implicit_discard && !self.supported_linear(*ty) }) {
             return Err(error("unsupported nondiscardable Result payload"));
         }
-        if let Some(index) = self.sums.iter().position(|sum| sum.arms == arms && sum.names == names && sum.name == name) { return Ok(Ty::Sum(index as u32)); }
-        self.room()?;
+        if into.is_none() && let Some(index) = self.sums.iter().position(|sum| sum.arms == arms && sum.names == names && sum.name == name) { return Ok(Ty::Sum(index as u32)); }
+        if into.is_none() { self.room()?; }
         if let [left, right] = arms.as_slice() {
             let eligible = match (*left, *right) {
                 (Ty::Unit, payload) => self.nonzero_word(payload).map(|word| (0, word)),
@@ -163,12 +186,10 @@ impl Layouts {
                 // use its target storage width, independently of its register width.
                 let stored = self.storage(word).ok().map(|(size, align)| (vec![0], size, align));
                 let counts = arms.iter().map(|arm| u32::from(*arm != Ty::Unit)).collect();
-                let id = self.sums.len() as u32;
-                self.sums.push(super::sum::Sum {
+                return Ok(self.place_sum(into, super::sum::Sum {
                     name, arms, names, starts: vec![0, 0], counts, carriers: vec![word],
                     stored, arm_offsets: vec![0, 0], zero_arm: Some(zero),
-                });
-                return Ok(Ty::Sum(id));
+                }));
             }
         }
         let mut carriers = vec![Ty::Tag];
@@ -199,9 +220,7 @@ impl Layouts {
             debug_assert_eq!(offsets.len(), carriers.len());
             *size = size.div_ceil(*alignment) * *alignment;
         }
-        let index = self.sums.len() as u32;
-        self.sums.push(super::sum::Sum { name, arms, names, starts, counts, carriers, stored, arm_offsets, zero_arm: None });
-        Ok(Ty::Sum(index))
+        Ok(self.place_sum(into, super::sum::Sum { name, arms, names, starts, counts, carriers, stored, arm_offsets, zero_arm: None }))
     }
     /// For each carrier slot of a value of `ty`: the (tag slot, tag) pairs that must all hold for
     /// the slot to be part of the value. A slot of a variant is live only while its sum's tag
@@ -256,27 +275,35 @@ impl Layouts {
     /// Template coverage is separate from the concrete layouts in `receipt`.
     /// No layout is manufactured for an unused generic record.
     pub fn templates_receipt(&self) -> Option<String> { self.templates.clone() }
-    pub fn aggregate(&mut self, kind: Kind, fields: Vec<(String, Ty)>) -> Result<Ty> {
+    pub fn aggregate_into(&mut self, kind: Kind, fields: Vec<(String, Ty)>, into: Option<u32>) -> Result<Ty> {
         // A record has at most 32 fields and 32 numbers in all; an array alone up to 256 of each.
         let most = if matches!(kind, Kind::Array(..)) { 256 } else { 32 };
         if fields.is_empty() || fields.len() > most {
             return Err(error("aggregate shape limit"));
         }
-        self.room()?;
+        if into.is_none() { self.room()?; }
         let (mut offset, mut alignment) = (0u64, 1u64);
         let (mut named, mut flat, mut output) = (BTreeSet::new(), Vec::new(), Vec::new());
         let mut view = false;
         for (name, ty) in fields {
             // A capability is affine but owns no storage: a record may carry it, and is not Copy.
             let capability = matches!(ty, Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_));
-            if !self.properties(ty).copy && !capability {
+            // A `&mut` field is a pointer, moved with its record (stage 5).
+            if !self.properties(ty).copy && !capability && !matches!(ty, Ty::Borrow { .. }) {
                 if !matches!(kind, Kind::Record(_)) || !self.supported_linear(ty) {
                     return Err(error("aggregate owner fields require one supported record spine"));
                 }
             }
             if capability && !matches!(kind, Kind::Record(_)) { return Err(error("a capability sits in a named record, not an array or anonymous record")); }
-            if matches!(ty, Ty::Unit | Ty::Tag | Ty::Borrow { mutable: true, .. }) || !named.insert(name.clone()) {
+            // A unit field is an erased permission token in a tuple: no bytes, no slots. The
+            // lowering refuses every other unit field before this (concrete.rs `shape`).
+            let erased = ty == Ty::Unit && matches!(kind, Kind::Record(_));
+            if (matches!(ty, Ty::Unit | Ty::Tag) && !erased) || !named.insert(name.clone()) {
                 return Err(error("unit or duplicate aggregate field"));
+            }
+            if erased {
+                output.push(Field { name, ty, slot: flat.len() as u32, byte_offset: offset });
+                continue;
             }
             // References inside addressable views use wasm32 words in the frame.
             let inner = self.get(ty).filter(|inner| inner.view).map(|inner| (inner.size, inner.alignment));
@@ -311,16 +338,11 @@ impl Layouts {
             .ok_or_else(|| error("layout overflow"))?
             / alignment
             * alignment;
-        let index = self.aggregates.len() as u32;
-        self.aggregates.push(Aggregate {
-            kind,
-            fields: output,
-            flat,
-            size,
-            alignment,
-            view,
-        });
-        Ok(Ty::Aggregate(index))
+        let made = Aggregate { kind, fields: output, flat, size, alignment, view };
+        Ok(match into {
+            Some(index) => { self.aggregates[index as usize] = made; Ty::Aggregate(index) }
+            None => { self.aggregates.push(made); Ty::Aggregate(self.aggregates.len() as u32 - 1) }
+        })
     }
     pub fn get(&self, ty: Ty) -> Option<&Aggregate> {
         if let Ty::Aggregate(index) = ty {
@@ -337,7 +359,10 @@ impl Layouts {
             // `&[T]`: a reference to the first element, then how many there are.
             Ty::Borrow { mutable, pointee: super::borrow::Pointee::Slice(i) } => {
                 let element = self.slices[i as usize].0;
-                let first = super::borrow::Pointee::from_ty(element).expect("a slice's element is storable");
+                // A reference element (`&[&U64]`) has no pointee of its own (no type is `&&T`):
+                // the first element's address is a word that points at words, which is all
+                // the lowering reads of it (elements are loaded at their own type).
+                let first = super::borrow::Pointee::from_ty(element).unwrap_or(super::borrow::Pointee::Unsigned(crate::compiler::scalar::Scalar::U32));
                 vec![Ty::Borrow { mutable, pointee: first }, Ty::Unsigned(crate::compiler::scalar::Scalar::U32)]
             }
             _ => vec![ty],
@@ -432,7 +457,9 @@ impl Layouts {
                 let (_, size, alignment) = self.sums[i as usize].stored.as_ref().ok_or_else(|| error("a sum that holds a reference has no stored form"))?;
                 (*size, *alignment)
             }
-            Ty::Borrow { .. } => return Err(error("references have no storage layout")),
+            // A stored reference (`Vec<&T>`, stage 5): an address, or an address and a count.
+            Ty::Borrow { pointee: super::borrow::Pointee::Slice(_), .. } => (8, 4),
+            Ty::Borrow { .. } => (4, 4),
             Ty::Slice(_) => return Err(error("a slice `[T]` has no size of its own: it is used behind `&`")),
             Ty::Aggregate(i) => {
                 let a = &self.aggregates[i as usize];

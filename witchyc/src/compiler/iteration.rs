@@ -106,9 +106,15 @@ fn counted_end(end: &a::Expr) -> Option<&str> {
 /// checked; a `for` over a container waits for `walk`, when the container's type is known.
 pub(super) fn rewrite(body: &[a::Statement]) -> Option<Vec<a::Statement>> {
     if !body.iter().any(|s| matches!(s, a::Statement::For { end: Some(_), .. })) { return None; }
+    Some(rewrite_owned(body.to_vec()))
+}
+/// `rewrite` of a block the caller owns: its statements are moved, not copied.
+pub(super) fn rewrite_owned(body: Vec<a::Statement>) -> Vec<a::Statement> {
+    if !body.iter().any(|s| matches!(s, a::Statement::For { end: Some(_), .. })) { return body; }
     let mut out = Vec::new();
     for statement in body {
-        let a::Statement::For { binding, start, end: Some(end), invariants, body, .. } = statement else { out.push(statement.clone()); continue; };
+        let a::Statement::For { binding, start, end: Some(end), invariants, body, .. } = statement else { out.push(statement); continue; };
+        let (binding, start, end, invariants) = (&binding, &start, &end, &invariants);
         if let a::Expression::Unary("..=", last) = &end.kind {
             out.extend(inclusive(binding, start, last, body));
             continue;
@@ -133,7 +139,7 @@ pub(super) fn rewrite(body: &[a::Statement]) -> Option<Vec<a::Statement>> {
         });
         // The counter moves on before the body runs, so `continue` cannot skip the step.
         let mut inner = vec![a::Statement::Bind { mutable: false, name: binding.clone(), ty: None, value: name(hidden("")), proof: None }, step];
-        let mut body = body.to_vec();
+        let mut body = body;
         // The checker has the receiver's type when it resolves each marked read.
         if let Some(slice) = counted_end(end) { counted_in(&mut body, slice, binding, view.as_deref()); }
         inner.extend(body);
@@ -142,7 +148,7 @@ pub(super) fn rewrite(body: &[a::Statement]) -> Option<Vec<a::Statement>> {
         let invariants = invariants.iter().map(|clause| renamed(clause, binding, &hidden(""))).collect();
         out.push(a::Statement::While { condition, invariants, body: inner });
     }
-    Some(out)
+    out
 }
 
 /// `for i in a..=b:` runs `b` too, without ever computing `b + 1` (which overflows when `b` is
@@ -159,7 +165,7 @@ pub(super) fn rewrite(body: &[a::Statement]) -> Option<Vec<a::Statement>> {
 /// (`STEP`). It comes before the body, as there, so `continue` cannot skip it. The parser
 /// refuses invariants here: at the loop's head the counter is not the next index once the
 /// last pass has begun.
-fn inclusive(binding: &str, start: &a::Expr, last: &a::Expr, body: &[a::Statement]) -> Vec<a::Statement> {
+fn inclusive(binding: &str, start: &a::Expr, last: &a::Expr, body: Vec<a::Statement>) -> Vec<a::Statement> {
     let expr = |kind| a::Expr { kind, span: start.span.clone() };
     let counter = format!("for#{}{STEP}", start.span.start);
     let (end, going) = (format!("for#{}.end", start.span.start), format!("for#{}.going", start.span.start));
@@ -174,7 +180,7 @@ fn inclusive(binding: &str, start: &a::Expr, last: &a::Expr, body: &[a::Statemen
             no: vec![a::Statement::Assign { target: name(&counter), operation: "+=", value: expr(a::Expression::Integer(1)) }],
         },
     ];
-    inner.extend(body.iter().cloned());
+    inner.extend(body);
     vec![
         a::Statement::Bind { mutable: true, name: counter.clone(), ty: u64.clone(), value: start.clone(), proof: None },
         a::Statement::Bind { mutable: false, name: end.clone(), ty: u64, value: last.clone(), proof: None },

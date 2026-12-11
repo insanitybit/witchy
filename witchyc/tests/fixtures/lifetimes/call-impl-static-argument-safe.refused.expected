@@ -1,0 +1,1 @@
+impl has stricter requirements than trait: this implementation of `call` asks that `x` borrow nothing but `'static` data, which the function type the impl is for does not ask, so a generic caller could give it a value that borrows: write the trait's lifetimes in this signature

@@ -1,0 +1,25 @@
+// Refused: `x` is returned with its lifetimes swapped: `&'r mut Bag2<'b, 'c>` as
+// `&'r mut Bag2<'c, 'b>`
+import console
+import vec
+import option
+
+type Slot1<T>:
+    x: T
+
+type Bag2<'b, 'c>:
+    first: Vec<&'b U64>
+    second: Vec<&'c U64>
+
+type Nest<'b>:
+    inner: Slot1<&'b U64>
+    n: U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap<'r, 'b, 'c>(x: &'r mut Bag2<'b, 'c>) -> &'r mut Bag2<'c, 'b>:
+    return x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

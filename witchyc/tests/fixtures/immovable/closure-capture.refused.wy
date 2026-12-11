@@ -1,0 +1,11 @@
+// A closure that would take a `!Move` value in moves it.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    let f = fn() -> U64: a.mark
+    console.print_int(f())

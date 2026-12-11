@@ -1,0 +1,69 @@
+// Refused, as Rust refuses it (implementation is not general enough): a value whose `call` gives
+// what it holds, given for an impl's bound `F: fn(&Vec<U64>) -> &U64` (review of stage 4, `t6`;
+// this one ran safely, and was accepted before).
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+type Wrap<F>:
+    f: F
+trait Pk:
+    type Out
+    fn pk(self: &Self, allocator: &Allocator) -> Self.Out
+impl<F: fn(&Vec<U64>) -> &U64 nosuspend> Pk for Wrap<F>:
+    type Out = U64
+    fn pk(self: &Wrap<F>, allocator: &Allocator) -> U64:
+        let w = fill(allocator, 50)
+        let f = (*self).f
+        let r = f(&w)
+        let n = *r
+        w.close()
+        return n
+fn go<P: Pk>(p: &P, allocator: &Allocator) -> P.Out:
+    return p.pk(allocator)
+impl<'a> fn(&Vec<U64>) -> &'a U64 for Holder<'a>:
+    fn call(self: &Holder<'a>, w: &Vec<U64>) -> &'a U64:
+        return (*self).r
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    let x = Wrap(Holder(&v[1]))
+    console.print_int(go(&x, &allocator))
+    v.close()

@@ -1,0 +1,19 @@
+// A swap gives a `Pair<'b, 'a>`: its `left` borrows what `p.right` did, so `x` is free.
+import console
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn swap<'a, 'b>(p: Pair<'a, 'b>) -> Pair<'b, 'a>:
+    return Pair(p.right, p.left)
+
+fn main(console: Console<Write>):
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    let pair = Pair(&x, &y)
+    let s = swap(pair)
+    let l = s.left
+    x = 7
+    console.print_int(*l)
+    console.print_int(x)

@@ -1,0 +1,64 @@
+// Refused: `Kp`'s `call` ties its two arguments, and is given for a bound that leaves them
+// apart, so `ap` hands it a reference into a local `v` to keep in `t`
+// (review of stage 5, `c16`)
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+type Kp:
+    k: U64
+impl<'a> fn(&mut Slot1<&'a U64>, &'a U64) -> U64 for Kp:
+    fn call(self: &Kp, s: &mut Slot1<&'a U64>, x: &'a U64) -> U64:
+        put(s, x)
+        return 0
+fn ap<F: fn(&mut Slot1<&U64>, &U64) -> U64>(f: F, t: &mut Slot1<&U64>, allocator: &Allocator):
+    let v: Vec<U64> = fill(allocator, 40)
+    let _ = f(t, &v[1])
+    v.close()
+fn go(t: &mut Slot1<&U64>, allocator: &Allocator):
+    ap(Kp(0), t, allocator)
+fn main(console: Console<Write>, allocator: Allocator):
+    let d: U64 = 7
+    let mut s: Slot1<&U64> = Slot1(&d)
+    go(&mut s, &allocator)
+    junk(&allocator)
+    let r = s.x
+    console.print_int(*r)

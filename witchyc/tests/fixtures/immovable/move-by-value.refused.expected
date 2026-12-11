@@ -1,0 +1,1 @@
+`a` is a `Node`, which is `!Move`: it stays where it was made, so it is not passed, returned, stored, taken apart or assigned by value; lend it (`&`, `&mut`). A function that makes one gives `return Node(...)`, built in its caller's place (OWNERSHIP-DESIGN §8)

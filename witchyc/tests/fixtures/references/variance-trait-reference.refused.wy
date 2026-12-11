@@ -1,0 +1,71 @@
+// Refused: a value of a type parameter bounded by a trait (`R: Poke<X, G>`), lent `&`, is given
+// a `CellRef` whose `poke` writes the `X` it is given into its cell: a type parameter the body
+// can act on is invariant, with its bound's arguments (H3, 2026-12-11).
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+import replace
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+
+type DV<'a> derive(Discard):
+    r: &'a U64
+
+type OV<'a> derive(Discard):
+    v: DV<'a>
+
+type CellRef<'a, G>:
+    c: &'a GhostCell<G, OV<'a>>
+
+trait Poke<X, G>:
+    fn poke(self: &Self, t: &mut GhostToken<G>, x: &X)
+
+impl<'a, G: Brand> Poke<DV<'a>, G> for CellRef<'a, G>:
+    fn poke(self: &CellRef<'a, G>, t: &mut GhostToken<G>, x: &DV<'a>):
+        let cr = (*self).c
+        let m = cr.borrow_mut(t)
+        (*m).v = *x
+
+fn put<X, G: Brand, R: Poke<X, G>>(c: &R, t: &mut GhostToken<G>, x: &X):
+    c.poke(t, x)
+
+fn go<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let v = DV(&x)
+    let cell: GhostCell<G, OV> = GhostCell.new(token, OV(v))
+    if true:
+        let v1 = fill(allocator, 50)
+        let u = DV(&v1[1])
+        let cr = CellRef(&cell)
+        put(&cr, token, &u)
+        v1.close()
+    junk(allocator)
+    let p = cell.borrow(token)
+    let r = p.v.r
+    console.print_int(*r)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        go(&console, &allocator, &mut token)

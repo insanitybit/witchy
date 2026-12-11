@@ -1,0 +1,62 @@
+// In a generator: a copied reference given to a 'self field and to a call beside it, kept past a yield.
+import console
+import string
+import vec
+
+type One:
+    text: String
+    first: &'self.text str
+
+type Lines:
+    rows: Vec<String>
+
+impl Iterator for Lines:
+    type Item = String
+    fn next(self: &mut Lines) -> Option<String>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Lines:
+    fn discard(self: Lines):
+        let Lines(rows) = self
+        rows.discard()
+
+fn keep<'a>(one: One, s: &'a str) -> &'a str:
+    let One(t, f) = one
+    t.discard()
+    return s
+
+fn sum(bytes: &[U8]) -> U64:
+    let mut s: U64 = 0
+    for b in bytes:
+        s += U8.to_u64(*b)
+    return s
+
+gen fn g<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let r: &str = text.deref()
+        let s: &str = keep(One(text, r), r)
+        yield 1
+        yield sum(s.as_bytes())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut rows: Vec<String> = Vec.new()
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut t = made
+    let _ = t.push_text(&allocator, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnop")
+    let _ = rows.push_mut(&allocator, t)
+    let mut it = g(Lines(rows))
+    while let Some(n) = it.next():
+        for k in 0..4:
+            let Ok(x): String = String.new(&allocator) else Err(code):
+                return
+            let mut y = x
+            let _ = y.push_text(&allocator, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ")
+            y.discard()
+        console.print_int(n)
+    it.discard()

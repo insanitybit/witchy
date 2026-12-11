@@ -63,7 +63,7 @@ fn dns_name(host: Span) -> Bool:
 
 // The client offered one group and a share for it. The server must select it
 // directly with the echoed compatibility session ID and the same TLS suite.
-pub fn server_share(message: Span, session_id: &[U8; 32]) -> Result<Span, HelloError>:
+pub fn server_share<'m>(message: Span<'m>, session_id: &[U8; 32]) -> Result<Span<'m>, HelloError>:
     if message.len() != 187 || message.byte_or_end(0) != 2 || message.byte_or_end(1) != 0 || word(message, 2) != 183:
         return Err(Malformed)
     if word(message, 4) != 771 || message.byte_or_end(38) != 32 || word(message, 71) != 4866 || message.byte_or_end(73) != 0 || word(message, 74) != 111:

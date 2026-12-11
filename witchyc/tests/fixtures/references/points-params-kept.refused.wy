@@ -10,7 +10,7 @@ impl Part for Pair:
     fn part(self: &Pair) -> &U64:
         return &(*self).a
 
-fn pick<A, B>(a: &A, b: &B) -> &A:
+fn pick<'a, A, B>(a: &'a A, b: &'a B) -> &'a A:
     return a
 
 fn main(console: Console<Write>):

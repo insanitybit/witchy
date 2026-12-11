@@ -5,8 +5,8 @@ import console
 import vec
 import option
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
 
 // Disposal reads what the value borrows.
@@ -16,8 +16,8 @@ impl Discard for Both:
         own.close()
         let read = seen.len()
 
-type Steps:
-    seen: &Vec<U64>
+type Steps<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
     at: U64
 
@@ -47,11 +47,11 @@ fn eat_both(b: Both):
 fn peek(b: &Both) -> U64:
     return b.own.len()
 
-fn make(numbers: &Vec<U64>, allocator: &Allocator) -> Result<Both, U64>:
+fn make<'a>(numbers: &'a Vec<U64>, allocator: &'a Allocator) -> Result<Both<'a>, U64>:
     return Ok(Both(numbers, filled(allocator, 3)))
 
 // Generic code disposes of its value before it returns.
-fn kept<T: Any + Borrowed + Discard>(x: T) -> U64:
+fn kept<T: Any + Discard>(x: T) -> U64:
     let held = x
     return 7
 

@@ -70,7 +70,7 @@ fn names_alias(aliases: &BTreeMap<&str, (&[String], &a::Type)>, ty: &a::Type) ->
         a::Type::Array { element, .. } | a::Type::Slice(element) => names_alias(aliases, element),
         a::Type::Record(fields) => fields.iter().any(|(_, t)| names_alias(aliases, t)),
         a::Type::Union(tags) => tags.iter().any(|(_, t)| t.as_ref().is_some_and(|t| names_alias(aliases, t))),
-        a::Type::Unit => false,
+        a::Type::Unit | a::Type::Lifetime(_) => false,
     }
 }
 
@@ -232,7 +232,7 @@ pub(super) fn check(program: &a::Program) -> Result<Vec<(String, u32)>, Diagnost
     // Aliases resolved first (review round 4: `type W = U64` as an `Equivalent` key was read as
     // `W`, neither a root nor a record, while the checker uses U64).
     let aliases: BTreeMap<&str, (&[String], &a::Type)> = program.declarations.iter().filter_map(|d| match d {
-        a::Declaration::Alias { name, generics, ty } => Some((name.as_str(), (generics.as_slice(), ty))),
+        a::Declaration::Alias { name, generics, ty, .. } => Some((name.as_str(), (generics.as_slice(), ty))),
         _ => None,
     }).collect();
     let resolve = |ty: &a::Type, module: u32, parameters: &[String]| -> a::Type { unalias(&aliases, &program.private, module, parameters, ty) };

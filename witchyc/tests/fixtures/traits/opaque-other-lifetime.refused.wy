@@ -1,0 +1,22 @@
+// Refused: the opaque return borrows at `'a` only, and its hidden value borrows `other`.
+import console
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type View<'a>:
+    number: &'a U64
+
+impl<'a> Read for View<'a>:
+    fn read(self: &View<'a>) -> U64:
+        let number = self.number
+        return *number
+
+fn view<'a, 'b>(input: &'a U64, other: &'b U64) -> impl Read + 'a:
+    return View(other)
+
+fn main(console: Console<Write>):
+    let input: U64 = 41
+    let other: U64 = 1
+    let borrowed = view(&input, &other)
+    console.print_int(borrowed.read())

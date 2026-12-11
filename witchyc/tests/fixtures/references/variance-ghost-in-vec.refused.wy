@@ -1,0 +1,67 @@
+// Refused: a `&` to a `Vec` of `GhostCell`s, given by value inside an `Option`: the
+// vector holds the cells by value, so the shared loan on it is a place written through
+// (H1, review of the variance-free by-value rule, 2026-12-11).
+import console
+import ghost
+import shared
+import arena
+import vec
+import option
+import interior
+import replace
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+
+type DV<'a> derive(Discard):
+    r: &'a U64
+
+fn put<'a, G: Brand>(h: Option<&'a Vec<GhostCell<G, O<'a>>>>, t: &mut GhostToken<G>, x: O<'a>):
+    let Some(s) = h else None:
+        return
+    let c = &s[0]
+    let m = c.borrow_mut(t)
+    *m = x
+
+fn go<G: Brand>(console: &Console<Write>, allocator: &Allocator, token: &mut GhostToken<G>):
+    let x: U64 = 3
+    let v = V(&x)
+    let cell: GhostCell<G, O> = GhostCell.new(token, O(Some(&v)))
+    let mut cells: Vec<GhostCell<G, O>> = Vec.new()
+    let _ = cells.push_mut(allocator, cell)
+    if true:
+        let v1 = fill(allocator, 50)
+        let u = V(&v1[1])
+        put(Some(&cells), token, O(Some(&u)))
+        v1.close()
+    junk(allocator)
+    let c0 = &cells[0]
+    let p = c0.borrow(token)
+    match p.o:
+        Some(w):
+            let r = w.r
+            console.print_int(*r)
+        None:
+            console.print_int(0)
+    cells.discard()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        go(&console, &allocator, &mut token)

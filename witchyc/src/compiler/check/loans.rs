@@ -76,14 +76,22 @@ impl Checker<'_> {
     /// field lent `&mut` beside it would change what the reference reads, and a view may own
     /// a container whose storage a `&mut` to it moves.
     pub(super) fn overlaps(&self, a: u32, b: u32) -> bool {
+        let _loan_time = crate::compiler::loan_time::span();
         let ((la, pa), (lb, pb)) = (self.decode(a), self.decode(b));
-        la == lb && (pa.starts_with(pb) || pb.starts_with(pa) || pa.first() == Some(&VIEW_ITSELF) || pb.first() == Some(&VIEW_ITSELF))
+        // What a parameter's referent borrows (`THROUGH`, always a shared loan) is the caller's,
+        // beyond the referent: changing the referent, or lending it, never reaches it.
+        if (pa.first() == Some(&THROUGH)) != (pb.first() == Some(&THROUGH)) { return false; }
+        // A loan on a local's heap contents (`x.deref()`, standing.rs) reaches what any part of
+        // the local reaches.
+        la == lb && (pa.starts_with(pb) || pb.starts_with(pa) || pa.first() == Some(&VIEW_ITSELF) || pb.first() == Some(&VIEW_ITSELF)
+            || pa.first() == Some(&standing::DEREF) || pb.first() == Some(&standing::DEREF))
     }
     /// What borrowing `place` lends: the field path through an owned local, or through a
     /// parameter that is a reference, when there is one (`&p.left` beside `&mut p.right`),
     /// else the place's identity. (A reference held in a local lends what it borrows instead:
     /// `borrow`.)
     pub(super) fn loan_id(&mut self, place: &Place) -> u32 {
+        let _loan_time = crate::compiler::loan_time::span();
         if place.identity != place.root { return place.identity; }
         // A literal index is a step of the path too (`cells[0]` and `cells[1]` are different
         // places); any other index ends it, so it overlaps every element.
@@ -92,20 +100,34 @@ impl Checker<'_> {
             Projection::Field { ordinal } => Some(*ordinal),
             // The two highest steps are the markers THROUGH and VIEW_ITSELF: a literal index that
             // would encode as one overlaps every element instead (review: no array is that long).
-            Projection::Index { value, .. } => match value.kind { Value::U64(n) if n < (INDEX - 2) as u64 => Some(INDEX | n as u32), _ => None },
+            Projection::Index { value, .. } => match value.kind { Value::U64(n) if n < (INDEX - 128) as u64 => Some(INDEX | n as u32), _ => None },
         }).collect();
         if path.is_empty() { return place.identity; }
         let entry = (place.identity, path);
         let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
         FIELD_LOAN + index as u32
     }
+    /// The loan id of a path of a local, made where it is first asked for.
+    pub(super) fn path_loan(&mut self, local: u32, path: Vec<u32>) -> u32 {
+        let entry = (local, path);
+        let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
+        FIELD_LOAN + index as u32
+    }
+    /// How many lifetime positions a value of this type carries apart: a record or sum
+    /// declared with several lifetime parameters (§4.1). None for any other type.
+    pub(super) fn positional(&self, ty: Ty) -> Option<usize> {
+        if !matches!(ty, Ty::Aggregate(_) | Ty::Sum(_)) || self.layouts.positional.is_empty() { return None; }
+        self.layouts.positional.get(self.layouts.nominal(ty)?).map(|p| p.count)
+    }
     /// The loans now held that reach the same memory as `root`, as (shared, unique) totals.
     pub(super) fn related(&self, root: u32) -> (usize, usize) {
+        let _loan_time = crate::compiler::loan_time::span();
         let (shared, unique) = self.loans.iter().filter(|(id, _)| self.overlaps(**id, root)).fold((0, 0), |(s, u), (_, (a, b))| (s + a, u + b));
         (shared + self.scope_kept.iter().filter(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root)).count(), unique)
     }
     /// The owner whose work keeps `root` lent (`keeps`), while that owner is held: its name.
     pub(super) fn lent_to_work(&self, root: u32) -> Option<String> {
+        let _loan_time = crate::compiler::loan_time::span();
         let (holder, _) = self.scope_kept.iter().find(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root))?;
         if self.scope.iter().any(|(name, local)| local.id == *holder && name.starts_with("?temporary")) { return None; }
         Some(self.scope.iter().find(|(_, local)| local.id == *holder).map_or_else(|| "a scope".to_string(), |(name, _)| format!("`{name}`")))
@@ -113,6 +135,7 @@ impl Checker<'_> {
     /// After a call to a function that `keeps`: the owner its first argument names takes on
     /// the loans of what was lent, until it is consumed.
     pub(super) fn keep_for_work(&mut self, receiver: &Expr, lent: &[(u32, Vec<u32>)]) -> Result<()> {
+        let _loan_time = crate::compiler::loan_time::span();
         let Value::Address(place) = &receiver.kind else { return Err(error("work that borrows is given to a scope held in a variable of this function")); };
         if place.pointer || !place.projections.is_empty() {
             // Handing on: this function's own first parameter keeps what its own kept
@@ -139,6 +162,7 @@ impl Checker<'_> {
         Ok(())
     }
     pub(super) fn loan(&mut self, root: u32, mutable: bool) -> Result<()> {
+        let _loan_time = crate::compiler::loan_time::span();
         let loan = self.related(root);
         if loan.1 != 0 || (mutable && loan.0 != 0) {
             if let Some(scope) = self.lent_to_work(root) { return Err(error(format!("this value is lent to work of {scope} until that scope ends: it is not changed, moved or lent `&mut` meanwhile"))); }

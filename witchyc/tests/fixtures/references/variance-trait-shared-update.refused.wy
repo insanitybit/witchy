@@ -1,0 +1,56 @@
+// Refused: as variance-trait-shared-self, through `Shared.update` (review of variance).
+import console
+import shared
+import vec
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type OU<'a> derive(Discard):
+    o: Option<&'a U64>
+
+type SetU<'a>:
+    u: &'a U64
+
+impl<'a> fn(&mut OU<'a>) -> U64 for SetU<'a>:
+    fn call(self: &SetU<'a>, o: &mut OU<'a>) -> U64:
+        *o = OU(Some((*self).u))
+        return 1
+
+trait Poke:
+    fn poke(self: &Self, x: &U64)
+
+type Job<'a>:
+    s: &'a Shared<OU<'a>>
+
+// `x: &'a U64` where the trait's `x` is any `&U64`: written into the Shared through `&self`.
+impl<'a> Poke for Job<'a>:
+    fn poke(self: &Job<'a>, x: &'a U64):
+        let _ = (*self).s.update(SetU(x))
+
+fn run<P: Poke>(p: &P, allocator: &Allocator):
+    let v9 = fill(allocator, 50)
+    p.poke(&v9[1])
+    v9.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let x: U64 = 3
+    let Ok(s) = Shared.new(&allocator, OU(Some(&x))) else Err(e):
+        return
+    let j = Job(&s)
+    run(&j, &allocator)
+    junk(&allocator)
+    let o = s.into_inner()
+    match o.o:
+        Some(r):
+            console.print_int(*r)
+        None:
+            console.print_int(0)

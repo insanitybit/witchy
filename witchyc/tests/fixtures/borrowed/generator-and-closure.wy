@@ -1,11 +1,11 @@
-// A `gen fn` and a closure in a function with a `Borrowed` type parameter: the generator's
+// A `gen fn` and a closure in a function whose type parameter is given a view: the generator's
 // record and the closure hold the value, so each is a view and keeps what it borrows lent.
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 trait Step:
@@ -31,13 +31,13 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
                 break
     return items
 
-gen fn counted<T: Borrowed>(x: T, limit: U64) -> U64:
+gen fn counted<T>(x: T, limit: U64) -> U64:
     let mut n: U64 = 0
     while n < limit:
         yield n
         n += 1
 
-fn stepped<T: Borrowed + Step>(x: T) -> U64:
+fn stepped<T: Step>(x: T) -> U64:
     let f = fn(n: U64) -> U64:
         let mut y = x
         match y.step():

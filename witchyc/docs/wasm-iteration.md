@@ -19,8 +19,12 @@ names of its methods. Three traits are the language's, in every file with no imp
 
 ```
 pub trait Iterator:
-    type Item: Any + Borrowed
+    type Item: Any
     fn next(self: &mut Self) -> Option<Self.Item>
+
+pub trait LendingIterator:
+    type Item<'a>: Any where Self: 'a
+    fn next<'a>(self: &'a mut Self) -> Option<Self.Item<'a>>
 
 pub trait Walk:
     type Item: Any
@@ -30,6 +34,23 @@ pub trait WalkMut:
     type Item: Any
     fn at_mut(self: &mut Self, index: U64) -> Result<&mut Self.Item, U64>
 ```
+
+An `Iterator`'s item does not borrow the iterator: two items are held at once, and one is
+kept after the next is asked for. An item that is a reference names, in the impl, what it
+borrows (`impl<'a> Iterator for Cells<'a>: type Item = &'a U64`), never the iterator
+itself (`iterators/view.wy`). A `LendingIterator`'s item borrows the iterator for one step
+(`Item<'a>`, a generic associated type): it is in use only until `next` is asked again. A
+`for` over one ends each item's loan at the end of the body, so the body may use it and the
+next step may change the sequence (`iterators/lending-for.wy`, `lending-two-held.refused.wy`). A generator that holds an owner
+and yields references into it is a `LendingIterator`
+([wasm-generators.md](wasm-generators.md)). One is given where an `Iterator` is asked for
+(`map`, `filter`, generic code) is refused, naming the difference
+(`iterators/lending-generator-map.refused.wy`). Generic code names a lending item where it
+uses it, with the lifetime of the `&'a mut` it comes from: `fn first<'a, I:
+LendingIterator>(it: &'a mut I) -> Option<I.Item<'a>>` (`iterators/lending-named.wy`). A bound
+does not bind it to a type parameter (`LendingIterator<Item = R>`): each item borrows its own
+step, which one `R` cannot say, and that is refused as Rust refuses it ("missing generics for
+associated type", `iterators/lending-binding*.refused.wy`).
 
 `Option` (`Some(T)` or `None`) is the language's type too; `import option` gives its
 methods. A program declares no trait or type of these names
@@ -127,10 +148,11 @@ the loop's sequence holds the reference, and is the program's again after it
 keeps the sequence lent, uniquely, until the item's last use, as any result of a
 `&mut self` method does, unless the iterator's `next` says where its items come from. So
 an item of a generic iterator (`I: Iterator`) is not kept across the next step and not
-returned from the function (`item-held.refused.wy`): `Iterator.next` has no clause, since
-an iterator may own what it gives out. An iterator that is a view over something else
-says `borrows Some from past self` (docs/wasm-references.md): `Words`, `Lines` and a
-generator that holds no owner do. Their items borrow from the text or the container, are
+returned from the function (`item-held.refused.wy`): `Iterator.next` names no lifetime,
+since an iterator may own what it gives out. An iterator that is a view over something else
+names the view's lifetime in its items, `fn next(self: &mut Words<'t>) -> Option<Span<'t>>`
+([wasm-references.md](wasm-references.md#what-was-read-out-of-a-view)): `Words`, `Lines` and
+a generator that holds no owner do. Their items borrow from the text or the container, are
 kept across steps and returned, and keep that source lent (`item-kept.wy`,
 `item-returned.wy`, `item-outlives-text.refused.wy`).
 
@@ -148,8 +170,10 @@ sum(0..5)            // a range
 sum(Countdown(4))
 ```
 
-A sequence that holds a reference is bounded `I: Borrowed + Iterator<Item = &U64>`
-(`iterators/generic.wy`).
+A sequence that holds a reference is bounded `I: Iterator<Item = &'a U64>`, with `'a`
+declared on the function (`fn sum<'a, I: Iterator<Item = &'a U64>>`, `iterators/generic.wy`).
+A bound's lifetimes are not elided: `Iterator<Item = &U64>` or `Iterator<Item = Span>` is
+refused ("missing lifetime specifier", `lifetimes/bound-elided-*.refused.wy`).
 
 ### Ranges as values
 
@@ -188,8 +212,8 @@ for one item. Nothing is computed until an item is asked for
 (`iterators/map.wy`, `filter.wy`, `adapters-chained.wy`).
 
 ```
-pub gen fn map<R: Any, I: Any + Borrowed + Iterator, F: Any + Borrowed + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R
-pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + Borrowed + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T
+pub gen fn map<R: Any, I: Any + Iterator, F: Any + fn(I.Item) -> R nosuspend>(source: I, f: F) -> R
+pub gen fn filter<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, keep: F) -> T
 ```
 
 - **The source** may own something and may hold references. What it borrows stays lent
@@ -207,8 +231,10 @@ pub gen fn filter<T: Borrowed, I: Any + Borrowed + Iterator<Item = T>, F: Any + 
   (`adapter-capability-chained.refused.wy`). The function does not pause: `next` does
   not, so its type is bounded `nosuspend`, and a closure that may pause is refused where
   it is given, as needing "a type whose methods never pause" (`map-pauses.refused.wy`).
-- **What `map` gives** holds no reference (`R: Any`; no function type gives one:
-  `map-reference.refused.wy`). **What `filter` gives** are the source's own items, each
+- **What `map` gives** may hold a reference: what an item borrows, given back by the
+  function, or what the function holds (`map-references.wy`, `map-reference.wy`); it keeps
+  the source's loans while it is held (`map-reference-outlived.refused.wy`,
+  `closures/map-captured-freed.refused.wy`). **What `filter` gives** are the source's own items, each
   copied to ask about it and then handed on: numbers, references into what the source
   borrows, copied views; not owners (`filter-owner.refused.wy`). Owners go through
   `filter_owned(source, keep)`, whose `keep` is asked by reference (`fn(s: &String) ->

@@ -1,0 +1,9 @@
+// The token does not leave the opening's block either: outside it, its brand's cells are gone,
+// and a token kept would open nothing.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    let mut kept: Option<GhostToken<U64>> = None
+    brand GhostToken.new() as mut token:
+        kept = Some(token)

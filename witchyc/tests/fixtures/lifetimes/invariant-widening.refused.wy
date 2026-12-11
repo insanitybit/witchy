@@ -1,0 +1,27 @@
+// Refused: a `&mut Span<'a>` beside a `Span<'a>` says the second may be written into the first,
+// so what it borrows must be what the place already borrows: `held` borrows `first`, and
+// `second.span()` borrows `second`. Rust's invariance, read as sets of loans.
+// Since stage 5 the local `held` joins what is written (`second`), so `second` is not closed
+// while `held` is in use.
+import console
+import span
+import string
+
+fn set<'a>(slot: &mut Span<'a>, s: Span<'a>):
+    let n = s.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut first = made
+    let _ = first.push_text(&allocator, "first")
+    let Ok(other): String = String.new(&allocator) else Err(code):
+        first.close()
+        return
+    let mut second = other
+    let _ = second.push_text(&allocator, "second")
+    let mut held = first.span()
+    set(&mut held, second.span())
+    second.close()
+    write_span(&console, held)
+    first.close()

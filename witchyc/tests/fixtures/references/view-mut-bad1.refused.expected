@@ -1,1 +1,1 @@
-only its fields that hold none are changed
+lifetime may not live long enough (an invariant position): this writes a value that borrows `other` into what `s` points at, through `&mut`

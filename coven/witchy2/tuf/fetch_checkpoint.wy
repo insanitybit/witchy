@@ -70,10 +70,10 @@ fn decode_checkpoint(history: Bool, request: &Json, input: &Console<Read>, alloc
     bytes.close()
     return material
 
-pub type CheckpointPins:
-    timestamp: Span
-    root: Span
-    snapshot: Span
+pub type CheckpointPins<'a>:
+    timestamp: Span<'a>
+    root: Span<'a>
+    snapshot: Span<'a>
 
 pub fn encode_checkpoint(history: Bool, pins: CheckpointPins, version: U64, root: Span, timestamp: Span, snapshot: Span, allocator: &Allocator) -> Result<String, U64>:
     using mut checkpoint: String = String.with_capacity(allocator, 128 + timestamp.len() + snapshot.len())?:

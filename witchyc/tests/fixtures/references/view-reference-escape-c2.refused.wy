@@ -5,13 +5,13 @@ import option
 type Point:
     x: U64
     y: U64
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
-type Seen2:
-    first: Seen
+type Seen2<'a>:
+    first: Seen<'a>
     pad: U64
-    second: Seen
+    second: Seen<'a>
 type Box<T>:
     item: T
     tag: U64

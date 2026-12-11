@@ -12,7 +12,7 @@ impl Checker<'_> {
         // Each name that holds a reference needs the loans the whole value carries, as a field
         // read from it does (`inherit`): every such name takes them all again and keeps them
         // to its own last use (`settle`). A `let mut` could be bound again, which a reference is not.
-        let lends = self.layouts.lends(value.ty);
+        let lends = self.layouts.carries(value.ty);
         if lends && mutable { return Err(error("a value that holds a reference is opened with `let`, not `let mut`: a reference is bound once")); }
         let carried = if lends { self.carried.clone() } else { Vec::new() };
         let ty = value.ty;
@@ -20,6 +20,7 @@ impl Checker<'_> {
         let whole = self.new_local(ty, false, span)?;
         out.push(Stmt::Set(whole.id, value));
         if !self.layouts.properties(ty).copy { self.flow.consume(whole.id)?; if self.at.start > 0 { self.moved_at.insert(whole.id, self.at.start); } }
+        let mut bound: Vec<(u32, u32, String)> = Vec::new();
         for (ordinal, name) in names {
             let field = &fields[ordinal];
             let place = Place { root: whole.id, identity: whole.id, root_ty: ty, ty: field.ty, pointer: false, mutable: false,
@@ -27,16 +28,17 @@ impl Checker<'_> {
             let local = self.new_local(field.ty, mutable, span)?;
             // A field under `_` is still a local in scope, under a name no source can write: an
             // owner there has to be closed, and cannot be, so it is refused as any live owner is.
-            if name != "_" { self.local_names.insert(local.id, name.clone()); }
-            if lends && name != "_" && self.layouts.lends(field.ty) {
+            if name != "_" { self.local_names.insert(local.id, name.clone()); bound.push((ordinal as u32, local.id, name.clone())); }
+            if lends && name != "_" && self.layouts.carries(field.ty) {
                 self.lend_again(&carried);
-                self.holds.insert(local.id, carried.clone());
+                self.holds.insert(local.id, Held::whole(carried.clone()));
                 self.opened_views.push((name.clone(), local.id));
             }
             self.scope.insert(if name == "_" { format!("_#{}", local.id) } else { name }, local);
             let kind = if self.layouts.properties(field.ty).copy { Value::ReadPlace(place) } else { Value::Extract { wrapper: whole.id, place } };
             out.push(Stmt::Set(local.id, Expr { ty: field.ty, kind }));
         }
+        if !self.layouts.standing(ty).is_empty() { self.standing_opened(ty, &bound); }
         Ok(())
     }
 }

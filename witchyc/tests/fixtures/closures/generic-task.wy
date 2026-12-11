@@ -20,7 +20,7 @@ fn tell<T: Any + Discard + Weigh>(value: T) suspends:
     report(value.weigh())
     value.discard()
 
-fn told<T: Any + Discard + Weigh>(allocator: &Allocator, value: T) -> U64:
+fn told<T: 'static + Any + Discard + Weigh>(allocator: &Allocator, value: T) -> U64:
     let held: T = value
     match Task.spawn(allocator, 4096, fn() -> (): tell(held)):
         Ok(task):

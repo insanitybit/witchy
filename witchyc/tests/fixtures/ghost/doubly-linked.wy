@@ -1,0 +1,60 @@
+// A doubly linked list of three nodes, each a `GhostCell` shared by its neighbours in both
+// directions (OWNERSHIP-DESIGN §6). One `&mut GhostToken<G>` gives exclusive mutation of the
+// whole aliased structure: values are doubled through the forward links, then the list is
+// walked forward and backward. `borrow_mut2` swaps the ends' values. Linking writes a reference
+// into a cell another cell points at, so the cells borrow one another for as long as the list.
+import console
+import ghost
+
+type Node<'a, G>:
+    value: U64
+    prev: Option<&'a GhostCell<G, Node<'a, G>>>
+    next: Option<&'a GhostCell<G, Node<'a, G>>>
+
+fn node<'a, G: Brand>(token: &GhostToken<G>, value: U64) -> GhostCell<G, Node<'a, G>>:
+    return GhostCell.new(token, Node(value, None, None))
+
+fn link<'a, G: Brand>(token: &mut GhostToken<G>, left: &'a GhostCell<G, Node<'a, G>>, right: &'a GhostCell<G, Node<'a, G>>):
+    let l = left.borrow_mut(token)
+    l.next = Some(right)
+    let r = right.borrow_mut(token)
+    r.prev = Some(left)
+
+fn double_all<'a, G: Brand>(token: &mut GhostToken<G>, first: &'a GhostCell<G, Node<'a, G>>):
+    let mut at: Option<&'a GhostCell<G, Node<'a, G>>> = Some(first)
+    while let Some(cell) = at:
+        let node = cell.borrow_mut(token)
+        node.value = node.value * 2
+        at = node.next
+
+fn forward<'a, G: Brand>(console: &Console<Write>, token: &GhostToken<G>, first: &'a GhostCell<G, Node<'a, G>>):
+    let mut at: Option<&'a GhostCell<G, Node<'a, G>>> = Some(first)
+    while let Some(cell) = at:
+        let node = cell.borrow(token)
+        console.print_int(node.value)
+        at = node.next
+
+fn backward<'a, G: Brand>(console: &Console<Write>, token: &GhostToken<G>, last: &'a GhostCell<G, Node<'a, G>>):
+    let mut at: Option<&'a GhostCell<G, Node<'a, G>>> = Some(last)
+    while let Some(cell) = at:
+        let node = cell.borrow(token)
+        console.print_int(node.value)
+        at = node.prev
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = node(&token, 1)
+        let b = node(&token, 2)
+        let c = node(&token, 3)
+        link(&mut token, &a, &b)
+        link(&mut token, &b, &c)
+        double_all(&mut token, &a)
+        forward(&console, &token, &a)
+        backward(&console, &token, &c)
+        let Apart(both) = GhostCell.borrow_mut2(&mut token, &a, &c) else Same:
+            return
+        let GhostPair(first, last) = both
+        let held = first.value
+        first.value = last.value
+        last.value = held
+        forward(&console, &token, &a)

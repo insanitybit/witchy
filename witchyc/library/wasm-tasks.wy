@@ -49,7 +49,9 @@ pub fn report(value: U64) suspends:
     pause(REPORTED + value % REPORTED)
 
 // Tokens from here up to REPORTED say "also wait for `token - ALSO`": the stepping code
-// records that and steps the task again at once, until a plain token ends the step. A task
+// records that and steps the task again at once, until a plain token ends the step. What a
+// task stepped by `join` pauses with is handed up as it is (`memory.pause_forwarded`): it
+// came from that task's own pause, which kept it out of the classes no number may name. A task
 // waits on several things this way, and is stepped again when any of them is ready.
 pub let ALSO = 2305843009213693952
 
@@ -100,7 +102,7 @@ pub fn first(tasks: &mut [Task]) -> Result<U64, U64> suspends:
 
 // Starts `work` as a task with a stack of `bytes` and keeps it in `tasks`. False: there was no
 // memory, and `work` was given up unstarted (discarded) or, once started, cancelled.
-fn start(tasks: &mut Vec<Task>, allocator: &Allocator, bytes: U64, work: once fn() -> ()) -> Bool:
+fn start<W: 'static + Any + once fn() -> ()>(tasks: &mut Vec<Task>, allocator: &Allocator, bytes: U64, work: W) -> Bool:
     match Task.spawn(allocator, bytes, work):
         Ok(task):
             match tasks.push_spare_mut(task):
@@ -156,7 +158,7 @@ impl TaskSet:
 
     // Starts `work` as a task in the set. If it cannot be (no memory, no room), the work is
     // discarded and the set will give Err(1).
-    pub fn add(set: &mut TaskSet, work: once fn() -> ()):
+    pub fn add<W: 'static + Any + once fn() -> ()>(set: &mut TaskSet, work: W):
         // `first` and `join` run at most 32 (review: a 33rd would have been closed unfinished).
         if set.tasks.len() >= 32:
             work.discard()
@@ -196,7 +198,7 @@ impl TaskSet:
 // Err(CANCELLED): the task running the race was cancelled, and so were both.
 //
 //     match race(&allocator, 2048, fn() -> (): listen(move reader), fn() -> (): nap(move clock)):
-pub fn race(allocator: &Allocator, bytes: U64, a: once fn() -> (), b: once fn() -> ()) -> Result<U64, U64> suspends:
+pub fn race<A: 'static + Any + once fn() -> (), B: 'static + Any + once fn() -> ()>(allocator: &Allocator, bytes: U64, a: A, b: B) -> Result<U64, U64> suspends:
     let Ok(made): Vec<Task> = Vec.with_capacity(allocator, 2) else Err(code):
         a.discard()
         b.discard()
@@ -215,7 +217,7 @@ pub fn race(allocator: &Allocator, bytes: U64, a: once fn() -> (), b: once fn() 
 
 // Runs `a` and `b` as tasks, each with a stack of `bytes`, until both finish (`join`). Err(1):
 // there was no memory, as for `race`; Err(CANCELLED): the task running them was cancelled.
-pub fn both(allocator: &Allocator, bytes: U64, a: once fn() -> (), b: once fn() -> ()) -> Result<(), U64> suspends:
+pub fn both<A: 'static + Any + once fn() -> (), B: 'static + Any + once fn() -> ()>(allocator: &Allocator, bytes: U64, a: A, b: B) -> Result<(), U64> suspends:
     let Ok(made): Vec<Task> = Vec.with_capacity(allocator, 2) else Err(code):
         a.discard()
         b.discard()
@@ -257,7 +259,7 @@ fn turn(task: &mut Task, woke: U64) -> Turn suspends:
                     // none up. The task is stepped again at once.
                     if token < SCHEDULER:
                         outcome.several = true
-                        pause(token)
+                        let handed = memory.pause_forwarded(token)
                     if token >= REPORTED:
                         pause(token)
                 else:
@@ -315,14 +317,14 @@ fn run(tasks: &mut [Task], race: Bool) -> Result<U64, U64> suspends:
                             several += bit
                 if (done / bit) % 2 == 0:
                     if holding:
-                        pause(ALSO + pending)
+                        let handed = memory.pause_forwarded(ALSO + pending)
                     pending = waits[i]
                     holding = true
             bit = bit * 2
             i += 1
         // Stopping began in this round: those before it are told in the next, at once.
         if holding && (told || !stopping):
-            woke = pause_for(pending)
+            woke = memory.pause_forwarded(pending)
             if woke == CANCELLED:
                 stopping = true
                 cancelled = true

@@ -1,0 +1,19 @@
+// Refused: an id from one pool used with another. Each opening has a brand of its own, so
+// `Id<G>` of the first does not fit the second, even with the same type of value.
+import console
+import pool
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand Id.pool<U64>() as first_opened:
+        let mut first = first_opened
+        brand Id.pool<U64>() as second_opened:
+            let mut second = second_opened
+            let Ok(id) = first.insert(&allocator, 1) else Err(back):
+                first.close()
+                second.close()
+                return
+            let _ = second.insert(&allocator, 2)
+            if let Some(n) = second.get(id):
+                console.print_int(*n)
+            second.close()
+        first.close()

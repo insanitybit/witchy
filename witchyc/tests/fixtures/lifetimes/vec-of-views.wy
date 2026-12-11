@@ -1,0 +1,18 @@
+// A Vec of records that hold references (stage 5).
+import console
+import vec
+
+type Ref<'a>:
+    value: &'a U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 5
+    let b: U64 = 7
+    let Ok(mut all): Vec<Ref> = Vec.with_capacity(&allocator, 4) else Err(code):
+        return
+    let _ = all.push_mut(&allocator, Ref(&a))
+    let _ = all.push_mut(&allocator, Ref(&b))
+    if let Ok(x) = all.get(1):
+        let r = x.value
+        console.print_int(*r)
+    all.close()

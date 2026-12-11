@@ -1,0 +1,27 @@
+// `get` gives the reference a `GV<'a, T>` holds (`'a`), not one into the `GV` itself: the view's
+// own storage is free while the result is in use, also where the result names a type parameter.
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+type GV<'a, T>:
+    r: &'a T
+    n: U64
+
+fn get<'a, T>(v: &GV<'a, T>) -> &'a T:
+    return (*v).r
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let b: Bool = true
+    let mut v = GV(&b, 3)
+    let r = get(&v)
+    v.n = 5
+    if *r:
+        console.print_int(v.n)

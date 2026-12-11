@@ -9,11 +9,11 @@ import string
 import text
 import vec
 
-pub type ReleaseClaim:
-    name: &String
-    version: &String
-    digest: &String
-    registry: &String
+pub type ReleaseClaim<'a>:
+    name: &'a String
+    version: &'a String
+    digest: &'a String
+    registry: &'a String
 
 pub sealed type VerifiedPackage:
     payload: Vec<U8>

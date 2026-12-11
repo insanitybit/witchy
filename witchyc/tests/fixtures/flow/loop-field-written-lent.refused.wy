@@ -1,0 +1,62 @@
+// Refused: `s.f` keeps, from the first time round, a reference to `s.g`, which the second time
+// round writes through `&mut s`
+// (review of stage 5, `sr6`)
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+type W2<'a>:
+    f: Slot1<&'a U64>
+    g: U64
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let mut s = W2(Slot1(&a), 5)
+    let mut i = 0
+    while i < 2:
+        if i == 1:
+            let r = &mut s
+            (*r).g = 7
+        if i == 0:
+            put(&mut s.f, &s.g)
+        i = i + 1
+    let z = s.f
+    let y = z.x
+    console.print_int(*y)

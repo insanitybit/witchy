@@ -1,0 +1,10 @@
+// A token is never copied: a second one of the same brand would lend its cells `&mut` twice.
+import console
+import ghost
+
+fn again<G: Brand>(token: &GhostToken<G>) -> GhostToken<G>:
+    return *token
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let other = again(&token)

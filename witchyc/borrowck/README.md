@@ -1,0 +1,681 @@
+# witchy-borrowck: the loan checker in Lean
+
+This is the reference model of OWNERSHIP-DESIGN §9, stages P3 (an executable checker) and
+P4 (a machine-checked soundness proof). It checks the rules of LIFETIMES-DESIGN §4 and
+OWNERSHIP-DESIGN §4 (backward liveness, strong update of locals, a loop fixpoint of at
+most eight passes) and §5 (permission tokens) on a small core language. It runs that
+language in an operational semantics over heap cells. The proof shows that a program the
+checker accepts never reaches a bad state of that semantics.
+
+The compiler does not use this project. It is the model that the compiler's checker is
+measured against: `witchyc emit-core` writes a program's functions in the core language,
+and `tools/core-compare.py` checks that both give each one the same verdict ("Comparing
+with the compiler" below).
+
+## Layout
+
+| File | Contents |
+| --- | --- |
+| `Borrowck/Syntax.lean` | The core language and the builtin token operations with their signatures |
+| `Borrowck/Types.lean` | Substitution, field and place typing, variance (`adtInv`, `Ty.occ`) |
+| `Borrowck/Parse.lean` | The concrete form (s-expressions) and its elaboration |
+| `Borrowck/Check.lean` | The checker |
+| `Borrowck/Semantics.lean` | The operational semantics |
+| `Borrowck/Proof*.lean` | The soundness proof |
+| `Main.lean` | The `witchy-borrowck` command |
+| `tests/*.core`, `tests/*.expected` | The corpus and the verdicts it should get |
+| `run-tests.sh` | Checks the corpus and runs it in the semantics |
+| `check-proof.sh` | Fails if the proof uses `sorry` or an axiom beyond Lean's standard three |
+| `compare-allowlist.txt` | The justified disagreements of `tools/core-compare.py` on the fixtures |
+
+## The core
+
+A program is a list of type declarations and functions. The core is first order:
+generic code arrives monomorphised, and closures arrive as records with a call.
+
+- **Types.** `int`, `raw` (an allocation's address, copyable), the tokens `pt`
+  (`PointsTo`, one cell), `range` (`PointsToRange`), `atok` (`AllocationToken`) and
+  `alloc` (an allocation in owner mode), references `(& a T)` and `(&mut a T)`, and
+  records and sums `(Name a b ...)` with lifetime parameters. A reference points to a
+  base type or a record. The core has no reference to a reference. A record field may
+  be a reference.
+- **Places.** `x`, `(. x f)`, `(* x)`, `(* (. x f))`, `(. (* x) f)`: one field on each side
+  of at most one dereference.
+- **Statements.** `let`/`:=` (assign a whole local), `<-` (write a field or through a
+  reference), `if`, `match` (one arm per variant, binding its fields), `loop`, `break`,
+  `continue`, `return`, `end x` (the end of a local's scope), `seq`, `skip`.
+- **Right-hand sides.** An operand (`(copy P)`, `(move x)`, a number), `(& P)`,
+  `(&mut P)`, `(con Variant ops)`, `(call f ops)`. Calls reach functions with bodies,
+  `extern` declarations (signatures only), and the builtins.
+- **Builtins** (OWNERSHIP-DESIGN §5). `alloc`, `free`, `into_parts` (owner mode into raw
+  address, `AllocationToken` and the whole `PointsToRange`), `from_parts`, `release`,
+  `split`, `join`, `cell` (split one `PointsTo` out of a range), `unsplit`, `init`,
+  `take`, `borrow` and `borrow_mut`. `borrow<'a>(raw, &'a pt) -> &'a int` lends the
+  token: the reference it gives has the token's loan.
+
+Each local's type names its own lifetime variables, which stand for its loan sets. A
+function's signature names its lifetime parameters and `outlives` bounds.
+
+## The checker
+
+`witchy-borrowck [--run] FILE...` prints, for every function with a body, `name: accepted`
+or `name: refused: reason`. With `--run` it also runs each function without parameters in
+the semantics and prints the outcome.
+
+A **loan** is a borrow site of the function, or a symbolic loan for one of its lifetime
+parameters. Each local holds one loan set per lifetime slot of its type, and an init
+state (yes, no, maybe).
+
+1. **Liveness.** A backward pass computes the locals used later at each point. A loop
+   head takes the least fixpoint, found by iteration (`liveBefore`, `loopLive`).
+2. **Accesses.** A read, write, move, overwrite or borrow of a place is refused when a
+   local live after it holds a loan that conflicts with the access (`conflicts`). An
+   overwrite of a local or field does not reach through references it holds.
+3. **Strong update.** Assigning a whole local replaces its sets and ends the loans taken
+   through the reference it held. Writing a field adds to the record's sets.
+4. **`&mut` and invariance.** A value written through `&mut` may borrow only loans the
+   place already borrows, and at a position invariant in the written place's type it
+   borrows exactly those. A borrow is refused when the value at the place borrows a loan
+   that the borrow itself conflicts with (the reference would reach it). A call instantiates each lifetime parameter: covariant
+   positions take the union of argument sets and of every lifetime that outlives it.
+   Invariant positions take the set of the place passed `&mut`, which must contain the
+   rest.
+5. **Joins and loops.** Sets are united and init states joined at `if`, `match` and loop
+   edges. A loop body is walked from its entry state joined with its end state until the
+   state is stable, at most eight times.
+6. **Returns.** A returned value may carry the function's own loans only where they were
+   taken through a reference a local held. Its symbolic loans must be ones the result's
+   lifetime allows under the `outlives` bounds. At a position behind `&mut` with lifetime
+   `'a` they must be `'a`, or a lifetime equal to it (`'a: 'b` and `'b: 'a`), and nothing
+   else (`retInvOK`).
+7. **Tokens.** A token type is linear. It is never copied, never overwritten while held,
+   and consumed before every return. Moving it or lending it follows the rules above, so
+   a token cannot be consumed while a reference it lent is live.
+
+## The semantics
+
+Memory is a heap of allocations. Each has an id, a live or freed flag and cells, and a
+cell holds a value or is uninitialized. Each local is a one-cell allocation of its frame,
+freed when the function returns. A reference is an address and a loan. The loan table
+records each loan's kind, address, the loan it was taken through and whether it is still
+active.
+
+An access to an address ends every active loan on an overlapping address that it
+conflicts with, except the loans it goes through. A write ends all of them, and a read
+ends the unique ones. A loan is valid while it and every loan it was taken through are
+active. This is the Stacked/Tree Borrows reading. Tokens are ghost values in a token
+table with a kind, allocation, cell range and alive flag. Consuming a token kills it.
+
+The bad states are:
+
+- `freed`: an access to a freed allocation (a reference that outlived its referent).
+- `uninit`: a read of an uninitialized cell, including a use after a move.
+- `revoked`: a use of a reference whose loan an access ended. This covers a write through
+  one reference while another, under a different unique loan, is still used, and two
+  unique loans to one cell that are both used.
+- `sharedWrite`: a write, or a unique borrow, through a shared reference.
+- `deadToken`: a use of a consumed token.
+- `doubleFree`: releasing a freed allocation.
+
+A token operation whose `requires` does not hold gives `contract`, not a bad state. In the
+compiler, Lean proves those clauses, so they are outside the checker's job.
+
+## The theorem
+
+`Borrowck/Proof.lean`, checked by `lake build`:
+
+```lean
+theorem soundness (P : Program) (hcheck : checkProgram P = .ok ()) :
+    ∀ fuel f fd stk ext m vs, P.fns[f]? = some fd → CallPre P fd stk ext m vs →
+      ∀ b, callFn P fuel f m vs ≠ .bad b
+
+theorem soundness_run (P : Program) (hcheck : checkProgram P = .ok ())
+    (main : Nat) (f : FnDecl) (hmain : P.fns[main]? = some f)
+    (hparams : ∀ t ∈ f.sig.params, t = tInt) :
+    ∀ fuel args b, Sem.runFn P fuel main args ≠ .bad b
+```
+
+`checkProgram` is the checker's verdict on the whole program: the records the token operations
+build are the first three declarations, and every function passes `checkFn`, which checks
+well-formedness (`fnWF`) before the forward pass. No condition is left outside the checker.
+
+`CallPre` (`Borrowck/Proof/Call.lean`) is a well-formed start for a call: a stack of
+suspended frames, each keeping the invariant of its own locals, with disjoint storage; a
+meaning for each lifetime parameter (`ext`), which must be places of those frames and
+respect the outlives bounds (`ExtOutl`: a lifetime that outlives `'a` stands for no more
+than `'a` does; a call's `calleeExt` does by `instOK`); and
+arguments of the parameter types, whose references are witnessed by those meanings; a
+token table that agrees with the frames' storage; and arguments whose tokens no frame
+holds. An empty stack and number arguments are such a start, which gives
+`soundness_run`.
+
+`#print axioms` gives `[propext, Classical.choice, Quot.sound]` for both. The proof uses no
+`sorry`, `native_decide` or `implemented_by`, and `./check-proof.sh` enforces this.
+
+**How it is proved.** A joint induction on fuel: statements and loops of every function
+at fuel `n` give calls at fuel `n + 1`, and calls at `n` give statements at `n + 1`. The
+loop case uses the fixpoint that `checkLoop` certifies and the liveness post-fixpoint
+that `checkStmt` checks. The invariant (`Borrowck/Proof/Inv.lean`) has a part for the
+running frame and one for each suspended frame:
+
+- A live, initialized local holds a value of its type. A reference in it has an active
+  loan of its kind whose chain is in force for its loan set (`ChainOK`): every element is
+  active, covered by a member of the set that witnesses a place containing the element's
+  target with a kind no weaker, and pinned wherever its `&mut` parent is held. The top
+  loan is witnessed for the reference's own place, or a place it is a field of (`TopWit`):
+  by a borrow site of this frame, or a symbolic loan `'i` whose meaning holds the place.
+  A token in it is alive.
+- Every active loan on a local's place has an initialized target of the place's type.
+- The loan table is a forest (`LoanTree`). A loan's parent is older, exists, is `&mut`
+  when the child is, and its target holds the child's. Two valid loans (all of their
+  chain active) that overlap, with one of them `&mut`, lie on one chain. Deactivation and
+  a new loan keep the forest (`LoanTree.deact`, `LoanTree.newLoan`). The invariant no
+  longer says that every loan is a root. The facts about targets are stated for root
+  loans; a reference's typing speaks of its chain. An access by the owner that spares a
+  valid chain's root spares the chain, and an access through a valid loan ends only valid
+  loans below it. `Inv.lean` defines a cell
+  holding a reference (`RefAt`), a pin (`PinSite`, `PinW`), a chain element in force
+  (`ElOK`: active, covered by a witness of no weaker kind, pinned wherever its `&mut`
+  parent is held) and the uniqueness of the cell holding a `&mut` loan (`RefInv`).
+  `Chain.lean` proves that an access through a valid loan ends a chain element only at an
+  edge out of that loan (`revokes_via_edge`) and that a chain held on other storage is
+  spared (`KChain`). The end of `Access.lean` proves that an access the checker allows
+  spares every chain its loan sets cover: by the owner (`spare_owner`, `spare_holder`), and
+  through a reference, where the element it would end is pinned by a reborrow site whose
+  holder the access conflicts with (`spare_deref`). The holder's read of the reference
+  itself spares every chain of the live holders and of the holder itself
+  (`keep_holder_read`): only loans on places of locals can end there, and the access
+  check, with the holder's own check (`holderReadOK`), clears those.
+- A reborrow (`BorrowDeref.lean`) takes its loan as a child of the holder's loan `l0`. The
+  access through `l0` ends every valid loan that conflicts with the new one off `l0`'s
+  chain (`revoke_conf`), so the loan table stays a forest (`MemOK.newLoan_child`). The new
+  reference's chain is the new loan over `l0`'s chain: `l0`'s chain is in force for the
+  holder's set, which the new set contains; the new loan is covered by the holder's top
+  witness (`SubAt.deref`) and, when `l0` is `&mut`, pinned by the reborrow site at the
+  holder's cell, the only cell holding `l0`.
+- Only one cell holds a given `&mut` loan (`RefInv`, part of `Inv`). A value in flight (an
+  operand, the arguments of a call, a result) carries `&mut` loans that no cell holds, each
+  once, and none of them is the parent of an edge in a chain the value itself, a live
+  local or a suspended frame holds (`Unpinned`). A call hands the arguments' facts to the
+  callee (`CallPre.unp`), and a return hands the result's back (`CallPost`), so storing
+  either leaves every chain element pinned.
+- The frames' storage is disjoint, and a symbolic loan stands for a site of a frame below.
+- The token table (`TokInv`) is physical: it speaks of the cells of every frame's storage,
+  not of the checker's states. A token in a cell is in the table, appears once in its
+  cell, and has that cell's allocation as its ghost `home`. A live token names an
+  allocation that is not frame storage. A live owner or `AllocationToken` names a live
+  allocation, and no other live one names it. A value being moved (an argument, a
+  result, a value about to be stored) is in flight (`Flight`): its tokens are distinct
+  and in no cell, so consuming them leaves every local's tokens alive.
+- The live parts (`PointsTo` and `PointsToRange`) have ordered cell intervals, two on one
+  allocation are disjoint or one is empty, and a nonempty one lies inside the
+  allocation's live `AllocationToken` (`Ivl`). So a live owner leaves no nonempty part
+  (`noPart_owner`), `from_parts` and `release` consume the only one (`only_whole_range`),
+  one cell has at most one live `PointsTo` (`Ivl.unique_at`), and a nonempty part names a
+  live allocation (`part_live`). A live allocation off the frames' storage (the heap)
+  holds only numbers and uninitialized cells (`HeapCells`). Both are part of `TokInv`
+  and hold across every token operation.
+- A token in a frame's cell is alive (`HomeOK`), so `borrow`, `borrow_mut`, `init` and
+  `take` find the token their reference names. A loan may have a child on another
+  allocation (a heap edge, which `borrow` and `borrow_mut` take through the token's loan)
+  when its own chain stays inside its parents (`Pure`), so a chain crosses at most one
+  heap edge. A valid heap edge's parent holds a live `PointsTo` naming the child's cell,
+  which holds a number (`HeapInv`), and the child is on no frame's storage (`HeapAid`).
+  A `&mut` loan with a valid heap edge below it has no other valid descendant on its own
+  target (`LoanTree.heap`), and a held `&mut` loan has no heap edge below it
+  (`RefInv.heap`): `borrow_mut` consumes the reference it takes its edge through.
+  `HeapOps.lean` proves that the operations' two accesses through the reference's loan
+  `l0` (to the token's cell, then to the heap cell) keep the invariant (`Inv.heapop`): a
+  valid loan on the heap cell sits below a heap edge whose parent overlaps `l0`'s target,
+  and the loan forest and `LoanTree.heap` put it on `l0`'s chain. `HeapCall.lean` runs the
+  four operations: `init` and `take` write a heap cell no valid heap edge names after the
+  second access (`heap_cell_free`, `HeapInv.write_off`); `borrow` and `borrow_mut` take a
+  heap edge from `l0` (`MemOK.newLoan_heap`, `HeapInv.newLoan_heap`,
+  `RefInv.newLoan_heap`), and the result's chain is the new loan, covered by `¬ Pure`,
+  over `l0`'s chain, which the argument's set covers and the result's instantiation
+  contains.
+
+A callee's `'i` means what the caller's loans in `'i`'s base set (`baseSet`) witness
+(`Ext.wit`), and its pins are what those loans pin (`Ext.pin`), on cells outside the
+callee's storage. The
+checker's `instOK` puts every argument's loans for `'i` in that set, and puts the set into
+the result's instantiation for each lifetime the result's lifetime allows (`upClosure`).
+A return hands back a value whose references are witnessed only by such symbolic loans
+(`retSets`), so freeing the callee's storage leaves them valid.
+
+`CallPre` also carries the suspended frames' `InvW` (each `&mut` a local holds to a local of
+a frame is typed, at each pointee lifetime, by sets that witness the same as the target's,
+both ways where the target's slot is invariant) and each argument's `ValW` at the callee's
+own loans (`initSets`, lifetime `'i` holding the loan `'i`). A `&mut` argument's pointee
+lifetime is invariant, so its base set is the argument's set (`instOK` makes the invariant
+contributions equal), and the callee's `'i` witnesses exactly what the caller's set does.
+`CallPost` and a return hand the same back for the result (`ret_W`, `call_post`). That needs
+the return rule of the findings below (an invariant result position borrows its own
+lifetime). The callee's loan `'i` witnesses what the caller instantiates `'i` with
+(`calleeExt`), so the caller's set for a returned position is the callee's own loan read in
+the caller's view, at any position. A returned value at `'a` may also borrow a lifetime that
+outlives `'a`; the caller's set for that lifetime is part of `'a`'s, because `upClosure` is
+transitive once every outlives bound names a lifetime parameter (`upClosure_trans`).
+
+Two more invariants type what lies behind a reference, so a copy through a reference and a
+write through a `&mut` keep every holder's view:
+
+- **(A) Targets** (`TgtOK`, part of `FInv`). Each active reference a live, initialized local
+  holds to a record or sum points at a cell holding a value of the pointee type, typed in the
+  holder's sets for the pointee's lifetimes (`TgtVal`). A field that holds a token is typed
+  only as some token: no copy or write through a reference moves a token (`isCopy`,
+  `hasTok`), so the token's kind is never read there, and the token table has no say in
+  (A). It holds at every depth (`DeepOK`): from the target, every node reached through
+  active shared references (`Below`, `ShrHop`) holds a value of its pointee type, in the
+  holder's sets at that node's lifetime arguments, so records that hold themselves through
+  references are covered by reachability, not by a bound on depth. Only the first hop may be
+  a `&mut`: a write through a `&mut` revokes every shared loan overlapping what it writes,
+  and a `&mut` loan's chain holds only `&mut` loans, so a node reached below the first hop
+  never changes under a holder. A copy through a reference reads the holder's (A) for the
+  place it copies, and the copied value's references, which are shared, reach what the
+  holder reaches one hop further down (`TgtOK.of_below`). A join only grows the holder's sets; a borrow of a local takes the local's
+  `held`; a reborrow of a whole pointee copies the parent's (A); a call carries each
+  argument's (A) into the callee's view (`CallPre.tgt`) and the result's back (`CallPost`).
+  No argument's or result's reference target holds a chain taken through an argument's
+  `&mut` loan (`CallPre.tedge`), so the call's freezing of those loans keeps it.
+- **(B) Ancestors** (`InvB`, the `b` field of `Inv`; `ValB` for a value in flight). For each
+  active `&mut` leaf to a record or sum that a live, initialized local of any frame holds,
+  and each live, initialized local holding an active `&mut` whose loan is a strict ancestor
+  on the leaf's chain: the ancestor's pointee is the same record or sum, and the
+  descendant's set at each pointee lifetime is witnessed by the ancestor's set at the same
+  position. A value written through the descendant is then typed for the ancestor's (A)
+  too (`WriteDeref`). Both sides are invariant slots, which `joinHolderOK` pins at joins. A
+  reborrow makes the new loan's chain the parent's chain under it, and copies the parent's
+  sets; a write through a `&mut` replaces a holder's value only with leaves of the old value
+  or of the value written. At a call, `CallPre` carries the suspended frames' `InvB` and each
+  argument's `ValB` at the callee's own loans (`b`, `vb`); two arguments never stand in the
+  relation (no argument's chain runs through another argument's `&mut` loan,
+  `Unpinned.self`), and neither do a suspended local and an argument below it
+  (`Unpinned.outer`). `CallPost` and a return hand back the suspended frames' `InvB` and the
+  result's `ValB` (`ret_B`, `call_post`).
+
+**Well-formedness the checker checks** (`fnWF`, `checkProgram`). A lowering always produces
+these, except the last, which the Witchy compiler refuses:
+
+- Every lifetime a type mentions is a variable of its declaration, and every record it names
+  is declared (`tyWF`); every outlives bound names lifetime parameters (`sigWF`); the
+  parameters are the first locals, with the signature's types (`paramsOK`); every local a
+  statement names exists and no two borrows share a site (`stmtOK`, `fnWF`); the first three
+  declarations are the records the token operations build (`builtinAdtsOK`).
+- A place behind a reference whose type holds a `&mut` is not written (`wrOK`). The checker
+  refuses the write. The compiler refuses more: through a `&mut` to a value that holds a
+  reference it changes only the fields that hold none (W0401, for `(*s).r = y` and
+  `*s = MH(y)` with `r: &'z mut U64`), and it refuses a `&mut` in a generic container at
+  all (W0403). A shared reference, or a record of numbers and shared references, written
+  through a `&mut` is accepted here and covered.
+
+`tests/well-formed.core` has a refusal of the last. A copy through a reference of a place
+holding references to values that hold references is accepted at any depth
+(`tests/deep-refs.core`).
+
+**What the theorem covers.** Every program the checker accepts:
+
+- **Types.** Numbers, addresses, permission tokens, references, and records or sums of
+  these. A reference may point at any of them, `&Vec<U64>` included: a number, an
+  address, any token, or a record holding them. A token can be reborrowed through a
+  reference, but copying a token out or writing one through a reference is refused by the
+  checker (`isCopy`, `hasTok`). Records may have several lifetime parameters.
+- **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
+  call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
+  `continue`; `return`; `end`. Borrowing a place behind a reference, or a record holding
+  references through a reference, is covered.
+- **Calls** reach functions with bodies (recursion included), functions known only by
+  their signature, and every token operation: `alloc`, `free`, `into_parts`,
+  `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`, `borrow`, `borrow_mut`,
+  `init` and `take`. A function's
+  parameters are its first locals, with the signature's types. The program's first three
+  declarations are the records those operations build (`builtinAdtsOK`).
+- **Borrows** name a place of a local or a place behind a reference a local holds (a
+  reborrow, `&*r` or `&mut *r.f`).
+- **The started function** takes any parameter types, given `CallPre`.
+
+Covered: calls and recursion, lifetime instantiation at covariant positions, the return
+check across frames, `'a: 'b`, references passed down several frames and written through
+there, loops, branches, matches, records with two lifetimes, `&mut` written and read
+through, reborrows through a dereference (`&*r`, `&mut *r`, of the whole target or a
+field, kept, overwritten into the holder, or returned), references stored in record
+fields, strong update, `end`, and tokens moved
+through locals, records, matches, calls and returns into and out of the token
+operations, including references to heap cells from `borrow` and `borrow_mut`, read and
+written through, and `init` and `take` through a `&mut pt`, and references to a record
+holding an address, a `PointsToRange` and an `AllocationToken` (`tests/vec-ref.core`),
+shared and `&mut`, read, written and reborrowed through, and passed to calls.
+
+## Corpus
+
+`./run-tests.sh` checks every `tests/*.core` against its `.expected` verdicts. It then
+runs every parameterless function in the semantics and fails if an accepted one reaches
+a bad state. For refused functions, the runs show the bad state that the refusal prevents.
+
+| File | Cases |
+| --- | --- |
+| `nll-problem-case-3.core` | NLL problem case #3 (`first_or_fill` accepted; the version that keeps the first borrow refused) |
+| `cursor-loop.core` | Walking a list with a reassigned `&mut` cursor (accepted); keeping a reborrow of the first node across the walk (refused) |
+| `invariance.core` | Invariance through `&mut`: storing a value of another lifetime, in the callee and at the call; the join case below |
+| `pair-lifetimes.core` | `Pair<'a, 'b>`: one field's loans only; returning `'b` as `'a` with and without `'b: 'a`; a dangling return |
+| `flatten.core` | Two items of one iterator held at once, flatten over inner items (accepted); the same with a lending `next` (refused) |
+| `ghostcell.core` | GhostCell `borrow`, `borrow_mut`, `borrow_mut2`: a long-lived token with a short-lived cell is refused through each; the token cannot be lent twice |
+| `arena.core` | Arena claim-and-park: two `&mut` results live at once; consuming the arena while one is live (refused) |
+| `tokens.core` | Token round trips at capacity zero and four; double restore at capacity zero (refused); release with a cell missing; consuming a token while its reference is live; copy, overwrite, leak |
+| `self-reference.core` | A record holding a loan through its own reference, returned (refused) |
+| `return-widen.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'c: 'b` (refused); the same caller refused at the call with one lifetime |
+| `mutual.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'b: 'c` and `'c: 'b` (accepted), used and written through; a write of another loan through the result (refused) |
+| `well-formed.core` | A copy through a reference of a reference to a record holding references, and a `&mut` written through a `&mut` (refused, as the compiler does) |
+| `moves.core`, `heap-uninit.core`, `match-bind.core`, `write-operand.core`, `self-borrow.core` | The slips the proof found (below) |
+| `basics.core` | Liveness, disjoint fields, strong update, moves, loops with a loan carried across the back edge |
+
+The checker takes about 10 ms on the whole corpus (`time ./.lake/build/bin/witchy-borrowck
+tests/*.core`).
+
+## Findings
+
+Writing the model found two rules in the design text that were unsound as first read, and
+one slip in the model's first version. Each is fixed conservatively here, and each has a
+corpus case.
+
+1. **A union at a join of `&mut` references to places holding loans.** With
+   `r = if flag { &mut sa } else { &mut sb }` where `sa` and `sb` hold references to `a`
+   and `b`, a union gives `r`'s pointee the loans of both. Writing `&b` through `r` then
+   passes the rule that a value written through `&mut` borrows only what the place
+   borrows. But `sa` may receive a borrow of `b` that its own set does not record, and `b`
+   can then be written while `sa.item` still reads it. The fix: at a join, a live holder's
+   invariant slots must carry equal sets on both paths. A field write into an invariant
+   slot, and several arguments at one invariant position, need equal sets too.
+   (`invariance.core`, `join_two`.)
+
+   ```
+   (if (copy flag) (then (let r (&mut sa))) (else (let r (&mut sb))))
+   (<- (. (* r) item) (copy rb0))     ; rb0 = &b
+   (let b 5)
+   (let w (copy (* (. sa item))))     ; reads b through sa: revoked
+   ```
+
+2. **A self-referential record leaving by return.** A value can hold a loan taken through
+   a reference it holds itself. The rule that drops such loans at a return then loses
+   one that is still in force. In `mk` below, `r.q` is reborrowed from `*r.p`, and the
+   returned `Two` carries the caller's loan in both fields. The caller writes through
+   `z.q` and `z.p` in turn, and the second write uses a revoked loan. The fix: moving the
+   returned operand counts its own locals as live, so the move conflicts with the loan
+   the value holds on itself. Rust refuses this too. (`self-reference.core`.)
+
+   ```
+   (struct Two (lt a) (p (&mut a int)) (q (&mut a int)))
+   (fn mk (lt a) (params (v (&mut a int)) (w (&mut a int))) (result (Two a))
+     (locals (r (Two b)) (t (&mut c int)))
+     (body (let r (con Two (move v) (move w))) (let t (&mut (* (. r p))))
+           (<- (. r q) (move t)) (return (move r))))
+   ```
+
+3. **Overwriting a borrowed local (a slip in the model, not the design).** Assigning a whole local is an access to it, and a
+   loan on it held by a live local must refuse the assignment. The checker first replaced
+   the local's sets without checking its own loans' holders. `left_then_write`
+   (`pair-lifetimes.core`) wrote `x` while `l` still borrowed it, and the run reached
+   `revoked`.
+
+The proof found eight more slips in the model's first version, each a program accepted
+that reached a bad state. Each is now refused or fixed, with a corpus case:
+
+- Moving a local of a `Copy` type, or matching a `Copy` record, left it initialized in the
+  checker, but the semantics moves it. This gave a later uninitialized read, and with a
+  borrowed field, a revoked loan. Moves and matches now always uninitialize
+  (`moves.core`).
+- `borrow`, `borrow_mut` and `take` of an uninitialized cell read it. Initialization is
+  part of their `requires`, so the semantics now answers `contract` there
+  (`heap-uninit.core`).
+- A match binder could overwrite a place borrowed by the value being matched
+  (`match-bind.core`).
+- `(<- (* r) (copy x))` with `r = &mut x`: reading the operand revoked `r`'s loan. The
+  written place's local now counts as live while the operand is evaluated
+  (`write-operand.core`).
+- `(let x (con W (copy (. x f)) 5))`: a local overwritten with a value that borrows
+  itself (`self-borrow.core`).
+- A `&mut` to a record that holds a loan on one of its own fields. With `s.f = &s.g`
+  and `s` not used again, `r = &mut s` was accepted: no live local held the loan on
+  `s.g` except `r` itself, whose pointee set records it. A write to `(*r).g` then ends
+  that loan, and reading `*(*r).f` uses it (`reach_self`, `self-borrow.core`). A borrow
+  now also checks the loans of the pointee's lifetimes in the borrowed place's own sets.
+  Rust refuses this too, because the loan's lifetime is in `r`'s type.
+
+  ```
+  (<- (. s f) (copy t))              ; t = &s.g
+  (let r (&mut s))
+  (<- (. (* r) g) 7)                 ; ends the loan s.f holds
+  (let y (copy (. (* r) f)))
+  (let z (copy (* y)))               ; revoked
+  ```
+
+The proof of writes through references to references found one more rule unsound, this
+time in the design: a return let a position behind `&mut` in the result carry any lifetime
+that outlives the result's. `widen` below returns `&mut (Slot c)` as `&mut (Slot b)` using
+`c: b`. A caller passes `&mut s` with `s.item` borrowing `a`, writes a borrow of `b` through
+the result, overwrites `b` and reads `*s.item`: revoked, since `s`'s set records only `a`.
+Rust refuses `widen` (`&mut T` is invariant in `T`). The fix: at an invariant result
+position with lifetime `'a`, the returned set must contain `'a` and nothing else of the
+caller's (loans taken through a reference a local held stay allowed). The same caller is
+refused at the call when the signature has only `'b` (`return-widen.core`). A lifetime
+equal to `'a` (each outlives the other) is `'a`: `mutual` (`mutual.core`) returns
+`&mut (Slot c)` as `&mut (Slot b)` with `b: c` and `c: b`, which Rust and the Witchy
+compiler accept, and the checker now accepts it too. The proof reads the outlives bounds in
+the meanings of the lifetime parameters (`ExtOutl`), which `instOK` gives every call.
+
+```
+(fn widen (lt r c b) (outlives (c b)) (params (x (&mut r (Slot c))) (y (& b int)))
+  (result (&mut r (Slot b))) (body (return (move x))))
+```
+
+Matching a value also lost a filter: after a binder `b` is written, every holder's sets drop
+the loans taken through `b`'s old value, and the matched value's remaining fields now do
+too. Without it a later field holding `&mut z` kept a loan through `b` that `z`'s own set
+had lost. No corpus verdict changed.
+
+A related tightening has no corpus program behind it: a write through `&mut` now needs
+equal sets, not a subset, at a position invariant in the written place's type, as a field
+write already does (Rust requires the lifetimes to be equal there too). The sets the
+checker keeps for an invariant slot are exact (taken whole at a borrow, equal at joins,
+field writes and calls), and no program was found that the subset rule accepted and this
+rule refuses. The proof of references to references needs the equality: a `&mut` stored
+through another one keeps the set the place records, and later writes through it are
+checked against that set.
+
+Another has none either: a reborrow `&*s.f` reads `s.f`, and the access check covers only
+the locals live afterwards, while the proof needs the read to spare the chains `s` itself
+holds. A reborrow now also checks `s`'s own loans on places of locals against a read of
+`s.f` (`holderReadOK`). No program was found that this refuses: such a loan, on `s` or
+`s.f`, would have to be stored into `s` past the write check. Loans behind the reference
+are not checked, so `reborrow_own` (`self-borrow.core`), which stores a reborrow through
+`s.f` in `s.h` and reborrows through `s.f` again, stays accepted.
+
+## Comparing with the compiler
+
+`witchyc emit-core FILE` checks the program as a build does and writes, for each function
+of the program's own files (not the standard library's), one line with the compiler's
+verdict and either the core name of the function or why it is outside the model, then the
+core text of every function inside it:
+
+```
+;; function main core=main compiler=refused W0401 this value is lent: ...
+;; function put outside=function-type-bound (put) compiler=accepted
+(struct Slot (lt d0) (item (& d0 int)))
+(extern Vec.close<U64> (params (x0 Vec<U64>)) (result int))
+(fn main (params (console int)) (result int) (locals ...) (body ...))
+```
+
+The emitter (`src/compiler/check/core_emit.rs`) reads each body as the checker read it (the
+checker records it when `emit-core` runs, so a build pays nothing) and lowers it as far as
+the core can say it. Where it cannot, it writes nothing for that function and gives a fixed
+reason (`record field holding a record`, `reference to a reference`, `compiler operation`,
+`for loop`, ...): never an approximate translation. What it maps:
+
+- numbers, `Bool`, and a value holding no reference that the core does not see into (a
+  `Vec<U64>`, a console, an allocator) are `int`; a record or sum whose fields are numbers
+  or references is a `struct` or `type`, with one lifetime per declared lifetime and per
+  reference slot of each type argument;
+- a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
+  body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
+  and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,
+  `Peek<Item = Holder<'z>>`, a brand) is outside;
+- every callee whose body is not emitted, and every instance of a generic one, is an
+  `extern` with the signature the compiler reads, elided lifetimes resolved by the same
+  rules; arithmetic, text literals, `print_int` and a slice's `len`, `s[i]`, `cell`, `part`
+  and `as_bytes` are externs that take numbers or lend from the slice;
+- each value with no name is a local of its own, ended where the checker ends it: at the
+  end of its statement, of the `match` it is matched by, or of the `let` a `?` or `let ...
+  else` became; `let x = *call(..)` ends its temporaries after the read;
+- a `&mut` local passed on is lent on (`(&mut (* r))`), as the compiler reborrows it.
+
+`tools/core-compare.py PATH...` runs `emit-core` on every `.wy` file under the paths, checks
+the core with `witchy-borrowck`, and puts each function in one category: `agree-accept`,
+`agree-refuse`, `compiler-accepts-model-refuses`, `compiler-refuses-model-accepts`,
+`outside: REASON`, `not-checked` (the compiler stopped before the body) or `emit-error` (the
+model could not read the core: an emitter bug). A refusal by the compiler that is not about
+loans (a type mismatch, a private item, a proof, a sealed type, the disposal rules for a
+value with no name) is `outside: compiler refusal not about loans (KIND)`, by its message;
+any other refusal counts as a loan refusal, so a new kind shows up as a disagreement.
+Disagreements and emit errors fail the run unless `compare-allowlist.txt` lists them with
+a reason; an entry that no longer happens fails it too.
+
+On the fixtures (2026-12-11, after the ownership branches and `main` were merged): 3497
+programs and 15576 functions of their own (the standard library's, which most import by path,
+are left out), of which 6597 are inside the model (42.4%): 6406 agree-accept, 181
+agree-refuse, 10 allowed disagreements, no emit errors, and 696 the compiler never reached (it
+stopped at an earlier refusal). The largest reasons outside are a record field holding a
+record (1944), a method the emitter does not resolve (926, mostly trait methods on a type
+parameter), a destructuring `let` of fields the core does not copy (741), brands (374),
+callees without a signature (366), compiler operations (`memory.*`, 345), generic callees whose
+instance cannot be written (319), function type bounds (312) and arrays with their indexing
+(578). A field naming `'self.F` is outside (`field borrowing its own record`), and so is a
+function whose result is opaque (`opaque return`: the core has no type whose lifetimes are a
+set its hidden type's do not show). A refusal of a `!Move` value's move or disposal, or of a
+`pub sealed fn` called from outside its package, is not about loans. On the review probes of
+stages B1 to S2 (2281 programs, 15736 functions) 9478 were inside (60.2%).
+
+The ten allowed disagreements on the fixtures are of four kinds:
+
+- The model is stricter where the compiler joins loans at one invariant lifetime: two
+  places passed `&mut` to one `'a` each take what the other borrows in the compiler
+  (`invariant-arguments-joined.wy` and its generic forms), and the model keeps each local's
+  loans apart and requires equal sets.
+- The model is stricter about a reborrow through a shared reference: every borrow carries a
+  loan on its own site, so `&(*p).x` is not "only what the place already borrows" when it
+  is written through `&mut` (`while-condition-loan-unnamed.refused.wy`'s `addp`, which the
+  compiler accepts and refuses `main` for). Passing `p` itself is accepted.
+- The model is stricter at an invariant result position, and about `&'a mut W<'a>`: it wants
+  `Err(1)` at `Result<&'p mut Peek<'a>, U64>` to borrow exactly `'a`
+  (`sum-reference-to-view.wy`'s `pick`), and, as Rust, keeps `w` lent for all of `'a` after
+  `mid(H(&mut w), ..)` (`by-value-forwarded.refused.wy`'s `main`); the compiler ends that loan
+  at the call, as a `&mut` is never stored after its record is built.
+- The compiler is stricter, by rules each pinned by its own fixture: no per-branch
+  liveness, a `&mut` local lending its view and the view's loans as one, a returned sum held
+  to every variant, and no reassigned references.
+
+The probes add one more kind, model stricter: a shared result position is covariant in the
+compiler and not checked in the callee (`fn widen<'r, 'b, 'c>(x: &'r Slot1<&'c U64>, y: &'b
+U64) -> &'r Slot1<&'b U64>` returning `x`, decisions.md 2026-12-11); the model refuses it as
+Rust does. The compiler's callers hold `x`'s loans, and no caller was found that the compiler
+accepts and that reads freed memory.
+
+### Generated programs
+
+`tools/gen-loans.py` writes small programs from a seed, the same program for a seed on every
+machine, and compares them as `core-compare.py` does:
+
+```
+tools/gen-loans.py print SEED
+tools/gen-loans.py run --seeds 0:20000 --allow borrowck/compare-gen-allowlist.txt \
+    [--minimise --save DIR [--execute --host WASMTIME_HOST]]
+```
+
+A program stays inside what `emit-core` writes: numbers, `Pair` (two numbers), `Ref1<'a>` (a
+reference and a number), `Two<'a, 'b>`, the sums `Opt<'a>` and `Res<'a>` of a reference or a
+number, `&`/`&mut` borrows of locals and fields and reborrows through references, field reads
+and writes through a reference, assignment of numbers and of `let mut` references (in the
+block that declares them and in inner blocks), `if`, `match` and `while` with `break` and
+`continue`, a `Vec<U64>` pushed, read by `cell`, `cell_mut` and `len`, and closed. `main` calls
+two to five helpers whose signatures have lifetime parameters at shared and invariant
+positions and outlives bounds (`pick<'a, 'b: 'a>`, `put<'a>(s: &mut Ref1<'a>, y: &'a U64)`,
+`-> &'r mut Ref1<'a>`, ...); one helper's body is written by the same statement generator and
+returns a reference (with early `return`s). The generator follows the loans it makes (a
+conflicting access makes a reference dead; a block's end makes what borrows its locals dead)
+and writes a program it expects both checkers to accept. For three seeds in four it then makes
+one change near the boundary: a dead reference used, a conflicting access put before a use, a
+lifetime swapped or a bound dropped in a helper's signature (or its body made to return a
+local's address), a write through a `&mut` while a reference taken through it is still to be
+used, a block's local borrowed into a reference that outlives the block, a `Vec` closed
+before a read of its element, or two neighbouring statements swapped.
+
+For every disagreement `--minimise` deletes lines, then whole compound statements, while the
+function keeps its category and its reason (names and line numbers aside) and every other
+function stays inside the model (and, where the compiler accepts, accepted, so the program
+still builds); `--save` writes the program and its minimised form. `--execute` builds each
+compiler-accepts-model-refuses case for Wasm and native and runs it, keeping the outputs:
+with a `Vec` closed under a reference, a read of the freed cell shows as a value another
+`Vec` wrote there.
+
+`compare-gen-allowlist.txt` names classes, not programs: `CATEGORY /REGEX/ # why`, the regex
+matched against the model's reason where the compiler accepts and against the compiler's
+message where it refuses. A compiler hole, which no class may cover, is listed seed by seed
+(`seed N FUNCTION CATEGORY # why`) until it is fixed, and such an entry that no longer
+happens among the seeds run fails the run.
+
+On seeds 0 to 19999 (2026-12-11): 20000 programs and 90072 functions, of which 90066 are
+inside the model (6 are outside: a reference to a reference). 76853 agree-accept and 12390
+agree-refuse; for `main` alone 8809 agree-accept and 10378 agree-refuse, so the programs sit
+near the boundary. The 823 disagreements fall into these classes:
+
+- **Model stricter (310):** a value passed to a `&mut` place at an invariant lifetime
+  (`put(&mut s, &x)`) carries a loan the place does not hold yet; the compiler joins it into
+  the place, as Rust does, and the model wants it there already. The class the fixtures'
+  `invariant-arguments-joined.wy` shows.
+- **Compiler stricter (510)**, each read on minimised programs: a holder's loan lasts to the end
+  of the last statement of its own block that names it, so a use inside an `if`, `match` or
+  `while` body, or in the right side of `n = *r + n`, keeps it for that whole statement (476);
+  assigning a reference field of a record local (`s.r = &b`) is checked as a write into what
+  the record borrows, refused when a record of several lifetimes borrows the same value (25);
+  a reference assigned in an inner block a reference to that block's local is refused at the
+  block's end though never used again (7); one assigned in a `match` arm keeps its loan after
+  its last use (2, with the message of a call's arguments).
+- **Compiler hole (3):** a holder last used in a `match`, read in a later arm and not in an
+  earlier one, is released twice: `drop_holder` releases it in the earlier arm
+  (`statements/matches.rs`, a name last used in the match that the arm does not read), the
+  arms' loan changes are added up, and the last arm's holds, which still have the holder,
+  release it again where the `match` ends. A shared count falls to zero while another holder
+  still borrows the value. Built and run, the minimised programs print a value written while
+  it was borrowed; `Vec`-based, a read of a closed `Vec`'s cell prints what another `Vec` put
+  there (on Wasm and native). Listed seed by seed in the allowlist until it is fixed.
+- **Emitter mistranslations (fixed):** a reference argument that the compiler checks after the
+  others (`items.push_mut(allocator, items.len())`, wasm-borrow-order.md) was lent first in
+  the core; and a place read for its value (`f(s.r, &mut s)`) was read after the arguments
+  that follow it. Both are written in the compiler's order now, pinned by
+  `tests/fixtures/borrow-order/reads-core.wy`.
+
+The run takes about 4 minutes on ten cores, minimising included.
+
+### In CI
+
+`t/test borrowck` builds the compiler and this project, runs `run-tests.sh` and
+`check-proof.sh`, compares every fixture with the allowlist, and runs `gen-loans.py` on seeds
+0 to 1999 with `compare-gen-allowlist.txt` (about 15 s); `t/test` with no suite runs
+it after the Rust suite when Lean is installed and says it skipped it otherwise. Lean
+4.36.0 comes from `WITCHY_LEAN_BIN` or from `witchyc/.tools/lean-4.36.0-PLATFORM/bin`, which
+`t/bootstrap --proofs` fills (`scripts/bootstrap-lean.sh`, checksums pinned). `t/test`
+itself never downloads anything. `lean-toolchain` names the same version for elan users.
+The comparison takes about 40 s on the fixtures.
+
+## Build and run
+
+```
+export PATH=<lean 4.36.0 toolchain>/bin:$PATH
+cd witchyc/borrowck
+lake build                      # checker, semantics and proof (about 30 s from clean)
+./run-tests.sh                  # corpus
+./check-proof.sh                # no sorry, only the standard axioms
+./.lake/build/bin/witchy-borrowck --run tests/tokens.core
+```
+
+The project uses core Lean and Std only, with no Mathlib. It builds with
+`-DwarningAsError=true`.

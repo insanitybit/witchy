@@ -5,7 +5,7 @@ fn select_text(which: Bool) -> Text:
         return "été"
     return "☀"
 
-fn borrow_existing(value: Text) -> &str:
+fn borrow_existing(value: Text) -> &'static str:
     return value.as_str()
 
 fn main(console: Console<Write>):

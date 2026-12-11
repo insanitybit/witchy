@@ -1,0 +1,6 @@
+// Refused: a `pub sealed fn` of a package's entry, called by a program that imports it.
+import console
+import "@gate"
+
+fn main(console: Console<Write>):
+    console.print_int(gate.kept(5))

@@ -266,6 +266,30 @@ pub(crate) unsafe extern "C" fn witchy_checked_array_range(
     }
 }
 
+/// Cells reached through a permission token (docs/pointer-memory.md, "Permission tokens"): the
+/// code has the first cell's address, not its allocation's base, so the live arrays are searched
+/// for the one holding it. Checked builds only; `mode` is as for `witchy_checked_array_range`.
+/// No cells is no access.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn witchy_checked_cell(cell: *mut u8, count: usize, mode: u8) -> *mut u8 {
+    if count == 0 {
+        return cell;
+    }
+    unsafe {
+        for bucket in 0..BUCKETS {
+            let mut allocation = *(&raw mut LIVE).cast::<*mut Allocation>().add(bucket);
+            while let Some(value) = allocation.as_mut() {
+                let offset = cell.addr().wrapping_sub(value.data.addr());
+                if cell.addr() >= value.data.addr() && value.stride != 0 && offset % value.stride == 0 && offset / value.stride < value.count {
+                    return value.range(offset / value.stride, count, mode).unwrap_or_else(|| trap());
+                }
+                allocation = value.next;
+            }
+        }
+        trap()
+    }
+}
+
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn witchy_checked_release_array(data: *mut u8, count: usize, stride: usize) {
     if data.addr() <= 8 {

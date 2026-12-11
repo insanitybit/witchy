@@ -1,13 +1,13 @@
-// Generic code may lend a view it was given, where its type parameter is declared `Borrowed`
+// Generic code may lend a view it was given, as any type parameter's value
 // (docs/wasm-views.md).
 type Point:
     x: U64
 
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
 
-fn inner<T: Borrowed>(x: T) -> U64:
+fn inner<T>(x: T) -> U64:
     let r = &x
     return 1
 

@@ -1,0 +1,33 @@
+// Elision's second rule: with one lifetime among the parameters, an elided result takes it, and
+// the parameters with none (a number, a Bool) take no part. `'_` is an elided lifetime written
+// out.
+import console
+import span
+import string
+
+fn first_word(text: Span<'_>, skip: U64) -> Span:
+    let mut words = text.words()
+    let mut left = skip
+    while true:
+        match words.next():
+            Some(word):
+                if left == 0:
+                    return word
+                left -= 1
+            None:
+                return text.part(0, 0)
+    return text
+
+fn width(text: &Span<'_>) -> U64:
+    return (*text).len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut held = made
+    let _ = held.push_text(&allocator, "one two three")
+    let word = first_word(held.span(), 1)
+    console.print_int(width(&word))
+    write_span(&console, word)
+    console.line("")
+    held.close()

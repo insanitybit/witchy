@@ -1,0 +1,147 @@
+; Permission tokens (OWNERSHIP-DESIGN §5): linear, lendable, and the reference
+; `borrow_mut` gives has the token's loan.
+(fn round_trip_zero (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (b alloc) (u int))
+  (body
+    (let a (call alloc 0))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let b (call from_parts (copy raw) (move whole) (move range)))
+        (let u (call free (move b)))))
+    (return 0)))
+
+(fn round_trip_four (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (cs CellSplit)
+          (lo range) (c pt) (hi range) (p (&mut q pt)) (r (&mut s int)) (v int) (u int)
+          (back range) (b alloc))
+  (body
+    (let a (call alloc 4))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let cs (call cell (move range) 2))
+        (match cs
+          (CellSplit (lo c hi)
+            (let p (&mut c))
+            (let u (call init (copy raw) (move p) 7))
+            (let p (&mut c))
+            (let r (call borrow_mut (copy raw) (move p)))
+            (<- (* r) 8)
+            (let v (copy (* r)))
+            (let p (&mut c))
+            (let u (call take (copy raw) (move p)))
+            (let back (call unsplit (move lo) (move c) (move hi)))
+            (let b (call from_parts (copy raw) (move whole) (move back)))
+            (let u (call free (move b)))))))
+    (return (copy v))))
+
+; Capacity zero: splitting the empty range gives two empty ranges, each covering the whole
+; capacity. Restoring owner mode twice needs the `AllocationToken` twice: refused.
+(fn double_restore_at_zero (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (h Halves)
+          (lo range) (hi range) (b1 alloc) (b2 alloc) (u int))
+  (body
+    (let a (call alloc 0))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let h (call split (move range) 0))
+        (match h
+          (Halves (lo hi)
+            (let b1 (call from_parts (copy raw) (move whole) (move lo)))
+            (let b2 (call from_parts (copy raw) (move whole) (move hi)))
+            (let u (call free (move b1)))
+            (let u (call free (move b2)))))))
+    (return 0)))
+
+; Releasing with one cell split off: the cell's token is never consumed. Refused.
+(fn release_missing_cell (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (cs CellSplit)
+          (lo range) (c pt) (hi range) (j range) (u int))
+  (body
+    (let a (call alloc 4))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let cs (call cell (move range) 1))
+        (match cs
+          (CellSplit (lo c hi)
+            (let j (call join (move lo) (move hi)))
+            (let u (call release (copy raw) (move whole) (move j)))))))
+    (return 0)))
+
+; A token cannot be given up while a reference from it is live.
+(fn consume_while_borrowed (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (cs CellSplit)
+          (lo range) (c pt) (hi range) (p (&mut q pt)) (r (&mut s int)) (u int)
+          (back range) (b alloc))
+  (body
+    (let a (call alloc 4))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let cs (call cell (move range) 0))
+        (match cs
+          (CellSplit (lo c hi)
+            (let p (&mut c))
+            (let u (call init (copy raw) (move p) 7))
+            (let p (&mut c))
+            (let r (call borrow_mut (copy raw) (move p)))
+            (let p (&mut c))
+            (let u (call take (copy raw) (move p)))
+            (let back (call unsplit (move lo) (move c) (move hi)))
+            (let b (call from_parts (copy raw) (move whole) (move back)))
+            (let u (call free (move b)))
+            (<- (* r) 8)))))
+    (return 0)))
+
+; Copying a token, overwriting one, or dropping one at the end: refused.
+(fn copy_token (params) (result int)
+  (locals (a alloc) (b alloc) (u int))
+  (body
+    (let a (call alloc 1))
+    (let b (copy a))
+    (let u (call free (move a)))
+    (let u (call free (move b)))
+    (return 0)))
+
+(fn overwrite_token (params) (result int)
+  (locals (a alloc) (u int))
+  (body
+    (let a (call alloc 1))
+    (let a (call alloc 2))
+    (let u (call free (move a)))
+    (return 0)))
+
+(fn leak_token (params) (result int)
+  (locals (a alloc))
+  (body
+    (let a (call alloc 1))
+    (return 0)))
+
+; A token lent shared gives shared references; two at once are fine.
+(fn shared_twice (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (cs CellSplit)
+          (lo range) (c pt) (hi range) (p (&mut q pt)) (s1 (& t pt)) (r1 (& v int)) (r2 (& w int))
+          (x int) (y int) (u int) (back range))
+  (body
+    (let a (call alloc 2))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let cs (call cell (move range) 0))
+        (match cs
+          (CellSplit (lo c hi)
+            (let p (&mut c))
+            (let u (call init (copy raw) (move p) 5))
+            (let s1 (& c))
+            (let r1 (call borrow (copy raw) (copy s1)))
+            (let r2 (call borrow (copy raw) (copy s1)))
+            (let x (copy (* r1)))
+            (let y (copy (* r2)))
+            (let p (&mut c))
+            (let u (call take (copy raw) (move p)))
+            (let back (call unsplit (move lo) (move c) (move hi)))
+            (let u (call release (copy raw) (move whole) (move back)))))))
+    (return (copy x))))

@@ -1,0 +1,1 @@
+lifetime may not live long enough: this returns a value borrowed from `p`, which holds `'x` and `'y` as one set of loans here, so what is returned may borrow for any of them, where the signature promises `'y`

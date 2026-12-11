@@ -1,12 +1,12 @@
 // A generator over a borrowed Vec is a view. It is given by value to generic code whose type
-// parameter is declared `Borrowed`, which steps it through `&mut`; the Vec is free again
+// parameter may be given one, and is stepped through `&mut`; the Vec is free again
 // after each call (docs/wasm-views.md).
 import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
@@ -35,7 +35,7 @@ impl Step for Evens:
             None:
                 return Err(())
 
-fn total<I: Borrowed + Step>(source: I) -> U64:
+fn total<I: Step>(source: I) -> U64:
     let mut held = source
     let mut sum: U64 = 0
     while true:

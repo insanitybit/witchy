@@ -1,0 +1,170 @@
+// References kept past a `yield` into an owner local's heap contents, on paths that leave
+// early (OWNERSHIP-DESIGN §8, case 2): a `break` out of the loop that holds the owner, and out
+// of a `while let` over what borrows it; a reference given a new value between steps; an inner
+// generator over the owner's elements; an anonymous record that holds the reference. Each is
+// stopped after each number of steps, over and over, in a heap that holds only a few of the
+// texts: the heap is whole each time.
+import console
+import span
+import string
+import vec
+
+type Lines:
+    rows: Vec<String>
+
+impl Iterator for Lines:
+    type Item = String
+    fn next(self: &mut Lines) -> Option<String>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Lines:
+    fn discard(self: Lines):
+        let Lines(rows) = self
+        rows.discard()
+
+type Rows:
+    rows: Vec<Vec<U64>>
+
+impl Iterator for Rows:
+    type Item = Vec<U64>
+    fn next(self: &mut Rows) -> Option<Vec<U64>>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Rows:
+    fn discard(self: Rows):
+        let Rows(rows) = self
+        rows.discard()
+
+gen fn until_long<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let seen: &str = text.deref()
+        yield seen.len()
+        if seen.as_bytes()[0] == 97:
+            break
+        yield seen.len() + 100
+    yield 999
+
+gen fn short_words<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let mut words: Words<'_> = Span.of(text.deref().as_bytes()).words()
+        while let Some(word) = words.next():
+            if word.len() > 5:
+                break
+            yield word.len()
+        yield 1000
+
+gen fn corners<I: Any + Iterator<Item = Vec<U64>>>(source: I) -> U64:
+    for given in source:
+        let row: Vec<U64> = given
+        let items: &[U64] = row.deref()
+        let mut at: &U64 = &items[0]
+        yield *at
+        at = &items[items.len() - 1]
+        yield *at
+
+gen fn each<'a>(items: &'a [U64]) -> U64:
+    for x in items:
+        yield *x
+
+gen fn flattened<I: Any + Iterator<Item = Vec<U64>>>(source: I) -> U64:
+    for given in source:
+        let row: Vec<U64> = given
+        let mut inner: Each<'_> = each(row.deref())
+        while let Some(x) = inner.next():
+            yield x
+
+gen fn labelled<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let label: .{extra: U64, seen: &str} = .{extra: 4, seen: text.deref()}
+        yield 1
+        yield label.seen.len() + label.extra
+
+fn lines(allocator: &Allocator, padding: U64) -> Result<Lines, U64>:
+    let mut rows: Vec<String> = Vec.new()
+    for text in ["alpha beta", "gamma delta epsilon"]:
+        let Ok(made): String = String.new(allocator) else Err(code):
+            rows.discard()
+            return Err(code)
+        let mut row = made
+        let _ = row.push_text(allocator, text)
+        for i in 0..padding:
+            let _ = row.push_text(allocator, " ")
+        let _ = rows.push_mut(allocator, row)
+    return Ok(Lines(rows))
+
+fn rows(allocator: &Allocator, length: U64) -> Result<Rows, U64>:
+    let mut all: Vec<Vec<U64>> = Vec.new()
+    for k in 0..2:
+        let Ok(items): Vec<U64> = Vec.filled(allocator, length, k) else Err(code):
+            all.discard()
+            return Err(code)
+        let _ = all.push_mut(allocator, items)
+    return Ok(Rows(all))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(small1) = lines(&allocator, 0) else Err(code):
+        return
+    for n in until_long(small1):
+        console.print_int(n)
+    let Ok(small2) = lines(&allocator, 0) else Err(code):
+        return
+    for n in short_words(small2):
+        console.print_int(n)
+    let Ok(small3) = lines(&allocator, 0) else Err(code):
+        return
+    for n in labelled(small3):
+        console.print_int(n)
+    let Ok(few1) = rows(&allocator, 3) else Err(code):
+        return
+    for n in corners(few1):
+        console.print_int(n)
+    let Ok(few2) = rows(&allocator, 3) else Err(code):
+        return
+    for n in flattened(few2):
+        console.print_int(n)
+    let mut whole: U64 = 0
+    for stop in 0..6:
+        for round in 0..30:
+            let Ok(text1) = lines(&allocator, 20000) else Err(code):
+                break
+            let mut a = until_long(text1)
+            for step in 0..stop:
+                let _ = a.next()
+            a.discard()
+            let Ok(text2) = lines(&allocator, 20000) else Err(code):
+                break
+            let mut b = short_words(text2)
+            for step in 0..stop:
+                let _ = b.next()
+            b.discard()
+            let Ok(text3) = lines(&allocator, 20000) else Err(code):
+                break
+            let mut c = labelled(text3)
+            for step in 0..stop:
+                let _ = c.next()
+            c.discard()
+            let Ok(numbers1) = rows(&allocator, 2000) else Err(code):
+                break
+            let mut d = corners(numbers1)
+            for step in 0..stop:
+                let _ = d.next()
+            d.discard()
+            let Ok(numbers2) = rows(&allocator, 2000) else Err(code):
+                break
+            let mut e = flattened(numbers2)
+            for step in 0..stop:
+                let _ = e.next()
+            e.discard()
+            whole += 1
+    console.print_int(whole)

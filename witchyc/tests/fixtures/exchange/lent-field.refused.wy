@@ -1,0 +1,12 @@
+// A field with a reference into it still in use is not exchanged away, though a field beside
+// it may be (`beside.wy`).
+type Pair:
+    left: U64
+    right: U64
+
+fn main(console: Console<Write>):
+    let mut one = Pair(1, 2)
+    let mut two: U64 = 7
+    let seen = &one.left
+    memory.exchange(&mut one.left, &mut two)
+    console.print_int(*seen)

@@ -1,0 +1,2 @@
+first_or_fill: accepted
+first_then_fill: refused: cannot borrow `*v` as mutable, or write it, because it is also borrowed as mutable: `*v` is borrowed (line 28) and the loan is held by `x`, which is used later

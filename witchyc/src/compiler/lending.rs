@@ -3,12 +3,28 @@ use crate::ast as a;
 
 /// The last statement at or after `from` that names `name`, if any.
 pub(super) fn last(body: &[a::Statement], from: usize, name: &str) -> Option<usize> {
+    let _loan_time = super::loan_time::span();
     (from..body.len()).rev().find(|index| statement(&body[*index], name, false))
 }
 /// As `last`, for a value its scope's end disposes of: where `disposed`, a disposal the
 /// scope's end asks for is a use too, since the disposal reads what the value borrows.
 pub(super) fn last_held(body: &[a::Statement], from: usize, name: &str, disposed: bool) -> Option<usize> {
+    let _loan_time = super::loan_time::span();
     (from..body.len()).rev().find(|index| statement(&body[*index], name, disposed))
+}
+/// As `last_held`, for a local that an assignment gives new loans (strong update, OWNERSHIP-
+/// DESIGN §4): its value is live only up to its last read before an assignment of this block,
+/// `name = value` with a `value` that does not read it. What comes after that statement reads
+/// the new value, which holds loans of its own from there.
+pub(super) fn last_live(body: &[a::Statement], from: usize, name: &str, disposed: bool) -> Option<usize> {
+    let _loan_time = super::loan_time::span();
+    let mut last = None;
+    for (index, s) in body.iter().enumerate().skip(from) {
+        if let a::Statement::Assign { target, operation: "=", value } = s
+            && matches!(&target.kind, a::Expression::Name(n) if n == name) && !expr(value, name) { break; }
+        if statement(s, name, disposed) { last = Some(index); }
+    }
+    last
 }
 /// Whether a function's body or clauses use `name` anywhere.
 pub(super) fn function_names(f: &a::Function, name: &str) -> bool {
@@ -96,10 +112,14 @@ pub(super) fn only_handed_on(f: &a::Function, name: &str) -> bool {
 /// Whether any statement of the block uses `name`.
 pub(super) fn block(body: &[a::Statement], name: &str) -> bool { held(body, name, false) }
 /// As `block`; where `disposed`, a disposal of `name` that a scope's end asks for is a use.
-pub(super) fn held(body: &[a::Statement], name: &str, disposed: bool) -> bool { body.iter().any(|s| statement(s, name, disposed)) }
+pub(super) fn held(body: &[a::Statement], name: &str, disposed: bool) -> bool {
+    let _loan_time = super::loan_time::span();
+    within(body, name, disposed)
+}
+fn within(body: &[a::Statement], name: &str, disposed: bool) -> bool { body.iter().any(|s| statement(s, name, disposed)) }
 fn statement(s: &a::Statement, name: &str, disposed: bool) -> bool {
     use a::Statement as S;
-    let block = |body: &[a::Statement], name: &str| held(body, name, disposed);
+    let block = |body: &[a::Statement], name: &str| within(body, name, disposed);
     match s {
         S::Bind { value, .. } | S::Open { value, .. } | S::OpenFields { value, .. } | S::Expr(value) => expr(value, name),
         S::Guard { value, failure, .. } => expr(value, name) || block(&failure.body, name),

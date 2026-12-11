@@ -62,7 +62,7 @@ fn value_of(ended: Result<Ended<U64>, WaitError>) -> U64:
             return 8000
 
 // 1.
-fn each<T: Any + Weigh>(own: &Allocator, value: &T) -> Result<U64, U64> suspends:
+fn each<T: 'static + Any + Weigh>(own: &Allocator, value: &T) -> Result<U64, U64> suspends:
     let group: TaskGroup<U64> = TaskGroup.new(own, 3, 8192)?
     let mut sum: U64 = 0
     brand borrowing(group) as opened:
@@ -76,7 +76,7 @@ fn each<T: Any + Weigh>(own: &Allocator, value: &T) -> Result<U64, U64> suspends
     return Ok(sum)
 
 // 2.
-fn one<C: Any + Discard, X: Any + Reads<C>>(own: &Allocator, reader: &X, command: C) -> Result<U64, U64> suspends:
+fn one<C: 'static + Any + Discard, X: 'static + Any + Reads<C>>(own: &Allocator, reader: &X, command: C) -> Result<U64, U64> suspends:
     let Ok(group): TaskGroup<U64> = TaskGroup.new(own, 1, 8192) else Err(code):
         command.discard()
         return Err(2)
@@ -93,7 +93,7 @@ fn one<C: Any + Discard, X: Any + Reads<C>>(own: &Allocator, reader: &X, command
     return Ok(sum)
 
 // 3.
-fn start_for<G: Brand, T: Any + Weigh>(scope: &mut Scope<G, U64>, value: &T, times: U64) -> Bool suspends:
+fn start_for<G: Brand, T: 'static + Any + Weigh>(scope: &mut Scope<G, U64>, value: &T, times: U64) -> Bool suspends:
     keeps value
     match scope.spawn(value, once fn(value: &T) -> U64: weighed(value, times)):
         Ok(child):

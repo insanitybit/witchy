@@ -1,0 +1,32 @@
+// Refused: an item of a `LendingIterator` is kept past its step: the next step changes what it
+// points at, so two are never held at once.
+import console
+
+type Counter:
+    n: U64
+    at: U64
+
+impl LendingIterator for Counter:
+    type Item<'s> = &'s U64
+    fn next<'s>(self: &'s mut Counter) -> Option<&'s U64>:
+        if self.at >= 3:
+            return None
+        self.at += 1
+        self.n += 10
+        return Some(&self.n)
+
+fn main(console: Console<Write>):
+    let mut c = Counter(0, 0)
+    let mut total: U64 = 0
+    while true:
+        match c.next():
+            Some(item):
+                let first = item
+                match c.next():
+                    Some(second):
+                        total += *first + *second
+                    None:
+                        break
+            None:
+                break
+    console.print_int(total)

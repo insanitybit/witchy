@@ -1,0 +1,27 @@
+// Refused: `idm(x)` gives back a `&mut` into what `x` points at, at a place this function does
+// not know: every lifetime inside `x`'s type must be the one under the result's `&mut`
+import console
+import vec
+import option
+
+type Slot1<T>:
+    x: T
+
+type Bag2<'b, 'c>:
+    first: Vec<&'b U64>
+    second: Vec<&'c U64>
+
+type Nest<'b>:
+    inner: Slot1<&'b U64>
+    n: U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn idm<'r, 'c>(x: &'r mut Slot1<&'c U64>) -> &'r mut Slot1<&'c U64>:
+    return x
+fn widen<'r, 'b, 'c: 'b>(x: &'r mut Slot1<&'c U64>) -> &'r mut Slot1<&'b U64>:
+    return idm(x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

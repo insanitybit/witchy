@@ -1,1 +1,1 @@
-this returns a value that borrows from `d`, which the function's `borrows` clause does not name
+lifetime may not live long enough: this returns a value borrowed from `d`, where the signature promises `'v`

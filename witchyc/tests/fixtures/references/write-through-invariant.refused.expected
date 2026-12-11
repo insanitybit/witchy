@@ -1,0 +1,1 @@
+lifetime may not live long enough (an invariant position): this writes a value that borrows `to` into what `node` points at

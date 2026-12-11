@@ -1,0 +1,114 @@
+// Accepted: a value given for a part of the result with lifetimes of its own, each part from
+// what its type names (the sound forms of the second review of stage 3's `q2`, `q5`, `q8`, `v5`;
+// a call's result is bound with `let` first, so that it is held part by part).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+type Either<'a, 'b>:
+    L(&'a U64)
+    R(&'b U64)
+    Both(Pair<'a, 'b>)
+
+type E1<'a, 'b>:
+    S1(E2<'a, 'b>)
+    N1
+
+type E2<'a, 'b>:
+    S2(E3<'a, 'b>)
+    N2
+
+type E3<'a, 'b>:
+    S3(E4<'a, 'b>)
+    N3
+
+type E4<'a, 'b>:
+    S4(E5<'a, 'b>)
+    N4
+
+type E5<'a, 'b>:
+    S5(Pair<'a, 'b>)
+    N5
+
+fn ident<'a, 'b>(p: Pair<'a, 'b>) -> Pair<'a, 'b>:
+    return p
+
+// A local built with its parts in place.
+fn local<'a, 'b>(x: &'a U64, y: &'b U64) -> Either<'a, 'b>:
+    let p = Pair(x, y)
+    return Both(p)
+
+// A call's result, bound first: held part by part.
+fn called<'a, 'b>(x: &'a U64, y: &'b U64) -> Either<'a, 'b>:
+    let p = ident(Pair(x, y))
+    return Both(p)
+
+fn some<'a, 'b>(x: &'a U64, y: &'b U64) -> Option<Pair<'a, 'b>>:
+    let p = Pair(x, y)
+    return Some(p)
+
+fn deep<'a, 'b>(x: &'a U64, y: &'b U64) -> E1<'a, 'b>:
+    return S1(S2(S3(S4(S5(Pair(x, y))))))
+
+fn show(console: &Console<Write>, e: Either):
+    match e:
+        Both(p):
+            let left = p.left
+            let right = p.right
+            console.print_int(*left)
+            console.print_int(*right)
+        L(r):
+            console.print_int(*r)
+        R(r):
+            console.print_int(*r)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let w = filled(&allocator, 3, 50)
+    let v = filled(&allocator, 3, 40)
+    show(&console, local(w.cell(0), v.cell(1)))
+    show(&console, called(w.cell(1), v.cell(2)))
+    match some(w.cell(2), v.cell(0)):
+        Some(p):
+            let left = p.left
+            console.print_int(*left)
+        None:
+            console.print_int(0)
+    match deep(w.cell(0), v.cell(0)):
+        S1(x1):
+            match x1:
+                S2(x2):
+                    match x2:
+                        S3(x3):
+                            match x3:
+                                S4(x4):
+                                    match x4:
+                                        S5(x5):
+                                            let right = x5.right
+                                            console.print_int(*right)
+                                        N5:
+                                            console.print_int(0)
+                                N4:
+                                    console.print_int(0)
+                        N3:
+                            console.print_int(0)
+                N2:
+                    console.print_int(0)
+        N1:
+            console.print_int(0)
+    v.close()
+    w.close()

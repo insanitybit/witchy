@@ -1,0 +1,1 @@
+`two` is kept past this `yield` and borrows both the heap contents of `text` and what `prefix` points at: a value the generator keeps beside an owner borrows only that owner's heap contents, not yet anything else too

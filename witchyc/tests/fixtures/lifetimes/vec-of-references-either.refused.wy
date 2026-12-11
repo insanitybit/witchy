@@ -1,0 +1,18 @@
+// Refused: a `&mut` chosen from two Vecs is not moved through an `if` value (a holder chosen from
+// two places would carry both sets, and a write through it reach only one; the Lean model's join
+// rule).
+import console
+import vec
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let mut v1: Vec<&U64> = Vec.new()
+    let mut v2: Vec<&U64> = Vec.new()
+    let flag: Bool = true
+    if flag:
+        let c: U64 = 4
+        let r = if flag: &mut v1 else: &mut v2
+        let _ = r.push_mut(&allocator, &c)
+    v1.close()
+    v2.close()

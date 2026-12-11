@@ -2,8 +2,8 @@
 import console
 import vec
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn seen(x: &Peek, y: &mut U64) -> U64:

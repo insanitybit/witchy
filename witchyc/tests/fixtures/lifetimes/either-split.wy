@@ -1,0 +1,22 @@
+// A sum with two lifetime parameters: the arm of `L` holds only what `L` was built with.
+import console
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+type Either<'a, 'b>:
+    L(&'a U64)
+    R(&'b U64)
+
+fn main(console: Console<Write>):
+    let x: U64 = 1
+    let mut y: U64 = 2
+    let e = Either.L(&x)
+    match e:
+        L(v):
+            y = 3
+            console.print_int(*v)
+        R(v):
+            console.print_int(*v)
+    console.print_int(y)

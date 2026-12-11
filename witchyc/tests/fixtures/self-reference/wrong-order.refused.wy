@@ -1,0 +1,19 @@
+// A hand-written disposal that ends the owner before the words that borrow it is refused: the
+// words would read freed bytes.
+import console
+import span
+import string
+import vec
+
+type Parsed:
+    text: String
+    words: Vec<&'self.text str>
+
+impl Discard for Parsed:
+    fn discard(self: Parsed):
+        let Parsed(text, words) = self
+        text.discard()
+        words.close()
+
+fn main(console: Console<Write>):
+    console.line("unreachable")

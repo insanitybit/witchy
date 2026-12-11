@@ -1,0 +1,19 @@
+// The callee says only `*x < 11` of the place it was lent; the caller relies on more.
+fn step(x: &mut U64):
+    requires *x < 10
+    ensures *x < 11
+    proof:
+        auto
+    *x += 1
+
+fn next(p: U64) -> U64:
+    requires p < 10
+    ensures result == p + 1
+    proof:
+        auto
+    let mut a = p
+    step(&mut a)
+    return a
+
+fn main():
+    let _ = next(1)

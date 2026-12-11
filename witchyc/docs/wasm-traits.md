@@ -158,12 +158,13 @@ fn sum<I: Seq<Item = U64>>(a: &I, b: &I) -> U64:
     return a.first() + b.first()
 ```
 
-A trait declares a type each impl gives: `type Item` for a copied value, `type Item: Any`
-for one that may be an owner, `type Item: Borrowed` for one that may be a `&` reference or a
-value that holds one (a view), and `type Item: Any + Borrowed` for any of these. It is
-admitted as a type parameter of that kind is, and never a capability. Generic code holds a
-value of an associated type declared `Borrowed` as it holds a view
-([wasm-views.md](wasm-views.md#a-view-as-a-type-argument-borrowed)). The impl is checked
+A trait declares a type each impl gives: `type Item` for a copied value, and `type Item:
+Any` for one that may be an owner. Either may be a `&` reference or a value that holds one (a
+view), as a type parameter may ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument)),
+and never a capability. One that holds a reference names its lifetime: the impl's own
+(`impl<'a> Seq for Holder<'a>: type Item = &'a U64`), or one the trait gives it, `type
+Item<'s> where Self: 's` (a generic associated type, as `LendingIterator`'s). Written with
+the lifetime elided, it is refused, as in Rust. The impl is checked
 for every type it could give: under `type Item`, a type that names an `Any` parameter of the
 impl is refused (`type Item = Pair<T>` with `T: Any`), as a concrete owner is. What an
 impl's parameter is given is admitted again where each instance is made, so `type Item = T`
@@ -194,21 +195,21 @@ Refusals:
   impl"; "`Seq` has no associated type `Other`"; "an impl gives each associated type once".
 - "`Vec<U64>` is not copied, and `Source` declares `type Out`, a copied value: declare it
   `type Out: Any` in the trait to give an owner".
-- "a capability, or a value that holds one, is not an associated type"; "this associated
-  type is a stored value, and what it is given is a reference or holds one (...): give an
-  owner or a copied value, or declare it `type Name: Borrowed` in the trait".
-- "an associated type names each of its kinds once"; "an associated type is declared
-  `type Name`, for a copied value, `type Name: Any`, for an owner too, or `type Name:
-  Borrowed`, for a reference or a value that holds one (`Any + Borrowed` for all of them)".
+- "a capability, or a value that holds one, is not an associated type"; "missing lifetime
+  specifier: `type Item = Seen` holds a reference, and an associated type names the lifetime
+  it borrows for: the impl's own, `impl<'a> Seq for Name<'a>` with `type Item = ...<'a>`, or
+  a lifetime of its own in the trait, `type Item<'s>`" (`traits/associated-type-reference.refused.wy`).
+- "an associated type is declared `type Name`, for a copied value, or `type Name: Any`, for
+  an owner too".
 - "`Flags` gives `Bool` as its `Item`, and a `U64` is asked for here": a bound's binding.
 - "this is a `I.Item`, an associated type, which has no methods here".
 - "`I.Item` is the associated type of two of `I`'s bounds".
 - "`I.Other` names no associated type".
-- "an associated type has no type parameters of its own"; "an associated type has no
+- "an associated type takes lifetime parameters only (`type Item<'a>`), and no type parameters"; "an associated type has no
   default"; "a trait has no associated constants".
 
-Not taken: associated constants, associated types with parameters, defaults, and a bound on
-an associated type other than `Any`. A declared type's parameters take no bounds, so a
+Not taken: associated constants, associated types with type parameters (a lifetime
+parameter is taken), defaults, and a bound on an associated type other than `Any`. A declared type's parameters take no bounds, so a
 record field is not an `I.Item`; it is a parameter of the record (`Skip<I>` above holds an
 `I`).
 
@@ -221,28 +222,51 @@ of `Self.Item` itself, since a pure method in a clause takes only its receiver.
 Fixtures: `traits/associated-type*.wy`, `traits/associated-constant.refused.wy`,
 `traits/contract-associated-type*.wy`.
 
-## `borrows` clauses on a trait's method
+## Lifetimes on a trait's method
 
 ```
 trait Source:
-    type Item: Borrowed
-    fn pull(self: &mut Self) -> Option<Self.Item>:
-        borrows Some from past self
+    type Item
+    fn pull<'s>(self: &'s mut Self) -> Option<Self.Item>
+
+impl<'a> Source for Cells<'a>:
+    type Item = &'a U64
+    fn pull(self: &mut Cells<'a>) -> Option<&'a U64>:
 ```
 
-A trait's method may say what its result borrows from, with the clauses a function has
-([wasm-references.md](wasm-references.md)): `borrows from p`, `borrows Variant from p`,
-`borrows from past p`. The clauses are every impl's:
+A trait's method has lifetimes as a function does
+([wasm-references.md](wasm-references.md#lifetimes)), and they are every impl's:
 
-- each impl's body is held to them, under the names that impl gives its parameters, and
-  writes none of its own ("the trait says what this method's result borrows from, for
-  every implementation: write no `borrows` clause here");
+- each impl's result may carry, at each position, only what the trait's carries there; one
+  that promises more is refused ("lifetime may not live long enough: this implementation of
+  `pull` gives a result that may borrow `self` itself", `traits/borrows-past-impl.refused.wy`),
+  and each body is held to its own signature;
 - a caller through the trait (`T: Source`, `source.pull()`) reads the trait's: an argument
-  the clauses leave out is free when the call returns, and one named `from past` is lent
-  only as far as what it borrows;
-- a method with no clause is read by its types, as any function is. `Iterator.next` has
-  none, since an iterator may own what it gives: an item of a generic `I: Iterator` keeps
-  the iterator lent.
+  whose lifetime the result does not name is free when the call returns. Above, the result
+  names `Self.Item`, which carries what `Self` borrows and not the `&mut` itself, so generic
+  code may hold one item while it pulls the next (`traits/borrows-past.wy`);
+- a required method that writes no lifetime and gives `Self` or an associated type is read
+  as giving what its arguments of those types borrow (any whose type names `Self`, the
+  trait's type parameters or an associated type), not a reference to one of them. An impl
+  whose result borrows anything else is refused where it is written. `Iterator.next` is one:
+  an item of a generic `I: Iterator` does not keep the iterator lent. A sequence whose items
+  borrow it is a `LendingIterator` ([wasm-iteration.md](wasm-iteration.md));
+- a value made through a bound carries what it is made of. A trait method that takes one
+  type and gives another ties them (`Conv<R>.conv(self: Self) -> R` ties `Self` to `R`), and
+  a bound maps the tie onto the function's own parameters: `fn go<T: Conv<R>, R>(x: T) -> R`
+  gives a result that borrows what `x` does (`lifetimes/bound-tie*.wy`). A `T` made in a
+  generic body from what is not a `T` (`T.from_ref(r)` of `T: FromRef<&'a U64>`) lives as
+  long as the caller's data, as Rust's `T` does: it may hold only what the caller's `T` may,
+  so a loan on the body's own value is refused ("borrowed value does not live long enough:
+  `v` is given to `from_ref`, which makes of it a value of `T`",
+  `lifetimes/made-from-local*.refused.wy`);
+- an impl's lifetime is fixed by what it implements: one that only its associated type names
+  (`impl<'a> Iterator for Unit1: type Item = &'a U64`) is refused, as Rust's E0207 ("the
+  lifetime parameter `'a` is not constrained", `lifetimes/impl-unconstrained.refused.wy`);
+- an impl's method asks no more than the trait's: one that asks `'static` of what the trait
+  leaves free is refused ("impl has stricter requirements than trait",
+  `lifetimes/impl-static-*.refused.wy`), since generic code calls it by the trait's
+  signature.
 
 Fixtures: `traits/borrows-clause.wy`, `borrows-past.wy`, and `borrows-*.refused.wy`.
 
@@ -459,7 +483,14 @@ is refused.
 
 The compiler selects the trait implementation at compile time. An owning return
 declares `Discard` when the hidden value requires cleanup. A borrowing return
-declares its input origins with `borrows from`.
+names the lifetimes its hidden value borrows at as bounds: `-> impl Read + 'a`,
+`-> impl Read + '_` (elided as any result is), or in a bound's binding
+(`-> impl Iterator<Item = &'a U64>`). As in Rust, every type parameter of the
+function is captured whether or not a bound names it, and a lifetime only where
+one does: a caller keeps the arguments at those lifetimes, and those whose types
+name a type parameter, lent while the result is in use, and each `return` is
+held to them (`traits/opaque-*.wy`). The hidden type is not `!Move`
+(`immovable/opaque-return.refused.wy`): the value a caller holds moves.
 
 ## Operators
 

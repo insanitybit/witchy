@@ -1,0 +1,6 @@
+// A token is made only by an opening, which gives it a brand of its own.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    let token = GhostToken.new()

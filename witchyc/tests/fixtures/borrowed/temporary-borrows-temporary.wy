@@ -1,14 +1,14 @@
 // A value with no name that owns and borrows may borrow another value with no name: both end
 // with the statement, the borrower first, so its `discard` reads what it borrows while that is
-// still held. `head` borrows from past its receiver, so its result outlives a receiver with no
+// still held. `head`'s result has the lifetime of what its receiver borrows, so it outlives a receiver with no
 // name. Each `discard` prints once: the first element it sees plus the length of what it owns.
 import console
 import vec
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
-    console: &Console<Write>
+    console: &'a Console<Write>
 
 impl Discard for Both:
     fn discard(self: Both):
@@ -19,8 +19,7 @@ impl Discard for Both:
 impl Both:
     fn len(self: &Both) -> U64:
         return self.own.len()
-    fn head(self: &Both) -> &U64:
-        borrows from past self
+    fn head<'s>(self: &Both<'s>) -> &'s U64:
         let seen = (*self).seen
         return same(seen)
     fn mine(self: &Both) -> &U64:
@@ -32,7 +31,7 @@ fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
         let _ = items.push_mut(allocator, index + base)
     return items
 
-fn both(seen: &Vec<U64>, allocator: &Allocator, console: &Console<Write>) -> Both:
+fn both<'a>(seen: &'a Vec<U64>, allocator: &'a Allocator, console: &'a Console<Write>) -> Both<'a>:
     return Both(seen, fill(allocator, 20), console)
 
 fn same(a: &Vec<U64>) -> &U64:

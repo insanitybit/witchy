@@ -1,0 +1,27 @@
+; A record that holds a loan taken through a reference it holds itself cannot be moved out
+; by a return: the loan would be dropped there while still in force. With `mk` accepted, a
+; caller writing through `z.q` and then `z.p` would use a revoked loan (`mk2` runs the same
+; steps in one function and is refused at the second reborrow).
+(struct Two (lt a) (p (&mut a int)) (q (&mut a int)))
+
+(fn mk (lt a) (params (v (&mut a int)) (w (&mut a int))) (result (Two a))
+  (locals (r (Two b)) (t (&mut c int)))
+  (body
+    (let r (con Two (move v) (move w)))
+    (let t (&mut (* (. r p))))
+    (<- (. r q) (move t))
+    (return (move r))))
+
+(fn mk2 (params) (result int)
+  (locals (x int) (y int) (a (&mut b int)) (b (&mut c int)) (r (Two d)) (t (&mut e int))
+          (w (&mut f int)))
+  (body
+    (let x 1) (let y 2)
+    (let a (&mut x)) (let b (&mut y))
+    (let r (con Two (move a) (move b)))
+    (let t (&mut (* (. r p))))
+    (<- (. r q) (move t))
+    (let w (&mut (* (. r p))))
+    (<- (* (. r q)) 2)
+    (<- (* w) 1)
+    (return 0)))

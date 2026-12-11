@@ -1,0 +1,40 @@
+// Refused: a type parameter an associated type is bound to (`R` of `F: Make<T, Out = R>`) carries
+// what the bound's methods give, which may borrow what `item` does: the Vec stays lent while
+// the result is in use (stage 2 review, round 4 `i2`).
+import console
+import vec
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+trait Make<T>:
+    type Out
+    fn make(self: &Self, from: T) -> Self.Out
+
+type Id<T>:
+    by: U64
+
+impl<T> Make<T> for Id<T>:
+    type Out = T
+    fn make(self: &Id<T>, from: T) -> T:
+        return from
+
+fn apply<T, R, F: Any + Make<T, Out = R>>(item: T, f: &F) -> R:
+    return f.make(item)
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let numbers = fill(&allocator, 40)
+    let id: Id<Peek> = Id(2)
+    let p = apply(Peek(&numbers, 0), &id)
+    numbers.close()
+    let o = fill(&allocator, 70)
+    let v = p.items
+    console.print_int(v[0])
+    o.close()

@@ -1,0 +1,50 @@
+// Borrowing the record gives its `'self` fields' lifetime: what `first` returns lives as long as
+// the borrow of `parsed`, and a generator over `&Parsed` yields the words for as long as it runs.
+import console
+import span
+import string
+import vec
+
+type Parsed:
+    text: String
+    words: Vec<&'self.text str>
+
+impl Discard for Parsed:
+    fn discard(self: Parsed):
+        let Parsed(text, words) = self
+        words.close()
+        text.discard()
+
+fn first(parsed: &Parsed) -> &str:
+    return parsed.words[0]
+
+gen fn each(parsed: &Parsed) -> &str:
+    let n: U64 = parsed.words.len()
+    for i in 0..n:
+        yield parsed.words[i]
+
+fn split<'t>(allocator: &Allocator, text: &'t str) -> Result<Vec<&'t str>, U64>:
+    let mut words: Vec<&'t str> = Vec.new()
+    for word in Span.of(text.as_bytes()).words():
+        let Ok(piece) = word.as_str() else Err(code):
+            words.close()
+            return Err(code)
+        match words.push_mut(allocator, piece):
+            Ok(done):
+                continue
+            Err(back):
+                words.close()
+                return Err(1)
+    return Ok(words)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "one two three")
+    let Ok(words): Vec<&str> = split(&allocator, text.deref()) else Err(code):
+        return
+    let parsed = Parsed(text, words)
+    console.line(first(&parsed))
+    for word in each(&parsed):
+        console.line(word)

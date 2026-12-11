@@ -1,0 +1,45 @@
+// Eleven elements fill the 8-slot first chunk and 3 of the 16 slots of the second, leaving a
+// tail that was never initialized. Consuming the arena runs every element's `discard` once,
+// newest first, then releases each allocation once; the tail is not touched. Each element
+// reaches the log through a reference (a capability is never an element's field), and its
+// hand-written `discard` writes its number there: the log is outside the arena, so the
+// disposal follows no reference into it. The log is printed after the arena is gone.
+import console
+import arena
+import interior
+import vec
+
+// What the elements' disposals saw, in order.
+type Log:
+    seen: Vec<Cell<U64>>
+    at: Cell<U64>
+
+type Loud<'l>:
+    n: U64
+    log: &'l Log
+
+impl<'l> Discard for Loud<'l>:
+    fn discard(self: Loud<'l>):
+        let Loud(n, log) = self
+        let at = log.at.get()
+        log.seen[at].set(n)
+        log.at.set(at + 1)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut seen: Vec<Cell<U64>> = Vec.new()
+    for i in 0..11:
+        let _ = seen.push_mut(&allocator, Cell.new(0))
+    let log = Log(seen, Cell.new(0))
+    using arena: Arena<Loud> = Arena.new():
+        for i in 1..12:
+            match arena.alloc(&allocator, Loud(i, &log)):
+                Ok(_):
+                    continue
+                Err(back):
+                    back.discard()
+        console.line("built")
+    for i in 0..11:
+        console.print_int(log.seen[i].get())
+    console.line("done")
+    let Log(cells, at) = log
+    cells.close()

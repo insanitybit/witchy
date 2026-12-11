@@ -1,0 +1,22 @@
+// A Span variable given a Span of another String holds that String's loan in place of the
+// first's (strong update, stage B1): `text` is free again once `span` is assigned.
+import "../../../library/wasm-span.wy"
+import "../../../library/wasm-string.wy"
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut text = match String.new(&allocator):
+        Ok(empty):
+            empty
+        Err(code):
+            return
+    let mut other = match String.new(&allocator):
+        Ok(empty):
+            empty
+        Err(code):
+            text.close()
+            return
+    let mut span = text.span()
+    span = other.span()
+    console.print_int(span.len())
+    other.close()
+    text.close()

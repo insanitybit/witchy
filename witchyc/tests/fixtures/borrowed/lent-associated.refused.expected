@@ -1,1 +1,1 @@
-this value is lent: a reference into it is still in use
+missing lifetime specifier: `type Out = Peek` holds a reference, and an associated type names the lifetime it borrows for

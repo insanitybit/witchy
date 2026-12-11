@@ -1,0 +1,1 @@
+this value is lent: a reference into it is still in use: `b` holds a reference into it, and its scope's end discards it, which reads what it borrows; end `b` before this (`b.discard()`), or hand it on

@@ -1,0 +1,31 @@
+# Disagreements between the compiler and the reference model that are known and justified
+# (`tools/core-compare.py --allow`, borrowck/README.md "Comparing with the compiler").
+# PROGRAM FUNCTION CATEGORY  # why
+#
+# The model is stricter. In the model a value written through `&mut` must carry exactly the
+# loans the place already holds: the compiler joins the loans of two places passed `&mut` at
+# one invariant lifetime (each takes what the other borrows), as Rust's one `'a` for both does.
+tests/fixtures/lifetimes/invariant-arguments-joined.wy main compiler-accepts-model-refuses  # the compiler joins `sa` and `sb` at the call (stage 5); the model keeps each local's loans apart
+tests/fixtures/lifetimes/invariant-arguments-generic-joined.wy main compiler-accepts-model-refuses  # as invariant-arguments-joined, through a generic callee
+tests/fixtures/references/view-mut-generic-joined.wy main compiler-accepts-model-refuses  # the compiler joins what generic code writes through `&mut` into the caller's view (stage 5)
+# The model is stricter: every borrow carries a loan on its own site, so `&(*p).x` through a
+# shared parameter is not "only what the place already borrows" at an invariant position,
+# where Rust (and the compiler) take it at `p`'s lifetime.
+tests/fixtures/flow/while-condition-loan-unnamed.refused.wy addp compiler-accepts-model-refuses  # `put(s, &(*p).x)`: a reborrow through `p: &'a Point` written into `Slot1<&'a U64>`
+# The model is stricter at an invariant result position: it requires the value there to borrow
+# exactly the position's lifetime, so a variant that holds no reference (`Err(1)` of
+# `Result<&'p mut Peek<'a>, U64>`) is refused; borrowing nothing is within any lifetime, as Rust
+# takes it.
+tests/fixtures/references/sum-reference-to-view.wy pick compiler-accepts-model-refuses  # `return Err(1)` beside `Ok(p)` at `Result<&'p mut Peek<'a>, U64>`
+# The model is stricter, as Rust is, about `&'a mut W<'a>`: the loan on `w` is held at `W`'s own
+# lifetime, so `w` stays lent for all of it. The compiler ends it when the call that takes `H`
+# returns nothing borrowing: a `&mut` is never stored after a record is built (a reference is
+# bound once), so nothing the callee was given still holds it.
+tests/fixtures/references/by-value-forwarded.refused.wy main compiler-accepts-model-refuses  # `mid(H(&mut w), ..)` then reading `w.f`; the fixture is refused in `mid`
+
+# The compiler is stricter (each refusal is a fixture of its own, with the reason in its
+# header comment; Rust accepts each).
+tests/fixtures/references/last-use-else.refused.wy main compiler-refuses-model-accepts  # a reference used in one branch keeps its value lent in the other (no per-branch liveness)
+tests/fixtures/borrowed/past-through-local.refused.wy main compiler-refuses-model-accepts  # a `&mut` held in a local lends the view and what the view borrows as one
+tests/fixtures/references/borrows-unbuilt.refused.wy choose compiler-refuses-model-accepts  # a returned sum not built at the `return` is held to every variant's lifetime
+tests/fixtures/references/field-mut-reassigned.refused.wy main compiler-refuses-model-accepts  # a reference is bound once and not reassigned (strong updates are not implemented)

@@ -272,8 +272,8 @@ pub fn parse(response: &String, allocator: &Allocator) -> Result<Response, HttpE
         return Err(OutOfMemory)
     return Ok(Response(parts.status, body))
 
-pub type Head = .{status: U64, headers: Span, body: Span}
-pub type RequestHead = .{method: Span, target: Span, headers: Span, body: Span}
+pub type Head<'a> = .{status: U64, headers: Span<'a>, body: Span<'a>}
+pub type RequestHead<'a> = .{method: Span<'a>, target: Span<'a>, headers: Span<'a>, body: Span<'a>}
 
 // The status, header lines and raw body as slices of the supplied message.
 pub fn head(response: Span) -> Result<Head, HttpError>:
@@ -297,7 +297,7 @@ pub fn request(text: Span) -> Result<RequestHead, HttpError>:
 
 // The value of the first header called `name` (any case), without the spaces around it.
 // Err(1): there is none.
-pub fn header(headers: Span, name: &str) -> Result<Span, U64>:
+pub fn header<'h>(headers: Span<'h>, name: &str) -> Result<Span<'h>, U64>:
     let mut rest = headers
     let mut going = !rest.is_empty()
     while going:
@@ -379,7 +379,7 @@ fn host_status_with_default(headers: Span, authority: Span, default_port: &str) 
 // listener's, or a socket no listener accepted). A target that is a whole URL names its own
 // host, which would stand in for the header: it is refused, not compared. What a server reads
 // requests with: `request` alone answers under whatever name the client used.
-pub fn request_on(socket: &Socket, text: Span) -> Result<RequestHead, U64>:
+pub fn request_on<'t>(socket: &Socket, text: Span<'t>) -> Result<RequestHead<'t>, U64>:
     let Ok(head): RequestHead = request(text) else Err(error):
         return Err(400)
     if head.target.byte_or_end(0) != 47:

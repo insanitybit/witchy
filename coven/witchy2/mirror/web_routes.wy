@@ -39,13 +39,13 @@ pub fn asset_limit(route: WebRoute) -> U64:
         _:
             return 16384
 
-pub type WebSelection:
-    timestamp: Span
+pub type WebSelection<'a>:
+    timestamp: Span<'a>
     framed: Bool
-    digest: Span
-    bootstrap: Span
+    digest: Span<'a>
+    bootstrap: Span<'a>
 
-pub fn select_web_asset(table: Span, path: Span) -> Result<WebSelection, U64>:
+pub fn select_web_asset<'a>(table: Span<'a>, path: Span<'a>) -> Result<WebSelection<'a>, U64>:
     let Ok(header): Halves = table.split(10) else Err(rest):
         return Err(503)
     let checked = header.head.equals_text("coven-web-https-4")
@@ -64,7 +64,7 @@ pub fn select_web_asset(table: Span, path: Span) -> Result<WebSelection, U64>:
         return select_rows(publication.head, rows.tail, path, framed)
     return select_rows(publication.head, publication.tail, path, framed)
 
-fn select_rows(timestamp: Span, entries: Span, path: Span, framed: Bool) -> Result<WebSelection, U64>:
+fn select_rows<'a>(timestamp: Span<'a>, entries: Span<'a>, path: Span<'a>, framed: Bool) -> Result<WebSelection<'a>, U64>:
     let mut rows = entries
     let empty = rows.part(0, 0)
     let mut previous = empty

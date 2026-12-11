@@ -2,8 +2,8 @@
 type Point:
     x: U64
 
-type Hand:
-    point: &mut Point
+type Hand<'a>:
+    point: &'a mut Point
 
 fn reach(hand: Hand, n: U64) -> U64:
     ensures result == n

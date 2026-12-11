@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -47,7 +47,7 @@ trait Make:
 impl Make for Peek:
     fn make(v: &Vec<U64>) -> Peek:
         return Peek(v, 0)
-fn made<T: Borrowed + Make>(v: &Vec<U64>, n: &U64) -> T:
+fn made<T: Make>(v: &Vec<U64>, n: &U64) -> T:
     return T.make(v)
 fn main(console: Console<Write>, allocator: Allocator):
     let mut numbers = filled(&allocator, 5)

@@ -1,0 +1,21 @@
+// Nodes that point at earlier nodes of the same arena, with derived disposal only
+// (OWNERSHIP-DESIGN §7). Each node made is put in the arena with a reference to the one before,
+// so the arena holds references into itself; derived disposal never follows a reference, so
+// its disposal at the end of `using` is accepted. The chain is walked from the newest node back.
+import console
+import arena
+
+type Node<'a> derive(Discard):
+    value: U64
+    before: Option<&'a Node<'a>>
+
+fn main(console: Console<Write>, allocator: Allocator):
+    using arena: Arena<Node> = Arena.new():
+        let mut last: Option<&Node> = None
+        for i in 1..6:
+            let Ok(made): &mut Node = arena.alloc(&allocator, Node(i * 10, last)) else Err(back):
+                return
+            last = Some(&*made)
+        while let Some(node) = last:
+            console.print_int(node.value)
+            last = node.before

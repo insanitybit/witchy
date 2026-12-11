@@ -1,0 +1,7 @@
+// A token is not exchanged in place through references either (OWNERSHIP-DESIGN §5).
+fn swap(first: &mut PointsTo<U64>, second: &mut PointsTo<U64>):
+    ensures true
+    memory.exchange(first, second)
+
+fn main():
+    return

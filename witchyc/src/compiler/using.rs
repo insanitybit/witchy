@@ -69,7 +69,7 @@ fn disposed(body: &[a::Statement], name: &str) -> bool {
 pub(super) fn parameters(body: Vec<a::Statement>, names: &[String], result: &a::Type) -> Result<Vec<a::Statement>, Diagnostic> {
     let taken: Vec<Owner> = names.iter().filter(|name| !rebinds(&body, name)).map(|name| Owner { name: name.clone(), span: 0..0, loops: 0, chosen: 0 }).collect();
     let mut walk = Walk { owners: Vec::new(), loops: 0, chosen: Vec::new(), result };
-    walk.block(&body, taken)
+    walk.block(body, taken)
 }
 
 /// A binding whose scope's end disposes of it: its name, where it was bound, and how many
@@ -98,95 +98,96 @@ impl Walk<'_> {
     }
     /// A block: its `using` blocks expanded, its `for` and `?` written out, then walked.
     /// `first`: names bound for the whole block (a function's parameters, a match arm's).
-    fn block(&mut self, body: &[a::Statement], first: Vec<Owner>) -> Result<Vec<a::Statement>, Diagnostic> {
-        let staged = usings(body, self.result)?;
-        let body = staged.as_deref().unwrap_or(body);
-        let counted = super::iteration::rewrite(body);
-        let body = counted.as_deref().unwrap_or(body);
-        let rewritten = super::early_exit::rewrite(body)?;
-        let body = rewritten.as_deref().unwrap_or(body);
+    fn block(&mut self, body: Vec<a::Statement>, first: Vec<Owner>) -> Result<Vec<a::Statement>, Diagnostic> {
+        let body = usings(body, self.result)?;
+        let body = super::iteration::rewrite_owned(body);
+        let body = super::early_exit::rewrite_owned(body)?;
         let outer = self.owners.len();
         self.owners.extend(first);
         let mut out = Vec::with_capacity(body.len() + 1);
-        for (index, statement) in body.iter().enumerate() {
+        let mut statements = body.into_iter();
+        while let Some(statement) = statements.next() {
             // `let _ = value` keeps nothing: what the value owns is disposed of where the
             // block ends, as a binding nobody names.
-            let unnamed;
             let statement = match statement {
                 a::Statement::Bind { mutable, name, ty, value, proof } if name == "_" => {
-                    unnamed = a::Statement::Bind { mutable: *mutable, name: format!("_unnamed{}_{}", value.span.start, value.span.end), ty: ty.clone(), value: value.clone(), proof: proof.clone() };
-                    &unnamed
+                    a::Statement::Bind { mutable, name: format!("_unnamed{}_{}", value.span.start, value.span.end), ty, value, proof }
                 }
                 other => other,
             };
-            self.one(statement, &mut out)?;
-            if let Some((name, span)) = scoped(statement) && Self::eligible(name, &body[index + 1..]) {
-                self.owners.push(Owner { name: name.clone(), span, loops: self.loops, chosen: self.chosen.len() });
-            }
+            let rest = statements.as_slice();
+            let bound = scoped(&statement).filter(|(name, _)| Self::eligible(name, rest)).map(|(name, span)| (name.clone(), span));
             // `let Record(a, b) = value`: each field it names is bound for the rest of the block.
-            let opened: Vec<&String> = match statement {
-                a::Statement::Open { names, .. } => names.iter().collect(),
-                a::Statement::OpenFields { fields, .. } => fields.iter().map(|(_, name)| name).collect(),
+            let opened: Vec<String> = match &statement {
+                a::Statement::Open { names, .. } => names.iter().filter(|name| Self::eligible(name, rest)).cloned().collect(),
+                a::Statement::OpenFields { fields, .. } => fields.iter().map(|(_, name)| name).filter(|name| Self::eligible(name, rest)).cloned().collect(),
                 _ => Vec::new(),
             };
-            for name in opened {
-                if Self::eligible(name, &body[index + 1..]) { self.owners.push(Owner { name: name.clone(), span: 0..0, loops: self.loops, chosen: self.chosen.len() }); }
+            self.one(statement, &mut out)?;
+            if let Some((name, span)) = bound {
+                self.owners.push(Owner { name, span, loops: self.loops, chosen: self.chosen.len() });
             }
+            for name in opened { self.owners.push(Owner { name, span: 0..0, loops: self.loops, chosen: self.chosen.len() }); }
         }
         if !leaves(&out) { for owner in self.owners[outer..].iter().rev() { out.push(dispose_at(&owner.name, &owner.span, DROP)); } }
         self.owners.truncate(outer);
         Ok(out)
     }
-    fn arm(&mut self, arm: &a::MatchArm) -> Result<a::MatchArm, Diagnostic> {
+    fn arm(&mut self, arm: a::MatchArm) -> Result<a::MatchArm, Diagnostic> {
         let bound: Vec<Owner> = arm.binding.iter().chain(&arm.open).filter(|name| Self::eligible(name, &arm.body))
             .map(|name| Owner { name: name.clone(), span: 0..0, loops: self.loops, chosen: self.chosen.len() }).collect();
-        Ok(a::MatchArm { body: self.block(&arm.body, bound)?, ..arm.clone() })
+        let a::MatchArm { variant, binding, body, nested, open } = arm;
+        Ok(a::MatchArm { variant, binding, body: self.block(body, bound)?, nested, open })
     }
-    fn one(&mut self, statement: &a::Statement, out: &mut Vec<a::Statement>) -> Result<(), Diagnostic> {
+    fn one(&mut self, statement: a::Statement, out: &mut Vec<a::Statement>) -> Result<(), Diagnostic> {
         match statement {
-            a::Statement::Return(value, _) => { self.exit(|_| true, value.as_ref(), false, out); out.push(statement.clone()); }
-            a::Statement::Break(_) | a::Statement::Continue(_) => { let depth = self.loops; self.exit(|owner| owner.loops >= depth, None, false, out); out.push(statement.clone()); }
+            a::Statement::Return(value, span) => { self.exit(|_| true, value.as_ref(), false, out); out.push(a::Statement::Return(value, span)); }
+            a::Statement::Break(_) | a::Statement::Continue(_) => { let depth = self.loops; self.exit(|owner| owner.loops >= depth, None, false, out); out.push(statement); }
+            // A deferred generator's places and steps, in its body checked as written
+            // (check/generators.rs): nothing leaves there.
+            a::Statement::Yield { ref name, .. } if crate::parser::generator::placed(name) => out.push(statement),
             a::Statement::Yield { name: choice, value } => {
                 // The value leaves every block inside the `let x = match` it is for.
-                let inside = self.chosen.iter().rposition(|name| name == choice).map_or(0, |at| at + 1);
-                self.exit(|owner| owner.chosen >= inside, Some(value), true, out);
-                out.push(statement.clone());
+                let inside = self.chosen.iter().rposition(|name| *name == choice).map_or(0, |at| at + 1);
+                self.exit(|owner| owner.chosen >= inside, Some(&value), true, out);
+                out.push(a::Statement::Yield { name: choice, value });
             }
             a::Statement::If { condition, yes, no } => {
                 let (yes, no) = (self.block(yes, Vec::new())?, self.block(no, Vec::new())?);
-                out.push(a::Statement::If { condition: condition.clone(), yes, no });
+                out.push(a::Statement::If { condition, yes, no });
             }
             a::Statement::Match { value, arms } => {
                 let mut walked = Vec::with_capacity(arms.len());
                 for arm in arms { walked.push(self.arm(arm)?); }
-                out.push(a::Statement::Match { value: value.clone(), arms: walked });
+                out.push(a::Statement::Match { value, arms: walked });
             }
-            a::Statement::Guard { value, variant, binding, ty, failure } => out.push(a::Statement::Guard {
-                value: value.clone(), variant: variant.clone(), binding: binding.clone(), ty: ty.clone(), failure: self.arm(failure)?,
-            }),
+            a::Statement::Guard { value, variant, binding, ty, failure } => {
+                let failure = self.arm(failure)?;
+                out.push(a::Statement::Guard { value, variant, binding, ty, failure });
+            }
             a::Statement::While { condition, invariants, body } => {
                 self.loops += 1;
                 let body = self.block(body, Vec::new());
                 self.loops -= 1;
-                out.push(a::Statement::While { condition: condition.clone(), invariants: invariants.clone(), body: body? });
+                out.push(a::Statement::While { condition, invariants, body: body? });
             }
             a::Statement::For { index, binding, start, end, invariants, body } => {
                 self.loops += 1;
                 let body = self.block(body, Vec::new());
                 self.loops -= 1;
-                out.push(a::Statement::For { index: index.clone(), binding: binding.clone(), start: start.clone(), end: end.clone(), invariants: invariants.clone(), body: body? });
+                out.push(a::Statement::For { index, binding, start, end, invariants, body: body? });
             }
             a::Statement::Choose { mutable, name: choice, ty, inner } => {
                 self.chosen.push(choice.clone());
                 let mut walked = Vec::with_capacity(1);
-                let done = self.one(inner, &mut walked);
+                let done = self.one(*inner, &mut walked);
                 self.chosen.pop();
                 done?;
                 let inner = if walked.len() == 1 { walked.remove(0) } else { a::Statement::Block(walked) };
-                out.push(a::Statement::Choose { mutable: *mutable, name: choice.clone(), ty: ty.clone(), inner: Box::new(inner) });
+                out.push(a::Statement::Choose { mutable, name: choice, ty, inner: Box::new(inner) });
             }
             a::Statement::Block(inner) => { let inner = self.block(inner, Vec::new())?; out.push(a::Statement::Block(inner)); }
-            other => out.push(other.clone()),
+            other => out.push(other),
         }
         Ok(())
     }
@@ -212,23 +213,23 @@ fn dispose_at(name: &str, span: &std::ops::Range<usize>, method: &str) -> a::Sta
 
 /// The block with each `using` in it made a scope that discards its owner before each way
 /// out, or `None` when it has none.
-fn usings(body: &[a::Statement], result: &a::Type) -> Result<Option<Vec<a::Statement>>, Diagnostic> {
-    if !body.iter().any(|s| matches!(s, a::Statement::Using { .. })) { return Ok(None); }
+fn usings(body: Vec<a::Statement>, result: &a::Type) -> Result<Vec<a::Statement>, Diagnostic> {
+    if !body.iter().any(|s| matches!(s, a::Statement::Using { .. })) { return Ok(body); }
     let mut staged = Vec::with_capacity(body.len());
     for statement in body {
-        let a::Statement::Using { mutable, name, ty, value, body: inner } = statement else { staged.push(statement.clone()); continue };
-        if inner.iter().any(|s| matches!(s, a::Statement::Bind { name: n, .. } | a::Statement::Choose { name: n, .. } if n == name)) {
-            return Err(refuse(value, "a `using` block cannot bind its own name again"));
+        let a::Statement::Using { mutable, name, ty, value, body: inner } = statement else { staged.push(statement); continue };
+        if inner.iter().any(|s| matches!(s, a::Statement::Bind { name: n, .. } | a::Statement::Choose { name: n, .. } if *n == name)) {
+            return Err(refuse(&value, "a `using` block cannot bind its own name again"));
         }
-        let hands_on = inner.last().is_some_and(|last| statement_moves(last, name));
-        let mut scoped = vec![a::Statement::Bind { mutable: *mutable, name: name.clone(), ty: ty.clone(), value: value.clone(), proof: None }];
-        let walked = within(inner, name, value, 0, &BTreeSet::new(), result, Asked::Using)?;
+        let hands_on = inner.last().is_some_and(|last| statement_moves(last, &name));
+        let mut scoped = vec![a::Statement::Bind { mutable, name: name.clone(), ty, value: value.clone(), proof: None }];
+        let walked = within(inner, &name, &value, 0, &BTreeSet::new(), result, Asked::Using)?;
         let ends = leaves(&walked);
         scoped.extend(walked);
-        if !ends && !hands_on { scoped.push(dispose(name, value, "discard")); }
+        if !ends && !hands_on { scoped.push(dispose(&name, &value, "discard")); }
         staged.push(a::Statement::Block(scoped));
     }
-    Ok(Some(staged))
+    Ok(staged)
 }
 
 /// The block with each `using` in it expanded and each binding disposed of where its scope
@@ -239,7 +240,15 @@ pub(super) fn expand(body: &[a::Statement], result: &a::Type) -> Result<Option<V
     let binds = body.iter().enumerate().any(|(index, statement)| scoped(statement).is_some_and(|(name, _)| Walk::eligible(name, &body[index + 1..])));
     if !using && !binds { return Ok(None); }
     let mut walk = Walk { owners: Vec::new(), loops: 0, chosen: Vec::new(), result };
-    walk.block(body, Vec::new()).map(Some)
+    walk.block(body.to_vec(), Vec::new()).map(Some)
+}
+/// `expand` of a block the caller owns: handed back as it was when there is nothing to do.
+fn expand_owned(body: Vec<a::Statement>, result: &a::Type) -> Result<Vec<a::Statement>, Diagnostic> {
+    let using = body.iter().any(|s| matches!(s, a::Statement::Using { .. }));
+    let binds = body.iter().enumerate().any(|(index, statement)| scoped(statement).is_some_and(|(name, _)| Walk::eligible(name, &body[index + 1..])));
+    if !using && !binds { return Ok(body); }
+    let mut walk = Walk { owners: Vec::new(), loops: 0, chosen: Vec::new(), result };
+    walk.block(body, Vec::new())
 }
 
 /// `name.discard()` if `name` is still held at this point; the checker decides.
@@ -254,7 +263,8 @@ fn dispose(name: &str, at: &a::Expr, method: &str) -> a::Statement {
 /// value of a `let x = match` outside the block (one inside it is a whole `Choose`), so it leaves.
 fn leaves(body: &[a::Statement]) -> bool {
     match body.last() {
-        Some(a::Statement::Return(_, _) | a::Statement::Break(_) | a::Statement::Continue(_) | a::Statement::Unreachable(_) | a::Statement::Yield { .. }) => true,
+        Some(a::Statement::Yield { name, .. }) => !crate::parser::generator::placed(name),
+        Some(a::Statement::Return(_, _) | a::Statement::Break(_) | a::Statement::Continue(_) | a::Statement::Unreachable(_)) => true,
         Some(a::Statement::If { yes, no, .. }) => !no.is_empty() && leaves(yes) && leaves(no),
         Some(a::Statement::Match { arms, .. }) => !arms.is_empty() && arms.iter().all(|arm| leaves(&arm.body)),
         Some(a::Statement::Block(inner)) => leaves(inner),
@@ -266,85 +276,87 @@ fn leaves(body: &[a::Statement]) -> bool {
 /// with the discard put before each exit from the `using` block. `loops` counts the loops
 /// entered inside the block: a `break` within one of them does not leave it. `chosen` names the
 /// `let x = match` inside it, whose values stay inside.
-fn within(body: &[a::Statement], name: &str, at: &a::Expr, loops: u32, chosen: &BTreeSet<String>, result: &a::Type, asked: Asked) -> Result<Vec<a::Statement>, Diagnostic> {
-    let expanded = expand(body, result)?;
-    let body = expanded.as_deref().unwrap_or(body);
-    let counted = super::iteration::rewrite(body);
-    let body = counted.as_deref().unwrap_or(body);
-    let rewritten = super::early_exit::rewrite(body)?;
-    let body = rewritten.as_deref().unwrap_or(body);
+fn within(body: Vec<a::Statement>, name: &str, at: &a::Expr, loops: u32, chosen: &BTreeSet<String>, result: &a::Type, asked: Asked) -> Result<Vec<a::Statement>, Diagnostic> {
+    let body = expand_owned(body, result)?;
+    let body = super::iteration::rewrite_owned(body);
+    let body = super::early_exit::rewrite_owned(body)?;
     let mut out = Vec::with_capacity(body.len() + 1);
     for statement in body { one(statement, name, at, loops, chosen, result, asked, &mut out)?; }
     Ok(out)
 }
 
 /// One statement of such a block, with the discard put before it if it leaves.
-fn one(statement: &a::Statement, name: &str, at: &a::Expr, loops: u32, chosen: &BTreeSet<String>, result: &a::Type, asked: Asked, out: &mut Vec<a::Statement>) -> Result<(), Diagnostic> {
+fn one(statement: a::Statement, name: &str, at: &a::Expr, loops: u32, chosen: &BTreeSet<String>, result: &a::Type, asked: Asked, out: &mut Vec<a::Statement>) -> Result<(), Diagnostic> {
         let method = if asked == Asked::Scope { DROP } else { "discard" };
         let dispose = |name: &str, at: &a::Expr| dispose(name, at, method);
         match statement {
-            a::Statement::Return(None, _) => { out.push(dispose(name, at)); out.push(statement.clone()); }
-            a::Statement::Return(Some(value), _) => {
-                if moves(value, name) {
-                    out.push(statement.clone());
-                } else if asked == Asked::Scope && super::lending::mentions(value, name) {
+            a::Statement::Return(None, _) => { out.push(dispose(name, at)); out.push(statement); }
+            a::Statement::Return(Some(value), span) => {
+                if moves(&value, name) {
+                    out.push(a::Statement::Return(Some(value), span));
+                } else if asked == Asked::Scope && super::lending::mentions(&value, name) {
                     // The checker works the value out first only where there is something to
                     // dispose of: most names a `return` reads hold nothing.
                     out.push(self::dispose(name, at, DROP_LATE));
-                    out.push(statement.clone());
-                } else if super::lending::mentions(value, name) {
+                    out.push(a::Statement::Return(Some(value), span));
+                } else if super::lending::mentions(&value, name) {
                     // The value reads the owner: work it out first, then discard, then return it.
                     let hidden = format!("?using{}.{}", value.span.start, value.span.end);
-                    out.push(a::Statement::Bind { mutable: false, name: hidden.clone(), ty: Some(result.clone()), value: value.clone(), proof: None });
+                    let value_span = value.span.clone();
+                    out.push(a::Statement::Bind { mutable: false, name: hidden.clone(), ty: Some(result.clone()), value, proof: None });
                     out.push(dispose(name, at));
-                    let held = a::Expr { kind: a::Expression::Name(hidden), span: value.span.clone() };
-                    out.push(a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(held)), span: value.span.clone() }), value.span.clone()));
+                    let held = a::Expr { kind: a::Expression::Name(hidden), span: value_span.clone() };
+                    out.push(a::Statement::Return(Some(a::Expr { kind: a::Expression::Unary("move", Box::new(held)), span: value_span.clone() }), value_span));
                 } else {
                     out.push(dispose(name, at));
-                    out.push(statement.clone());
+                    out.push(a::Statement::Return(Some(value), span));
                 }
             }
-            a::Statement::Break(_) | a::Statement::Continue(_) if loops == 0 => { out.push(dispose(name, at)); out.push(statement.clone()); }
-            a::Statement::Yield { name: choice, value } if !chosen.contains(choice) => {
-                if moves(value, name) {
-                    out.push(statement.clone());
-                } else if super::lending::mentions(value, name) && asked == Asked::Scope {
-                    out.push(statement.clone());
-                } else if super::lending::mentions(value, name) {
-                    return Err(refuse(value, "a value that leaves a `using` block reads what it holds: bind the value to a name inside the block first"));
+            a::Statement::Break(_) | a::Statement::Continue(_) if loops == 0 => { out.push(dispose(name, at)); out.push(statement); }
+            a::Statement::Yield { name: choice, value } if !chosen.contains(&choice) && !crate::parser::generator::placed(&choice) => {
+                if moves(&value, name) {
+                    out.push(a::Statement::Yield { name: choice, value });
+                } else if super::lending::mentions(&value, name) && asked == Asked::Scope {
+                    out.push(a::Statement::Yield { name: choice, value });
+                } else if super::lending::mentions(&value, name) {
+                    return Err(refuse(&value, "a value that leaves a `using` block reads what it holds: bind the value to a name inside the block first"));
                 } else {
                     out.push(dispose(name, at));
-                    out.push(statement.clone());
+                    out.push(a::Statement::Yield { name: choice, value });
                 }
             }
-            a::Statement::If { condition, yes, no } => out.push(a::Statement::If {
-                condition: condition.clone(),
-                yes: within(yes, name, at, loops, chosen, result, asked)?,
-                no: within(no, name, at, loops, chosen, result, asked)?,
-            }),
+            a::Statement::If { condition, yes, no } => {
+                let yes = within(yes, name, at, loops, chosen, result, asked)?;
+                let no = within(no, name, at, loops, chosen, result, asked)?;
+                out.push(a::Statement::If { condition, yes, no });
+            }
             a::Statement::Match { value, arms } => {
                 let mut walked = Vec::with_capacity(arms.len());
-                for arm in arms { walked.push(a::MatchArm { body: within(&arm.body, name, at, loops, chosen, result, asked)?, ..arm.clone() }); }
-                out.push(a::Statement::Match { value: value.clone(), arms: walked });
+                for arm in arms {
+                    let a::MatchArm { variant, binding, body, nested, open } = arm;
+                    walked.push(a::MatchArm { variant, binding, body: within(body, name, at, loops, chosen, result, asked)?, nested, open });
+                }
+                out.push(a::Statement::Match { value, arms: walked });
             }
-            a::Statement::While { condition, invariants, body } => out.push(a::Statement::While {
-                condition: condition.clone(), invariants: invariants.clone(), body: within(body, name, at, loops + 1, chosen, result, asked)?,
-            }),
-            a::Statement::For { index, binding, start, end, invariants, body } => out.push(a::Statement::For {
-                index: index.clone(), binding: binding.clone(), start: start.clone(), end: end.clone(), invariants: invariants.clone(),
-                body: within(body, name, at, loops + 1, chosen, result, asked)?,
-            }),
+            a::Statement::While { condition, invariants, body } => {
+                let body = within(body, name, at, loops + 1, chosen, result, asked)?;
+                out.push(a::Statement::While { condition, invariants, body });
+            }
+            a::Statement::For { index, binding, start, end, invariants, body } => {
+                let body = within(body, name, at, loops + 1, chosen, result, asked)?;
+                out.push(a::Statement::For { index, binding, start, end, invariants, body });
+            }
             a::Statement::Choose { mutable, name: choice, ty, inner } => {
                 let mut inside = chosen.clone();
                 inside.insert(choice.clone());
                 // The `match` or `if` itself is walked as it stands: the checker writes out a `?` in it.
                 let mut walked = Vec::with_capacity(1);
-                one(inner, name, at, loops, &inside, result, asked, &mut walked)?;
+                one(*inner, name, at, loops, &inside, result, asked, &mut walked)?;
                 let inner = if walked.len() == 1 { walked.remove(0) } else { a::Statement::Block(walked) };
-                out.push(a::Statement::Choose { mutable: *mutable, name: choice.clone(), ty: ty.clone(), inner: Box::new(inner) });
+                out.push(a::Statement::Choose { mutable, name: choice, ty, inner: Box::new(inner) });
             }
             a::Statement::Block(inner) => out.push(a::Statement::Block(within(inner, name, at, loops, chosen, result, asked)?)),
-            other => out.push(other.clone()),
+            other => out.push(other),
         }
     Ok(())
 }
@@ -384,6 +396,10 @@ fn moves(e: &a::Expr, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::ast as a;
+
+    /// The generator lowering writes a scope's end by this name (parser/generator.rs).
+    #[test]
+    fn generator_lowering_writes_this_scope_end() { assert_eq!(super::DROP, crate::parser::generator::SCOPE_END); }
 
     /// The body of `work` after expansion, written as one line per statement kind, nested blocks indented.
     fn shape(source: &str) -> String {

@@ -1,1 +1,1 @@
-too (here `T`)
+stored values cannot contain references, including inside nested sums

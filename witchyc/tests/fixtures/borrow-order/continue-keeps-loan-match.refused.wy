@@ -1,0 +1,26 @@
+// Refused: a reference's scope ends before `continue` in an arm of a `match`; on the path
+// past it the reference is still in use, so what it points into stays lent.
+import console
+import string
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "abc")
+    let mut i: U64 = 0
+    while i < 3:
+        i += 1
+        let r: &str = text.deref()
+        let pick: Option<U64> = if i == 1: None else: Some(i)
+        match pick:
+            Some(v):
+                i += 0
+            None:
+                if i == 1:
+                    break
+                continue
+        let _ = text.push_text(&allocator, "defghijklmnopqrstuvwxyz0123456789")
+        console.line(r)
+    text.close()

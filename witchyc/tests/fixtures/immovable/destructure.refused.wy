@@ -1,0 +1,11 @@
+// Taking a `!Move` record apart moves its fields out.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    let Node(mark) = a
+    console.print_int(mark)

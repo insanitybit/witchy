@@ -1,0 +1,37 @@
+// As parametric-option, with a closure that holds a reference for `T`.
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn pick<T>(t: T, x: &Vec<U64>) -> Option<T>:
+    return Some(t)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let mut other = filled(&allocator, 5)
+    let v: &Vec<U64> = &numbers
+    let f = fn(i: U64) -> U64: v.len() + i
+    match pick(f, &other):
+        Some(g):
+            other.close()
+            console.print_int(g(1))
+        None:
+            other.close()
+    numbers.close()

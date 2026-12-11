@@ -1,0 +1,17 @@
+// Assigning a slice local gives it the other slice's length: what was known of the first
+// one's is not kept.
+fn length(s: &mut [U64], t: &mut [U64]) -> U64:
+    requires s.len() > 2
+    ensures result > 2
+    proof:
+        auto
+    let mut u = s
+    u = t
+    return u.len()
+
+fn main():
+    let mut a: [U64; 4] = [1, 2, 3, 4]
+    let mut b: [U64; 1] = [1]
+    let sa = a.slice_mut()
+    let sb = b.slice_mut()
+    let _ = length(sa, sb)

@@ -1,10 +1,10 @@
-// Refused: a sum given to a `Borrowed` type parameter keeps what it borrows lent while the result is in use.
+// Refused: a sum given to a type parameter keeps what it borrows lent while the result is in use.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -31,7 +31,7 @@ fn value(found: Option<&U64>) -> U64:
         None:
             return 999
 
-fn same<T: Borrowed>(x: T) -> T:
+fn same<T>(x: T) -> T:
     return x
 
 fn main(console: Console<Write>, allocator: Allocator):

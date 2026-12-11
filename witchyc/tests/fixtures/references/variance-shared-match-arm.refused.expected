@@ -1,0 +1,1 @@
+this value is lent: a reference into it is still in use: `sh` holds a reference into it, and its scope's end discards it, which reads what it borrows; end `sh` before this (`sh.discard()`), or hand it on

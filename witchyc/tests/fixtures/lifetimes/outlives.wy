@@ -1,0 +1,14 @@
+// `'b: 'a` says `'b` lasts at least as long as `'a`, so a value of lifetime `'b` may be returned
+// where `'a` is promised. A caller keeps both arguments lent while the result is in use.
+import console
+
+fn first<'a, 'b: 'a>(x: &'a U64, y: &'b U64) -> &'a U64:
+    if *y > *x:
+        return y
+    return x
+
+fn main(console: Console<Write>):
+    let a: U64 = 3
+    let b: U64 = 5
+    let r = first(&a, &b)
+    console.print_int(*r)

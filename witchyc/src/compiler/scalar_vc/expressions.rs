@@ -6,6 +6,7 @@ impl Context<'_> {
         if let Value::Project(..) = &e.kind && let Some(part) = self.element_part(e)? { return Ok(part); }
         Ok(match &e.kind {
             Value::BoxOp(crate::compiler::operations::BoxOp::PointerAddress, _, args) => self.box_address(&args[0])?,
+            Value::BoxOp(op, _, _) if op.token() => match self.token_op(e, None, &mut Vec::new())? { Some(value) => value, None => self.fresh(e.ty) },
             Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, _, args) => {
                 let payload = self.box_contents(&args[0]).into_iter().find(|(path, _)| path.is_empty());
                 self.walk(e)?;
@@ -268,6 +269,7 @@ impl Context<'_> {
         if self.types.sum(e.ty).is_none() { return Ok(None); }
         match &e.kind {
             Value::BoxOp(crate::compiler::operations::BoxOp::AllocateOwned, _, args) => Ok(Some(self.new_box(args)?)),
+            Value::TryAlloc { .. } if self.tokens => Ok(Some(self.new_allocation(e)?)),
             Value::Call(call) => Ok(Some(self.call(call)?.1)),
             Value::Move { place, .. } | Value::ReadPlace(place) if place.projections.is_empty() && !place.pointer => Ok(self.pending.remove(&place.root)),
             _ => Ok(None),
@@ -279,10 +281,13 @@ impl Context<'_> {
             Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::TaskWord | Value::InTask | Value::EntryHost(..) | Value::HostArgument(_) => {}
             // A `&mut` reference that is kept, not handed straight to one operation: a store through it
             // may come at any later point.
-            Value::ReadPlace(place) | Value::Move { place, .. } if matches!(e.ty, Ty::Borrow { mutable: true, .. }) => { self.place(place)?; self.lend_under(place.root, Vec::new()); }
+            Value::ReadPlace(place) | Value::Move { place, .. } if matches!(e.ty, Ty::Borrow { mutable: true, .. }) || self.kept_pool(e) => { self.place(place)?; self.lend_under(place.root, Vec::new()); }
             Value::ReadPlace(place) | Value::Move { place, .. } | Value::Extract { place, .. } => self.place(place)?,
-            Value::Address(place) => { self.place(place)?; if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.lend_under(place.root, prefix(place)); } }
+            // A pool lent `&` to a reference that is kept is changed through it as through `&mut`
+            // (tokens.rs): it is not followed again.
+            Value::Address(place) => { self.place(place)?; if matches!(e.ty, Ty::Borrow { mutable: true, .. }) || self.kept_pool(e) { self.lend_under(place.root, prefix(place)); } }
             Value::Stored(place, inner) => { self.effects(inner)?; self.place(place)?; self.forget(place.root, &prefix(place)); }
+            Value::BoxOp(op, _, _) if op.token() => { self.token_op(e, None, &mut Vec::new())?; }
             Value::BoxOp(crate::compiler::operations::BoxOp::Enclosing, _, args) => {
                 self.enclosing(args)?;
                 self.covered.insert(e as *const Expr as usize | BOX_NODE);
@@ -418,12 +423,17 @@ impl Context<'_> {
             .map(|((_, fields), value)| (fields[source.len()..].to_vec(), value.clone()))
             .filter(|(rest, _)| rest.first() != Some(&MEMBER_STAMP)).collect()
     }
+    /// A shared reference through which a `GhostPool` may change (only where the function
+    /// holds a token, so other functions' goals are unchanged).
+    pub(super) fn kept_pool(&self, e: &Expr) -> bool {
+        matches!(e.ty, Ty::Borrow { mutable: false, .. }) && self.shared_changes(e.ty)
+    }
     /// A reference handed to one operation. What it may change is unknown afterwards; the loan ends with the operation.
     pub(super) fn lend(&mut self, e: &Expr) -> Result<()> {
         match &e.kind {
             Value::Address(place) | Value::ReadPlace(place) | Value::Move { place, .. } if matches!(e.ty, Ty::Borrow { .. }) => {
                 self.place(place)?;
-                if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.forget(place.root, &prefix(place)); }
+                if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.forget_lent(place.root, &prefix(place)); }
                 Ok(())
             }
             _ => self.effects(e),

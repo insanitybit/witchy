@@ -9,15 +9,15 @@ import string
 import text
 import vec
 
-type Enrollment:
-    credentials: &Vec<Member>
-    origin: &String
-    registry: &String
+type Enrollment<'a>:
+    credentials: &'a Vec<Member>
+    origin: &'a String
+    registry: &'a String
     revision: U64
-    ident: &String
-    key: &String
-    retired: &String
-    packages: &Json
+    ident: &'a String
+    key: &'a String
+    retired: &'a String
+    packages: &'a Json
 
 pub fn enroll(request: &Json, parameters: &mut String, next: &mut String, allocator: &Allocator) -> Result<(), U64>:
     if !count_fields(request, 5):

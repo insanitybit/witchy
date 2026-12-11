@@ -46,8 +46,8 @@ fn a_matched_unique_reference_is_consumed_once(){
 }
 #[test]
 fn a_unique_reference_does_not_outlive_what_it_borrows(){
-    assert!(refused("fn make() -> &mut U64:\n    let mut x: U64 = 1\n    return &mut x\n\nfn main(console: Console<Write>):\n    let r = make()\n    console.print_int(*r)\n").contains("must borrow from a reference parameter"));
-    assert!(refused("fn make(pair: Pair) -> &mut U64:\n    let mut mine = pair\n    return &mut mine.a\n\nfn main(console: Console<Write>):\n    let r = make(Pair(1, 2))\n    console.print_int(*r)\n").contains("must borrow from a reference parameter"));
+    assert!(refused("fn make() -> &'static mut U64:\n    let mut x: U64 = 1\n    return &mut x\n\nfn main(console: Console<Write>):\n    let r = make()\n    console.print_int(*r)\n").contains("must borrow from a reference parameter"));
+    assert!(refused("fn make(pair: Pair) -> &'static mut U64:\n    let mut mine = pair\n    return &mut mine.a\n\nfn main(console: Console<Write>):\n    let r = make(Pair(1, 2))\n    console.print_int(*r)\n").contains("must borrow from a reference parameter"));
 }
 #[test]
 fn a_unique_reference_is_not_made_from_a_shared_one(){
@@ -69,7 +69,9 @@ fn a_scalar_proved_function_holds_a_unique_reference(){
 }
 #[test]
 fn a_unique_reference_is_not_stored_or_used_as_a_type_argument(){
-    refused("type Holder:\n    slot: &mut U64\n\nfn main(console: Console<Write>):\n    let mut x: U64 = 1\n    let h = Holder(&mut x)\n");
+    // A record holds one (stage 5): it is then the loan's one holder.
+    checked("type Holder<'a>:\n    slot: &'a mut U64\n\nfn main(console: Console<Write>):\n    let mut x: U64 = 1\n    let h = Holder(&mut x)\n").unwrap();
+    assert!(refused("type Holder<'a>:\n    slot: &'a mut U64\n\nfn main(console: Console<Write>):\n    let mut x: U64 = 1\n    let h = Holder(&mut x)\n    console.print_int(x)\n    let i = h\n").contains("this value is lent"));
     refused("type Both<T>:\n    left: T\n    right: T\n\nfn dup<T>(value: T) -> Both<T>:\n    return Both(value, value)\n\nfn main(console: Console<Write>):\n    let mut pair = Pair(1, 2)\n    let r = first(&mut pair)\n    let both = dup(r)\n");
     refused("fn pick<T>(value: T, other: T) -> T:\n    return value\n\nfn main(console: Console<Write>):\n    let mut pair = Pair(1, 2)\n    let r = first(&mut pair)\n    let s = pick(r, r)\n");
     refused("fn id<T>(value: T) -> T:\n    return value\n\nfn main(console: Console<Write>):\n    let mut pair = Pair(1, 2)\n    let r = first(&mut pair)\n    let s = id(r)\n    *s = 4\n    console.print_int(pair.a)\n");
