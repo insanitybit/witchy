@@ -452,4 +452,125 @@ theorem keepFor_of_all {C : Nat → Prop} {lo lo' : Loans}
     KeepFor env fr C lo lo' :=
   ⟨fun l r n pt hl ha hp _ _ => h l r hl ha hp, fun l r hl ha hp _ => h l r hl ha hp⟩
 
+/-! Accesses against chains: the reborrow form of the facts above. -/
+
+/-- An access by the owner to a place of a local spares a chain whose loans members of `W`
+witness, when the checker sees no conflict with those members. -/
+theorem spare_owner {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc} {w : Bool}
+    (hm : MemOK env fr m) (hpd : p.deref = false) (hp : p.root < env.N) (hw : ak = .read → w = false)
+    (hW : ∀ n, W (.site n) → loanOK env p ak (.site n) = true) {l : Nat}
+    (hc : ∀ d ∈ chainOf m l, ∃ rd, m.loans d = some rd ∧ CovW env fr ext W rd) :
+    ∀ d ∈ chainOf m l, (revoke m none (fr.addr p.root p.pf) w).loans d = m.loans d := by
+  apply spare_of_revokes
+  intro d hd rd hrd
+  obtain ⟨rd', hrd', L, k, a, pt, hL, hwit, hwi, hkk⟩ := hc d hd
+  rw [hrd] at hrd'; cases hrd'
+  cases hrv : revokes m none (fr.addr p.root p.pf) w d rd
+  · rfl
+  · exfalso
+    simp only [revokes, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hrv
+    obtain ⟨⟨⟨-, hov⟩, hwk⟩, -⟩ := hrv
+    have hov' := hwi.overlap hov
+    have hlen := hm.la_len
+    cases L with
+    | site n =>
+      obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := hwit
+      rw [haddr] at hov'
+      obtain ⟨heq, hf⟩ := addr_overlap (by rw [hlen]; exact hroot) (by rw [hlen]; exact hp)
+        hm.la_nodup hov'
+      have hlo := hW n hL
+      simp only [loanOK, hsi, Bool.not_eq_true'] at hlo
+      rw [conflicts_nonderef hpd hd heq, ovlF_comm, hf] at hlo
+      simp only [Bool.true_and, Bool.or_eq_false_iff, bne_eq_false_iff_eq, beq_eq_false_iff_ne] at hlo
+      obtain ⟨hr, hkm⟩ := hlo
+      rcases hwk with hwk | hwk
+      · rw [hw hr] at hwk; cases hwk
+      · exact hkm (hk.trans (hkk hwk))
+    | sym i =>
+      obtain ⟨-, hn, -⟩ := hwit
+      have hp' : p.root < fr.la.length := by rw [hlen]; exact hp
+      simp only [Addr.overlap, Bool.and_eq_true, beq_iff_eq] at hov'
+      exact hn (by rw [hov'.1.1, addr_aid hp']; exact List.getElem_mem hp')
+
+/-- The owner's read of the reference a deref place goes through spares a covered chain. -/
+theorem spare_holder {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc}
+    (hm : MemOK env fr m) (hpd : p.deref = true) (hp : p.root < env.N)
+    (hW : ∀ n, W (.site n) → loanOK env p ak (.site n) = true) {l : Nat}
+    (hc : ∀ d ∈ chainOf m l, ∃ rd, m.loans d = some rd ∧ CovW env fr ext W rd) :
+    ∀ d ∈ chainOf m l, (revoke m none (fr.addr p.root p.pf) false).loans d = m.loans d := by
+  apply spare_of_revokes
+  intro d hd rd hrd
+  obtain ⟨rd', hrd', L, k, a, pt, hL, hwit, hwi, hkk⟩ := hc d hd
+  rw [hrd] at hrd'; cases hrd'
+  cases hrv : revokes m none (fr.addr p.root p.pf) false d rd
+  · rfl
+  · exfalso
+    simp only [revokes, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.false_eq_true,
+      false_or] at hrv
+    obtain ⟨⟨⟨-, hov⟩, hwk⟩, -⟩ := hrv
+    have hov' := hwi.overlap hov
+    have hlen := hm.la_len
+    cases L with
+    | site n =>
+      obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := hwit
+      rw [haddr] at hov'
+      obtain ⟨heq, hf⟩ := addr_overlap (by rw [hlen]; exact hroot) (by rw [hlen]; exact hp)
+        hm.la_nodup hov'
+      have hlo := hW n hL
+      simp only [loanOK, hsi, Bool.not_eq_true'] at hlo
+      simp only [conflicts, hpd, hd, heq, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
+        ovl_eq_ovlF, hf, Bool.true_and, Bool.or_eq_false_iff, beq_eq_false_iff_ne,
+        bne_eq_false_iff_eq] at hlo
+      exact hlo.1 (hk.trans (hkk hwk))
+    | sym i =>
+      obtain ⟨-, hn, -⟩ := hwit
+      have hp' : p.root < fr.la.length := by rw [hlen]; exact hp
+      simp only [Addr.overlap, Bool.and_eq_true, beq_iff_eq] at hov'
+      exact hn (by rw [hov'.1.1, addr_aid hp']; exact List.getElem_mem hp')
+
+/-- An access through the reference a local holds spares a covered chain: a loan it would end
+is below the reference's loan, and the chain's child of that loan is pinned by a reborrow site
+whose holder is the local, which conflicts with the access. -/
+theorem spare_deref {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc} {w : Bool}
+    (hm : MemOK env fr m) (hpd : p.deref = true) (hp : p.root < env.N) (hw : ak = .read → w = false)
+    (hW : ∀ n, W (.site n) → loanOK env p ak (.site n) = true)
+    {l0 r0 t} (h0 : m.loans l0 = some r0) (hv0 : validLoan m l0 = true) (hw0 : w = true → r0.kind = .mut)
+    (hpos : RefAt m (fr.addr p.root p.pf) l0) (ht : refTarget r0.addr p.qf = .ok t) {l : Nat}
+    (hc : ChainOK env fr ext m W l) :
+    ∀ d ∈ chainOf m l, (revoke m (some l0) t w).loans d = m.loans d := by
+  apply spare_of_revokes
+  intro j hj rj hrj
+  cases hrv : revokes m (some l0) t w j rj
+  · rfl
+  · exfalso
+    have hvl : validLoan m l = true := List.all_eq_true.mpr fun d hd => by
+      obtain ⟨rd, hrd, ha, -⟩ := hc d hd; simp [loanActive, hrd, ha]
+    have htin : ∀ b, t.overlap b = true → r0.addr.overlap b = true :=
+      fun b hb => (refTarget_within ht).overlap hb
+    obtain ⟨e, re, he, hre, hpe, hk0, hov, hwe⟩ := revokes_via_edge hm.loans h0 hv0 hw0 htin hvl hj hrj hrv
+    obtain ⟨re', hre', -, -, hpin⟩ := hc e he
+    rw [hre] at hre'; cases hre'
+    obtain ⟨L, hL, hpw⟩ := hpin l0 r0 hpe h0 hk0 _ hpos
+    have hpr : p.root < fr.la.length := by rw [hm.la_len]; exact hp
+    cases L with
+    | site n =>
+      obtain ⟨si, hsi, hd, hroot, hposeq, hkind, hrt⟩ := hpw
+      have hsr : si.place.root < fr.la.length := by rw [hm.la_len]; exact hroot
+      have heq : si.place.root = p.root ∧ si.place.pf = p.pf := by
+        have h1 := congrArg Addr.aid hposeq
+        have h2 := congrArg Addr.fld hposeq
+        rw [addr_aid hpr, addr_aid hsr] at h1
+        exact ⟨((List.Nodup.getElem_inj hm.la_nodup).mp h1).symm, by simpa [Frame.addr] using h2.symm⟩
+      have hlo := hW n hL
+      simp only [loanOK, hsi, Bool.not_eq_true'] at hlo
+      have hq := refTarget_ovl ht hrt hov
+      simp only [conflicts, hpd, hd, heq.1, heq.2, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
+        beq_self_eq_true, hq, Bool.true_and] at hlo
+      simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, beq_eq_false_iff_ne] at hlo
+      obtain ⟨hr, hkm⟩ := hlo
+      exact hkm (hkind.symm.trans (hwe (hw hr)))
+    | sym i =>
+      obtain ⟨-, hn⟩ := hpw
+      exact hn (by rw [addr_aid hpr]; exact List.getElem_mem hpr)
+
 end Borrowck.Proof

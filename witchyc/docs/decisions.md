@@ -5357,3 +5357,22 @@ through a valid loan ends only valid loans strictly below that loan
 owner's accesses to its root, and accesses through one of its ancestors, which is what a
 pin records. No checker rule, semantics rule or theorem statement changed, and the
 fragment is unchanged at 40 of 60.
+
+## The reborrow invariant: chains, pins and in-flight references (2026-12-10)
+
+The proof's typing of a reference moves from "its loan is a root" to "its loan's chain is
+in force". The design is fixed and its lemmas are proved; the switch itself is not yet made,
+so the fragment is unchanged at 40 of 60. A reference's loan has a chain of ancestors.
+Each element is active, is covered by a member of the reference's loan set that witnesses a
+place containing the element's target with a kind no weaker, and is pinned wherever its
+`&mut` parent is held in a cell. A pin is a deref site of the running frame whose holder is
+that cell, or for a caller's loan, the caller's own pin (`Ext.pin`). The reference's top
+loan keeps a witness for its own place and pointee, possibly a field of the witnessed place
+(`SubAt`). Deref sites never act as witnesses, only as pins. That keeps `SiteWit` as it is
+and lets a moved or overwritten holder end its sites' pins without touching anyone's
+witnesses. Two consequences follow for the invariant. The memory records which cell holds
+each `&mut` loan, and only one does (`RefInv`). A value in flight that carries `&mut` loans
+must not be the parent of an edge in a chain some local or caller holds (`Unpinned`), so
+storing it cannot leave a chain element unpinned. The checker already gives both: moving
+a holder conflicts with its deref sites, and the kill rule drops deref sites when the
+holder is overwritten. The analysis found no checker rule to change.

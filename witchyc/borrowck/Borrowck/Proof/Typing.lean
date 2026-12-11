@@ -1,4 +1,4 @@
-import Borrowck.Proof.Mem
+import Borrowck.Proof.Chain
 
 /-! Typing of values: monotonicity, loans that survive, places, and transfer between types. -/
 set_option linter.unusedSimpArgs false

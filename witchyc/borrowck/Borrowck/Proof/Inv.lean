@@ -95,6 +95,65 @@ structure LoanTree (m : Mem) : Prop where
     validLoan m j = true → ri.addr.overlap rj.addr = true → (ri.kind = .mut ∨ rj.kind = .mut) →
     i ∈ chainOf m j ∨ j ∈ chainOf m i
 
+/-! Reborrows: loans taken through a reference, and what keeps them in force. -/
+
+/-- The live cell at `pos` holds a reference under loan `l`. -/
+def RefAt (m : Mem) (pos : Addr) (l : Nat) : Prop :=
+  isLive m pos.aid = true ∧ ∃ a, cellAt m pos = some (.lf (.ref a l))
+
+/-- Site `n` reborrows through the reference held at `pos`: it is a place behind that
+reference, of the kind of the loan `rd` taken through `rp`, at `rd`'s address. -/
+def PinSite (env : Env) (fr : Frame) (n : Nat) (rp rd : LoanR) (pos : Addr) : Prop :=
+  ∃ si, env.site n = some si ∧ si.place.deref = true ∧ si.place.root < env.N ∧
+    pos = fr.addr si.place.root si.place.pf ∧ rd.kind = si.kind ∧
+    refTarget rp.addr si.place.qf = .ok rd.addr
+
+/-- A member of a loan set pins the loan `rd`, taken through `rp`, at the holder `pos`: a
+reborrow site of this frame, or a caller's pin on a cell outside this frame. -/
+def PinW (env : Env) (fr : Frame) (ext : Ext) : Loan → LoanR → LoanR → Addr → Prop
+  | .site n, rp, rd, pos => PinSite env fr n rp rd pos
+  | .sym i, rp, rd, pos => ext.pin i rp rd pos ∧ pos.aid ∉ fr.la
+
+/-- The loan `rd` lies inside a place a member of `W` witnesses, with a kind no stronger. -/
+def CovW (env : Env) (fr : Frame) (ext : Ext) (W : Loan → Prop) (rd : LoanR) : Prop :=
+  ∃ L k a pt, W L ∧ Wit env fr ext L k a pt ∧ Within rd.addr a ∧ (rd.kind = .mut → k = .mut)
+
+/-- Every cell holding the `&mut` parent of `rd` is pinned by a member of `W`. -/
+def PinOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (W : Loan → Prop) (rd : LoanR) : Prop :=
+  ∀ p rp, rd.parent = some p → m.loans p = some rp → rp.kind = .mut →
+    ∀ pos, RefAt m pos p → ∃ L, W L ∧ PinW env fr ext L rp rd pos
+
+/-- One loan of a chain a value holds: active, witnessed and pinned by members of `W`. -/
+def ElOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (W : Loan → Prop) (d : Nat) : Prop :=
+  ∃ rd, m.loans d = some rd ∧ rd.active = true ∧ CovW env fr ext W rd ∧ PinOK env fr ext m W rd
+
+/-- Every loan of `l`'s chain is in force for `W`. -/
+def ChainOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (W : Loan → Prop) (l : Nat) : Prop :=
+  ∀ d ∈ chainOf m l, ElOK env fr ext m W d
+
+/-- `a` with pointee `pt` is the place `a'` with pointee `pt'`, or a field of it. -/
+def SubAt (adts : List AdtDecl) (a' : Addr) (pt' : Pointee) (a : Addr) (pt : Pointee) : Prop :=
+  (a = a' ∧ pt = pt') ∨ (a'.fld = none ∧ ∃ j f, a = { a' with fld := some j } ∧
+    pt'.toTy.field adts j = some f ∧ (Ty.leaf f).toPointee = some pt)
+
+/-- The loans of the references in a value. -/
+def _root_.Borrowck.Sem.Val.loans : Val → List Nat
+  | .lf (.ref _ l) => [l]
+  | .con _ fs => fs.filterMap fun | .ref _ l => some l | _ => none
+  | _ => []
+
+/-- A mutable loan. -/
+def MutL (m : Mem) (p : Nat) : Prop := ∃ r, m.loans p = some r ∧ r.kind = .mut
+
+/-- Each mutable loan is held by at most one cell, and a held loan exists. -/
+structure RefInv (m : Mem) : Prop where
+  ex : ∀ pos l, RefAt m pos l → ∃ r, m.loans l = some r
+  uniq : ∀ pos pos' l, RefAt m pos l → RefAt m pos' l → MutL m l → pos = pos'
+
+/-- No loan of the chains of `C` was taken through `p`. -/
+def NoEdge (m : Mem) (C : Nat → Prop) (p : Nat) : Prop :=
+  ∀ l, C l → ∀ e ∈ chainOf m l, ∀ re, m.loans e = some re → re.parent ≠ some p
+
 /-- Memory facts that do not mention the checker's state. -/
 structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
   la_len : fr.la.length = env.N

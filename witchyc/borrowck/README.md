@@ -160,7 +160,17 @@ running frame and one for each suspended frame:
   access spares are stated for root loans, and a reference's typing records that its loan
   is one. Reborrows will replace those with valid, pinned chains. Two facts for them are
   proved already: an access by the owner that spares a valid chain's root spares the
-  chain, and an access through a valid loan ends only valid loans below it.
+  chain, and an access through a valid loan ends only valid loans below it. The pieces of
+  the chain invariant are proved too, ahead of the switch to it. `Inv.lean` defines a cell
+  holding a reference (`RefAt`), a pin (`PinSite`, `PinW`), a chain element in force
+  (`ElOK`: active, covered by a witness of no weaker kind, pinned wherever its `&mut`
+  parent is held) and the uniqueness of the cell holding a `&mut` loan (`RefInv`).
+  `Chain.lean` proves that an access through a valid loan ends a chain element only at an
+  edge out of that loan (`revokes_via_edge`) and that a chain held on other storage is
+  spared (`KChain`). The end of `Access.lean` proves that an access the checker allows
+  spares every chain its loan sets cover: by the owner (`spare_owner`, `spare_holder`), and
+  through a reference, where the element it would end is pinned by a reborrow site whose
+  holder the access conflicts with (`spare_deref`).
 - The frames' storage is disjoint, and a symbolic loan stands for a site of a frame below.
 - The token table (`TokInv`) is physical: it speaks of the cells of every frame's storage,
   not of the checker's states. A token in a cell is in the table, appears once in its

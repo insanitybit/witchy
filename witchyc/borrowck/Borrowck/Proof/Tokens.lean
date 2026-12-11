@@ -1,4 +1,4 @@
-import Borrowck.Proof.Cells
+import Borrowck.Proof.Refs
 
 /-! The token invariant across the memory operations that do not touch the token table. -/
 set_option linter.unusedSimpArgs false
