@@ -1,0 +1,1 @@
+`inside` is kept past this `yield` and borrows `kept`, which the generator holds itself

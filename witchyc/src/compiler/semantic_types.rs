@@ -226,6 +226,7 @@ impl Types {
         let mut types = Self {
             pointer_width: program.pointer_width,
             text_literals: program.text_literals.iter().map(|text| text.as_str().into()).collect(),
+            generators: program.generators.iter().map(|(name, _)| name.clone()).collect(),
             ..Self::default()
         };
         // The types whose own `discard` does more than take the value apart and discard its
@@ -999,6 +1000,9 @@ impl Types {
         }
         true
     }
+    /// A generator's slotted local that holds references: an `Option` of a copy that lends
+    /// only shared references.
+    fn kept_copy(&self, t: Ty) -> bool { matches!(t, Ty::Sum(_)) && self.properties(t).copy && !self.lends_unique(t) }
     pub fn lends_unique(&self, t: Ty) -> bool {
         match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
         if let Some(answer) = self.recalled(t, Walk::Unique) { return answer; }
@@ -1162,7 +1166,8 @@ impl Types {
         if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends(f.ty))) {
             return Err(error("stored values cannot contain references, including inside nested sums: an array or a tuple holds no reference yet (a Vec or a record does)"));
         }
-        if self.aggregates.iter().skip(aggregates).any(|a| matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| invalid_field(&f.ty)))
+        if self.aggregates.iter().skip(aggregates).any(|a| matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| invalid_field(&f.ty)
+                && !(matches!(&a.kind, Kind::Record(name) if self.generators.contains(name.as_str())) && !pointee(&f.ty) && self.kept_copy(f.ty))))
             || self.sums.iter().skip(sums).any(|s| s.arms.iter().any(pointee)) {
             return Err(error("stored values cannot contain references, including inside nested sums"));
         }
@@ -1484,7 +1489,11 @@ impl Types {
         }
         // A sum that holds a reference lives in a local, where matching it keeps its loans:
         // said here, where the type is written, for a type parameter too.
-        if fields.iter().any(|f| matches!(f.ty, Ty::Sum(_)) && self.lends(f.ty)) {
+        // A generator's record keeps a local that holds shared references between steps in an
+        // `Option` it reads by copy (docs/wasm-generators.md): the field is no owner and lends
+        // no `&mut`, and the record has the one lifetime its references are checked against.
+        let generator=self.generators.contains(&self.definitions[id].name);
+        if fields.iter().any(|f| matches!(f.ty, Ty::Sum(_)) && self.lends(f.ty) && !(generator && self.kept_copy(f.ty))) {
             return Err(error("a record field is no `Option` or `Result` (a sum) that holds a reference: stored values cannot contain references, including inside nested sums"));
         }
         let recursive=self.aggregates[found].recursive;

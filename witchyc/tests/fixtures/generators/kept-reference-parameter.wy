@@ -1,0 +1,37 @@
+// A reference into what a `&` parameter points at is kept past a `yield`: the caller's rows
+// stay lent while the generator is in use, so it points at the same row at the next step.
+// An `Option` of one is kept too.
+import console
+import vec
+
+gen fn twice<'a>(rows: &'a Vec<Vec<U64>>) -> U64:
+    for row in rows:
+        let kept: &'a Vec<U64> = row
+        yield kept.len()
+        yield kept.len() + 100
+
+gen fn maybe<'a>(rows: &'a Vec<Vec<U64>>) -> U64:
+    for row in rows:
+        let found: Option<&'a Vec<U64>> = Some(row)
+        yield 1
+        match found:
+            Some(r):
+                yield r.len()
+            None:
+                yield 0
+
+fn row(allocator: &Allocator, size: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..size:
+        let _ = items.push_mut(allocator, i)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    let _ = rows.push_mut(&allocator, row(&allocator, 2))
+    let _ = rows.push_mut(&allocator, row(&allocator, 5))
+    for n in twice(&rows):
+        console.print_int(n)
+    for n in maybe(&rows):
+        console.print_int(n)
+    rows.discard()

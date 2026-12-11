@@ -26,3 +26,13 @@ pub gen fn filter_owned<T: Any + Discard, I: Any + Iterator<Item = T>, F: Any + 
             item.discard()
             continue
         yield item
+
+// Each item of each container the source gives, in order (a `Vec`, a `Deque`, anything that
+// implements `Walk`): a reference into the container, which the source lends for as long as
+// the generator is in use. The container being walked is kept between steps
+// (docs/wasm-generators.md).
+pub gen fn flatten<'a, T: Any, C: Any + Walk<Item = T>, I: Any + Iterator<Item = &'a C>>(rows: I) -> &'a T:
+    for row in rows:
+        let walked: &'a C = row
+        for item in walked:
+            yield item

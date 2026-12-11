@@ -842,6 +842,9 @@ impl Checker<'_> {
                     }
                     self.local_names.insert(local.id, name.clone()); if self.at.start > 0 { self.bound_at.insert(name.clone(), self.at.start); } self.scope.insert(name.clone(), local);
                 }
+                // A deferred generator's body as written (check/generators.rs).
+                a::Statement::Yield { name, .. } if name.starts_with(crate::parser::generator::MARK) => self.generator_place(name)?,
+                a::Statement::Yield { name, value } if name.starts_with(crate::parser::generator::STEP) => out.extend(self.generator_step(name, value)?),
                 a::Statement::Yield { name, value } => {
                     let at = self.yields.iter().rposition(|choice| choice.0 == *name).expect("a yield inside its choice");
                     let span = Some((value.span.start, value.span.end));

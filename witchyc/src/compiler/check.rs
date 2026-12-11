@@ -24,6 +24,7 @@ mod places;
 mod patterns;
 mod statements;
 mod standing;
+pub(super) mod generators;
 
 use super::logical_body::*;
 use super::{logical_place::{Place, Projection}, flow::Flow};

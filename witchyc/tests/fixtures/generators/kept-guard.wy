@@ -1,0 +1,54 @@
+// What `let Some(v) = o else` binds is kept past a `yield`: its type is the typed `o`'s.
+import console
+import vec
+import option
+import iter
+
+type Pile:
+    rows: Vec<Vec<U64>>
+
+impl Iterator for Pile:
+    type Item = Vec<U64>
+    fn next(self: &mut Pile) -> Option<Vec<U64>>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Pile:
+    fn discard(self: Pile):
+        let Pile(rows) = self
+        rows.discard()
+
+fn mk(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..n:
+        let _ = items.push_mut(allocator, base + i)
+    return items
+
+fn pile(allocator: &Allocator, count: U64, size: U64) -> Pile:
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    for i in 0..count:
+        let _ = rows.push_mut(allocator, mk(allocator, size, i * 100))
+    return Pile(rows)
+
+fn sum(v: &Vec<U64>) -> U64:
+    let mut t: U64 = 0
+    for x in v:
+        t += *x
+    return t
+
+fn c() -> U64:
+    return 999
+
+gen fn g(n: U64) -> U64:
+    let o: Option<U64> = Some(n + 5)
+    let Some(v) = o else None:
+        return
+    yield v
+    yield v + 1
+
+fn main(console: Console<Write>, allocator: Allocator):
+    for x in g(10):
+        console.print_int(x)

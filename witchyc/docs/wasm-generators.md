@@ -21,9 +21,10 @@ loop that yields, a value kept between steps, `return` to stop, and stepping by 
 
 ## What it is
 
-The parser turns a `gen fn` into ordinary declarations before anything is checked
-(src/parser/generator.rs; design in docs/design-generators.md), so the checker, the proof
-models and the code generator see nothing new:
+The parser turns a `gen fn` into ordinary declarations (src/parser/generator.rs; design in
+docs/design-generators.md), so the checker, the proof models and the code generator see
+nothing new. One that keeps a value other than a number or a Bool between steps is turned
+into them after its body is checked ([below](#locals-kept-between-steps)). What it makes:
 
 - a sealed record named after the function (`squares` makes `Squares`), holding the
   arguments, the locals and the step it stopped at;
@@ -49,7 +50,9 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
 
 ## What a `gen fn` takes
 
-- Locals are numbers (F64 included: `f64/generator.wy`) or Bools. Yielded values are any
+- Locals are any values: numbers (F64 included: `f64/generator.wy`) and Bools, and owners,
+  records, arrays and references kept between steps as
+  [below](#locals-kept-between-steps). Yielded values are any
   values: numbers, records (`generators/yield-record.wy`), and references or values that
   hold one (below). A `gen fn` may be generic, and a generator
   method of a generic impl takes the impl's type parameters: the record is generic over them
@@ -71,15 +74,19 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   (`source: I`) implements `Discard` when those types do (`I: Discard`), so generic code
   that takes `I: Any + Discard + Iterator` takes it (`iterators/adapter-owning.wy`). One
   that holds an owner of a written type (`items: Vec<U64>`) does not: in generic code step
-  it by `next()` and end it with `finish()`. An owner *local* kept across a `yield` is refused with
-  that advice: which owners are initialized at each `yield` is a flow fact, known only after
-  checking, and this rewrite runs before; the typed state-machine lowering of
-  docs/design-async.md (step 7) is where it belongs.
+  it by `next()` and end it with `finish()`. Owner *locals* kept across a `yield` are below.
 - A local's type is written (`let mut n: U64 = 1`) unless its value shows it: a whole number is a
   U64, a decimal an F64, a comparison a Bool, a parameter or earlier local its own type, and
   arithmetic the type of an operand that shows one, and a plain function's call its signature's
-  result type (`generators/local-types.wy`, `closures/captures-calls.wy`); a generic call's
-  result is written out. A name is used once.
+  result type (`generators/local-types.wy`, `closures/captures-calls.wy`), and a `gen fn`'s
+  call the generator it makes (`let mut inner = items(v)`); a generic call's
+  result is written out. A name is used once. What `let Pair(a, b) = p`, `let Some(v) = o
+  else`, `let (a, b) = t` and a value `if` or `match` bind is kept past a `yield` when its
+  type is shown: by the record's declaration (a record of the generator's own file, not
+  generic), by the type of the local or parameter taken apart, or as written (`let Some(v):
+  U64 = found(n) else`, `let v: U64 = if`); otherwise it is refused with what to write
+  (`generators/kept-opened.wy`, `kept-guard.wy`, `kept-chosen.wy`, `kept-typed-binding.wy`,
+  `kept-untyped-binding.refused.wy`).
 - A `yield` sits in the body, in `while` loops, in counted `for i in a..b` loops (the
   counter and the end are kept between steps; the end is read once and `continue` still
   moves the counter on: `generators/counted.wy`), in `if` branches, and in `match`
@@ -95,6 +102,47 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   (`generators/filter.wy`, `filter-field.wy`). One inside a `let ... else`
   or a value `match` is refused with what to write instead.
 - No contracts.
+
+
+## Locals kept between steps
+
+A local that is not a number or a Bool (`let kept: Vec<U64> = row`, `let p: Pair`, `let
+walked: &'a Vec<T> = row`) is kept between steps where the checked body holds it. Which
+owners hold a value at each `yield` is a flow fact, so such a generator is lowered in two
+passes (OWNERSHIP-DESIGN §8, case 2; src/compiler/mod.rs, `lower_generators`):
+
+1. The body as written is checked as a function of its own (`generator::shadow`): the
+   generator's record by `&mut`, each owned parameter by `&`, and a value of the item's type
+   for each `yield`. Each place a step may begin is marked, and the checker notes there each
+   local in scope and whether an owner is held on every path, on none, or on some
+   (src/compiler/check/generators.rs).
+2. The generator is cut into steps again with those facts. Each local kept has a field of
+   type `Option<T>` in the record. A step that begins where an owner is held takes it out of
+   its field (`memory.exchange` with `None`), and every way out of the step to one that
+   begins with it held puts it back; a copy is read out and written back. Where the
+   generator stops, each field holds exactly the owners the body holds there, so a generator
+   dropped between steps (`discard`, the end of a `for`, `finish`) disposes of exactly those
+   (`generators/kept-owner.wy`, `kept-owner-branches.wy`: stopped after each number of
+   steps in a heap that holds only a few rows, the heap is whole each time).
+
+A reference kept past a `yield` may point where the generator's `&` parameters point, or
+into an item a source gave that borrows from its caller: the caller's value stays lent while
+the generator is in use (`generators/kept-reference-parameter.wy`; `flatten` in `import iter`,
+`iterators/flatten.wy`). One that points into what the generator holds itself, an owner local
+or an owned parameter, is refused: the generator moves between steps, and the reference
+would not move with it (`kept-self-reference.refused.wy`,
+`kept-owned-parameter-reference.refused.wy`; OWNERSHIP-DESIGN §8 case 2 lifts this). Not yet:
+an owner that holds a reference too (`Tagged<'a>` with a `Vec` and a `&str`), kept past a
+`yield` (`kept-owner-reference.refused.wy`): keep the owner and the reference in two locals;
+an owner moved away on some paths to a `yield` and kept on others, which the checker's own
+disposal at the join leaves no way to write. A generator that keeps no such local is lowered
+as before, in one pass, and a library's that nothing names, in the program or in the body of
+another generator that is lowered so, keeps a stand-in that is never called, so a program
+that does not use one pays nothing for it (`generators/library-inside-deferred.wy`).
+
+What the lowering writes names no binding of the program's: the record's field for where it
+stopped and the module of `memory.exchange` have names no source spells, so a parameter or a
+local may be called `state` or `memory` (`generators/state-*.wy`, `memory-parameter.wy`).
 
 ## A sequence or a function as an argument
 
@@ -212,8 +260,11 @@ gen fn even_fibonacci(limit: U64) -> U64:
 ```
 
 The inner generator is bound to a name first (`let mut numbers = ...`); the two functions may be
-declared in either order. One that holds a reference (`gen fn items(v: &Vec<U64>)`)
-is not a record of numbers and is refused as a local (`tests/fixtures/generators/compose*`).
+declared in either order. One that is not a record of numbers, because it holds a reference
+(`gen fn items(v: &Vec<U64>)`) or keeps a local that is not a number, is a local of the outer
+like any other value that is not a number, kept between steps as
+[above](#locals-kept-between-steps) (`generators/compose-reference.wy`,
+`kept-generator-owner.wy`, `kept-generator-text.wy`, `kept-generator-finished.wy`).
 
 ## A `for` over a generator
 

@@ -11,7 +11,7 @@ const RANGE_INCLUSIVE: &str = "RangeInclusive";
 const OPTION: &str = "Option";
 
 mod constant;
-mod generator;
+pub(crate) mod generator;
 mod private_types;
 mod grants;
 mod closure;
@@ -45,7 +45,7 @@ fn written_type(text: &str) -> Result<Parser, Diagnostic> {
     // Its lifetimes were declared where the source wrote it (a bound naming the function's
     // `'a`, review of stage 3 `l1`).
     let lifetime_scope: Vec<String> = tokens.iter().filter_map(|t| match &t.kind { Kind::Lifetime(l) => Some(l.clone()), _ => None }).collect();
-    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope, self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() })
+    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope, self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() })
 }
 
 /// A bound written as text: its trait, the trait's arguments, and the associated types it binds
@@ -155,6 +155,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         recipes: Default::default(),
         formats: 0,
         shapes: Default::default(),
+        deferred: Vec::new(),
         indent: 0,
         closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(),
         view: Vec::new(),
@@ -333,7 +334,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         for token in &mut tokens {
             if let Kind::Name(name) = &mut token.kind { if matches!(name.as_str(), "validated_utf8_view" | "static_utf8_literal" | "str_from_bytes" | "str_from_bytes_step") { name.insert(0, '#'); } }
         }
-        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
+        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() };
         while !written.at(&Kind::End) {
             // The language's own `Text` methods are for every module.
             let mut declaration = written.declaration()?;
@@ -520,7 +521,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     if let Some(saved) = pending {
         PARSER_CHECKPOINT.with_borrow_mut(|slot| *slot = Some(saved));
     }
-    let program = Program { pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new() };
+    let program = Program { pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
     #[cfg(test)]
     if reused {
         let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, false)?;
@@ -640,6 +641,8 @@ struct Parser {
     /// The anonymous record shapes written (a tuple's positions, a `.{...}`'s labels, in the
     /// order a type keeps them): each takes `Discard` from an impl the compiler writes.
     shapes: std::collections::BTreeSet<Vec<String>>,
+    /// The `gen fn`s lowered after their bodies are checked (`Program::deferred_generators`).
+    deferred: Vec<DeferredGenerator>,
 }
 
 impl Parser {
@@ -651,7 +654,7 @@ impl Parser {
     }
     /// A parser over tokens the compiler wrote itself (text literals, grants.rs).
     fn written(tokens: Vec<Token>, modules: &[usize]) -> Parser {
-        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() }
+        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() }
     }
 }
 
@@ -1264,7 +1267,9 @@ impl Parser {
             // One that adapts another sequence (`map`, `filter`): its loop is written around
             // the source's (`Program::inline_generators`, under `name#adapter`).
             if crate::compiler::inline_generator::adapter(&function).is_some() { self.inline_generators.entry(format!("{}{}", function.name, crate::compiler::inline_generator::ADAPTER)).or_default().push(function.clone()); }
-            let (record, constructor, methods) = generator::desugar(function, at.clone(), made.clone(), &self.results)?;
+            let written = function.clone();
+            let generator::Desugared { record, constructor, impls: methods, deferred } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
+            if deferred { self.deferred.push(DeferredGenerator { function: written, at: at.clone(), record: made.clone(), results: self.results.clone(), method: None, first_mark: 0 }); }
             self.generators.push((made.clone(), at.clone()));
             self.declared.insert(made, (home, at, false));
             if !public { if let Declaration::Record { name, module, .. } = &record { self.private.insert(name.clone(), *module); } }
@@ -1427,7 +1432,9 @@ impl Parser {
                     function.any = any.iter().cloned().chain(own.1.iter().cloned()).collect();
                     function.bounds = bounds.iter().cloned().chain(own.2.iter().cloned()).collect();
                     if own.0.is_empty() && generics.is_empty() && generator::inlinable(&function) { self.inline_generators.entry(format!("{owner}.{}", function.name)).or_default().push(function.clone()); }
-                    let (record, mut constructor, state_methods) = generator::desugar(function, at.clone(), made.clone(), &self.results)?;
+                    let written = function.clone();
+                    let generator::Desugared { record, mut constructor, impls: state_methods, deferred } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
+                    if deferred { self.deferred.push(DeferredGenerator { function: written, at: at.clone(), record: made.clone(), results: self.results.clone(), method: Some(own.clone()), first_mark: 0 }); }
                     (constructor.generics, constructor.any, constructor.bounds) = own;
                     for (name, _) in constructor.parameters.iter_mut() { if name == HELD { *name = "self".into(); } }
                     for statement in constructor.body.iter_mut() { statement.visit_exprs_mut(&mut |e| { rename(e, HELD, "self"); true }); }
@@ -2670,10 +2677,56 @@ fn guarded(value: &Expr, arms: &[(MatchArm, Option<Expr>)]) -> Result<Statement,
     Ok(Statement::Match { value: value.clone(), arms: out })
 }
 
+/// `results` under this and a `gen fn`'s name (not generic, not a method): the type of the
+/// generator a call of it makes.
+pub(crate) const MADE: &str = "#made ";
+/// What a `gen fn` whose parameters are numbers binds with `let`, from the tokens after its
+/// parameters: the type names written (`let n: U64`) and the functions called where none is
+/// (`let it = inner(k)`). `None` where a `let` binds anything else: a pattern, or a type that is
+/// not one name. Its locals are numbers when each type is a number or another such generator's,
+/// and each function called is not a `gen fn` or another such one (`results`, to a fixed point).
+fn numbers_only(tokens: &[Token], close: usize) -> Option<(Vec<String>, Vec<String>)> {
+    let name_at = |i: usize| match tokens.get(i).map(|t| &t.kind) { Some(Kind::Name(n)) => Some(n.as_str()), _ => None };
+    let symbol_at = |i: usize, s: &str| matches!(tokens.get(i).map(|t| &t.kind), Some(Kind::Symbol(x)) if *x == s);
+    // The body: the block after the signature's `:`.
+    let mut at = close + 1;
+    while at < tokens.len() && !matches!(tokens[at].kind, Kind::Indent) {
+        if matches!(tokens[at].kind, Kind::Dedent | Kind::End) { return Some((Vec::new(), Vec::new())); }
+        at += 1;
+    }
+    let (mut types, mut calls) = (Vec::new(), Vec::new());
+    let mut depth = 0usize;
+    while at < tokens.len() {
+        match &tokens[at].kind {
+            Kind::Indent => depth += 1,
+            Kind::Dedent => { depth -= 1; if depth == 0 { break; } }
+            Kind::End => break,
+            Kind::Name(word) if word == "let" => {
+                let mut j = at + 1;
+                if name_at(j) == Some("mut") && name_at(j + 1).is_some() { j += 1; }
+                name_at(j)?;
+                if symbol_at(j + 1, ":") {
+                    let ty = name_at(j + 2)?;
+                    if !(symbol_at(j + 3, "=") || matches!(tokens.get(j + 3).map(|t| &t.kind), Some(Kind::Newline))) { return None; }
+                    types.push(ty.to_string());
+                } else if symbol_at(j + 1, "=") {
+                    if let Some(called) = name_at(j + 2) && symbol_at(j + 3, "(") { calls.push(called.to_string()); }
+                } else { return None; }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    Some((types, calls))
+}
+
 /// `fn name(...) -> Type:` at the start of a line, without type parameters: the result type, read
 /// from the tokens before anything is parsed, so a function declared later is known too.
 fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<String, Option<Type>> {
     let mut found: std::collections::BTreeMap<String, Option<Type>> = Default::default();
+    // `gen fn`s whose parameters are numbers, with what their locals name (`numbers_only`).
+    let mut candidates: Vec<(String, (Vec<String>, Vec<String>))> = Vec::new();
+    let mut gen_fns = std::collections::BTreeSet::new();
     for at in 0..tokens.len() {
         if !matches!(&tokens[at].kind, Kind::Name(n) if n == "fn") { continue; }
         if at > 0 && !matches!(tokens[at - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent) && !matches!(&tokens[at - 1].kind, Kind::Name(n) if matches!(n.as_str(), "pub" | "pure" | "nopanic" | "gen")) { continue; }
@@ -2704,6 +2757,7 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
         // generator, a record of numbers (its locals are numbers too), whose type is named for it.
         // Such a generator may be a local of another `gen fn` (generator.rs `collect`).
         if at > 0 && matches!(&tokens[at - 1].kind, Kind::Name(g) if g == "gen") && !is_method {
+            gen_fns.insert(name.clone());
             let mut numbers = true;
             let mut index = at + 3;
             while index < close {
@@ -2715,6 +2769,18 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
                 if !shaped { numbers = false; break; }
                 index += 4;
             }
+            // Any such `gen fn` makes its generator, stepped by `next` where a local of another
+            // holds it (generator.rs `containers`), under a key no source can spell.
+            if !generator::built_in(&generator::type_name(name)) {
+                let made = Type::Named(generator::type_name(name), Vec::new());
+                match found.get(&format!("{MADE}{name}")) { Some(_) => { found.insert(format!("{MADE}{name}"), None); } None => { found.insert(format!("{MADE}{name}"), Some(made)); } }
+            }
+            // Its locals are numbers too, or generators of numbers: with any other, it is lowered
+            // once its body is checked and its record holds more than numbers (review of the
+            // lowering: a local of another `gen fn` that held one was copied as numbers).
+            let locals = if numbers { numbers_only(tokens, close) } else { None };
+            if numbers && locals.is_none() { numbers = false; }
+            if let Some(locals) = locals { candidates.push((name.clone(), locals)); }
             if numbers && !generator::built_in(&generator::type_name(name)) {
                 let made = Type::Named(generator::type_name(name), Vec::new());
                 match found.get(name) { Some(_) => { found.insert(name.clone(), None); } None => { found.insert(name.clone(), Some(made)); } }
@@ -2735,6 +2801,26 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
             })
         } else { None };
         for name in keys { match found.get(&name) { Some(_) => { found.insert(name, None); } None => { found.insert(name, ty.clone()); } } }
+    }
+    // A generator of numbers whose locals are not all numbers, or hold a generator that is not
+    // one, is not one either; to a fixed point.
+    let number = |t: &str| matches!(t, "U8" | "U16" | "U32" | "U64" | "Usize" | "I64" | "F64" | "Bool");
+    loop {
+        let kept: std::collections::BTreeSet<String> = candidates.iter().map(|(n, _)| n.clone()).collect();
+        let made: std::collections::BTreeSet<String> = kept.iter().map(|n| generator::type_name(n)).collect();
+        let before = candidates.len();
+        candidates.retain(|(_, (types, calls))| types.iter().all(|t| number(t) || made.contains(t)) && calls.iter().all(|c| !gen_fns.contains(c) || kept.contains(c)));
+        if candidates.len() == before { break; }
+    }
+    let kept: std::collections::BTreeSet<String> = candidates.into_iter().map(|(n, _)| n).collect();
+    let dropped: Vec<String> = found.iter().filter_map(|(key, value)| {
+        let made = key.strip_prefix("#generator ")?;
+        match value { Some(Type::Named(function, _)) if !kept.contains(function) => Some(made.to_string()), _ => None }
+    }).collect();
+    for made in dropped {
+        if let Some(Some(Type::Named(function, _))) = found.remove(&format!("#generator {made}")) && found.get(&function).is_some_and(|t| t.as_ref().is_some_and(|t| matches!(t, Type::Named(n, a) if *n == made && a.is_empty()))) {
+            found.remove(&function);
+        }
     }
     found
 }

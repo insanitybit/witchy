@@ -1,0 +1,22 @@
+// A generator that holds a reference is kept in a local of another generator past its
+// `yield`s: the outer body is checked as written, and what `inner` borrows is what `v` points
+// at, which the caller lends for as long as `doubled` is in use.
+import console
+import vec
+
+gen fn items(v: &Vec<U64>) -> U64:
+    for x in v:
+        yield *x
+
+gen fn doubled(v: &Vec<U64>) -> U64:
+    let mut inner = items(v)
+    for x in inner:
+        yield x * 2
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers: Vec<U64> = Vec.new()
+    for i in 1..4:
+        let _ = numbers.push_mut(&allocator, i * 10)
+    for n in doubled(&numbers):
+        console.print_int(n)
+    numbers.discard()

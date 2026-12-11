@@ -6277,6 +6277,97 @@ contracted `get_mut` whose clauses speak of the element.
 refused as the value on entry, written only in an `ensures` or a loop invariant, with the advice
 to copy the value into a `let`. In a `requires` the existing refusal stands.
 
+## Generator locals are lowered after their body is checked (2026-12-11)
+
+A `gen fn` was cut into steps by the parser, before checking, so a local kept between steps
+had to be a number or a Bool: which owners hold a value at each `yield` is a flow fact. Now a
+generator that keeps any other local is lowered in two passes (OWNERSHIP-DESIGN §8 case 2,
+the first half; docs/wasm-generators.md, "Locals kept between steps"). The parser writes a
+stand-in (the record of its parameters, a `next` that gives `None`) and keeps the function as
+written. `compiler::lower_generators` checks each one's body as a function of its own, with a
+marker before each statement, and the checker notes at each marker the locals in scope and
+whether each owner is held. The parser then cuts the body again; each local kept is a field
+`Option<T>`, taken out where a step begins with it held and put back on each way out to a step
+that begins with it held. Where a generator stops, its fields hold exactly the owners the body
+holds there, so its disposal is exact.
+
+- **Two checks, one truth.** The body as written is what is checked for loans and moves;
+  the lowered `next` is checked again, as before, and a refusal there is a bug in the
+  lowering. The kept fields are written only by the lowering, under names no program spells
+  (`gen#kept#x`), and the lowering's put-back of a copy that holds a reference is the one
+  write through `&mut` to a value that holds a reference that the second check lets by
+  (`assignments.rs`): the first check found that what it borrows is outside the generator,
+  which its caller lends for as long as the generator lives. A generator's record may for the
+  same reason hold a field `Option<&T>` (a sum of a copy that lends only `&`), which other
+  records may not. A generator's type is no longer known only after the declarations are
+  read: `Types::new` takes the generator names from the program, so a concrete record is read
+  with them.
+- **What stays refused.** A reference kept past a `yield` into an owner local or an owned
+  parameter, which moves with the generator (the second half of case 2). An owner that holds
+  a reference (`Tagged<'a>`) kept past a `yield`: its field would be an `Option` of a value
+  that holds a reference, which `memory.exchange` does not move; refused by name. An owner
+  moved on some paths to a step's start and not on others: the checker's own disposal at the
+  join makes it gone on every path, so this is not met in practice; it is refused if it is.
+- **Verdicts that changed.** `generators/owner-local.refused.wy` (an array local) and
+  `compose-record.refused.wy` (a record of numbers) were refused only for their locals'
+  types; both are kept now (`local-array.wy`, `compose-record.wy`). `flatten`, pending on
+  references kept between steps, is in `import iter`, over any `Walk` container (`iterators/flatten.wy`). Its items
+  borrow the generator, as `map`'s do, so two are not held at once: that is LIFETIMES-DESIGN
+  §5, not this.
+- **Cost.** A generator nothing names is not checked twice: a library's keeps its stand-in.
+  A program with no generator that keeps such a local is lowered and checked as before.
+
+## Generator lowering: what a review of it found (2026-12-11)
+
+An adversarial review of the two-pass generator lowering (the entry above) found two wrong
+results and a set of programs refused for the lowering's sake, not the program's.
+
+- **A library generator named only inside a deferred one.** `lower_generators` kept the
+  stand-in of a library generator that nothing named, and read only the declarations, where
+  a deferred generator's own body is already its stand-in: `flatten` called only inside such
+  a generator yielded nothing. The bodies as written of the generators being lowered are read
+  too, to a fixed point.
+- **Hygiene.** The lowering wrote `memory.exchange`, which a parameter `memory` of a type with
+  an `exchange` method took (the program trapped), and a field `state`, which a parameter or
+  local `state` duplicated. The module is named `gen#memory` (the checker takes it as
+  `memory.exchange` whatever is in scope) and the field `state#`; no source spells either.
+  `state#` sorts where `state` did, so the records of every generator keep their layout and
+  the code made is the same byte for byte. The program's names are not refused.
+- **A way out written twice.** A step whose statements already leave (`break` in a `match`
+  arm, written as a jump) had another jump appended, and each jump puts the kept owners back:
+  the second was a use of a moved value. Nothing is appended after statements that leave.
+- **Bindings that are not a typed `let`.** A local whose type is a name for a number (`type
+  Count = U64`) was slotted by the parser, which reads types as written, and skipped by the
+  checker, which sees a U64: the checker now notes numbers too, as copies. What `let Pair(a,
+  b) = p`, `let Some(v) = o else`, `let (a, b) = t` and a value `if` or `match` bind was a
+  local of the step that bound it, unknown in the next. When a later `yield` of the same list
+  is followed by a use, it is kept as a typed `let` is, with its type from the record's
+  declaration (passed to the lowering under a key no source spells), the typed value's type,
+  or the type written; with none, it is refused with what to write. A binding no later step
+  names stays the step's own, so those generators are lowered as before.
+- **A closure the generator holds, lent beside a kept owner.** `memory.exchange` lent each
+  place whole, so putting an owner back into `(*self).kept` conflicted with `&(*self).keep`,
+  a closure parameter in use. It now writes and lends each place by its field path, as an
+  assignment and `&mut place` do: a reference to another field of the same value stays in
+  use; one to the place itself, or to the whole value, still refuses it
+  (`exchange/beside.wy`, `lent-field.refused.wy`). Sound for the reason the assignment is:
+  the two fields are disjoint memory, and the place itself is checked as before.
+- **A generator whose parameters are numbers and whose locals are not.** It was taken for a
+  record of numbers (from the tokens, before parsing), and another generator kept it as
+  numbers. A `gen fn` is a generator of numbers only when each `let` of its body binds a
+  number or another such generator, to a fixed point; any `gen fn` not generic and not a
+  method shows its generator as a call's type (`#made`), so another keeps it as any local.
+  The stand-in record now holds a field for each slotted local whose type is written and
+  holds no reference, so a body checked beside it sees an owner where the lowered record will
+  hold one, not a copy.
+- **Verdicts that changed.** `generators/compose-reference.refused.wy` (a generator holding a
+  reference, kept as a local of another) is accepted and run (`compose-reference.wy`): what
+  it borrows is the outer generator's `&` parameter's, which the first check allows. Every
+  review witness is a run fixture (`generators/library-inside-deferred*.wy`,
+  `memory-parameter.wy`, `kept-owner-*.wy`, `kept-generator-*.wy`, `kept-alias*.wy`,
+  `kept-guard.wy`, `kept-opened*.wy`, `kept-closure-condition.wy`, `state-*.wy`), the heap
+  ones stopped after each number of steps in a small heap.
+
 ## Records that borrow their own field: `'self.field` and `StableDeref` (stage S1, 2026-12-11)
 
 **A field names a sibling's heap contents as `'self.field`, and nothing else is new syntax.**
