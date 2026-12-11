@@ -242,8 +242,11 @@ lifetime is invariant, so its base set is the argument's set (`instOK` makes the
 contributions equal), and the callee's `'i` witnesses exactly what the caller's set does.
 `CallPost` and a return hand the same back for the result (`ret_W`, `call_post`). That needs
 the return rule of the findings below (an invariant result position borrows its own
-lifetime), and, in the fragment, a lifetime behind `&mut` in the result behind `&mut` in a
-parameter too (`sigOK`), so that the caller instantiates it with the `&mut` argument's set.
+lifetime). The callee's loan `'i` witnesses what the caller instantiates `'i` with
+(`calleeExt`), so the caller's set for a returned position is the callee's own loan read in
+the caller's view, at any position. A returned value at `'a` may also borrow a lifetime that
+outlives `'a`; the caller's set for that lifetime is part of `'a`'s, because `upClosure` is
+transitive once every outlives bound names a lifetime parameter (`upClosure_trans`).
 
 **The proven fragment** (`inFragment`, a computable test):
 
@@ -270,8 +273,8 @@ parameter too (`sigOK`), so that the caller instantiates it with the `&mut` argu
 - **Borrows** name a place of a local or a place behind a reference a local holds (a
   reborrow, `&*r` or `&mut *r.f`).
 - **The started function** takes any parameter types of the fragment, given `CallPre`.
-- **Signatures.** A lifetime behind `&mut` in the result is behind `&mut` in a parameter
-  (`sigOK`).
+- **Signatures.** The parameter and result types are of these kinds, and every outlives
+  bound names a lifetime parameter (`sigOK`).
 
 Covered: calls and recursion, lifetime instantiation at covariant positions, the return
 check across frames, `'a: 'b`, references passed down several frames and written through
@@ -292,10 +295,8 @@ written through, and `init` and `take` through a `&mut pt`.
   outside the fragment (`wrOK`). The stored loan gains a holder inside another frame's
   local, which the pins of every chain through it must then name.
 
-63 of the corpus's 66 function bodies are in the fragment. Two read a reference through a
-reference (`reach_self` and `reach_self_shared` in `self-borrow.core`), and `widen`
-(`return-widen.core`, refused) has a result lifetime behind `&mut` that no parameter has
-behind `&mut`.
+64 of the corpus's 66 function bodies are in the fragment. The two left out read a reference
+through a reference (`reach_self` and `reach_self_shared` in `self-borrow.core`).
 
 ## Corpus
 

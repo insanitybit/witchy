@@ -674,6 +674,139 @@ theorem mem_upClosure_self (sig : Sig) (b : Nat) : b ∈ upClosure sig b := by
       · exact List.mem_append_left _ h
       · exact h
 
+/-- One round of `upClosure`. -/
+def upStep (os : List (Nat × Nat)) (acc : List Nat) : List Nat :=
+  os.foldl (fun acc (a, c) => if acc.contains c && !acc.contains a then acc ++ [a] else acc) acc
+
+/-- No lifetime outlives a member of `C` without being one. -/
+def UpClosed (os : List (Nat × Nat)) (C : List Nat) : Prop := ∀ p ∈ os, p.2 ∈ C → p.1 ∈ C
+
+theorem upStep_mem (os : List (Nat × Nat)) : ∀ (acc : List Nat), ∀ x ∈ acc, x ∈ upStep os acc := by
+  induction os with
+  | nil => intro acc x h; exact h
+  | cons p os ih =>
+    intro acc x h
+    simp only [upStep, List.foldl_cons] at ih ⊢
+    refine ih _ x ?_
+    split
+    · exact List.mem_append_left _ h
+    · exact h
+
+theorem upStep_sub {os0 : List (Nat × Nat)} {C : List Nat} (hC : UpClosed os0 C) :
+    ∀ (os : List (Nat × Nat)), (∀ p ∈ os, p ∈ os0) → ∀ (acc : List Nat), (∀ x ∈ acc, x ∈ C) →
+      ∀ x ∈ upStep os acc, x ∈ C := by
+  intro os
+  induction os with
+  | nil => intro _ acc h x hx; exact h x hx
+  | cons p os ih =>
+    intro hos acc h x hx
+    simp only [upStep, List.foldl_cons] at ih hx
+    refine ih (fun q hq => hos q (List.mem_cons_of_mem _ hq)) _ ?_ x hx
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, Bool.not_eq_true', List.contains_eq_mem,
+        decide_eq_true_eq] at hc
+      intro y hy
+      rcases List.mem_append.mp hy with hy | hy
+      · exact h y hy
+      · rw [List.mem_singleton.mp hy]; exact hC p (hos p List.mem_cons_self) (h _ hc.1)
+    · exact h
+
+theorem upStep_grow (os : List (Nat × Nat)) : ∀ (acc : List Nat),
+    acc.length ≤ (upStep os acc).length ∧
+    (acc.length < (upStep os acc).length ∨ UpClosed os acc) := by
+  induction os with
+  | nil => intro acc; exact ⟨Nat.le_refl _, Or.inr fun p hp => by cases hp⟩
+  | cons p os ih =>
+    intro acc
+    simp only [upStep, List.foldl_cons] at ih ⊢
+    split
+    · obtain ⟨h1, -⟩ := ih (acc ++ [p.1])
+      simp only [List.length_append, List.length_singleton] at h1
+      exact ⟨by omega, Or.inl (by omega)⟩
+    · rename_i hc
+      obtain ⟨h1, h2⟩ := ih acc
+      refine ⟨h1, h2.imp_right fun hcl q hq hq2 => ?_⟩
+      rcases List.mem_cons.mp hq with rfl | hq
+      · simp only [Bool.and_eq_true, List.contains_eq_mem, Bool.not_eq_true', decide_eq_true_eq,
+          decide_eq_false_iff_not, not_and, Classical.not_not] at hc
+        exact hc hq2
+      · exact hcl q hq hq2
+
+theorem upStep_bound {n : Nat} (os : List (Nat × Nat)) (hos : ∀ p ∈ os, p.1 < n) : ∀ (acc : List Nat),
+    acc.Nodup → (∀ x ∈ acc, x < n) → (upStep os acc).Nodup ∧ ∀ x ∈ upStep os acc, x < n := by
+  induction os with
+  | nil => intro acc h1 h2; exact ⟨h1, h2⟩
+  | cons p os ih =>
+    intro acc h1 h2
+    simp only [upStep, List.foldl_cons] at ih ⊢
+    refine ih (fun q hq => hos q (List.mem_cons_of_mem _ hq)) _ ?_ ?_
+    · split
+      · rename_i hc
+        simp only [Bool.and_eq_true, List.contains_eq_mem, Bool.not_eq_true', decide_eq_true_eq,
+          decide_eq_false_iff_not] at hc
+        exact List.nodup_append.mpr ⟨h1, (by simp), fun x hx y hy => by
+          rw [List.mem_singleton.mp hy]; rintro rfl; exact hc.2 hx⟩
+      · exact h1
+    · split
+      · intro x hx
+        rcases List.mem_append.mp hx with hx | hx
+        · exact h2 x hx
+        · rw [List.mem_singleton.mp hx]; exact hos p List.mem_cons_self
+      · exact h2
+
+theorem upIter_closed {n : Nat} (os : List (Nat × Nat)) (hos : ∀ p ∈ os, p.1 < n) :
+    ∀ (l : List Nat) (acc : List Nat), acc.Nodup → (∀ x ∈ acc, x < n) → n < acc.length + l.length →
+      UpClosed os (l.foldl (fun acc _ => upStep os acc) acc) := by
+  intro l
+  induction l with
+  | nil =>
+    intro acc h1 h2 h3
+    have := List.Nodup.length_le_of_subset h1 (l₂ := List.range n) fun x hx => List.mem_range.mpr (h2 x hx)
+    simp at this h3; omega
+  | cons y l ih =>
+    intro acc h1 h2 h3
+    simp only [List.foldl_cons]
+    obtain ⟨g1, g2⟩ := upStep_grow os acc
+    obtain ⟨b1, b2⟩ := upStep_bound os hos acc h1 h2
+    rcases g2 with g2 | g2
+    · exact ih _ b1 b2 (by simp at h3; omega)
+    · -- `acc` is already closed: later rounds add nothing
+      have hsub : ∀ (l : List Nat) (acc' : List Nat), (∀ x ∈ acc', x ∈ acc) → (∀ x ∈ acc, x ∈ acc') →
+          ∀ x, x ∈ l.foldl (fun acc _ => upStep os acc) acc' ↔ x ∈ acc := by
+        intro l
+        induction l with
+        | nil => intro acc' h h' x; exact ⟨h x, h' x⟩
+        | cons _ l ih2 =>
+          intro acc' h h'
+          exact ih2 _ (upStep_sub g2 os (fun p hp => hp) acc' h)
+            (fun x hx => upStep_mem os acc' x (h' x hx))
+      intro p hp hp2
+      have e := hsub l (upStep os acc) (upStep_sub g2 os (fun p hp => hp) acc (fun x hx => hx))
+        (fun x hx => upStep_mem os acc x hx)
+      exact (e p.1).mpr (g2 p hp ((e p.2).mp hp2))
+
+theorem upClosure_closed {sig : Sig} (hos : ∀ p ∈ sig.outlives, p.1 < sig.nlts) {b : Nat} (hb : b < sig.nlts) :
+    UpClosed sig.outlives (upClosure sig b) :=
+  upIter_closed (n := sig.nlts) sig.outlives hos _ [b] (by simp)
+    (fun x hx => by rw [List.mem_singleton.mp hx]; exact hb) (by simp; omega)
+
+theorem upClosure_sub {sig : Sig} {C : List Nat} (hC : UpClosed sig.outlives C) {b : Nat} (hb : b ∈ C) :
+    ∀ x ∈ upClosure sig b, x ∈ C := by
+  unfold upClosure
+  suffices h : ∀ (l : List Nat) (acc : List Nat), (∀ x ∈ acc, x ∈ C) →
+      ∀ x ∈ l.foldl (fun acc _ => upStep sig.outlives acc) acc, x ∈ C from
+    h _ [b] (fun x hx => by rw [List.mem_singleton.mp hx]; exact hb)
+  intro l
+  induction l with
+  | nil => intro acc h; exact h
+  | cons _ l ih => intro acc h; exact ih _ (upStep_sub hC _ (fun p hp => hp) acc h)
+
+/-- `'a: 'b` read through `upClosure` is transitive. -/
+theorem upClosure_trans {sig : Sig} (hos : ∀ p ∈ sig.outlives, p.1 < sig.nlts) {a i : Nat}
+    (ha : a < sig.nlts) (hi : i ∈ upClosure sig a) : ∀ x ∈ upClosure sig i, x ∈ upClosure sig a :=
+  upClosure_sub (upClosure_closed hos ha) hi
+
 /-- At an invariant contribution, the argument's set and the base set hold the same loans. -/
 theorem inv_baseSet {sig : Sig} {cs} (hok : instOK sig cs = true) {j : Nat} {s : LSet}
     (hc : (.v j, s, true) ∈ cs) (hj : j < sig.nlts) : ∀ L, L ∈ s ↔ L ∈ baseSet cs j := by
@@ -703,32 +836,41 @@ theorem inst_eq_base {sig : Sig} {cs} {a : Nat} {s : LSet} (hc : (.v a, s, true)
   · rfl
   · rename_i hinv; rw [hinv] at hs; cases hs
 
-/-- A lifetime behind `&mut` in the result has an invariant contribution, by `sigOK`. -/
+/-- The outlives bounds of a signature name its lifetime parameters. -/
+theorem sigOK_outlives {adts : List AdtDecl} {sig : Sig} (h : sigOK adts sig = true) :
+    ∀ p ∈ sig.outlives, p.1 < sig.nlts := by
+  simp only [sigOK, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
+  exact fun p hp => (h.2 p hp).1
+
+/-- A lifetime that outlives `'a` is instantiated with a part of `'a`'s set. -/
+theorem inst_sub_inst {sig : Sig} {cs} (hok : instOK sig cs = true)
+    (hos : ∀ p ∈ sig.outlives, p.1 < sig.nlts) {a i : Nat} (ha : a < sig.nlts)
+    (hi : i ∈ upClosure sig a) : ∀ L ∈ (instOf sig cs).getD i [], L ∈ (instOf sig cs).getD a [] := by
+  intro L hL
+  by_cases hin : i < sig.nlts
+  · simp only [instOf, List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range hin,
+      Option.map_some, Option.getD_some] at hL
+    split at hL
+    · rename_i s0 rest hinv
+      have hs : (Lt.v i, s0, true) ∈ cs := by
+        have : s0 ∈ invSets cs i := by rw [hinv]; exact List.mem_cons_self
+        simp only [invSets, List.mem_filterMap] at this
+        obtain ⟨⟨fl, s, inv⟩, hm, he⟩ := this
+        by_cases h1 : (fl == Lt.v i && inv) = true
+        · simp only [h1, ite_true, Option.some.injEq] at he
+          simp only [Bool.and_eq_true, beq_iff_eq] at h1
+          obtain ⟨rfl, rfl⟩ := h1; subst he; exact hm
+        · simp [h1] at he
+      exact baseSet_sub_inst hok ha hi L ((inv_baseSet hok hs hin L).mp hL)
+    · obtain ⟨s, hs, hLs⟩ := mem_unionAll'.mp hL
+      obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hs
+      exact baseSet_sub_inst hok ha (upClosure_trans hos ha hi j hj) L hLs
+  · simp [instOf, List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range, hin] at hL
+
+/-- The result's type is in the fragment, by `sigOK`. -/
 theorem sigOK_result {adts : List AdtDecl} {sig : Sig} (h : sigOK adts sig = true) :
     tyOK adts sig.nlts sig.result = true := by
   simp only [sigOK, Bool.and_eq_true] at h; exact h.1.2
-
-theorem result_inv_contrib {P : Program} {fd : FnDecl} {avs : List AV} {cs}
-    (hsig : sigOK P.adts fd.sig = true) (henvP : env.adts = P.adts) (hl : avs.length = fd.sig.params.length)
-    (hcs : argContribs env.adts fd.sig avs = some cs) {a : Nat} (ha : a < fd.sig.nlts)
-    (hinv : fd.sig.result.slotInv P.adts a = true) : ∃ s, (.v a, s, true) ∈ cs := by
-  simp only [sigOK, Bool.and_eq_true, List.all_eq_true, List.mem_range, Bool.or_eq_true, Bool.not_eq_true',
-    List.any_eq_true] at hsig
-  rcases hsig.2 a ha with h | ⟨p, hp, hpi⟩
-  · rw [hinv] at h; cases h
-  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hp
-  simp only [Ty.slotInv, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at hpi
-  obtain ⟨⟨lt, iv⟩, hmem, hiv, rfl⟩ := hpi
-  simp only at hiv; subst hiv
-  obtain ⟨k, hk, hke⟩ := List.getElem_of_mem hmem
-  have hia : i < avs.length := by omega
-  obtain ⟨he, -⟩ := argContribs_mem hcs hi hia
-  have hke' : (fd.sig.params[i].occ P.adts)[k]? = some (.v a, true) := by
-    rw [List.getElem?_eq_getElem hk, hke]
-  have hd := occ_get hke'
-  have hk1 : k < fd.sig.params[i].lts.length := by rw [← occ_length P.adts]; exact hk
-  have hk2 : k < avs[i].ty.lts.length := by rw [← lts_length_of_erase he]; exact hk1
-  exact ⟨_, argContribs_mem_at hcs hi hia hd (List.getElem?_eq_getElem hk2) (by rw [henvP]; exact hke')⟩
 
 /-! Calls: the semantics' side. -/
 
@@ -1495,9 +1637,9 @@ theorem exit_normal {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame
 
 /-- The meaning of the callee's symbolic loans: what the caller's loans in each lifetime's
 base set witness. -/
-def calleeExt (env : Env) (fr : Frame) (ext : Ext) (cs : List (Lt × LSet × Bool)) : Ext :=
-  { wit := fun i k a pt => ∃ L ∈ baseSet cs i, Wit env fr ext L k a pt
-    pin := fun i rp rd pos => ∃ L ∈ baseSet cs i, PinW env fr ext L rp rd pos }
+def calleeExt (env : Env) (fr : Frame) (ext : Ext) (sig : Sig) (cs : List (Lt × LSet × Bool)) : Ext :=
+  { wit := fun i k a pt => ∃ L ∈ (instOf sig cs).getD i [], Wit env fr ext L k a pt
+    pin := fun i rp rd pos => ∃ L ∈ (instOf sig cs).getD i [], PinW env fr ext L rp rd pos }
 
 theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     (henvP : env.adts = P.adts) {fd : FnDecl} {avs : List AV} {vs : List Val} {cs}
@@ -1506,7 +1648,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     (hvs : All2 (fun (av : AV) v => ValOK env fr ext m1 av.set av.ty v) avs vs)
     (hfl : Flight (allLa fr stk) m1 (vs.flatMap Val.toks)) (hU : Unpinned env stk fr L st1 m1 vs)
     (hvw : All2 (fun (av : AV) v => ValW (⟨env, ext, L, st1, fr⟩ :: stk) m1 env fr ext av.set av.ty v) avs vs) :
-    CallPre P fd (⟨env, ext, L, st1, fr⟩ :: stk) (calleeExt env fr ext cs) m1 vs := by
+    CallPre P fd (⟨env, ext, L, st1, fr⟩ :: stk) (calleeExt env fr ext fd.sig cs) m1 vs := by
   obtain ⟨hvl, hvall⟩ := All2_iff.mp hvs
   simp only [sigOK, Bool.and_eq_true, List.all_eq_true] at hsig
   refine ⟨?_, hI.mem.global, by rw [keepLa_cons]; exact hI.las, by rw [keepLa_cons]; exact allLa_lt hI,
@@ -1541,7 +1683,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     obtain ⟨he, hmem⟩ := argContribs_mem hcs h2 hia
     have hlts := tyOK_lts (hsig.1.1 _ (List.getElem_mem h2))
     let Sb : Lt → LSet := fun lt => match lt with
-      | .v j => if j < fd.sig.nlts then baseSet cs j else []
+      | .v j => if j < fd.sig.nlts then (instOf fd.sig cs).getD j [] else []
       | .static => []
     have hv1 : ValOK env fr ext m1 Sb fd.sig.params[i] vs[i] := by
       refine ValOK_transfer (fun L hL => by simp [AV.set] at hL) he ?_ hv
@@ -1553,7 +1695,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
         have hj := hlts _ (List.of_mem_zip hds).1
         simp only [ltOK, decide_eq_true_eq] at hj
         simp only [Sb, hj, ite_true]
-        exact contrib_sub_baseSet hok hc hj L hL
+        exact baseSet_sub_inst hok hj (mem_upClosure_self _ j) L (contrib_sub_baseSet hok hc hj L hL)
     refine ValOK_rewit (env2 := sigEnv P fd) henvP ?_ ?_ hv1
     rotate_right
     · intro lt L rp rd pos q hL hr hpw
@@ -1594,6 +1736,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
         have hj := hlts _ (List.mem_of_getElem? hk1)
         simp only [ltOK, decide_eq_true_eq] at hj
         have hiff := inv_baseSet hok hc hj
+        rw [← inst_eq_base hc hj] at hiff
         refine ⟨⟨fun L hL k a pt hw => ?_, fun L hL rp rd pos hp => ?_⟩, fun L hL k a pt hw => ?_,
           fun L hL rp rd pos _ hp => ?_⟩
         · simp only [initSets, hj, ite_true, List.mem_singleton] at hL; subst hL
@@ -1612,7 +1755,7 @@ theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr
     (henvP : env.adts = P.adts) {fd : FnDecl} {avs : List AV} {cs} {v : Val}
     (hsig : sigOK P.adts fd.sig = true) (hl : avs.length = fd.sig.params.length)
     (hcs : argContribs env.adts fd.sig avs = some cs) (hok : instOK fd.sig cs = true)
-    (hpost : CallPost P fd (⟨env, ext, L, st1, fr⟩ :: stk) (calleeExt env fr ext cs) m3 v) :
+    (hpost : CallPost P fd (⟨env, ext, L, st1, fr⟩ :: stk) (calleeExt env fr ext fd.sig cs) m3 v) :
     Inv env ext stk L st1 fr m3 ∧
       ValOK env fr ext m3 ({ ty := fd.sig.result, env := instOf fd.sig cs } : AV).set
         fd.sig.result v ∧ Flight (allLa fr stk) m3 v.toks ∧ Unpinned env stk fr L st1 m3 [v] ∧
@@ -1637,27 +1780,20 @@ theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr
       | v a =>
         have ha := hlts _ (List.mem_of_getElem? hk1)
         simp only [ltOK, decide_eq_true_eq] at ha
-        have hinv : fd.sig.result.slotInv P.adts a = true := by
-          rw [← henvP]
-          exact List.any_eq_true.mpr ⟨_, List.mem_of_getElem? hk3, by simp⟩
-        obtain ⟨s, hc⟩ := result_inv_contrib hsig henvP hl hcs ha hinv
-        have heq := inst_eq_base hc ha
         have hset : ({ ty := fd.sig.result, env := instOf fd.sig cs } : AV).set (.v a) =
             (instOf fd.sig cs).getD a [] := rfl
         rw [hset]
         refine ⟨⟨fun L hL k b pt hw => ?_, fun L hL rp rd pos hp => ?_⟩, fun L hL k b pt hw => ?_,
           fun L hL rp rd pos _ hp => ?_⟩
-        · rw [heq] at hL
-          refine ⟨Loan.sym a, by simp [initSets, ha], ⟨⟨L, hL, hw⟩, by simp [noFrame], ?_⟩⟩
+        · refine ⟨Loan.sym a, by simp [initSets, ha], ⟨⟨L, hL, hw⟩, by simp [noFrame], ?_⟩⟩
           have := Wit.ptOK hw; rw [henvP] at this; exact this
-        · rw [heq] at hL
-          exact ⟨Loan.sym a, by simp [initSets, ha], ⟨L, hL, hp⟩, by simp [noFrame]⟩
+        · exact ⟨Loan.sym a, by simp [initSets, ha], ⟨L, hL, hp⟩, by simp [noFrame]⟩
         · simp only [initSets, ha, ite_true, List.mem_singleton] at hL; subst hL
           obtain ⟨⟨L', hL', hw'⟩, -, -⟩ := hw
-          exact ⟨L', baseSet_sub_inst hok ha (mem_upClosure_self _ a) L' hL', hw'⟩
+          exact ⟨L', hL', hw'⟩
         · simp only [initSets, ha, ite_true, List.mem_singleton] at hL; subst hL
           obtain ⟨⟨L', hL', hp'⟩, -⟩ := hp
-          exact ⟨L', baseSet_sub_inst hok ha (mem_upClosure_self _ a) L' hL', hp'⟩
+          exact ⟨L', hL', hp'⟩
     · exact ⟨⟨fun L hL => by simp [AV.set] at hL, fun L hL => by simp [AV.set] at hL⟩,
         fun L hL => by simp [initSets] at hL, fun L hL => by simp [initSets] at hL⟩
   refine ValOK_rewit (env := sigEnv P fd) henvP.symm ?_ ?_ hv
@@ -1671,7 +1807,7 @@ theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr
       · rename_i ha'
         obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hL
         obtain ⟨⟨L', hL', hpw'⟩, -⟩ := hpw
-        exact ⟨L', by simpa [AV.set] using baseSet_sub_inst hok ha' hi L' hL', hpw'⟩
+        exact ⟨L', by simpa [AV.set] using inst_sub_inst hok (sigOK_outlives hsig) ha' hi L' hL', hpw'⟩
       · cases hL
   intro lt L k a pt hL hw
   cases lt with
@@ -1682,7 +1818,7 @@ theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr
     · rename_i ha'
       obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hL
       obtain ⟨⟨L', hL', hw'⟩, -, -⟩ := hw
-      exact ⟨L', by simpa [AV.set] using baseSet_sub_inst hok ha' hi L' hL', hw'⟩
+      exact ⟨L', by simpa [AV.set] using inst_sub_inst hok (sigOK_outlives hsig) ha' hi L' hL', hw'⟩
     · cases hL
 
 end Borrowck.Proof

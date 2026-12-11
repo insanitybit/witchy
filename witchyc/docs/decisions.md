@@ -5648,3 +5648,25 @@ which stores a shared reference into a `Slot` through a `&mut Slot`, was outside
 - **Proof:** a write may now add a holder of a shared loan (`OnlyAt` admits new `RefAt`s of
   shared loans; a value's typing depends only on the holders of `&mut` loans). The
   remaining fragment conditions are `flatOK` for copies, `wrOK`, and `sigOK`.
+
+## Results behind `&mut` in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) required a lifetime behind `&mut`
+in a result to be behind `&mut` in some parameter (`sigOK`), so that the caller instantiated
+it with exactly the `&mut` argument's set. `widen` (`return-widen.core`), whose body the
+checker refuses, was outside the fragment because of its signature.
+
+- **Decision:** the proof drops the condition instead of turning it into a checker rule. The
+  Witchy compiler accepts signatures it would refuse (`mutual` in the ownership fixture
+  `lifetimes/invariant-result-equal.wy`, which the compiler builds, returns `&'r mut Slot1<&'b U64>` from a parameter
+  `&'r mut Slot1<&'c U64>` with `'b: 'c, 'c: 'b`), and Rust accepts such signatures too, so
+  it is not a language restriction. A callee's loan `'i` now stands for everything the caller
+  instantiates `'i` with, not only its own arguments' contributions, so a returned `&mut`
+  position is typed by the caller's set for it whatever the parameters hold.
+- **Also:** the fragment now requires every outlives bound to name a lifetime parameter. It
+  is well-formedness of the same kind as the types' (the parser already refuses an unknown
+  lifetime), and it makes `'a: 'b` transitive as the checker computes it (`upClosure`
+  iterates a fixed number of rounds).
+- **Evidence:** `widen` is now in the fragment: 64 of the corpus's 66 bodies. No checker rule
+  changed and no verdict changed. The remaining fragment conditions are `flatOK` for copies
+  and `wrOK`.

@@ -13,9 +13,9 @@ The fragment of the core the soundness proof covers, as a computable check.
   written (`wrOK`). A borrow names a place of a local or a place behind a
   reference a local holds (a reborrow). Calls reach functions with bodies, functions known only by
   their signature, and every token operation.
-* Functions: the signature's types are of these kinds, a lifetime behind `&mut` in the result
-  is behind `&mut` in a parameter, and the parameters are the first locals, with the
-  signature's types and one slot per lifetime parameter.
+* Functions: the signature's types are of these kinds, its outlives bounds name its lifetime
+  parameters, and the parameters are the first locals, with the signature's types and one slot
+  per lifetime parameter.
 -/
 set_option linter.unusedSimpArgs false
 set_option linter.unusedVariables false
@@ -98,12 +98,11 @@ def armsOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Arms → Bool
   | .cons bs s r => bs.all (fun b => decide (b < N)) && stmtOK adts locals N s && armsOK adts locals N r
 end
 
-/-- The signature's types are in the fragment, and a lifetime behind `&mut` in the result is
-behind `&mut` in a parameter too: the caller's set for it is then the one the `&mut` argument
-carries, which is what the callee's returned `&mut` may write into. -/
+/-- The signature's types are in the fragment, and every lifetime an outlives bound names is one
+of its parameters. -/
 def sigOK (adts : List AdtDecl) (sig : Sig) : Bool :=
   sig.params.all (tyOK adts sig.nlts) && tyOK adts sig.nlts sig.result &&
-  (List.range sig.nlts).all fun a => !sig.result.slotInv adts a || sig.params.any (·.slotInv adts a)
+  sig.outlives.all fun p => decide (p.1 < sig.nlts) && decide (p.2 < sig.nlts)
 
 /-- The parameters are the first locals, with the signature's types and a slot per
 lifetime parameter. -/
