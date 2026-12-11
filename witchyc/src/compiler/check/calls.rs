@@ -47,6 +47,7 @@ impl Checker<'_> {
                         _ => return Err(error("memory.exchange takes two `&mut` references")),
                     };
                     if !place.mutable { return Err(error("memory.exchange needs two values that can change: a `let mut`, or what a `&mut` reference points at")); }
+                    if self.layouts.any_immovable() && self.layouts.immovable_type(place.ty) { return Err(self.immovable_assigned(place.ty)); }
                     // The same authority as an assignment to the place: a field of a sealed or
                     // invariant-bearing type is written only where its type allows, and nothing is lent.
                     self.unsealed_write(&place, false)?;

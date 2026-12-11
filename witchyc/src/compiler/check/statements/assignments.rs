@@ -55,9 +55,14 @@ impl Checker<'_> {
             a::Expression::Name(name) if operation == "=" => self.scope.get(name).copied().filter(|local| self.rebinds(local)).map(|local| (name.clone(), local)),
             _ => None,
         };
+        if let a::Expression::Name(name) = &target.kind && self.layouts.any_immovable() && let Some(local) = self.scope.get(name).copied() && self.layouts.immovable_type(local.ty) {
+            return Err(self.immovable_assigned(local.ty));
+        }
         if let Some((name, local)) = rebinding { return self.rebind(out, &name, local, value); }
         self.rebind_here = false;
         let place = self.place(target)?;
+        // A `!Move` value is never assigned over: the old one would be moved out of its place.
+        if self.layouts.any_immovable() && self.layouts.immovable_type(place.ty) { return Err(self.immovable_assigned(place.ty)); }
         // A field is written beside loans of the value's other fields (adversarial
         // review round 13); the whole value, or a field it is part of, still conflicts.
         let id = self.loan_id(&place);

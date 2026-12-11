@@ -28,7 +28,7 @@ task reads it there while the opening function is paused.
 | `scope.spawn(lent, work)` | Starts `work`, a `once fn(x: &T) -> R`, as a task and lends it `lent`, a named `&T`. `Err(NotStarted)` gives the work back. |
 | `scope.start(work)` | Starts work that borrows nothing, as `TaskGroup.spawn`. |
 | `scope.join(child)`, `scope.next()` | Wait for a task, or for any, and take its result. |
-| `scope.try_next()`, `scope.wait_entry()` | Take the result of a task that has finished without waiting, and the entry to pause on for one, as for a group. |
+| `scope.try_next()`, `scope.wait_key()` | Take the result of a task that has finished without waiting, and the key to wait for one, as for a group. |
 | `scope.cancel(child)`, `scope.cancel_all()` | Tell tasks to stop. They still end through their own code. |
 | `scope.finished(child)`, `scope.len()`, `scope.capacity()` | As for a group. |
 | leaving the `using` block | Every task is told to stop and waited for, as for a group. |

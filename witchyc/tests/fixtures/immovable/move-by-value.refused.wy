@@ -1,0 +1,11 @@
+// A `!Move` value is never moved: not into another local.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    let b = a
+    console.print_int(b.mark)

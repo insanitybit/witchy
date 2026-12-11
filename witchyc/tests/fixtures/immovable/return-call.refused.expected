@@ -1,0 +1,1 @@
+`Node` is `!Move`, so a function returning one makes it in its caller's place: `return Node(...)` is the one form of `return` it has (a local would be moved, and a call's result passed on is not built yet)

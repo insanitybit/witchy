@@ -136,6 +136,9 @@ fn check_bodies(
             let (owner_name, owner_ty) = (&fields[owner as usize].0, types[owner as usize]);
             let owner_type = &fields[owner as usize].1;
             let stable_deref = matches!(owner_ty, Ty::OwnedBox(_)) || matches!(owner_type, a::Type::Named(n, _) if stable.contains(n.as_str()));
+            if !stable_deref && layouts.immovable_type(record) {
+                return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows `{owner_name}` itself, in the record: `{shown}` is `!Move`, so that would stay valid, but no such record can be made yet (a reference field holds a reference from the start, and the record's own place is known only once it is made). Link by address (`memory.address`), as `Waiter` does (library/wasm-scheduler.wy), or keep `{owner_name}` on the heap")));
+            }
             if !stable_deref {
                 return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows the heap contents of `{owner_name}`, a `{}`, which is not `StableDeref`: a field may borrow only what a `String`, a `Vec` or a `Box` keeps in an allocation of its own, which stays where it is when the record moves", owner_type.render())));
             }
@@ -183,7 +186,7 @@ fn check_bodies(
     for declaration in &program.declarations {
         let a::Declaration::Function(f) = declaration else { continue; };
         // Placed at the function, naming the bound (it had no place: a library's was found nowhere).
-        if let Some(bound) = f.bounds.iter().flatten().find(|bound| !traits.contains(crate::compiler::methods::bound_name(bound)) && !matches!(bound.as_str(), "Brand" | "Fresh" | "'static" | super::LENT)) {
+        if let Some(bound) = f.bounds.iter().flatten().find(|bound| !traits.contains(crate::compiler::methods::bound_name(bound)) && !matches!(bound.as_str(), "Brand" | "Fresh" | "'static" | "?Move" | super::LENT)) {
             let shown = crate::compiler::methods::bound_name(bound).split('@').next().unwrap_or(bound);
             return Err(Diagnostic::new("W0401", f.span.clone(), format!("a type parameter bound names a declared trait or `Any`: `{shown}` in `{}` is not a trait this program has", f.name.split('@').next().unwrap_or(&f.name))));
         }
@@ -193,6 +196,14 @@ fn check_bodies(
         // so two would name the same numbering (review: `issue<A: Fresh, B: Fresh>` let their rows mix).
         if f.bounds.iter().filter(|bounds| bounds.iter().any(|b| b == "Fresh")).count() > 1 {
             return Err(Diagnostic::new("W0401", f.span.clone(), "a function has one `Fresh` type parameter: an opening makes one new numbering, so a second would be the same one. Open twice for two"));
+        }
+        // A function whose result is `!Move` makes it in its caller's place: each `return` gives
+        // a literal of the record (OWNERSHIP-DESIGN §8, case 3).
+        if let a::Type::Named(result, arguments) = &f.result && arguments.is_empty() && program.immovable.iter().any(|(name, _)| name == result) {
+            let shown = result.split('@').next().unwrap_or(result);
+            if let Some(at) = immovable_return(&f.body, result) {
+                return Err(Diagnostic::new("W0401", at, format!("`{shown}` is `!Move`, so a function returning one makes it in its caller's place: `return {shown}(...)` is the one form of `return` it has (a local would be moved, and a call's result passed on is not built yet)")));
+            }
         }
         for (index, bounds) in f.bounds.iter().enumerate() {
             if !bounds.iter().any(|b| b == "Fresh") { continue; }
@@ -361,6 +372,7 @@ fn check_bodies(
                 scope_kept: Vec::new(),
                 kept_sink: false,
                 dropping: false,
+                in_place: false,
                 temporaries: Vec::new(),
                 lent_copies: Vec::new(),
                 guard_match: None,
@@ -687,4 +699,25 @@ fn overlap(layouts: &mut Types, earlier: &Impl, later: &Impl) -> Result<bool> {
     };
     let (first, second) = (read(layouts, earlier)?, read(layouts, later)?);
     Ok(first.len() == second.len() && layouts.unifiable(&first, &second, IMPL, count, ANY))
+}
+
+/// The first `return` in these statements whose value is not a literal of `record` (a `!Move`
+/// result, OWNERSHIP-DESIGN §8, case 3), with where.
+fn immovable_return(body: &[a::Statement], record: &str) -> Option<std::ops::Range<usize>> {
+    for statement in body {
+        let found = match statement {
+            a::Statement::Return(Some(value), keyword) => {
+                let literal = matches!(&value.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if n == record));
+                if literal { None } else { Some(if value.span != (0..0) { value.span.clone() } else { keyword.clone() }) }
+            }
+            a::Statement::If { yes, no, .. } => immovable_return(yes, record).or_else(|| immovable_return(no, record)),
+            a::Statement::While { body, .. } | a::Statement::For { body, .. } | a::Statement::Using { body, .. } | a::Statement::Block(body) => immovable_return(body, record),
+            a::Statement::Match { arms, .. } => arms.iter().find_map(|arm| immovable_return(&arm.body, record)),
+            a::Statement::Guard { failure, .. } => immovable_return(&failure.body, record),
+            a::Statement::Choose { inner, .. } => immovable_return(std::slice::from_ref(&**inner), record),
+            _ => None,
+        };
+        if found.is_some() { return found; }
+    }
+    None
 }

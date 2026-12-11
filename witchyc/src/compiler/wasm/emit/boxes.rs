@@ -96,6 +96,34 @@ impl Emitter<'_> {
             for slot in 0..self.layouts.flat(result).len() as u32 { get(out, output + slot); }
             return;
         }
+        if op == BoxOp::AllocateWith {
+            // As `AllocateOwned`, except that the value is made only once the allocation is
+            // there: the work's call runs in the success arm and is stored straight in.
+            let request = crate::compiler::wasm::allocator::allocation_layout(layout.stride, layout.alignment);
+            self.expr(out, &args[0]);
+            Self::memory(out, Ty::Allocator, false);
+            out.push(0x42); signed(out, request as i64);
+            out.extend([0x42, 1]);
+            call(out, self.indices.try_alloc);
+            out.push(0x1a); // error code
+            let address = self.temporary(Ty::U64);
+            indexed(out, 0x21, address);
+            // `Result<Box<T>, ()>` is its box alone, zero for `Err(())`.
+            debug_assert_eq!(self.layouts.flat(result).len(), 1);
+            out.push(0x1a); // allocator's tag
+            get(out, address);
+            out.extend([0x50, 0x45, 0x04, 0x40]); // a box: make the value in it
+            let given = self.capture(out, &args[1]);
+            Self::store_cells(out, &self.layouts.cells(element).expect("box cells"), &self.layouts.guards(element), address, given);
+            out.push(0x0b);
+            get(out, address);
+            return;
+        }
+        if op == BoxOp::AddressOf {
+            self.expr(out, &args[0]);
+            out.push(0xad); // i64.extend_i32_u: an address as a word
+            return;
+        }
         if op == BoxOp::WrappingAdd {
             self.expr(out, &args[0]);
             self.expr(out, &args[1]);
@@ -132,6 +160,10 @@ impl Emitter<'_> {
             indexed(out, 0x21, given);
             get(out, given);
             get(out, given); out.extend([0x42, 60, 0x88, 0x42, 3, 0x51, 0xad, 0x42, 60, 0x86]);
+            out.push(0x7d);
+            indexed(out, 0x22, given);
+            // A waiter's entry, alone or after ALSO: bit 58 goes.
+            get(out, given); out.extend([0x42, 58, 0x88, 0x42, 55, 0x83, 0x42, 1, 0x51, 0xad, 0x42, 58, 0x86]);
             out.push(0x7d);
             return;
         }

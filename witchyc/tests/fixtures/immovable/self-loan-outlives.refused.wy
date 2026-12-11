@@ -1,0 +1,22 @@
+// A value read through a `'self` field of a `!Move` record borrows the record: it does not
+// outlive it, though the record never moves.
+import console
+import string
+
+type Parsed:
+    text: String
+    first: &'self.text str
+impl !Move for Parsed
+
+fn leak(allocator: &Allocator) -> U64:
+    let Ok(text): String = String.from_str(allocator, "hello") else Err(e):
+        return 0
+    let mut out: &str = "x"
+    if true:
+        let first = text.deref()
+        let p = Parsed(text, first)
+        out = p.first
+    return out.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(leak(&allocator))

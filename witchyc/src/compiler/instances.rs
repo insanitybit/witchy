@@ -90,6 +90,8 @@ impl Builder {
         for (at,(parameter,t)) in self.functions[definition.0 as usize].type_parameters.iter().zip(&arguments).enumerate(){
             if !self.types.concrete(*t){return Err(error("unbound function type parameter has no concrete layout"));}
             let any=matches!(parameter.family,ParameterFamily::AnyStorage);
+            // A `!Move` type for a parameter that says `?Move` (checked where it is called).
+            if self.types.immovable_type(*t)&&self.types.unmoved_param(definition,at as u32){continue;}
             // Any type parameter may be given a reference or a value that holds one; one bounded
             // `'static` is given only values that borrow nothing, which the call's loans show
             // (lifetimes.rs `statics`), so a text literal is one. Work to run once that is

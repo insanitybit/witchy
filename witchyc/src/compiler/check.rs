@@ -463,6 +463,9 @@ struct Checker<'a> {
     /// Checking the `discard` a scope's end makes: it is the language's call, so the file
     /// need not import where `discard` is declared.
     dropping: bool,
+    /// Disposing of a `!Move` value in place (statements.rs `dispose_in_place`): after its
+    /// `discard` has run where it is, its fields are taken out of it to be disposed of.
+    in_place: bool,
     /// Owning values borrowed with no name, each in a hidden local: disposed of where the
     /// statement that made them ends.
     temporaries: Vec<String>,

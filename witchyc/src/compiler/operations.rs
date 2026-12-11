@@ -202,11 +202,22 @@ pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMu
     /// to hand an owner through a word (a task's pause token). Unchecked: nothing ties the word
     /// to a live box but the code that passes it.
     IntoWord, FromWord,
+    /// `memory.try_box_with(&allocator, work)`: allocates, and only then runs `work` (the second
+    /// operand, a call) and stores what it makes in the new box, so a `!Move` value is made
+    /// in its box (OWNERSHIP-DESIGN §8, case 3). `Result<Box<T>, ()>`.
+    AllocateWith,
+    /// `memory.address(&value)`: the address of what a reference points at, as a word, for a
+    /// `!Move` value linked by address (library/wasm-scheduler.wy). Unchecked, as `IntoWord`
+    /// is: nothing ties the word to the value but the code that keeps it.
+    AddressOf,
     /// A box given up as a pause token naming a request to the scheduler (`memory.ask`):
     /// its address plus `SCHEDULER_TOKENS`.
     AskToken,
     /// Any other pause's token (a U64, no box): kept out of the scheduler's class by
-    /// losing bit 60 when bits 60 and 61 are set and 62 and 63 clear.
+    /// losing bit 60 when bits 60 and 61 are set and 62 and 63 clear; then kept out of the
+    /// waiters' entries (slots 2^50 to 2^51, alone or after ALSO) by losing bit 58 when it is
+    /// set and bits 63, 62, 60 and 59 are clear. Only `memory.pause_forwarded` pauses with a
+    /// waiter's entry (library/wasm-scheduler.wy), which names an address.
     PauseToken,
     /// Permission tokens (OWNERSHIP-DESIGN §5, docs/pointer-memory.md). Each is allowed only in
     /// a function with a scalar contract, whose proof shows its `requires`; tokens are erased, so

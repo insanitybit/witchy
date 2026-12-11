@@ -1,0 +1,51 @@
+// A copied reference into a Box given to a 'self field and to a call beside it.
+import console
+import span
+import string
+import vec
+
+type One:
+    text: String
+    first: &'self.text str
+
+type Index:
+    items: Vec<U64>
+    view: &'self.items [U64]
+
+fn text_of(allocator: &Allocator, s: &str) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return Ok(t)
+
+fn clobber(console: &Console<Write>, allocator: &Allocator):
+    for i in 0..4:
+        let Ok(x) = text_of(allocator, "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX") else Err(code):
+            return
+        x.discard()
+    let Ok(y) = text_of(allocator, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ") else Err(code):
+        return
+    console.line("clobbered")
+    y.discard()
+
+type Held:
+    boxed: Box<U64>
+    seen: &'self.boxed U64
+
+fn keep<'a>(h: Held, s: &'a U64) -> &'a U64:
+    let Held(owned, x) = h
+    let value = memory.unbox(owned)
+    return s
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made_box: Result<Box<U64>, U64> = memory.try_box(&allocator, 41)
+    let Ok(boxed): Box<U64> = made_box else Err(back):
+        return
+    let seen = boxed.deref()
+    let s = keep(Held(boxed, seen), seen)
+    let again: Result<Box<U64>, U64> = memory.try_box(&allocator, 777)
+    console.print_int(*s)
+    let Ok(b2): Box<U64> = again else Err(back):
+        return
+    let v2 = memory.unbox(b2)

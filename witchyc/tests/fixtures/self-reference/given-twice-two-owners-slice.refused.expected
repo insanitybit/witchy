@@ -1,0 +1,1 @@
+`r` is given to a `'self` field of `Dbl`, and is named again in this statement: a value that borrows an owner's heap contents moves into the record with its owner, once, and the record holds its loans from then on; name it nowhere else here

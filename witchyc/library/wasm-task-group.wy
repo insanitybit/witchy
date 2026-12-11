@@ -297,7 +297,7 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         // The state decides, never the wakeup: a task that finished before this wait began
         // is seen here, and one woken for another task's ending waits again.
         while !core_finished(member.core):
-            if pause_for(signal_entry((*group).request)) == CANCELLED:
+            if wait((*group).request) == CANCELLED:
                 return Err(Cancelled)
         return Ok((*group).collect(handle.index))
 
@@ -314,7 +314,7 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
                     let handle = Handle(index, member.generation)
                     return Ok((handle, (*group).collect(index)))
                 index += 1
-            if pause_for(signal_entry((*group).request)) == CANCELLED:
+            if wait((*group).request) == CANCELLED:
                 return Err(Cancelled)
         return Err(Empty)
 
@@ -332,11 +332,11 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
             index += 1
         return None
 
-    // What a task pauses on to be stepped when a task of the group finishes: for an owner
-    // that waits for other things too (`pause(ALSO + group.wait_entry())`), and looks with
-    // `try_next` when it is stepped. The state decides, never the wakeup.
-    pub fn wait_entry(group: &TaskGroup<R>) -> U64:
-        return signal_entry((*group).request)
+    // The key raised when a task of the group finishes: for an owner that waits for other
+    // things too (`let node = waiter(group.wait_key())`, `node.also()`), and
+    // looks with `try_next` when it is stepped. The state decides, never the wakeup.
+    pub fn wait_key(group: &TaskGroup<R>) -> U64:
+        return (*group).request
 
     // Takes the result of the finished task in slot `index` and frees the slot.
     fn collect(group: &mut TaskGroup<R>, index: U64) -> Ended<R>:
@@ -380,7 +380,7 @@ impl<R: 'static + Any + Discard> Drain for TaskGroup<R>:
                 index += 1
             if group.live > 0:
                 // Told to stop or not, this exit waits: the tasks' memory is the group's.
-                let woke = pause_for(signal_entry(group.request))
+                let woke = wait(group.request)
         match group.close():
             Ok:
                 return
@@ -458,7 +458,7 @@ impl<G: Brand, R: 'static + Any + Discard> Scope<G, R>:
             Err(why):
                 return Err(why)
 
-    // As `TaskGroup.try_next` and `wait_entry`.
+    // As `TaskGroup.try_next` and `wait_key`.
     pub fn try_next(scope: &mut Scope<G, R>) -> Option<Ended<R>>:
         match (*scope).group.try_next():
             Some(pair):
@@ -467,8 +467,8 @@ impl<G: Brand, R: 'static + Any + Discard> Scope<G, R>:
             None:
                 return None
 
-    pub fn wait_entry(scope: &Scope<G, R>) -> U64:
-        return (*scope).group.wait_entry()
+    pub fn wait_key(scope: &Scope<G, R>) -> U64:
+        return (*scope).group.wait_key()
 
 // Leaving the scope's `using` block: as a group, every task is told to stop and waited for.
 // Only then does what the tasks were lent stop being lent.

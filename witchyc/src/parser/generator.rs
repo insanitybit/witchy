@@ -1093,6 +1093,16 @@ impl Flattener {
         // Every local that borrows an owner's heap contents where some step begins.
         let borrowing: std::collections::BTreeSet<String> = dependents.values().flatten().map(|(d, _)| d.clone()).collect();
         let heap_copies: std::collections::BTreeSet<String> = dependents.values().flatten().map(|(d, _)| d.clone()).filter(|d| copies.contains(d)).collect();
+        // A local kept with one owner at one place and another elsewhere (`seen = b.deref()`
+        // after `seen = a.deref()`) would be in two records: refused, not built yet (review of
+        // S2: the lowering named it where neither record bound it).
+        for dependent in &borrowing {
+            let mut owners: Vec<&String> = dependents.values().flatten().filter(|(d, _)| d == dependent).map(|(_, o)| o).collect();
+            owners.sort(); owners.dedup();
+            if let [first, second, ..] = owners[..] && kept.contains(dependent) {
+                return Err(refuse(&self.span, &format!("`{dependent}` is kept past a `yield` and borrows the heap contents of `{first}` at one place the generator stops and of `{second}` at another: a value the generator keeps borrows one owner's throughout, not yet one and then another. Use a local for each")));
+            }
+        }
         let mut groups: Vec<Vec<(String, Vec<String>)>> = Vec::with_capacity(self.blocks.len());
         let mut begins: Vec<Vec<(String, Type, bool)>> = Vec::with_capacity(self.blocks.len());
         for index in 0..self.blocks.len() {

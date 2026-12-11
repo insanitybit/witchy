@@ -549,6 +549,11 @@ pub struct Program {
     /// has been checked, from what the checker found at each place a step can stop
     /// (parser/generator.rs `lower`, compiler/mod.rs `lower_generators`). Empty once lowered.
     pub deferred_generators: Vec<DeferredGenerator>,
+    /// `impl !Move for Name`: records whose values are made in their final place and never
+    /// moved (OWNERSHIP-DESIGN §8, case 3), with where each was said.
+    pub immovable: Vec<(String, Range<usize>)>,
+    /// `type Links<T: ?Move>`: each record's type parameters that may be given a `!Move` type.
+    pub unmoved: Vec<(String, usize)>,
 }
 
 /// A `gen fn` whose record is written after its body is checked: the function as the parser
@@ -606,7 +611,7 @@ impl Program {
             declarations: _, implements: _, type_homes: _, type_uses: _,
             pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
             coverage_modules, proof_views, derived, private, imports, starts, packages, language,
-            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators,
+            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, immovable, unmoved,
         } = self;
         *pointer_width == other.pointer_width && *text_literals == other.text_literals
             && *test_cases == other.test_cases && *test_reporter == other.test_reporter
@@ -618,10 +623,11 @@ impl Program {
             && *capabilities == other.capabilities && *grantable == other.grantable
             && *generators == other.generators && *inline_generators == other.inline_generators
             && *key_roots == other.key_roots && *deferred_generators == other.deferred_generators
+            && *immovable == other.immovable && *unmoved == other.unmoved
     }
 
     pub(crate) fn same_except_body(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators)
+        if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, immovable, unmoved)
             || self.declarations.len() != other.declarations.len()
         {
             return false;

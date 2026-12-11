@@ -1,0 +1,1 @@
+`pick` returns a value of a `?Move` type parameter: a `!Move` value is returned only as made in the caller's place (`return Waiter(...)`), which generic code cannot write

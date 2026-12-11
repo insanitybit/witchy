@@ -1,0 +1,10 @@
+// `memory.try_box` takes the value made already, and moves it into the box: a `!Move` value is boxed with `memory.try_box_with`.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Box<Node>, Node> = memory.try_box(&allocator, Node(1))
+    console.print_int(1)

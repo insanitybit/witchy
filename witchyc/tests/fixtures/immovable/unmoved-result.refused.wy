@@ -1,0 +1,13 @@
+// A function generic over `T: ?Move` does not return a `T`: it holds `T`s only behind references.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn pick<T: ?Move>(value: &T) -> T:
+    return *value
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    console.print_int(a.mark)

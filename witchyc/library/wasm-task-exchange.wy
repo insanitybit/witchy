@@ -331,10 +331,11 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
         desk_ports_add((*exchange).desk, true)
         return Ok(Port((*exchange).desk, asking, (*exchange).commands, (*exchange).replies))
 
-    // What the server waits on for a command, with whatever else it waits on:
-    // `pause(ALSO + listener_entry)` and then `pause_for(exchange.entry())`.
-    pub fn entry(exchange: &Exchange<C, R>) -> U64:
-        return signal_entry(commands_key((*exchange).desk))
+    // The key raised when a command comes, for the server to wait on with whatever else it
+    // waits on: `let node = waiter(exchange.key())`, `pause(ALSO + listener_entry)` and then
+    // `node.wait()`.
+    pub fn key(exchange: &Exchange<C, R>) -> U64:
+        return commands_key((*exchange).desk)
 
     // The next command, if one waits: the one handed over first. A command whose task has
     // gone is disposed of here, unapplied, and the one after it is looked at.
@@ -380,7 +381,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
                 Some(pair):
                     return Ok(pair)
                 None:
-                    if pause_for((*exchange).entry()) == CANCELLED:
+                    if wait((*exchange).key()) == CANCELLED:
                         return Err(Stopped)
         return Err(Stopped)
 
@@ -488,7 +489,7 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
                 return Err(Closed(command))
             slot = desk_find_free(desk)
             if slot == count:
-                if pause_for(signal_entry(room_key(desk))) == CANCELLED:
+                if wait(room_key(desk)) == CANCELLED:
                     return Err(Cancelled(command))
         // The handoff: from here the command is the server's.
         let cell = desk_get(desk, slot, COMMAND)
@@ -511,7 +512,7 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
             if state == SHUT:
                 desk_free(desk, slot)
                 return Err(Dropped)
-            if pause_for(signal_entry(cell)) == CANCELLED:
+            if wait(cell) == CANCELLED:
                 let now = desk_get(desk, slot, STATE)
                 if now == QUEUED:
                     desk_set(desk, slot, STATE, WITHDRAWN)
@@ -525,11 +526,12 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
     pub fn is_shut(port: &Port<C, R>) -> Bool:
         return !desk_open((*port).desk)
 
-    // What a task pauses on to be stepped when the exchange shuts. A task that waits for
-    // something else with no request of its own (an idle connection) adds this with
-    // `pause(ALSO + port.shut_entry())` and checks `is_shut` when it is stepped.
-    pub fn shut_entry(port: &Port<C, R>) -> U64:
-        return signal_entry(shut_key((*port).desk))
+    // The key raised when the exchange shuts. A task that waits for something else with no
+    // request of its own (an idle connection) adds a waiter for it (`let node =
+    // waiter(port.shut_key())`, `node.also()`) and checks `is_shut` when it is
+    // stepped.
+    pub fn shut_key(port: &Port<C, R>) -> U64:
+        return shut_key((*port).desk)
 
     // Closes the port.
     pub fn close(port: Port<C, R>):

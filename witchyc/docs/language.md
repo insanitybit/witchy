@@ -289,6 +289,13 @@ record moves; the borrows are taken with `text.deref()` before the record is bui
 owner field is not changed while the record exists
 ([self-borrowing records](wasm-references.md#a-record-that-borrows-its-own-field),
 [`StableDeref`](library-stable-deref.md)).
+A record that says `impl !Move for Name` is made in its final place (a `let`, a field of
+another `!Move` record, `memory.try_box_with`) and never moved: lent, never passed by value;
+a function returning one says `return Name(...)`; it is not assigned over, and it is
+disposed of in place, its `discard` taking it `&mut`. A type parameter that says `T: ?Move`
+may be given one ([values that never move](wasm-references.md#values-that-never-move-move)).
+The scheduler's waiters are such values, linked by address
+([the wait queue](wasm-scheduler-waiters.md)).
 Destructuring a view can expose the individual loans it holds. An inherent
 method can use a view receiver such as `self: Self { &mut count }` to borrow
 only the listed fields.
@@ -552,6 +559,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | `map` and `filter` over any `Iterator` (`import iter`). `map`'s function may give a reference; `filter`'s items are copied values, `filter_owned`'s owners with `Discard`; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
 | Moves, `Discard`, `using`, owner records (one that also borrows keeps its loans to its disposal), exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
 | Shared and unique references, lifetimes (`'a`, `'static`, `'a: 'b`, `T: 'a`, `for<'a>`, elision), result borrowing by variant, owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
+| Values made in place and never moved (`impl !Move`, `T: ?Move`, `memory.try_box_with`, `memory.address`) | [Values that never move](wasm-references.md#values-that-never-move-move), [the wait queue](wasm-scheduler-waiters.md), [fixtures](../tests/fixtures/immovable/) |
 | Records whose fields borrow a sibling's heap contents (`'self.field`), and `StableDeref` | [Self-borrowing records](wasm-references.md#a-record-that-borrows-its-own-field), [`StableDeref`](library-stable-deref.md), [fixtures](../tests/fixtures/self-reference/) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |

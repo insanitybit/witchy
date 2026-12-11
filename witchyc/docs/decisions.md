@@ -6482,3 +6482,110 @@ a scope cannot dispose of a `Box` yet, so no generator keeps one); a dependent t
 borrows two owners' heap contents, or one owner's and what a `&` parameter points at; an
 owner that itself borrows another's heap contents (no program reaches this yet: making one
 takes an allocator, which a generator does not take).
+
+## Review of S1: a copied holder is given to one `'self` field and named nowhere else (2026-12-11)
+
+**The hole.** `standing_literal` (check/standing.rs) released each holder's `deref` loans before
+the literal's arguments were checked, and a copied holder was forbidden only in later
+statements. A copied `&str`, `&[T]` or `&T` from `x.deref()` could so be given to a dependent
+field of a different owner, to a field naming no `'self` at all, or be used elsewhere in the
+same statement (a call beside the literal, a field of a record around it, a method on it, a
+generic function, across a `yield` in a generator), and outlive `x` inside a record that no
+longer kept it: the review's witnesses ran and printed freed memory.
+
+**The rule.** In a statement that builds a record with `'self` fields, a local given to a
+dependent field is named exactly once in the whole statement (`standing_once`, run before the
+statement is checked, so before anything is released). Any other occurrence, before the
+literal or after, inside it or around it, is refused with the name and the record. A single
+occurrence in a field of another owner or in a non-`'self` field was already refused (the
+holder is moved into the literal while lent elsewhere). The lowering's own kept records
+(`#kept#`) are exempt: they name kept locals as many times as they have fields, and the next
+step takes them apart. Witnesses: `self-reference/given-twice-*.refused.wy` (ten),
+`generators/kept-heap-given-twice.refused.wy`. No accepted fixture changed.
+
+**Two lowering names no longer leak.** A `break` or `continue` that leaves a loop which yields,
+with a reference into an owner's heap kept past the `yield`, gave "`a` is moved into
+`G#kept#a#0`": on the jump's way out the owner is still lent to the loop's own holds. It is
+now refused in words: not built yet (`generators/kept-heap-break*.refused.wy`). Accepting it
+needs the jump to release the loop's holds before the kept record is built; that is the next
+step if a program needs it. A kept local that borrows one owner at one place the generator
+stops and another owner at another (`seen = b.deref()` after `seen = a.deref()`) gave
+"unknown name `seen`": the lowering put it in two records and named it where neither bound
+it. It is refused before lowering (`generators/kept-heap-owner-switch.refused.wy`).
+
+## Values that never move: `impl !Move`, and the scheduler's waiters (stage S3, 2026-12-11)
+
+**`impl !Move for Name`, for a record with no parameters, in the record's file.** OWNERSHIP-DESIGN
+§8 case 3. The parser takes it as a declaration of its own (it implements no trait) and the
+type table keeps the set. A record holding a `!Move` field inline must say it too: it cannot
+be moved either, and saying so keeps the property visible where the type is declared. `!Move`
+sums are refused (an arm moves in and out).
+
+**Made in place: a `let`, a field of another `!Move` record, a box.** A function returning one
+has the one `return` form `return Name(...)` (a closure's body likewise is the literal). Both
+targets return the record as they return any (multi-value on Wasm, the indirect result on
+native, as the size decides): no address of a `!Move` value can be taken before it is in its
+final place, so building the literal in registers and storing it there is the same as building
+it there. We did not add a result pointer for Wasm: it would change nothing any program can
+observe, and it would be a second return convention to keep. `return other_fn()` is refused,
+not built: it would be sound for the same reason, and is left until a program needs it.
+
+**`memory.try_box_with(&allocator, fn() -> T: ...)`** (`BoxOp::AllocateWith`): allocates, and only
+in the success arm runs the work and stores what it makes. The work must hold nothing that
+needs disposing, since a failed allocation never runs it (refused otherwise, generic `W: Any`
+work included). Its result is `Result<Box<T>, ()>`. A `Box` of a `!Move` value is moved as any
+box (the value stays where it is); at the box's scope end the value's `discard` runs in the
+box, its fields are disposed of, and the box is freed (`dispose_box_in_place`). `memory.unbox`
+of one is refused; `memory.try_box` of one is refused by the `Result` it needs.
+
+**Never moved.** The move of a local, a field move, a destructuring `let`, assignment over a
+place (through `&mut` too), `memory.exchange`, a parameter by value, a sum, a tuple, an array,
+a `Vec`, a closure capture and an unbox are refused for a `!Move` type. Scope-end disposal is
+in place: the record's hand-written `discard` (`fn discard(self: &mut T)`; by value is
+refused) runs with every field there, then the fields are disposed of, the last first,
+dependents before what they borrow, `!Move` fields in place in turn. The checker builds this
+from the place itself (`dispose_in_place`), so no move is ever written; an explicit `discard`
+call is refused. A shared reference field (a `'self` field's `&str`) ends by doing nothing
+there, so a `!Move` record that holds one and an owner is disposed of field by field, where a
+movable one still has to be taken apart (`immovable/self-heap.wy`).
+
+**`T: ?Move`.** A type parameter is a type whose values move. A record's or a function's
+parameter that says `?Move` may be given a `!Move` type; such a parameter's values are neither
+copied nor implicitly discarded, a parameter of its type by value and a result of it are
+refused, so generic code holds one only behind a reference or a box. Every other parameter
+refuses a `!Move` argument with the parameter's name. This follows Rust's `?Sized` shape
+rather than adding a `Move` trait to every bound (no existing signature changes).
+
+**Not built, and refused clearly.** A `'self.field` naming a `!Move` record's own inline field:
+the borrow would stay valid, but no such record can be made (a reference field holds a
+reference from the first moment, before the record's address exists, and a record cannot hold
+`Option<&T>`). Linking by address is what the runtime needed. A generator holding a reference
+into its own state across a `yield`: not natural here, because a generator is a value that is
+returned from its `gen fn` and moved into a `for`; the existing refusal stands and says to
+borrow an owner's heap contents instead. A `!Move` local in a `gen fn` is refused (its state
+moves).
+
+**The wait queue.** The scheduler kept a `Vec` of (key, slot) pairs, scanned on every raise
+and on every step of a task with waits, and compacted each round. Now a wait is a `Waiter`
+(`links: Links<Waiter>`, `key`, `task`) in the waiting task's frame, which the scheduler links
+by address into one intrusive doubly-linked list whose head is a boxed `Waiter`. `signal_entry`
+is gone, replaced by `wait(key)`, `waiter(key)`, `node.wait()` and `node.also()`;
+`group.wait_entry`, `scope.wait_entry`, `exchange.entry` and `port.shut_entry` became
+`wait_key`, `key` and `shut_key` (no old forms kept). The fixtures that used the old calls were
+rewritten to the new ones, their outputs unchanged. `pass()` keeps its own entry.
+
+**What is unchecked in it, and the argument.** (1) The scheduler reads and writes a waiter
+through `memory.box_from_word(address)` and gives the word back, as it does a request: sound
+because a linked waiter is in the frame of a task the scheduler steps; that task's waits are
+unlinked whenever it is stepped (`forget`), a waiter leaving its scope still linked unlinks
+itself in its in-place `discard`, and every task finishes before the scheduler closes.
+(2) `memory.address` gives the word. (3) A waiter's entry names an address, so a program must
+not be able to make one up: `PauseToken` (every `pause`) now also clears bit 58 of a token in
+the waiters' class (slots 2^50 to 2^51, alone or after `ALSO`), as it already cleared the
+scheduler's class; only `memory.pause_forwarded`, which the waiter's `wait`/`also` and `join`'s
+handing-up use, pauses unmasked (`waiters/forged.wy` lays out a fake waiter, pauses on its
+address, and finds nothing written). `Waiter` and `Links` are sealed, so no other file writes
+their fields. `join` hands up its tasks' tokens unmasked: they came from those tasks' own
+pauses. A program's own stepper that re-pauses with a task's token through `pause` loses the
+waiter's class: the wait then reads as an entry the host does not know, and the task is
+stepped again and waits again (slower, never unsound).

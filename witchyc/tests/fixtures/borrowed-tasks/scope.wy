@@ -31,7 +31,7 @@ fn twice(count: &Shared<U64>, by: U64) -> U64 suspends:
             return 9000
 
 fn wait_forever(limit: &U64) -> U64 suspends:
-    while pause_for(signal_entry(4242)) != CANCELLED:
+    while wait(4242) != CANCELLED:
         report(0)
     return *limit
 

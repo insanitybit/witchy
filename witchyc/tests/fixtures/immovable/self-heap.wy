@@ -1,0 +1,19 @@
+// A `!Move` record may borrow its own field's heap contents (`'self.text`) as any record may;
+// it is disposed of in place, the dependent field before the owner.
+import console
+import string
+
+type Parsed:
+    text: String
+    first: &'self.text str
+impl !Move for Parsed
+
+fn length(p: &Parsed) -> U64:
+    return (*p).first.len()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(text): String = String.from_str(&allocator, "hello") else Err(e):
+        return
+    let first = text.deref()
+    let p = Parsed(text, first)
+    console.print_int(length(&p))

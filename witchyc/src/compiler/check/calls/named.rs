@@ -38,11 +38,23 @@ impl Checker<'_> {
         if args.len() != sig.params.len() {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("call argument count mismatch: `{name}` takes {}, and {} {} given", sig.params.len(), args.len(), if args.len() == 1 { "is" } else { "are" })));
         }
+        // A `!Move` value's `discard` runs once, where its scope ends: the language calls it.
+        if self.layouts.any_immovable() && !self.dropping && name.rsplit_once('.').is_some_and(|(_, m)| m == "discard")
+            && let [Ty::Borrow { mutable: true, pointee }] = sig.params.as_slice() && self.layouts.immovable_type(pointee.ty()) {
+            let shown = self.layouts.type_name(pointee.ty()).unwrap_or_default();
+            return Err(Diagnostic::new("W0401", call_span.clone(), format!("a `{shown}` is disposed of where its scope ends, in place, and its `discard` runs then: it is not called by name")));
+        }
         let this=self.static_self(name,call_span);
         let given=self.written_types(name,call_span);
         let substitutions=self.infer_call(&sig,args,expected,this,given,0,&mut 0)?;
         for (given, wanted) in substitutions.iter().zip(&sig.bounds) {
+            // A type parameter is a type whose values move unless it says `?Move` (§8, case 3).
+            if self.layouts.any_immovable() && self.layouts.immovable_type(*given) && !wanted.iter().any(|b| b == "?Move") {
+                let shown = self.moveless(*given);
+                return Err(Diagnostic::new("W0401", call_span.clone(), format!("`{name}` would be given `{shown}` for a type parameter, and `{shown}` is `!Move`: generic code may move a value of its type parameter unless the parameter says `?Move` (`fn {name}<T: ?Move>`)", name = name.split('@').next().unwrap_or(name))));
+            }
             for bound in wanted {
+                if bound == "?Move" { continue; }
                 let arguments = self.bound_arguments(bound, sig.definition, &sig.generics, Some(&substitutions))?;
                 self.satisfies(*given, crate::compiler::methods::bound_name(bound), &arguments)?;
             }

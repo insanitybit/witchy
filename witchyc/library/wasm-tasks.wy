@@ -49,7 +49,9 @@ pub fn report(value: U64) suspends:
     pause(REPORTED + value % REPORTED)
 
 // Tokens from here up to REPORTED say "also wait for `token - ALSO`": the stepping code
-// records that and steps the task again at once, until a plain token ends the step. A task
+// records that and steps the task again at once, until a plain token ends the step. What a
+// task stepped by `join` pauses with is handed up as it is (`memory.pause_forwarded`): it
+// came from that task's own pause, which kept it out of the classes no number may name. A task
 // waits on several things this way, and is stepped again when any of them is ready.
 pub let ALSO = 2305843009213693952
 
@@ -257,7 +259,7 @@ fn turn(task: &mut Task, woke: U64) -> Turn suspends:
                     // none up. The task is stepped again at once.
                     if token < SCHEDULER:
                         outcome.several = true
-                        pause(token)
+                        let handed = memory.pause_forwarded(token)
                     if token >= REPORTED:
                         pause(token)
                 else:
@@ -315,14 +317,14 @@ fn run(tasks: &mut [Task], race: Bool) -> Result<U64, U64> suspends:
                             several += bit
                 if (done / bit) % 2 == 0:
                     if holding:
-                        pause(ALSO + pending)
+                        let handed = memory.pause_forwarded(ALSO + pending)
                     pending = waits[i]
                     holding = true
             bit = bit * 2
             i += 1
         // Stopping began in this round: those before it are told in the next, at once.
         if holding && (told || !stopping):
-            woke = pause_for(pending)
+            woke = memory.pause_forwarded(pending)
             if woke == CANCELLED:
                 stopping = true
                 cancelled = true

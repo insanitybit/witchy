@@ -134,7 +134,10 @@ record, and everything else is library code the ordinary checker sees.
    cancels the losers. Timers are wait entries too: `clock.sleep(ms)` pauses on one, and a
    timeout is `first` over the work and a sleeper (`net/sleep.wy`). A server shutting down
    calls `scheduler.cancel_all()`; a client that holds a `Net` and no listener runs its tasks
-   the same way (`net/client-tasks.wy`). The `first:`/`concurrently:` blocks wait for closures that
+   the same way (`net/client-tasks.wy`). Tasks wait for each other with waiters: a `Waiter`
+   is a `!Move` value in the waiting task's frame, which the scheduler links into an
+   intrusive doubly-linked list by its address and unlinks when its key is raised; one that
+   leaves its scope still linked unlinks itself ([the wait queue](wasm-scheduler-waiters.md)). The `first:`/`concurrently:` blocks wait for closures that
    can carry capabilities into tasks.
 
 ## How a pause works

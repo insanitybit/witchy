@@ -1,0 +1,161 @@
+// The scheduler's wait queue: each wait is a `Waiter` in the waiting task's frame, linked
+// into the scheduler's list by its address (library/wasm-scheduler.wy).
+//
+// 1. Many waiters on a few keys: each raise wakes exactly the tasks waiting for its key.
+// 2. Told to stop while queued: a waiting task cancelled, then its key raised before it is
+//    stepped, finishes once, through its own code; the raise finds its waiter already
+//    there and the second step queued for it is dropped.
+// 3. A waiter that leaves its scope while still linked (its task parked after 1024 reports,
+//    so the step went on past it) takes itself out: a later raise of its key steps nothing.
+// 4. A raise before the wait, in an earlier pass: it is not kept, and the waiter waits until
+//    told to stop (the state decides, never the wakeup).
+import console
+import vec
+import tasks
+import scheduler
+import task_group
+
+// Waits for `key` once: the key, or 1000 when told to stop.
+fn sleeper(key: U64, own: Allocator) -> U64 suspends:
+    if wait(key) == CANCELLED:
+        return 1000
+    return key
+
+// Waits on `key` beside a report loop long enough to be parked, then lets the waiter go.
+fn wanderer(key: U64, own: Allocator) -> U64 suspends:
+    if true:
+        let node = waiter(key)
+        node.also()
+        let mut n: U64 = 0
+        while n < 1100:
+            report(0)
+            n += 1
+    // The waiter is gone; this one waits for something else.
+    if wait(key + 1) == CANCELLED:
+        return 2000
+    return 7
+
+fn show(ended: Ended<U64>) -> U64:
+    match ended:
+        Completed(value):
+            return value
+        Unstarted:
+            return 1
+
+fn settle() suspends:
+    let mut spins: U64 = 0
+    while spins < 4:
+        pass()
+        spins += 1
+
+fn body(own: &Allocator, word: U64) -> Result<U64, U64> suspends:
+    let mut total: U64 = 0
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 48, 4096)?:
+        // 1. Forty waiters on keys 100 to 103.
+        let mut handles: Vec<Handle> = Vec.new()
+        let mut i: U64 = 0
+        while i < 40:
+            let a = own.share()
+            let key = 100 + i % 4
+            let Ok(h): Handle = group.spawn(fn() -> U64: sleeper(key, a)) else Err(refused):
+                handles.close()
+                return Err(1)
+            if let Err(_) = handles.push_mut(own, h):
+                handles.close()
+                return Err(2)
+            i += 1
+        settle()
+        // 2. The first waiter on 103 is told to stop, and 103 raised before it runs.
+        group.cancel(handles[3])
+        if let Err(_) = raise(word, 103):
+            handles.close()
+            return Err(3)
+        if let Err(_) = raise(word, 101):
+            handles.close()
+            return Err(3)
+        settle()
+        let mut woken: U64 = 0
+        i = 0
+        while i < 40:
+            match group.finished(handles[i]):
+                Ok(finished):
+                    if finished:
+                        woken += 1
+                Err(why):
+                    handles.close()
+                    return Err(4)
+            i += 1
+        report(woken)
+        if let Err(_) = raise(word, 100):
+            handles.close()
+            return Err(3)
+        if let Err(_) = raise(word, 102):
+            handles.close()
+            return Err(3)
+        i = 0
+        while i < 40:
+            match group.join(handles[i]):
+                Ok(ended):
+                    total += show(ended)
+                Err(why):
+                    handles.close()
+                    return Err(5)
+            i += 1
+        handles.close()
+        // 3. A waiter that goes while linked; its key raised after.
+        let b = own.share()
+        let Ok(wander): Handle = group.spawn(fn() -> U64: wanderer(500, b)) else Err(refused):
+            return Err(6)
+        settle()
+        if let Err(_) = raise(word, 500):
+            return Err(3)
+        settle()
+        if let Err(_) = raise(word, 501):
+            return Err(3)
+        match group.join(wander):
+            Ok(ended):
+                total += show(ended) * 1000000
+            Err(why):
+                return Err(7)
+        // 4. Raised before the task first runs: the key is kept only for the rest of that pass.
+        let c = own.share()
+        let Ok(late): Handle = group.spawn(fn() -> U64: sleeper(600, c)) else Err(refused):
+            return Err(8)
+        if let Err(_) = raise(word, 600):
+            return Err(3)
+        settle()
+        match group.finished(late):
+            Ok(finished):
+                if finished:
+                    return Err(9)
+                group.cancel(late)
+            Err(why):
+                return Err(9)
+        match group.join(late):
+            Ok(ended):
+                total += show(ended) * 1000000000
+            Err(why):
+                return Err(10)
+    return Ok(total)
+
+fn all(own: Allocator) suspends:
+    let Ok(word): U64 = request(&own) else Err(code):
+        report(800000000000)
+        return
+    match body(&own, word):
+        Ok(total):
+            report(total * 100)
+        Err(code):
+            report(900000000000 + code)
+    end_request(word)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 64, 8192) else Err(why):
+        console.line("failed")
+        return
+    match runtime.block_on(fn() -> (): all(own)):
+        Ok:
+            console.print_int(runtime.reported())
+        Err(why):
+            console.line("failed")

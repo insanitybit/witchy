@@ -1,0 +1,13 @@
+// `impl !Move` is for a record with no type parameters.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+type Cell<T>:
+    value: T
+impl !Move for Cell
+
+fn main(console: Console<Write>):
+    console.print_int(1)

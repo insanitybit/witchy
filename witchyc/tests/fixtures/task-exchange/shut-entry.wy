@@ -30,8 +30,10 @@ fn idle(port: Port<Command, Reply>) -> U64 suspends:
     if mine.is_shut():
         mine.close()
         return 10
-    pause(ALSO + mine.shut_entry())
-    let woke = pause_for(signal_entry(77))
+    let shut = waiter(mine.shut_key())
+    let other = waiter(77)
+    shut.also()
+    let woke = other.wait()
     let mut seen: U64 = 500
     if mine.is_shut():
         seen = 1

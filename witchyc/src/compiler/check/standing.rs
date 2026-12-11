@@ -101,6 +101,11 @@ impl Checker<'_> {
             }
             let (shared, unique) = self.related(local.id);
             if unique != 0 || shared != count || self.carried.iter().any(|loan| self.overlaps(*loan, local.id)) {
+                // The lowering's own record (parser/generator.rs), which no source names.
+                if record.contains(crate::parser::generator::KEPT_RECORD) {
+                    let held: Vec<String> = dependents.iter().filter_map(|(_, a)| match &a.kind { a::Expression::Name(n) => Some(format!("`{n}`")), _ => None }).collect();
+                    return Err(Diagnostic::new("W0401", arg.span.clone(), format!("the generator keeps `{name}` and {} (borrowing its heap contents) between steps, and on a way out of a step here `{name}` is still lent to something else as well (a `break` or `continue` leaving a loop that yields, for one): not built yet. Borrow `{name}.deref()` again after that loop, or keep the loop's `yield`s apart from its `break`", if held.is_empty() { "what borrows it".to_string() } else { held.join(", ") })));
+                }
                 return Err(Diagnostic::new("W0401", arg.span.clone(), format!("`{name}` is moved into `{record}` while it is lent elsewhere than to values given to the record's `'self.{field}` fields: end that loan first")));
             }
             for holder in holders {
@@ -212,5 +217,58 @@ impl Checker<'_> {
             held_loans.loans.push(heap);
             if !self.opened_views.iter().any(|(_, local)| local == held) { self.opened_views.push((name.clone(), *held)); }
         }
+    }
+}
+
+impl Checker<'_> {
+    /// A value given to a `'self` field of a record literal by name moves into the record with
+    /// the owner it borrows, and its loans become the record's: the name appears nowhere else in
+    /// the statement, in the literal or around it (review of S1: a copied `&str` given twice,
+    /// to a second owner's field, to a field that names no `'self`, or to a call beside the
+    /// literal, kept reading the owner's heap after the record and its owner were gone).
+    pub(super) fn standing_once(&self, stmt: &a::Statement) -> Result<()> {
+        let mut statement = stmt.clone();
+        let mut given: Vec<(String, std::ops::Range<usize>, String)> = Vec::new();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        statement.visit_exprs_mut(&mut |e| {
+            match &e.kind {
+                a::Expression::Name(name) => { *counts.entry(name.clone()).or_default() += 1; }
+                // A generator's lowering builds its kept record where a step leaves, from the
+                // names the step holds (parser/generator.rs): checked by `standing_literal`.
+                a::Expression::Call(callee, args) => if let a::Expression::Name(record) = &callee.kind && !self.scope.contains_key(record) && !record.contains(crate::parser::generator::KEPT_RECORD) {
+                    for (dependent, _) in self.layouts.standing_named(record) {
+                        if let Some(arg) = args.get(*dependent as usize) && let a::Expression::Name(held) = &arg.kind && self.scope.contains_key(held) {
+                            given.push((held.clone(), arg.span.clone(), record.split('@').next().unwrap_or(record).to_string()));
+                        }
+                    }
+                },
+                _ => {}
+            }
+            false
+        });
+        for (held, at, record) in given {
+            if counts.get(&held).copied().unwrap_or(0) > 1 {
+                return Err(Diagnostic::new("W0401", at, format!("`{held}` is given to a `'self` field of `{record}`, and is named again in this statement: a value that borrows an owner's heap contents moves into the record with its owner, once, and the record holds its loans from then on; name it nowhere else here")));
+            }
+        }
+        Ok(())
+    }
+    /// A `!Move` place written whole: refused.
+    /// A type as a `!Move` refusal names it: a type parameter of this function by its name.
+    pub(super) fn moveless(&self, ty: Ty) -> String {
+        match ty {
+            Ty::Param { owner, index } if owner == self.definition => self.generics.get(index as usize).cloned().unwrap_or_else(|| "T".into()),
+            _ => self.layouts.type_name(ty).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "T".into()),
+        }
+    }
+    pub(super) fn immovable_assigned(&self, ty: Ty) -> Diagnostic {
+        let shown = self.moveless(ty);
+        error(format!("a `{shown}` is `!Move`, and it is not assigned over: the one there would be moved out of its place, which something may point at. Change its fields, or make a new one in a place of its own (OWNERSHIP-DESIGN §8)"))
+    }
+    /// A `!Move` value used by value: refused, saying how it is reached instead.
+    pub(super) fn immovable_moved(&self, name: &str, ty: Ty) -> Diagnostic {
+        let shown = self.moveless(ty);
+        let name = if name.starts_with('?') { "this value".to_string() } else { format!("`{name}`") };
+        error(format!("{name} is a `{shown}`, which is `!Move`: it stays where it was made, so it is not passed, returned, stored, taken apart or assigned by value; lend it (`&`, `&mut`). A function that makes one gives `return {shown}(...)`, built in its caller's place (OWNERSHIP-DESIGN §8)"))
     }
 }

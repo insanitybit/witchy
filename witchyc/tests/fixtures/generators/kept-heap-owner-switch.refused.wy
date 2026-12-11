@@ -1,0 +1,90 @@
+// A kept reference that borrows one owner's heap and then another's: not built yet.
+import console
+import span
+import string
+import vec
+
+type Two derive(Discard):
+    a: String
+    b: String
+
+type Twos:
+    rows: Vec<Two>
+
+impl Iterator for Twos:
+    type Item = Two
+    fn next(self: &mut Twos) -> Option<Two>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Twos:
+    fn discard(self: Twos):
+        let Twos(rows) = self
+        rows.discard()
+
+fn text_of(allocator: &Allocator, s: &str, padding: U64) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    for i in 0..padding:
+        let _ = t.push_text(allocator, "-")
+    return Ok(t)
+
+fn twos(allocator: &Allocator, padding: U64) -> Result<Twos, U64>:
+    let mut rows: Vec<Two> = Vec.new()
+    for k in 0..2:
+        let Ok(a) = text_of(allocator, "first-owner-aaaaaaaaaaaaaaaaaaaa", padding) else Err(code):
+            rows.discard()
+            return Err(code)
+        let Ok(b) = text_of(allocator, "second-owner-bbbbbbbbbbbbbbbbbbbbb", padding) else Err(code):
+            a.discard()
+            rows.discard()
+            return Err(code)
+        let _ = rows.push_mut(allocator, Two(a, b))
+    return Ok(Twos(rows))
+
+fn clobber(allocator: &Allocator):
+    for i in 0..6:
+        let Ok(x) = text_of(allocator, "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", 0) else Err(code):
+            return
+        x.discard()
+
+fn sum(bytes: &[U8]) -> U64:
+    let mut s: U64 = 0
+    for b in bytes:
+        s += U8.to_u64(*b)
+    return s
+
+gen fn g<I: Any + Iterator<Item = Two>>(source: I) -> U64:
+    for item in source:
+        let Two(a, b) = item
+        let mut seen: &str = a.deref()
+        yield sum(seen.as_bytes())
+        seen = b.deref()
+        yield sum(seen.as_bytes())
+        a.discard()
+        b.discard()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(small) = twos(&allocator, 0) else Err(code):
+        return
+    let mut it = g(small)
+    while let Some(n) = it.next():
+        clobber(&allocator)
+        console.print_int(n)
+    it.discard()
+    for stop in 0..12:
+        let mut rounds: U64 = 0
+        for round in 0..30:
+            let Ok(rows) = twos(&allocator, 15000) else Err(code):
+                break
+            let mut steps = g(rows)
+            for step in 0..stop:
+                let _ = steps.next()
+            steps.discard()
+            rounds += 1
+        console.print_int(rounds)

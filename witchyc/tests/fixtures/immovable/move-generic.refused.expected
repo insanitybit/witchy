@@ -1,0 +1,1 @@
+`Node` is `!Move`, given for the type parameter `T`, which does not say `?Move`: generic code may move a value of its type parameter unless it says so (`T: ?Move`)

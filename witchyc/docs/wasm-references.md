@@ -398,7 +398,10 @@ live in an allocation of their own that stays where it is when the owner moves
   local; a value that borrows anything else is refused there (`other-owner.refused.wy`).
 
 A plain reference given to such a field is copied, so it is not used after the literal: the
-record holds that loan now (`copy-used-after.refused.wy`). When the borrows are taken and
+record holds that loan now (`copy-used-after.refused.wy`). Nor is it named anywhere else in
+the statement that builds the record, before the literal or after it, in another field, in a
+call beside it or in a record around it: it is given to that one field and nowhere else
+(`given-twice-*.refused.wy`). When the borrows are taken and
 something fails before the literal (a `?`), the owner is disposed of as any owner is
 (`error-path.wy`).
 
@@ -419,6 +422,64 @@ disposes of the owner first is refused, as any use of a borrowed owner is (`wron
 Not yet: such a record with type or lifetime parameters; `&'self.text mut` (`unique.refused.wy`);
 a field that names `'self` of two owners, or `'self` and another lifetime; `'self` in a sum
 or a signature (`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
+
+## Values that never move: `!Move`
+
+A record that says `impl !Move for Name` is made in its final place and never moved, so its
+address holds for as long as it lives, and something may point at it: a waiter in the
+scheduler's list, linked by address ([wait queue](wasm-scheduler-waiters.md)).
+
+```witchy
+type Node:
+    links: Links<Node>
+    mark: U64
+impl !Move for Node
+
+fn node(mark: U64) -> Node:
+    return Node(Links(0, 0), mark)
+```
+
+**Where one is made.** In a `let` (`let a = Node(...)`, or `let a = node(1)`), as a field of
+another `!Move` record, or in a box: `memory.try_box_with(&allocator, fn() -> Node: Node(...))`
+allocates first and makes the value only then, in the box (`Result<Box<Node>, ()>`). A
+function that returns one makes it in its caller's place, and so has one form of `return`:
+`return Node(...)`. Returning a local would move it; returning another call's result is not
+built yet (`return-local.refused.wy`, `return-call.refused.wy`). Nothing can learn a value's
+address before it is in its place, so the record literal is built as any is and lands there.
+
+**Never moved.** A `!Move` value is lent (`&`, `&mut`), never passed by value: a parameter of
+its type is refused, a method takes `self: &Node`. It is not moved into another local, a
+tuple, an array, a closure, a sum (`Option<Node>`) or a `Vec`; not taken apart (`let
+Node(a, b) = n`); not assigned over, through `&mut` either (`*r = Node(...)`,
+`memory.exchange`); and a boxed one is not unboxed (`tests/fixtures/immovable/*.refused.wy`).
+Its fields are read and written as any record's.
+
+**Disposed of in place.** Where its scope ends, on every path out of it (`return`, `?`,
+`break`), its `discard` runs where it is, taking it `&mut` (`fn discard(self: &mut Node)`;
+by value is refused), with every field still there; then each field is disposed of, the last
+first, a `!Move` field in place in turn. A boxed one is disposed of in its box, then the box
+is freed. The language calls `discard`; calling it by name is refused (`in-place.wy`).
+
+**A record holding one** inline is `!Move` too and says so (`holder-moves.refused.wy`).
+`impl !Move` is for a record with no type parameters.
+
+**Generics.** A type parameter is a type whose values move. A record's parameter, or a
+function's, that says `T: ?Move` may be given a `!Move` type: such generic code holds a `T`
+only behind a reference or a box (a `?Move` parameter is never taken by value, copied out of
+a reference, returned or assigned over), so it cannot move one (`Links<T: ?Move>`,
+`fn look<T: ?Move>(value: &T)`). Any other parameter, `Vec`'s and `Option`'s included, is
+not given one (`move-generic*.refused.wy`).
+
+**Its address.** `memory.address(&value)` gives where a value is, as a word: unchecked, as
+`memory.box_into_word` is. The scheduler's list uses it and the trusted library reads the
+word back as a box. Two values' addresses tell them apart; the word is nothing more.
+
+Not yet: a `'self.field` that borrows a `!Move` record's own inline field (`self-inline.refused.wy`:
+a reference field holds a reference from the start, and the record's place is known only once
+it is made; link by address instead); a generator that keeps a reference into its own state
+across a `yield` (a generator is a value that moves: refused, and a reference into an owner's
+heap contents is kept instead); a `!Move` local in a `gen fn` (its state is a value that
+moves); a `!Move` sum.
 
 ## Flow-sensitive loans
 

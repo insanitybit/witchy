@@ -9,6 +9,8 @@ pub const OPENING: &str = "#open";
 const RANGE: &str = "Range";
 const RANGE_INCLUSIVE: &str = "RangeInclusive";
 const OPTION: &str = "Option";
+/// `impl !Move for Name` while the file is read: taken out into `Program::immovable`.
+const IMMOVABLE: &str = "#!Move";
 
 mod constant;
 pub(crate) mod generator;
@@ -45,7 +47,7 @@ fn written_type(text: &str) -> Result<Parser, Diagnostic> {
     // Its lifetimes were declared where the source wrote it (a bound naming the function's
     // `'a`, review of stage 3 `l1`).
     let lifetime_scope: Vec<String> = tokens.iter().filter_map(|t| match &t.kind { Kind::Lifetime(l) => Some(l.clone()), _ => None }).collect();
-    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope, self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() })
+    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope, self_fields: false, immovable: Vec::new(), unmoved: Vec::new(), unmoved_pending: Vec::new(), unmoved_allowed: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() })
 }
 
 /// A bound written as text: its trait, the trait's arguments, and the associated types it binds
@@ -134,7 +136,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         uses: Vec::new(),
         generic_scope: Vec::new(),
         lifetime_scope: Vec::new(),
-        self_fields: false,
+        self_fields: false, immovable: Vec::new(), unmoved: Vec::new(), unmoved_pending: Vec::new(), unmoved_allowed: false,
         imports: Vec::new(), import_kinds: Vec::new(),
         variants: Default::default(),
         capabilities: Vec::new(),
@@ -334,7 +336,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         for token in &mut tokens {
             if let Kind::Name(name) = &mut token.kind { if matches!(name.as_str(), "validated_utf8_view" | "static_utf8_literal" | "str_from_bytes" | "str_from_bytes_step") { name.insert(0, '#'); } }
         }
-        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() };
+        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, immovable: Vec::new(), unmoved: Vec::new(), unmoved_pending: Vec::new(), unmoved_allowed: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() };
         while !written.at(&Kind::End) {
             // The language's own `Text` methods are for every module.
             let mut declaration = written.declaration()?;
@@ -521,7 +523,10 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     if let Some(saved) = pending {
         PARSER_CHECKPOINT.with_borrow_mut(|slot| *slot = Some(saved));
     }
-    let program = Program { pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
+    // `impl !Move for Name` was read as an impl so the declaration loop could go on: it is the
+    // program's list of immovable records, not an impl.
+    declarations.retain(|d| !matches!(d, Declaration::Impl { implements: Some(name), .. } if name == IMMOVABLE));
+    let program = Program { immovable: std::mem::take(&mut parser.immovable), unmoved: std::mem::take(&mut parser.unmoved), pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
     #[cfg(test)]
     if reused {
         let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, false)?;
@@ -573,6 +578,15 @@ struct Parser {
     lifetime_scope: Vec<String>,
     /// Parsing a record's field types: `'self.field` may be written (OWNERSHIP-DESIGN §8).
     self_fields: bool,
+    /// `impl !Move for Name`: the records declared immovable, with where (OWNERSHIP-DESIGN §8,
+    /// case 3).
+    immovable: Vec<(String, std::ops::Range<usize>)>,
+    /// `type Links<T: ?Move>`: each record's type parameters that may be given a `!Move` type.
+    unmoved: Vec<(String, usize)>,
+    /// The parameters of the type declaration being read that say `?Move`.
+    unmoved_pending: Vec<usize>,
+    /// Reading a type declaration's parameters: `T: ?Move` may be written.
+    unmoved_allowed: bool,
     /// What each file imports so far: (importing file, the name it qualifies by, imported file).
     imports: Vec<(u32, String, u32)>,
     /// For each of `imports`, whose the imported file is: 0 the importer's package's, 1 the
@@ -654,7 +668,7 @@ impl Parser {
     }
     /// A parser over tokens the compiler wrote itself (text literals, grants.rs).
     fn written(tokens: Vec<Token>, modules: &[usize]) -> Parser {
-        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() }
+        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, immovable: Vec::new(), unmoved: Vec::new(), unmoved_pending: Vec::new(), unmoved_allowed: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default(), deferred: Vec::new() }
     }
 }
 
@@ -830,7 +844,17 @@ impl Parser {
                 }
                 let name = parser.name()?;
                 if matches!(parser.token().kind, Kind::Symbol(":")) {
-                    return Err(Diagnostic::new("W0100", parser.token().span.clone(), format!("a type's parameters are names (`<{name}>`): bounds go on the impls and functions that use it (`impl<{name}: Any> ...`, `fn name<{name}: Any>(...)`)")));
+                    // `type Links<T: ?Move>`: the one thing a type's parameter says of itself,
+                    // that it may be given a `!Move` type (OWNERSHIP-DESIGN §8, case 3).
+                    let unmoved = parser.unmoved_allowed && matches!(parser.peek_token(parser.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("?")))
+                        && matches!(parser.peek_token(parser.cursor + 2).map(|t| &t.kind), Some(Kind::Name(n)) if n == "Move");
+                    if !unmoved {
+                        return Err(Diagnostic::new("W0100", parser.token().span.clone(), format!("a type's parameters are names (`<{name}>`): bounds go on the impls and functions that use it (`impl<{name}: Any> ...`, `fn name<{name}: Any>(...)`); a record's parameter may say only `{name}: ?Move`")));
+                    }
+                    parser.take();
+                    parser.take();
+                    parser.take();
+                    parser.unmoved_pending.push(names.len());
                 }
                 names.push(name);
                 Ok(())
@@ -935,6 +959,15 @@ impl Parser {
                     if let Some(call) = parser.call_spelling()? {
                         let bound = call.render();
                         if !traits.contains(&bound) { traits.push(bound); }
+                        if !parser.symbol("+") { break; }
+                        continue;
+                    }
+                    // `T: ?Move`: `T` may be a `!Move` type (OWNERSHIP-DESIGN §8, case 3), kept as
+                    // the bound `?Move`, which no trait is named.
+                    if parser.symbol("?") {
+                        let at = parser.token().span.clone();
+                        if parser.name()? != "Move" { return Err(Diagnostic::new("W0100", at, "`?` in a bound is written only as `?Move`: the parameter may be given a type that is `!Move`")); }
+                        if !traits.iter().any(|t: &String| t == "?Move") { traits.push("?Move".to_string()); }
                         if !parser.symbol("+") { break; }
                         continue;
                     }
@@ -1355,6 +1388,20 @@ impl Parser {
             let span = self.read_token(self.cursor - 1).span.clone();
             let mut lifetimes = Lifetimes::default();
             let (generics, any, bounds, nosuspend) = self.bounded_generics(&mut lifetimes)?;
+            // `impl !Move for Waiter`: a value of the record is made in its final place and never
+            // moved (OWNERSHIP-DESIGN §8, case 3). Kept as the program's list, not an impl.
+            if self.symbol("!") {
+                let at = self.token().span.clone();
+                if self.name()? != "Move" { return Err(Diagnostic::new("W0100", at, "`impl !` is written only as `impl !Move for Type`")); }
+                if !generics.is_empty() || !lifetimes.names.is_empty() { return Err(Diagnostic::new("W0100", span, "`impl !Move` is for a record with no type or lifetime parameters: `impl !Move for Waiter`")); }
+                if !self.keyword("for") { return Err(self.error("`impl !Move` names its type: `impl !Move for Waiter`")); }
+                let at = self.token().span.clone();
+                let Type::Named(target, arguments) = self.ty()? else { return Err(Diagnostic::new("W0100", at, "`impl !Move` is for a record declared in this file: `impl !Move for Waiter`")); };
+                if !arguments.is_empty() { return Err(Diagnostic::new("W0100", at, "`impl !Move` is for a record with no type or lifetime parameters: `impl !Move for Waiter`")); }
+                self.expect(Kind::Newline)?;
+                self.immovable.push((target.clone(), at.clone()));
+                return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements: Some(IMMOVABLE.into()), trait_arguments: Vec::new(), target: Type::Named(target, Vec::new()), outputs: Vec::new(), methods: Vec::new(), span: at });
+            }
             let mut head_at = self.cursor;
             // `impl fn(U64) -> U64 for Type:`, `impl once fn() -> U64 for Type:` a call trait.
             let called = self.call_spelling()?;
@@ -1475,7 +1522,11 @@ impl Parser {
             let name = self.name()?;
             Self::language_name(&name, "type", &span)?;
             if capability && grantable { self.grantable.push(name.clone()); } else if capability { self.capabilities.push(name.clone()); }
-            let (lifetimes, generics) = self.generics()?;
+            self.unmoved_allowed = true;
+            let parameters = self.generics();
+            self.unmoved_allowed = false;
+            let (lifetimes, generics) = parameters?;
+            let unmoved = std::mem::take(&mut self.unmoved_pending);
             // `type Score derive(Eq, Hash, Before):` (book: appendix-operators.md).
             // A recipe from a library (`keys.Key`, `keys.Key(by: id)`, parser/recipe.rs): the
             // recipe, its selection of fields (empty: all), and where it was named.
@@ -1529,6 +1580,10 @@ impl Parser {
                 self.expect(Kind::Symbol(")"))?;
                 names
             } else { Vec::new() };
+            if !unmoved.is_empty() && (capability || matches!(self.token().kind, Kind::Symbol("="))) {
+                return Err(Diagnostic::new("W0100", span, "`?Move` is said of a record's type parameter: a record holding no value of it inline (a reference, a `Box`, or a marker) may be given a `!Move` type"));
+            }
+            self.unmoved.extend(unmoved.iter().map(|index| (name.clone(), *index)));
             if !sealed && self.symbol("=") {
                 let ty = self.ty()?;
                 self.expect(Kind::Newline)?;

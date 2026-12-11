@@ -156,7 +156,7 @@ fn run(console: Console<Write>, listener: Listener, net: Net, allocator: Allocat
                 refused.work.discard()
                 return Err(4)
             // The client's second connection is accepted only once this task has paused.
-            let woke = pause_for(signal_entry(VISITED))
+            let woke = wait(VISITED)
             servers.cancel(serving)
             let Ok(stopped): Ended<U64> = servers.join(serving) else Err(why):
                 return Err(5)

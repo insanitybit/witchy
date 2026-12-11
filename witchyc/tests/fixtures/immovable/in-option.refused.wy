@@ -1,0 +1,10 @@
+// A sum's arm moves in and out of it: no `Option` of a `!Move` type.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>):
+    let a: Option<Node> = Some(Node(1))
+    console.print_int(1)

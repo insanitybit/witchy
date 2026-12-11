@@ -1,0 +1,53 @@
+// As given-twice-two-owners, with slices of two Vecs.
+import console
+import span
+import string
+import vec
+
+type One:
+    text: String
+    first: &'self.text str
+
+type Index:
+    items: Vec<U64>
+    view: &'self.items [U64]
+
+fn text_of(allocator: &Allocator, s: &str) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return Ok(t)
+
+fn clobber(console: &Console<Write>, allocator: &Allocator):
+    for i in 0..4:
+        let Ok(x) = text_of(allocator, "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX") else Err(code):
+            return
+        x.discard()
+    let Ok(y) = text_of(allocator, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ") else Err(code):
+        return
+    console.line("clobbered")
+    y.discard()
+
+type Dbl:
+    a: Vec<U64>
+    b: Vec<U64>
+    va: &'self.a [U64]
+    vb: &'self.b [U64]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut x: Vec<U64> = Vec.new()
+    let _ = x.push_mut(&allocator, 11)
+    let _ = x.push_mut(&allocator, 22)
+    let y: Vec<U64> = Vec.new()
+    let r = x.deref()
+    let d = Dbl(x, y, r, r)
+    let Dbl(a, b, va, vb) = d
+    a.close()
+    let mut z: Vec<U64> = Vec.new()
+    let _ = z.push_mut(&allocator, 999)
+    let _ = z.push_mut(&allocator, 888)
+    console.print_int(vb[0])
+    console.print_int(vb[1])
+    z.close()
+    b.close()

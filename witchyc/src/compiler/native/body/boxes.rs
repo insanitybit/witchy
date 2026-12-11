@@ -18,7 +18,14 @@ impl Body<'_, '_> {
             let forged = self.fb.ins().icmp_imm_s(super::IntCC::Equal, class, 3);
             let bit = self.fb.ins().uextend(super::I64, forged);
             let bit = self.fb.ins().ishl_imm_s(bit, 60);
-            return Ok(vec![self.fb.ins().isub(given, bit)]);
+            let kept = self.fb.ins().isub(given, bit);
+            // A waiter's entry, alone or after ALSO: bit 58 goes.
+            let high = self.fb.ins().ushr_imm_s(kept, 58);
+            let class = self.fb.ins().band_imm_s(high, 55);
+            let forged = self.fb.ins().icmp_imm_s(super::IntCC::Equal, class, 1);
+            let bit = self.fb.ins().uextend(super::I64, forged);
+            let bit = self.fb.ins().ishl_imm_s(bit, 58);
+            return Ok(vec![self.fb.ins().isub(kept, bit)]);
         }
         if op.token() {
             return self.token_operation(op, id, args);
@@ -52,6 +59,21 @@ impl Body<'_, '_> {
                     Ok(vec![address])
                 }, |_| Ok(payload.clone()))
             }
+            // The work runs only once the box is there, and what it makes goes straight in.
+            AllocateWith => {
+                let grant = self.handle(&args[0])?;
+                let layout = self.layout.storage(element)?;
+                let bytes = self.constant(u64::from(layout.size));
+                let align = self.constant(u64::from(layout.align));
+                let address = self.runtime_value(Runtime::AllocateBytes, &[grant, bytes, align])?;
+                let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, address, 0);
+                self.result(result, failed, |b| {
+                    let payload = b.abi_lanes(&args[1])?;
+                    b.store_typed(address, element, &payload)?;
+                    Ok(vec![address])
+                }, |_| Ok(Vec::new()))
+            }
+            AddressOf => Ok(vec![self.one(&args[0])?]),
             FromBox | BorrowOwned | BorrowOwnedMut => Ok(vec![self.handle(&args[0])?]),
             IntoInner => {
                 let address = self.one(&args[0])?;

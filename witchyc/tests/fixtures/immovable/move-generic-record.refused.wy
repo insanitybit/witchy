@@ -1,0 +1,14 @@
+// A record's type parameter that does not say `?Move` is not given a `!Move` type.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+type Holder<T>:
+    held: T
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    console.print_int(a.mark)
+    let h: Option<Holder<Node>> = None
