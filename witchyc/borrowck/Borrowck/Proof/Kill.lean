@@ -226,7 +226,27 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
   have hxK : fr.la[x] ∈ allLa fr stk := List.mem_append_left _ (List.getElem_mem hx')
   have htok : TokInv (allLa (killFrame fr x m.nextA) stk) (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
     have ht := hI.tok
-    refine ⟨?_, ht.fresh, ?_, ?_, ht.uniq⟩
+    refine ⟨⟨?_, ht.fresh, ?_, ?_, ht.uniq⟩, ht.ivl, ht.heap.of fun b hb hl => ?_⟩
+    rotate_right
+    · have hxl : x < fr.la.length := hx'
+      have h1 : b ≠ m.nextA := fun he => hb (by
+        rw [he, allLa_eq]; refine List.mem_append_left _ ?_
+        show m.nextA ∈ fr.la.set x m.nextA
+        have := List.getElem_mem (l := fr.la.set x m.nextA) (by simp; omega) (n := x)
+        simpa using this)
+      have h2 : b ≠ fr.la[x] := fun he => by
+        subst he; simp only [isLive, hal, h1, ite_true, ite_false] at hl
+        cases hm0 : m.allocs fr.la[x] <;> simp [hm0] at hl
+      refine ⟨fun hin => hb ?_, by rw [hal]; simp [h1, h2]⟩
+      rw [allLa_eq] at hin ⊢
+      rcases List.mem_append.mp hin with h' | h'
+      · obtain ⟨i, hi, he⟩ := List.getElem_of_mem h'
+        have hix : i ≠ x := fun hix => h2 (by subst hix; exact he.symm)
+        refine List.mem_append_left _ ?_
+        show b ∈ fr.la.set x m.nextA
+        have := List.getElem_mem (l := fr.la.set x m.nextA) (n := i) (by simp; omega)
+        rw [List.getElem_set_ne (Ne.symm hix)] at this; rw [← he]; exact this
+      · exact List.mem_append_right _ h'
     · intro aid hK al hal' w hw
       rw [hal] at hal'
       by_cases h1 : aid = m.nextA

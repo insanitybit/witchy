@@ -233,13 +233,39 @@ def Whole (k : TK) : Prop := k = .owner ∨ k = .atok
 there (so two locals never hold one token); tokens beyond `nextT` are unused; a live token's
 allocation is not frame storage, and when the token is an owner or an `AllocationToken`, the
 allocation is live and no other live owner or `AllocationToken` names it. -/
-structure TokInv (K : List Nat) (m : Mem) : Prop where
+structure TokBase (K : List Nat) (m : Mem) : Prop where
   homes : ∀ aid ∈ K, ∀ al, m.allocs aid = some al → ∀ v ∈ al.cells, HomeOK m.toks aid v
   fresh : ∀ t, m.nextT ≤ t → m.toks t = none
   aid : ∀ t r, m.toks t = some r → r.alive = true → r.aid < m.nextA ∧ r.aid ∉ K
   live : ∀ t r, m.toks t = some r → r.alive = true → Whole r.kind → isLive m r.aid = true
   uniq : ∀ t t' r r', m.toks t = some r → m.toks t' = some r' → r.alive = true → r'.alive = true →
     Whole r.kind → Whole r'.kind → r.aid = r'.aid → t = t'
+
+/-- Token `t` is in the table and alive, with record `r`. -/
+def Live (tk : Toks) (t : Nat) (r : TokR) : Prop := tk t = some r ∧ r.alive = true
+
+/-- The cell intervals of the live parts (`PointsTo` and `PointsToRange` tokens): each is
+ordered, two on one allocation are disjoint or one is empty, and a nonempty one lies inside
+the allocation's live `AllocationToken`. So a live owner excludes nonempty parts, and a
+nonempty part names a live allocation. -/
+structure Ivl (tk : Toks) : Prop where
+  le : ∀ t r, Live tk t r → ¬ Whole r.kind → r.lo ≤ r.hi
+  disj : ∀ t t' r r', Live tk t r → Live tk t' r' → t ≠ t' → ¬ Whole r.kind → ¬ Whole r'.kind →
+    r.aid = r'.aid → r.hi ≤ r'.lo ∨ r'.hi ≤ r.lo ∨ r.hi ≤ r.lo ∨ r'.hi ≤ r'.lo
+  cover : ∀ t r, Live tk t r → ¬ Whole r.kind → r.lo < r.hi →
+    ∃ w rw, Live tk w rw ∧ rw.kind = .atok ∧ rw.aid = r.aid ∧ r.hi ≤ rw.hi
+
+/-- A live allocation that is not frame storage (the heap) holds numbers and uninitialized
+cells. -/
+def HeapCells (K : List Nat) (m : Mem) : Prop :=
+  ∀ aid, aid ∉ K → isLive m aid = true → ∀ al, m.allocs aid = some al →
+    ∀ v ∈ al.cells, v = .uninit ∨ ∃ n, v = .lf (.int n)
+
+/-- The token invariant: the table against the storage, the parts' intervals, and the heap's
+cells. -/
+structure TokInv (K : List Nat) (m : Mem) : Prop extends TokBase K m where
+  ivl : Ivl m.toks
+  heap : HeapCells K m
 
 /-- Tokens in flight (in values being moved): distinct, and in no cell of `K`. -/
 def Flight (K : List Nat) (m : Mem) (ts : List Nat) : Prop := ts.Nodup ∧ ∀ t ∈ ts, ¬ InCells K m t

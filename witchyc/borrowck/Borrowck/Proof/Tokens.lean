@@ -92,7 +92,10 @@ theorem TokInv.setCell {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : Tok
       exact ⟨hnd.sublist hsub, fun t ht => hall t (hsub.subset ht)⟩
   have hne : ∀ t r, m.toks t = some r → r.alive = true → r.aid ≠ a.aid :=
     fun t r h1 h2 he => (h.aid t r h1 h2).2 (he ▸ hK)
-  refine ⟨?_, h.fresh, h.aid, ?_, h.uniq⟩
+  refine ⟨⟨?_, h.fresh, h.aid, ?_, h.uniq⟩, h.ivl, h.heap.of fun b hb hl => ?_⟩
+  rotate_right
+  · have hne : b ≠ a.aid := fun he => hb (he ▸ hK)
+    refine ⟨hb, ?_⟩; show upd m.allocs a.aid _ b = _; simp [upd, hne]
   · intro aid hK' al' hal' w hw
     by_cases ha : aid = a.aid
     · subst ha
@@ -133,6 +136,18 @@ theorem setHomes_toks_some {m : Mem} {v : Val} {aid t : Nat} {r' : TokR}
     · simp [ht] at h; subst h; simp [ht]
     · simp [ht] at h; subst h; simp [ht]
 
+theorem Ivl.setHomes {m : Mem} (h : Ivl m.toks) (v : Val) (aid : Nat) : Ivl (setHomes m v aid).toks := by
+  refine h.map (fun t r' hl => ?_) (fun t r hl => ?_)
+  · obtain ⟨h1, h2⟩ := hl
+    rw [setHomes_toks_eq] at h1
+    cases hm : m.toks t with
+    | none => rw [hm] at h1; cases h1
+    | some r =>
+      rw [hm] at h1; simp only [Option.map_some, Option.some.injEq] at h1; subst h1
+      refine ⟨r, ⟨hm, ?_⟩, ?_⟩ <;> split at h2 <;> simp_all [TokEqv]
+  · obtain ⟨h1, h2⟩ := hl
+    refine ⟨_, ⟨by rw [setHomes_toks_eq, h1]; rfl, ?_⟩, ?_⟩ <;> split <;> simp_all [TokEqv]
+
 /-- Storing a value in flight into a cell of frame storage, and homing its tokens there. -/
 theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
     (hK : a.aid ∈ K) (hf : a.fld = none) (hs : Sem.setCell m a v = some m2) (hfl : Flight K m v.toks)
@@ -155,7 +170,11 @@ theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokIn
     obtain ⟨r, hr, hh⟩ := hall t ht
     refine ⟨r, ?_, hh⟩
     rw [setHomes_toks_eq]; simp [hr, htv]
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, Ivl.setHomes (m := { m with allocs := _ }) h.ivl _ _,
+    h.heap.of fun b hb hl => ?_⟩
+  rotate_right
+  · have hne : b ≠ a.aid := fun he => hb (he ▸ hK)
+    refine ⟨hb, ?_⟩; show upd m.allocs a.aid _ b = _; simp [upd, hne]
   · intro aid hK' al' hal' w hw
     simp only [setHomes_allocs] at hal'
     by_cases ha : aid = a.aid

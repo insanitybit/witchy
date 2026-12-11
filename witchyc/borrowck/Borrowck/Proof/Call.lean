@@ -390,11 +390,32 @@ theorem freeAll_nextT : ∀ (la : List Nat) (m : Mem), (freeAll m la).nextT = m.
   | [], m => rfl
   | a :: la, m => by simp only [freeAll]; rw [freeAll_nextT la]; rfl
 
+theorem isLive_freeAll : ∀ {la : List Nat} {m : Mem} {b : Nat}, b ∈ la → isLive (freeAll m la) b = false
+  | a :: la, m, b, hb => by
+    simp only [Sem.freeAll]
+    by_cases hin : b ∈ la
+    · exact isLive_freeAll hin
+    · have hba : b = a := by
+        rcases List.mem_cons.mp hb with h | h
+        · exact h
+        · exact absurd h hin
+      subst hba
+      obtain ⟨-, -, -, -, f5, -⟩ := freeAll_spec la (freeAlloc m b)
+      unfold isLive; rw [f5 b hin]
+      simp only [Sem.freeAlloc, ite_true]
+      cases m.allocs b <;> rfl
+
 theorem TokInv.freeAll {fr2 : Frame} {stk : List SFrame} {m2 : Mem} (h : TokInv (allLa fr2 stk) m2)
     (hlas : (allLa fr2 stk).Nodup) : TokInv (keepLa stk) (freeAll m2 fr2.la) := by
   obtain ⟨f1, f2, f3, f4, f5, f6⟩ := freeAll_spec fr2.la m2
   have hnot : ∀ b ∈ keepLa stk, b ∉ fr2.la := fun b hb hin => nodup_append_disj hlas hin hb
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, by rw [f4]; exact h.ivl, h.heap.of fun b hb hl => ?_⟩
+  rotate_right
+  · have hnf : b ∉ fr2.la := fun hin => by rw [isLive_freeAll hin] at hl; cases hl
+    exact ⟨fun hin => by
+      rcases List.mem_append.mp hin with h' | h'
+      · exact hnf h'
+      · exact hb h', f5 b hnf⟩
   · intro aid hK al hal w hw
     rw [f5 aid (hnot aid hK)] at hal
     rw [f4]; exact h.homes aid (List.mem_append_right _ hK) al hal w hw
@@ -419,8 +440,9 @@ theorem Flight.freeAll {fr2 : Frame} {stk : List SFrame} {m2 : Mem} {ts : List N
   rw [← f5 aid (fun hin => nodup_append_disj hlas hin hK)]; exact hal
 
 theorem TokInv.perm {K K' : List Nat} {m : Mem} (h : TokInv K m) (hK : ∀ b, b ∈ K' ↔ b ∈ K) : TokInv K' m :=
-  ⟨fun aid ha => h.homes aid ((hK aid).mp ha), h.fresh,
-   fun t r h1 h2 => ⟨(h.aid t r h1 h2).1, fun hin => (h.aid t r h1 h2).2 ((hK _).mp hin)⟩, h.live, h.uniq⟩
+  ⟨⟨fun aid ha => h.homes aid ((hK aid).mp ha), h.fresh,
+   fun t r h1 h2 => ⟨(h.aid t r h1 h2).1, fun hin => (h.aid t r h1 h2).2 ((hK _).mp hin)⟩, h.live, h.uniq⟩, h.ivl,
+   h.heap.of fun b hb _ => ⟨fun hin => hb ((hK b).mpr hin), rfl⟩⟩
 
 /-- A new local's storage, holding a value in flight. -/
 theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : TokInv K m)
@@ -436,7 +458,9 @@ theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : 
     intro aid; simp [setHomes, newAlloc, upd]
   have htk : (setHomes (newAlloc m [v]).1 v m.nextA).toks = (setHomes m v m.nextA).toks := rfl
   have hnd := List.nodup_append.mp hfl.1
-  refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, ⟨hnd.2.1, ?_⟩, ?_, ?_⟩
+  refine ⟨⟨⟨?_, ?_, ?_, ?_, ?_⟩, by rw [htk]; exact h.ivl.setHomes v m.nextA,
+    h.heap.of fun b hb _ => ⟨fun hin => hb (List.mem_cons_of_mem _ hin), by
+      rw [hal]; simp [show b ≠ m.nextA from fun he => hb (he ▸ List.mem_cons_self)]⟩⟩, ⟨hnd.2.1, ?_⟩, ?_, ?_⟩
   · intro aid hK al hal' w hw
     rw [hal] at hal'
     rw [htk]
@@ -890,7 +914,7 @@ theorem exit_ret {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} {
   obtain ⟨c1, c2, c3⟩ := exit_common hout hG hlas
   refine ⟨c1, c2, c3, ?_, htok.freeAll hlas, hfl.freeAll hlas, hrefs.freeAll, hun.reframe⟩
   refine ValOK_rewit (env := mkEnv P fd body) (by rfl) ?_ ?_ hv
-  rotate_left
+  rotate_right
   · intro lt L rp rd pos q hL hr hpw
     cases L with
     | site n =>
@@ -992,7 +1016,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
         simp only [Sb, hj, ite_true]
         exact contrib_sub_baseSet hok hc hj L hL
     refine ValOK_rewit (env2 := sigEnv P fd) henvP ?_ ?_ hv1
-    rotate_left
+    rotate_right
     · intro lt L rp rd pos q hL hr hpw
       cases lt with
       | static => simp [Sb] at hL
@@ -1028,7 +1052,7 @@ theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr
     ⟨hun.nodup, hun.free, hun.self, fun p hp => hun.outer _ List.mem_cons_self p hp,
       fun F hF p hp => hun.outer F (List.mem_cons_of_mem _ hF) p hp⟩⟩
   refine ValOK_rewit (env := sigEnv P fd) henvP.symm ?_ ?_ hv
-  rotate_left
+  rotate_right
   · intro lt L rp rd pos q hL hr hpw
     cases lt with
     | static => simp [retSets] at hL

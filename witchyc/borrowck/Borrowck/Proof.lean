@@ -48,10 +48,14 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
       rw [hparams _ (List.getElem_mem h2)]
       simp only [List.getElem_map]
       exact ⟨.int args[i], rfl, args[i], rfl⟩
-    · refine ⟨fun _ h => by simp [keepLa] at h, fun _ _ => rfl, ?_, ?_, ?_⟩
+    · refine ⟨⟨fun _ h => by simp [keepLa] at h, fun _ _ => rfl, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_⟩, ?_⟩
       · intro _ _ h; cases h
       · intro _ _ h; cases h
       · intro _ _ _ _ h; cases h
+      · intro _ _ h; cases h.1
+      · intro _ _ _ _ h; cases h.1
+      · intro _ _ h; cases h.1
+      · intro _ _ h; simp [isLive] at h
     · have : (args.map fun n => Val.lf (.int n)).flatMap Val.toks = [] := by
         rw [List.flatMap_eq_nil_iff]; intro v hv; simp only [List.mem_map] at hv
         obtain ⟨n, -, rfl⟩ := hv; rfl

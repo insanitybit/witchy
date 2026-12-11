@@ -360,6 +360,38 @@ theorem nodup_append_disj {a b : List Nat} (h : (a ++ b).Nodup) {x : Nat} (ha : 
   intro hb
   exact (List.nodup_append.mp h).2.2 x ha x hb rfl
 
+/-- Two token records agree on what the interval invariant reads. -/
+def TokEqv (r r' : TokR) : Prop := r'.kind = r.kind ∧ r'.aid = r.aid ∧ r'.lo = r.lo ∧ r'.hi = r.hi
+
+theorem Ivl.map {tk tk' : Toks} (h : Ivl tk)
+    (hf : ∀ t r', Live tk' t r' → ∃ r, Live tk t r ∧ TokEqv r r')
+    (hb : ∀ t r, Live tk t r → ∃ r', Live tk' t r' ∧ TokEqv r r') : Ivl tk' where
+  le := by
+    intro t r' hl hw
+    obtain ⟨r, hr, k, a, lo, hi⟩ := hf t r' hl
+    rw [k] at hw; rw [lo, hi]; exact h.le t r hr hw
+  disj := by
+    intro t t' r1 r2 h1 h2 hne w1 w2 ha
+    obtain ⟨s1, hs1, k1, a1, lo1, hi1⟩ := hf t r1 h1
+    obtain ⟨s2, hs2, k2, a2, lo2, hi2⟩ := hf t' r2 h2
+    rw [k1] at w1; rw [k2] at w2; rw [lo1, hi1, lo2, hi2]
+    exact h.disj t t' s1 s2 hs1 hs2 hne w1 w2 (by rw [← a1, ← a2, ha])
+  cover := by
+    intro t r' hl hw hlt
+    obtain ⟨r, hr, k, a, lo, hi⟩ := hf t r' hl
+    rw [k] at hw; rw [lo, hi] at hlt
+    obtain ⟨w, rw, hlw, hk, ha, hh⟩ := h.cover t r hr hw hlt
+    obtain ⟨rw', hlw', k', a', -, hi'⟩ := hb w rw hlw
+    exact ⟨w, rw', hlw', by rw [k', hk], by rw [a', ha, a], by rw [hi', hi]; exact hh⟩
+
+theorem HeapCells.of {K K' : List Nat} {m m' : Mem} (h : HeapCells K m)
+    (hc : ∀ aid, aid ∉ K' → isLive m' aid = true → aid ∉ K ∧ m'.allocs aid = m.allocs aid) :
+    HeapCells K' m' := by
+  intro aid hK hl al hal v hv
+  obtain ⟨hK0, he⟩ := hc aid hK hl
+  have hl0 : isLive m aid = true := by simp only [isLive] at hl ⊢; rw [← he]; exact hl
+  exact h aid hK0 hl0 al (he ▸ hal) v hv
+
 /-- The token invariant depends only on the cells, the token table and the counters. -/
 theorem TokInv.congr {K : List Nat} {m m' : Mem} (h : TokInv K m) (ha : m'.allocs = m.allocs)
     (hA : m'.nextA = m.nextA) (ht : m'.toks = m.toks) (hT : m'.nextT = m.nextT) : TokInv K m' where
@@ -370,6 +402,8 @@ theorem TokInv.congr {K : List Nat} {m m' : Mem} (h : TokInv K m) (ha : m'.alloc
     have : ∀ b, isLive m' b = isLive m b := fun b => by simp [isLive, ha]
     intro t r h1 h2 h3; rw [this]; rw [ht] at h1; exact h.live t r h1 h2 h3
   uniq := by rw [ht]; exact h.uniq
+  ivl := by rw [ht]; exact h.ivl
+  heap := h.heap.of fun aid hK hl => ⟨hK, by rw [ha]⟩
 
 /-- The running frame's invariant after a step that leaves the suspended frames' storage alone. -/
 theorem Inv.lift {stk L L' st st' m m'} {N : Nat → Prop} (hI : Inv env ext stk L st fr m)

@@ -5428,3 +5428,35 @@ semantics changed. The proof builds with no `sorry` and only Lean's three standa
 
 Still outside: references to references (pointees with lifetime arguments) and the token
 operations that create a loan (`borrow`, `borrow_mut`, `init`, `take`).
+
+## Token intervals and heap cells in the loan checker's proof (2026-12-11)
+
+The token invariant of the loan checker's proof (`witchyc/borrowck`) now says what the
+token operations that create a loan (`borrow`, `borrow_mut`, `init`, `take`) will need.
+No checker rule, semantics or fragment changed: still 47 of 60 corpus bodies. The proof
+builds with no `sorry` and only Lean's three standard axioms.
+
+- **`TokInv` is `TokBase` plus two fields.** The old five fields are `TokBase`, which the
+  single-token steps (`killTok`, `newTok`, `freeAlloc`, `newAlloc`) still preserve one at a
+  time. The new fields do not hold between those steps (killing the `AllocationToken`
+  before the range in `from_parts` breaks them), so each token operation proves them for
+  its result as a whole.
+- **`Ivl`: the parts' intervals.** Every live `PointsTo` or `PointsToRange` has
+  `lo ≤ hi`; two on one allocation are disjoint or one is empty; a nonempty one has the
+  allocation's live `AllocationToken` with `hi` at or above its own. Empty ranges are
+  allowed to overlap anything, because splitting at zero gives two that both start at
+  zero. Each operation is proved through `Room tk aid lo hi` (cells free of every live part
+  and inside the `AllocationToken` when nonempty): a consumed part leaves room for its
+  cells (`TokInv.room`), room is closed under sub-intervals and under joining adjacent
+  room, and a new part in room keeps `Ivl` (`Ivl.newPart'`). `from_parts` and `release`
+  use `only_whole_range` (with the `AllocationToken` and a range covering it all, no other
+  part is nonempty), and `free` and `into_parts` use `noPart_owner`.
+- **`HeapCells`: the heap holds numbers.** A live allocation that is not frame storage
+  holds only numbers and uninitialized cells. `take` returns such a cell as an `int`, and
+  `borrow` reads one, so this is what types them. Frame storage that is freed stops
+  being live, so the field survives returns and `end`.
+- **The loan side is designed, not built.** The loan that `borrow` takes is on the heap
+  cell with the token cell's loan as parent: the first edge whose child is not inside its
+  parent. The plan (in the session notes) generalises "root" to "anchor" (a root or such a
+  heap edge), keeps every parent of a heap edge on a chain of ordinary edges, so a chain
+  has at most one heap edge, and types a heap anchor from the token in its parent's cell.

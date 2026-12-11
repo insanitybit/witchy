@@ -196,6 +196,15 @@ running frame and one for each suspended frame:
   allocation, and no other live one names it. A value being moved (an argument, a
   result, a value about to be stored) is in flight (`Flight`): its tokens are distinct
   and in no cell, so consuming them leaves every local's tokens alive.
+- The live parts (`PointsTo` and `PointsToRange`) have ordered cell intervals, two on one
+  allocation are disjoint or one is empty, and a nonempty one lies inside the
+  allocation's live `AllocationToken` (`Ivl`). So a live owner leaves no nonempty part
+  (`noPart_owner`), `from_parts` and `release` consume the only one (`only_whole_range`),
+  one cell has at most one live `PointsTo` (`Ivl.unique_at`), and a nonempty part names a
+  live allocation (`part_live`). A live allocation off the frames' storage (the heap)
+  holds only numbers and uninitialized cells (`HeapCells`). Both are part of `TokInv`
+  and hold across every token operation; the token operations that create a loan will
+  rest on them.
 
 A callee's `'i` means what the caller's loans in `'i`'s base set (`baseSet`) witness
 (`Ext.wit`), and its pins are what those loans pin (`Ext.pin`), on cells outside the
@@ -235,8 +244,12 @@ operations.
 **Not covered yet:**
 
 - **The token operations that create a loan**: `borrow`, `borrow_mut`, `init`, `take`.
-  Their reference carries a loan whose parent is the token's loan, so they need the loan
-  chains that reborrows need.
+  Their reference carries a loan on a heap cell whose parent is the loan on the token's
+  cell. That edge does not keep the address inside the parent's, which the loan forest
+  assumes of every edge, and a reference to a heap cell has no borrow site to witness
+  it. The token facts they need (one live `PointsTo` per cell, a live allocation behind
+  it, numbers in the heap) are proven; the loan side is not. The fragment also keeps
+  `pt` out of pointee types, so no `&pt` argument can be formed.
 - **References to references.** A pointee with lifetime arguments is outside the
   fragment, so no lifetime is in an invariant position. The proof of instantiation handles
   invariant positions (the base set is then the set of the place passed `&mut`), but no run
