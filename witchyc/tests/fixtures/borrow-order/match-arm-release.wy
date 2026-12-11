@@ -1,0 +1,17 @@
+// Accepted: the control for `match-arm-release.refused.wy`. With no other reference into `v`,
+// `r1`'s loan ends where the match does, whichever arm ran, and `v` may be closed after it.
+import console
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 11)
+    let o: Option<U64> = None
+    let r1 = v.cell(0)
+    match o:
+        Some(k):
+            console.print_int(k)
+        None:
+            console.print_int(*r1)
+    v.close()
+    console.print_int(2)

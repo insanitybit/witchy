@@ -436,6 +436,11 @@ fields are declared in: in the field-by-field disposal at the end of a scope, an
 `derive(Discard)` (`disposal-order.wy`, `derived-order.wy`). A hand-written `Discard` that
 disposes of the owner first is refused, as any use of a borrowed owner is (`wrong-order.refused.wy`).
 
+A dependent field names `'self.F` only where it is read: not where a value may be written
+through it, at an invariant position (inside a `Shared`, `GhostCell`, `Arena` or `Cell`, a
+record holding one, or behind `&mut`). A value written there could borrow anything, and the
+record would hold it as `F`'s (`written-*.refused.wy`).
+
 Not yet: such a record with type or lifetime parameters; `&'self.text mut` (`unique.refused.wy`);
 a field that names `'self` of two owners, or `'self` and another lifetime; `'self` in a sum
 or a signature (`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
@@ -468,7 +473,9 @@ address before it is in its place, so the record literal is built as any is and 
 
 **Never moved.** A `!Move` value is lent (`&`, `&mut`), never passed by value: a parameter of
 its type is refused, a method takes `self: &Node`. It is not moved into another local, a
-tuple, an array, a closure, a sum (`Option<Node>`) or a `Vec`; not taken apart (`let
+tuple, an array, a closure, a sum (`Option<Node>`, or a sum the program declares: `type S:
+A(Node)` is refused, `in-sum.refused.wy`) or a `Vec`; there is no array of them
+(`array-*.refused.wy`); it is not taken apart (`let
 Node(a, b) = n`); not assigned over, through `&mut` either (`*r = Node(...)`,
 `memory.exchange`); a boxed one is not unboxed; it is not the base of `Node(..base)`, which
 would read its fields into a second one (`spread.refused.wy`); and it is not bound by `using`,

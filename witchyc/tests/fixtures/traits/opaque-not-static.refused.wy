@@ -1,0 +1,41 @@
+// Refused: an opaque result that borrows is not `'static`, and the report names it by its
+// bounds and the function that returns it (review of the integration, `o32`).
+import console
+import vec
+import option
+import ghost
+import shared
+import arena
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type View<'a>:
+    number: &'a U64
+
+impl<'a> Read for View<'a>:
+    fn read(self: &View<'a>) -> U64:
+        let number = self.number
+        return *number
+fn view<'a>(input: &'a U64) -> impl Read + 'a:
+    return View(input)
+
+fn keep<T: 'static + Read>(t: T) -> T:
+    return t
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v = fill(&allocator, 50)
+    let o = keep(view(&v[1]))
+    v.close()
+    junk(&allocator)
+    console.print_int(o.read())

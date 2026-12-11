@@ -1,0 +1,61 @@
+// The record moved, then its `Shared` field written through a reference to it (review of
+// the integration, `v09`).
+import console
+import vec
+import option
+import ghost
+import shared
+import arena
+import string
+import span
+
+fn text_of(allocator: &Allocator, s: &str) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return Ok(t)
+
+type Slot<'a> derive(Discard):
+    r: &'a str
+
+type Setter<'a>:
+    v: &'a str
+
+impl<'a> fn(&mut Slot<'a>) -> U64 for Setter<'a>:
+    fn call(self: &Setter<'a>, x: &mut Slot<'a>) -> U64:
+        (*x).r = (*self).v
+        return 0
+
+fn first(slot: &mut Slot) -> U64:
+    let b = (*slot).r.as_bytes()
+    return U8.to_u64(b[0])
+
+fn shows(console: &Console<Write>, s: &Shared<Slot>):
+    let Ok(n) = s.update(fn(x: &mut Slot) -> U64: first(x)) else Err(e):
+        unreachable
+    console.print_int(n)
+
+type R derive(Discard):
+    text: String
+    slot: Shared<Slot<'self.text>>
+
+fn mkr(allocator: &Allocator) -> R:
+    let Ok(text) = text_of(allocator, "secret-text") else Err(code):
+        unreachable
+    let r = text.deref()
+    let Ok(s) = Shared.new(allocator, Slot(r)) else Err(e):
+        unreachable
+    return R(text, s)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let rr = mkr(&allocator)
+    let moved = rr
+    if true:
+        let Ok(local) = text_of(&allocator, "local-text") else Err(code):
+            return
+        let sl: &Shared<Slot> = &moved.slot
+        let _ = sl.update(Setter(local.deref()))
+        local.discard()
+    shows(&console, &moved.slot)
+    moved.discard()

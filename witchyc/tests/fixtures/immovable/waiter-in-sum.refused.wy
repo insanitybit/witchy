@@ -1,0 +1,22 @@
+// The library's `Waiter` is `!Move`: once linked it is found by its address, and a sum
+// holding one would move it while the scheduler still points at it (review of the
+// integration, `m19`, `m26`).
+import console
+import tasks
+import scheduler
+
+type S:
+    A(Waiter)
+    B(U64)
+
+fn relink(k: U64) -> S suspends:
+    let mut b = A(waiter(k))
+    match &mut b:
+        A(w):
+            w.also()
+        B(n):
+            let z = 0
+    return b
+
+fn main(console: Console<Write>):
+    console.print_int(1)

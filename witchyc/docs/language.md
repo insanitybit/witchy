@@ -298,8 +298,9 @@ views (`Vec<&'a U64>`, `Vec<Span>`): the container keeps what they borrow lent u
 use. A returned view keeps its backing storage lent.
 A record field may borrow a sibling field's heap contents (`words: Vec<&'self.text str>`)
 when that sibling is a `String`, `Vec` or `Box`, whose contents stay where they are when the
-record moves; the borrows are taken with `text.deref()` before the record is built, and the
-owner field is not changed while the record exists
+record moves; the borrows are taken with `text.deref()` before the record is built, the
+owner field is not changed while the record exists, and `'self.text` is named only where a
+value is read, never inside a `Shared`, `GhostCell` or `Arena` or behind `&mut`
 ([self-borrowing records](wasm-references.md#a-record-that-borrows-its-own-field),
 [`StableDeref`](library-stable-deref.md)).
 A record that says `impl !Move for Name` is made in its final place (a `let`, a field of
@@ -307,6 +308,7 @@ another `!Move` record, `memory.try_box_with`) and never moved: lent, never pass
 a function returning one says `return Name(...)`; it is not assigned over, and it is
 disposed of in place, its `discard` taking it `&mut`. A type parameter that says `T: ?Move`
 may be given one ([values that never move](wasm-references.md#values-that-never-move-move)).
+No sum, array, tuple or anonymous record holds one.
 The scheduler's waiters are such values, linked by address
 ([the wait queue](wasm-scheduler-waiters.md)).
 Destructuring a view can expose the individual loans it holds. An inherent

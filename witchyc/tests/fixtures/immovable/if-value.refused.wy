@@ -1,0 +1,17 @@
+// An `if` that gives a `!Move` value moves it out of the branch that made it: make it with
+// `let` in each branch, or in a function that returns it (review of the integration, `m04`).
+import console
+import vec
+import option
+import ghost
+import arena
+
+type Node:
+    home: U64
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>):
+    let c = true
+    let n = if c: Node(0, 1) else: Node(0, 2)
+    console.print_int(n.mark)

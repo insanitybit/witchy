@@ -287,6 +287,20 @@ impl Shapes {
         // Variance is read from the whole shape, `'self` fields included: a type parameter
         // named only there still has the variance its use there gives it.
         shapes.read_variance(&crate::compiler::semantic_types::changed_through_shared(program));
+        // A field that borrows a sibling's heap contents names `'self.field` only where it is
+        // read, never where it may be written (`Shared<Slot<'self.text>>`, `Arena<..>`,
+        // `GhostCell<G, ..>`): the record holds no loan of its own for a value written there,
+        // so nothing would hold what it borrows to the record's life.
+        for (name, shape) in &shapes.types {
+            let Body::Fields(fields) = &shape.body else { continue };
+            for (field, t) in fields {
+                let Some(owner) = t.self_owners().first().cloned() else { continue };
+                if shapes.has_invariant(t, Var::Co, &[], &|_| false, 0) {
+                    let span = spans.get(name).cloned().filter(|s| *s != (0..1)).unwrap_or(0..0);
+                    return Err(refuse(&span, format!("the field `{field}` of `{}` names `'self.{owner}` where a value may be written through it (an invariant position: inside a `Shared`, `GhostCell`, `Arena`, `Cell` or behind `&mut`): a value written there could borrow anything, and the record would hold it as `{owner}`'s; such a field names `'self.{owner}` only where it is read (`&'self.{owner} T`, `Vec<&'self.{owner} T>`)", shown(name))));
+                }
+            }
+        }
         // A field that borrows a sibling's heap contents (`words: Vec<&'self.text str>`) is the
         // record's own, held to the record (§8): a signature's lifetimes never reach it.
         let hidden: BTreeMap<String, Shape> = shapes.types.iter().filter_map(|(name, shape)| match &shape.body {

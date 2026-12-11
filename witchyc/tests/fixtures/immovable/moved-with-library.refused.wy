@@ -1,0 +1,22 @@
+// A `!Move` record stays `!Move` once the library's recursive types are read: their fixed
+// point recomputed every record's properties from its fields, and a `!Move` record of
+// numbers came out copied, so `let b = n` moved it (review of the integration).
+import console
+import vec
+import option
+import ghost
+import arena
+
+type Node:
+    home: U64
+    mark: U64
+impl !Move for Node
+
+fn pin(n: &mut Node):
+    (*n).home = memory.address(n)
+
+fn main(console: Console<Write>):
+    let mut n = Node(0, 1)
+    pin(&mut n)
+    let b = n
+    console.print_int(b.mark)
