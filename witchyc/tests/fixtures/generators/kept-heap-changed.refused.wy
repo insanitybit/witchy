@@ -1,0 +1,28 @@
+// Refused: the owner is changed while a reference into its heap contents is kept past a
+// `yield`: setting an element of `row` may not move its elements, but writing `row` while
+// `items` borrows it is what the loan rules refuse, here as anywhere.
+import console
+import vec
+
+type Rows:
+    rows: Vec<Vec<U64>>
+
+impl Iterator for Rows:
+    type Item = Vec<U64>
+    fn next(self: &mut Rows) -> Option<Vec<U64>>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+gen fn changed<I: Any + Iterator<Item = Vec<U64>>>(source: I) -> U64:
+    for given in source:
+        let mut row: Vec<U64> = given
+        let items: &[U64] = row.deref()
+        yield items[0]
+        let _ = row.set(0, 5)
+        yield items[0]
+
+fn main(console: Console<Write>):
+    console.line("ran")

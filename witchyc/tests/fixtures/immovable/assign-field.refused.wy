@@ -1,0 +1,16 @@
+// A `!Move` field is never assigned over either.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+type Holder:
+    node: Node
+    n: U64
+impl !Move for Holder
+
+fn main(console: Console<Write>):
+    let mut h = Holder(Node(1), 2)
+    h.node = Node(3)
+    console.print_int(h.n)

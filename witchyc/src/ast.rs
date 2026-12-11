@@ -33,6 +33,27 @@ impl Type {
             Type::Unit | Type::Lifetime(_) => self.clone(),
         }
     }
+    /// Every lifetime written in it, in order (`'a`, `'self.text`), repeats kept.
+    pub fn lifetimes_written(&self, out: &mut Vec<String>) {
+        match self {
+            Type::Named(_, arguments) => for a in arguments { a.lifetimes_written(out) },
+            Type::Borrow { inner, lifetime, .. } => { if let Some(l) = lifetime { out.push(l.clone()); } inner.lifetimes_written(out) }
+            Type::Array { element: inner, .. } | Type::Slice(inner) => inner.lifetimes_written(out),
+            Type::Record(fields) => for (_, t) in fields { t.lifetimes_written(out) },
+            Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { t.lifetimes_written(out) },
+            Type::Lifetime(l) => out.push(l.clone()),
+            Type::Unit => {}
+        }
+    }
+    /// The sibling fields whose heap contents this field type borrows (`'self.text` names
+    /// `text`), each once, in order (OWNERSHIP-DESIGN §8).
+    pub fn self_owners(&self) -> Vec<String> {
+        let mut written = Vec::new();
+        self.lifetimes_written(&mut written);
+        let mut out: Vec<String> = Vec::new();
+        for l in written { if let Some(field) = l.strip_prefix("'self.") && !out.iter().any(|o| o == field) { out.push(field.to_string()); } }
+        out
+    }
     /// Whether a lifetime is written anywhere in it.
     pub fn names_lifetime(&self) -> bool {
         match self {
@@ -299,6 +320,8 @@ pub struct Function {
     pub module: u32,
     /// `pub fn`: callable from other modules. Trait methods are public with their trait.
     pub public: bool,
+    /// `pub sealed fn`: callable from the other files of its own package only.
+    pub sealed: bool,
     /// `pure fn`: checked to be given no capability, so calling it has no effect.
     pub pure: bool,
     /// `nopanic fn`: checked, once its proofs are accepted, to have no way to trap in what is
@@ -524,6 +547,53 @@ pub struct Program {
     /// The library types the key law trusted (wasm/key_law.rs), with the file declaring each:
     /// a build refuses one not declared in a standard file (wasm/files.rs).
     pub key_roots: Vec<(String, u32)>,
+    /// `gen fn`s that keep a value other than a number between steps: lowered once their body
+    /// has been checked, from what the checker found at each place a step can stop
+    /// (parser/generator.rs `lower`, compiler/mod.rs `lower_generators`). Empty once lowered.
+    pub deferred_generators: Vec<DeferredGenerator>,
+    /// `impl !Move for Name`: records whose values are made in their final place and never
+    /// moved (OWNERSHIP-DESIGN §8, case 3), with where each was said.
+    pub immovable: Vec<(String, Range<usize>)>,
+    /// `type Links<T: ?Move>`: each record's type parameters that may be given a `!Move` type.
+    pub unmoved: Vec<(String, usize)>,
+}
+
+/// A `gen fn` whose record is written after its body is checked: the function as the parser
+/// read it (a method's with its impl's type parameters), where its `gen` is, the record's name,
+/// what plain functions' calls showed as their result types there, and for a method, the type
+/// parameters its own function keeps (the impl's are the impl's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeferredGenerator {
+    pub function: Function,
+    pub at: Range<usize>,
+    pub record: String,
+    pub results: std::collections::BTreeMap<String, Option<Type>>,
+    pub method: Option<(Vec<String>, Vec<bool>, Vec<Vec<String>>)>,
+    /// The first number its stopping places are counted from (`GeneratorFacts`).
+    pub first_mark: u32,
+}
+
+/// What checking a deferred generator's body found at each place a step may begin, by
+/// number: each local of the body in scope there, and whether it is held there (a number is
+/// a copy).
+pub type GeneratorFacts = std::collections::BTreeMap<u32, Vec<(String, Kept)>>;
+/// At each such place, by number: each local of the body that borrows what an owner local of a
+/// `StableDeref` type keeps on the heap (`text.deref()`), and that owner (OWNERSHIP-DESIGN §8,
+/// case 2). The lowering keeps the two together in a record whose field names `'self.owner`.
+pub type GeneratorDependents = std::collections::BTreeMap<u32, Vec<(String, String)>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// A copied value (a reference, a view): in scope, so it has a value.
+    Copied,
+    /// An owner held on every path here.
+    Held,
+    /// An owner that holds a reference (`Counted<'a>`), held on every path here: not kept
+    /// between steps yet.
+    Lending,
+    /// An owner moved away on every path here.
+    Gone,
+    /// An owner moved away on some paths here and not on others.
+    Maybe,
 }
 
 // A new AST field requires an explicit equality decision.
@@ -543,7 +613,7 @@ impl Program {
             declarations: _, implements: _, type_homes: _, type_uses: _,
             pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
             coverage_modules, proof_views, derived, private, imports, starts, packages, language,
-            capabilities, grantable, generators, inline_generators, key_roots,
+            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, immovable, unmoved,
         } = self;
         *pointer_width == other.pointer_width && *text_literals == other.text_literals
             && *test_cases == other.test_cases && *test_reporter == other.test_reporter
@@ -554,11 +624,12 @@ impl Program {
             && *packages == other.packages && *language == other.language
             && *capabilities == other.capabilities && *grantable == other.grantable
             && *generators == other.generators && *inline_generators == other.inline_generators
-            && *key_roots == other.key_roots
+            && *key_roots == other.key_roots && *deferred_generators == other.deferred_generators
+            && *immovable == other.immovable && *unmoved == other.unmoved
     }
 
     pub(crate) fn same_except_body(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots)
+        if !equal_fields_except!(self, other, Program, declarations, pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, immovable, unmoved)
             || self.declarations.len() != other.declarations.len()
         {
             return false;
@@ -569,7 +640,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, body, name, generics, inherited, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, body, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
                 _ => false,
             }
         })

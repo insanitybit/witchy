@@ -1,0 +1,43 @@
+// A copied reference given to a call before the literal that takes it, in the same statement.
+import console
+import span
+import string
+import vec
+
+type One:
+    text: String
+    first: &'self.text str
+
+type Index:
+    items: Vec<U64>
+    view: &'self.items [U64]
+
+fn text_of(allocator: &Allocator, s: &str) -> Result<String, U64>:
+    let Ok(made): String = String.new(allocator) else Err(code):
+        return Err(code)
+    let mut t = made
+    let _ = t.push_text(allocator, s)
+    return Ok(t)
+
+fn clobber(console: &Console<Write>, allocator: &Allocator):
+    for i in 0..4:
+        let Ok(x) = text_of(allocator, "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX") else Err(code):
+            return
+        x.discard()
+    let Ok(y) = text_of(allocator, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ") else Err(code):
+        return
+    console.line("clobbered")
+    y.discard()
+
+fn keep<'a>(s: &'a str, one: One) -> &'a str:
+    let One(t, f) = one
+    t.discard()
+    return s
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(text) = text_of(&allocator, "secret-text-that-is-long-enough!") else Err(code):
+        return
+    let r = text.deref()
+    let s = keep(r, One(text, r))
+    clobber(&console, &allocator)
+    console.line(s)

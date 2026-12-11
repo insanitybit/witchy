@@ -1,0 +1,1 @@
+`Node` is `!Move`, and `Vec`'s type parameter does not say `?Move`: a type parameter is a type whose values move, unless it says `T: ?Move` (OWNERSHIP-DESIGN §8)

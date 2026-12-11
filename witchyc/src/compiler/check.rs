@@ -23,6 +23,8 @@ mod expressions;
 mod places;
 mod patterns;
 mod statements;
+mod standing;
+pub(super) mod generators;
 
 use super::logical_body::*;
 use super::{logical_place::{Place, Projection}, flow::Flow};
@@ -82,6 +84,8 @@ pub(super) struct Signature {
     /// The file it was written in, and whether other files may call it.
     pub(super) module: u32,
     pub(super) public: bool,
+    /// `pub sealed fn`: only the files of its own package call it.
+    pub(super) sealed: bool,
     /// The file it is declared in for reach: its own, or for a method a derive wrote, the
     /// deriving file (the recipe's file wrote its code; the type's file asked for it). And where.
     pub(super) home: u32,
@@ -261,6 +265,11 @@ impl Reach {
     /// Whether `file` is one of the standard library's.
     fn standard(&self, file: u32) -> bool {
         self.packages.get(file as usize).is_some_and(|p| p.1)
+    }
+    /// Whether `file` and `home` are files of one package (the standard library's are one).
+    fn same_package(&self, file: u32, home: u32) -> bool {
+        if self.packages.is_empty() { return true; }
+        match (self.packages.get(file as usize), self.packages.get(home as usize)) { (Some(a), Some(b)) => a.0 == b.0, _ => false }
     }
     /// Whether `home` is a file of `file`'s own package, or of the standard library.
     fn near(&self, file: u32, home: u32) -> bool {
@@ -469,6 +478,9 @@ struct Checker<'a> {
     /// what it holds on itself (an arena's elements that point at each other) does not keep it
     /// lent from its own disposal, where that disposal follows no reference (`access`).
     disposing: Option<u32>,
+    /// Disposing of a `!Move` value in place (statements.rs `dispose_in_place`): after its
+    /// `discard` has run where it is, its fields are taken out of it to be disposed of.
+    in_place: bool,
     /// Owning values borrowed with no name, each in a hidden local: disposed of where the
     /// statement that made them ends.
     temporaries: Vec<String>,
@@ -536,6 +548,13 @@ struct Checker<'a> {
     /// Why the last method a clause called on a type parameter's value is not read
     /// (`observer`): said in place of "no such method".
     clause_limit: std::cell::RefCell<Option<String>>,
+    /// Copied values that gave their loans on a local's heap contents to a record literal in
+    /// the statement being checked (`standing_literal`): none is used after it.
+    standing_copies: Vec<u32>,
+    /// What a copy's scope's end released on a way out of a branch (`break`, `continue`): the
+    /// holder and what it held. The path past the branch never ran that end, so the branch ends
+    /// holding it again for the join (statements.rs `restore_jumped`).
+    jump_released: Vec<(u32, Held)>,
 }
 
 /// `keeps a, b`: the parameters whose loans the first parameter keeps. The first is a `&mut`,

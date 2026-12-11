@@ -1,0 +1,1 @@
+cannot move an owner out of a borrowed value or a field: it stays where it is. Lend it with `&`, or open the owned value that holds it

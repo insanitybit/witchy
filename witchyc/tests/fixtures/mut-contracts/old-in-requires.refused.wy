@@ -1,0 +1,11 @@
+// `old(*x)` is the value on entry: a `requires` already speaks of entry, and says `*x`.
+fn bump(x: &mut U64):
+    requires old(*x) < 10
+    ensures *x == old(*x) + 1
+    proof:
+        auto
+    *x += 1
+
+fn main():
+    let mut v: U64 = 3
+    bump(&mut v)

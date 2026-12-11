@@ -1,0 +1,12 @@
+// Refused: a reference kept past a `yield` into an owner the generator was given. It is in the
+// generator, which moves between steps, and the reference would not move with it.
+import console
+import vec
+
+gen fn lengths(items: Vec<U64>) -> U64:
+    let inside: &Vec<U64> = items
+    yield 1
+    yield inside.len()
+
+fn main(console: Console<Write>):
+    console.line("ran")

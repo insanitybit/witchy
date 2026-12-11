@@ -1,0 +1,15 @@
+// `ask` names a request the scheduler acts on (REGISTER names a core by its address): only
+// the standard library asks.
+import console
+import tasks
+import scheduler
+
+fn asking(asker: &Asker) -> U64 suspends:
+    match ask(asker, REGISTER, 4096, 0):
+        Ok(registration):
+            return registration
+        Err(why):
+            return why
+
+fn main(console: Console<Write>):
+    console.print_int(0)

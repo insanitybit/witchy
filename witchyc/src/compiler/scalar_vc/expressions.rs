@@ -433,7 +433,7 @@ impl Context<'_> {
         match &e.kind {
             Value::Address(place) | Value::ReadPlace(place) | Value::Move { place, .. } if matches!(e.ty, Ty::Borrow { .. }) => {
                 self.place(place)?;
-                if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.forget(place.root, &prefix(place)); }
+                if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.forget_lent(place.root, &prefix(place)); }
                 Ok(())
             }
             _ => self.effects(e),

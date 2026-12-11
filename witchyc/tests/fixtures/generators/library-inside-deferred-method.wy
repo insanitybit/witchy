@@ -1,0 +1,66 @@
+// The same, inside a generator method: `flatten` is named only in `totals`.
+import console
+import vec
+import option
+import iter
+
+type Pile:
+    rows: Vec<Vec<U64>>
+
+impl Iterator for Pile:
+    type Item = Vec<U64>
+    fn next(self: &mut Pile) -> Option<Vec<U64>>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Pile:
+    fn discard(self: Pile):
+        let Pile(rows) = self
+        rows.discard()
+
+fn mk(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..n:
+        let _ = items.push_mut(allocator, base + i)
+    return items
+
+fn pile(allocator: &Allocator, count: U64, size: U64) -> Pile:
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    for i in 0..count:
+        let _ = rows.push_mut(allocator, mk(allocator, size, i * 100))
+    return Pile(rows)
+
+fn sum(v: &Vec<U64>) -> U64:
+    let mut t: U64 = 0
+    for x in v:
+        t += *x
+    return t
+
+gen fn each<T: Any>(items: &Vec<T>) -> &T:
+    for item in items:
+        yield item
+
+type Table:
+    rows: Vec<Vec<U64>>
+
+impl Table:
+    gen fn totals<'a>(self: &'a Table) -> U64:
+        let kept: &'a Vec<Vec<U64>> = &self.rows
+        yield kept.len()
+        let mut t: U64 = 0
+        for x in flatten(each(kept)):
+            t += *x
+        yield t
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    let _ = rows.push_mut(&allocator, mk(&allocator, 2, 10))
+    let _ = rows.push_mut(&allocator, mk(&allocator, 1, 50))
+    let t = Table(rows)
+    for n in t.totals():
+        console.print_int(n)
+    let Table(r) = t
+    r.discard()

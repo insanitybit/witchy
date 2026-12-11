@@ -1,0 +1,20 @@
+// gate: its entry offers `opened`, and `pub sealed fn` functions only its own files call
+// (packages/sealed-*.wy, docs/wasm-modules.md "Functions a package keeps to itself").
+import "inner.wy"
+
+pub fn opened(n: U64) -> U64:
+    return inner.turn(n) + kept(1)
+
+// Offered to the files of this package, which is this one: called here, refused elsewhere.
+pub sealed fn kept(n: U64) -> U64:
+    return n * 10
+
+pub type Latch:
+    n: U64
+
+pub fn latch(n: U64) -> Latch:
+    return Latch(n)
+
+// Kept to this package however it is called: `latch.held()` too.
+pub sealed fn held(latch: &Latch) -> U64:
+    return (*latch).n

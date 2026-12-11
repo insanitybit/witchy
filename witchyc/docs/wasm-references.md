@@ -353,8 +353,10 @@ bytes.close()                       // after the cursor's last use
   loan, after whose last use the record is used again. A field reached through `&` of the
   record, or of one bound without `mut`, is not borrowed mutably.
 - A reference to a local never leaves the function in a record or container, and a record
-  that would hold an owner and a reference into it is refused where the owner moves in: the
-  record's own locals are lent while it moves (`self-referential-returned.refused.wy`).
+  that would hold an owner and a reference into the owner itself is refused where the owner
+  moves in: the record's own locals are lent while it moves
+  (`self-referential-returned.refused.wy`). A field may borrow what a sibling keeps on the
+  heap, written `'self.field` ([below](#a-record-that-borrows-its-own-field)).
 
 References to values that hold references (2026-12-11). A reference may point at a value that
 holds references, at any depth: `&'a Seen<'a>`, `&'a mut Vec<&'b T>`, `Option<&'a Node<'a>>` are
@@ -383,6 +385,123 @@ bound once); a reference field assigned in a function with a contract (a proof r
 reference as the value it points at); `for r in &all` over a `Vec<&T>`, whose element would be a `&&T` (read it
 by index instead). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
+
+## A record that borrows its own field
+
+A record field may borrow the heap contents of a sibling field. Its type names the sibling as
+`'self.field`:
+
+```witchy
+type Parsed:
+    text: String
+    words: Vec<&'self.text str>
+
+fn parse(allocator: &Allocator, text: String) -> Result<Parsed, U64>:
+    let words = split(allocator, text.deref())?
+    return Ok(Parsed(text, words))
+```
+
+The owner field (`text`) must be `StableDeref`: a `String`, a `Vec` or a `Box`, whose contents
+live in an allocation of their own that stays where it is when the owner moves
+([library-stable-deref.md](library-stable-deref.md)). `x.deref()` borrows those contents, not
+`x` itself.
+
+**Building.** A record literal may move a local that is borrowed when:
+
+- every borrow of it reaches only its heap contents, through `deref` (a borrow of the local
+  itself, `&text`, is refused: `borrows-itself.refused.wy`);
+- every value holding such a borrow is moved into the same literal (`borrower-left-out.refused.wy`);
+- each goes into a field whose type names `'self.F`, where `F` is the field that receives the
+  local; a value that borrows anything else is refused there (`other-owner.refused.wy`).
+
+A plain reference given to such a field is copied, so it is not used after the literal: the
+record holds that loan now (`copy-used-after.refused.wy`). Nor is it named anywhere else in
+the statement that builds the record, before the literal or after it, in another field, in a
+call beside it or in a record around it: it is given to that one field and nowhere else
+(`given-twice-*.refused.wy`). When the borrows are taken and
+something fails before the literal (a `?`), the owner is disposed of as any owner is
+(`error-path.wy`).
+
+**Using.** A value read through a `'self` field borrows the record: through `&Parsed` it lives
+as long as that borrow, and in a local it keeps the record lent until its last use
+(`outlives-record.refused.wy`, `outlives-through-mut.refused.wy`). Moving the whole record, or
+exchanging it whole through `&mut`, is allowed (`exchange-whole.wy`). The owner field is not
+written, moved out or lent `&mut` while the record exists (`mutate-owner.refused.wy`,
+`move-owner-out.refused.wy`), and neither is the dependent field. To change them, take the
+record apart: the dependent binding then borrows the owner binding, as any borrow does
+(`take-apart.wy`).
+
+**Disposal.** Dependents are disposed of before the field they borrow, whatever order the
+fields are declared in: in the field-by-field disposal at the end of a scope, and in
+`derive(Discard)` (`disposal-order.wy`, `derived-order.wy`). A hand-written `Discard` that
+disposes of the owner first is refused, as any use of a borrowed owner is (`wrong-order.refused.wy`).
+
+Not yet: such a record with type or lifetime parameters; `&'self.text mut` (`unique.refused.wy`);
+a field that names `'self` of two owners, or `'self` and another lifetime; `'self` in a sum
+or a signature (`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
+
+## Values that never move: `!Move`
+
+A record that says `impl !Move for Name` is made in its final place and never moved, so its
+address holds for as long as it lives, and something may point at it: a waiter in the
+scheduler's list, linked by address ([wait queue](wasm-scheduler-waiters.md)).
+
+```witchy
+type Node:
+    links: Links<Node>
+    mark: U64
+impl !Move for Node
+
+fn node(mark: U64) -> Node:
+    return Node(Links(0, 0), mark)
+```
+
+**Where one is made.** In a `let` (`let a = Node(...)`, or `let a = node(1)`), as a field of
+another `!Move` record, or in a box: `memory.try_box_with(&allocator, fn() -> Node: Node(...))`
+allocates first and makes the value only then, in the box (`Result<Box<Node>, ()>`); the work
+may be a closure kept in a local (`let make = fn() -> Node: ...`), called through a loan
+(`box-with-local.wy`). A
+function that returns one makes it in its caller's place, and so has one form of `return`:
+`return Node(...)`. Returning a local would move it; returning another call's result is not
+built yet (`return-local.refused.wy`, `return-call.refused.wy`). Nothing can learn a value's
+address before it is in its place, so the record literal is built as any is and lands there.
+
+**Never moved.** A `!Move` value is lent (`&`, `&mut`), never passed by value: a parameter of
+its type is refused, a method takes `self: &Node`. It is not moved into another local, a
+tuple, an array, a closure, a sum (`Option<Node>`) or a `Vec`; not taken apart (`let
+Node(a, b) = n`); not assigned over, through `&mut` either (`*r = Node(...)`,
+`memory.exchange`); a boxed one is not unboxed; it is not the base of `Node(..base)`, which
+would read its fields into a second one (`spread.refused.wy`); and it is not bound by `using`,
+which hands its value to `discard` (`using.refused.wy`; `tests/fixtures/immovable/*.refused.wy`).
+Its fields are read and written as any record's.
+
+**Disposed of in place.** Where its scope ends, on every path out of it (`return`, `?`,
+`break`), its `discard` runs where it is, taking it `&mut` (`fn discard(self: &mut Node)`;
+by value is refused), with every field still there; then each field is disposed of, the last
+first, a `!Move` field in place in turn. A boxed one is disposed of in its box, then the box
+is freed. The language calls `discard`; calling it by name is refused (`in-place.wy`).
+
+**A record holding one** inline is `!Move` too and says so (`holder-moves.refused.wy`).
+`impl !Move` is for a record with no type parameters.
+
+**Generics.** A type parameter is a type whose values move. A record's parameter, or a
+function's, that says `T: ?Move` may be given a `!Move` type: such generic code holds a `T`
+only behind a reference or a box (a `?Move` parameter is never taken by value, copied out of
+a reference, returned or assigned over), so it cannot move one (`Links<T: ?Move>`,
+`fn look<T: ?Move>(value: &T)`). Any other parameter, `Vec`'s and `Option`'s included, is
+not given one (`move-generic*.refused.wy`).
+
+**Its address.** `memory.address(&value)` gives where a value is, as a word: unchecked, as
+`memory.box_into_word` is. The scheduler's list uses it and the trusted library reads the
+word back as a box. Two values' addresses tell them apart; the word is nothing more.
+
+Not yet: a `'self.field` that borrows a `!Move` record's own inline field (`self-inline.refused.wy`:
+a reference field holds a reference from the start, and the record's place is known only once
+it is made; link by address instead); a generator that keeps a reference into its own state
+across a `yield` (a generator is a value that moves: refused, and a reference into an owner's
+heap contents is kept instead); a `!Move` local in a `gen fn` kept past a `yield` (its state
+is a value that moves: refused where the generator is declared, naming the local,
+`generator-local.refused.wy`); a `!Move` sum.
 
 ## Flow-sensitive loans
 

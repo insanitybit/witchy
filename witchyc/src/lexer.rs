@@ -258,7 +258,13 @@ fn scan_line(
             b'\'' => {
                 // `<'a>`, `&'a T`, `'_`, `'static`: a lifetime, as Rust writes one (a name after
                 // the quote with no closing quote straight after it).
-                let named = line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
+                let mut named = line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
+                // `'self.text`: the lifetime of a sibling field's heap contents, one token
+                // (OWNERSHIP-DESIGN §8).
+                if &line[i + 1..i + 1 + named] == "self" && line[i + 1 + named..].starts_with('.') {
+                    let field = line[i + 2 + named..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
+                    if field > 0 { named += 1 + field; }
+                }
                 if named > 0 && line[i + 1 + named..].chars().next() != Some('\'') {
                     let text = line[i..i + 1 + named].to_string();
                     if text[1..].starts_with(|c: char| c.is_ascii_digit()) {

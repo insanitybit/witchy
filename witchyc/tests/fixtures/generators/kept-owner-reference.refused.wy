@@ -1,0 +1,17 @@
+// Refused: a value kept past a `yield` that owns something and holds a reference too. A
+// generator keeps an owner that holds no reference, or a copy, between steps; not yet both.
+import console
+import vec
+
+type Tagged<'a> derive(Discard):
+    items: Vec<U64>
+    name: &'a str
+
+gen fn lengths<'a, I: Any + Iterator<Item = Tagged<'a>>>(source: I) -> U64:
+    for item in source:
+        let kept: Tagged<'a> = item
+        yield 1
+        yield kept.items.len()
+
+fn main(console: Console<Write>):
+    console.line("ran")

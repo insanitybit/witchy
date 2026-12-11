@@ -424,6 +424,51 @@ impl Checker<'_> {
                 let Ty::Pointer(_, id) = pointer.ty else { return Err(error("a pointer address requires a typed pointer")); };
                 (Ty::U64, Value::BoxOp(crate::compiler::operations::BoxOp::PointerAddress, id, vec![pointer]))
             }
+            // `memory.try_box_with(&allocator, fn() -> T: ...)`: a box whose value is made where
+            // it is, after the allocation succeeds (OWNERSHIP-DESIGN §8, case 3). The work holds
+            // nothing that needs disposing, so when there is no memory, leaving it unrun loses
+            // nothing.
+            "try_box_with" => {
+                if self.contracted { return Err(error("a function with a contract cannot use `memory.try_box_with`: its proof model has no step for it")); }
+                let Some(ty) = expected else { return Err(error("try_box_with requires a result type: `Result<Box<T>, ()>`")); };
+                let Some([box_ty, Ty::Unit]) = self.layouts.result_sum(ty).map(|s| s.arms) else {
+                    return Err(error("try_box_with requires a result type: `Result<Box<T>, ()>`"));
+                };
+                let Ty::OwnedBox(id) = box_ty else { return Err(error("try_box_with requires a box in the success arm: `Result<Box<T>, ()>`")); };
+                let item = self.layouts.element_layouts()[id as usize].element;
+                let [grant, work] = args else { return Err(error("try_box_with takes an allocator loan and the work that makes the value, `fn() -> T: ...`")); };
+                self.element_limits.push(item);
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let grant = self.argument(grant, Ty::Borrow { mutable: false, pointee: Pointee::Allocator })?;
+                // A closure written here implements `fn() -> T` (it moves nothing in); work handed
+                // over from elsewhere is `once fn() -> T`. A local closure that implements
+                // `fn() -> T` is called through a loan, and is disposed of at its scope end as any.
+                let written = matches!(&work.kind, a::Expression::Call(callee, _) if matches!(&callee.kind, a::Expression::Name(n) if n.starts_with("Closure#")))
+                    || matches!(&work.kind, a::Expression::Name(n) if self.scope.get(n).and_then(|local| self.layouts.nominal(local.ty))
+                        .is_some_and(|closure| closure.starts_with("Closure#") && self.impls.found_by_trait(closure).iter().any(|t| crate::compiler::methods::call_bound(t))));
+                let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(Box::new(work.clone()), if written { "call" } else { "call_once" }.into()), span: work.span.clone() }), Vec::new()), span: work.span.clone() };
+                let value = self.expect(&call, item)?;
+                let Value::Call(made) = &value.kind else { return Err(error("try_box_with takes the work that makes the value, `fn() -> T: ...`")); };
+                if let Some(work) = made.args.first() && !self.layouts.properties(work.ty).implicit_discard {
+                    return Err(error("the work given to `memory.try_box_with` takes over a value that must be disposed of: it runs only once the box is allocated, and would otherwise be lost. Lend what it needs instead"));
+                }
+                self.keep(saved, mark, ty);
+                (ty, Value::BoxOp(crate::compiler::operations::BoxOp::AllocateWith, id, vec![grant, value]))
+            }
+            // `memory.address(&value)`: where a value is, as a word (unchecked).
+            "address" => {
+                if self.contracted { return Err(error("a function with a contract cannot use `memory.address`")); }
+                let [arg] = args else { return Err(error("memory.address takes one reference")); };
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let loan = self.expr(arg)?;
+                let Ty::Borrow { pointee, .. } = loan.ty else { return Err(error("memory.address takes a reference: `memory.address(&value)`")); };
+                if matches!(pointee, Pointee::Allocation(_) | Pointee::Slice(_)) || pointee.ty() == Ty::Unit { return Err(error("memory.address takes a reference to a sized value")); }
+                // The address is all that is read: the operation names a word's layout, so a
+                // generic pointee (`T: ?Move`) needs none of its own.
+                let id = self.layouts.address_layout(Ty::U64)?;
+                self.unlend((saved, mark));
+                (Ty::U64, Value::BoxOp(crate::compiler::operations::BoxOp::AddressOf, id, vec![loan]))
+            }
             "try_box" => {
                 let Some(ty) = expected else { return Err(error("try_box requires a result type such as Result<Box<T>, T>")); };
                 let Some([box_ty, item]) = self.layouts.result_sum(ty).map(|s| s.arms) else {
@@ -447,6 +492,9 @@ impl Checker<'_> {
                 let owner = self.expr(arg)?;
                 let Ty::OwnedBox(id) = owner.ty else { return Err(error("unbox takes an owning Box<T>")); };
                 let element = self.layouts.element_layouts()[id as usize].element;
+                if self.layouts.any_immovable() && !self.in_place && self.layouts.immovable_type(element) {
+                    return Err(error(format!("a `{}` is `!Move`: it stays in its box, which is disposed of where its scope ends, the value in place", self.moveless(element))));
+                }
                 self.element_limits.push(element);
                 (element, Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, id, vec![owner]))
             }
@@ -594,6 +642,16 @@ impl Checker<'_> {
                 // It returns the word the step that resumes the task hands it.
                 let [token] = args else { return Err(error("memory.pause takes one U64, what the task waits for")); };
                 let token = Expr { ty: Ty::U64, kind: Value::BoxOp(crate::compiler::operations::BoxOp::PauseToken, 0, vec![self.expect(token, Ty::U64)?]) };
+                (Ty::U64, Value::Pause(Box::new(token)))
+            }
+            // `memory.pause_forwarded(token)`: a pause whose token is not masked (`PauseToken`):
+            // what a task stepped here paused with, handed up (`join`), or a waiter's entry
+            // (library/wasm-scheduler.wy). Unchecked: the scheduler writes where a waiter's
+            // entry says.
+            "pause_forwarded" => {
+                if !self.suspends { return Err(error("`memory.pause_forwarded` is only in a function whose signature says it may pause: `-> T suspends`")); }
+                let [token] = args else { return Err(error("memory.pause_forwarded takes one U64")); };
+                let token = self.expect(token, Ty::U64)?;
                 (Ty::U64, Value::Pause(Box::new(token)))
             }
             // `memory.ask(request)`: a pause whose token names a request to the scheduler

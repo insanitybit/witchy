@@ -1,0 +1,13 @@
+// An array local is kept between steps, and changes between them.
+import console
+
+gen fn pairs(limit: U64) -> U64:
+    let mut both: [U64; 2] = [0, 1]
+    while both[0] < limit:
+        yield both[0]
+        yield both[1]
+        both = [both[1], both[0] + both[1]]
+
+fn main(console: Console<Write>):
+    for v in pairs(10):
+        console.print_int(v)

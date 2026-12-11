@@ -1,0 +1,1 @@
+`Node` is `!Move`: a `Result` or another sum holding one would move it in and out; a `!Move` value is made in its place and never moved (OWNERSHIP-DESIGN §8)

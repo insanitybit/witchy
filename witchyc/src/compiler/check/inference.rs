@@ -489,6 +489,13 @@ impl Checker<'_> {
             }
             // Work to run once (`W: WitchyOnce0<()>`, a task's): it takes over what it holds,
             // authority included, and the bound says so; `wasm-caps` follows it.
+            // A `!Move` type, where the parameter says `?Move` (calls/named.rs refuses it elsewhere):
+            // the generic code holds its values only behind references.
+            if self.layouts.immovable_type(*t) {
+                if sig.bounds[i].iter().any(|b| b == "?Move") { continue; }
+                let shown = self.moveless(*t);
+                return Err(error(format!("`{shown}` is `!Move`, given for the type parameter `{}`, which does not say `?Move`: generic code may move a value of its type parameter unless it says so (`{}: ?Move`)", sig.generics[i], sig.generics[i])));
+            }
             if sig.bounds[i].iter().any(|b|crate::compiler::methods::once_bound(b)){self.layouts.work_argument(*t,*any,!lasting)?;continue;}
             // `str` itself, held only as `&Q`: `map.get(text)` (Rust's `?Sized` key).
             if !callable && *any && self.layouts.unsized_str(*t) && self.layouts.only_lent(&sig.params,sig.result,sig.definition,i as u32) { continue; }
@@ -675,10 +682,10 @@ impl Checker<'_> {
                         }self.layouts.constructed(n,&fields)?}
                     }}
                 },
-                a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory")&&!self.scope.contains_key("memory")=>{
+                a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="memory"&&!self.scope.contains_key("memory")||n==crate::parser::generator::MEMORY)=>{
                     match method.as_str(){
                         "wrapping_add" => if let Some(pointer) = args.first() { self.infer_hint(pointer, expected, depth+1, visits)? } else { None },
-                        "try_allocate"|"empty_allocation"|"null_ptr"|"chunks"|"try_box"|"box_from_word"=>expected,"ptr_address"|"fresh_position"|"box_into_word"|"ask"=>Some(Ty::U64),
+                        "try_allocate"|"empty_allocation"|"null_ptr"|"chunks"|"try_box"|"try_box_with"|"box_from_word"=>expected,"ptr_address"|"address"|"fresh_position"|"box_into_word"|"ask"|"pause_forwarded"=>Some(Ty::U64),
                         "get_unchecked"|"take_unchecked"=>if let Some(arg)=args.first(){self.buffer_argument(arg).ok().map(|id|self.layouts.element_layouts()[id as usize].element)}else{None},
                         "init_unchecked"|"exchange"|"init"|"release"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"discard_range_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
                         "read_word_unchecked"=>Some(Ty::U64),

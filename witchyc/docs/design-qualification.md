@@ -102,7 +102,7 @@ same reason, with the existing compiler too.
 
 T12 was 2,043 ms when first measured: a stopping server waited out the time limit of
 every idle connection. `serve` now closes a connection with no request begun as soon as it
-stops (`Port.is_shut`, `Port.shut_entry`), and the end-to-end test holds an idle and a
+stops (`Port.is_shut`, `Port.shut_key`), and the end-to-end test holds an idle and a
 silent connection across a stop.
 
 The server's heap bounds how many connections it holds: built with `--heap-pages=64`

@@ -1,0 +1,57 @@
+// OWNERSHIP-DESIGN §8 case 1: a record whose `words` borrow the heap contents of its own
+// `text`. The words are taken before the record exists, through `text.deref()`; the literal
+// moves `text` while they borrow it, which is allowed because `String` is `StableDeref` and every
+// borrower moves into a field typed `'self.text`. Moving the record afterwards is safe: the bytes
+// stay where they are. When `split` fails, `text` is disposed of at the `?` as any owner is.
+import console
+import span
+import string
+import vec
+
+type Parsed:
+    text: String
+    words: Vec<&'self.text str>
+
+impl Discard for Parsed:
+    fn discard(self: Parsed):
+        let Parsed(text, words) = self
+        words.close()
+        text.discard()
+
+fn split<'t>(allocator: &Allocator, text: &'t str) -> Result<Vec<&'t str>, U64>:
+    let mut words: Vec<&'t str> = Vec.new()
+    for word in Span.of(text.as_bytes()).words():
+        let Ok(piece) = word.as_str() else Err(code):
+            words.close()
+            return Err(code)
+        match words.push_mut(allocator, piece):
+            Ok(done):
+                continue
+            Err(back):
+                words.close()
+                return Err(1)
+    return Ok(words)
+
+fn parse(allocator: &Allocator, text: String) -> Result<Parsed, U64>:
+    let words = split(allocator, text.deref())?
+    return Ok(Parsed(text, words))
+
+fn count(parsed: &Parsed) -> U64:
+    return parsed.words.len()
+
+fn first(parsed: &Parsed) -> &str:
+    return parsed.words[0]
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "one two  three")
+    let Ok(parsed): Parsed = parse(&allocator, text) else Err(code):
+        return
+    let moved = parsed
+    let n = moved.words.len()
+    for i in 0..n:
+        console.line(moved.words[i])
+    console.print_int(count(&moved))
+    console.line(first(&moved))

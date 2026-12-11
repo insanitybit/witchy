@@ -49,6 +49,7 @@ import "wasm-span.wy"
 import "wasm-option.wy"
 import "wasm-net.wy"
 import "wasm-tasks.wy"
+import "wasm-scheduler.wy"
 import "wasm-task-group.wy"
 import "wasm-task-exchange.wy"
 import "wasm-http-head.wy"
@@ -793,8 +794,9 @@ fn connection<C: 'static + Any + Discard, X: 'static + Any + Extract<C>>(routes:
                                 if !any && port.is_shut():
                                     serving = false
                                 else:
+                                    let mut shut = waiter(port.shut_key())
                                     if !any:
-                                        pause(ALSO + port.shut_entry())
+                                        shut.also()
                                     if !ready(&clock, timer, due, wait_entry(socket.raw_handle(), true, false)):
                                         if any && clock.now_ms() >= due:
                                             status = 408
@@ -1011,9 +1013,11 @@ pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any +
                     if !stopping:
                         // Nothing ran between those looks and this wait: a connection, a command
                         // or a task's end that comes now steps this task again.
+                        let mut ended = waiter(scope.wait_key())
+                        let mut commanded = waiter(desk.key())
                         pause(ALSO + listener.wait_entry())
-                        pause(ALSO + scope.wait_entry())
-                        if pause_for(desk.entry()) == CANCELLED:
+                        ended.also()
+                        if commanded.wait() == CANCELLED:
                             stopping = true
                             told = true
                 // Stopping: no more commands are taken. What is in flight has what is left of its
@@ -1029,7 +1033,7 @@ pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any +
                             finishing = false
                         else:
                             pause(ALSO + timer)
-                            if pause_for(scope.wait_entry()) == CANCELLED:
+                            if wait(scope.wait_key()) == CANCELLED:
                                 finishing = false
                     clock.end_timer(timer)
                 // The rest are told to stop. Told to stop itself or not, this task waits for
@@ -1037,6 +1041,6 @@ pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any +
                 scope.cancel_all()
                 served.answered += reaped(&mut scope)
                 while scope.len() > 0:
-                    let woke = pause_for(scope.wait_entry())
+                    let woke = wait(scope.wait_key())
                     served.answered += reaped(&mut scope)
     return Ok(served)

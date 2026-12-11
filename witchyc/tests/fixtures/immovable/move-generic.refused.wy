@@ -1,0 +1,13 @@
+// A type parameter that does not say `?Move` is not given a `!Move` type: the generic code may move its values.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn look<T>(value: &T) -> U64:
+    return 1
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    console.print_int(look(&a))

@@ -1,0 +1,7 @@
+// A `pub sealed fn` is called by the files of its own package: gate's entry calls its inner
+// file's `turn` and its own `kept`.
+import console
+import "@gate"
+
+fn main(console: Console<Write>):
+    console.print_int(gate.opened(5))

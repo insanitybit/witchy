@@ -1,0 +1,1 @@
+`Holder` holds a `Node` in its field `node`, and `Node` is `!Move`: a record holding one inline is made in place and never moved either; say `impl !Move for Holder`, or hold it behind a `Box` or a reference

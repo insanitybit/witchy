@@ -1,0 +1,80 @@
+// `&mut` handed on two levels down, a field at a time: `outer` lends `(*t).a` to `mid`,
+// which lends `(*p).left` to `inner`. Each caller learns the callee's `ensures` about the
+// part it lent and keeps what it knew of every part it did not lend. A method on
+// `self: &mut Self`, and a loop whose invariant reads `*x` and `old(*x)`.
+import "../../../library/wasm-console.wy"
+
+type Pair:
+    left: U64
+    right: U64
+
+type Two:
+    a: Pair
+    b: Pair
+
+fn inner(x: &mut U64):
+    requires *x < 100
+    ensures *x == old(*x) + 1
+    proof:
+        auto
+    *x += 1
+
+fn mid(p: &mut Pair):
+    requires (*p).left < 50
+    ensures (*p).left == old((*p).left) + 1
+    ensures (*p).right == old((*p).right)
+    proof:
+        auto
+    inner(&mut (*p).left)
+
+fn outer(t: &mut Two):
+    requires (*t).a.left < 10
+    ensures (*t).a.left == old((*t).a.left) + 1
+    ensures (*t).a.right == old((*t).a.right)
+    ensures (*t).b.left == old((*t).b.left)
+    ensures (*t).b.right == old((*t).b.right)
+    proof:
+        auto
+    mid(&mut (*t).a)
+
+impl Pair:
+    fn grow(self: &mut Self):
+        requires self.left < 100
+        ensures self.left == old(self.left) + 1
+        ensures (*self).right == old((*self).right)
+        proof:
+            auto
+        inner(&mut (*self).left)
+
+fn add(x: &mut U64, n: U64):
+    requires *x < 10
+    requires n < 10
+    ensures *x == old(*x) + n
+    proof:
+        auto
+    let mut i: U64 = 0
+    while i < n:
+        invariant i <= n
+        invariant *x == old(*x) + i
+        *x += 1
+        i += 1
+
+// `(*t).b.right - (*t).a.right` has no check: neither field was changed by `outer`, and
+// the `requires` ordered them.
+fn spread(t: &mut Two) -> U64:
+    requires (*t).a.left < 5
+    requires (*t).a.right <= (*t).b.right
+    ensures result == old((*t).b.right) - old((*t).a.right)
+    proof:
+        auto
+    outer(t)
+    (*t).a.grow()
+    return (*t).b.right - (*t).a.right
+
+fn main(console: Console<Write>):
+    let mut t = Two(Pair(1, 2), Pair(3, 4))
+    console.print_int(spread(&mut t))
+    console.print_int(t.a.left)
+    let mut v: U64 = 3
+    add(&mut v, 4)
+    console.print_int(v)

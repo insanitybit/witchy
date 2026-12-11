@@ -1,0 +1,19 @@
+// The callee's `requires` about `*counter` is shown at each call: the second bump may pass 1000.
+fn bump(counter: &mut U64, by: U64):
+    requires *counter + by <= 1000
+    ensures *counter == old(*counter) + by
+    proof:
+        auto
+    *counter += by
+
+fn twice(c: &mut U64):
+    requires *c <= 600
+    ensures *c == old(*c) + 800
+    proof:
+        auto
+    bump(c, 400)
+    bump(c, 400)
+
+fn main():
+    let mut n: U64 = 1
+    twice(&mut n)

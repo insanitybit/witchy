@@ -13,7 +13,7 @@ import task_group
 
 // Waits on a signal nothing raises, until told to stop: then gives 70.
 fn wait_forever(own: Allocator) -> U64 suspends:
-    while pause_for(signal_entry(12345)) != CANCELLED:
+    while wait(12345) != CANCELLED:
         report(0)
     report(10000)
     return 70

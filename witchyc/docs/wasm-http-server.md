@@ -227,7 +227,7 @@ nothing: its work is discarded, which closes the socket and the port.
 
 `serve`'s own task pauses on three things at once: the listener's wait entry, the
 exchange's entry for a command, and the scope's entry for a task that has finished
-(`scope.wait_entry()`). Stepped, it takes back the places of the tasks that have ended
+(a waiter for `scope.wait_key()`). Stepped, it takes back the places of the tasks that have ended
 (`scope.try_next()`), accepts every connection that is waiting (`listener.try_accept`),
 applies every command that waits, and pauses again. Before it begins it asks how many more
 tasks the runtime has room for (`runtime_room`): fewer than `limits.connections` is

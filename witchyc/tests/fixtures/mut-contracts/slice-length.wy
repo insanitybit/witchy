@@ -1,0 +1,41 @@
+// A `&mut [T]` lends its elements, never its length: element writes and calls that are
+// lent the slice leave `s.len()` known, with or without an `ensures` about it.
+import "../../../library/wasm-console.wy"
+
+fn first_index(s: &mut [U64]) -> U64:
+    requires s.len() > 2
+    ensures result < s.len()
+    proof:
+        auto
+    s[0] = 3
+    return 1
+
+fn touch(s: &mut [U64]):
+    ensures true
+    proof:
+        auto
+    s[1] = 4
+
+fn same(s: &mut [U64]):
+    ensures s.len() == old(s.len())
+    proof:
+        auto
+    s[2] = 5
+    touch(s)
+
+fn index_past(s: &mut [U64]) -> U64:
+    requires s.len() > 2 && s.len() < 100
+    ensures result < s.len() + 3
+    proof:
+        auto
+    touch(s)
+    same(s)
+    let at = first_index(s)
+    touch(s)
+    return at + 3
+
+fn main(console: Console<Write>):
+    let mut a: [U64; 4] = [1, 2, 3, 4]
+    let s = a.slice_mut()
+    console.print_int(index_past(s))
+    console.print_int(a[0] + a[1] + a[2] + a[3])

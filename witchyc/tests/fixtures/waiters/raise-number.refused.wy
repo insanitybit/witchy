@@ -1,0 +1,13 @@
+// `raise` asks through an `Asker` the program holds, never through a number: a number that
+// happens to be an address (a waiter's, here) is not one.
+import console
+import tasks
+import scheduler
+
+fn raising(at: U64) -> U64 suspends:
+    if let Err(_) = raise(at, 77):
+        return 1
+    return 0
+
+fn main(console: Console<Write>):
+    console.print_int(0)

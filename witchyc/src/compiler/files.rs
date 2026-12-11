@@ -271,6 +271,29 @@ pub(super) fn standard_text(bundled: &str) -> bool {
     })
 }
 
+/// Whether a file's text in the bundle is a shipped file's, however it was imported: every line
+/// the shipped file's, except its imports, which `include` rewrites to positions in the bundle
+/// (`import NAME FILE KIND` for one imported by name, `import FILE` by path). A file imported by
+/// path counts as well as one imported by name: the parser lets such a file state
+/// `impl StableDeref` (OWNERSHIP-DESIGN §8).
+pub(super) fn shipped_text(bundled: &str) -> bool {
+    let number = |word: &&str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    let rewritten = |line: &str| line.strip_prefix("import ").is_some_and(|rest| {
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        (words.len() == 1 && number(&words[0])) || (words.len() == 3 && number(&words[1]) && number(&words[2]))
+    });
+    STANDARD.iter().any(|(_, text)| {
+        let (mut ours, mut shipped) = (bundled.lines(), text.lines());
+        loop {
+            match (ours.next(), shipped.next()) {
+                (None, None) => return true,
+                (Some(a), Some(b)) if a == b || (b.starts_with("import ") && rewritten(a)) => continue,
+                _ => return false,
+            }
+        }
+    })
+}
+
 /// Whether a bundled part is the standard library's file: the bundled copy, or a file whose
 /// resolved name (its identity: symlinks and case followed) is a standard file's and whose text,
 /// as it was read for the build, is exactly that file's.

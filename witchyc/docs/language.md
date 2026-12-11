@@ -296,6 +296,19 @@ is held so too, and what is written through it joins what it points at. A record
 hold a `&'a mut` field (a cursor), and a `Vec`, `Box` or `HashMap` may hold references and
 views (`Vec<&'a U64>`, `Vec<Span>`): the container keeps what they borrow lent until its last
 use. A returned view keeps its backing storage lent.
+A record field may borrow a sibling field's heap contents (`words: Vec<&'self.text str>`)
+when that sibling is a `String`, `Vec` or `Box`, whose contents stay where they are when the
+record moves; the borrows are taken with `text.deref()` before the record is built, and the
+owner field is not changed while the record exists
+([self-borrowing records](wasm-references.md#a-record-that-borrows-its-own-field),
+[`StableDeref`](library-stable-deref.md)).
+A record that says `impl !Move for Name` is made in its final place (a `let`, a field of
+another `!Move` record, `memory.try_box_with`) and never moved: lent, never passed by value;
+a function returning one says `return Name(...)`; it is not assigned over, and it is
+disposed of in place, its `discard` taking it `&mut`. A type parameter that says `T: ?Move`
+may be given one ([values that never move](wasm-references.md#values-that-never-move-move)).
+The scheduler's waiters are such values, linked by address
+([the wait queue](wasm-scheduler-waiters.md)).
 Destructuring a view can expose the individual loans it holds. An inherent
 method can use a view receiver such as `self: Self { &mut count }` to borrow
 only the listed fields.
@@ -405,6 +418,14 @@ Proof models support different forms of state and control flow.
 [Source contracts](wasm-source-contracts.md) ·
 [Scalar proofs](wasm-scalar-proofs.md) · [Predicates](wasm-spec-predicates.md)
 
+- **Contracts through `&mut`**: for `counter: &mut U64`, `requires *counter < 1000`
+  speaks of entry; in an `ensures`, `*counter` is the value at return and `old(*counter)`
+  the value on entry (fields as `(*p).left` or `p.left`, a Vec's length as `v.len()`). A
+  caller learns the `ensures` as facts about the place it lent and forgets everything
+  else about that place; what it did not lend keeps what was known. `old` is refused
+  outside `ensures` and loop invariants, and a function returning `&mut` takes no
+  contract. [Contracts through `&mut`](wasm-scalar-proofs.md#contracts-through-mut) ·
+  `tests/fixtures/mut-contracts/`
 - `pure fn` limits authority through parameters, including nested capabilities.
   It can compute and trap. [Purity](wasm-capabilities.md#pure-fn)
 - `nopanic fn` checks that the function and what it calls cannot trap from
@@ -556,6 +577,8 @@ and the [Wasmtime host](wasm-production-build.md).
 | `map` and `filter` over any `Iterator` (`import iter`). `map`'s function may give a reference; `filter`'s items are copied values, `filter_owned`'s owners with `Discard`; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
 | Moves, `Discard`, `using`, owner records (one that also borrows keeps its loans to its disposal), exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
 | Shared and unique references, references to values that hold references at any depth (`&'a Node<'a>`, `Option<&'a Node<'a>>` fields, writes through them), lifetimes (`'a`, `'static`, `'a: 'b`, `T: 'a`, `for<'a>`, elision), result borrowing by variant, owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
+| Values made in place and never moved (`impl !Move`, `T: ?Move`, `memory.try_box_with`, `memory.address`) | [Values that never move](wasm-references.md#values-that-never-move-move), [the wait queue](wasm-scheduler-waiters.md), [fixtures](../tests/fixtures/immovable/) |
+| Records whose fields borrow a sibling's heap contents (`'self.field`), and `StableDeref` | [Self-borrowing records](wasm-references.md#a-record-that-borrows-its-own-field), [`StableDeref`](library-stable-deref.md), [fixtures](../tests/fixtures/self-reference/) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
 | Pools of values reached by storable, branded ids with 32-bit generations (`import pool`: `Pool<G, T>`, `Id<G>`) | [Pools](library-pool.md), [pool fixtures](../tests/fixtures/pool/) |

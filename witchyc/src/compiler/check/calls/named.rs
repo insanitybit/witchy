@@ -35,14 +35,32 @@ impl Checker<'_> {
         if steers(self, &written) || (!sig.public && !self.may_reach(sig.module, owner) && !test_import) {
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{name}` is private to the module that declares it; that module marks what it offers with `pub`")));
         }
+        // `pub sealed fn`: the interface between the files of one package (the runtime's
+        // requests between the standard library's scheduler, task groups and exchanges).
+        if sig.sealed && !self.reach.same_package(self.module, sig.module) {
+            let shown = name.split('@').next().unwrap_or(name);
+            return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{shown}` is offered only to the files of its own package (`pub sealed fn`){}: no other file calls it", if self.reach.standard(sig.module) { ", the standard library" } else { "" })));
+        }
         if args.len() != sig.params.len() {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("call argument count mismatch: `{name}` takes {}, and {} {} given", sig.params.len(), args.len(), if args.len() == 1 { "is" } else { "are" })));
+        }
+        // A `!Move` value's `discard` runs once, where its scope ends: the language calls it.
+        if self.layouts.any_immovable() && !self.dropping && name.rsplit_once('.').is_some_and(|(_, m)| m == "discard")
+            && let [Ty::Borrow { mutable: true, pointee }] = sig.params.as_slice() && self.layouts.immovable_type(pointee.ty()) {
+            let shown = self.layouts.type_name(pointee.ty()).unwrap_or_default();
+            return Err(Diagnostic::new("W0401", call_span.clone(), format!("a `{shown}` is disposed of where its scope ends, in place, and its `discard` runs then: it is not called by name")));
         }
         let this=self.static_self(name,call_span);
         let given=self.written_types(name,call_span);
         let substitutions=self.infer_call(&sig,args,expected,this,given,0,&mut 0)?;
         for (given, wanted) in substitutions.iter().zip(&sig.bounds) {
+            // A type parameter is a type whose values move unless it says `?Move` (§8, case 3).
+            if self.layouts.any_immovable() && self.layouts.immovable_type(*given) && !wanted.iter().any(|b| b == "?Move") {
+                let shown = self.moveless(*given);
+                return Err(Diagnostic::new("W0401", call_span.clone(), format!("`{name}` would be given `{shown}` for a type parameter, and `{shown}` is `!Move`: generic code may move a value of its type parameter unless the parameter says `?Move` (`fn {name}<T: ?Move>`)", name = name.split('@').next().unwrap_or(name))));
+            }
             for bound in wanted {
+                if bound == "?Move" { continue; }
                 let arguments = self.bound_arguments(bound, sig.definition, &sig.generics, Some(&substitutions))?;
                 self.satisfies(*given, crate::compiler::methods::bound_name(bound), &arguments)?;
             }
@@ -244,7 +262,7 @@ impl Checker<'_> {
                 // itself: what it points at may be, so that is what is held to the place.
                 // Behind a reference, what its referent holds, but the places it reaches itself
                 // (`j: &Job<'a, G>` holds the cell written and the value written there).
-                let inner: Vec<u32> = match (&sig.params[*other], &args[*other].kind) {
+                let mut inner: Vec<u32> = match (&sig.params[*other], &args[*other].kind) {
                     _ if itself_other && by_value => borrowed[*place].iter().copied().filter(|loan| reached.as_ref().is_some_and(|(_, _, targets, _)| !targets.contains(&self.decode(*loan & !UNIQUE).0))).collect(),
                     _ if itself_other => reached.as_ref().map(|(_, _, _, start)| start.iter().flat_map(|root| self.holds.get(root).map(|held| held.loans.as_slice()).unwrap_or(&[])).chain(&borrowed[*place])
                         .copied().filter(|loan| *loan & UNIQUE == 0 && !self.written_root(self.decode(*loan).0))
@@ -253,6 +271,9 @@ impl Checker<'_> {
                     (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     _ => borrowed[*other].clone(),
                 };
+                // A place in a record's `'self` field holds what points into the record's own
+                // heap contents: a loan on the record (standing.rs).
+                if !itself_other && let (Ty::Borrow { .. }, Value::Address(at)) = (&sig.params[*other], &args[*other].kind) { let at = at.clone(); inner.extend(self.standing_loans(&at)); }
                 // Unless the reference itself is what is written (`put<'a>(s: &mut Slot<&'a
                 // U64>, x: &'a U64)`): then the loan the argument took on its place is written
                 // there too. Before stage 5, `put(&mut s, &b)` of a local `b` was held to what
@@ -522,7 +543,7 @@ impl Checker<'_> {
                 (Value::Address(place) | Value::ReadPlace(place), Some(Ty::Borrow { pointee, .. })) if own_free => {
                     if !self.layouts.lends(pointee.ty()) { Some(Vec::new()) }
                     else if place.root < self.parameters { None }
-                    else { Some(self.holds.get(&place.root).map(|held| held.loans.clone()).unwrap_or_default()) }
+                    else { let place = place.clone(); Some(self.holds.get(&place.root).map(|held| held.loans.clone()).unwrap_or_default().into_iter().chain(self.standing_loans(&place)).collect()) }
                 }
                 _ => None,
             };

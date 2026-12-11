@@ -1,0 +1,79 @@
+// A boxed waiter linked by one task and handed to another: the parent links it (`also`) and
+// moves the box into a child's work; the child waits on it, which makes it the child's (a
+// task waits through `&mut`, so the parent can no longer reach it), and the raise steps the
+// child. The child reports 40.
+import console
+import tasks
+import scheduler
+import task_group
+
+type Mine:
+    node: Waiter
+    k: U64
+impl !Move for Mine
+
+type Held:
+    boxed: Box<Mine>
+
+impl Discard for Held:
+    fn discard(self: Held):
+        let Held(boxed) = self
+
+fn child(held: Held) -> U64 suspends:
+    let mut kept = held
+    let mine = memory.box_mut(&mut kept.boxed)
+    if (*mine).node.wait() == CANCELLED:
+        return 3000
+    return 40
+
+fn settle() suspends:
+    let mut spins: U64 = 0
+    while spins < 4:
+        pass()
+        spins += 1
+
+fn run(own: &Allocator, asker: &Asker) -> Result<U64, U64> suspends:
+    using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 8192)?:
+        let made: Result<Box<Mine>, ()> = memory.try_box_with(own, fn() -> Mine: Mine(waiter(700), 1))
+        let Ok(mut boxed): Box<Mine> = made else Err(none):
+            return Err(9)
+        if true:
+            let mine = memory.box_mut(&mut boxed)
+            (*mine).node.also()
+        let held = Held(boxed)
+        let Ok(h): Handle = group.spawn(fn() -> U64: child(held)) else Err(refused):
+            refused.work.discard()
+            return Err(1)
+        settle()
+        if let Err(_) = raise(asker, 700):
+            return Err(2)
+        match group.join(h):
+            Ok(ended):
+                match ended:
+                    Completed(value):
+                        return Ok(value)
+                    Unstarted:
+                        return Err(3)
+            Err(why):
+                return Err(4)
+
+fn all(own: Allocator) suspends:
+    let Ok(asker): Asker = Asker.new(&own) else Err(code):
+        report(800)
+        return
+    match run(&own, &asker):
+        Ok(value):
+            report(value)
+        Err(code):
+            report(900 + code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 16384) else Err(why):
+        console.line("failed")
+        return
+    match runtime.block_on(fn() -> (): all(own)):
+        Ok:
+            console.print_int(runtime.reported())
+        Err(why):
+            console.print_int(7770000 + U64.from(why))

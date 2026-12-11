@@ -1,0 +1,1 @@
+`Node` is `!Move`, so it is disposed of in place: its `discard` is `fn discard(self: &mut Node)`, and its fields are disposed of after it

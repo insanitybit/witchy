@@ -134,6 +134,7 @@ pub(super) fn declarations(
             let function=f.generics[i].starts_with("#F")&&!f.any[i]&&!bounds.iter().any(|b|crate::compiler::methods::once_bound(b));
             if bounds.iter().any(|b|b==super::LENT)||function{layouts.declare_borrowed(definition,i as u32);}
             if super::static_bound(bounds){layouts.declare_static(definition,i as u32);}
+            if bounds.iter().any(|b|b=="?Move"){layouts.declare_unmoved(definition,i as u32);}
         }
         let result = layouts.ty_in(&f.result,definition,&f.generics)?;
         let params = if f.name == "main" {
@@ -200,6 +201,23 @@ pub(super) fn declarations(
                 })
                 .collect::<Result<Vec<_>>>()?
         };
+        // A `!Move` value is never passed by value (OWNERSHIP-DESIGN §8, case 3): a parameter takes
+        // it lent. One is returned only as made in the caller's place (`return Waiter(...)`), which
+        // a type parameter's value cannot be.
+        if layouts.any_immovable() {
+            for ((name, written), t) in f.parameters.iter().zip(&params) {
+                if layouts.immovable_type(*t) {
+                    let shown = written.render();
+                    if f.name.rsplit_once('.').is_some_and(|(_, method)| method == "discard") {
+                        return Err(error(format!("`{shown}` is `!Move`, so it is disposed of in place: its `discard` takes it lent, `fn discard(self: &mut {shown})`, and the fields are disposed of after it")));
+                    }
+                    return Err(error(format!("the parameter `{name}` takes a `{shown}` by value, and `{shown}` is `!Move`: it stays where it was made; take it lent (`{name}: &{shown}` or `&mut {shown}`)")));
+                }
+            }
+            if matches!(result, Ty::Param { .. }) && layouts.immovable_type(result) {
+                return Err(error(format!("`{}` returns a value of a `?Move` type parameter: a `!Move` value is returned only as made in the caller's place (`return Waiter(...)`), which generic code cannot write", f.name.split('@').next().unwrap_or(&f.name))));
+            }
+        }
         for (index, default) in f.defaults.iter().enumerate() {
             if let Some(d) = default && matches!(d.kind, a::Expression::SourceSite(_)) && params.get(index) != Some(&Ty::U64) {
                 return Err(Diagnostic::new("W0401", d.span.clone(), "a source-site parameter has type U64"));
@@ -278,6 +296,7 @@ pub(super) fn declarations(
                     result,
                     module: f.module,
                     public: f.public,
+                    sealed: f.sealed,
                     home: program.derived.iter().find(|d| d.recipe.contains(&f.span.start) && d.recipe_module == f.module && f.name.split('.').next() == Some(d.target.as_str())).map_or(f.module, |d| d.module),
                     at: f.span.start,
                     names: f.parameters.iter().map(|(n, _)| n.clone()).collect(),

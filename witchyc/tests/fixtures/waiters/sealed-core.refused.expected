@@ -1,0 +1,1 @@
+`core_end` is offered only to the files of its own package (`pub sealed fn`), the standard library: no other file calls it

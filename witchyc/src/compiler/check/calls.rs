@@ -34,9 +34,9 @@ impl Checker<'_> {
             // `memory.exchange(&mut a, &mut b)`: the one way to put a new owner where a `&mut` reference
             // points, since both places hold a value before and after. It needs no heap.
             a::Expression::Field(receiver, method)
-                if method == "exchange" && matches!(&receiver.kind, a::Expression::Name(name) if name == "memory")
+                if method == "exchange" && matches!(&receiver.kind, a::Expression::Name(name) if name == "memory"
                     && !self.scope.contains_key("memory") && !self.signatures.contains_key("memory")
-                    && !self.layouts.has_record("memory") => {
+                    && !self.layouts.has_record("memory") || name == crate::parser::generator::MEMORY) => {
                 let [left, right] = args else { return Err(error("memory.exchange takes two `&mut` references")); };
                 if self.modelled() && self.record_proof.is_none() { return Err(error("this memory proof model does not support `memory.exchange`")); }
                 let mut places = Vec::new();
@@ -47,10 +47,15 @@ impl Checker<'_> {
                         _ => return Err(error("memory.exchange takes two `&mut` references")),
                     };
                     if !place.mutable { return Err(error("memory.exchange needs two values that can change: a `let mut`, or what a `&mut` reference points at")); }
+                    if self.layouts.any_immovable() && self.layouts.immovable_type(place.ty) { return Err(self.immovable_assigned(place.ty)); }
                     // The same authority as an assignment to the place: a field of a sealed or
                     // invariant-bearing type is written only where its type allows, and nothing is lent.
                     self.unsealed_write(&place, false)?;
-                    self.access(place.identity, true)?;
+                    // A field is written beside loans of the value's other fields, as an
+                    // assignment writes it (`&(*self).keep` beside `(*self).kept`, review of the
+                    // generator lowering); the whole value, or a field it is part of, still conflicts.
+                    let id = self.loan_id(&place);
+                    self.access(id, true)?;
                     self.available(&place)?;
                     places.push(place);
                 }
@@ -61,7 +66,11 @@ impl Checker<'_> {
                     .find(|step| *step != Some(false)) == Some(Some(true));
                 if !(places[0].identity == places[1].identity && parted) {
                     let saved = (self.lent(), self.carried.len());
-                    let both = self.loan(places[0].identity, true).and_then(|()| self.loan(places[1].identity, true));
+                    // Each is lent as `&mut place` lends it: the field path, so a loan of
+                    // another field of the same value stays (`&(*self).keep` beside
+                    // `&mut (*self).kept`, review of the generator lowering).
+                    let (one, other) = (self.loan_id(&places[0]), self.loan_id(&places[1]));
+                    let both = self.loan(one, true).and_then(|()| self.loan(other, true));
                     self.unlend(saved);
                     both?;
                 }
@@ -135,6 +144,8 @@ impl Checker<'_> {
                     return Err(error(format!("record constructor arity mismatch: `{}` has {} field{}, and {} {} given",
                         name.split('@').next().unwrap_or(name), fields.len(), if fields.len() == 1 { "" } else { "s" }, args.len(), if args.len() == 1 { "is" } else { "are" })));
                 }
+                let standing = !self.layouts.standing(ty).is_empty();
+                if standing { self.standing_literal(ty, args)?; }
                 let mark = self.carried.len();
                 let mut each: Vec<(Vec<u32>, Option<Vec<Vec<u32>>>)> = Vec::new();
                 let values = args
@@ -149,6 +160,7 @@ impl Checker<'_> {
                         Ok(value)
                     })
                     .collect::<Result<Vec<_>>>()?;
+                if standing { self.standing_values(ty, args, &each.iter().map(|(loans, _)| loans.clone()).collect::<Vec<_>>())?; }
                 if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each.iter().map(|(loans, _)| loans.clone()).collect())); }
                 // A type with several lifetime parameters: each field's loans are at the
                 // positions its declared type names (§4.1).

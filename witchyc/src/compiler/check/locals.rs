@@ -106,6 +106,7 @@ impl Checker<'_> {
     /// `brief`: that reference ends when the call it is given to returns (`ends_at_return`).
     pub(super) fn unsealed_write(&self, place: &Place, lends: bool) -> Result<()> { self.unsealed_lend(place, lends, false) }
     pub(super) fn unsealed_lend(&self, place: &Place, lends: bool, brief: bool) -> Result<()> {
+        self.standing_write(place, if lends { "lent `&mut`" } else { "written" })?;
         let mut ty = match place.root_ty { Ty::Borrow { pointee, .. } => pointee.ty(), ty => ty };
         // A field of a `&mut` parameter's value: the contract shows its invariant at every return.
         // (`root_ty` is the pointee here; the parameter's own type says it is a `&mut`.)

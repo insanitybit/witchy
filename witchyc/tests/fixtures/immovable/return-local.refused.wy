@@ -1,0 +1,14 @@
+// A function returning a `!Move` value makes it in the caller's place: returning a local would move it.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn make(mark: U64) -> Node:
+    let made = Node(mark)
+    return made
+
+fn main(console: Console<Write>):
+    let a = make(1)
+    console.print_int(a.mark)

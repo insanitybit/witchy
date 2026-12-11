@@ -6750,3 +6750,439 @@ a write can land:
   referents behind `&`") becomes "variance per declared type, with sealed types changed
   through `&` invariant in every parameter", and the call's others are the parameters naming
   an invariant lifetime, the place itself included.
+
+## Contracts through `&mut` (stage P2, 2026-12-11)
+
+**Most of OWNERSHIP-DESIGN §9 was already built; P2 checks it case by case and pins it.** The
+scalar walk already read `*x` and `old(*x)`, fields through a reference (`(*p).left`, `p.left`)
+and a Vec's length through `&mut` (entries of 2026-11-17 and 2026-11-18), and a caller already
+got the callee's `ensures` about the place it lent and forgot the rest of that place only. P2
+probed every case §9 lists (a swap, an increment with a `requires` on `*x`, a Vec grown by two
+pushes, two levels of pass-through by field, reference and reborrow, a method on
+`self: &mut Self`, a loop invariant over `*x` and `old(*x)`) and each was proved, or refused
+when false, without a change. No syntax was added. `tests/fixtures/mut-contracts/` pins them.
+
+**A `&mut [T]` keeps its length when it is lent.** A slice local lent on (to a call, or to the
+reference an element store `s[i] = v` makes) lost its length, as any place lent `&mut` loses
+what is known of it, so `ensures result < s.len()` after a store was refused. The length belongs
+to the reference, not to the elements it lends, and only assigning the local changes it; that is
+still followed (`slice-length-reassigned.refused.wy`). `forget_lent` and `slice_local` in
+`scalar_vc/facts.rs` keep it; no other key is kept. Obligations change only where a function
+reads a `&mut [T]`'s length after lending the slice.
+
+**No `^x`: a function that returns a `&mut` takes no contract** (the open question of
+OWNERSHIP-DESIGN §12). This was already refused (apart from the library's proofs about an
+`Allocation`), and P2 keeps the refusal. The caller writes through the result after the call
+returns, so a clause about the place it lent would have to speak of a value not yet written, which
+is Creusot's prophecy and needs its own soundness argument. Without a contract the caller follows
+nothing more about what it lent for the rest of the function, except fields the result cannot
+reach by its signature (`narrowed`, kept from 2026-11-24). Revisit when a proved program needs a
+contracted `get_mut` whose clauses speak of the element.
+
+**`old(...)` in a body says what it is.** It was refused as an unknown function. It is now
+refused as the value on entry, written only in an `ensures` or a loop invariant, with the advice
+to copy the value into a `let`. In a `requires` the existing refusal stands.
+
+## Generator locals are lowered after their body is checked (2026-12-11)
+
+A `gen fn` was cut into steps by the parser, before checking, so a local kept between steps
+had to be a number or a Bool: which owners hold a value at each `yield` is a flow fact. Now a
+generator that keeps any other local is lowered in two passes (OWNERSHIP-DESIGN §8 case 2,
+the first half; docs/wasm-generators.md, "Locals kept between steps"). The parser writes a
+stand-in (the record of its parameters, a `next` that gives `None`) and keeps the function as
+written. `compiler::lower_generators` checks each one's body as a function of its own, with a
+marker before each statement, and the checker notes at each marker the locals in scope and
+whether each owner is held. The parser then cuts the body again; each local kept is a field
+`Option<T>`, taken out where a step begins with it held and put back on each way out to a step
+that begins with it held. Where a generator stops, its fields hold exactly the owners the body
+holds there, so its disposal is exact.
+
+- **Two checks, one truth.** The body as written is what is checked for loans and moves;
+  the lowered `next` is checked again, as before, and a refusal there is a bug in the
+  lowering. The kept fields are written only by the lowering, under names no program spells
+  (`gen#kept#x`), and the lowering's put-back of a copy that holds a reference is the one
+  write through `&mut` to a value that holds a reference that the second check lets by
+  (`assignments.rs`): the first check found that what it borrows is outside the generator,
+  which its caller lends for as long as the generator lives. A generator's record may for the
+  same reason hold a field `Option<&T>` (a sum of a copy that lends only `&`), which other
+  records may not. A generator's type is no longer known only after the declarations are
+  read: `Types::new` takes the generator names from the program, so a concrete record is read
+  with them.
+- **What stays refused.** A reference kept past a `yield` into an owner local or an owned
+  parameter, which moves with the generator (the second half of case 2). An owner that holds
+  a reference (`Tagged<'a>`) kept past a `yield`: its field would be an `Option` of a value
+  that holds a reference, which `memory.exchange` does not move; refused by name. An owner
+  moved on some paths to a step's start and not on others: the checker's own disposal at the
+  join makes it gone on every path, so this is not met in practice; it is refused if it is.
+- **Verdicts that changed.** `generators/owner-local.refused.wy` (an array local) and
+  `compose-record.refused.wy` (a record of numbers) were refused only for their locals'
+  types; both are kept now (`local-array.wy`, `compose-record.wy`). `flatten`, pending on
+  references kept between steps, is in `import iter`, over any `Walk` container (`iterators/flatten.wy`). Its items
+  borrow the generator, as `map`'s do, so two are not held at once: that is LIFETIMES-DESIGN
+  §5, not this.
+- **Cost.** A generator nothing names is not checked twice: a library's keeps its stand-in.
+  A program with no generator that keeps such a local is lowered and checked as before.
+
+## Generator lowering: what a review of it found (2026-12-11)
+
+An adversarial review of the two-pass generator lowering (the entry above) found two wrong
+results and a set of programs refused for the lowering's sake, not the program's.
+
+- **A library generator named only inside a deferred one.** `lower_generators` kept the
+  stand-in of a library generator that nothing named, and read only the declarations, where
+  a deferred generator's own body is already its stand-in: `flatten` called only inside such
+  a generator yielded nothing. The bodies as written of the generators being lowered are read
+  too, to a fixed point.
+- **Hygiene.** The lowering wrote `memory.exchange`, which a parameter `memory` of a type with
+  an `exchange` method took (the program trapped), and a field `state`, which a parameter or
+  local `state` duplicated. The module is named `gen#memory` (the checker takes it as
+  `memory.exchange` whatever is in scope) and the field `state#`; no source spells either.
+  `state#` sorts where `state` did, so the records of every generator keep their layout and
+  the code made is the same byte for byte. The program's names are not refused.
+- **A way out written twice.** A step whose statements already leave (`break` in a `match`
+  arm, written as a jump) had another jump appended, and each jump puts the kept owners back:
+  the second was a use of a moved value. Nothing is appended after statements that leave.
+- **Bindings that are not a typed `let`.** A local whose type is a name for a number (`type
+  Count = U64`) was slotted by the parser, which reads types as written, and skipped by the
+  checker, which sees a U64: the checker now notes numbers too, as copies. What `let Pair(a,
+  b) = p`, `let Some(v) = o else`, `let (a, b) = t` and a value `if` or `match` bind was a
+  local of the step that bound it, unknown in the next. When a later `yield` of the same list
+  is followed by a use, it is kept as a typed `let` is, with its type from the record's
+  declaration (passed to the lowering under a key no source spells), the typed value's type,
+  or the type written; with none, it is refused with what to write. A binding no later step
+  names stays the step's own, so those generators are lowered as before.
+- **A closure the generator holds, lent beside a kept owner.** `memory.exchange` lent each
+  place whole, so putting an owner back into `(*self).kept` conflicted with `&(*self).keep`,
+  a closure parameter in use. It now writes and lends each place by its field path, as an
+  assignment and `&mut place` do: a reference to another field of the same value stays in
+  use; one to the place itself, or to the whole value, still refuses it
+  (`exchange/beside.wy`, `lent-field.refused.wy`). Sound for the reason the assignment is:
+  the two fields are disjoint memory, and the place itself is checked as before.
+- **A generator whose parameters are numbers and whose locals are not.** It was taken for a
+  record of numbers (from the tokens, before parsing), and another generator kept it as
+  numbers. A `gen fn` is a generator of numbers only when each `let` of its body binds a
+  number or another such generator, to a fixed point; any `gen fn` not generic and not a
+  method shows its generator as a call's type (`#made`), so another keeps it as any local.
+  The stand-in record now holds a field for each slotted local whose type is written and
+  holds no reference, so a body checked beside it sees an owner where the lowered record will
+  hold one, not a copy.
+- **Verdicts that changed.** `generators/compose-reference.refused.wy` (a generator holding a
+  reference, kept as a local of another) is accepted and run (`compose-reference.wy`): what
+  it borrows is the outer generator's `&` parameter's, which the first check allows. Every
+  review witness is a run fixture (`generators/library-inside-deferred*.wy`,
+  `memory-parameter.wy`, `kept-owner-*.wy`, `kept-generator-*.wy`, `kept-alias*.wy`,
+  `kept-guard.wy`, `kept-opened*.wy`, `kept-closure-condition.wy`, `state-*.wy`), the heap
+  ones stopped after each number of steps in a small heap.
+
+## Records that borrow their own field: `'self.field` and `StableDeref` (stage S1, 2026-12-11)
+
+**A field names a sibling's heap contents as `'self.field`, and nothing else is new syntax.**
+OWNERSHIP-DESIGN §8 case 1. The lexer reads `'self.text` as one lifetime; the parser accepts it
+only in a record field's type, and refuses `'self` alone, `'self` in a sum, an alias or a
+signature, and declaring it. `Shapes` sees a dependent field as `()`, so no signature or
+lifetime walk reaches it, and the type walks that decide whether a record holds loans
+(`loan_fields` in semantic_types.rs) skip it: a `Parsed` holds no loan of its caller's.
+
+**`StableDeref` is a marker trait the standard library implements, not a trait with an
+associated `Target`.** A trait may not name `str` as an associated type, and `Box` impls do not
+resolve yet, so `String` and `Vec` get `impl StableDeref` and an inherent `deref`, and `Box` is
+`StableDeref` by the language with `deref` rewritten to `memory.box_ref`. Marker traits and
+impls (`trait Name`, `impl Trait for Type` with no block) parse for this. A program's
+`impl StableDeref` is refused by the parser: the proof model has no addresses, so nothing checks
+the claim, and it is left to the library's reviewers. A library file imported by path counts
+when its text is, line for line, a shipped file (`files::shipped_text`, which accepts both
+rewritten import forms); a text read with no bundle (the compiler's own unit tests) has no files
+to tell apart and is not checked. `x.deref()` is told apart only for the standard library's own
+`deref`, so a library imported by path gives an ordinary borrow, and the literal refuses it.
+Changing `wasm-vec.wy` and `wasm-string.wy` repinned their digests in Coven's policies.
+
+**`x.deref()` on a local makes a loan on a path of its own (`DEREF`, loans.rs), which overlaps
+every other loan of the local.** So until the literal it is an ordinary shared borrow; only the
+literal tells it apart from `&x`. The literal rule (standing.rs) is the design's: every loan on
+the moved local reaches the heap through `deref`, every holder moves into the literal, into a
+field naming `'self.F` for the field receiving the local; then those loans end. A value given
+to a dependent field that borrows anything else is refused, so the record holds no outside loan.
+
+**A plain reference holder is not used after the literal.** A `Vec<&str>` holder moves in; a
+`&str` is copied, and its copy would keep reading the heap after the record (and so the owner)
+is gone without any loan saying so. The checker requires the literal to be the copy's last use.
+
+**Reading through a dependent field gives a loan on the record (or on what the reference to it
+borrows); writing, `&mut` and moving out are refused for both fields while the record exists.**
+Taking the record apart hands the dependent a loan on the owner binding, so ordinary rules
+follow. `&mut` of a dependent field would let a function store a reference with another life
+there, and `&mut` of the owner would let it grow and move the bytes; moving the whole record,
+or exchanging it whole, moves the dependents with the owner and is allowed. The invariance rule
+for `&mut` arguments counts a dependent field's loan, so `steal(&p.words, &mut out)` keeps `p`
+lent while `out` is in use.
+
+**Dependents are disposed of first.** The field-by-field disposal at a scope's end, and
+`derive(Discard)`, take the dependents first (last declared first), then the other fields. A
+hand-written `Discard` gets no reordering; one that disposes of the owner first is refused by
+the existing loan rules, because the dependent binding borrows it.
+
+**Not built, and refused:** type or lifetime parameters on such a record (what a caller's
+lifetime would mean beside `'self` is not settled); `&'self.F mut`; a field naming two owners
+or `'self` beside another lifetime; an owner field that is itself a dependent.
+
+## Generators keep references into an owner local's heap contents (stage S2, 2026-12-11)
+
+**A reference kept past a `yield` may point into what an owner local of a `StableDeref` type
+keeps on the heap.** OWNERSHIP-DESIGN §8 case 2, the part where the generator still moves.
+The checked body as written (the two-pass lowering above) records, for each place a step
+may begin, which kept locals borrow which owner's heap contents: a holder whose every loan of a
+body local is on that local's `DEREF` path (`x.deref()`, stage S1). The generator's record does
+not borrow itself; what it keeps of such an owner is a sealed record the lowering writes,
+`Record#kept#owner#n`, with the owner and each dependent as fields, each lifetime of a
+dependent's type replaced by `'self.owner`, and one `Option` of it in the generator's record
+for each set of dependents a step begins with. A step takes the record out and apart; every
+way out of a step to one that begins with it builds it again by a record literal. S1's
+literal rule then checks, at every way out, that each loan on the owner is on its heap and
+that each holder of one goes into a dependent field. Nothing new is trusted: a wrong lowering
+is refused by the checker, not run.
+
+**Dependents are disposed of before their owner.** The lowering writes an `impl Discard` for
+each kept record that takes it apart; the end of that scope disposes of the last bound first,
+the dependents, then the owner. Putting the owner first is refused by the existing rules
+(tried while building it). Where a step leaves for one that does not begin with a dependent
+(a `break`, the end of a loop's body), the lowering ends the dependents explicitly before
+it puts the owner back alone; it writes those disposals only for a generator that keeps such
+a record, so every other generator's lowering is unchanged.
+
+**A copy's loans end at its scope's end, on that path (weakened refusal; statements.rs).** The
+checker ended a copied holder's loans (a `&str`, a `Words<'_>`) only at its last use. A step
+that leaves through a branch, with a dependent in scope and read later on the other path,
+then left the owner lent where the lowering puts it back alone. Now a scope's end
+(`using::DROP`) of a local copy that holds loans ends them there. This is sound: the walk
+(using.rs) writes the disposal where the name goes out of scope, so nothing on that path
+reads it again. The first form of it was not: a scope's end before a `break` or `continue`
+in one branch released the loans on the path past the branch too, where the copy is still in
+use (`let r = text.deref(); if c: continue; text.push_text(...); use(r)` was accepted). A
+branch that leaves for the loop now holds again, at its end, what its scope's ends released
+of holders still in scope (`restore_jumped`), so the join is as before
+(`borrow-order/continue-keeps-loan*.refused.wy`: an `if`, an `else`, a `match` arm).
+
+**The literal's copy rule does not hold for the lowering's own record (standing.rs).** S1
+requires a record literal to be the last use of a copied holder it takes in. A kept record is
+built only where a step leaves, and the next step takes it apart into names of its own, so
+nothing reads the old copy; its literal (named with `#kept#`, which no source spells) is
+exempt.
+
+**A `yield` of a value that borrows an owner's heap contents is refused**: a later step may
+dispose of the owner while the caller holds the item (`kept-heap-yielded.refused.wy`). An
+item that holds no reference is not checked for it, whatever reading it took.
+
+**Verdict changes.** Accepted now: a reference, a view, a slice, an inner generator, a record or
+anonymous record, kept past a `yield`, that borrows an owner local's heap contents through
+`deref` (`generators/kept-heap-*.wy`, `two-points-finish.wy`, moved from `tests/pending`).
+The refusal of a reference into the generator's state says what is kept and how to borrow the
+heap instead. Refused now that ran before: none among the fixtures; the soundness hole above
+existed only during this stage.
+
+**Not built, and refused:** a reference into the generator's own state (S3); what an owned
+parameter keeps on the heap (the generator lends the parameter to each step, so the parameter
+is not a local the record can take); an owner whose type or a dependent's names a type
+parameter of the generator (a record with `'self` fields has none); a `Box` owner (the end of
+a scope cannot dispose of a `Box` yet, so no generator keeps one); a dependent that is an
+`Option` or other sum holding the reference (a record field cannot hold one); a value that
+borrows two owners' heap contents, or one owner's and what a `&` parameter points at; an
+owner that itself borrows another's heap contents (no program reaches this yet: making one
+takes an allocator, which a generator does not take).
+
+## Review of S1: a copied holder is given to one `'self` field and named nowhere else (2026-12-11)
+
+**The hole.** `standing_literal` (check/standing.rs) released each holder's `deref` loans before
+the literal's arguments were checked, and a copied holder was forbidden only in later
+statements. A copied `&str`, `&[T]` or `&T` from `x.deref()` could so be given to a dependent
+field of a different owner, to a field naming no `'self` at all, or be used elsewhere in the
+same statement (a call beside the literal, a field of a record around it, a method on it, a
+generic function, across a `yield` in a generator), and outlive `x` inside a record that no
+longer kept it: the review's witnesses ran and printed freed memory.
+
+**The rule.** In a statement that builds a record with `'self` fields, a local given to a
+dependent field is named exactly once in the whole statement (`standing_once`, run before the
+statement is checked, so before anything is released). Any other occurrence, before the
+literal or after, inside it or around it, is refused with the name and the record. A single
+occurrence in a field of another owner or in a non-`'self` field was already refused (the
+holder is moved into the literal while lent elsewhere). The lowering's own kept records
+(`#kept#`) are exempt: they name kept locals as many times as they have fields, and the next
+step takes them apart. Witnesses: `self-reference/given-twice-*.refused.wy` (ten),
+`generators/kept-heap-given-twice.refused.wy`. No accepted fixture changed.
+
+**Two lowering names no longer leak.** A `break` or `continue` that leaves a loop which yields,
+with a reference into an owner's heap kept past the `yield`, gave "`a` is moved into
+`G#kept#a#0`": on the jump's way out the owner is still lent to the loop's own holds. It is
+now refused in words: not built yet (`generators/kept-heap-break*.refused.wy`). Accepting it
+needs the jump to release the loop's holds before the kept record is built; that is the next
+step if a program needs it. A kept local that borrows one owner at one place the generator
+stops and another owner at another (`seen = b.deref()` after `seen = a.deref()`) gave
+"unknown name `seen`": the lowering put it in two records and named it where neither bound
+it. It is refused before lowering (`generators/kept-heap-owner-switch.refused.wy`).
+
+## Values that never move: `impl !Move`, and the scheduler's waiters (stage S3, 2026-12-11)
+
+**`impl !Move for Name`, for a record with no parameters, in the record's file.** OWNERSHIP-DESIGN
+§8 case 3. The parser takes it as a declaration of its own (it implements no trait) and the
+type table keeps the set. A record holding a `!Move` field inline must say it too: it cannot
+be moved either, and saying so keeps the property visible where the type is declared. `!Move`
+sums are refused (an arm moves in and out).
+
+**Made in place: a `let`, a field of another `!Move` record, a box.** A function returning one
+has the one `return` form `return Name(...)` (a closure's body likewise is the literal). Both
+targets return the record as they return any (multi-value on Wasm, the indirect result on
+native, as the size decides): no address of a `!Move` value can be taken before it is in its
+final place, so building the literal in registers and storing it there is the same as building
+it there. We did not add a result pointer for Wasm: it would change nothing any program can
+observe, and it would be a second return convention to keep. `return other_fn()` is refused,
+not built: it would be sound for the same reason, and is left until a program needs it.
+
+**`memory.try_box_with(&allocator, fn() -> T: ...)`** (`BoxOp::AllocateWith`): allocates, and only
+in the success arm runs the work and stores what it makes. The work must hold nothing that
+needs disposing, since a failed allocation never runs it (refused otherwise, generic `W: Any`
+work included). Its result is `Result<Box<T>, ()>`. A `Box` of a `!Move` value is moved as any
+box (the value stays where it is); at the box's scope end the value's `discard` runs in the
+box, its fields are disposed of, and the box is freed (`dispose_box_in_place`). `memory.unbox`
+of one is refused; `memory.try_box` of one is refused by the `Result` it needs.
+
+**Never moved.** The move of a local, a field move, a destructuring `let`, assignment over a
+place (through `&mut` too), `memory.exchange`, a parameter by value, a sum, a tuple, an array,
+a `Vec`, a closure capture and an unbox are refused for a `!Move` type. Scope-end disposal is
+in place: the record's hand-written `discard` (`fn discard(self: &mut T)`; by value is
+refused) runs with every field there, then the fields are disposed of, the last first,
+dependents before what they borrow, `!Move` fields in place in turn. The checker builds this
+from the place itself (`dispose_in_place`), so no move is ever written; an explicit `discard`
+call is refused. A shared reference field (a `'self` field's `&str`) ends by doing nothing
+there, so a `!Move` record that holds one and an owner is disposed of field by field, where a
+movable one still has to be taken apart (`immovable/self-heap.wy`).
+
+**`T: ?Move`.** A type parameter is a type whose values move. A record's or a function's
+parameter that says `?Move` may be given a `!Move` type; such a parameter's values are neither
+copied nor implicitly discarded, a parameter of its type by value and a result of it are
+refused, so generic code holds one only behind a reference or a box. Every other parameter
+refuses a `!Move` argument with the parameter's name. This follows Rust's `?Sized` shape
+rather than adding a `Move` trait to every bound (no existing signature changes).
+
+**Not built, and refused clearly.** A `'self.field` naming a `!Move` record's own inline field:
+the borrow would stay valid, but no such record can be made (a reference field holds a
+reference from the first moment, before the record's address exists, and a record cannot hold
+`Option<&T>`). Linking by address is what the runtime needed. A generator holding a reference
+into its own state across a `yield`: not natural here, because a generator is a value that is
+returned from its `gen fn` and moved into a `for`; the existing refusal stands and says to
+borrow an owner's heap contents instead. A `!Move` local in a `gen fn` is refused (its state
+moves).
+
+**The wait queue.** The scheduler kept a `Vec` of (key, slot) pairs, scanned on every raise
+and on every step of a task with waits, and compacted each round. Now a wait is a `Waiter`
+(`links: Links<Waiter>`, `key`, `task`) in the waiting task's frame, which the scheduler links
+by address into one intrusive doubly-linked list whose head is a boxed `Waiter`. `signal_entry`
+is gone, replaced by `wait(key)`, `waiter(key)`, `node.wait()` and `node.also()`;
+`group.wait_entry`, `scope.wait_entry`, `exchange.entry` and `port.shut_entry` became
+`wait_key`, `key` and `shut_key` (no old forms kept). The fixtures that used the old calls were
+rewritten to the new ones, their outputs unchanged. `pass()` keeps its own entry.
+
+**What is unchecked in it, and the argument.** (1) The scheduler reads and writes a waiter
+through `memory.box_from_word(address)` and gives the word back, as it does a request: sound
+because a linked waiter is in the frame of a task the scheduler steps; that task's waits are
+unlinked whenever it is stepped (`forget`), a waiter leaving its scope still linked unlinks
+itself in its in-place `discard`, and every task finishes before the scheduler closes.
+(2) `memory.address` gives the word. (3) A waiter's entry names an address, so a program must
+not be able to make one up: `PauseToken` (every `pause`) now also clears bit 58 of a token in
+the waiters' class (slots 2^50 to 2^51, alone or after `ALSO`), as it already cleared the
+scheduler's class; only `memory.pause_forwarded`, which the waiter's `wait`/`also` and `join`'s
+handing-up use, pauses unmasked (`waiters/forged.wy` lays out a fake waiter, pauses on its
+address, and finds nothing written). `Waiter` and `Links` are sealed, so no other file writes
+their fields. `join` hands up its tasks' tokens unmasked: they came from those tasks' own
+pauses. A program's own stepper that re-pauses with a task's token through `pause` loses the
+waiter's class: the wait then reads as an entry the host does not know, and the task is
+stepped again and waits again (slower, never unsound).
+
+## Review of S3: one task per waiter, no forged requests, no copied `!Move` values (2026-12-11)
+
+**Two tasks lent one waiter lost a wakeup.** `node.wait()` and `node.also()` took `&Waiter`,
+so two tasks could hold one waiter and the second relinked it under its own slot: the first
+never woke (Stalled). They take `&mut Waiter` now, so a waiter is one task's while it waits;
+a boxed one handed to another task becomes that task's when it waits on it, which `link`
+records (the slot is rewritten, the place stays). Witnesses: `waiters/shared.refused.wy`,
+`waiters/handed-over.wy`.
+
+**Requests were numbers, and numbers name memory.** `raise(word, key)`, `ask`, `end_request`
+and the core requests (`core`, `core_fill`, `core_finished`, `core_end`) took the address of an
+`Ask` or a `Core` as a `U64`, which the scheduler then wrote through: a program could name any
+address and have the scheduler write there. `Waiter.entry()` handed out a stack address.
+Now: `Ask` is private; a program owns an `Asker` (sealed, holding the `Ask`'s box, given back
+by its `discard`) and raises through it, `raise(&asker, key)`; `asker.key()` is the address as
+a number, for keys only. The requests that still take an address are `pub sealed fn`, a new
+form: offered to the files of the declaring package only, refused at the name from any other
+(bare or qualified; as a method it is not offered). `sealed fn` without `pub` is refused.
+`entry()` is gone; the waiter's entry is private to the scheduler's file. Task groups and the
+exchange hold an `Asker`. Witnesses: `waiters/sealed-core.refused.wy`,
+`waiters/sealed-ask.refused.wy`, `waiters/raise-number.refused.wy`, `waiters/entry.refused.wy`,
+`packages/sealed-*.wy`, `modules/sealed-without-pub.refused.wy`.
+
+**A raise while a joining task was parked was lost.** The scheduler unlinked a task's waiters
+whenever it was stepped for anything else; `join` steps the woken child first and hands the
+other waits up after it, so a child that reported 1024 times parked the joiner with its
+waiters gone, and a raise then found nobody (Stalled). Waiters now stay linked until raised or
+out of scope; a stale wakeup is a wakeup for nothing, which every wait already absorbs. A
+parked task goes on from its report with a word of its own (`RESUME`); a wakeup queued before
+it was parked is put behind it and reaches the pause that ends the step. A task that linked a
+waiter is flagged, and its waiters still linked are unlinked when it finishes (a box it gave
+away), so the list never outlives what it points at, and `close` traps if it is not empty.
+Each step no longer walks the list; the count of a task's entries counts the host's only.
+Witnesses: `waiters/join-parked.wy` (two raises in one step and in two, and a short run),
+`waiters/outlives-runtime.wy` (without the unlink at finish it traps in `close`).
+
+**Record spread copied what may not be copied.** `Node(..base)` read a `!Move` base's fields
+into a second `Node`, and a record with a `discard` of its own into a second owner of what
+the `discard` gives back (two disposals). Both are refused at the spread, naming the type and
+saying what to write instead. Witnesses: `immovable/spread.refused.wy`,
+`fields/spread-discard.refused.wy`.
+
+**Smaller ones.** `memory.try_box_with(&a, make)` with a closure kept in a local was refused as
+a call with the wrong count; it is called through a loan now (`immovable/box-with-local.wy`).
+`using` on a `!Move` value is refused in words (`using` hands the value to `discard`;
+`immovable/using.refused.wy`). A `Waiter` local in a `gen fn` gave a whole-program message about
+`Option`'s parameter; it is refused at the generator, naming the local
+(`immovable/generator-local.refused.wy`).
+
+**Policies.** `wasm-tasks.wy` changed on this branch; the Coven policies naming it are repinned,
+and only those lines. The scheduler's `pause_forwarded` is its own file's, so `wasm-tasks.wy`
+keeps "no unchecked", which `wasm-caps` confirms. Unrelated digests the repin tool also moved are left as they were.
+
+**Left as found.** A `!Move` record whose `discard` is trivial or absent cannot be boxed on
+wasm ("pointees require concrete storage"); the compiler before this review refused it the same way.
+
+## The ownership branches brought together (2026-12-11)
+
+`cobrien/ownership-s3` (P2, S1, S2a, S2, S3) was merged into the line that has D2, D3,
+references to values that hold references, places given by value and variance. Where both
+changed the same rule, both are kept:
+
+**A `'self` field and variance.** `Shapes` reads each type's variance from its whole shape,
+`'self` fields included, before it hides them as `()` from signatures: a type parameter named
+only there keeps the variance its use there gives it. The lifetime `'self.F` is no parameter
+of the record, so it has no variance to read, and nothing outside the record can shorten it:
+a record with a `'self` field has no type or lifetime parameters (S1), and a write to a
+dependent field is refused however it is reached (by name, through `&mut Held`, through a
+`&mut` held in a record given by value) because the refusal is on the field, not on the path
+(`write_into`, which now admits writes through `&mut` into values that hold references, comes
+after it). Probes of each path were refused.
+
+**A call that writes into a place holding loans.** The loans a `'self` field's place stands for
+(`standing_loans`) are added for each reference given beside the place, as S1 did; the place
+itself, which `write_into`'s call rule now also visits, takes none of its own standing loans.
+
+**A generator's kept locals.** The step's write back into a kept field (`KEPT`) is neither a
+`write_into` nor a join of loans: what it borrows was checked as the body was written (§8). The
+generator-only exception for a kept `Option` of a copy that holds `&` references is gone, as
+any record may now hold a sum of `&` references; a sum that holds a `&mut` is still refused.
+
+**Disposal.** `derive(Discard)` disposes of dependent fields first and leaves fields that hold
+only shared references as they are. A `!Move` record, like `GhostToken` and `GhostCell`, is
+never copied whatever its fields; `Arena<T>` and `GhostCell<G, T>` do not say `?Move`, so a
+`!Move` value is refused in either. The checker keeps both D3's `disposing` (what a local holds
+on itself does not keep it lent from its own disposal) and S3's `in_place`.
+
+**Policies.** Coven's policies are S3's; the library files changed on the other line
+(`wasm-arena.wy`, `wasm-ghost.wy`, `wasm-interior.wy`, `wasm-pool.wy`) are pinned by none of
+them, and the Coven suite passes as merged.

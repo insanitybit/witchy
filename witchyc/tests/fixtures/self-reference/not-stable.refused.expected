@@ -1,0 +1,1 @@
+`'self.n` in `Bad` borrows the heap contents of `n`, a `U64`, which is not `StableDeref`: a field may borrow only what a `String`, a `Vec` or a `Box` keeps in an allocation of its own, which stays where it is when the record moves

@@ -1,0 +1,35 @@
+// `mid` says nothing of `(*p).right`, so `outer` cannot claim it kept `(*t).a.right`;
+// what it knew of `(*t).b` stays known, since `b` was not lent.
+fn inner(x: &mut U64):
+    requires *x < 100
+    ensures *x == old(*x) + 1
+    proof:
+        auto
+    *x += 1
+
+type Pair:
+    left: U64
+    right: U64
+
+type Two:
+    a: Pair
+    b: Pair
+
+fn mid(p: &mut Pair):
+    requires (*p).left < 50
+    ensures (*p).left == old((*p).left) + 1
+    proof:
+        auto
+    inner(&mut (*p).left)
+
+fn outer(t: &mut Two):
+    requires (*t).a.left < 10
+    ensures (*t).b.right == old((*t).b.right)
+    ensures (*t).a.right == old((*t).a.right)
+    proof:
+        auto
+    mid(&mut (*t).a)
+
+fn main():
+    let mut t = Two(Pair(1, 2), Pair(3, 4))
+    outer(&mut t)

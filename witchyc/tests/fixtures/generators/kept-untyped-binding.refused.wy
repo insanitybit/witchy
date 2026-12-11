@@ -1,0 +1,18 @@
+// Refused: what `let Some(v) = value else` binds is kept past a `yield`, and neither the
+// binding nor the value says its type (the value is a call): write it,
+// `let Some(v): U64 = found(n) else ...`.
+import console
+import option
+
+fn found(n: U64) -> Option<U64>:
+    return Some(n + 5)
+
+gen fn g(n: U64) -> U64:
+    let Some(v) = found(n) else None:
+        return
+    yield v
+    yield v + 1
+
+fn main(console: Console<Write>):
+    for x in g(10):
+        console.print_int(x)

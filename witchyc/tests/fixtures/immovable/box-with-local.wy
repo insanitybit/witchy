@@ -1,0 +1,27 @@
+// `memory.try_box_with` given a closure kept in a local: one that implements `fn() -> T` is
+// called through a loan, and the local is disposed of at its scope's end as any value.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn noted(mark: U64):
+    return
+
+impl Discard for Node:
+    fn discard(self: &mut Node):
+        noted((*self).mark)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let start: U64 = 3
+    let make = fn() -> Node: Node(start)
+    let made: Result<Box<Node>, ()> = memory.try_box_with(&allocator, make)
+    let Ok(first): Box<Node> = made else Err(none):
+        return
+    let again: Result<Box<Node>, ()> = memory.try_box_with(&allocator, make)
+    let Ok(second): Box<Node> = again else Err(none):
+        return
+    let one = memory.box_ref(&first)
+    let two = memory.box_ref(&second)
+    console.print_int((*one).mark + (*two).mark)

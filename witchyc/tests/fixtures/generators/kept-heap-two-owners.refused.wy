@@ -1,0 +1,23 @@
+// Refused: a value kept past a `yield` borrows the heap contents of two owners.
+import console
+import span
+import string
+import vec
+
+type Two<'a>:
+    first: &'a str
+    second: &'a str
+
+type Twin:
+    one: String
+    other: String
+
+gen fn pairs<I: Any + Iterator<Item = Twin>>(source: I) -> U64:
+    for given in source:
+        let Twin(one, other) = given
+        let two: Two<'_> = Two(one.deref(), other.deref())
+        yield 1
+        yield two.first.len() + two.second.len()
+
+fn main(console: Console<Write>):
+    console.line("ran")

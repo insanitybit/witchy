@@ -1,0 +1,18 @@
+// Refused: the owner is moved away while a reference into its heap contents is kept past a
+// `yield` and still in use.
+import console
+import span
+import string
+import vec
+
+gen fn lengths<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let whole: &str = text.deref()
+        yield 1
+        let other: String = text
+        yield whole.len()
+        other.close()
+
+fn main(console: Console<Write>):
+    console.line("ran")

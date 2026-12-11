@@ -1,0 +1,14 @@
+// A `!Move` type's `discard` takes `&mut self`: by value it would move the value into the call.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+impl Discard for Node:
+    fn discard(self: Node):
+        return
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    console.print_int(a.mark)

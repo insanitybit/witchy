@@ -1,0 +1,58 @@
+// A reference kept past a `yield` into an element of a `Vec` the generator owns: `items` lends
+// what `row` keeps on the heap (`row.deref()`), and `largest` points at one of them across every
+// later `yield` while `row` is never changed (OWNERSHIP-DESIGN §8, case 2). `largest` is a
+// `let mut` reference, given another element before the first `yield`.
+import console
+import vec
+
+type Rows:
+    rows: Vec<Vec<U64>>
+
+impl Iterator for Rows:
+    type Item = Vec<U64>
+    fn next(self: &mut Rows) -> Option<Vec<U64>>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Rows:
+    fn discard(self: Rows):
+        let Rows(rows) = self
+        rows.discard()
+
+gen fn above_largest<I: Any + Iterator<Item = Vec<U64>>>(source: I) -> U64:
+    for given in source:
+        let row: Vec<U64> = given
+        let items: &[U64] = row.deref()
+        let mut largest: &U64 = &items[0]
+        for at in 0..items.len():
+            if items[at] > *largest:
+                largest = &items[at]
+        yield *largest
+        for i in 0..items.len():
+            yield *largest - items[i]
+
+fn row(allocator: &Allocator, values: [U64; 3]) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for value in values:
+        let _ = items.push_mut(allocator, *value)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut rows: Vec<Vec<U64>> = Vec.new()
+    let _ = rows.push_mut(&allocator, row(&allocator, [3, 9, 4]))
+    let _ = rows.push_mut(&allocator, row(&allocator, [20, 1, 7]))
+    let mut steps = above_largest(Rows(rows))
+    while let Some(n) = steps.next():
+        console.print_int(n)
+    steps.discard()
+    // Left early by `break`: the `for` disposes of the generator, `largest` and `items` before `row`.
+    let mut again: Vec<Vec<U64>> = Vec.new()
+    let _ = again.push_mut(&allocator, row(&allocator, [5, 2, 8]))
+    let _ = again.push_mut(&allocator, row(&allocator, [4, 6, 1]))
+    for n in above_largest(Rows(again)):
+        console.print_int(n)
+        if n == 6:
+            break

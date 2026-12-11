@@ -55,9 +55,14 @@ impl Checker<'_> {
             a::Expression::Name(name) if operation == "=" => self.scope.get(name).copied().filter(|local| self.rebinds(local)).map(|local| (name.clone(), local)),
             _ => None,
         };
+        if let a::Expression::Name(name) = &target.kind && self.layouts.any_immovable() && let Some(local) = self.scope.get(name).copied() && self.layouts.immovable_type(local.ty) {
+            return Err(self.immovable_assigned(local.ty));
+        }
         if let Some((name, local)) = rebinding { return self.rebind(out, &name, local, value); }
         self.rebind_here = false;
         let place = self.place(target)?;
+        // A `!Move` value is never assigned over: the old one would be moved out of its place.
+        if self.layouts.any_immovable() && self.layouts.immovable_type(place.ty) { return Err(self.immovable_assigned(place.ty)); }
         // A field is written beside loans of the value's other fields (adversarial
         // review round 13); the whole value, or a field it is part of, still conflicts.
         let id = self.loan_id(&place);
@@ -75,6 +80,10 @@ impl Checker<'_> {
             }
             return Err(error("assignment requires a mutable root or unique referent: a `let` is never changed; declare it with `let mut` (or pass `&mut` to change a caller's value)"));
         }
+        // A generator's step puts a local it keeps back in its field (`KEPT`), which no program
+        // names: checking the body as written found that what it borrows is outside the
+        // generator, given by its caller for as long as the generator lives (OWNERSHIP-DESIGN §8).
+        let kept = matches!(&target.kind, a::Expression::Field(_, field) if field.starts_with(crate::parser::generator::KEPT));
         // A whole local that holds `&` references is given new loans in place of its old ones
         // (`rebind`, above). One whose disposal reads what it borrows, or one in a function
         // with a contract, is not: it may be given a new value only one that borrows from what
@@ -85,8 +94,8 @@ impl Checker<'_> {
         // A part of a value, or a value reached through a reference, that holds references: what
         // is written there joins the loans of what it is written into (`write_into`), and through
         // a reference into what a parameter points at it must be what that place may hold.
-        let written_into = lends && !whole;
-        let rebound = lends && whole;
+        let written_into = lends && !whole && !kept;
+        let rebound = lends && whole && !kept;
         if written_into {
             // A value of a generic associated type (`I.Item` of a `LendingIterator`) may be a
             // reference itself.
@@ -105,7 +114,7 @@ impl Checker<'_> {
         if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); self.write_into(&place, &written)?; }
         // A value of a type parameter (or a record of one) assigned another: the name keeps
         // what either borrowed. (A value that holds references has joined it in `write_into`.)
-        if !rebound && !written_into && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {
+        if !rebound && !written_into && !kept && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {
             let added: Vec<u32> = self.carried[mark..].to_vec();
             self.lend_again(&added);
             let held = self.holds.entry(place.root).or_default();

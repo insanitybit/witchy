@@ -284,17 +284,31 @@ impl Shapes {
             }
             if !grown { break; }
         }
+        // Variance is read from the whole shape, `'self` fields included: a type parameter
+        // named only there still has the variance its use there gives it.
         shapes.read_variance(&crate::compiler::semantic_types::changed_through_shared(program));
+        // A field that borrows a sibling's heap contents (`words: Vec<&'self.text str>`) is the
+        // record's own, held to the record (§8): a signature's lifetimes never reach it.
+        let hidden: BTreeMap<String, Shape> = shapes.types.iter().filter_map(|(name, shape)| match &shape.body {
+            Body::Fields(fields) if fields.iter().any(|(_, t)| !t.self_owners().is_empty()) => Some((name.clone(), Shape {
+                body: Body::Fields(fields.iter().map(|(n, t)| (n.clone(), if t.self_owners().is_empty() { t.clone() } else { a::Type::Unit })).collect()),
+                ..shape.clone() })),
+            _ => None,
+        }).collect();
         for (name, shape) in &shapes.types {
             if shape.made { continue; }
             let span = spans.get(name).cloned().unwrap_or(0..0);
             let span = if span == (0..1) { 0..0 } else { span };
             let mut used = BTreeSet::new();
             for part in shape.parts() { shapes.declared_in(&part, name, shape, &span, &mut used)?; }
+            if !shape.lifetimes.is_empty() && shape.parts().iter().any(|t| !t.self_owners().is_empty()) {
+                return Err(refuse(&span, format!("`{}` has a field that borrows a sibling's heap contents (`'self.field`), and lifetime parameters: such a record holds no lifetime of its caller's yet", shown(name))));
+            }
             if let Some(unused) = shape.lifetimes.iter().find(|l| !used.contains(*l)) {
                 return Err(refuse(&span, format!("lifetime parameter `{unused}` of `{}` is never used: a type declares the lifetimes its references have (`&{unused} T`), and no more", shown(name))));
             }
         }
+        shapes.types.extend(hidden);
         Ok(shapes)
     }
     /// Each type's variance (`Var`), read from what it is made of to a fixed point (a type may
@@ -411,6 +425,9 @@ impl Shapes {
         };
         let check = |lifetime: &str, used: &mut BTreeSet<String>| -> Result<()> {
             if lifetime == "'_" { return Err(missing("`'_` stands for no lifetime".into())); }
+            // `'self.text`: a sibling field's heap contents, held to its own rules where the
+            // record's fields are resolved (semantic_types.rs, `standing`).
+            if lifetime.starts_with("'self.") { return Ok(()); }
             if lifetime != "'static" && !shape.lifetimes.iter().any(|l| l == lifetime) { return Err(refuse(span, format!("use of undeclared lifetime name `{lifetime}` in `{}`: declare it, `type {}<{lifetime}>:`", shown(owner), shown(owner)))); }
             used.insert(lifetime.to_string());
             Ok(())

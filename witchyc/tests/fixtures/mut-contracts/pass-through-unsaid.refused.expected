@@ -1,0 +1,1 @@
+not proved: ensures (*t).a.right == old((*t).a.right)

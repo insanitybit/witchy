@@ -1,0 +1,1 @@
+the field `seen` of `Bad` holds a `&'self.text mut` reference: a field borrows a sibling's heap contents shared (`&'self.text T`); a unique one is not built yet

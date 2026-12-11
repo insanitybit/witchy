@@ -1,0 +1,1 @@
+`impl !Move for Cell`: `Cell` has type or lifetime parameters, and a `!Move` record has none yet

@@ -1,0 +1,16 @@
+// A push may fail: two more is claimed whatever the result.
+import "../../../library/wasm-vec.wy"
+
+fn add_two(v: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
+    ensures (*v).len() == old((*v).len()) + 2
+    proof:
+        auto
+    if let Err(_) = v.push_mut(allocator, 1):
+        return Err(1)
+    if let Err(_) = v.push_mut(allocator, 2):
+        return Err(2)
+    return Ok(())
+
+fn main(allocator: Allocator):
+    let mut items: Vec<U64> = Vec.new()
+    let _ = add_two(&mut items, &allocator)

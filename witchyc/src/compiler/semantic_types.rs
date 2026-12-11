@@ -83,7 +83,11 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
 /// `unique`: the standard library's `GhostToken<G>` or `GhostCell<G, T>` (`import ghost`), never
 /// copied whatever its fields: one token exists per brand, and a cell's value is read only
 /// through the token (OWNERSHIP-DESIGN §6). Each is dropped as its fields would be.
-struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>, unique: bool, interior: bool }
+struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>, unique: bool, interior: bool,
+    /// Fields whose type names `'self.field` (OWNERSHIP-DESIGN §8): (the field, the sibling whose
+    /// heap contents it borrows), by position. Such a field is the record's own: its loans are
+    /// none of a holder's, so the walks below (`lends` and the rest) pass it by.
+    standing: Vec<(u32, u32)> }
 #[derive(Clone, Copy)]
 struct Role { leaves: usize, owners: usize }
 
@@ -130,6 +134,17 @@ pub(super) struct Types {
     library_discard: BTreeSet<String>,
     /// The records `gen fn`s became (parser/generator.rs).
     pub generators: BTreeSet<String>,
+    /// Where each of those `gen fn`s is written.
+    generator_spans: BTreeMap<String, std::ops::Range<usize>>,
+    /// `impl !Move for Name`: records made in their final place and never moved
+    /// (OWNERSHIP-DESIGN §8, case 3).
+    pub immovable: BTreeSet<String>,
+    /// `type Links<T: ?Move>`: the type parameters of records that may be given a `!Move` type.
+    pub unmoved: BTreeSet<(String, usize)>,
+    /// Function type parameters declared `T: ?Move`.
+    unmoved_params: BTreeSet<(u32,u32)>,
+    /// Whether any record has a field naming `'self.field` (OWNERSHIP-DESIGN §8).
+    pub any_standing: bool,
     pub order: Vec<LayoutEntry>,
     instances: Vec<(usize, Vec<Ty>, Ty)>,
     sum_definitions: Vec<SumDefinition>, sum_names: BTreeMap<String, usize>,
@@ -249,8 +264,30 @@ impl Types {
         let mut types = Self {
             pointer_width: program.pointer_width,
             text_literals: program.text_literals.iter().map(|text| text.as_str().into()).collect(),
+            generators: program.generators.iter().map(|(name, _)| name.clone()).collect(),
+            generator_spans: program.generators.iter().cloned().collect(),
+            unmoved: program.unmoved.iter().cloned().collect(),
             ..Self::default()
         };
+        // `impl !Move for Name` names a record with no parameters, declared in the same file,
+        // once (OWNERSHIP-DESIGN §8, case 3).
+        for (name, span) in &program.immovable {
+            *at = place(span);
+            let file = program.starts.partition_point(|first| *first <= span.start).saturating_sub(1) as u32;
+            let declared = program.declarations.iter().find_map(|d| match d {
+                a::Declaration::Record { name: n, generics, lifetimes, module, .. } if n == name => Some((generics.is_empty() && lifetimes.is_empty(), *module)),
+                _ => None,
+            });
+            let shown = name.split('@').next().unwrap_or(name);
+            match declared {
+                None => return Err(error(format!("`impl !Move for {shown}` names no record: a record (a type with fields) is made in its place and never moved"))),
+                Some((false, _)) => return Err(error(format!("`impl !Move for {shown}`: `{shown}` has type or lifetime parameters, and a `!Move` record has none yet"))),
+                Some((true, module)) if !program.starts.is_empty() && module != file => return Err(error(format!("`impl !Move for {shown}` is written in the file that declares `{shown}`"))),
+                _ => {}
+            }
+            if !types.immovable.insert(name.clone()) { return Err(error(format!("`impl !Move for {shown}` is said twice"))); }
+        }
+        *at = None;
         // The types whose own `discard` does more than take the value apart and discard its
         // parts: that one runs where a value of the type ends. (One that only does that, as
         // `derive` writes and the library's are, does for a value that holds no owner what
@@ -303,7 +340,7 @@ impl Types {
                     return Err(error("duplicate or reserved record name"));
                 }
                 let unique = matches!(name.as_str(), "GhostToken" | "GhostCell") && *sealed && program.packages.get(*module as usize).is_some_and(|package| package.1);
-                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique, interior: interior.contains(name) });
+                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique, interior: interior.contains(name), standing: Vec::new() });
             }
         }
         for d in &program.declarations {
@@ -345,7 +382,10 @@ impl Types {
                     }
                 }
                 let resolved = fields.iter().map(|(n, t)| Ok((n.clone(), types.resolve(t, &params)?))).collect::<Result<Vec<_>>>()?;
+                let standing = standing_fields(name, generics, fields)?;
                 types.definitions[types.names[name]].fields = resolved;
+                types.any_standing |= !standing.is_empty();
+                types.definitions[types.names[name]].standing = standing;
             }
         }
         for d in &program.declarations {
@@ -651,7 +691,12 @@ impl Types {
         }
     }
     fn element_layout_id(&mut self, element: Ty, direct: bool) -> Result<u32> {
-        if !direct || element != Ty::Unit { self.storable(element)?; }
+        // A `Box<Waiter>` is a place a `!Move` value is made in (`memory.try_box_with`); storage
+        // reached otherwise (an allocation's cells, a raw pointer, a token) moves values in and out.
+        if direct && self.immovable_type(element) {
+            return Err(error(format!("`{}` is `!Move`: an allocation's cells, a cell or a token move values in and out; a `!Move` value is made in a `let`, a field of another `!Move` record or a `Box` (`memory.try_box_with`)", self.type_name(element).unwrap_or_default())));
+        }
+        if (!direct || element != Ty::Unit) && !self.immovable_type(element) { self.storable(element)?; }
         // Check even an existing descriptor. Its element may have been a
         // recursive record whose fields were still being resolved when it was first seen.
         if self.authority_in(element, 0) {
@@ -716,6 +761,9 @@ impl Types {
     }
     /// The record with exactly these labelled fields. Label order does not matter and there is one per shape.
     pub fn anonymous(&mut self, mut fields: Vec<(String,Ty)>) -> Result<Ty> {
+        if let Some((_,t))=fields.iter().find(|(_,t)| self.immovable_type(*t)) {
+            return Err(error(format!("`{}` is `!Move`: a tuple or an anonymous record holding one would move it; hold it in a record that says `impl !Move`", self.type_name(*t).unwrap_or_default())));
+        }
         fields.sort_by(|a,b| a.0.cmp(&b.0));
         if fields.is_empty() || fields.len()>32 { return Err(error(format!("aggregate shape limit: a record has 1 to 32 fields, and this one has {}", fields.len()))); }
         if let Some(w) = fields.windows(2).find(|w| w[0].0==w[1].0) { return Err(error(format!("duplicate aggregate field: `{}` is given twice", w[0].0))); }
@@ -1048,7 +1096,7 @@ impl Types {
                 Ty::Borrow { mutable: true, .. } => return false,
                 Ty::Borrow { pointee, .. } => if self.lends(pointee.ty()) { return false; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                 _ => {}
@@ -1071,7 +1119,7 @@ impl Types {
                 match t {
                     Ty::Borrow { mutable: true, .. } => break 'walk true,
                     Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
                     Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                     Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                     _ => {}
@@ -1148,13 +1196,27 @@ impl Types {
             match t {
                 Ty::Param { .. } => if self.borrowed_parameter(t) { return true; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => { let fields = &self.aggregates[i as usize].fields;
-                    if fields.iter().any(|f| matches!(f.ty, Ty::Borrow { .. })) { return true; }
-                    pending.extend(fields.iter().map(|f| f.ty)) },
+                Ty::Aggregate(i) => {
+                    if self.loan_fields(i).any(|t| matches!(t, Ty::Borrow { .. })) { return true; }
+                    pending.extend(self.loan_fields(i)) },
                 _ => {}
             }
         }
         false
+    }
+    /// The types of a record's fields that carry its holder's loans: all of them, but a field
+    /// that borrows a sibling's heap contents (`'self.text`), which carries the record's own.
+    fn loan_fields(&self, i: u32) -> impl Iterator<Item = Ty> + '_ {
+        let record = &self.aggregates[i as usize];
+        let standing = record.origin.as_ref().map_or(&[][..], |(id, _)| self.definitions[*id].standing.as_slice());
+        record.fields.iter().enumerate().filter(move |(k, _)| !standing.iter().any(|(field, _)| *field as usize == *k)).map(|(_, f)| f.ty)
+    }
+    /// Of a record that names `'self.field` in a field's type: (the field, the sibling whose heap
+    /// contents it borrows), by position. Empty for any other type.
+    /// A declared record's `'self` fields, by its name: (the field, the sibling it borrows).
+    pub fn standing_named(&self, name: &str) -> &[(u32, u32)] { self.names.get(name).map_or(&[][..], |id| self.definitions[*id].standing.as_slice()) }
+    pub fn standing(&self, t: Ty) -> &[(u32, u32)] {
+        match t { Ty::Aggregate(i) => self.aggregates[i as usize].origin.as_ref().map_or(&[][..], |(id, _)| self.definitions[*id].standing.as_slice()), _ => &[] }
     }
     /// Whether a value of this type holds a reference, and so keeps its source lent. A value
     /// of a type parameter counts only where it is held as a view (`borrowed`): what an
@@ -1185,7 +1247,7 @@ impl Types {
                     Ty::Borrow { .. } => break 'walk true,
                     Ty::Param { .. } => if parameter(t) { break 'walk true; },
                     Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
                     // A slice's elements (`&[Job<'a, G>]`): what each holds, it holds.
                     Ty::Slice(i) => if let SliceType::Elements(element) = self.slices[i as usize] { pending.push(element); },
                     // What an allocation holds is a stored value. Of a type parameter, it is a value
@@ -1323,6 +1385,10 @@ impl Types {
     pub fn invariants(&self,t:Ty)->Option<(u32,&[a::Expr])> { let (id,_)=self.get(t)?.origin.as_ref()?;let d=&self.definitions[*id];
         if d.invariants.is_empty(){None}else{Some((d.sealed?,&d.invariants))} }
     pub fn declare_any(&mut self,owner:FunctionId,index:u32) { self.any.insert((owner.0,index)); }
+    /// `T: ?Move`: a function's type parameter that may be a `!Move` type, so a value of it is
+    /// treated as one (OWNERSHIP-DESIGN §8, case 3).
+    pub fn declare_unmoved(&mut self,owner:FunctionId,index:u32) { self.unmoved_params.insert((owner.0,index)); }
+    pub fn unmoved_param(&self,owner:FunctionId,index:u32)->bool { self.unmoved_params.contains(&(owner.0,index)) }
     pub fn declare_borrowed(&mut self,owner:FunctionId,index:u32) { if self.borrowed.insert((owner.0,index)) { self.walked_forget(); } }
     pub fn declare_static(&mut self,owner:FunctionId,index:u32) { if self.statics.insert((owner.0,index)) { self.walked_forget(); } }
     fn walked_grow(&mut self) {
@@ -1495,6 +1561,7 @@ impl Types {
     }
     /// The slice type `[element]`: its elements are stored values, never references.
     pub fn slice_of(&mut self, element: Ty) -> Result<Ty> {
+        if self.immovable_type(element) { return Err(error(format!("`{}` is `!Move`: a slice's elements are stored where values are moved in and out", self.type_name(element).unwrap_or_default()))); }
         if matches!(element,Ty::Slice(_)) || self.lends_unique(element) || (matches!(element,Ty::Sum(_)) && self.lends(element)) { return Err(error("a slice's elements are stored values: `&` references and views, never a `&mut` or a sum that holds a reference")); }
         // Stored data, never authority: no array or heap cell holds a capability either.
         if self.authority_in(element,0) { return Err(error("a slice's elements are data, never capabilities")); }
@@ -1532,10 +1599,13 @@ impl Types {
     /// it is moved, never copied. It is never a type argument (`record`, `borrowed_argument`).
     pub fn view(&self, t: Ty) -> bool { (matches!(t, Ty::Aggregate(_)) && self.lends(t)) || self.borrowed_parameter(t) }
     fn record(&mut self, id: usize, args: &[Ty]) -> Result<Ty> {
+        self.unmoved_arguments(&self.definitions[id].name.clone(), args)?;
         // A view, or a `&` reference to a stored value, may be a type argument: a field of that
         // type makes the record a view, and anything with a stored form refuses it below.
         for t in args {
             if self.lends_unique(*t) && !matches!(t, Ty::Borrow { .. }) { return Err(error("a value that holds a `&mut` reference is not a type argument of a record: generic code could copy it, and a second holder would break the one loan")); }
+            // A `?Move` parameter is given a `!Move` record, of which it holds no value inline.
+            if self.immovable_type(*t) { continue; }
             if !self.view(*t) && !matches!(t, Ty::Borrow { mutable: false, pointee } if !self.lends(pointee.ty())) { self.storable(*t)?; }
         }
         const ITSELF:&str="a record type can contain itself only through indirection: its values have a fixed size";
@@ -1550,25 +1620,47 @@ impl Types {
         let name=self.definitions[id].name.clone();
         let concrete=args.iter().all(|t|self.concrete(*t));
         let found=self.aggregates.len(); let ty=Ty::Aggregate(found as u32);
-        self.aggregates.push(Aggregate { kind:Kind::Record(name), fields:vec![], origin:Some((id,args.to_vec())), concrete,
+        self.aggregates.push(Aggregate { kind:Kind::Record(name.clone()), fields:vec![], origin:Some((id,args.to_vec())), concrete,
             properties:Properties{copy:false,implicit_discard:false}, building:true, recursive:false }); self.walked_grow();
         self.instances.push((id,args.to_vec(),ty));
-        let fields=self.definitions[id].fields.clone().into_iter().map(|(name,t)| Ok(Field { name, ty:self.materialize(&t,args)? })).collect::<Result<Vec<_>>>()?;
+        // A `gen fn`'s record keeps its locals between steps, and the generator is a value that
+        // is returned and moved into a `for`: a `!Move` local cannot be kept there.
+        let kept_by=self.generator_spans.get(&name).cloned();
+        let fields=self.definitions[id].fields.clone().into_iter().map(|(field,t)| match self.materialize(&t,args) {
+            Ok(ty)=>Ok(Field { name:field, ty }),
+            Err(e) if kept_by.is_some() && e.message.contains("`!Move`") => {
+                let shown=field.rsplit('#').next().unwrap_or(&field).to_string();
+                Err(Diagnostic::new("W0401",kept_by.clone().unwrap_or_default(),format!("this `gen fn` keeps `{shown}` in the generator between its steps, and the generator is a value that moves (it is returned, and moved into a `for`): `{shown}` holds a `!Move` value, which stays where it was made. Keep it in a function the generator calls, or behind a `Box` (OWNERSHIP-DESIGN §8)")))
+            }
+            Err(e)=>Err(e),
+        }).collect::<Result<Vec<_>>>()?;
         // A record field may be a reference to a value that holds references (`&'a Node<'a>`,
-        // `&'a mut Vec<&'b T>`) or a sum that holds `&` references (`Option<&'a Node<'a>>`). A sum
-        // that holds a `&mut` is not stored: the record would be a second holder of its loan.
+        // `&'a mut Vec<&'b T>`) or a sum that holds `&` references (`Option<&'a Node<'a>>`, as a
+        // generator's kept `Option` of a copy is). A sum that holds a `&mut` is not stored: the
+        // record would be a second holder of its loan.
         if fields.iter().any(|f| matches!(f.ty, Ty::Sum(_)) && self.lends_unique(f.ty)) {
             return Err(error("a record field is no `Option` or `Result` (a sum) that holds a `&mut` reference: a `&mut` field is held by its record directly"));
         }
         let recursive=self.aggregates[found].recursive;
         if recursive && fields.iter().any(|f| self.holds_inline(f.ty,ty,0)) { return Err(error(ITSELF)); }
-        // A `GhostToken` or `GhostCell` is moved, never copied (`Definition`).
+        // A `!Move` record is never copied: a copy is a move that leaves the value behind. One
+        // that holds a `!Move` value inline is `!Move` itself, and says so. A record naming
+        // itself through a marker (`links: Links<Waiter>`) holds nothing of itself, and its
+        // fields are judged as they are.
+        let immovable=self.immovable.contains(&name);
+        if !immovable && let Some(field)=fields.iter().find(|f| self.immovable_type(f.ty)) {
+            let shown=name.split('@').next().unwrap_or(&name).to_string();
+            let held=self.type_name(field.ty).unwrap_or_default();
+            return Err(error(format!("`{shown}` holds a `{held}` in its field `{}`, and `{held}` is `!Move`: a record holding one inline is made in place and never moved either; say `impl !Move for {shown}`, or hold it behind a `Box` or a reference", field.name)));
+        }
+        // A `GhostToken` or `GhostCell` is moved, never copied (`Definition`), and so is a `!Move`
+        // record.
         // A record that reaches itself does so through indirection, whose properties never depend
         // on what it points at: a raw pointer is copied, a box or allocation owns. So its fields
         // say what it is, as for any record (an arena's chunk header, which names the previous
         // header by a raw pointer, is copied).
         let properties=self.combine(fields.iter().map(|f|f.ty));
-        let properties=if self.definitions[id].unique { Properties{copy:false,..properties} } else { properties };
+        let properties=if self.definitions[id].unique || immovable { Properties{copy:false,..properties} } else { properties };
         let record=&mut self.aggregates[found]; record.fields=fields; record.properties=properties; record.building=false;
         if recursive { self.settle_properties(); }
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
@@ -1579,6 +1671,16 @@ impl Types {
     pub fn record_parameters(&self,name:&str)->Option<&[String]> { let id=*self.names.get(name)?; Some(self.definitions[id].parameters.as_slice()).filter(|p|!p.is_empty()) }
     pub fn record_applied(&mut self,name:&str,args:&[Ty])->Result<Ty> { let id=*self.names.get(name).ok_or_else(||error("no record of this name"))?; self.record(id,args) }
     pub fn has_alias(&self,name:&str)->bool { self.aliases.contains_key(name) }
+    /// Why `Name(..base)` cannot make a record of this name, if it cannot: one with a `discard`
+    /// of its own would be disposed of twice (the base and the copy each run it), and a `!Move`
+    /// one would be copied out of its place.
+    pub fn spread_refusal(&self,name:&str)->Option<&'static str> {
+        let id=*self.names.get(name)?;
+        let declared=self.definitions[id].name.as_str();
+        if self.immovable.contains(declared) { return Some("is `!Move`: a copy of its fields would be a second one, made from one in its place. Write each field of the new one"); }
+        if self.own_discard.contains(declared) { return Some("has a `discard` of its own: the copy and the base would each be disposed of. Take the base apart (`let Name(...) = base`) and make the new one from its parts"); }
+        None
+    }
     /// A declared record's field names, in order: what labels in `Record(name: value)` name.
     pub fn record_field_names(&self,name:&str)->Option<Vec<String>> { let id=*self.names.get(name)?; Some(self.definitions[id].fields.iter().map(|(n,_)|n.clone()).collect()) }
     pub fn named_record(&self,name:&str)->Option<Ty> { let id=self.names.get(name)?;
@@ -1661,12 +1763,16 @@ impl Types {
         a.names.iter().zip(&a.arms).map(|(name,arm)| b.names.iter().position(|n| n==name).filter(|at| b.arms[*at]==*arm).map(|at| at as u8)).collect()
     }
     fn intern_sum(&mut self,arms:Vec<Ty>,names:Vec<String>,origin:Option<(usize,Vec<Ty>)>)->Result<Ty> {
+        if let Some(arm)=arms.iter().find(|t| self.immovable_type(**t)) {
+            return Err(error(format!("`{}` is `!Move`: a `Result` or another sum holding one would move it in and out; a `!Move` value is made in its place and never moved (OWNERSHIP-DESIGN §8)", self.type_name(*arm).unwrap_or_default())));
+        }
         let properties=self.combine(arms.iter().copied());
         let concrete=arms.iter().all(|t|self.concrete(*t))&&origin.iter().all(|(_,args)|args.iter().all(|t|self.concrete(*t)));
         let id=self.sums.len(); self.sums.push(Sum { arms, names, origin, concrete, properties, anonymous: false, building: false, recursive: false }); self.walked_grow(); let ty=Ty::Sum(id as u32); self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     /// The declared sum `id` at these type arguments.
     fn declared_sum(&mut self,id:usize,args:&[Ty])->Result<Ty> {
+        self.unmoved_arguments(&self.sum_definitions[id].name.clone(), args)?;
         const ITSELF:&str="a sum type can contain itself only through indirection: its values have a fixed size";
         if let Some(found)=self.sums.iter().position(|s| s.origin.as_ref().is_some_and(|(d,a)| *d==id && a==args)) {
             if self.sums[found].building { self.sums[found].recursive=true; }
@@ -1864,7 +1970,10 @@ impl Types {
     pub fn token(&mut self, kind: super::logical_body::Ghost, element: Ty) -> Result<Ty> {
         Ok(Ty::Token(kind, self.element_layout_id(element, true)?))
     }
+    /// The element layout `memory.address` names: a word's.
+    pub fn address_layout(&mut self, element: Ty) -> Result<u32> { self.element_layout_id(element, false) }
     pub fn pointer_to(&mut self, kind: PointerKind, element: Ty) -> Result<Ty> {
+        if self.immovable_type(element) { return Err(error(format!("`{}` is `!Move`: a raw pointer's operations move values in and out; reach it by reference", self.type_name(element).unwrap_or_default()))); }
         // Unit has zero stride and is only supported in direct storage.
         let id = self.element_layout_id(element, element == Ty::Unit)?;
         Ok(Ty::Pointer(kind, id))
@@ -1918,11 +2027,37 @@ impl Types {
         Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t)||self.unique(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
     /// Whether the type is the standard library's `GhostToken` or `GhostCell` (`Definition`).
     pub fn unique(&self,t:Ty)->bool { self.get(t).and_then(|a| a.origin.as_ref()).is_some_and(|(id,_)| self.definitions[*id].unique) }
+    /// Whether values of the type are made in their final place and never moved: a record that
+    /// says `impl !Move` (OWNERSHIP-DESIGN §8, case 3).
+    pub fn immovable_type(&self,t:Ty)->bool {
+        match t {
+            Ty::Aggregate(i) => !self.immovable.is_empty() && matches!(&self.aggregates[i as usize].kind, Kind::Record(name) if self.immovable.contains(name)),
+            Ty::Param{owner,index} => !self.unmoved_params.is_empty() && self.unmoved_params.contains(&(owner.0,index)),
+            _ => false,
+        }
+    }
+    /// Whether any type or type parameter of the program is `!Move` or `?Move`: nothing below
+    /// asks further where none is.
+    pub fn any_immovable(&self)->bool { !self.immovable.is_empty() || !self.unmoved_params.is_empty() }
+    /// A generic type given type arguments: a `!Move` one only where its parameter says `?Move`.
+    fn unmoved_arguments(&self,name:&str,args:&[Ty])->Result<()> {
+        if self.immovable.is_empty() { return Ok(()); }
+        for (index,t) in args.iter().enumerate() {
+            if self.immovable_type(*t) && !self.unmoved.contains(&(name.to_string(),index)) {
+                let shown=name.split('@').next().unwrap_or(name);
+                let held=self.type_name(*t).ok().filter(|s|!s.is_empty()).unwrap_or_else(||"T".into());
+                return Err(error(format!("`{held}` is `!Move`, and `{shown}`'s type parameter does not say `?Move`: a type parameter is a type whose values move, unless it says `T: ?Move` (OWNERSHIP-DESIGN §8)")));
+            }
+        }
+        Ok(())
+    }
     /// Whether the type has a `discard` written for it by hand (`own_discard`).
     pub fn discards_itself(&self,t:Ty)->bool { !self.own_discard.is_empty()&&self.nominal(t).is_some_and(|name|self.own_discard.contains(name)) }
     pub fn properties(&self,t:Ty)->Properties { match t {
         // Function parameters carry the explicit fixed CopyStorage family, never a layout.
         Ty::Param{owner,index} if self.any.contains(&(owner.0,index))=>Properties{copy:false,implicit_discard:false},
+        // A `?Move` parameter's values are never copied, and are only held behind references.
+        Ty::Param{owner,index} if !self.unmoved_params.is_empty()&&self.unmoved_params.contains(&(owner.0,index))=>Properties{copy:false,implicit_discard:false},
         Ty::Param{..}=>Properties{copy:true,implicit_discard:true},
         Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>Properties{copy:false,implicit_discard:false},
         Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)=>Properties{copy:false,implicit_discard:true},Ty::Borrow{mutable:false,..}=>Properties{copy:true,implicit_discard:true},
@@ -2172,5 +2307,40 @@ impl Types {
         self.definitions.iter().filter(|definition| !definition.parameters.is_empty()).map(|definition| {
             (definition.name.as_str(), definition.parameters.as_slice(), definition.owner)
         })
+    }
+}
+
+/// A record's fields that name `'self.field` (OWNERSHIP-DESIGN §8), held to the rules of the
+/// first stage: each names one sibling, not itself, through `&` only, with no other lifetime; the
+/// sibling's own type names no `'self`; the record has no lifetime or type parameters. That the
+/// sibling's type is `StableDeref` is checked where impls are known (check/declarations.rs).
+fn standing_fields(record: &str, generics: &[String], fields: &[(String, a::Type)]) -> Result<Vec<(u32, u32)>> {
+    let shown = record.split('@').next().unwrap_or(record);
+    let mut out = Vec::new();
+    for (k, (name, t)) in fields.iter().enumerate() {
+        let owners = t.self_owners();
+        let Some(owner) = owners.first() else { continue };
+        if !generics.is_empty() { return Err(error(format!("`{shown}` has a field that borrows a sibling's heap contents (`'self.{owner}`), and type parameters: such a record is not generic yet"))); }
+        if owners.len() > 1 { return Err(error(format!("the field `{name}` of `{shown}` borrows the heap contents of `{}` and `{}`: a field borrows one sibling's", owners[0], owners[1]))); }
+        let Some(at) = fields.iter().position(|(n, _)| n == owner) else { return Err(error(format!("`'self.{owner}` in the field `{name}` of `{shown}` names no field of `{shown}`: `'self.field` is a sibling field's heap contents"))); };
+        if at == k { return Err(error(format!("the field `{name}` of `{shown}` names `'self.{owner}`, itself: it borrows a sibling's heap contents"))); }
+        if !fields[at].1.self_owners().is_empty() { return Err(error(format!("the field `{owner}` of `{shown}` borrows a sibling's heap contents, and `{name}` borrows its own: a field that others borrow from owns what it holds and borrows nothing"))); }
+        let mut written = Vec::new();
+        t.lifetimes_written(&mut written);
+        if let Some(other) = written.iter().find(|l| !l.starts_with("'self.")) { return Err(error(format!("the field `{name}` of `{shown}` borrows `{owner}`'s heap contents and names `{other}` too: such a field names `'self.{owner}` alone"))); }
+        if unique_self(t) { return Err(error(format!("the field `{name}` of `{shown}` holds a `&'self.{owner} mut` reference: a field borrows a sibling's heap contents shared (`&'self.{owner} T`); a unique one is not built yet"))); }
+        out.push((k as u32, at as u32));
+    }
+    Ok(out)
+}
+/// Whether a `&'self.field mut` is written in it.
+fn unique_self(t: &a::Type) -> bool {
+    match t {
+        a::Type::Borrow { mutable, inner, lifetime } => (*mutable && lifetime.as_deref().is_some_and(|l| l.starts_with("'self."))) || unique_self(inner),
+        a::Type::Named(_, arguments) => arguments.iter().any(unique_self),
+        a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => unique_self(inner),
+        a::Type::Record(fields) => fields.iter().any(|(_, t)| unique_self(t)),
+        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(unique_self),
+        a::Type::Unit | a::Type::Lifetime(_) => false,
     }
 }

@@ -1,0 +1,1 @@
+`text` is moved into `Parsed` while `more` borrows its heap contents, and `more` is not given to a field of `Parsed` that names `'self.text` (`words`): every value that borrows `text` moves into the record with it, or ends before

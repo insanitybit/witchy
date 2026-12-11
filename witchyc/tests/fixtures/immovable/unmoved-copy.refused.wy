@@ -1,0 +1,14 @@
+// A `?Move` type parameter's values are not copied out of a reference.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn twice<T: ?Move>(value: &T) -> U64:
+    let copy = *value
+    return 1
+
+fn main(console: Console<Write>):
+    let a = Node(1)
+    console.print_int(twice(&a))

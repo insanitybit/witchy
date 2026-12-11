@@ -37,7 +37,7 @@ inside the exchange's, and has drained before the exchange does.
 | `desk.port(&allocator)` | A port, to move into a task's work. |
 | `desk.next()` | Waits for the next command and takes it: `(Ticket, C)`. `Err(Stopped)`: the task waiting was told to stop. |
 | `desk.try_next()` | The same without waiting: `None` when no command waits. |
-| `desk.entry()` | What to pause on for a command, along with other waits: `pause(ALSO + other)` then `pause_for(desk.entry())`, then `try_next`. |
+| `desk.key()` | The key raised for a command, to wait on along with other waits: `let mut node = waiter(desk.key())`, `pause(ALSO + other)`, `node.wait()`, then `try_next`. |
 | `desk.reply(ticket, reply)` | Answers the request the ticket names. |
 | `desk.shut()` | Stops taking commands. |
 | `desk.len()`, `desk.capacity()`, `desk.ports()` | Requests held, the most it holds, and ports open. |
@@ -52,7 +52,7 @@ that applies a command and is not `suspends` is synchronous by construction.
 | | |
 |---|---|
 | `port.call(command)` | Hands the command over and waits for the reply. One request at a time: the call borrows the port until it returns. |
-| `port.is_shut()`, `port.shut_entry()` | Whether the exchange has shut, and the entry a task with no request of its own adds to its wait (`pause(ALSO + port.shut_entry())`) to be stepped when it does. |
+| `port.is_shut()`, `port.shut_key()` | Whether the exchange has shut, and the key a task with no request of its own adds a waiter for (`let mut node = waiter(port.shut_key())`, `node.also()`) to be stepped when it does. |
 | `port.close()` | Closes the port. A port that is dropped (`Discard`) closes too, so work holding one can be disposed of unstarted. |
 
 `CallError<C>`: `Cancelled(C)`, `Closed(C)`, `NoScheduler(C)` give the command back, never

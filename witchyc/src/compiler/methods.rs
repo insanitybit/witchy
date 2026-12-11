@@ -386,7 +386,17 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // parameters as names.
                     let names = std::iter::once(("Self".to_string(), target.clone())).chain(declared.generics.iter().cloned().zip(trait_arguments.iter().cloned()))
                         .chain(outputs.iter().map(|(output, given, _)| (format!("Self.{output}"), given.clone()))).collect::<BTreeMap<_, _>>();
-                    matches_trait(&Header { declared, names }, &methods, &span)?;
+                    // A `!Move` record is disposed of in place: its `discard` takes it `&mut`
+                    // (OWNERSHIP-DESIGN §8, case 3).
+                    let in_place = trait_name == "Discard" && matches!(&target, a::Type::Named(name, arguments) if arguments.is_empty() && program.immovable.iter().any(|(n, _)| n == name));
+                    if in_place {
+                        for (method, at) in &methods {
+                            let lent = matches!(method.parameters.as_slice(), [(_, a::Type::Borrow { mutable: true, inner, .. })] if **inner == target) && method.result == a::Type::Unit && method.name == "discard" && method.generics.is_empty();
+                            if !lent { let shown = bare.split('@').next().unwrap_or(bare); return Err(refused(at, format!("`{shown}` is `!Move`, so it is disposed of in place: its `discard` is `fn discard(self: &mut {shown})`, and its fields are disposed of after it"))); }
+                        }
+                    } else {
+                        matches_trait(&Header { declared, names }, &methods, &span)?;
+                    }
                     if !declared.generics.is_empty() {
                         // The call traits (`fn(A) -> R`, one for each number of arguments) all give
                         // `call`, and the call-once traits `call_once`: one count for the type's

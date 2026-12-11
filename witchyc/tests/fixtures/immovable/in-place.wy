@@ -1,0 +1,83 @@
+// `impl !Move for T`: a value made in its final place, never moved, and disposed of there.
+//
+// 1. Made in a `let`, as a field of another `!Move` record, by a function whose result is
+//    made in its caller's place (`return Node(...)`), and in a box (`memory.try_box_with`).
+// 2. Its address stays the same for as long as it lives: lent to functions, and read
+//    through the box.
+// 3. Disposed of in place, at its scope's end: the outer record's `discard` first, with the
+//    fields still there, then each field's, the last first; a boxed one in its box.
+// 4. A type parameter that says `?Move` takes a `!Move` type (`Links<Node>`, `Probe<Node>`).
+import console
+
+type Count:
+    n: U64
+
+// Adds `by` to the count at `counter` (a boxed Count's word), and multiplies by 10 first,
+// so the order of the calls shows.
+fn tally(counter: U64, by: U64):
+    let mut owner: Box<Count> = memory.box_from_word(counter)
+    let inner = memory.box_mut(&mut owner)
+    (*inner).n = (*inner).n * 10 + by
+    let kept = memory.box_into_word(owner)
+
+type Links<T: ?Move>:
+    prev: U64
+    next: U64
+
+type Node:
+    links: Links<Node>
+    counter: U64
+    mark: U64
+impl !Move for Node
+
+impl Discard for Node:
+    fn discard(self: &mut Node):
+        tally((*self).counter, (*self).mark)
+
+type Pair:
+    first: Node
+    second: Node
+    counter: U64
+impl !Move for Pair
+
+impl Discard for Pair:
+    fn discard(self: &mut Pair):
+        // The fields are still here.
+        tally((*self).counter, (*self).first.mark + (*self).second.mark)
+
+fn node(counter: U64, mark: U64) -> Node:
+    return Node(Links(0, 0), counter, mark)
+
+fn where(n: &Node) -> U64:
+    return memory.address(n)
+
+// A generic record whose parameter allows `!Move`, holding a reference to one.
+type Probe<T: ?Move>:
+    seen: U64
+
+fn probe<T: ?Move>(value: &T) -> Probe<T>:
+    return Probe(memory.address(value))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Box<Count>, Count> = memory.try_box(&allocator, Count(0))
+    let Ok(owner): Box<Count> = made else Err(lost):
+        return
+    let word: U64 = memory.box_into_word(owner)
+    if true:
+        let a = node(word, 1)
+        let first = where(&a)
+        let p = Pair(node(word, 2), Node(Links(0, 0), word, 3), word)
+        let seen: Probe<Node> = probe(&a)
+        if first == where(&a) && seen.seen == first && where(&p.first) != where(&p.second):
+            console.line("same place")
+        let boxed: Result<Box<Node>, ()> = memory.try_box_with(&allocator, fn() -> Node: Node(Links(0, 0), word, 4))
+        let Ok(b): Box<Node> = boxed else Err(none):
+            return
+        let r = memory.box_ref(&b)
+        let at = memory.address(r)
+        if at == memory.address(memory.box_ref(&b)):
+            console.line("boxed in place")
+    // The box (4), then the pair (5, then its fields 3 and 2), then `a` (1).
+    let back: Box<Count> = memory.box_from_word(word)
+    let Count(n) = memory.unbox(back)
+    console.print_int(n)

@@ -48,7 +48,10 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
             // Opened, and each field discarded through its own impl: owners closed, numbers dropped.
             "Discard" => {
                 let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
-                let owning: Vec<&str> = fields.iter().filter(|(_, ty)| !shared_only(ty)).map(|(f, _)| f.as_str()).collect();
+                // A field that borrows a sibling's heap contents (`'self.text`) is discarded
+                // before the fields it borrows: its discard may read them.
+                let owning: Vec<&str> = fields.iter().filter(|(_, t)| !shared_only(t) && !t.self_owners().is_empty())
+                    .chain(fields.iter().filter(|(_, t)| !shared_only(t) && t.self_owners().is_empty())).map(|(f, _)| f.as_str()).collect();
                 // A type parameter named only behind shared references (a brand `G` in
                 // `Option<&'a GhostCell<G, Node<'a, G>>>`) is never discarded: it needs no bound.
                 let held = |g: &String| fields.iter().any(|(_, ty)| !shared_only(ty) && format!("{ty:?}").contains(&format!("Named({g:?}")));

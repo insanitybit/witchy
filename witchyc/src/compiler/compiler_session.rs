@@ -158,9 +158,9 @@ pub(super) fn analyze_target(
     target: Target,
 ) -> Result<(Arc<CheckedSource>, u128), Diagnostic> {
     let start = Instant::now();
-    let syntax = super::methods::lift(crate::parser::parse_target(
+    let syntax = super::methods::lift(super::lower_generators(crate::parser::parse_target(
         source, starts, &Default::default(), None, None, target,
-    )?)?;
+    )?)?)?;
     let parse_ns = start.elapsed().as_nanos();
     let logical = check::program_for_target(&syntax, target)?;
     let checked = Arc::new(CheckedSource {
