@@ -1,0 +1,11 @@
+// The body adds one; the contract claims two.
+fn bump(counter: &mut U64):
+    requires *counter < 10
+    ensures *counter == old(*counter) + 2
+    proof:
+        auto
+    *counter += 1
+
+fn main():
+    let mut n: U64 = 1
+    bump(&mut n)

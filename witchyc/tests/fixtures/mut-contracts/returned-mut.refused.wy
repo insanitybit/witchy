@@ -1,0 +1,13 @@
+// A contract cannot speak of a `&mut` the function returns: what the caller later writes
+// through it is not known at the return (a prophecy would be needed; decisions.md).
+fn pick(a: &mut U64) -> &mut U64:
+    requires *a < 10
+    ensures *result == old(*a)
+    proof:
+        auto
+    return a
+
+fn main():
+    let mut v: U64 = 3
+    let r = pick(&mut v)
+    *r = 5

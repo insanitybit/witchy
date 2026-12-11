@@ -387,6 +387,14 @@ Proof models support different forms of state and control flow.
 [Source contracts](wasm-source-contracts.md) ·
 [Scalar proofs](wasm-scalar-proofs.md) · [Predicates](wasm-spec-predicates.md)
 
+- **Contracts through `&mut`**: for `counter: &mut U64`, `requires *counter < 1000`
+  speaks of entry; in an `ensures`, `*counter` is the value at return and `old(*counter)`
+  the value on entry (fields as `(*p).left` or `p.left`, a Vec's length as `v.len()`). A
+  caller learns the `ensures` as facts about the place it lent and forgets everything
+  else about that place; what it did not lend keeps what was known. `old` is refused
+  outside `ensures` and loop invariants, and a function returning `&mut` takes no
+  contract. [Contracts through `&mut`](wasm-scalar-proofs.md#contracts-through-mut) ·
+  `tests/fixtures/mut-contracts/`
 - `pure fn` limits authority through parameters, including nested capabilities.
   It can compute and trap. [Purity](wasm-capabilities.md#pure-fn)
 - `nopanic fn` checks that the function and what it calls cannot trap from

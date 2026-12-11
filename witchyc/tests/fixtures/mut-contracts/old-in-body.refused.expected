@@ -1,0 +1,1 @@
+`old(...)` is the value on entry, and is written only in an `ensures` or a loop invariant

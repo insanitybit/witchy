@@ -1,0 +1,44 @@
+// A counter bumped through `&mut`, handed on two levels down (as the same reference and
+// as a reborrow `&mut *c`). Each level's `requires` is shown from the one above, and its
+// `ensures` is all its caller knows of the counter afterwards. A local that was not lent
+// keeps what was known of it.
+import "../../../library/wasm-console.wy"
+
+fn bump(counter: &mut U64, by: U64):
+    requires *counter + by <= 1000
+    ensures *counter == old(*counter) + by
+    proof:
+        auto
+    *counter += by
+
+fn twice(c: &mut U64):
+    requires *c <= 100
+    ensures *c == old(*c) + 4
+    proof:
+        auto
+    bump(c, 2)
+    bump(&mut *c, 2)
+
+fn four_times(c: &mut U64):
+    requires *c <= 10
+    ensures *c == old(*c) + 8
+    proof:
+        auto
+    twice(c)
+    twice(c)
+
+fn total(start: U64, other: U64) -> U64:
+    requires start <= 10 && other <= 10
+    ensures result == start + other + 8
+    proof:
+        auto
+    let mut count = start
+    let kept = other
+    four_times(&mut count)
+    return count + kept
+
+fn main(console: Console<Write>):
+    console.print_int(total(2, 5))
+    let mut n: U64 = 990
+    bump(&mut n, 10)
+    console.print_int(n)

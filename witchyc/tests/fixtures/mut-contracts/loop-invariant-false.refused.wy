@@ -1,0 +1,17 @@
+// A loop invariant over `*x` that a pass breaks: each pass adds two.
+fn add(x: &mut U64, n: U64):
+    requires *x < 10
+    requires n < 10
+    ensures *x == old(*x) + n
+    proof:
+        auto
+    let mut i: U64 = 0
+    while i < n:
+        invariant i <= n
+        invariant *x == old(*x) + i
+        *x += 2
+        i += 1
+
+fn main():
+    let mut v: U64 = 3
+    add(&mut v, 4)

@@ -149,7 +149,7 @@ impl Context<'_> {
             })
         });
         self.element_guard = true;
-        for argument in &arguments { if let Argument::Place { root, path, changed: true } = argument { self.forget(*root, path); } }
+        for argument in &arguments { if let Argument::Place { root, path, changed: true } = argument { self.forget_lent(*root, path); } }
         self.element_guard = false;
         // A direct element reborrow cannot replace the owner. Discard all other
         // observations as for any exclusive call.

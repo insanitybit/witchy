@@ -1,0 +1,13 @@
+// A swap claimed to keep its left side.
+fn swap(a: &mut U64, b: &mut U64):
+    ensures *a == old(*a)
+    proof:
+        auto
+    let held = *a
+    *a = *b
+    *b = held
+
+fn main():
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    swap(&mut x, &mut y)

@@ -69,6 +69,53 @@ callee did not speak of, a U8 claimed below 100, a record or a whole referent
 overwritten, a store through `*value` claimed unchanged, a loop step past its
 invariant, a by-value parameter named without `old`, and a record compared whole.
 
+### Contracts through `&mut`
+
+```
+fn bump(counter: &mut U64, by: U64):
+    requires *counter + by <= 1000
+    ensures *counter == old(*counter) + by
+    proof:
+        auto
+    *counter += by
+```
+
+The proof reads a `&mut` parameter as a value passed in and a value passed back, as Aeneas
+does: no prophecy is needed, since every loan a contracted function is given ends before
+it returns. In a `requires`, `*x` (and `(*x).field`, `x.field`, `x.len()`) is the value on
+entry. In an `ensures` it is the value at return, and `old(*x)` the value on entry. A loop
+invariant may say both (`invariant *x == old(*x) + i`). `old(...)` is refused in a
+`requires` and in the body; there a `let` copies the value before it changes.
+
+A caller learns the callee's `ensures` about `*x` as facts about the place it lent, and
+nothing else about that place: `bump(&mut n, 1)` leaves `n` known to be one more and
+nothing more; `grow(&mut two.a)` changes what is known of `two.a` only, and every other
+local and field keeps what was known of it. A callee can hand its `&mut` on, as itself
+(`bump(c, 2)`), as a reborrow (`&mut *c`), or a field at a time (`&mut (*p).left`), and
+each level's `requires` is shown from what the level above knows.
+
+`&mut Vec<T>` is read through its length, `(*v).len()` or `v.len()`, by the rule for
+methods above. A `&mut [T]` lends its elements and never its length: an element write
+(`s[i] = v`) or a call given the slice leaves `s.len()` as it was, with or without an
+`ensures` saying so. Assigning a slice local gives it the new slice's length.
+
+A function that returns a `&mut` (or a value holding one) takes no contract, except
+the library's proofs about an `Allocation`: what the caller later writes through the
+result is not known at the return, and a clause about it would need Creusot's `^x`
+(decisions.md). A caller of a function that returns a `&mut` follows nothing more about
+what it lent to it for the rest of the function, apart from fields the result cannot reach
+(a Vec's length across `at_mut`, under "Sealed types" in language.md).
+
+`tests/fixtures/mut-contracts/` runs a swap, a counter bumped through two levels, a Vec
+grown by two pushes, a two-level pass-through of fields with a method on
+`self: &mut Self` and a loop invariant over `*x`, and slice lengths kept across writes
+and calls. Its refusals: a false swap, a false increment, a callee's `requires` not
+shown at the second call, a caller relying on more than the callee said of the place it
+lent, a pass-through that claims a field the middle level did not speak of, a loop
+invariant a pass breaks, a push claimed to grow the Vec whatever the result, `old` in a
+`requires` and in the body, a contract on a function returning `&mut`, and a slice
+local's length claimed after the local was given another slice.
+
 ### Fields of the result, and Bool fields
 
 ```
@@ -290,6 +337,7 @@ must not compile. Cost: two more goals in a program that uses a String map, abou
   proved by its core lemma (`scalar/variable-divisor.wy`).
 - After a loop that `break` can leave, only the invariants are known, not that the
   condition is false.
+- No `^x` (a returned `&mut`'s final value): a function returning `&mut` takes no contract.
 - No quantifiers, no ghost variables. `old(...)` takes a method call on a parameter,
   a field, or `*value`.
 - A clause cannot name an array element, or a field of a result that is a sum.

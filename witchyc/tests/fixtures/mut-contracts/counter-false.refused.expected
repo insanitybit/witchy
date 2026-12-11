@@ -1,0 +1,1 @@
+not proved: ensures *counter == old(*counter) + 2

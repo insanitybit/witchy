@@ -1,0 +1,30 @@
+// A contract through `&mut`: `*a` in an `ensures` is the value at return, `old(*a)` the
+// value on entry. The caller reads the callee's clauses as facts about the places it lent.
+import "../../../library/wasm-console.wy"
+
+fn swap(a: &mut U64, b: &mut U64):
+    ensures *a == old(*b)
+    ensures *b == old(*a)
+    proof:
+        auto
+    let held = *a
+    *a = *b
+    *b = held
+
+// `low - high` has no check: after the swap the caller knows `low` is the larger.
+fn gap(small: U64, large: U64) -> U64:
+    requires small < large
+    ensures result == large - small
+    proof:
+        auto
+    let mut low = small
+    let mut high = large
+    swap(&mut low, &mut high)
+    return low - high
+
+fn main(console: Console<Write>):
+    console.print_int(gap(3, 30))
+    let mut x: U64 = 1
+    let mut y: U64 = 2
+    swap(&mut x, &mut y)
+    console.print_int(x * 10 + y)

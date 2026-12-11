@@ -1,0 +1,36 @@
+// `&mut Vec<T>`: a clause reads its length as `(*v).len()` (or `v.len()`), on entry with
+// `old`. Each arm of the result says what happened to it, from `push_mut`'s own contract.
+import "../../../library/wasm-console.wy"
+import "../../../library/wasm-vec.wy"
+
+fn add_two(v: &mut Vec<U64>, allocator: &Allocator, item: U64) -> Result<(), U64>:
+    requires item < 100
+    ensures match result:
+        Ok:
+            (*v).len() == old((*v).len()) + 2
+        Err(code):
+            v.len() <= old(v.len()) + 1
+    proof:
+        auto
+    if let Err(_) = v.push_mut(allocator, item):
+        return Err(1)
+    if let Err(_) = v.push_mut(allocator, item + 1):
+        return Err(2)
+    return Ok(())
+
+// The caller's `items.len() - 2` has no check: in the `Ok` arm it grew by two.
+fn grown(items: &mut Vec<U64>, allocator: &Allocator) -> U64:
+    ensures true
+    proof:
+        auto
+    match add_two(items, allocator, 7):
+        Ok:
+            return items.len() - 2
+        Err(code):
+            return 0
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut items: Vec<U64> = Vec.new()
+    console.print_int(grown(&mut items, &allocator))
+    console.print_int(grown(&mut items, &allocator))
+    console.print_int(items.len())

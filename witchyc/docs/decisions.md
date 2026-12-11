@@ -6244,3 +6244,35 @@ places are skipped where they are read and written; the operations lower to thei
 loads and stores. Checked native builds call `witchy_checked_cell` for `init`, `take` and
 `borrow`, which finds the live allocation that holds the cell and checks its state as the
 owner's paths do, so Wasm and native run the token fixtures to the same output.
+
+## Contracts through `&mut` (stage P2, 2026-12-11)
+
+**Most of OWNERSHIP-DESIGN §9 was already built; P2 checks it case by case and pins it.** The
+scalar walk already read `*x` and `old(*x)`, fields through a reference (`(*p).left`, `p.left`)
+and a Vec's length through `&mut` (entries of 2026-11-17 and 2026-11-18), and a caller already
+got the callee's `ensures` about the place it lent and forgot the rest of that place only. P2
+probed every case §9 lists (a swap, an increment with a `requires` on `*x`, a Vec grown by two
+pushes, two levels of pass-through by field, reference and reborrow, a method on
+`self: &mut Self`, a loop invariant over `*x` and `old(*x)`) and each was proved, or refused
+when false, without a change. No syntax was added. `tests/fixtures/mut-contracts/` pins them.
+
+**A `&mut [T]` keeps its length when it is lent.** A slice local lent on (to a call, or to the
+reference an element store `s[i] = v` makes) lost its length, as any place lent `&mut` loses
+what is known of it, so `ensures result < s.len()` after a store was refused. The length belongs
+to the reference, not to the elements it lends, and only assigning the local changes it; that is
+still followed (`slice-length-reassigned.refused.wy`). `forget_lent` and `slice_local` in
+`scalar_vc/facts.rs` keep it; no other key is kept. Obligations change only where a function
+reads a `&mut [T]`'s length after lending the slice.
+
+**No `^x`: a function that returns a `&mut` takes no contract** (the open question of
+OWNERSHIP-DESIGN §12). This was already refused (apart from the library's proofs about an
+`Allocation`), and P2 keeps the refusal. The caller writes through the result after the call
+returns, so a clause about the place it lent would have to speak of a value not yet written, which
+is Creusot's prophecy and needs its own soundness argument. Without a contract the caller follows
+nothing more about what it lent for the rest of the function, except fields the result cannot
+reach by its signature (`narrowed`, kept from 2026-11-24). Revisit when a proved program needs a
+contracted `get_mut` whose clauses speak of the element.
+
+**`old(...)` in a body says what it is.** It was refused as an unknown function. It is now
+refused as the value on entry, written only in an `ensures` or a loop invariant, with the advice
+to copy the value into a `let`. In a `requires` the existing refusal stands.
