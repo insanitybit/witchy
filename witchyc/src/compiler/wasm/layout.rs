@@ -94,7 +94,7 @@ impl Layouts {
         Ok(index)
     }
     pub fn finish_pointee(&mut self, index: u32, element: Ty) -> Result<()> {
-        if !(self.properties(element).copy || self.supported_linear(element)) || matches!(element, Ty::Tag | Ty::Borrow { .. }) {
+        if !(self.properties(element).copy || self.supported_linear(element)) || matches!(element, Ty::Tag | Ty::Borrow { mutable: true, .. }) {
             return Err(error("pointees require concrete storage: Copy values or one owner"));
         }
         let (stride, alignment) = self.storage(element)?;
@@ -269,13 +269,14 @@ impl Layouts {
         for (name, ty) in fields {
             // A capability is affine but owns no storage: a record may carry it, and is not Copy.
             let capability = matches!(ty, Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(_));
-            if !self.properties(ty).copy && !capability {
+            // A `&mut` field is a pointer, moved with its record (stage 5).
+            if !self.properties(ty).copy && !capability && !matches!(ty, Ty::Borrow { .. }) {
                 if !matches!(kind, Kind::Record(_)) || !self.supported_linear(ty) {
                     return Err(error("aggregate owner fields require one supported record spine"));
                 }
             }
             if capability && !matches!(kind, Kind::Record(_)) { return Err(error("a capability sits in a named record, not an array or anonymous record")); }
-            if matches!(ty, Ty::Unit | Ty::Tag | Ty::Borrow { mutable: true, .. }) || !named.insert(name.clone()) {
+            if matches!(ty, Ty::Unit | Ty::Tag) || !named.insert(name.clone()) {
                 return Err(error("unit or duplicate aggregate field"));
             }
             // References inside addressable views use wasm32 words in the frame.
@@ -432,7 +433,9 @@ impl Layouts {
                 let (_, size, alignment) = self.sums[i as usize].stored.as_ref().ok_or_else(|| error("a sum that holds a reference has no stored form"))?;
                 (*size, *alignment)
             }
-            Ty::Borrow { .. } => return Err(error("references have no storage layout")),
+            // A stored reference (`Vec<&T>`, stage 5): an address, or an address and a count.
+            Ty::Borrow { pointee: super::borrow::Pointee::Slice(_), .. } => (8, 4),
+            Ty::Borrow { .. } => (4, 4),
             Ty::Slice(_) => return Err(error("a slice `[T]` has no size of its own: it is used behind `&`")),
             Ty::Aggregate(i) => {
                 let a = &self.aggregates[i as usize];

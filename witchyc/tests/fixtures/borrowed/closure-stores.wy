@@ -1,0 +1,31 @@
+// Inside a closure the type parameter is stored as it is outside, and is given a view (stage
+// 5): a stored value's loans join its container's.
+import console
+import vec
+
+// A view: it reads a Vec it does not own.
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn outer<T>(x: T) -> U64:
+    let f = fn(n: U64) -> U64:
+        let mut all: Vec<T> = Vec.new()
+        all.close()
+        return n
+    return f(1)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    console.print_int(outer(Peek(&numbers, 0)))
+    numbers.close()

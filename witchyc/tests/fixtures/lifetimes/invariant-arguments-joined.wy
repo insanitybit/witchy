@@ -1,0 +1,21 @@
+// Two arguments at one invariant lifetime (stage 5): `sa` and `sb` each join what the other
+// borrows, so both carry the same set, as Rust's one `'a` for both; `invariant-arguments-
+// joined.refused.wy` writes `b` while the result is in use.
+import console
+
+type Slot<'a>:
+    item: &'a U64
+
+fn choose<'x, 'a>(flag: Bool, p: &'x mut Slot<'a>, q: &'x mut Slot<'a>) -> &'x mut Slot<'a>:
+    if flag:
+        return p
+    return q
+
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let mut b: U64 = 7
+    let mut sa = Slot(&a)
+    let mut sb = Slot(&b)
+    let r = choose(a > 0, &mut sa, &mut sb)
+    let got = (*r).item
+    console.print_int(*got)

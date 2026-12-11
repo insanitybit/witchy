@@ -157,11 +157,14 @@ impl Checker<'_> {
         // U64>`, `'s`'s set, `Reading::places`), or a local of one of its type parameters
         // (`Reading::kinds`). Its caller was held to its signature, not to this call (second
         // review of stage 3: `m22`, `i1`, `c3`, `m17`).
+        let mut joined: Vec<(u32, u32)> = Vec::new();
         for (place, others) in &sig.reading.invariant {
             let generic = sig.reading.generic_only.contains(place);
             // A place whose type parameter is given here a type that holds no reference has
             // nothing to keep apart.
-            if generic && !matches!(params[*place], Ty::Borrow { pointee, .. } if self.layouts.carries(pointee.ty())) { continue; }
+            // One that is a type parameter of this function's caller is not known to hold nothing,
+            // and is held to the rule (review of stage 4).
+            if generic && !matches!(params[*place], Ty::Borrow { pointee, .. } if self.layouts.carries(pointee.ty()) || matches!(pointee.ty(), Ty::Param { .. })) { continue; }
             let pointee = match params[*place] { Ty::Borrow { pointee, .. } => Some(pointee.ty()), _ => None };
             let own_kinds = |this: &Self| -> Vec<Lifetime> {
                 let mut allowed = Vec::new();
@@ -170,10 +173,26 @@ impl Checker<'_> {
                 }
                 allowed
             };
+            // A place inside a local of this function (`&mut all`, `&mut s.items`) that holds
+            // what it carries itself, not behind a reference (`Vec<&'a T>`, not `Aim<'a, 'b>`
+            // holding `&'a mut Slot<&'b T>`): a value written there joins the local's loans
+            // (stage 5). The local is the place, so its set covers what is written, on every
+            // path. Behind a reference the place is another value, which this local's set
+            // does not stand for (the Lean model's join counterexample: a holder chosen from
+            // two places carries both sets, and a write through it reaches only one).
+            // Walked once, and only for a place that is not behind a reference.
+            let itself = matches!(&args[*place].kind, Value::Address(at) if !at.pointer) && pointee.is_some_and(|t| self.layouts.holds_loans_itself(t));
+            let joins = match &args[*place].kind {
+                Value::Address(at) if itself && at.root >= self.parameters && self.holds.contains_key(&at.root) => Some(at.root),
+                _ => None,
+            };
             let (already, allowed): (Vec<u32>, Vec<Lifetime>) = match &args[*place].kind {
-                Value::Address(at) if !at.pointer && at.projections.is_empty() => (self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(), own_kinds(self)),
+                Value::Address(at) if itself && at.projections.is_empty() => (self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(), own_kinds(self)),
                 Value::Address(at) if !at.pointer => (Vec::new(), own_kinds(self)),
                 Value::Address(at) | Value::ReadPlace(at) if at.root < self.parameters => (Vec::new(), self.own.places.get(at.root as usize).cloned().unwrap_or_default()),
+                // A local that reborrows a `&mut` parameter whole (`let t = s`) is that place:
+                // what the parameter's place may hold (review of stage 4, `q4`).
+                Value::Address(at) | Value::ReadPlace(at) if at.projections.is_empty() && let Some(q) = self.reborrowed_parameter(at.root) => (Vec::new(), self.own.places.get(q).cloned().unwrap_or_default()),
                 _ => (Vec::new(), own_kinds(self)),
             };
             for other in others {
@@ -184,7 +203,14 @@ impl Checker<'_> {
                     (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     _ => borrowed[*other].clone(),
                 };
-                let pointed = matches!(sig.params[*other], Ty::Borrow { .. });
+                // Unless the reference itself is what is written (`put<'a>(s: &mut Slot<&'a
+                // U64>, x: &'a U64)`): then the loan the argument took on its place is written
+                // there too. Before stage 5, `put(&mut s, &b)` of a local `b` was held to what
+                // `b` borrows (nothing), and `s` kept a reference to `b` that outlived its loan.
+                let own_written = matches!(sig.params[*other], Ty::Borrow { .. }) && sig.reading.places.get(*place).is_some_and(|set| set.contains(&Lifetime::Own(*other)));
+                let mut inner = inner;
+                if own_written { for loan in &borrowed[*other] { if !inner.contains(loan) { inner.push(*loan); } } }
+                let pointed = matches!(sig.params[*other], Ty::Borrow { .. }) && !own_written;
                 for loan in &inner {
                     let root = *loan & !UNIQUE;
                     if already.contains(&root) { continue; }
@@ -193,6 +219,11 @@ impl Checker<'_> {
                         Some(lifetime) => {
                             let lifetime = match lifetime { Lifetime::Own(q) if pointed => Lifetime::Inner(q), l => l };
                             if self.own.statics.contains(&lifetime) || lifetime.within(&allowed) { continue; }
+                            // A loan of what this function was given joins a local whose type
+                            // shows what it holds (`Vec<&U64>`): handed back, it is held to the
+                            // result's lifetimes. A local of a type parameter's type is not read
+                            // for them, and is held to the rule (`invariant-trait-method-2`).
+                            if let Some(local) = joins && self.layouts.carries(self.locals[local as usize].ty) && self.layouts.parameters_of(self.locals[local as usize].ty).is_empty() { joined.push((local, *loan)); continue; }
                             let q = lifetime.parameter();
                             let given = self.parameter_names.get(q).cloned().unwrap_or_default();
                             let label = |names: Option<String>| names.map_or(String::new(), |n| format!(" (`{n}`)"));
@@ -203,6 +234,7 @@ impl Checker<'_> {
                             return Err(Diagnostic::new("W0401", call_span.clone(), format!("lifetime may not live long enough (an invariant position): the value given for `{}` borrows {lifetime_word}{theirs}, and `{place_name}`, written through `&mut` here, holds values of its own lifetime{mine}, which this function's signature does not say {lifetime_word} outlives: give {lifetime_word} the place's lifetime, or declare that its lifetime outlives the place's (`'b: 'a`)", sig.names[*other])));
                         }
                         None => {
+                            if let Some(local) = joins { joined.push((local, *loan)); continue; }
                             let lent = self.decode(root).0;
                             let what = self.local_name(lent).unwrap_or_else(|| "a value".into());
                             return Err(Diagnostic::new("W0401", call_span.clone(), format!("lifetime may not live long enough (an invariant position): `{}` borrows `{what}`, which `{place_name}`, written through `&mut` here, does not already borrow: a value written through `&mut` must borrow only what is already there; bind a new value with `let` instead", sig.names[*other])));
@@ -211,6 +243,7 @@ impl Checker<'_> {
                 }
             }
         }
+        for (local, loan) in joined { self.join_held(local, loan); }
         // The result carries, at each of its positions, the loans its arguments took at the
         // lifetimes the signature writes there (`Signature::reading`, lifetimes.rs). An
         // argument's loans at a lifetime no position names are free again: `map.get(&key)`
@@ -431,8 +464,21 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    /// The `&mut` parameter a local `&mut` reference holds a whole reborrow of, and nothing else.
+    fn reborrowed_parameter(&self, local: u32) -> Option<usize> {
+        if local < self.parameters || !matches!(self.locals.get(local as usize).map(|l| l.ty), Some(Ty::Borrow { mutable: true, .. })) { return None; }
+        let held = self.holds.get(&local)?;
+        let mut found = None;
+        for loan in &held.loans {
+            let (id, path) = self.decode(*loan & !UNIQUE);
+            if id >= self.parameters || !path.is_empty() || !matches!(self.locals[id as usize].ty, Ty::Borrow { mutable: true, .. }) || self.locals[id as usize].ty != self.locals[local as usize].ty { return None; }
+            if found.is_some_and(|q| q != id) { return None; }
+            found = Some(id);
+        }
+        found.map(|q| q as usize)
+    }
     /// The name a local is in scope under, for a refusal: none for one no source named.
-    fn local_name(&self, id: u32) -> Option<String> {
+    pub(in super::super) fn local_name(&self, id: u32) -> Option<String> {
         if id < self.parameters { return self.parameter_names.get(id as usize).cloned(); }
         self.scope.iter().find(|(name, local)| local.id == id && !name.starts_with('?')).map(|(name, _)| name.clone())
     }

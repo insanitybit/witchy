@@ -1,5 +1,7 @@
 // Refused: a derived `Discard` takes a value that holds a reference only for a type parameter
 // the type holds whole. One it stores in a `Vec` is a stored value's.
+// Since stage 5 a Vec stores a view; the derived `Discard` asks `Peek: Discard`, which it
+// does not derive.
 import console
 import vec
 

@@ -1,1 +1,1 @@
-lifetime may not live long enough (an invariant position): `s` borrows `second`, which `held`, written through `&mut` here, does not already borrow
+this value is lent: a reference into it is still in use

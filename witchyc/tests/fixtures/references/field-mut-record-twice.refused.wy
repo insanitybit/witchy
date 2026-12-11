@@ -1,0 +1,20 @@
+// Refused: two `&mut` of a record that holds a `&mut` (stage 5).
+import console
+import vec
+
+type Cursor<'a>:
+    buffer: &'a mut Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator) -> Vec<U64>:
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(allocator, 5)
+    let _ = v.push_mut(allocator, 6)
+    return v
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v = filled(&allocator)
+    let mut c = Cursor(&mut v, 0)
+    let r1 = &mut c
+    let r2 = &mut c
+    let _ = r1.buffer.push_mut(&allocator, 3)
+    v.close()

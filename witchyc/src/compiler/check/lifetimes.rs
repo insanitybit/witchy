@@ -891,6 +891,16 @@ fn arguments_of(bound: &str) -> Vec<String> {
 }
 
 /// The lifetimes a rendered type names, but `'static` and `'_`.
+/// Whether a function-type bound's result names this argument's written reference lifetime
+/// (`fn(&'a U64) -> &'a U64` of a function's own `'a`): a call through it keeps that argument
+/// lent, so a function value that gives it back is the function type's meaning.
+pub(super) fn result_names_argument_lifetime(argument: &a::Type, result: &a::Type) -> bool {
+    let a::Type::Borrow { lifetime: Some(lifetime), .. } = argument else { return false };
+    if lifetime == "'_" { return false; }
+    let mut named = BTreeSet::new();
+    lifetimes_named(&result.render(), &mut named);
+    named.contains(lifetime) || lifetime == "'static"
+}
 fn lifetimes_named(written: &str, out: &mut BTreeSet<String>) {
     for word in words(written) { if word.starts_with('\'') && word != "'static" && word != "'_" { out.insert(word.to_string()); } }
 }
@@ -1143,7 +1153,7 @@ fn fill_elided(t: &a::Type, lifetime: &str, shapes: &Shapes) -> a::Type {
 /// An implementation of a trait's method promises no more than the trait does: each position
 /// of its result carries only lifetimes the trait's carries there, so a generic caller, which
 /// reads the trait's, is right about every implementation.
-pub(super) fn conforms(program: &a::Program, signatures: &BTreeMap<String, Signature>, shapes: &Shapes) -> Result<()> {
+pub(super) fn conforms(program: &a::Program, signatures: &BTreeMap<String, Signature>, shapes: &Shapes, layouts: &Types) -> Result<()> {
     if MEMO.with(|m| m.borrow().as_ref().is_some_and(|m| m.conforms)) { return Ok(()); }
     // An impl's associated type names every lifetime it holds: the impl's own (`impl<'a> Seq
     // for Holder<'a>: type Item = Peek<'a>`) or, for a generic one, its own (`type Item<'s> =
@@ -1192,21 +1202,39 @@ pub(super) fn conforms(program: &a::Program, signatures: &BTreeMap<String, Signa
             }
         }
     }
-    conforms_once(program, signatures)?;
+    conforms_once(program, signatures, shapes, layouts)?;
     MEMO.with(|m| if let Some(m) = m.borrow_mut().as_mut() { m.conforms = true; });
     Ok(())
 }
-fn conforms_once(program: &a::Program, signatures: &BTreeMap<String, Signature>) -> Result<()> {
+fn conforms_once(program: &a::Program, signatures: &BTreeMap<String, Signature>, shapes: &Shapes, layouts: &Types) -> Result<()> {
     for implements in &program.implements {
-        // A closure's call methods are checked against the callable's own rule (its result holds
-        // no reference, until stage 4).
-        if implements.target.contains('#') || implements.trait_name.contains('#') || implements.trait_name.starts_with("WitchyFn") || implements.trait_name.starts_with("WitchyOnce") { continue; }
+        // A closure's call methods are the compiler's, read from the closure as written.
+        if implements.target.contains('#') || implements.trait_name.contains('#') { continue; }
+        let call_trait = crate::compiler::methods::call_bound(&implements.trait_name) || crate::compiler::methods::once_bound(&implements.trait_name)
+            || implements.trait_name.starts_with("WitchyFn") || implements.trait_name.starts_with("WitchyOnce");
         let prefix = format!("{}.", implements.trait_name);
         for (name, sig) in signatures.range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded)) {
             let Some(method) = name.strip_prefix(&prefix) else { break };
             if !sig.required || method.contains('.') { continue; }
-            let Some(own) = signatures.get(&crate::compiler::methods::lifted(&implements.target, method, implements.number)) else { continue };
-            let (wanted, given) = (&sig.reading, &own.reading);
+            let lifted = crate::compiler::methods::lifted(&implements.target, method, implements.number);
+            let Some(own) = signatures.get(&lifted) else { continue };
+            // A written `impl fn(A) -> R for T` promises what the function type says, per call
+            // (§4.5): its `call` is held to that signature, read with the impl's own lifetimes
+            // and none of the method's (review of stage 4: `call<'a>` tying an argument to a
+            // place, a `'static` argument).
+            let header;
+            let (wanted, trait_params): (&Reading, &[Ty]) = if call_trait {
+                let Some(written) = program.declarations.iter().find_map(|d| match d { a::Declaration::Function(f) if f.name == lifted => Some(f), _ => None }) else { continue };
+                let Some(as_header) = call_header(written, implements) else { continue };
+                header = read(&as_header, &own.params, own.result, shapes, layouts)?;
+                (&header, &own.params)
+            } else { (&sig.reading, &sig.params) };
+            let given = &own.reading;
+            let shown_method = method.split('#').next().unwrap_or(method);
+            let theirs = if call_trait { "the function type the impl is for" } else { "the trait's signature" };
+            // A parameter the trait takes by value as a type parameter (`a: A`, given `&'a U64`
+            // here): its `Inner` is all the argument carries, the reference too.
+            let whole = |l: &Lifetime, w: &[Lifetime]| matches!(l, Lifetime::Own(p) if !matches!(trait_params.get(*p), Some(Ty::Borrow { .. })) && w.contains(&Lifetime::Inner(*p)));
             // An implementation asks no more of its arguments than the trait does: a generic
             // caller reads the trait's signature, and would give a `'static` the implementation
             // asks for a value that borrows (review of stage 2: `x: &'static U64` returned from a
@@ -1214,28 +1242,57 @@ fn conforms_once(program: &a::Program, signatures: &BTreeMap<String, Signature>)
             // trait".
             if let Some(extra) = given.statics.iter().filter(|l| !given.bounded.contains(l)).find(|l| !wanted.statics.contains(l) && !matches!(l, Lifetime::Part(p, _) if wanted.statics.contains(&Lifetime::Inner(*p)))) {
                 let parameter = own.names.get(extra.parameter()).cloned().unwrap_or_default();
-                return Err(Diagnostic::new("W0401", own.at..own.at + 1, format!("impl has stricter requirements than trait: this implementation of `{}` asks that `{parameter}` borrow nothing but `'static` data, which the trait's signature does not ask, so a generic caller could give it a value that borrows: write the trait's lifetimes in this signature", method.split('#').next().unwrap_or(method))));
+                return Err(Diagnostic::new("W0401", own.at..own.at + 1, format!("impl has stricter requirements than trait: this implementation of `{shown_method}` asks that `{parameter}` borrow nothing but `'static` data, which {theirs} does not ask, so a generic caller could give it a value that borrows: write the trait's lifetimes in this signature")));
             }
-            if wanted.positions.len() == 1 && wanted.positions[0] == everything(&sig.params) { continue; }
-            let at = |reading: &Reading, tag: usize| if reading.positions.len() == 1 { 0 } else { tag.min(reading.positions.len() - 1) };
-            let count = wanted.positions.len().max(given.positions.len());
-            for tag in 0..count {
-                let (w, g) = (&wanted.positions[at(wanted, tag)], &given.positions[at(given, tag)]);
-                // A variant whose type names no lifetime and no type parameter holds no reference
-                // in the trait, and so none in the implementation, whose type there is the same.
-                if w.is_empty() && wanted.positions.len() > 1 && given.positions.len() == 1 { continue; }
-                // A parameter the trait takes by value as a type parameter (`a: A`, given `&'a
-                // U64` here): its `Inner` is all the argument carries, the reference too.
-                let whole = |l: &Lifetime| matches!(l, Lifetime::Own(p) if !matches!(sig.params.get(*p), Some(Ty::Borrow { .. })) && w.contains(&Lifetime::Inner(*p)));
-                if let Some(extra) = g.iter().find(|l| !l.within(w) && !wanted.statics.contains(l) && !whole(l)) {
-                    let parameter = own.names.get(extra.parameter()).cloned().unwrap_or_default();
-                    let what = match extra { Lifetime::Own(_) => format!("`{parameter}` itself"), Lifetime::Inner(_) | Lifetime::Part(..) => format!("what `{parameter}` borrows") };
-                    return Err(Diagnostic::new("W0401", own.at..own.at + 1, format!("lifetime may not live long enough: this implementation of `{}` gives a result that may borrow {what}, which the trait's signature does not name, so a generic caller has it free again when the call returns: write the trait's lifetimes in this signature", method.split('#').next().unwrap_or(method))));
+            if call_trait || !(wanted.positions.len() == 1 && wanted.positions[0] == everything(&sig.params)) {
+                let at = |reading: &Reading, tag: usize| if reading.positions.len() == 1 { 0 } else { tag.min(reading.positions.len() - 1) };
+                let count = wanted.positions.len().max(given.positions.len());
+                for tag in 0..count {
+                    let (w, g) = (&wanted.positions[at(wanted, tag)], &given.positions[at(given, tag)]);
+                    // A variant whose type names no lifetime and no type parameter holds no reference
+                    // in the trait, and so none in the implementation, whose type there is the same.
+                    if w.is_empty() && wanted.positions.len() > 1 && given.positions.len() == 1 { continue; }
+                    if let Some(extra) = g.iter().find(|l| !l.within(w) && !wanted.statics.contains(l) && !whole(l, w)) {
+                        let parameter = own.names.get(extra.parameter()).cloned().unwrap_or_default();
+                        let what = match extra { Lifetime::Own(_) => format!("`{parameter}` itself"), Lifetime::Inner(_) | Lifetime::Part(..) => format!("what `{parameter}` borrows") };
+                        return Err(Diagnostic::new("W0401", own.at..own.at + 1, format!("lifetime may not live long enough: this implementation of `{shown_method}` gives a result that may borrow {what}, which {theirs} does not name, so a generic caller has it free again when the call returns: write the trait's lifetimes in this signature")));
+                    }
+                }
+            }
+            // Nor does it let one argument be written into what another points at where the
+            // trait keeps them apart: a caller through the trait holds the arguments to the
+            // trait's invariant positions only, and has the rest free when the call returns
+            // (Rust's E0195, "lifetime parameters or bounds on method do not match the trait
+            // declaration"; review of stage 4: `keep(self: &mut RS<'a>, x: &'a U64)` for a
+            // trait's `keep(self: &mut Self, x: &U64)`).
+            for (p, place) in given.places.iter().enumerate() {
+                if !matches!(own.params.get(p), Some(Ty::Borrow { mutable: true, .. })) { continue; }
+                let w = wanted.places.get(p).map(Vec::as_slice).unwrap_or(&[]);
+                if let Some(extra) = place.iter().find(|l| l.parameter() != p && !l.within(w) && !whole(l, w) && !wanted.statics.contains(l)) {
+                    let (written, from) = (own.names.get(p).cloned().unwrap_or_default(), own.names.get(extra.parameter()).cloned().unwrap_or_default());
+                    return Err(Diagnostic::new("W0401", own.at..own.at + 1, format!("lifetime parameters or bounds on method `{shown_method}` do not match the trait declaration: this implementation may write what `{from}` borrows into what `{written}` points at, which {theirs} keeps apart, so a generic caller has `{from}` free again when the call returns while `{written}` still holds it: write the trait's lifetimes in this signature")));
                 }
             }
         }
     }
     Ok(())
+}
+/// A written call trait's `call` (`impl fn(&Vec<U64>) -> &U64 for Id`) as the function type in
+/// its header says it: the method with its arguments' and result's types replaced by the
+/// header's, and only the impl's own lifetimes in scope, so that each elided one is the call's.
+fn call_header(written: &a::Function, implements: &a::Implements) -> Option<a::Function> {
+    let (result, arguments) = implements.arguments.split_last()?;
+    if written.parameters.len() != arguments.len() + 1 { return None; }
+    let mut header = written.clone();
+    header.name = format!("{}#header", written.name);
+    for ((_, t), given) in header.parameters.iter_mut().skip(1).zip(arguments) { *t = given.clone(); }
+    header.result = result.clone();
+    let kept: Vec<String> = header.lifetimes.names.iter().take(header.lifetimes.inherited).cloned().collect();
+    header.lifetimes.outlives.retain(|(a, b)| kept.contains(a) && kept.contains(b));
+    header.lifetimes.types.retain(|(_, l)| kept.contains(l) || l == "'static");
+    header.lifetimes.names = kept;
+    header.made = Some(a::Made::Call);
+    Some(header)
 }
 
 /// What a holder carries: one set of loans per lifetime position of its type (§4.1). Every

@@ -1,1 +1,1 @@
-a record field holds a `&` reference, not `&mut`
+a function with a contract cannot use a record that holds a reference yet

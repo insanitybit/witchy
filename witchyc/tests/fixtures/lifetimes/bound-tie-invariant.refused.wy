@@ -1,5 +1,7 @@
 // Refused: `u.conv()` may be written through `slot: &mut Slot<T>` (`U: Conv<T>`), so `u` is at an
-// invariant position beside it: it may borrow only what `keep` already does (review of stage 3, `f2`).
+// invariant position beside it: it may borrow only what `keep` already does (review of stage 3,
+// `f2`). Since stage 5 the caller's local `keep` joins what `u` borrows, so `v` is not closed while
+// `keep` is in use.
 import console
 import vec
 import string

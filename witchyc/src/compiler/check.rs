@@ -454,6 +454,9 @@ struct Checker<'a> {
     /// position of its type. A later `match` on a whole local bound by `let` to a call split
     /// by variant gives each arm its variant's (reference locals are never assigned again).
     holds: BTreeMap<u32, Held>,
+    /// How many values written through `&mut` have joined a holder (`join_held`): while none
+    /// has, branches and blocks have nothing of that kind to merge or check.
+    joins: u32,
     /// Inside the failure arm a `?` was rewritten into: a value left holding an owner at its
     /// `return` is named with the `?` that leaves, and `using` is suggested.
     try_exit: Option<std::ops::Range<usize>>,

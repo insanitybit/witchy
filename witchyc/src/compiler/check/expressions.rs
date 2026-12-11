@@ -281,6 +281,8 @@ impl Checker<'_> {
                     let place = self.place(value)?;
                     self.flow.consume(local.id).map_err(|d| moved_named(d, name, earlier))?; // consumes WHOLE wrapper, Copy remainder discarded
                     self.moved_at.insert(local.id, if value.span.start > 0 { value.span.start } else { self.at.start });
+                    // A `&mut` taken out of a record keeps what the record held (stage 5).
+                    if self.layouts.carries(place.ty) { self.inherit_place(&place, &value.span); }
                     return Ok(Expr { ty: place.ty, kind: Value::Extract { wrapper: local.id, place } });
                 }
                 let a::Expression::Name(name) = &value.kind else { return Err(error("move requires a bound name")); };
@@ -489,6 +491,19 @@ impl Checker<'_> {
                 };
                 let index = self.expect(index, Ty::U64)?;
                 (element, Value::Index(Box::new(value), Box::new(index), len))
+            }
+            // `&mut *cursor.buffer`, `&*self.buffer`: a reborrow of a `&mut` held in a record.
+            a::Expression::Unary(op @ ("&" | "&mut"), _) if let Some(field) = self.held_unique(expr) => {
+                let Some(Ty::Borrow { pointee, .. }) = self.hint(field) else { unreachable!() };
+                let mutable = *op == "&mut";
+                let ty = Ty::Borrow { mutable, pointee };
+                let (saved, mark) = (self.loans.clone(), self.carried.len());
+                let reborrow = self.reborrow_field(field, ty, mutable);
+                if reborrow.is_err() { self.loans = saved.clone(); }
+                let reborrow = reborrow?;
+                if mutable && let Value::ReadPlace(place) = &reborrow.kind { self.lasting(place, false)?; }
+                self.keep(saved, mark, ty);
+                (ty, reborrow.kind)
             }
             a::Expression::Unary("&", target) if Self::place_syntax(target) => {
                 // A shared reference to a place is a value: it lends the place's root, or, when

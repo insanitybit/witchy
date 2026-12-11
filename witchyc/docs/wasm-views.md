@@ -160,7 +160,9 @@ every call (`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
   result then borrows what either value did. A `&mut T` (or `&mut Holder<T>`) is written
   through (`*slot = value`), and the caller gives at such a place only what the place
   already borrows: every argument whose type names `T` beside a `&mut` one is invariant, and
-  their loans must be the same set ("an invariant position", `lifetimes/invariant-*.refused.wy`).
+  their loans must be the same set ("an invariant position", `lifetimes/invariant-*.refused.wy`);
+  a caller's local that holds its references itself joins what is written there instead
+  ([references](wasm-references.md#static-bounds-and-mut)).
   Inside a function the same holds of a place written through `&mut` whose type names a
   lifetime or a type parameter: what flows into it, at a call that may write it, borrows only
   what the place's lifetime is known to be outlived by, by the signature (`'b: 'a`), or
@@ -171,9 +173,11 @@ every call (`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
   `x.conv()`, an out-parameter `&mut T`) from an argument holds that argument to what `T` may
   carry by the signature, whatever the argument's type names
   (`lifetimes/made-into-*.refused.wy`).
-- **Stored.** Generic code that keeps a value of its type parameter in a `Vec`, `Buffer`,
-  `Box` or array is refused where it is given a reference, at the call written in code that
-  is not generic: references are not stored yet.
+- **Stored.** Generic code may keep a value of its type parameter in a `Vec`, `Box`, record
+  or allocation when it is given a view: the container carries the view's loans
+  (`borrowed/stored-*.wy`, `stored-vec-outlived.refused.wy`). An array or tuple of one is
+  refused where the instance is made ("an array or a tuple holds no reference yet"), and so is
+  a `&mut`, or a value that holds one, as a type argument.
 - **Lent.** Generic code that would point a reference at its value (`&x`, a method that takes
   `&self`) given a bare `&U` is refused when made concrete, on the line of the call; give a
   record that holds the reference. A sum that holds one is refused the same way: `match` on
@@ -298,8 +302,9 @@ is tested, not proved.
   first. The place model reaches through one reference, held in a local.
 - A reference to a value of a type parameter that is itself a bare reference (the
   limits under "A view as a type argument" above).
-- `&mut` fields, which mutable cursors and iterators that change a container
-  need (`tests/pending/lifetimes/cursor-field.wy`).
+- A field `Option<&mut T>`, or a field that points at a view (`&'a mut Vec<&'b T>`): a record
+  holds `&'a mut T` of a value that holds no reference (`lifetimes/cursor-field.wy`,
+  [references](wasm-references.md#references-held-in-records-and-containers)).
 - One set of loans per lifetime of a value held in a local: a `Pair<'a, 'b>` keeps
   what both name lent (`tests/pending/lifetimes/pair.wy`).
 - `for item in view`.

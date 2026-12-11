@@ -1,5 +1,6 @@
 // Refused: as bound-tie-invariant, tied by an associated type, `U: Conv<Out = T>` (review of
 // stage 3, `f3`).
+// Since stage 5 `keep` joins what `u` borrows, so `v` is not closed while `keep` is in use.
 import console
 import vec
 import string

@@ -63,7 +63,8 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     checked("fn look(n: &U64) -> U64:\n    return *n\n\nfn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    return look(&seen.n)\n").unwrap();
     checked("fn set(n: &mut U64):\n    *n = 1\n\nfn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 1)\n    set(&mut seen.n)\n    return seen.n\n").unwrap();
     checked("fn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    let kept = &seen.n\n    return *kept\n").unwrap();
-    refused("type Cursor<'a>:\n    point: &'a mut Point\n\nfn run() -> U64:\n    return 0\n", "holds a `&` reference, not `&mut`");
+    // A record may hold a `&mut` reference (stage 5): `references_tests`, `unique_reference_tests`.
+    checked("type Cursor<'a>:\n    point: &'a mut Point\n\nfn run() -> U64:\n    return 0\n").unwrap();
     refused("fn run(a: &Point, b: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    seen.point = b\n    return sum(seen)\n", "bound once");
     // Opened into names, each of which keeps what the whole value borrowed to its own last
     // use (docs/decisions.md, 2026-11-22); never with `let mut`, which could be bound again.
@@ -73,7 +74,8 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     refused("fn run() -> U64:\n    let mut point = Point(3, 4)\n    let Seen(inner, n) = Seen(&point, 1)\n    bump(&mut point)\n    return n + inner.x\n", "");
     refused("fn run() -> U64:\n    let mut point = Point(3, 4)\n    let pair = .{count: 2, seen: Seen(&point, 1)}\n    let .{count, seen} = pair\n    bump(&mut point)\n    return count + sum(seen)\n", "");
     refused("fn run(point: &Point) -> U64:\n    let pair = (2, Seen(point, 1))\n    let mut (count, seen) = pair\n    return count\n", "opened with `let`, not `let mut`");
-    assert!(checked("fn run(items: Box<Seen>) -> Box<Seen>:\n    return items\n").is_err());
+    // A box holds one since stage 5, and its result is read as the view's.
+    checked("fn run(items: Box<Seen>) -> Box<Seen>:\n    return items\n").unwrap();
     assert!(checked("fn run(point: &Point) -> U64:\n    let pair: [Seen; 2] = [Seen(point, 1), Seen(point, 2)]\n    return 0\n").is_err());
     assert!(checked("type Loop<'a>:\n    next: &'a Loop<'a>\n    n: U64\n\nfn run() -> U64:\n    return 0\n").is_err());
     refused("type Outer<'a>:\n    inner: &'a Seen<'a>\n\nfn run() -> U64:\n    return 0\n", "not at a value that holds a reference");
@@ -181,17 +183,19 @@ fn any_type_parameter_may_be_given_a_view() {
     assert!(checked("fn same<T>(value: T) -> U64:\n    return 0\n\nfn run(items: Box<U64>) -> U64:\n    return same(items)\n").is_err());
     refused("fn twice<T: Any>(value: T) -> U64:\n    let a = value\n    let b = value\n    return 0\n", "moved");
     refused("fn drop_it<T: Any>(value: T) -> U64:\n    return 0\n", "still holds an owner");
-    // Stored by generic code: given no view where the instance is made.
-    refused("fn keep<T>(value: T) -> Box<T>:\n    unreachable\n\nfn run(point: &Point) -> U64:\n    let kept = keep(Seen(point, 1))\n    return 0\n", STORED);
-    refused("fn keep<T>(value: T) -> U64:\n    let pair: [T; 2] = [value, value]\n    return 0\n\nfn run(point: &Point) -> U64:\n    return keep(Seen(point, 1))\n", "references are not stored yet");
+    // Stored in a box (stage 5): the box carries the view's loan, and is an owner to hand on.
+    refused("fn keep<T>(value: T) -> Box<T>:\n    unreachable\n\nfn run(point: &Point) -> U64:\n    let kept = keep(Seen(point, 1))\n    return 0\n", "still holds an owner");
+    refused("fn keep<T>(value: T) -> U64:\n    let pair: [T; 2] = [value, value]\n    return 0\n\nfn run(point: &Point) -> U64:\n    return keep(Seen(point, 1))\n", "an array or a tuple holds no reference yet");
     // Assigned: the result borrows what either argument does.
     checked("fn pick<T>(a: T, b: T) -> T:\n    let mut held = a\n    held = b\n    return held\n").unwrap();
     refused("fn pick<T>(a: T, b: T) -> T:\n    let mut held = a\n    held = b\n    return held\n\nfn run() -> U64:\n    let mut point = Point(1, 2)\n    let other = Point(3, 4)\n    let seen = pick(Seen(&other, 1), Seen(&point, 2))\n    bump(&mut point)\n    return seen.n\n", LENT);
     // Written through `&mut`: the caller writes there only what the place already borrows.
     const PUT: &str = "fn put<T>(slot: &mut T, value: T):\n    *slot = value\n\n";
     checked(&format!("{PUT}fn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 1)\n    put(&mut seen, Seen(point, 2))\n    return seen.n\n")).unwrap();
-    refused(&format!("{PUT}fn run(point: &Point) -> U64:\n    let other = Point(3, 4)\n    let mut seen = Seen(point, 1)\n    put(&mut seen, Seen(&other, 2))\n    return seen.n\n"), INVARIANT);
-    refused("type Pair<T>:\n    left: T\n    n: U64\n\nfn put<T>(slot: &mut Pair<T>, value: T):\n    (*slot).left = value\n\nfn run(point: &Point) -> U64:\n    let other = Point(3, 4)\n    let mut pair = Pair(Seen(point, 1), 1)\n    put(&mut pair, Seen(&other, 2))\n    return pair.n\n", INVARIANT);
+    // A local written so joins what is written (stage 5): `seen` then borrows `other` too.
+    checked(&format!("{PUT}fn run(point: &Point) -> U64:\n    let other = Point(3, 4)\n    let mut seen = Seen(point, 1)\n    put(&mut seen, Seen(&other, 2))\n    return seen.n\n")).unwrap();
+    refused(&format!("{PUT}fn run(point: &Point) -> U64:\n    let mut other = Point(3, 4)\n    let mut seen = Seen(point, 1)\n    put(&mut seen, Seen(&other, 2))\n    bump(&mut other)\n    return sum(seen)\n"), LENT);
+    checked("type Pair<T>:\n    left: T\n    n: U64\n\nfn put<T>(slot: &mut Pair<T>, value: T):\n    (*slot).left = value\n\nfn run(point: &Point) -> U64:\n    let other = Point(3, 4)\n    let mut pair = Pair(Seen(point, 1), 1)\n    put(&mut pair, Seen(&other, 2))\n    return pair.n\n").unwrap();
     // Returned only when it borrows from what the caller lent.
     refused("fn bad<T>(value: T) -> &'static T:\n    return &value\n", "must borrow from a reference parameter");
     // A trait's function that gives `Self` and names no lifetime gives one that borrows only what

@@ -1,0 +1,16 @@
+// Refused: a value is changed while the Vec a function added a reference to it to is in use (stage
+// 5).
+import console
+import vec
+import string
+
+fn add<'a>(allocator: &Allocator, v: &mut Vec<&'a U64>, x: &'a U64):
+    let _ = v.push_mut(allocator, x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 5
+    let mut all: Vec<&U64> = Vec.new()
+    add(&allocator, &mut all, &a)
+    a = 9
+    console.print_int(all.len())
+    all.close()

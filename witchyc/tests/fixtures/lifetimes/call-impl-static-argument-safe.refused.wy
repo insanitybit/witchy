@@ -1,0 +1,56 @@
+// Refused, as Rust refuses it: a written call impl asking `'static` of an argument the function
+// type leaves free (review of stage 4, `u4`; this one ran safely, and was accepted before).
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+type Id:
+    k: U64
+impl fn(&Vec<U64>) -> &U64 for Id:
+    fn call(self: &Id, x: &'static Vec<U64>) -> &U64:
+        return &(*x)[1]
+fn ap<F: fn(&Vec<U64>) -> &U64>(f: F, w: &Vec<U64>) -> U64:
+    let r = f(w)
+    return *r
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = fill(&allocator, 40)
+    console.print_int(ap(Id(1), &v))
+    v.close()

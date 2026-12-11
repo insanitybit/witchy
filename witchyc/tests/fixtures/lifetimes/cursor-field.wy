@@ -1,0 +1,33 @@
+// A `&'a mut` record field (LIFETIMES-DESIGN §5, stage 5). A cursor holds a unique reference to
+// the buffer it walks and changes it; the buffer is lent until the cursor's last use.
+import console
+import vec
+
+type Cursor<'a>:
+    buffer: &'a mut Vec<U8>
+    at: U64
+
+impl<'a> Cursor<'a>:
+    fn upcase_next(self: &mut Cursor<'a>) -> Bool:
+        if self.at >= self.buffer.len():
+            return false
+        let at = self.at
+        if let Ok(byte) = self.buffer.at_mut(at):
+            if *byte >= 97 && *byte <= 122:
+                *byte -= 32
+        self.at = at + 1
+        return true
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut bytes: Vec<U8> = Vec.new()
+    let _ = bytes.push_mut(&allocator, 104)
+    let _ = bytes.push_mut(&allocator, 105)
+    let mut cursor = Cursor(&mut bytes, 0)
+    while cursor.upcase_next():
+        console.write(".")
+    console.line("")
+    if let Ok(byte) = bytes.get(0):
+        console.print_int(U8.to_u64(byte))
+    if let Ok(byte) = bytes.get(1):
+        console.print_int(U8.to_u64(byte))
+    bytes.close()

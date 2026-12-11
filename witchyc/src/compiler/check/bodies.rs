@@ -340,6 +340,7 @@ fn check_bodies(
                 loop_starts: Vec::new(),
                 parameter_names: f.parameters.iter().map(|(name, _)| name.clone()).collect(),
                 holds: BTreeMap::new(),
+                joins: 0,
                 try_exit: None,
                 clause_limit: std::cell::RefCell::new(None),
                 adopt: Vec::new(),

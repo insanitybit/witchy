@@ -1,0 +1,19 @@
+// Refused: a Vec that stores views of a text carries the text's loan (stage 5): the text is
+// not closed while the Vec is in use.
+import "../../../library/wasm-span.wy"
+import "../../../library/wasm-string.wy"
+import "../../../library/wasm-vec.wy"
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut text = match String.new(&allocator):
+        Ok(empty):
+            empty
+        Err(code):
+            return
+    let _ = text.push_text(&allocator, "red green")
+    let mut all: Vec<Span> = Vec.new()
+    for word in text.span().words():
+        let _ = all.push_mut(&allocator, word)
+    text.close()
+    console.print_int(all.len())
+    all.close()

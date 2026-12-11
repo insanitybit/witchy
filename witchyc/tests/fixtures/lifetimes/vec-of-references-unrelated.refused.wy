@@ -1,0 +1,11 @@
+// Refused: a `&mut Vec<&'a U64>` parameter takes a reference of an unrelated lifetime (an invariant
+// position).
+import console
+import vec
+import string
+
+fn add<'a>(allocator: &Allocator, v: &mut Vec<&'a U64>, x: &U64):
+    let _ = v.push_mut(allocator, x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 5

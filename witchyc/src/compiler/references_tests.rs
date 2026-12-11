@@ -45,14 +45,15 @@ fn a_reference_does_not_outlive_what_it_borrows(){
     // returned, and a caller keeps `shelf`'s argument lent while the result is in use.
     checked("fn run(shelf: &mut Shelf) -> &U64:\n    return memory.box_ref(&(*shelf).items)\n").unwrap();
     assert!(refused("fn run<'a>(shelf: &mut Shelf, other: &'a U64) -> &'a U64:\n    return memory.box_ref(&(*shelf).items)\n").contains("into what the `&mut` parameter `shelf` points at"));
-    // A record may hold a `&` reference (`view_tests`); it is still never stored or pointed at.
-    // A shared reference to a view is a type (docs/design-references-to-views.md); `&mut` is not yet.
+    // A record may hold a reference (`view_tests`), and a box may hold one (stage 5).
+    // A shared reference to a view is a type (docs/design-references-to-views.md), and `&mut` too.
     checked("type Keep<'a>:\n    item: &'a U64\n\nfn run(keep: &Keep) -> U64:\n    return 0\n").unwrap();
     // `&mut` to one may change what holds no reference, never the reference itself (step 2).
     checked("type Keep<'a>:\n    item: &'a U64\n\nfn run(keep: &mut Keep) -> U64:\n    return 0\n").unwrap();
     assert!(checked("type Keep<'a>:\n    item: &'a U64\n\nfn run(keep: &mut Keep, other: &U64):\n    (*keep).item = other\n").is_err());
-    assert!(checked("type Keep<'a>:\n    item: &'a mut U64\n\nfn run(keep: Keep) -> U64:\n    return 0\n").is_err());
-    assert!(checked("fn run(items: Box<&U64>) -> Box<&U64>:\n    return items\n").is_err());
+    // A record holds a `&mut` reference since stage 5.
+    checked("type Keep<'a>:\n    item: &'a mut U64\n\nfn run(keep: Keep) -> U64:\n    return 0\n").unwrap();
+    checked("fn run(items: Box<&U64>) -> Box<&U64>:\n    return items\n").unwrap();
 }
 #[test]
 fn a_reference_to_a_boxed_field_lends_only_that_field(){

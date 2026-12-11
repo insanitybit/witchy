@@ -1,4 +1,6 @@
 // Refused: `memory.exchange` replaces a whole value.
+// Since stage 5 that is allowed, and the caller's local joins what is put in: `other` is not
+// closed while it is in use.
 import console
 import vec
 

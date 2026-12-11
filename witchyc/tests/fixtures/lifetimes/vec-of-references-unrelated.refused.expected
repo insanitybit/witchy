@@ -1,0 +1,1 @@
+lifetime may not live long enough (an invariant position): the value given for `item` borrows `x`, and `v`, written through `&mut` here, holds values of its own lifetime (`'a`), which this function's signature does not say `x` outlives: give `x` the place's lifetime, or declare that its lifetime outlives the place's (`'b: 'a`)

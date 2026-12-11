@@ -1,6 +1,8 @@
 // Refused: a value of the caller's type parameter made through an out-parameter (`&mut X`)
 // from a local borrow, where the call's result carries nothing (second review of stage 3,
 // `h2`; it printed freed memory).
+// Since stage 5 the local written through `&mut` joins that loan, so `v` is not closed while
+// it is in use.
 import console
 import vec
 import string

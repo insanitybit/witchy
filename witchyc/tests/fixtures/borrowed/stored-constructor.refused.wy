@@ -1,4 +1,6 @@
-// Refused: a generic record that stores its type parameter takes no view for it.
+// Refused: a generic record that stores its type parameter, given a view, outlives it.
+// Since stage 5 the record may store the view; it then borrows `numbers`, and its scope's end
+// discards it, so `numbers` is not closed first.
 import console
 import vec
 

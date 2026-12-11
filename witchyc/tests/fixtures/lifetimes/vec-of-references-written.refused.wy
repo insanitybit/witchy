@@ -1,0 +1,12 @@
+// Refused: a value is changed while a Vec holds a reference to it (stage 5).
+import console
+import vec
+import string
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 5
+    let mut all: Vec<&U64> = Vec.new()
+    let _ = all.push_mut(&allocator, &a)
+    a = 6
+    console.print_int(all.len())
+    all.close()

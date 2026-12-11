@@ -1,0 +1,16 @@
+// Refused: a value is changed while a Vec that generic code pushed a reference to it into is in use
+// (stage 5).
+import console
+import vec
+import string
+
+fn keep<T>(allocator: &Allocator, v: &mut Vec<T>, x: T):
+    let _ = v.push_mut(allocator, x)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut a: U64 = 5
+    let mut all: Vec<&U64> = Vec.new()
+    keep(&allocator, &mut all, &a)
+    a = 6
+    console.print_int(all.len())
+    all.close()

@@ -1,0 +1,14 @@
+// A Vec of references (stage 5): it carries what each element borrows, and is closed before them.
+import console
+import vec
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 5
+    let b: U64 = 7
+    let Ok(mut all): Vec<&U64> = Vec.with_capacity(&allocator, 4) else Err(code):
+        return
+    let _ = all.push_mut(&allocator, &a)
+    let _ = all.push_mut(&allocator, &b)
+    if let Ok(x) = all.get(1):
+        console.print_int(*x)
+    all.close()

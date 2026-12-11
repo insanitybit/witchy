@@ -163,6 +163,12 @@ impl Checker<'_> {
             for bound in bounds {
                 let wanted = self.bound_arguments(bound, IMPL, &found.parameters, Some(&given))?;
                 self.satisfies(argument, crate::compiler::methods::bound_name(bound), &wanted)?;
+                // A function type the impl bounds its parameter by is held to its lifetimes as a
+                // function's own bound is (review of stage 4, `t1`, `t3`: `impl<F: fn(&Vec<U64>)
+                // -> R, R> Runs<R> for Runner<F, R>` given a closure that gives back its argument).
+                if crate::compiler::methods::call_bound(bound) || crate::compiler::methods::once_bound(bound) {
+                    self.function_type_given(argument, bound)?;
+                }
             }
         }
         Ok(())

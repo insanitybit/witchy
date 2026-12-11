@@ -96,6 +96,9 @@ impl Checker<'_> {
         if !mutable && matches!(expr.kind, a::Expression::Field(..)) && self.hint(expr) == Some(expected) {
             return self.expr_expected(expr, Some(expected));
         }
+        // A `&mut` held in a record, given where a reference is expected (`self.buffer.len()`,
+        // `&mut *cursor.buffer`): reborrowed, not moved out (stage 5).
+        if let Some(field) = self.held_unique(expr) { return self.reborrow_field(field, expected, mutable); }
         // A slice is passed as the two-word value it is (a slice local, or `all.part(1, 4)`),
         // keeping the loans it carries (docs/design-slices.md).
         if let Pointee::Slice(id) = pointee {
@@ -202,7 +205,12 @@ impl Checker<'_> {
         // A part that holds no reference (`&mut w.pos`) is lent like any field: the view has a
         // place in the frame, and the loan covers that field's path (adversarial review round 23).
         let plain_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && !self.layouts.lends(place.ty);
-        if !place.pointer && self.layouts.lends(place.root_ty) && !matches!(place.root_ty, Ty::Borrow { .. }) && !whole_view && !plain_part {
+        // A part that holds references itself, not behind one (`&mut w.s` of `w: Wr<&U64>`,
+        // stage 5): lent on its path, and what it carries is what the whole holds (review of
+        // stage 4, `q1`). A part behind a reference field is reached through that field.
+        let view_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && self.layouts.lends(place.ty)
+            && !matches!(place.ty, Ty::Borrow { .. }) && self.layouts.holds_loans_itself(place.ty) && !self.layouts.lends_unique(place.root_ty);
+        if !place.pointer && self.layouts.lends(place.root_ty) && !matches!(place.root_ty, Ty::Borrow { .. }) && !whole_view && !plain_part && !view_part {
             return Err(error("a part of a value that holds a reference is read, not borrowed: bind it with `let` first"));
         }
         // Granting mutable access delegates the same write authority as a store.
@@ -237,8 +245,50 @@ impl Checker<'_> {
             // (`THROUGH`), kept apart so a result may hold one and not the other (review of
             // stage 3, `l15`: `it.peek()` of `it: I` gave a `Holder<'z>` that carried nothing).
             if !place.pointer && !self.layouts.lends(place.root_ty) && self.layouts.carries(place.ty) && self.holds.contains_key(&place.root) { self.inherit(place.root); }
+            if view_part { self.inherit_place(&place, &expr.span); }
         }
         Ok(Expr { ty: expected, kind: Value::Address(place) })
+    }
+    /// A `&mut` reference held in a record field, written as the field (`cursor.buffer`,
+    /// `self.buffer`) or reborrowed in full (`&mut *cursor.buffer`, `&*cursor.buffer`): the field.
+    pub(super) fn held_unique<'e>(&self, expr: &'e a::Expr) -> Option<&'e a::Expr> {
+        let field = match &expr.kind {
+            a::Expression::Field(..) => expr,
+            a::Expression::Unary("&" | "&mut", inner) => match &inner.kind {
+                a::Expression::Unary("*", field) if matches!(field.kind, a::Expression::Field(..)) => field,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        (Self::place_syntax(field) && matches!(self.hint(field), Some(Ty::Borrow { mutable: true, .. }))).then_some(field)
+    }
+    /// A reborrow of a `&mut` held in a record field: `&mut *r.f`, or `&*r.f` where only a
+    /// shared reference is wanted. The field's path is lent (`mutable` decides how), so the
+    /// record cannot reach what the field points at while the reborrow is in use; and the
+    /// reborrow carries what the record holds, as a value read out of it does. Through a
+    /// reference parameter the reborrow lives no longer than that reference: its loan is on
+    /// the parameter (`Own`), not on what the record points at (Rust's `&'s mut &'a mut T`
+    /// gives `&'s mut T`). A `&mut` reborrow needs a place that may be written: a record held
+    /// through `&` reaches what its field points at for reading only.
+    pub(super) fn reborrow_field(&mut self, field: &a::Expr, expected: Ty, mutable: bool) -> Result<Expr> {
+        let place = self.place(field)?;
+        let Ty::Borrow { pointee: held, .. } = place.ty else { return Err(error("a reborrow reads a `&mut` held in a record")); };
+        let Ty::Borrow { pointee, .. } = expected else { return Err(error("a reborrow reads a `&mut` held in a record")); };
+        if held != pointee { return Err(self.borrow_mismatch(held.ty(), pointee.ty(), mutable, false)); }
+        if mutable && !place.mutable {
+            return Err(error("cannot borrow what this field points at as mutable: the record that holds the `&mut` is reached through `&`, or bound without `mut`; a `&mut` held in a record is used mutably only through a place that may be written (`let mut`, `&mut`)"));
+        }
+        self.available(&place)?;
+        if mutable { self.unsealed_lend(&place, true, false)?; }
+        if !place.pointer { self.addressed.insert(place.root); }
+        let id = self.loan_id(&place);
+        self.loan(id, mutable)?;
+        if place.pointer && place.root >= self.parameters {
+            self.inherit(place.root);
+        } else if !place.pointer {
+            self.inherit_place(&place, &field.span);
+        }
+        Ok(Expr { ty: expected, kind: Value::ReadPlace(place) })
     }
     /// A borrow argument whose evaluation runs nothing: a reference passed on, or `&`/`&mut` of a
     /// place written with names, fields, one dereference and indexes that are names or literals.

@@ -1,0 +1,20 @@
+// Refused: a returned record that would hold an owner and a reference into it (the Lean model's
+// rule: the record's own locals are live while it moves, so the owner is lent when it is moved into
+// the record).
+import console
+import vec
+
+type Both<'a>:
+    owner: Vec<U64>
+    first: &'a U64
+
+fn make(allocator: &Allocator) -> Both<'static>:
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(allocator, 5)
+    let r = v.cell(0)
+    return Both(v, r)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let b = make(&allocator)
+    let Both(owner, first) = b
+    owner.close()

@@ -1,1 +1,1 @@
-this type holds a reference (a view such as `Span`), and a Vec or record stores values
+this value is lent: a reference into it is still in use: `s` holds a reference into it, and its scope's end discards it, which reads what it borrows; end `s` before this (`s.discard()`), or hand it on

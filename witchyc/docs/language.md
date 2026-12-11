@@ -279,13 +279,17 @@ an `Option` or an alias too. A bound's lifetimes are written (`I: Iterator<Item 
 and a value made through a bound (`T: Conv<R>` giving an `R` of a `T`) carries what it is
 made of. A type parameter may be given a reference unless it is bounded `'static`; a `&mut`
 argument and another whose type names the same lifetime or type parameter must borrow the
-same things (invariance). A returned view keeps its backing storage lent.
+same things (invariance), except that a local written so joins what is written. A record may
+hold a `&'a mut` field (a cursor), and a `Vec`, `Box` or `HashMap` may hold references and
+views (`Vec<&'a U64>`, `Vec<Span>`): the container keeps what they borrow lent until its last
+use. A returned view keeps its backing storage lent.
 Destructuring a view can expose the individual loans it holds. An inherent
 method can use a view receiver such as `self: Self { &mut count }` to borrow
 only the listed fields.
 [Lifetimes](wasm-references.md#lifetimes) ·
 [Result loans](wasm-references.md#where-a-variant-borrows-from) ·
 [View receivers](wasm-references.md#methods-that-borrow-some-fields-view-receivers) ·
+[Stored references](wasm-references.md#references-held-in-records-and-containers) ·
 [Views](wasm-views.md)
 
 ## Typed storage and links

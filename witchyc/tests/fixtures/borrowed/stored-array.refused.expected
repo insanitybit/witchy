@@ -1,1 +1,1 @@
-this type holds a reference (a view such as `Span`), and generic code here stores a value of its type parameter (in an array, a Vec, a record or an allocation)
+stored values cannot contain references, including inside nested sums

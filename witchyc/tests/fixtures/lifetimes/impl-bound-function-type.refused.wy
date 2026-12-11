@@ -1,0 +1,66 @@
+// Refused: an impl's own bound by a function type whose result is fixed outside the call (`impl<F:
+// fn(&Vec<U64>) -> R, R> Runs<R> for Runner<F, R>`) is given a closure that gives back its argument
+// when the impl is chosen for `T: Runs<R>` (review of stage 4, `t1`; it printed freed memory).
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+type Runner<F, R>:
+    f: F
+    keep: R
+trait Runs<R>:
+    fn run(self: &Self, allocator: &Allocator) -> R
+impl<F: fn(&Vec<U64>) -> R nosuspend, R> Runs<R> for Runner<F, R>:
+    fn run(self: &Runner<F, R>, allocator: &Allocator) -> R:
+        let v = fill(allocator, 40)
+        let f = (*self).f
+        let r = f(&v)
+        v.close()
+        return r
+fn go<R, T: Runs<R>>(t: &T, allocator: &Allocator) -> R:
+    return t.run(allocator)
+fn main(console: Console<Write>, allocator: Allocator):
+    let d = fill(&allocator, 7)
+    let x = Runner(fn(w: &Vec<U64>) -> &U64: &w[1], &d[0])
+    let r = go(&x, &allocator)
+    junk(&allocator)
+    console.print_int(*r)
+    d.close()

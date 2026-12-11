@@ -1,0 +1,22 @@
+// A function collects its arguments' references into a Vec it returns: written into a local Vec,
+// they join its loans, and the result names their lifetime (stage 5).
+import console
+import vec
+import string
+
+fn collect<'a>(allocator: &Allocator, x: &'a U64, y: &'a U64) -> Vec<&'a U64>:
+    let mut all: Vec<&U64> = Vec.new()
+    let _ = all.push_mut(allocator, x)
+    let _ = all.push_mut(allocator, y)
+    return all
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 5
+    let b: U64 = 7
+    let all = collect(&allocator, &a, &b)
+    match all.get(1):
+        Ok(r):
+            console.print_int(*r)
+        Err(e):
+            ()
+    all.close()

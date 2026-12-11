@@ -1,0 +1,1 @@
+a reference points at a storable value, not at a value that holds a reference: a record field cannot hold a reference to a view

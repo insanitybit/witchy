@@ -203,6 +203,8 @@ impl Checker<'_> {
         let mut changes = Vec::new();
         let holds = self.holds.clone();
         let mut falling: Option<BTreeMap<u32, Held>> = None;
+        let mut going: Vec<BTreeMap<u32, Held>> = Vec::new();
+        let joins_before = self.joins;
         for (tag, arm) in selected.into_iter().enumerate() {
             self.flow = starting.clone();
             self.loans = loans.clone();
@@ -234,14 +236,17 @@ impl Checker<'_> {
             // An arm that leaves the function shapes nothing after the match: its loans
             // and holders are not carried on (they may have been ended early, above).
             // (`leaves`, not `arm_returns`: a `break` or `continue` goes on after the loop.)
-            if !leaves { changes.push(change); falling = Some(self.holds.clone()); }
+            if !leaves { changes.push(change); falling = Some(self.holds.clone()); if self.joins != joins_before { going.push(self.holds.clone()); } }
             lowered.push(arm);
             flows.push((self.flow.clone(), arm_returns));
             all_return &= arm_returns;
         }
         self.loans = loans;
-        self.holds = falling.unwrap_or(holds);
+        self.holds = falling.unwrap_or_else(|| holds.clone());
         for change in &changes { self.apply_loan_change(change); }
+        // `going` was kept only from an arm after a join: one kept means a later arm joined, and
+        // the earlier arms' holds are the base's for the loans they did not join.
+        if self.joins != joins_before { self.join_branch_holds(&holds, &going.iter().collect::<Vec<_>>()); }
         // An owner some continuing arm handed on is disposed of at the end of each arm that
         // still holds it, so every path reaches the join without it.
         for index in 0..flows.len() {

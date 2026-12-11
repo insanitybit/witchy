@@ -252,7 +252,12 @@ impl Checker<'_> {
             let own = match lifetime { Lifetime::Own(_) => self.own.own_names.get(p).cloned().flatten(), _ => self.own.inner_names.get(p).and_then(|names| names.first().cloned()) };
             let what = match &own { Some(own) => format!("`{name}` (`{own}`)"), None => format!("`{name}`") };
             let promise = if words.is_empty() { "a part of the result that names no lifetime of it".to_string() } else { format!("a part of the result where the signature promises {}", words.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(", ")) };
+            // A part below the depth the result is read to (`Reading::nest`) is held to every
+            // lifetime it names: a value there must outlive each of them (review of stage 4).
+            let deep = words.len() >= 2 && own.as_ref().is_some_and(|own| words.contains(own));
+            let others: Vec<&String> = words.iter().filter(|w| Some(*w) != own.as_ref()).collect();
             let fix = match (&own, words.first()) {
+                (Some(own), Some(_)) if deep => format!("this part is nested deeper than the result's lifetimes are read apart, so a value in it outlives every lifetime it names: write {}, or return it at a shallower part", others.iter().map(|w| format!("`{own}: {w}`")).collect::<Vec<_>>().join(" and ")),
                 (Some(own), Some(wanted)) => format!("write `{own}: {wanted}`, or give `{name}` the lifetime `{wanted}`"),
                 (None, Some(wanted)) => format!("give `{name}` the lifetime `{wanted}`"),
                 _ => format!("build this part from what its type names"),
@@ -447,6 +452,60 @@ impl Checker<'_> {
     pub(super) fn last_use(&self, body: &[a::Statement], from: usize, name: &str, local: u32) -> Option<usize> {
         let _loan_time = crate::compiler::loan_time::span();
         crate::compiler::lending::last_held(body, from, name, self.disposal_reads(local))
+    }
+    /// A value written through `&mut` into a place this local holds itself (`all.push_mut(&a)`
+    /// of `all: Vec<&U64>`): the local carries its loan too, at every position of its type,
+    /// until the local's last use (stage 5).
+    pub(super) fn join_held(&mut self, local: u32, loan: u32) {
+        let _loan_time = crate::compiler::loan_time::span();
+        let Some(held) = self.holds.get_mut(&local) else { return };
+        if held.loans.contains(&loan) { return; }
+        self.joins += 1;
+        held.loans.push(loan);
+        for position in held.positions.iter_mut().flatten() { position.push(loan); }
+        for variant in held.variants.iter_mut().flatten() { variant.push(loan); }
+        self.lend_again(&[loan]);
+    }
+    /// After branches that go on (an `if`'s, a `match`'s): a holder held before them carries
+    /// every loan a value written into it joined on any of those paths (`join_held`), the
+    /// union. Each path lent its own once; the holder ends one.
+    pub(super) fn join_branch_holds(&mut self, base: &BTreeMap<u32, Held>, branches: &[&BTreeMap<u32, Held>]) {
+        let _loan_time = crate::compiler::loan_time::span();
+        let mut added: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+        for branch in branches {
+            for (local, held) in branch.iter() {
+                let Some(before) = base.get(local) else { continue };
+                for loan in &held.loans { if !before.loans.contains(loan) { *added.entry((*local, *loan)).or_default() += 1; } }
+            }
+        }
+        for ((local, loan), times) in added {
+            let Some(held) = self.holds.get_mut(&local) else { continue };
+            let had = held.loans.contains(&loan);
+            if !had {
+                held.loans.push(loan);
+                for position in held.positions.iter_mut().flatten() { position.push(loan); }
+                for variant in held.variants.iter_mut().flatten() { variant.push(loan); }
+            }
+            if times > 1 { self.release(&vec![loan; times - 1]); }
+        }
+    }
+    /// Where a block ends: no holder from outside it may still carry a loan on a local of the
+    /// block. Only a value written into a container of an outer local (`join_held`) can make
+    /// one, as `all.push_mut(&x)` of an `x` declared inside a loop does.
+    pub(super) fn outlived_by_holder(&self, ending: &[Local]) -> Result<()> {
+        let _loan_time = crate::compiler::loan_time::span();
+        if ending.is_empty() || self.joins == 0 { return Ok(()); }
+        for (holder, held) in &self.holds {
+            if ending.iter().any(|local| local.id == *holder) { continue; }
+            for loan in &held.loans {
+                let lent = self.decode(*loan & !UNIQUE).0;
+                let Some(local) = ending.iter().find(|local| local.id == lent) else { continue };
+                let name = |id: u32| self.local_name(id).map_or_else(|| "a value".to_string(), |n| format!("`{n}`"));
+                let span = local.span.map_or(self.at.clone(), |(start, end)| start..end);
+                return Err(Diagnostic::new("W0401", span, format!("borrowed value does not live long enough: {} is declared in a block that ends here, and {}, declared outside it, still holds a reference into it (a value put into it through `&mut`): declare {} before {}, or put in a value that lives as long", name(lent), name(*holder), name(lent), name(*holder))));
+            }
+        }
+        Ok(())
     }
     pub(super) fn drop_holder(&mut self, local: u32) {
         let _loan_time = crate::compiler::loan_time::span();

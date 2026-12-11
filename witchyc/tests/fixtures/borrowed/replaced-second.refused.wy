@@ -1,5 +1,7 @@
 // Refused: a second generic function replaces the value through `&mut`, so
 // the first cannot hand its `&mut T` to it.
+// Since stage 5 the replacement is allowed, and the caller's view joins what is written:
+// `other` is not closed while it is in use.
 import console
 import vec
 

@@ -321,6 +321,43 @@ whatever the matched reference borrows as unknown from the match on.
 `tests/fixtures/match/through-mut.wy` runs in Wasmtime, with two refusals
 beside it. Trusted: this rule in the checker; it is tested, not proved.
 
+## References held in records and containers
+
+A record or sum may hold a `&'a mut T` field, and a `Vec`, `Box`, `HashMap` or allocation may
+hold `&T` references and records that hold them (`Vec<&'a U64>`, `Vec<Span>`). A value put
+in a container carries its loans into the container's (above), and the container keeps them
+until its last use:
+
+```
+type Cursor<'a>:
+    buffer: &'a mut Vec<U8>
+    at: U64
+
+let mut cursor = Cursor(&mut bytes, 0)
+while cursor.upcase_next():
+    ...
+bytes.close()                       // after the cursor's last use
+```
+
+- A record that holds a `&mut` is the loan's one holder: what it borrows is not used while
+  the record is in use, moving the record moves the loan, and taking it apart hands the loan
+  to the binding (`references/field-mut-*.wy`).
+- `&mut *c.buffer`, and a method call through the field, reborrow through the record: a child
+  loan, after whose last use the record is used again. A field reached through `&` of the
+  record, or of one bound without `mut`, is not borrowed mutably.
+- A reference to a local never leaves the function in a record or container, and a record
+  that would hold an owner and a reference into it is refused where the owner moves in: the
+  record's own locals are lent while it moves (`self-referential-returned.refused.wy`).
+
+Not yet: a `&mut` reference, or a value that holds one, as a type argument or container
+element (generic code could copy it, and two holders would break the one loan); a field
+`Option<&mut T>` or any sum that holds a reference inside a record or container (a sum that
+holds one lives in a local, where `match` keeps its loans); a reference to a view in a record
+field (`&'a Span<'b>`, `&'a mut Vec<&'b T>`, `&'a [Span]`); a reference in an array or tuple;
+`memory.exchange` of values that hold references; a `&mut` field reassigned (a reference is
+bound once). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) waits for
+strong updates (`tests/pending/flow/cursor-last.wy`).
+
 ## Not yet
 
 A reference that a call returns may be
@@ -540,10 +577,19 @@ into a local, the call is refused: "`held` does not live long enough: argument r
 A function with no reference parameter may return a `&'static str`.
 
 `&'a mut T` is invariant in `T`, as in Rust: when a `&mut` parameter's referent names a
-lifetime another parameter has too (`slot: &mut Span<'a>, part: Span<'a>`), the call takes for
-that parameter only what the place already borrows, since the body may write it there
-(`lifetimes/invariant-same.wy`, `invariant-widening.refused.wy`: "lifetime may not live long
-enough (an invariant position)").
+lifetime another parameter has too (`slot: &mut Span<'a>, part: Span<'a>`), the body may write
+the second into the first. Where the place is a local of the caller that holds its references
+itself, not behind one (`&mut all` of a `Vec<&U64>`, `&mut held` of a `Span`), what is written
+joins the local's loans: the local then borrows it too, on every path that reaches the call,
+and what it borrows is not changed or closed, nor its block ended, while the local is in use
+(`lifetimes/vec-of-references*.wy`, `invariant-widening.refused.wy`, "borrowed value does not
+live long enough: ... still holds a reference into it (a value put into it through `&mut`)").
+Two arguments at one invariant position each join what the other borrows, so both carry one
+set, as Rust's one `'a` for both (`invariant-arguments-joined.wy`). Any other place (one
+reached through a reference, a `&mut` chosen from two places, a parameter's) takes only what
+it already borrows or what the signature lets it hold: a holder chosen from two places would
+carry both sets, and a write through it reach only one ("lifetime may not live long enough (an
+invariant position)", `invariant-holder-*.refused.wy`).
 
 A function that returns a `&` may take a `&mut` parameter. Where the result names its
 lifetime, the caller keeps that argument lent, uniquely, while the result is in use
@@ -586,6 +632,17 @@ impl<'t> Iterator for Words<'t>:
 
 so a word borrows the text, not the `Words` (`iterators/item-returned.wy`).
 
+An implementation also asks no more of its arguments than the trait does, and ties no two
+arguments the trait keeps apart: a `'static` the trait's signature does not ask ("impl has
+stricter requirements than trait", `call-impl-static-argument*.refused.wy`), and a lifetime
+that lets one argument be written into what a `&mut` argument points at where the trait's
+lifetimes do not ("lifetime parameters or bounds on method ... do not match the trait
+declaration", `impl-ties-arguments*.refused.wy`), are refused at the implementation. A
+written `impl fn(A) -> R for T` is held to its function type the same way, each elided
+lifetime in the header the call's own (`call-impl-ties-*.refused.wy`). A function-type bound
+written on an impl (`impl<F: fn(&Vec<U64>) -> R, R> Runs<R> for Runner<F, R>`) is checked
+where the impl is chosen, as a function's own bound is (`impl-bound-function-type*.refused.wy`).
+
 What all this rests on, checked elsewhere and listed so that a change to any of them is seen
 to matter:
 
@@ -593,8 +650,9 @@ to matter:
   wanted is a type error (`points-params-sneak.refused.wy`);
 - there is no way to ask what a type parameter is, and no specialisation that generic code
   can reach: `impl Name<U64>` makes ordinary functions on that one type;
-- a reference points at no sum that holds a reference (a view record is allowed), and a
-  returned reference never points into the function's own locals.
+- a reference points at no sum that holds a reference (a view record is allowed), a record
+  field holds no reference to a value that holds one, and a returned reference never points
+  into the function's own locals.
 
 Fixtures: `tests/fixtures/lifetimes/`, `references/points-*.wy`, `hashmap/walk*.wy`. Tested,
 not proved.

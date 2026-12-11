@@ -1,0 +1,54 @@
+// A local that reborrows a `&mut` parameter whole (`let t = s`) is that place: what the parameter's
+// place may hold is written through it (review of stage 4, `q4`, refused before).
+import console
+import vec
+import option
+import iter
+type Point:
+    x: U64
+    y: U64
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Slot1<T>:
+    x: T
+
+trait Stash<X>:
+    fn stash(self: &mut Self, x: X)
+    fn peek(self: &Self) -> X
+
+impl<T> Stash<T> for Slot1<T>:
+    fn stash(self: &mut Slot1<T>, x: T):
+        (*self).x = x
+    fn peek(self: &Slot1<T>) -> T:
+        return (*self).x
+
+type Holder<'z>:
+    r: &'z U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn swap1<T>(a: &mut Slot1<T>, b: &mut Slot1<T>):
+    let t = (*a).x
+    (*a).x = (*b).x
+    (*b).x = t
+
+fn f<'a>(s: &mut Slot1<&'a U64>, x: &'a U64):
+    let t = s
+    put(t, x)
+fn main(console: Console<Write>, allocator: Allocator):
+    let long = fill(&allocator, 40)
+    let mut w = Slot1(&long[1])
+    f(&mut w, &long[2])
+    let fin = w.x
+    console.print_int(*fin)
+    long.close()

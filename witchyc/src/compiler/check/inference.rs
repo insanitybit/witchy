@@ -483,7 +483,8 @@ impl Checker<'_> {
                 for bound in &sig.bounds[i] {
                     let family = crate::compiler::methods::bound_name(bound);
                     if !(crate::compiler::methods::call_bound(bound) || crate::compiler::methods::once_bound(bound)) { continue; }
-                    if super::lifetimes::result_names_call_lifetime(bound) { self.call_lifetime_given(*t, family)?; } else { self.per_call_given(*t, family, bound)?; }
+                    let _ = family;
+                    self.function_type_given(*t, bound)?;
                 }
             }
             // Work to run once (`W: WitchyOnce0<()>`, a task's): it takes over what it holds,
@@ -721,10 +722,27 @@ impl Checker<'_> {
     /// `t`, given for a type parameter bounded by a function type whose result names no lifetime
     /// of the call: its `call` gives no reference argument back (Rust: "implementation is not
     /// general enough"), and the caller's own type parameter is bounded the same way.
+    /// `t`, given where a function type is a bound (a function's own type parameter, or an
+    /// impl's): held to that function type's lifetimes.
+    pub(super) fn function_type_given(&self, t: Ty, bound: &str) -> Result<()> {
+        let family = crate::compiler::methods::bound_name(bound);
+        if super::lifetimes::result_names_call_lifetime(bound) { self.call_lifetime_given(t, family) } else { self.per_call_given(t, family, bound) }
+    }
     fn per_call_given(&self, t: Ty, family: &str, bound: &str) -> Result<()> {
         // The arguments the bound writes as references: those a call through it has free again.
-        let referenced: Vec<usize> = match crate::parser::parse_type(bound) { Ok(a::Type::Named(_, arguments)) => arguments.iter().enumerate().take(arguments.len().saturating_sub(1)).filter(|(_, t)| matches!(t, a::Type::Borrow { .. })).map(|(k, _)| k + 1).collect(), _ => Vec::new() };
+        // One whose written lifetime the result names too (`fn(&'a U64) -> &'a U64`) stays lent.
+        let referenced: Vec<usize> = match crate::parser::parse_type(bound) { Ok(a::Type::Named(_, arguments)) => {
+            let result = arguments.last().cloned().unwrap_or(a::Type::Unit);
+            arguments.iter().enumerate().take(arguments.len().saturating_sub(1)).filter(|(_, t)| matches!(t, a::Type::Borrow { .. }) && !super::lifetimes::result_names_argument_lifetime(t, &result)).map(|(k, _)| k + 1).collect()
+        } _ => Vec::new() };
         if referenced.is_empty() { return Ok(()); }
+        // Whether what argument `i`'s reference points at may hold a reference whose lifetime the
+        // bound leaves elided (each call's own).
+        let written = crate::parser::parse_type(bound).ok();
+        let inner_elided = |i: usize| match &written { Some(a::Type::Named(_, arguments)) => match arguments.get(i - 1) {
+            Some(a::Type::Borrow { inner, .. }) => { let shown = inner.render(); shown.contains('&') && !shown.contains('\'') || shown.contains('<') && !shown.contains('\'') || shown.contains("'_") }
+            _ => true,
+        }, _ => true };
         let refuse = || error("lifetime may not live long enough: this function value gives back a reference it is given (its result borrows an argument), and the function type it is given for gives a result whose type is fixed outside the call (`F: fn(&T) -> R`), which cannot borrow what one call is lent: return what the argument points at, or give the function type a result that names the argument's lifetime (`fn(&T) -> &U`)");
         let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
         if let Ty::Param { owner, index } = t && owner == self.definition {
@@ -734,7 +752,9 @@ impl Checker<'_> {
         let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
         let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
         for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
-            if referenced.iter().any(|i| matches!(s.params.get(*i), Some(Ty::Borrow { .. })) && s.reading.positions.iter().flatten().any(|l| *l == Lifetime::Own(*i))) { return Err(refuse()); }
+            // What the argument points at holds is lent for the call too, unless the bound names
+            // its lifetime in the result: given back, it is refused as the reference itself is.
+            if referenced.iter().any(|i| matches!(s.params.get(*i), Some(Ty::Borrow { .. })) && s.reading.positions.iter().flatten().any(|l| *l == Lifetime::Own(*i) || (matches!(l, Lifetime::Inner(p) | Lifetime::Part(p, _) if p == i) && inner_elided(*i)))) { return Err(refuse()); }
         }
         Ok(())
     }

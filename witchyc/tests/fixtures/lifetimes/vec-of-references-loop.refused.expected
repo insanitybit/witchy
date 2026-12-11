@@ -1,0 +1,1 @@
+borrowed value does not live long enough: `x` is declared in a block that ends here, and `all`, declared outside it, still holds a reference into it (a value put into it through `&mut`): declare `x` before `all`, or put in a value that lives as long

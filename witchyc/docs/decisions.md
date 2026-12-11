@@ -5866,3 +5866,105 @@ words: `closures/lent-result.refused.wy` and `once-result-view.refused.wy` (each
 the result borrows, now caught by the loan). Review probes from refused to accepted:
 `pm/q9` and `pm/round2/q9` (a closure lent as `&fn`), `pm/round4/g6` (`map` with a
 closure giving back its argument); each holds its source until the last use.
+
+## Review of stage 4: an implementation is held to its trait's whole signature (2026-12-11)
+
+The review of stage 4 found four ways to print freed memory, each one an implementation whose
+lifetimes said more than its trait's (or its function type's) and a caller that read only the
+trait. They are closed in one place, `conforms_once` (`check/lifetimes.rs`), for every trait
+method, the call traits included:
+
+- **Stricter requirements** (`u1`, `u2`): an implementation's `'static` on an argument the
+  trait leaves free is refused, as before for ordinary traits and now for a written `impl fn(A)
+  -> R for T` too. Rust: "impl has stricter requirements than trait".
+- **Tied arguments** (`i8`, `i5`, `i3`, `i6`): an implementation whose lifetimes let one
+  argument be written into what a `&mut` argument points at (`Reading::places`) where the
+  trait's do not is refused. Rust's E0195. Only `&mut` parameters are compared: a place
+  reached through `&` is not written, and comparing it refused the library's list cursors.
+- **The function type of a written call impl** is read as a function with the header's types
+  and only the impl's own lifetimes (`call_header`), so each elided lifetime is the call's, and
+  the `call` method is held to it like any trait method. Closures' call methods are the
+  compiler's and are not compared.
+- **A function-type bound on an impl** (`t1`, `t3`): `impl<F: fn(&Vec<U64>) -> R, R> Runs<R>
+  for Runner<F, R>` checks the type given for `F` against the function type where the impl is
+  chosen (`satisfies_once`), as a function's own bound always was (`function_type_given`).
+
+Two paths the review called suspicious are closed conservatively: an invariant place whose
+type is the caller's own type parameter is no longer skipped as "holds nothing", and a
+function value given for `F: fn(&T) -> R` that gives back what its argument points at is
+refused unless the bound names that lifetime in its result.
+
+Over-refusals fixed with them, each run as a fixture: a local that reborrows a `&mut`
+parameter whole (`let t = s; put(t, x)`) is read as that parameter's place (`q4`); `put(&mut
+w.s, ..)` of a part of a view lends the part on its path and joins the whole (`q1`); `F:
+fn(&'a U64) -> &'a U64` takes an identity closure, since the bound names the argument's
+lifetime in the result (`y5`, as Rust). `q3`, `q5` and `q6` follow from stage 5's join below.
+The deep-part message ("write `'a: 'a`") now names the other lifetimes the part must outlive.
+Turned to refusals that ran safely before, both as Rust refuses them: `u4` (a call impl asking
+`'static`) and `t6` (a value whose `call` gives what it holds, for a bound whose result is the
+call's).
+
+## References stored in records and containers (2026-12-11)
+
+Stage 5 of the lifetimes design. A record or sum may hold `&'a mut T`; a `Vec`, `Box`,
+allocation or record may hold `&T` and values that hold them, generic code's type parameters
+included. "References are not stored yet" is deleted with every check that said it.
+
+**The join.** A value written through `&mut` into a place the caller holds directly (a local,
+or a part of one, that holds its references itself and not behind a reference) joins the
+local's holder: the local's loans become the union, on the path that wrote it, and branches
+union again where they meet. The local is the place, so its set covers what was written on
+every path. Anything else (a place behind a reference, a `&mut` chosen from two places) is the old
+rule: what is written must already be there,
+or be allowed by the signature. This is the Lean model's rule: at a join a live holder's
+invariant slots carry equal sets, not the union, and the counterexample is a holder chosen
+from two places, whose union a write through it would reach only one of
+(`invariant-holder-*.refused.wy`). Two arguments at one invariant position each join what the
+other borrows, so both end with one set (`invariant-arguments-joined.wy`).
+
+A loan of what the function was given joins only a local whose type shows its lifetimes
+(`Vec<&U64>`): handed back, the result check reads it. A local of a type parameter's type is
+not read for them, and the old rule holds there (`invariant-trait-method-2.refused.wy`, which
+the first draft of the join turned into a run printing 901).
+
+A joined loan can outlive the block of what it borrows; the block's end now refuses that
+("borrowed value does not live long enough: `x` is declared in a block that ends here, and
+`all`, declared outside it, still holds a reference into it").
+
+**Written references themselves.** `put<'a>(s: &mut Slot1<&'a U64>, x: &'a U64)` writes the
+reference `x`, not what it points at, so the caller holds the loan `&b` took, not what `b`
+borrows. Before, `put(&mut s, &b); b = 7` was accepted and `s` read 7
+(`written-reference-itself.refused.wy`).
+
+**`&mut` fields.** A record that holds one is the loan's one holder. `&mut *r.field` and a call
+through the field reborrow: the loan is on the record, a child of it, so the record is used
+again after the child's last use. Through `&` of the record, or a binding without `mut`, the
+field is not borrowed mutably. A record that holds a `&mut` is no type argument and no
+container element: generic code could copy it. A field holding `Option<&mut T>` stays refused
+(a sum that holds a reference lives in a local), and so does a record field that points at a
+value that holds a reference (`&'a Span<'b>`, `&'a mut Vec<&'b T>`, `&'a [Span]`): loans stay
+two levels deep, as `design-references-to-views.md` says.
+
+**A self-referential record is refused** where it is built: moving the owner into the record
+while a reference into it is lent is "this value is lent" (`self-referential-returned.refused.wy`),
+the model's second rule, its own locals live while it moves.
+
+**Cursor reassignment** (`cur = memory.box_mut(next)` in a loop, `tests/pending/flow/cursor-
+last.wy`) is left for strong updates. Killing the old loan at the assignment is sound only
+when the new loan is a child of the old one and the loop is checked to a fixpoint; this stage
+does neither, and `cursor-reassign.refused.wy` stays.
+
+**Verdicts.** Turned to run fixtures, each holding its loans by the join: `borrowed/stored-vec`,
+`stored-record`, `stored-box`, `stored-any`, `stored-anonymous`, `closure-stores`,
+`lifetimes/invariant-arguments-joined` and `-generic-joined`, `references/view-mut-generic-
+joined`, `views/unique`, `views/stored`, and from pending `lifetimes/cursor-field`. Still
+refused, now where the source is used while the holder is (it was refused at the call):
+`borrowed/replaced*`, `stored-constructor`, `lifetimes/bound-tie-invariant*`,
+`invariant-generic`, `invariant-widening`, `made-into-out-1`..`3`,
+`references/view-mut-generic-nested`. Still refused with new words: arrays and tuples
+(`stored-array`, `not-borrowed-*`), `derive/discard-stored-view` (`Peek` has no `Discard`),
+`views/contract-view-unique` (a contract does not read a record that holds a reference). Review
+probes from refused to accepted: `pm/o7`, `o15`, `o21`, `p1` (a raw pointer to a view: it
+carries no loan, and recovering a reference needs the owner's), `pm/q8` (a `Vec` of closures
+that capture a reference), `pm/round6/a5` (a `Vec<&U64>` of filtered items), each holding its
+source until the last use; `pm/v1`, `v8`, `v11`, `v16`, `v17` stay refused.

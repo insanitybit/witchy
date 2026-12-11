@@ -1,0 +1,1 @@
+use of a moved value: `c` was moved away before this use (moved at field-mut-moved.refused.wy:19); use it before the move, or move a copy of what is needed

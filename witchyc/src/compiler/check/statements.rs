@@ -732,7 +732,7 @@ impl Checker<'_> {
                     // A branch that leaves the function ends the loans of holders it never names
                     // and shapes nothing after the `if` (as for a `match` arm).
                     let loans = self.loans.clone();
-                    let holds = self.holds.clone();
+                    let holds = self.holds.clone(); let joins_before = self.joins;
                     let (yes_leaves, no_leaves) = (leaves_function(yes), leaves_function(no));
                     if yes_leaves { for local in self.unread_holders(yes) { self.drop_holder(local); } self.adopt_read_holders(yes); }
                     let (mut yes, yes_returns) = self.block(yes)?;
@@ -768,7 +768,13 @@ impl Checker<'_> {
                     self.loans = loans;
                     if !yes_leaves { self.apply_loan_change(&yes_loans); }
                     if !no_leaves { self.apply_loan_change(&no_loans); }
-                    self.holds = if !no_leaves { no_holds } else if !yes_leaves { yes_holds } else { holds };
+                    if self.joins == joins_before {
+                        self.holds = if !no_leaves { no_holds } else if !yes_leaves { yes_holds } else { holds };
+                    } else {
+                        self.holds = if !no_leaves { no_holds.clone() } else if !yes_leaves { yes_holds.clone() } else { holds.clone() };
+                        let going: Vec<&BTreeMap<u32, Held>> = [(!yes_leaves).then_some(&yes_holds), (!no_leaves).then_some(&no_holds)].into_iter().flatten().collect();
+                        self.join_branch_holds(&holds, &going);
+                    }
                     self.flow = Flow::join(&starting, &[(&yes_flow, yes_returns), (&self.flow, no_returns)]);
                     returns |= yes_returns && no_returns;
                     out.push(Stmt::If(condition, yes, no));
@@ -1106,6 +1112,7 @@ impl Checker<'_> {
         if !body.is_empty() { self.settle(&mut watch, body.len() - 1, body); }
         for (_, local) in watch { self.drop_holder(local); }
         let fresh = self.scope.values().filter(|local| !saved.values().any(|outer| outer.id == local.id)).copied().collect::<Vec<_>>();
+        self.outlived_by_holder(&fresh)?;
         let expired = self.expire_locals(&fresh)?;
         if !expired.is_empty() { out.push(Stmt::Expire(expired)); }
         for local in fresh { self.flow.remove(local.id); }

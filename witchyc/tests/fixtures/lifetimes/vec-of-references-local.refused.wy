@@ -1,0 +1,15 @@
+// Refused: a reference to a local is collected into a Vec returned at the parameter's lifetime
+// (stage 5).
+import console
+import vec
+import string
+
+fn collect<'a>(allocator: &Allocator, x: &'a U64) -> Vec<&'a U64>:
+    let mut all: Vec<&U64> = Vec.new()
+    let mine: U64 = 3
+    let _ = all.push_mut(allocator, x)
+    let _ = all.push_mut(allocator, &mine)
+    return all
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 5

@@ -293,6 +293,6 @@ pub(super) fn declarations(
     }
     *at = None;
     layouts.validate_reference_storage()?;
-    super::lifetimes::conforms(program, &signatures, &shapes)?;
+    super::lifetimes::conforms(program, &signatures, &shapes, &layouts)?;
     Ok(CheckedDeclarations { layouts, signatures, main, secret_slots })
 }

@@ -1,5 +1,7 @@
 // Refused: the whole value is never replaced through `&mut T`. The caller's view would
 // borrow `other` with no loan on it.
+// Since stage 5 the replacement is allowed, and the view then borrows `other` too: `other`
+// is not closed while the view is in use.
 import console
 import vec
 
