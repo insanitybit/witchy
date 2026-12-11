@@ -7819,3 +7819,31 @@ which the lifetimes work removed. They now say it as Rust does, with lifetimes:
 - **Left as found:** a hidden value that holds a `&mut` is refused where a trait method is
   called on it ("a `&mut` reference, or a value that holds one, is not a type argument"), as a
   type argument holding one is anywhere.
+
+## Places read by variance at impls and function-type bounds; `'static` exchange commands (review of variance, 2026-12-11)
+
+**An impl's places are its invariant parameters, not only its `&mut` ones.** Conformance of a
+trait method (`lifetimes::conforms`) compared what may be written into each parameter only
+where the parameter was `&mut`. A `&self` that reaches a value changed through `&` (a
+`GhostCell`, a `Shared`) or a `self` given by value that holds such a place is a place too, as
+the previous entry reads calls: an impl writing `x: &'a U64` into its cell, for a trait whose
+`x` is each call's, let a generic caller hand it a reference to its own local. Every parameter
+in `Reading::invariant` is compared now, except one invariant only through a type parameter
+(`generic_only`: the body writes there only values its caller gave). The same holds where a
+value is given for a function-type bound (`ties_given`): every invariant parameter of its
+`call`, the value itself included. Where the value itself would keep an argument the bound
+leaves each call's, it is refused as Rust does ("implementation is not general enough").
+Witnesses: `references/variance-call-impl-cell.refused.wy`, `variance-call-impl-sugar`,
+`variance-trait-shared-self`, `variance-trait-by-value-self`, `variance-trait-shared-update`.
+
+**`Exchange<C, R>` and `Port<C, R>` take `'static` commands and replies.** The desk passes a
+command to another task through a word and a raw pointer, which no loan follows, so a command
+that borrowed a task's local was read by the server after the task freed it (a printed freed
+value). Their impls say `C: 'static, R: 'static`, as Rust's channels to spawned tasks do; no
+fixture or library caller passes one that borrows
+(`task-exchange/borrowed-command.refused.wy`).
+
+**Left as found.** A `gen fn` that hands its own `&'a Shared<O<'a>>` and `&'a V<'a>` to a
+function writing one into the other is refused in its step: the generator's record has one
+lifetime for all it holds, so the step cannot tell that both are `'a` and holds the write to
+its caller's place. Telling them apart needs a lifetime per field in the record.

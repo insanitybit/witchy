@@ -1,0 +1,105 @@
+// Refused: an exchange's commands and replies are `'static`: a command crosses to another task
+// through the desk, which no loan follows (review of variance: it printed freed memory).
+import console
+import vec
+import option
+import tasks
+import scheduler
+import task_group
+import task_exchange
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn spray(allocator: &Allocator) -> Vec<Vec<U64>>:
+    let mut all: Vec<Vec<U64>> = Vec.new()
+    for k in 0..64:
+        let _ = all.push_mut(allocator, fill(allocator, 900))
+    return all
+
+fn unspray(all: Vec<Vec<U64>>):
+    let mut a = all
+    while a.len() > 0:
+        match a.take_last_mut():
+            Ok(one):
+                one.close()
+            Err(e):
+                return
+    a.discard()
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type Cmd<'a> derive(Discard):
+    r: &'a U64
+
+fn client(port: Port<Cmd, U64>, own: Allocator) -> U64 suspends:
+    let mut mine = port
+    let v1 = fill(&own, 50)
+    let mut seen: U64 = 0
+    match mine.call(Cmd(&v1[1])):
+        Ok(n):
+            seen = n
+        Err(why):
+            seen = 77
+    mine.close()
+    v1.close()
+    let z = fill(&own, 900)
+    z.close()
+    return seen
+
+fn serve(own: &Allocator) -> Result<U64, U64> suspends:
+    let mut kept: U64 = 0
+    using mut desk: Exchange<Cmd, U64> = Exchange.new(own, 2)?:
+        let mut held: Option<Cmd> = None
+        using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 4096)?:
+            let Ok(port): Port<Cmd, U64> = desk.port(own) else Err(code):
+                return Err(2)
+            let o2 = own.share()
+            let Ok(child): Handle = group.spawn(fn() -> U64: client(port, o2)) else Err(refused):
+                return Err(3)
+            let Ok(pair): (Ticket, Cmd) = desk.next() else Err(why):
+                return Err(4)
+            let (ticket, command) = pair
+            let r0 = command.r
+            let first = *r0
+            held = Some(command)
+            desk.reply(ticket, 1)
+            kept = first * 1000
+            while group.len() > 0:
+                match group.next():
+                    Ok(p):
+                        let (handle, ended) = p
+                    Err(why):
+                        return Err(5)
+        let sp = spray(own)
+        match held:
+            Some(c):
+                let r = c.r
+                kept = kept + *r
+            None:
+                kept = 3
+        unspray(sp)
+    return Ok(kept)
+
+fn all(own: Allocator) suspends:
+    match serve(&own):
+        Ok(value):
+            report(value)
+        Err(code):
+            report(900000 + code)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 16, 16384) else Err(why):
+        console.line("failed")
+        return
+    match runtime.block_on(fn() -> (): all(own)):
+        Ok:
+            console.print_int(runtime.reported())
+        Err(why):
+            console.line("failed")

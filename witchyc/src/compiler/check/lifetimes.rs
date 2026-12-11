@@ -1674,8 +1674,14 @@ fn conforms_once(program: &a::Program, signatures: &BTreeMap<String, Signature>,
             // (Rust's E0195, "lifetime parameters or bounds on method do not match the trait
             // declaration"; review of stage 4: `keep(self: &mut RS<'a>, x: &'a U64)` for a
             // trait's `keep(self: &mut Self, x: &U64)`).
+            // A place is any parameter its type makes invariant (`Reading::invariant`, read by
+            // variance): a `&mut`, and also a `&self` that reaches a value changed through `&`
+            // (a `GhostCell`, a `Shared`) or a `self` given by value that holds a `&mut`
+            // (review of the variance stage: an impl's `&self` narrowing an argument to its
+            // cell's lifetime, which the trait leaves each call's).
             for (p, place) in given.places.iter().enumerate() {
-                if !matches!(own.params.get(p), Some(Ty::Borrow { mutable: true, .. })) { continue; }
+                let written_mut = matches!(own.params.get(p), Some(Ty::Borrow { mutable: true, .. }));
+                if !written_mut && (!given.invariant.iter().any(|(q, _)| *q == p) || given.generic_only.contains(&p)) { continue; }
                 let w = wanted.places.get(p).map(Vec::as_slice).unwrap_or(&[]);
                 if let Some(extra) = place.iter().find(|l| l.parameter() != p && !l.within(w) && !whole(l, w) && !wanted.statics.contains(l)) {
                     let (written, from) = (own.names.get(p).cloned().unwrap_or_default(), own.names.get(extra.parameter()).cloned().unwrap_or_default());

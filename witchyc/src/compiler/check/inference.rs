@@ -765,7 +765,6 @@ impl Checker<'_> {
     fn ties_given(&self, t: Ty, family: &str, bound: &str, generics: &[String]) -> Result<()> {
         let Ok(a::Type::Named(_, arguments)) = crate::parser::parse_type(bound) else { return Ok(()) };
         let count = arguments.len().saturating_sub(1);
-        if !arguments[..count].iter().any(|a| matches!(a, a::Type::Borrow { mutable: true, .. })) { return Ok(()); }
         // What a written type names that a call cannot choose: lifetimes and type parameters.
         let names_in = |t: &a::Type, generics: &[String]| -> BTreeSet<String> {
             t.render().split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'' || c == '.')).filter(|w| !w.is_empty())
@@ -782,6 +781,7 @@ impl Checker<'_> {
         };
         let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
         if let Ty::Param { owner, index } = t && owner == self.definition {
+            if !arguments[..count].iter().any(|a| matches!(a, a::Type::Borrow { mutable: true, .. })) { return Ok(()); }
             // The caller's own type parameter: the function type it is bounded by ties no more.
             for own in self.bounds.get(index as usize).into_iter().flatten().filter(|b| crate::compiler::methods::bound_name(b) == family) {
                 let Ok(a::Type::Named(_, theirs)) = crate::parser::parse_type(own) else { continue };
@@ -803,11 +803,29 @@ impl Checker<'_> {
         if owner.contains('#') { return Ok(()); }
         let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
         for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
-            for i in (0..count).filter(|i| matches!(arguments[*i], a::Type::Borrow { mutable: true, .. })) {
-                let Some(place) = s.reading.places.get(i + 1) else { continue };
+            // Each place of the `call` (`Reading::invariant`, read by variance): an argument
+            // written `&mut`, and the function value itself where what it reaches changes
+            // through `&` (a `GhostCell`, a `Shared`) or it holds a `&mut` (review of the variance
+            // stage: `impl<'a> fn(&'a U64) for Job<'a, G>` storing its argument in its cell, given
+            // for `fn(&U64)`, whose argument is each call's).
+            for (p, _) in &s.reading.invariant {
+                // Invariant only through a type parameter (`&self` of `Same<T>`, `T: Eq`): what
+                // the body could write there is a value of that parameter its caller gave.
+                if s.reading.generic_only.contains(p) && !(*p >= 1 && matches!(arguments.get(*p - 1), Some(a::Type::Borrow { mutable: true, .. }))) { continue; }
+                let Some(place) = s.reading.places.get(*p) else { continue };
                 for l in place {
                     let q = l.parameter();
-                    if q == i + 1 || s.reading.statics.contains(l) { continue; }
+                    if q == *p || s.reading.statics.contains(l) { continue; }
+                    if *p == 0 {
+                        // The value itself keeps the argument: the bound must name its lifetime
+                        // (one the value's type can name too), not leave it each call's.
+                        if q >= 1 && q - 1 < count && named(&arguments[q - 1]).is_empty() {
+                            return Err(error(format!("implementation is not general enough: this function value's `call` may keep its argument {q} in what the value itself reaches, and the function type it is given for (`{}`) leaves that argument's lifetime each call's own, so a caller through it has the argument free again when the call returns while the value still holds it: name the lifetime in the function type (`fn(&'a T)`), or give a function value that does not keep it", shown_function_type(&arguments))));
+                        }
+                        continue;
+                    }
+                    let i = *p - 1;
+                    if i >= count { continue; }
                     if q == 0 { if inside(&arguments[i]).is_empty() { return Err(refuse(i, None)); } continue; }
                     if q - 1 < count && !tied(i, q - 1) { return Err(refuse(i, Some(q - 1))); }
                 }

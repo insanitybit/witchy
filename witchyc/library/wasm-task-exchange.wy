@@ -31,7 +31,8 @@
 // - Answered: `call` returns the reply, which the task disposes of as it winds down.
 //
 // Each command and each reply is consumed or disposed of exactly once, so both types are
-// disposable (`Discard`).
+// disposable (`Discard`). Both are `'static`: a command crosses to another task through the
+// desk, which no loan follows, so one that borrows could be read after what it borrows is gone.
 import "wasm-vec.wy"
 import "wasm-option.wy"
 import "wasm-tasks.wy"
@@ -256,7 +257,7 @@ pub sealed type Port<C, R>:
     commands: *const Option<C>
     replies: *const Option<R>
 
-impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
+impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Exchange<C, R>:
     // An exchange that holds up to `capacity` requests. Err: no memory.
     pub fn new(allocator: &Allocator, capacity: U64) -> Result<Exchange<C, R>, U64>:
         let commands: *const Option<C> = memory.null_ptr()
@@ -460,7 +461,7 @@ impl<C: Any + Discard, R: Any + Discard> Exchange<C, R>:
 // closed. Open the exchange before the group whose tasks hold its ports: the group's block
 // is then inside the exchange's and has drained first, so nothing is left to wait for. A
 // port held anywhere else keeps this exit running the other tasks until it closes.
-impl<C: Any + Discard, R: Any + Discard> Drain for Exchange<C, R>:
+impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Drain for Exchange<C, R>:
     fn drain(self: Exchange<C, R>) suspends:
         let mut exchange = self
         exchange.shut()
@@ -472,7 +473,7 @@ impl<C: Any + Discard, R: Any + Discard> Drain for Exchange<C, R>:
             Err(left):
                 unreachable
 
-impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
+impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Port<C, R>:
     // Hands `command` over and waits for its reply. Err: why there is none.
     pub fn call(port: &mut Port<C, R>, command: C) -> Result<R, CallError<C>> suspends:
         let desk = (*port).desk
@@ -534,6 +535,6 @@ impl<C: Any + Discard, R: Any + Discard> Port<C, R>:
         desk_ports_add(desk, false)
 
 // A port that is dropped closes: work holding one can be disposed of unstarted.
-impl<C: Any + Discard, R: Any + Discard> Discard for Port<C, R>:
+impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Discard for Port<C, R>:
     fn discard(self: Port<C, R>):
         self.close()
