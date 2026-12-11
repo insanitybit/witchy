@@ -480,6 +480,20 @@ impl Checker<'_> {
                     self.assign(&mut out, target, operation, value)?;
                 }
                 a::Statement::Return(value, keyword) => {
+                    // Infer from a concrete return even when a direct recursive return
+                    // is written first. This provisional body is never emitted.
+                    if self.inferred_opaque_result.is_none()
+                        && matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult")
+                        && let Some(a::Expr { kind: a::Expression::Call(callee, _), .. }) = value
+                        && let a::Expression::Name(name) = &callee.kind
+                        && !self.scope.contains_key(name)
+                        && self.signatures.get(&self.function_named(name))
+                            .is_some_and(|signature| signature.definition == self.definition)
+                    {
+                        self.deferred_recursive_return = true;
+                        returns = true;
+                        continue;
+                    }
                     // Where the `return` is written, as far as its value says.
                     let written_at = value.as_ref().map(|value| value.span.clone()).filter(|span| *span != (0..0));
                     let leaving_at = written_at.clone().or_else(|| Some(keyword.clone()).filter(|span| *span != (0..0)));

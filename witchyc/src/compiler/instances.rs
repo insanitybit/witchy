@@ -222,6 +222,24 @@ impl Builder {
                         }
                     }
                     call.substitutions=given;call.definition=implementation;call.contract_site=None;
+                } else if let Some((declaration, _, _)) =
+                    self.types.opaque_return_parts(self.functions[call.definition.0 as usize].result)
+                    && declaration == owner
+                {
+                    // During checking a recursive call may have read the hidden return
+                    // directly. The emitted call follows the same ABI as external callers.
+                    let published = self.types.substitute(
+                        self.functions[call.definition.0 as usize].result,
+                        call.definition,
+                        &call.substitutions,
+                    )?;
+                    if published != call.result {
+                        if !self.types.same_opaque_representation(published, call.result, published) {
+                            return Err(error("recursive opaque return representation mismatch"));
+                        }
+                        opaque_result = Some(call.result);
+                        call.result = published;
+                    }
                 }
                 // A body that cannot be made for these type arguments is refused at the call that gave
                 // them; any other refusal of an instance (one a `nosuspend` parameter refuses, a

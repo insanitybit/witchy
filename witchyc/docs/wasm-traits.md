@@ -453,6 +453,9 @@ the result to a generic iterator consumer. The function body chooses one concret
 type that implements the declared traits, with the specified associated types.
 Different declarations give distinct opaque types, even when both return the same
 concrete representation. A signature can declare several bounds with `+`.
+A directly recursive return can share the hidden type determined by a concrete
+base case anywhere in the body. A cycle that supplies no hidden representation
+is refused.
 
 The compiler selects the trait implementation at compile time. An owning return
 declares `Discard` when the hidden value requires cleanup. A borrowing return

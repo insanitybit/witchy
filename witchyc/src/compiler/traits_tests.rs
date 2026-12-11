@@ -394,3 +394,16 @@ fn each_generic_opaque_instantiation_keeps_its_public_associated_type() {
     let swapped = source.replace("let b: Bool = boolean.read()", "let b: Bool = numeric.read()");
     assert!(super::check::program(&super::parse(&swapped).unwrap()).is_err());
 }
+
+#[test]
+fn recursive_opaque_return_uses_the_hidden_type_of_its_base_case() {
+    let source = format!("{TYPES}fn make(n: U64) -> impl Area:\n    if n == 0:\n        return Square(3)\n    return make(n - 1)\n\nfn main():\n    let value = make(3)\n    let answer: U64 = value.area()\n");
+    let logical = super::check::program(&super::parse(&source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+    let reordered = source.replace(
+        "if n == 0:\n        return Square(3)\n    return make(n - 1)",
+        "if n != 0:\n        return make(n - 1)\n    return Square(3)",
+    );
+    let logical = super::check::program(&super::parse(&reordered).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+}

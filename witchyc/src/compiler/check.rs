@@ -416,6 +416,7 @@ struct Checker<'a> {
     /// The result type as written, for names a rewrite binds to a value about to be returned.
     written_result: a::Type,
     inferred_opaque_result: Option<Ty>,
+    deferred_recursive_return: bool,
     nodes: usize,
     nesting: usize,
     addressed: BTreeSet<u32>,

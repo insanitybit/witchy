@@ -261,6 +261,7 @@ fn check_bodies(
         !has_opaque_returns || !opaque_declaration(declaration)
     });
     let mut deferred = 0;
+    let mut recursive_seeds = BTreeMap::new();
     while let Some((slot, declaration)) = opaque_first.pop_front().or_else(|| ordinary.next()) {
         if start == 0 && first.is_none() && required.is_empty()
             && checkpoint == Some(slot) && slot > 0 {
@@ -280,6 +281,8 @@ fn check_bodies(
         // build reports a refusal in each function that has one (`LATER`).
         let needs_contract=std::cell::Cell::new(false);
         let mut resolved_opaque = None;
+        let mut recursive_seed = None;
+        let seed = recursive_seeds.remove(&slot);
         let effects_before = effects.len();
         let opaque_assertions = opaque_declaration(declaration).then(|| assertion_sites.clone());
         let mut one = || -> Result<()> {
@@ -343,9 +346,10 @@ fn check_bodies(
                 overwrites: BTreeSet::new(),
                 guarded: crate::compiler::guarded::counters(&f.body),
                 open_numbers: false,
-                result: sig.result,
+                result: seed.unwrap_or(sig.result),
                 written_result: f.result.clone(),
-                inferred_opaque_result: None,
+                inferred_opaque_result: seed,
+                deferred_recursive_return: false,
                 nodes: 0,
                 at: 0..0,
                 nesting: 0,
@@ -574,6 +578,10 @@ fn check_bodies(
             if !sig.opaque_bounds.is_empty() {
                 let hidden = checker.inferred_opaque_result
                     .ok_or_else(|| error("an opaque return needs a return expression to determine its hidden type"))?;
+                if checker.deferred_recursive_return {
+                    recursive_seed = Some(hidden);
+                    return Ok(());
+                }
                 let mut public_bounds = Vec::new();
                 for bound in &sig.opaque_bounds {
                     let (name, inputs, outputs) = crate::parser::parse_bound(bound)?;
@@ -657,6 +665,13 @@ fn check_bodies(
             std::panic::set_hook(hook);
             match caught { Ok(outcome) => outcome, Err(_) => break }
         };
+        if let Some(hidden) = recursive_seed {
+            effects.truncate(effects_before);
+            assertion_sites = opaque_assertions.expect("opaque body checkpoint");
+            recursive_seeds.insert(slot, hidden);
+            opaque_first.push_front((slot, declaration));
+            continue;
+        }
         if let Err(refusal) = &outcome
             && refusal.message == OPAQUE_RETURN_PENDING
             && let Some(assertions) = opaque_assertions
