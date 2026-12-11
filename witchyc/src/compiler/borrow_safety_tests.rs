@@ -209,27 +209,33 @@ fn wrap(value: &U64) -> Crown:
 
 #[test]
 fn reference_containment_cannot_be_hidden_in_storage_or_a_borrowed_pointee() {
+    // A sum that holds `&` references is stored as any value that holds them is: in a record,
+    // a generic record, an anonymous record and an allocation, and behind a reference
+    // (docs/decisions.md, 2026-12-11). Its loans are followed as the holder's.
     for source in [
-        "fn store(value: Allocation<Result<Result<&U64, U64>, U64>>):\n    return\n",
         "type Keep<'a>:\n    value: Result<Result<&'a U64, U64>, U64>\n",
         "type Keep<T>:\n    value: T\n\nfn store(value: Keep<Result<Result<&U64, U64>, U64>>):\n    return\n",
         "fn store(value: .{held: Result<Result<&U64, U64>, U64>}):\n    return\n",
-        "fn store(value: [Result<Result<&U64, U64>, U64>; 2]):\n    return\n",
         "fn read(value: &Result<Result<&U64, U64>, U64>):\n    return\n",
         "fn write(value: &mut Result<Result<&U64, U64>, U64>):\n    return\n",
+        "type Tree<'a>:\n    Fork(Allocation<Node<'a>>)\n    Seen(Result<Result<&'a U64, U64>, U64>)\n\ntype Node<'a>:\n    tree: Tree<'a>\n",
+    ] {
+        checked(&format!("{source}{MAIN}")).unwrap();
+    }
+    for source in [
+        // An array or tuple holds no reference yet.
+        "fn store(value: [Result<Result<&U64, U64>, U64>; 2]):\n    return\n",
         // The Allocation sees an incomplete recursive sum before Seen is built.
         "type Tree<'a>:\n    Fork(Allocation<Tree<'a>>)\n    Seen(Result<Result<&'a U64, U64>, U64>)\n",
-        "type Tree<'a>:\n    Fork(Allocation<Node<'a>>)\n    Seen(Result<Result<&'a U64, U64>, U64>)\n\ntype Node<'a>:\n    tree: Tree<'a>\n",
+        // A sum that holds a `&mut` is no record field.
+        "type Keep<'a>:\n    value: Option<&'a mut U64>\n",
     ] {
         assert!(checked(&format!("{source}{MAIN}")).is_err(), "{source}");
     }
-    // Value-level address construction also checks containment.
-    refused(
-        &format!(
-            "{NESTED}fn escape(x: &U64):\n    let held = wrap(x)\n    let address = &held\n{MAIN}"
-        ),
-        "not at a value that holds a reference",
-    );
+    // An allocation that holds one is an owner, closed as any is.
+    refused(&format!("fn store(value: Allocation<Result<Result<&U64, U64>, U64>>):\n    return\n{MAIN}"), "still holds an owner");
+    // A local sum that holds one is lent whole, as a view is.
+    checked(&format!("{NESTED}fn look(x: &U64) -> U64:\n    let held = wrap(x)\n    let address = &held\n    return 1\n{MAIN}")).unwrap();
     checked(&format!(
         "type Tree<'a>:\n    Fork(Allocation<Tree<'a>>)\n    Leaf(U64)\n{MAIN}"
     ))

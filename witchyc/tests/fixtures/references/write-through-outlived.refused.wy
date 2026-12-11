@@ -1,0 +1,23 @@
+// `link` writes a reference to `c` into `b`, which outlives the block `c` is declared in.
+import console
+
+type Node<'a>:
+    n: U64
+    next: Option<&'a Node<'a>>
+
+fn link<'a>(node: &mut Node<'a>, to: &'a Node<'a>):
+    (*node).next = Some(to)
+
+fn after(node: Node) -> U64:
+    match node.next:
+        Some(t):
+            return t.n
+        None:
+            return 0
+
+fn main(console: Console<Write>):
+    let mut b = Node(2, None)
+    if true:
+        let c = Node(3, None)
+        link(&mut b, &c)
+    console.print_int(after(b))

@@ -75,22 +75,26 @@ impl Checker<'_> {
             }
             return Err(error("assignment requires a mutable root or unique referent: a `let` is never changed; declare it with `let mut` (or pass `&mut` to change a caller's value)"));
         }
-        // Through a `&mut` to a view, only what holds no reference changes: a callee
-        // could otherwise plant a reference that lives shorter than the caller's view.
-        if place.pointer && self.layouts.lends(place.ty) && matches!(self.locals[place.root as usize].ty, Ty::Borrow { mutable: true, pointee } if self.layouts.lends(pointee.ty())) {
-            return Err(error("through a `&mut` to a value that holds a reference, only its fields that hold none are changed"));
-        }
         // A whole local that holds `&` references is given new loans in place of its old ones
         // (`rebind`, above). One whose disposal reads what it borrows, or one in a function
         // with a contract, is not: it may be given a new value only one that borrows from what
         // it already borrows, so its loans never change.
-        let rebound = self.layouts.lends(place.ty);
-        if rebound && !(matches!(place.ty, Ty::Aggregate(_)) && place.projections.is_empty() && !place.pointer
-            && !self.layouts.lends_unique(place.ty) && operation == "=" && !self.modelled()) {
+        let lends = self.layouts.lends(place.ty);
+        let whole = matches!(place.ty, Ty::Aggregate(_)) && place.projections.is_empty() && !place.pointer
+            && !self.layouts.lends_unique(place.ty) && operation == "=" && !self.modelled();
+        // A part of a value, or a value reached through a reference, that holds references: what
+        // is written there joins the loans of what it is written into (`write_into`), and through
+        // a reference into what a parameter points at it must be what that place may hold.
+        let written_into = lends && !whole;
+        let rebound = lends && whole;
+        if written_into {
             // A value of a generic associated type (`I.Item` of a `LendingIterator`) may be a
             // reference itself.
             if self.layouts.borrowed_parameter(place.ty) { return Err(error("a value of a generic associated type (`I.Item` of a `LendingIterator`) is bound once with `let`, as a reference is; it cannot be assigned")); }
-            return Err(error("a reference is bound once with `let`; it cannot be assigned"));
+            // A proof reads a reference as the value it points at, so a function with a contract
+            // never changes one. A `&mut` is held by one holder: replacing one in place would
+            // need the old loan ended there (a strong update), which is not followed.
+            if self.modelled() || operation != "=" || self.layouts.lends_unique(place.ty) { return Err(error("a reference is bound once with `let`; it cannot be assigned")); }
         }
         self.unsealed_write(&place, false)?;
         if self.layouts.properties(place.ty).copy { self.available(&place)?; }
@@ -98,14 +102,16 @@ impl Checker<'_> {
         let written = value.span.clone();
         self.parted = None;
         let value = self.expect(value, place.ty)?;
+        if written_into { let written: Vec<u32> = self.carried[mark..].to_vec(); self.write_into(&place, &written)?; }
         // A value of a type parameter (or a record of one) assigned another: the name keeps
-        // what either borrowed.
-        if !rebound && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {
+        // what either borrowed. (A value that holds references has joined it in `write_into`.)
+        if !rebound && !written_into && !place.pointer && self.layouts.carries(place.ty) && self.carried.len() > mark {
             let added: Vec<u32> = self.carried[mark..].to_vec();
             self.lend_again(&added);
             let held = self.holds.entry(place.root).or_default();
             for root in added { if !held.loans.contains(&root) { held.loans.push(root); } }
             held.positions = None;
+            held.through = None;
             held.variants = None;
             // A holder given loans: a join, which branches and loops merge (`joins`).
             self.joins += 1;
@@ -202,16 +208,17 @@ impl Checker<'_> {
         if own && !alive {
             // Not in use since its last read: bound afresh, as a `let` is.
             self.bound = Some((name.to_string(), local.id));
-            if positions.is_some() { self.pending_parts = Some((local.id, Held { loans: given, variants: None, positions })); }
+            if positions.is_some() { self.pending_parts = Some((local.id, Held { loans: given, variants: None, positions, through: None })); }
         } else if own {
             self.drop_holder(local.id);
             self.lend_again(&given);
-            self.holds.insert(local.id, Held { loans: given, variants: None, positions });
+            self.holds.insert(local.id, Held { loans: given, variants: None, positions, through: None });
         } else {
             let held = self.holds.entry(local.id).or_default();
             let added: Vec<u32> = given.into_iter().filter(|loan| !held.loans.contains(loan)).collect();
             held.loans.extend(added.iter().copied());
             held.positions = None;
+            held.through = None;
             held.variants = None;
             self.lend_again(&added);
         }

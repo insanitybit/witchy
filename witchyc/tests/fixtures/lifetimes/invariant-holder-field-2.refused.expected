@@ -1,1 +1,1 @@
-a reference points at a storable value, not at a value that holds a reference: a record field cannot hold a reference to a view
+lifetime may not live long enough (an invariant position): `x` borrows `x`, which `aim`, written through `&mut` here, does not already borrow

@@ -48,7 +48,14 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
             // Opened, and each field discarded through its own impl: owners closed, numbers dropped.
             "Discard" => {
                 let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
-                out += &discard(&bounds, &head, &format!("{name}({})", names.join(", ")), &names);
+                let owning: Vec<&str> = fields.iter().filter(|(_, ty)| !shared_only(ty)).map(|(f, _)| f.as_str()).collect();
+                // A type parameter named only behind shared references (a brand `G` in
+                // `Option<&'a GhostCell<G, Node<'a, G>>>`) is never discarded: it needs no bound.
+                let held = |g: &String| fields.iter().any(|(_, ty)| !shared_only(ty) && format!("{ty:?}").contains(&format!("Named({g:?}")));
+                let bounds = if generics.iter().all(held) { bounds } else {
+                    format!("<{}>", generics.iter().map(|g| if held(g) { format!("{g}: Any + Discard") } else { g.clone() }).collect::<Vec<_>>().join(", "))
+                };
+                out += &discard_some(&bounds, &head, &format!("{name}({})", names.join(", ")), &owning);
             }
             _ => unreachable!("checked by the parser"),
         }
@@ -56,13 +63,26 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
     out
 }
 
-/// `impl Discard for {head}`: the value opened as `opening` writes, and each of the `names` it
-/// binds discarded through its own impl.
-fn discard(bounds: &str, head: &str, opening: &str, names: &[&str]) -> String {
+/// A field type that is a shared reference, or a sum of them (`Option<&'a Node<'a>>`): it owns
+/// nothing, and derived disposal leaves it as it is, never following the reference.
+fn shared_only(ty: &Type) -> bool {
+    match ty {
+        Type::Borrow { mutable: false, .. } => true,
+        Type::Named(name, arguments) if matches!(name.as_str(), "Option" | "Result") => {
+            let held: Vec<&Type> = arguments.iter().filter(|a| !matches!(a, Type::Lifetime(_))).collect();
+            !held.is_empty() && held.iter().all(|a| shared_only(a) || number(a))
+        }
+        _ => false,
+    }
+}
+
+/// `impl Discard for {head}`: the value opened as `opening` writes, and each of `owning`, of the
+/// names it binds, discarded through its own impl (the others hold shared references alone).
+fn discard_some(bounds: &str, head: &str, opening: &str, owning: &[&str]) -> String {
     let mut out = format!("impl{bounds} Discard for {head}:\n    fn discard(self: {head}):\n");
-    if names.is_empty() { return out + "        return\n\n"; }
+    if owning.is_empty() { return out + "        return\n\n"; }
     out += &format!("        let {opening} = self\n");
-    for name in names { out += &format!("        {name}.discard()\n"); }
+    for name in owning { out += &format!("        {name}.discard()\n"); }
     out + "\n"
 }
 
@@ -85,7 +105,7 @@ pub(super) fn shape_discard(labels: &[String]) -> Option<String> {
         (format!(".{{{}}}", labels.iter().zip(&generics).map(|(label, g)| format!("{label}: {g}")).collect::<Vec<_>>().join(", ")),
          format!(".{{{}}}", labels.iter().zip(&names).map(|(label, n)| format!("{label}: {n}")).collect::<Vec<_>>().join(", ")))
     };
-    Some(discard(&bounded(&generics, "Discard", &vec![true; generics.len()]), &head, &opening, &names))
+    Some(discard_some(&bounded(&generics, "Discard", &vec![true; generics.len()]), &head, &opening, &names))
 }
 
 /// The same traits for a sum type: a `match` on the variant, then each value it holds through its
@@ -146,8 +166,9 @@ pub(super) fn sum_source(name: &str, generics: &[String], variants: &[(String, O
                 out += &format!("impl{bounds} Discard for {head}:\n    fn discard(self: {head}):\n        match self:\n");
                 for (v, values) in &held {
                     out += &format!("            {}\n", arm(v, values.len(), "mine"));
-                    if values.is_empty() { out += "                return\n"; }
-                    for k in 0..values.len() { out += &format!("                mine{k}.discard()\n"); }
+                    let owning: Vec<usize> = (0..values.len()).filter(|k| !shared_only(&values[*k])).collect();
+                    if owning.is_empty() { out += "                return\n"; }
+                    for k in owning { out += &format!("                mine{k}.discard()\n"); }
                 }
                 out += "\n";
             }

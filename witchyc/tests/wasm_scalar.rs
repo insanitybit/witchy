@@ -593,7 +593,6 @@ fn aggregate_borrows_reject_permission_identity_and_reference_storage_errors() {
         "type Box<T>:\n    value: T\nfn put(p: &mut Box<U8>):\n    return\nfn main():\n    let mut p: Box<U16> = Box(1)\n    put(&mut p)\n",
         "type R:\n    x: U8\ntype S:\n    x: U8\nfn put(p: &mut R):\n    return\nfn main():\n    let mut p = S(1)\n    put(&mut p)\n",
         "fn put(p: &mut [U8; 2]):\n    return\nfn main():\n    let mut xs: [U8; 3] = [1, 2, 3]\n    put(&mut xs)\n",
-        "type R<'a>:\n    x: &'a U8\ntype Box<T>:\n    value: T\nfn bad(p: Box<&R>):\n    return\nfn main():\n    return\n",
     ] {
         assert!(witchy_two::parser::parse(source).is_ok());
         rejects(source);
@@ -603,6 +602,8 @@ fn aggregate_borrows_reject_permission_identity_and_reference_storage_errors() {
         "type R:\n    x: U8\nfn bad(p: &R):\n    let q = p\nfn main():\n    return\n",
         "type R:\n    x: U8\nfn bad(p: &R) -> &R:\n    return p\nfn main():\n    return\n",
         "type R:\n    x: U8\ntype Bad<'a>:\n    p: &'a R\nfn main():\n    return\n",
+        // Legal since 2026-12-11: a reference to a value that holds references is a type argument.
+        "type R<'a>:\n    x: &'a U8\ntype Box<T>:\n    value: T\nfn bad(p: Box<&R>):\n    return\nfn main():\n    return\n",
     ] {
         witchy_two::wasm::compile_report(source).unwrap();
     }

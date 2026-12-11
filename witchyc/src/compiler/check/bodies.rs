@@ -328,6 +328,8 @@ fn check_bodies(
                 carried: Vec::new(),
                 split: None,
                 pending_parts: None,
+                reread: None,
+                pending_through: None,
                 parted: None,
                 built: None,
                 returned_at: 0..0,
@@ -337,6 +339,7 @@ fn check_bodies(
                 scope_kept: Vec::new(),
                 kept_sink: false,
                 dropping: false,
+                disposing: None,
                 temporaries: Vec::new(),
                 lent_copies: Vec::new(),
                 guard_match: None,
@@ -426,7 +429,7 @@ fn check_bodies(
                         // What it carries at each lifetime position stands apart (`Lifetime::Part`).
                         Some(count) => {
                             let parts: Vec<u32> = (0..count).map(|k| checker.path_loan(local.id, vec![PART + k as u32])).collect();
-                            Held { loans: parts.clone(), variants: None, positions: Some(parts.iter().map(|loan| vec![*loan]).collect()) }
+                            Held { loans: parts.clone(), variants: None, positions: Some(parts.iter().map(|loan| vec![*loan]).collect()), through: None }
                         }
                         // A value of a type parameter: what it carries is the caller's, apart
                         // from the parameter's own place (`&x` points into this frame).

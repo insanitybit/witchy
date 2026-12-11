@@ -53,6 +53,12 @@ impl Checker<'_> {
     pub(super) fn inherit_place(&mut self, place: &Place, at: &std::ops::Range<usize>) {
         let _loan_time = crate::compiler::loan_time::span();
         let Some(held) = self.holds.get(&place.root) else { return };
+        // Read out of a reference's referent: what the referent carries, where that is known.
+        if place.pointer && let Some(through) = held.through.clone() {
+            self.lend_again(&through);
+            self.carried.extend(through);
+            return;
+        }
         if held.positions.is_some() && !place.pointer {
             if place.projections.is_empty() {
                 let held = held.clone();
@@ -67,7 +73,7 @@ impl Checker<'_> {
                 let inner = (place.projections.len() == 1).then_some(()).and(part.inner.as_ref()).map(|map| map.iter().map(|outer| held.at(outer)).collect::<Vec<_>>());
                 self.lend_again(&loans);
                 self.carried.extend(loans.iter().copied());
-                if let Some(positions) = inner { self.parted = Some((at.clone(), Held { loans, variants: None, positions: Some(positions) })); }
+                if let Some(positions) = inner { self.parted = Some((at.clone(), Held { loans, variants: None, positions: Some(positions), through: None })); }
                 return;
             }
         }
@@ -115,6 +121,7 @@ impl Checker<'_> {
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
         let _loan_time = crate::compiler::loan_time::span();
         self.returned_invariant()?;
+        self.returned_referent()?;
         let positions = self.own.body.as_ref().unwrap_or(&self.own.positions);
         if positions.is_empty() || !self.layouts.lends(self.result) { return Ok(()); }
         let known: Option<&Vec<Vec<u32>>> = if self.own.by_variant && let (Value::Call(call), Some((at, definition, Held { variants: Some(parts), .. }))) = (&value.kind, &self.split)
@@ -154,6 +161,34 @@ impl Checker<'_> {
                 let named = match (lifetime, part) { (Lifetime::Inner(p), Some(k)) => Lifetime::Part(p, k), _ => lifetime };
                 return Err(error(self.outlived(named, tag, any)));
             }
+        }
+        Ok(())
+    }
+    /// A `return` at a result `&'r T` whose `T` holds references: a caller reads through the
+    /// result only the loans at the lifetimes `T` names (`Reading::referent`, `Held::through`),
+    /// so what the returned value borrows from what a parameter holds (its `Inner` and `Part`
+    /// loans, and the `Inner` of one whose referent it points into) must be within those. Without
+    /// this, `fn widen<'r, 'b, 'c>(x: &'r Slot<&'c U64>, y: &'b U64) -> &'r Slot<&'b U64>:
+    /// return x` let a caller read `'c`'s value as `'b`'s (review of 2026-12-11).
+    fn returned_referent(&self) -> Result<()> {
+        let Some(referent) = &self.own.referent else { return Ok(()) };
+        let Ty::Borrow { pointee, .. } = self.result else { return Ok(()) };
+        if !self.layouts.lends(pointee.ty()) { return Ok(()); }
+        for root in &self.carried {
+            let Some(found) = self.lifetime_of(*root) else { continue };
+            // A reference into what a parameter points at points at what that holds too.
+            let lifetime = match found {
+                Lifetime::Own(p) => match self.locals[p].ty {
+                    Ty::Borrow { pointee: held, .. } if self.layouts.lends(held.ty()) => Lifetime::Inner(p),
+                    _ => continue,
+                },
+                other => other,
+            };
+            if self.own.statics.contains(&lifetime) || lifetime.within(referent) { continue; }
+            let p = lifetime.parameter();
+            let name = self.parameter_names.get(p).cloned().unwrap_or_default();
+            let held = self.own.inner_names.get(p).filter(|names| !names.is_empty()).map(|names| format!(" (`{}`)", names.join("`, `"))).unwrap_or_default();
+            return Err(error(format!("lifetime may not live long enough: this returns a reference to a value that may hold what `{name}` borrows{held}, where the signature says the value the result points at holds only what its own type names, and a caller reads through the result only those loans: give the result's referent the lifetimes of what `{name}` holds, or write that they outlive the ones it names")));
         }
         Ok(())
     }
@@ -351,7 +386,10 @@ impl Checker<'_> {
         // `&v` of a view: it points into this frame, which ends with the call (adversarial
         // review round 15: `return &s` of a view parameter). A plain loan on a view's id
         // stands for the references it carries instead.
-        if self.decode(root).1 == [VIEW_ITSELF] { return false; }
+        // Of a `&` parameter, the view it points at is the caller's (`&*nodes` of
+        // `nodes: &'a Arena<Node<'a>>`), judged by the parameter's own lifetime. (Of a `&mut`
+        // one, `return` says what the result must name, below.)
+        if self.decode(root).1 == [VIEW_ITSELF] { let id = self.decode(root).0; return id < self.parameters && matches!(self.locals[id as usize].ty, Ty::Borrow { mutable: false, .. }); }
         // What a reference parameter points through is the caller's, and so is what a
         // parameter given by value carries at a lifetime position of its type.
         if self.decode(root).1.first() == Some(&THROUGH) { return self.decode(root).0 < self.parameters; }
@@ -515,9 +553,79 @@ impl Checker<'_> {
         self.joins += 1;
         self.joined.push(loan);
         held.loans.push(loan);
+        held.through = None;
         for position in held.positions.iter_mut().flatten() { position.push(loan); }
         for variant in held.variants.iter_mut().flatten() { variant.push(loan); }
         self.lend_again(&[loan]);
+    }
+    /// A value that holds references, written into `place` (a part of a local, or anything
+    /// reached through a reference), carrying `written`. Invariance, read as sets of loans
+    /// (LIFETIMES-DESIGN.md §4.2): the place's value must go on holding only what its holders
+    /// account for. Which value the place is in is known only as what the reference written
+    /// through borrows, so every one of those values (`targets`) and every holder that borrows
+    /// one of them takes the loans on (`join_held`): a holder that reads the place later keeps
+    /// what was put there. Where a target is what a parameter points at, its caller holds it,
+    /// so what is written must be what that place may hold by the signature (`places_all`), and
+    /// nothing of this function's own.
+    pub(super) fn write_into(&mut self, place: &Place, written: &[u32]) -> Result<()> {
+        if written.is_empty() { return Ok(()); }
+        let _loan_time = crate::compiler::loan_time::span();
+        let start: Vec<u32> = if place.pointer && self.holds.contains_key(&place.root) { self.holds[&place.root].loans.iter().map(|loan| self.decode(loan & !UNIQUE).0).collect() } else { vec![place.root] };
+        let targets = self.write_targets(start);
+        // A parameter reached: what it points at is its caller's. One whose referent holds no
+        // reference is never what a value that holds one is written into (`token: &mut GhostToken<G>`).
+        let parameters: Vec<usize> = targets.iter().copied().filter(|t| *t < self.parameters && (place.pointer || *t != place.root)).map(|t| t as usize)
+            .filter(|p| match self.locals[*p].ty { Ty::Borrow { pointee, .. } => self.layouts.carries(pointee.ty()) || matches!(pointee.ty(), Ty::Param { .. }), t => self.layouts.carries(t) }).collect();
+        for loan in written {
+            match self.lifetime_of(*loan) {
+                Some(lifetime) => for p in &parameters {
+                    let allowed = self.own.places_all.get(*p).map(Vec::as_slice).unwrap_or(&[]);
+                    if self.own.statics.contains(&lifetime) || lifetime.within(allowed) { continue; }
+                    let name = |q: usize| self.parameter_names.get(q).cloned().unwrap_or_default();
+                    let given = name(lifetime.parameter());
+                    let what = if matches!(lifetime, Lifetime::Own(_)) { format!("`{given}`") } else { format!("what `{given}` holds") };
+                    return Err(error(format!("lifetime may not live long enough (an invariant position): this writes a value that borrows {what} into what `{}` points at, through `&mut`, and the signature does not say that {what} outlives every lifetime `{}` holds there: a value written through `&mut` must borrow only what the place may already hold; give {what} the lifetime the place holds", name(*p), name(*p))));
+                },
+                None => if let Some(p) = parameters.first() {
+                    let lent = self.decode(*loan & !UNIQUE).0;
+                    let what = self.local_name(lent).map_or_else(|| "a value of this function".to_string(), |n| format!("`{n}`"));
+                    let name = self.parameter_names.get(*p).cloned().unwrap_or_default();
+                    return Err(error(format!("borrowed value does not live long enough: this writes a reference to {what} into what `{name}` points at, which its caller holds after this function returns: write there only what `{name}`'s signature lets it hold")));
+                },
+            }
+        }
+        let holders = self.write_readers(&targets);
+        if holders.is_empty() && parameters.is_empty() {
+            return Err(error("a value that holds a reference is written here through a reference whose place is not known: write it through a reference to a local, or a parameter, or in a function whose signature names the place's lifetimes"));
+        }
+        if holders.iter().any(|local| self.holds.get(local).is_some_and(|held| held.positions.is_some())) {
+            return Err(error("a record with several lifetime parameters is assigned only a value that borrows, at each of them, from what it already borrows there: bind the new value with `let`"));
+        }
+        for local in holders { for loan in written { self.join_held(local, *loan); } }
+        Ok(())
+    }
+    /// The values a write through a reference into one of `start` may land in: each, and what
+    /// each holds a loan on, transitively (a `GhostCell` reached through a reference read out of
+    /// another one's node). A reference's place is known only as what it borrows.
+    pub(super) fn write_targets(&self, start: Vec<u32>) -> Vec<u32> {
+        let mut targets = start;
+        let mut at = 0;
+        while at < targets.len() {
+            let local = targets[at];
+            at += 1;
+            for loan in self.holds.get(&local).map(|held| held.loans.as_slice()).unwrap_or(&[]) {
+                let lent = self.decode(*loan & !UNIQUE).0;
+                if !targets.contains(&lent) { targets.push(lent); }
+            }
+        }
+        targets.sort_unstable();
+        targets
+    }
+    /// The holders that may read what is written into one of `targets`: each target's own, and
+    /// every holder of a reference into one (it may be read through after the target's own name
+    /// is last used).
+    pub(super) fn write_readers(&self, targets: &[u32]) -> Vec<u32> {
+        self.holds.iter().filter(|(local, held)| targets.contains(local) || held.loans.iter().any(|loan| targets.contains(&self.decode(*loan & !UNIQUE).0))).map(|(local, _)| *local).collect()
     }
     /// After branches that go on (an `if`'s, a `match`'s): a holder held before them carries
     /// every loan a value written into it joined on any of those paths (`join_held`), the
@@ -540,6 +648,7 @@ impl Checker<'_> {
             let had = held.loans.contains(&loan);
             if !had {
                 held.loans.push(loan);
+                held.through = None;
                 for position in held.positions.iter_mut().flatten() { position.push(loan); }
                 for variant in held.variants.iter_mut().flatten() { variant.push(loan); }
             }
@@ -583,9 +692,11 @@ impl Checker<'_> {
         let rest = std::mem::take(&mut self.carried);
         if let Some((name, local)) = self.bound.take() {
             let held = match self.pending_parts.take() {
-                Some((bound, held)) if bound == local && same_loans(&held.loans, &rest) => Held { loans: rest, variants: held.variants, positions: held.positions },
+                Some((bound, held)) if bound == local && same_loans(&held.loans, &rest) => Held { loans: rest, variants: held.variants, positions: held.positions, through: None },
                 _ => Held::whole(rest),
             };
+            let mut held = held;
+            if let Some((bound, inner)) = self.pending_through.take() && bound == local { held.through = Some(inner.into_iter().filter(|loan| held.loans.contains(loan)).collect()); }
             self.holds.insert(local, held);
             match self.last_use(body, index + 1, &name, local) {
                 Some(last) => watch.push((last, local)),
@@ -633,6 +744,7 @@ impl Checker<'_> {
         let mut holds = std::mem::take(&mut self.holds);
         for held in holds.values_mut() {
             held.loans.retain(|loan| !through(self, *loan));
+            for loan in held.through.iter_mut() { loan.retain(|loan| !through(self, *loan)); }
             for position in held.positions.iter_mut().flatten() { position.retain(|loan| !through(self, *loan)); }
             for variant in held.variants.iter_mut().flatten() { variant.retain(|loan| !through(self, *loan)); }
         }
@@ -657,6 +769,7 @@ impl Checker<'_> {
                     if occurring.len() > kept.len() { kept = occurring; }
                 }
                 held.loans.retain(|loan| loan & !UNIQUE != root);
+                held.through = None;
                 for position in held.positions.iter_mut().flatten() { position.retain(|loan| loan & !UNIQUE != root); }
                 for variant in held.variants.iter_mut().flatten() { variant.retain(|loan| loan & !UNIQUE != root); }
                 for loan in &kept {
@@ -681,6 +794,7 @@ impl Checker<'_> {
         for (local, added, blurred) in grown {
             let held = self.holds.entry(*local).or_default();
             if *blurred { held.positions = None; held.variants = None; }
+            held.through = None;
             for loan in added {
                 held.loans.push(*loan);
                 for position in held.positions.iter_mut().flatten() { position.push(*loan); }

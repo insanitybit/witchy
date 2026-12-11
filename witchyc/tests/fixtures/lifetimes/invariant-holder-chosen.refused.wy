@@ -1,5 +1,6 @@
-// Refused: a `&mut` chosen by a function from two places is written: it may reach either, so what
-// is written must be in both already (the Lean model's join rule: equal sets, not the union).
+// Refused: a `&mut` chosen by a function from two places is written: it may reach either, so
+// both take on what is written (the Lean model's join rule, read as loans: each place the
+// reference may reach holds the union), and `v` stays lent while `sa` is in use.
 import console
 import vec
 

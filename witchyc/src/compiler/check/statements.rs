@@ -404,6 +404,7 @@ impl Checker<'_> {
                     self.split = None;
                     self.pending_parts = None;
                     self.parted = None;
+                    self.reread = None;
                     let value = if let Some(annotation) = annotation {
                         {
                             let expected = self.layouts.ty_in(annotation,self.definition,&self.generics)?;
@@ -437,6 +438,7 @@ impl Checker<'_> {
                         && at == written && call.definition == definition { self.pending_parts = Some((local.id, held)); }
                     // `let pair = Pair(&a, &b)`: what it holds at each lifetime position.
                     if let Some((at, held)) = self.parted.take() && at == written && held.positions.is_some() && value.ty == local.ty { self.pending_parts = Some((local.id, held)); }
+                    if let Some((at, inner)) = self.reread.take() && at == written && value.ty == local.ty { self.pending_through = Some((local.id, inner)); }
                     out.push(Stmt::Set(local.id, value));
                     }
                 }
@@ -652,7 +654,9 @@ impl Checker<'_> {
                         } else {
                             let real = Self::discard_call(call);
                             self.dropping = true;
+                            self.disposing = Some(local.id);
                             let checked = self.expr(&real);
+                            self.disposing = None;
                             self.dropping = false;
                             match checked {
                                 Ok(value) => out.push(Stmt::Eval(value)),
@@ -676,7 +680,10 @@ impl Checker<'_> {
                                 },
                                 _ => None,
                             };
-                            let value = self.expr(drained.as_ref().unwrap_or(call))?;
+                            self.disposing = Some(local.id);
+                            let value = self.expr(drained.as_ref().unwrap_or(call));
+                            self.disposing = None;
+                            let value = value?;
                             self.discardable(value.ty)?;
                             out.push(Stmt::Eval(value));
                         }
@@ -728,7 +735,17 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    let value = self.expr(expression)?;
+                    // `name.discard()`: the value's own disposal.
+                    self.disposing = match &expression.kind {
+                        a::Expression::Call(callee, args) if args.is_empty() => match &callee.kind {
+                            a::Expression::Field(receiver, method) if method == "discard" => match &receiver.kind { a::Expression::Name(name) => self.scope.get(name).map(|local| local.id), _ => None },
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let value = self.expr(expression);
+                    self.disposing = None;
+                    let value = value?;
                     if self.assertion_result == Some(value.ty) {
                         return Err(Diagnostic::new("W0401", expression.span.clone(), "an assertion result must be returned, propagated or handled"));
                     }
@@ -1068,6 +1085,11 @@ impl Checker<'_> {
                     let joins_at_entry = self.joins;
                     let outer = self.locals.len() as u32;
                     let mut passes = 0u32;
+                    // What every pass so far gave a holder from before the loop: the next pass
+                    // starts from the loop's entry with all of it (one pass's alone would lose
+                    // what an earlier one gave, where two holders feed each other: an arena and
+                    // the reference to its newest element).
+                    let mut widened: Vec<(u32, Vec<u32>, bool)> = Vec::new();
                     let (condition, body, body_returns, before, exit, tested, breaks) = loop {
                         passes += 1;
                         // The head is before the condition: the condition runs every time round,
@@ -1113,7 +1135,8 @@ impl Checker<'_> {
                         let paths = std::mem::take(&mut self.paths);
                         self.restore(entry.clone());
                         self.paths = paths;
-                        self.widen(&grown);
+                        widened = merge_grown(widened, grown);
+                        self.widen(&widened);
                     };
                     crate::compiler::loan_time::loop_passes(passes);
                     // Leaving, the loop is at its condition found false (the head, then the

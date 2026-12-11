@@ -48,7 +48,25 @@ impl Checker<'_> {
         Ok(())
     }
     pub(super) fn access(&self, root: u32, write: bool) -> Result<()> {
-        let (shared, unique) = self.related(root);
+        let (mut shared, mut unique) = self.related(root);
+        // Its own disposal: the loans it holds on itself (elements of an arena that point at one
+        // another, joined into it by `alloc`) end with it, where the disposal follows no
+        // reference. One that may is refused: it could read an element already disposed of.
+        // (A parameter's loan on itself stands for what its caller's value borrows: a value
+        // that holds loans on itself is never handed on, which takes it whole.)
+        if self.disposing == Some(root) && root >= self.parameters && let Some(held) = self.holds.get(&root) {
+            let own: Vec<u32> = held.loans.iter().copied().filter(|loan| self.overlaps(*loan & !UNIQUE, root)).collect();
+            if !own.is_empty() {
+                let ty = self.locals[root as usize].ty;
+                if let Some(path) = self.layouts.disposal_follows(ty) {
+                    let name = self.local_name(root).unwrap_or_else(|| "this value".into());
+                    let shown = self.layouts.type_name(ty).unwrap_or_else(|_| name.clone());
+                    let path = path.iter().map(|step| format!("`{step}`")).collect::<Vec<_>>().join(" to ");
+                    return Err(error(format!("`{name}` holds references into itself, and disposing of it may follow one: the disposal of `{shown}` reaches {path}, whose `discard` is written by hand (or not known here) and may read a reference into `{name}`, to a value already disposed of. Give that type a derived disposal, which never follows a reference, or keep what its references point at outside `{name}`")));
+                }
+                for loan in own { if loan & UNIQUE != 0 { unique = unique.saturating_sub(1); } else { shared = shared.saturating_sub(1); } }
+            }
+        }
         {
             if unique != 0 || (write && shared != 0) {
                 if let Some(scope) = self.lent_to_work(root) { return Err(error(format!("this value is lent to work of {scope} until that scope ends: it is not changed, moved or lent `&mut` meanwhile"))); }
@@ -89,9 +107,6 @@ impl Checker<'_> {
         let brief = std::mem::take(&mut self.brief_lend);
         let Ty::Borrow { mutable, pointee } = expected else { return self.expect(expr, expected); };
         self.count()?;
-        if self.layouts.lends(pointee.ty()) && !self.layouts.view(pointee.ty()) {
-            return Err(error("a reference points at a storable value, not at a value that holds a reference"));
-        }
         // A reference read out of a record that holds one is passed on as the value it is.
         if !mutable && matches!(expr.kind, a::Expression::Field(..)) && self.hint(expr) == Some(expected) {
             return self.expr_expected(expr, Some(expected));
@@ -201,7 +216,8 @@ impl Checker<'_> {
         // A whole view may be lent: the reference keeps the view's own loans
         // (docs/design-references-to-views.md, step 1). A value of a type parameter
         // held as a view is one.
-        let whole_view = place.projections.is_empty() && self.layouts.view(place.root_ty);
+        // A sum that holds references (`Option<&'a Node<'a>>`) is lent whole as a view is.
+        let whole_view = place.projections.is_empty() && (self.layouts.view(place.root_ty) || (!place.pointer && matches!(place.root_ty, Ty::Sum(_)) && self.layouts.lends(place.root_ty)));
         // A part that holds no reference (`&mut w.pos`) is lent like any field: the view has a
         // place in the frame, and the loan covers that field's path (adversarial review round 23).
         let plain_part = !place.projections.is_empty() && self.layouts.view(place.root_ty) && !self.layouts.lends(place.ty);

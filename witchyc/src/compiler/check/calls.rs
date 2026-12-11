@@ -107,7 +107,7 @@ impl Checker<'_> {
                     let loans = self.carried[mark..].to_vec();
                     let named = if part.named.is_empty() { (0..table.count).collect() } else { part.named.clone() };
                     let positions = (0..table.count).map(|k| if named.contains(&k) { loans.clone() } else { Vec::new() }).collect();
-                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions) }));
+                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None }));
                 }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }
@@ -162,7 +162,7 @@ impl Checker<'_> {
                     }
                     let loans = self.carried[mark..].to_vec();
                     for loan in &loans { if !positions.iter().any(|p| p.contains(loan)) { for p in &mut positions { p.push(*loan); } } }
-                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions) }));
+                    self.parted = Some((expr.span.clone(), Held { loans, variants: None, positions: Some(positions), through: None }));
                 }
                 (ty, Value::Aggregate(values))
             }

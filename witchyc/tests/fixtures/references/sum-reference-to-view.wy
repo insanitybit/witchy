@@ -1,0 +1,23 @@
+// A sum holds a `&mut` to a value that itself holds a reference: `pick` gives it back in `Ok`,
+// and the caller changes the view's number through it.
+import console
+
+type Peek<'a>:
+    items: &'a U64
+    at: U64
+
+fn pick<'p, 'a>(p: &'p mut Peek<'a>, ok: Bool) -> Result<&'p mut Peek<'a>, U64>:
+    if ok:
+        return Ok(p)
+    return Err(1)
+
+fn main(console: Console<Write>):
+    let n: U64 = 7
+    let mut peek = Peek(&n, 0)
+    match pick(&mut peek, true):
+        Ok(q):
+            (*q).at = 3
+        Err(code):
+            console.print_int(code)
+    let items = peek.items
+    console.print_int(*items + peek.at)

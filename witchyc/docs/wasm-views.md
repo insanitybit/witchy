@@ -28,10 +28,12 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
 - A view whose other fields are copied is copied. It is passed and returned by
   value and has methods that take `self` by value. One that owns something
   beside its references is moved and ended as an owner is.
-- It lives in locals only. It has no stored form, so it is never a `Vec` or
-  `Buffer` element or an array element. A whole view is lent with `&` and
-  `&mut` ([design-references-to-views.md](design-references-to-views.md)); a
-  part of it that holds a reference is not.
+- It is held in locals, records, sums, boxes and `Vec`s, never in an array or a
+  `Buffer`. A whole view is lent with `&` and `&mut`
+  ([design-references-to-views.md](design-references-to-views.md)), and a
+  reference to one is a value like any other: a record field (`&'a Seen<'a>`), a
+  sum's payload (`Option<&'a Node<'a>>`), a type argument. A part of a view that
+  holds a reference is read, not lent.
 - It is a type argument for any type parameter not bounded `'static` (below).
 - Its number and Bool fields are assigned like any record's.
 
@@ -143,7 +145,7 @@ number, a copied record, a `&U`, a `&str` or slice, a view (`Span`), a generator
 borrowed container, a closure that captured a reference, a sum that holds `&` references
 (`Option<&T>`, `Result<Span, U64>`). With `Any` it may also be an owner, or a record or sum
 that owns one thing and borrows another; the value is moved and ended once, as under `Any`.
-Never: a `&mut U` or a value that holds one, a reference to a view (pass the view), a
+A reference to a view is one too (`&Seen`). Never: a `&mut U` or a value that holds one, a
 capability. Until 2026-12-10 a parameter took one only where it was declared `Borrowed`;
 that kind is gone (docs/decisions.md).
 

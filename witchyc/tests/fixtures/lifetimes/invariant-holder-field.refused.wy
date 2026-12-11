@@ -1,7 +1,7 @@
 // Refused: the Lean model's join counterexample, a record holding a `&mut` to one of two places
-// (`Aim<'a, 'b>` of `&'a mut Slot1<&'b U64>`), chosen in an `if` and written through. A record
-// field holds no reference to a value that holds one, so the record is refused where it is
-// declared; a write through such a holder would reach one place while it carries both sets.
+// (`Aim<'a, 'b>` of `&'a mut Slot1<&'b U64>`), chosen in an `if` and written through. The
+// write is through a field of the record, a place behind a reference whose sets the record
+// does not stand for: what is written must borrow only what is already there.
 import console
 import vec
 

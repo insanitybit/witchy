@@ -92,13 +92,20 @@ A `GhostCell<G, T>` is laid out as `T`, and `borrow_mut` is its address. The
 brand is erased. A `GhostToken` is one byte in its owner's frame, and a
 reference to it is passed as any reference is; nothing reads it.
 
+## Cells that point at each other
+
+A node may hold `Option<&'a GhostCell<G, Node<'a, G>>>`, as a doubly linked list does
+(`ghost/doubly-linked.wy`). Linking writes a reference to one cell into another through the
+token (`left.borrow_mut(token).next = Some(right)`); a `GhostCell` is changed through `&`, so
+its lifetimes are invariant, and at the call that links them each cell takes on a loan of
+the other, and of everything the cells it reaches borrow. The cells then live as long as one
+another: one declared in an inner block cannot be linked into one outside it ("`b` is
+declared in a block that ends here, and `a` ... still holds a reference into it"). Reading
+through the token, `node.next` carries what the node holds, not the token's loan, so a walk
+along the links may take the token `&mut` again at each step. A brand names no loans.
+
 ## Not built
 
-- Cells that refer to each other through `Option<&'a GhostCell<G, Node<'a,
-  G>>>`, as a doubly linked list does (`tests/pending/ghost/doubly-linked.wy`):
-  a record field cannot be a sum that holds a reference, nor a reference to a
-  value that holds one (docs/design-references-to-views.md). Records that hold
-  `&'a GhostCell<G, U64>` work (`ghost/aliases.wy`).
 - The proof obligation for `borrow_mut2`'s distinct cells, in place of the
   compare.
 - Several tokens for one structure, which the paper leaves open too.

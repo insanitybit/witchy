@@ -180,6 +180,25 @@ impl Checker<'_> {
                 Value::Address(at) if itself && at.root >= self.parameters && self.holds.contains_key(&at.root) => Some(at.root),
                 _ => None,
             };
+            // A place behind a value that holds references to others (`&a` of `a: GhostCell<G,
+            // Node<'a, G>>` whose node links to `b`), or one changed through `&` (`INTERIOR`):
+            // what is written may land in any value the place reaches (`write_targets`), so each
+            // of those, and each holder that reads one, takes the loans on (`write_readers`). One
+            // that reaches what a parameter points at is its caller's: held to its signature.
+            let shared_place = matches!(sig.params[*place], Ty::Borrow { mutable: false, .. });
+            let reached: Option<(Vec<u32>, Vec<usize>)> = if !(shared_place || (!itself && pointee.is_some_and(|t| self.layouts.carries(t)))) { None } else {
+                let start: Option<Vec<u32>> = match &args[*place].kind {
+                    Value::Address(at) if !at.pointer && at.root >= self.parameters => Some(vec![at.root]),
+                    Value::Address(at) | Value::ReadPlace(at) if at.pointer && self.holds.contains_key(&at.root) => Some(self.holds[&at.root].loans.iter().map(|loan| self.decode(loan & !UNIQUE).0).collect()),
+                    _ => None,
+                };
+                start.map(|start| {
+                    let targets = self.write_targets(start);
+                    let parameters: Vec<usize> = targets.iter().copied().filter(|t| *t < self.parameters).map(|t| t as usize)
+                        .filter(|p| match self.locals[*p].ty { Ty::Borrow { pointee, .. } => self.layouts.carries(pointee.ty()) || matches!(pointee.ty(), Ty::Param { .. }), t => self.layouts.carries(t) }).collect();
+                    (self.write_readers(&targets), parameters)
+                })
+            };
             let (already, allowed): (Vec<u32>, Vec<Lifetime>) = match &args[*place].kind {
                 _ if itself && let Some(q) = through => (self.holds.get(&q).map(|held| held.loans.clone()).unwrap_or_default(), own_kinds(self)),
                 Value::Address(at) if itself && at.projections.is_empty() => (self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(), own_kinds(self)),
@@ -208,6 +227,19 @@ impl Checker<'_> {
                 let pointed = matches!(sig.params[*other], Ty::Borrow { .. }) && !own_written;
                 for loan in &inner {
                     let root = *loan & !UNIQUE;
+                    if let Some((readers, parameters)) = &reached {
+                        let place_name = match &args[*place].kind { Value::Address(at) | Value::ReadPlace(at) => self.local_name(at.root), _ => None }.unwrap_or_else(|| sig.names[*place].clone());
+                        let lifetime = self.lifetime_of(root).map(|l| match l { Lifetime::Own(q) if pointed => Lifetime::Inner(q), l => l });
+                        for p in parameters {
+                            let fits = lifetime.is_some_and(|l| self.own.statics.contains(&l) || l.within(self.own.places_all.get(*p).map(Vec::as_slice).unwrap_or(&[])));
+                            if fits { continue; }
+                            let name = self.parameter_names.get(*p).cloned().unwrap_or_default();
+                            let what = match lifetime { Some(l) => { let given = self.parameter_names.get(l.parameter()).cloned().unwrap_or_default(); if matches!(l, Lifetime::Own(_)) { format!("`{given}`") } else { format!("what `{given}` holds") } }, None => self.local_name(self.decode(root).0).map_or_else(|| "a value of this function".to_string(), |n| format!("`{n}`")) };
+                            return Err(Diagnostic::new("W0401", call_span.clone(), format!("lifetime may not live long enough (an invariant position): `{}` borrows {what}, and `{place_name}` reaches what `{name}` points at, which is written here and which its caller holds by `{name}`'s signature: give {what} the lifetime that place holds", sig.names[*other])));
+                        }
+                        for reader in readers { joined.push((*reader, *loan)); }
+                        continue;
+                    }
                     if already.contains(&root) { continue; }
                     let place_name = match &args[*place].kind { Value::Address(at) | Value::ReadPlace(at) => self.local_name(at.root), _ => None }.unwrap_or_else(|| sig.names[*place].clone());
                     match self.lifetime_of(root) {
@@ -287,6 +319,15 @@ impl Checker<'_> {
         // should be) stays at every position.
         self.split = None;
         self.parted = None;
+        self.reread = None;
+        // A result `&'r T`: what its referent carries is what the arguments give at the lifetimes
+        // `T` names, not what they give at `'r` alone (`borrow_mut`'s token).
+        if let (Ty::Borrow { .. }, Some(referent)) = (result, &reading.referent) {
+            let kept = &self.carried[mark..];
+            let inner: Vec<u32> = kept.iter().copied().filter(|root| !borrowed.iter().any(|taken| taken.contains(root))
+                || borrowed.iter().enumerate().any(|(index, taken)| taken.contains(root) && referent.iter().any(|l| l.parameter() == index))).collect();
+            if inner.len() < kept.len() { self.reread = Some((call_span.clone(), inner)); }
+        }
         if (reading.by_variant && self.layouts.sum(result).is_some()) || (reading.by_lifetime && self.positional(result) == Some(reading.positions.len())) {
             let kept = self.carried[mark..].to_vec();
             let at = |position: &[Lifetime], root: &u32| borrowed.iter().enumerate().any(|(index, taken)| taken.contains(root) && position.iter().any(|l| l.parameter() == index && match (l, &arg_parts[index]) {
@@ -294,8 +335,8 @@ impl Checker<'_> {
                 _ => true,
             })) || !borrowed.iter().any(|taken| taken.contains(root));
             let parts: Vec<Vec<u32>> = reading.positions.iter().map(|position| kept.iter().copied().filter(|root| at(position, root)).collect()).collect();
-            if reading.by_variant { self.split = Some((call_span.clone(), sig.definition, Held { loans: kept, variants: Some(parts), positions: None })); }
-            else { self.parted = Some((call_span.clone(), Held { loans: kept, variants: None, positions: Some(parts) })); }
+            if reading.by_variant { self.split = Some((call_span.clone(), sig.definition, Held { loans: kept, variants: Some(parts), positions: None, through: None })); }
+            else { self.parted = Some((call_span.clone(), Held { loans: kept, variants: None, positions: Some(parts), through: None })); }
         }
         drop(loan_time);
         let contract_site=if sig.contracted {let site=self.contract_sites;self.contract_sites+=1;self.call_spans.push((call_span.start,call_span.end));Some(site)}else{None};

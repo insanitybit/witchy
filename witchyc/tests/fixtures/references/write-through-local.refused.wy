@@ -1,0 +1,16 @@
+// A reference to a local of the function written into what a parameter points at would
+// outlive the call.
+import console
+
+type Node<'a>:
+    n: U64
+    next: Option<&'a Node<'a>>
+
+fn local<'a>(node: &mut Node<'a>):
+    let c = Node(3, None)
+    (*node).next = Some(&c)
+
+fn main(console: Console<Write>):
+    let mut b = Node(2, None)
+    local(&mut b)
+    console.print_int(b.n)

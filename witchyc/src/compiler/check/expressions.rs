@@ -227,7 +227,7 @@ impl Checker<'_> {
                         roots.push(root);
                     }
                     // The whole record (`*pair`): what it carries at each position is known.
-                    if whole { self.parted = Some((expr.span.clone(), Held { loans: roots.clone(), variants: None, positions: Some(roots.iter().map(|root| vec![*root]).collect()) })); }
+                    if whole { self.parted = Some((expr.span.clone(), Held { loans: roots.clone(), variants: None, positions: Some(roots.iter().map(|root| vec![*root]).collect()), through: None })); }
                 }
                 (place.ty, Value::ReadPlace(place))
             }

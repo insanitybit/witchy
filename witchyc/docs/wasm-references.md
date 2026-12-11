@@ -356,14 +356,28 @@ bytes.close()                       // after the cursor's last use
   that would hold an owner and a reference into it is refused where the owner moves in: the
   record's own locals are lent while it moves (`self-referential-returned.refused.wy`).
 
+References to values that hold references (2026-12-11). A reference may point at a value that
+holds references, at any depth: `&'a Seen<'a>`, `&'a mut Vec<&'b T>`, `Option<&'a Node<'a>>` are
+types, record and sum fields, `Vec` and box elements and type arguments. Reading through two
+levels keeps both lent: what is read carries the loans of everything it was read through. A
+write through a reference of a value that holds references is a write into every value the
+reference may reach (what its loans point at, and what theirs do): each of them, and every
+holder that reads one, takes on what is written (`seen.point = &b` keeps `b` lent while `seen`
+is in use, `references/write-through*.wy`). Where what is reached is what a parameter points
+at, its caller holds it by the signature: what is written must be what that place may hold
+(`*seen = other` of `seen: &mut Seen<'a>` and `other: Seen<'b>` is refused, "an invariant
+position"), and never a reference to the function's own locals. Behind `&`, a value changed
+through `&` (`GhostCell`, `Arena`) is such a place too: its lifetimes are invariant, as Rust's
+`UnsafeCell<T>` is in `T`.
+
 Not yet: a `&mut` reference, or a value that holds one, as a type argument or container
 element (generic code could copy it, and two holders would break the one loan); a field
-`Option<&mut T>` or any sum that holds a reference inside a record or container (a sum that
-holds one lives in a local, where `match` keeps its loans); a reference to a view in a record
-field (`&'a Span<'b>`, `&'a mut Vec<&'b T>`, `&'a [Span]`); a reference in an array (a tuple holds
-references as a record does, which is how `split_at_mut` gives two unique slices);
-`memory.exchange` of values that hold references; a `&mut` field reassigned (a reference
-field is bound once); `for r in &all` over a `Vec<&T>`, whose element would be a `&&T` (read it
+`Option<&mut T>` or any sum that holds a `&mut` inside a record (a `&mut` field is held by its
+record directly); a reference to a reference (`&'a &'b T`, `&'a mut &'b T`); a reference in an
+array (a tuple holds references as a record does, which is how `split_at_mut` gives two unique
+slices); `memory.exchange` of values that hold references; a `&mut` field reassigned (it is
+bound once); a reference field assigned in a function with a contract (a proof reads a
+reference as the value it points at); `for r in &all` over a `Vec<&T>`, whose element would be a `&&T` (read it
 by index instead). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
 

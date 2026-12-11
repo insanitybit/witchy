@@ -1,1 +1,1 @@
-through a `&mut` to a value that holds a reference, only its fields that hold none are changed
+this value is lent: a reference into it is still in use

@@ -1,0 +1,13 @@
+// What is written through `&mut` must borrow only what the place may hold: `to`'s lifetime is
+// not `node`'s, so a caller could find `node` pointing at a value already gone.
+import console
+
+type Node<'a>:
+    n: U64
+    next: Option<&'a Node<'a>>
+
+fn relink<'a, 'b>(node: &mut Node<'a>, to: &'b Node<'b>):
+    (*node).next = Some(to)
+
+fn main(console: Console<Write>):
+    console.print_int(1)

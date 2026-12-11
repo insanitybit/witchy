@@ -1,5 +1,6 @@
-// Refused: a trait method that takes `self: &mut Self`, implemented for a view, does not
-// assign `*self`; generic code that steps a view through `&mut` relies on it.
+// Refused: a trait method that takes `self: &mut Self`, implemented for a view, assigns
+// `*self` a value whose lifetime is not the place's: `other: Peek` names a lifetime of its own,
+// which the signature does not say outlives what `self` points at holds.
 import console
 import vec
 

@@ -197,7 +197,7 @@ impl Builder {
                 // record it would make of a value no record holds), at the nearest call written in
                 // code that is not generic. A limit of the whole program has no call.
                 let placed=|mut refusal:Diagnostic|{
-                    let given=refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE||refusal.message==super::semantic_types::REFERENCE_TO_SUM;
+                    let given=refusal.message==super::semantic_types::REFERENCE_TO_REFERENCE;
                     let here=if given{gave}else{args.is_empty()&&!refusal.message.starts_with("the program needs")};
                     if here&&refusal.span==(0..0){if given||refusal.message.contains(super::effects::NEVER_PAUSES){refusal.code="W0401";}refusal.span=call.at.0 as usize..call.at.1 as usize;}refusal};
                 let instance=self.register(call.definition,call.substitutions.clone()).map_err(placed)?;call.instance=Some(instance);
@@ -248,16 +248,6 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let reached=b.pending.len();b.limit=usize::MAX;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
     b.types.validate_reference_storage()?;
-    // Nothing points at a sum that holds a reference: every type of an instance came through
-    // `substitute`, which refuses it; read again here so that no other way in is trusted.
-    for instance in &b.pending {
-        let Some(function)=instance.body.as_ref() else { continue };
-        for t in function.locals.iter().map(|local|local.ty).chain(function.params.iter().copied()).chain(std::iter::once(function.result)) {
-            if let Ty::Borrow{pointee,..}=t&&matches!(pointee.ty(),Ty::Sum(_))&&b.types.lends(pointee.ty()) {
-                return Err(Diagnostic::new("W0401",function.span.0..function.span.1,super::semantic_types::REFERENCE_TO_SUM));
-            }
-        }
-    }
     b.types.validate_brand_values(b.pending.iter().filter_map(|instance| instance.body.as_ref()).flat_map(|function| {
         function.locals.iter().map(|local| local.ty).chain(std::iter::once(function.result))
     }))?;

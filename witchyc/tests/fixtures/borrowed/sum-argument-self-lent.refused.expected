@@ -1,1 +1,0 @@
-generic code reached from here lends a value of its type parameter (`&T`, `&mut T`, a method that takes `&self`), and the type given for that parameter is a sum that holds a reference (`Option<&T>`, `Result<Span, E>`), which nothing points at: `match` on it and pass what it holds

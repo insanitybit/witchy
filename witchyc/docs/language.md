@@ -551,7 +551,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Ranges, `for`, `Iterator`, `LendingIterator`, `Walk` and `WalkMut`, `enumerate`, `break`, `continue`, and iteration loans | [Iteration](wasm-iteration.md), [iterator fixtures](../tests/fixtures/iterators/) |
 | `map` and `filter` over any `Iterator` (`import iter`). `map`'s function may give a reference; `filter`'s items are copied values, `filter_owned`'s owners with `Discard`; an adapter holding a capability closure is stepped where it is made | [Adapters](wasm-iteration.md#map-and-filter), [library reference](library-collections.md) |
 | Moves, `Discard`, `using`, owner records (one that also borrows keeps its loans to its disposal), exchange, and proved vacant assignment | [Owners](#owners), [discard](wasm-discard.md), [using](wasm-using.md), [exchange](wasm-exchange.md) |
-| Shared and unique references, lifetimes (`'a`, `'static`, `'a: 'b`, `T: 'a`, `for<'a>`, elision), result borrowing by variant, owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
+| Shared and unique references, references to values that hold references at any depth (`&'a Node<'a>`, `Option<&'a Node<'a>>` fields, writes through them), lifetimes (`'a`, `'static`, `'a: 'b`, `T: 'a`, `for<'a>`, elision), result borrowing by variant, owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
 | Pools of values reached by storable, branded ids with 32-bit generations (`import pool`: `Pool<G, T>`, `Id<G>`) | [Pools](library-pool.md), [pool fixtures](../tests/fixtures/pool/) |
@@ -598,7 +598,8 @@ Not built yet, each refused with a message that says what to write instead:
 
 | Not yet | Write |
 |---|---|
-| A sum that holds a reference behind `&`, or in a record, tuple, `Vec`, closure or generator | `match` on it and keep what it holds |
+| A reference, or a value that holds one, in an array | a `Vec`, or a tuple |
+| A reference to a reference (`&&T`, `&mut &T`) | a reference to a record that holds the inner one |
 | An adapter over an adapter whose closure holds a capability | step the inner one where it is made |
 
 A proved function cannot yet take or hold a record that holds a reference (a `Span`):

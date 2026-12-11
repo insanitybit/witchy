@@ -58,14 +58,17 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     // A shared reference to a view is a type (docs/design-references-to-views.md); `&mut` is not yet.
     checked("fn run(seen: &Seen) -> U64:\n    return 0\n").unwrap();
     checked("fn run(seen: &mut Seen) -> U64:\n    (*seen).n += 1\n    return 0\n").unwrap();
-    refused("fn run(seen: &mut Seen, other: Seen):\n    *seen = other\n", "only its fields that hold none are changed");
+    refused("fn run(seen: &mut Seen, other: Seen):\n    *seen = other\n", "lifetime may not live long enough (an invariant position)");
+    checked("fn run<'a>(seen: &mut Seen<'a>, other: Seen<'a>):\n    *seen = other\n").unwrap();
     // A part that holds no reference is lent like any field (the view has a place in the frame).
     checked("fn look(n: &U64) -> U64:\n    return *n\n\nfn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    return look(&seen.n)\n").unwrap();
     checked("fn set(n: &mut U64):\n    *n = 1\n\nfn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 1)\n    set(&mut seen.n)\n    return seen.n\n").unwrap();
     checked("fn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    let kept = &seen.n\n    return *kept\n").unwrap();
     // A record may hold a `&mut` reference (stage 5): `references_tests`, `unique_reference_tests`.
     checked("type Cursor<'a>:\n    point: &'a mut Point\n\nfn run() -> U64:\n    return 0\n").unwrap();
-    refused("fn run(a: &Point, b: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    seen.point = b\n    return sum(seen)\n", "bound once");
+    // In a function with a contract, a reference is never assigned: a proof reads it as the value
+    // it points at.
+    refused("fn run(a: &Point, b: &Point) -> U64:\n    ensures result == 0\n    proof:\n        auto\n    let mut seen = Seen(a, 1)\n    seen.point = b\n    return 0\n", "");
     // Opened into names, each of which keeps what the whole value borrowed to its own last
     // use (docs/decisions.md, 2026-11-22); never with `let mut`, which could be bound again.
     checked("fn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    let Seen(inner, n) = seen\n    return n + inner.x\n").unwrap();
@@ -77,8 +80,11 @@ fn a_view_is_never_stored_pointed_at_or_rebound() {
     // A box holds one since stage 5, and its result is read as the view's.
     checked("fn run(items: Box<Seen>) -> Box<Seen>:\n    return items\n").unwrap();
     assert!(checked("fn run(point: &Point) -> U64:\n    let pair: [Seen; 2] = [Seen(point, 1), Seen(point, 2)]\n    return 0\n").is_err());
-    assert!(checked("type Loop<'a>:\n    next: &'a Loop<'a>\n    n: U64\n\nfn run() -> U64:\n    return 0\n").is_err());
-    refused("type Outer<'a>:\n    inner: &'a Seen<'a>\n\nfn run() -> U64:\n    return 0\n", "not at a value that holds a reference");
+    // A record may hold a reference to a value that holds references, its own type too
+    // (docs/decisions.md, 2026-12-11); reading through both levels keeps both lent.
+    checked("type Loop<'a>:\n    next: &'a Loop<'a>\n    n: U64\n\nfn run() -> U64:\n    return 0\n").unwrap();
+    checked("type Outer<'a>:\n    inner: &'a Seen<'a>\n\nfn run(point: &Point) -> U64:\n    let seen = Seen(point, 1)\n    let outer = Outer(&seen)\n    let inner = outer.inner\n    let p = inner.point\n    return p.x\n").unwrap();
+    refused("type Outer<'a>:\n    inner: &'a Seen<'a>\n\nfn run() -> U64:\n    let mut point = Point(1, 2)\n    let seen = Seen(&point, 1)\n    let outer = Outer(&seen)\n    bump(&mut point)\n    let inner = outer.inner\n    return inner.n\n", LENT);
     refused("fn run(point: &Point) -> U64:\n    let mut a = Seen(point, 1)\n    let mut b = Seen(point, 2)\n    memory.exchange(&mut a, &mut b)\n    return 0\n", "");
     // A view is a type argument for any type parameter (docs/wasm-views.md): what it borrows
     // stays lent through the call.
@@ -123,7 +129,7 @@ fn a_reference_in_a_view_is_used_by_name_and_no_proof_reads_a_view() {
     refused(&format!("fn run(found: Result<Seen, U64>, n: U64) -> U64{C}    return n\n"), PROOF);
     refused(&format!("type Either<'a>:\n    Left(Seen<'a>)\n    Right(U64)\n\nfn run(either: Either, n: U64) -> U64{C}    return n\n"), PROOF);
     refused(&format!("type Wrap<'a>:\n    inner: Seen<'a>\n\nfn run(wrap: Result<Wrap, U64>, n: U64) -> U64{C}    return n\n"), PROOF);
-    refused(&format!("type Wrap<'a>:\n    inner: Result<Seen<'a>, U64>\n\nfn run(wrap: Wrap, n: U64) -> U64{C}    return n\n"), "stored values cannot contain references");
+    refused(&format!("type Wrap<'a>:\n    inner: Result<Seen<'a>, U64>\n\nfn run(wrap: Wrap, n: U64) -> U64{C}    return n\n"), "a function with a contract cannot use a record that holds a reference yet");
     refused("fn run(seen: Seen, n: U64) -> Seen:\n    ensures n == n\n    proof:\n        auto\n    return seen\n", PROOF);
     refused("fn run(seen: Seen, n: U64) -> Result<Seen, U64>:\n    ensures n == n\n    proof:\n        auto\n    return Ok(seen)\n", PROOF);
     // Not one that can change what it refers to, and not one whose type states an invariant.
@@ -149,9 +155,12 @@ fn a_view_variable_is_given_new_loans_in_place_of_its_old_ones() {
     refused("fn run() -> U64:\n    let a = Point(1, 2)\n    let mut b = Point(3, 4)\n    let mut seen = Seen(&a, 1)\n    let mut total: U64 = 0\n    for round in 0..3:\n        total += sum(seen)\n        bump(&mut b)\n        seen = Seen(&b, 2)\n    return total\n", LENT);
     // The loans it holds do not end at the assignment.
     refused("fn run() -> U64:\n    let mut point = Point(3, 4)\n    let mut seen = Seen(&point, 0)\n    seen = Seen(seen.point, 2)\n    bump(&mut point)\n    return sum(seen)\n", LENT);
-    // Only a whole variable: a reference field and a view inside a record stay bound once.
-    refused("fn run(a: &Point, b: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    seen.point = a\n    return sum(seen)\n", "bound once");
-    refused("type Holder<'a>:\n    seen: Seen<'a>\n    count: U64\n\nfn run(a: &Point) -> U64:\n    let mut holder = Holder(Seen(a, 1), 2)\n    holder.seen = Seen(a, 3)\n    return holder.count\n", "bound once");
+    // A reference field, or a view inside a record, is assigned too: the whole variable keeps
+    // what it held and takes on what the new value borrows.
+    checked("fn run(a: &Point, b: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    seen.point = b\n    return sum(seen)\n").unwrap();
+    checked("type Holder<'a>:\n    seen: Seen<'a>\n    count: U64\n\nfn run(a: &Point) -> U64:\n    let mut holder = Holder(Seen(a, 1), 2)\n    holder.seen = Seen(a, 3)\n    return holder.count\n").unwrap();
+    refused("fn run() -> U64:\n    let a = Point(1, 2)\n    let mut seen = Seen(&a, 1)\n    if true:\n        let b = Point(3, 4)\n        seen.point = &b\n    return sum(seen)\n", "does not live long enough");
+    refused("fn run() -> U64:\n    let a = Point(1, 2)\n    let mut b = Point(3, 4)\n    let mut seen = Seen(&a, 1)\n    seen.point = &b\n    bump(&mut b)\n    return sum(seen)\n", LENT);
     checked("fn run(a: &Point) -> U64:\n    let mut found = find(a, 1)\n    found = find(a, 2)\n    return 0\n").unwrap();
 }
 #[test]
@@ -180,9 +189,9 @@ fn any_type_parameter_may_be_given_a_view() {
     checked("fn same<T: Any>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    return sum(same(Seen(point, 1)))\n").unwrap();
     checked("fn same<T>(value: T) -> T:\n    return value\n\nfn run(point: &Point) -> U64:\n    let again = same(point)\n    return again.x\n").unwrap();
     checked("fn inner<U>(value: U) -> U:\n    return value\n\nfn outer<T>(value: T) -> T:\n    return inner(value)\n\nfn run(point: &Point) -> U64:\n    return sum(outer(Seen(point, 1)))\n").unwrap();
-    // `&mut`, and a reference to a view, are not type arguments.
+    // `&mut` is not a type argument; a reference to a view is, as any `&` is.
     refused("fn same<T>(value: T) -> U64:\n    return 0\n\nfn run(point: &mut Point) -> U64:\n    return same(point)\n", "a `&mut` reference, or a value that holds one, is not a type argument");
-    refused("fn same<T>(value: T) -> U64:\n    return 0\n\nfn run(seen: &Seen) -> U64:\n    return same(seen)\n", "pass the value itself");
+    checked("fn same<T>(value: T) -> U64:\n    return 0\n\nfn run(seen: &Seen) -> U64:\n    return same(seen)\n").unwrap();
     // Not `Any`: copied, so no owner. With `Any`: moved, and ended once.
     checked("fn twice<T>(value: T) -> U64:\n    let a = value\n    let b = value\n    return 0\n").unwrap();
     assert!(checked("fn same<T>(value: T) -> U64:\n    return 0\n\nfn run(items: Box<U64>) -> U64:\n    return same(items)\n").is_err());
@@ -237,8 +246,7 @@ fn a_refusal_of_a_type_or_an_instance_has_a_place() {
         let whole = format!("{PRELUDE}{source}");
         assert!(whole[refusal.span.clone()].starts_with(at) || whole[refusal.span.start..].starts_with(at), "{source}: at `{}`", &whole[refusal.span.clone()]);
     };
-    const STORED: &str = "stored values cannot contain references";
-    placed("fn pick(seen: &mut Seen, ok: Bool) -> Result<&mut Seen, U64>:\n    if ok:\n        return Ok(seen)\n    return Err(1)\n", STORED, "pick");
+    placed("fn pick(seen: &mut Seen, ok: Bool) -> Result<&mut Seen, U64>:\n    if ok:\n        return Ok(seen)\n    return Err(1)\n", "missing lifetime specifier", "pick");
     placed("type Id:\n    k: U64\n\nimpl fn(Seen, Seen) -> Seen for Id:\n    fn call(self: &Id, seen: Seen, other: Seen) -> Seen:\n        return seen\n", "missing lifetime specifier", "call");
     placed("type Wrap<T>:\n    inner: T\n\nfn deep<T>(value: T, n: U64) -> U64:\n    if n == 0:\n        return 0\n    return deep(Wrap(value), n - 1)\n", "polymorphic recursion", "deep");
 }

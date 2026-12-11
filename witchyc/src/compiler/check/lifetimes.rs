@@ -101,6 +101,15 @@ pub(super) struct Reading {
     /// invariant position, gives only values whose loans are within (§4.2; second review of
     /// stage 3, `m22`, `i1`, `c3`).
     pub(super) places: Vec<Vec<Lifetime>>,
+    /// Per parameter, what a value written through it may carry where the place written is not
+    /// known among the lifetimes and type parameters named inside its type: what every one of
+    /// them allows, the intersection (`'static` among them allows nothing). A brand names no
+    /// loans and is left out. Used for a write through a reference read out of the parameter
+    /// (`Checker::write_into`): which part of the referent it lands in is not known.
+    pub(super) places_all: Vec<Vec<Lifetime>>,
+    /// Of a result that is a reference (`&'r T`), what its referent may carry: the lifetimes
+    /// and type parameters named inside `T`. None for any other result.
+    pub(super) referent: Option<Vec<Lifetime>>,
     /// Where the result holds a `&mut` to a value that names lifetimes (`-> &'r mut Slot<&'b
     /// U64>`): what a value returned there that points into a parameter must be (`Tied`).
     pub(super) tied: Option<std::rc::Rc<Tied>>,
@@ -569,8 +578,8 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         let n = params.len();
         // A value of a type parameter may carry what the parameters whose types name it do.
         let kinds = f.generics.iter().map(|g| f.parameters.iter().enumerate().filter(|(_, (_, t))| names_generic(t, std::slice::from_ref(g))).map(|(p, _)| Lifetime::Inner(p)).collect()).collect();
-        let places = f.parameters.iter().map(|(_, t)| f.generics.iter().filter(|g| names_generic(t, std::slice::from_ref(*g))).flat_map(|g| f.parameters.iter().enumerate().filter(move |(_, (_, u))| names_generic(u, std::slice::from_ref(g))).map(|(p, _)| Lifetime::Inner(p))).collect::<BTreeSet<_>>().into_iter().collect()).collect();
-        return Ok(Reading { positions: vec![Vec::new()], own_names: vec![None; n], inner_names: vec![Vec::new(); n], spoken: vec![Vec::new()], kinds, places, ..Reading::default() });
+        let places: Vec<Vec<Lifetime>> = f.parameters.iter().map(|(_, t)| f.generics.iter().filter(|g| names_generic(t, std::slice::from_ref(*g))).flat_map(|g| f.parameters.iter().enumerate().filter(move |(_, (_, u))| names_generic(u, std::slice::from_ref(g))).map(|(p, _)| Lifetime::Inner(p))).collect::<BTreeSet<_>>().into_iter().collect()).collect();
+        return Ok(Reading { positions: vec![Vec::new()], own_names: vec![None; n], inner_names: vec![Vec::new(); n], spoken: vec![Vec::new()], kinds, places_all: places.clone(), places, ..Reading::default() });
     }
     let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: false };
     // Each parameter's lifetimes.
@@ -607,6 +616,9 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     }
     // A type parameter is a set too, under `#T`, so `T: 'a` and `&'a T` close over it.
     for (t, set) in &parameters { sets.insert(format!("#{t}"), set.clone()); }
+    // A brand (`G: Brand`) is a name, never a value that borrows: `&'a GhostCell<G, ..>` beside
+    // `token: &mut GhostToken<G>` does not tie what the token is lent for to `'a`.
+    for g in f.generics.iter().filter(|g| branded(f, g)) { sets.insert(format!("#{g}"), BTreeSet::new()); }
     // A bound ties the type parameter it bounds to the type parameters and lifetimes its
     // arguments and bindings name (`T: Conv<R>`, `T: FromRef<&'a U64>`, `F: Make<T, Out = R>`):
     // the trait's methods make a value of one from values of others (`x.conv()` an `R` from a
@@ -714,6 +726,27 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
             by_lifetime = true;
         }
     }
+    // A result that is a reference: what its referent may carry.
+    let referent = match &f.result {
+        a::Type::Borrow { inner, .. } if !by_lifetime && sum.is_none() => {
+            let mut out = Named::default();
+            walk.walk(inner, false, &mut out, 0);
+            let mut set: BTreeSet<Lifetime> = BTreeSet::new();
+            let mut unknown = false;
+            for (l, _) in &out.lifetimes {
+                let ls: &[String] = if l == ELIDED { &given } else { std::slice::from_ref(l) };
+                for l in ls {
+                    if l == CAPTURED { set.extend(everything().iter().copied()); continue; }
+                    match sets.get(l) { Some(found) => set.extend(found.iter().copied()), None => unknown |= !static_names.contains(l) }
+                }
+            }
+            for t in out.parameters.iter().chain(out.spelled.iter().filter(|t| t.contains('.'))) {
+                match sets.get(&format!("#{t}")) { Some(found) => set.extend(found.iter().copied()), None => unknown = true }
+            }
+            (!unknown).then(|| set.into_iter().collect())
+        }
+        _ => None,
+    };
     let by_variant = !by_lifetime && sum.is_some() && positions.len() > 1 && positions.iter().any(|p| *p != positions[0]);
     if !by_variant && !by_lifetime {
         let all: BTreeSet<Lifetime> = positions.iter().flatten().copied().collect();
@@ -787,14 +820,19 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     let (mut invariant, mut generic_only) = (Vec::new(), Vec::new());
     for (p, out) in named.iter().enumerate() {
         let unique = matches!(f.parameters[p].1, a::Type::Borrow { mutable: true, .. });
-        let interior = !unique && !written_through.is_empty() && matches!(f.parameters[p].1, a::Type::Borrow { .. }) && out.parameters.iter().any(|t| written_through.contains(t));
+        // Behind `&`, a value changed through `&` (`GhostCell`, `Arena`: `INTERIOR`) is a place
+        // as the referent of a `&mut` is: every lifetime and type parameter named below the
+        // reference is invariant (Rust's `UnsafeCell<T>`, invariant in `T`).
+        let cell = !unique && matches!(f.parameters[p].1, a::Type::Borrow { .. }) && interior_in(&f.parameters[p].1, shapes, 0);
+        let interior = !unique && (cell || (!written_through.is_empty() && matches!(f.parameters[p].1, a::Type::Borrow { .. }) && out.parameters.iter().any(|t| written_through.contains(t))));
         if !unique && !interior { continue; }
-        let inside: BTreeSet<&String> = if unique { out.lifetimes.iter().filter(|(_, top)| !*top).map(|(l, _)| l).collect() } else { BTreeSet::new() };
+        let inside: BTreeSet<&String> = if unique || cell { out.lifetimes.iter().filter(|(_, top)| !*top).map(|(l, _)| l).collect() } else { BTreeSet::new() };
         // A type parameter behind the `&mut` (`slot: &mut Holder<T>`) is an invariant position
         // too: a value of `T` given beside it may be written there, so it may carry only what
         // the place's `T` already does (any `T` may be given a reference, LIFETIMES-DESIGN.md
         // §3.2; this is Rust's invariance of `&mut T` in `T`).
-        let generic: BTreeSet<&String> = out.parameters.iter().filter(|t| unique || written_through.contains(*t)).collect();
+        // A brand (`G: Brand`) names no loans: nothing is written at it.
+        let generic: BTreeSet<&String> = out.parameters.iter().filter(|t| unique || (cell && !branded(f, t)) || written_through.contains(*t)).collect();
         if inside.is_empty() && generic.is_empty() { continue; }
         // A parameter tied to one of them through a bound (`u: U` with `U: Conv<T>` beside
         // `slot: &mut Slot<T>`) is one too: `u.conv()` may be written there (review of stage
@@ -871,8 +909,15 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
         set.into_iter().collect()
     }).collect();
+    let places_all = named.iter().map(|out| {
+        let mut each: Vec<BTreeSet<Lifetime>> = Vec::new();
+        for (l, top) in &out.lifetimes { if !*top { each.push(if static_names.contains(l) { BTreeSet::new() } else { sets.get(l).cloned().unwrap_or_default() }); } }
+        for t in out.parameters.iter().filter(|t| !branded(f, t)) { each.push(sets.get(&format!("#{t}")).cloned().unwrap_or_default()); }
+        let first = each.first().cloned().unwrap_or_default();
+        each.iter().skip(1).fold(first, |all, one| all.intersection(one).copied().collect()).into_iter().collect()
+    }).collect();
     let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
-    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, tied })
+    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied })
 }
 
 /// The result's invariance (`Tied`): `None` where no `&mut` of the result points at a value that
@@ -985,6 +1030,32 @@ fn trait_ties(program: &a::Program) -> BTreeMap<String, Ties> {
     out
 }
 /// The type parameters among `generics` a written type names.
+/// Whether a type parameter is a brand (`G: Brand`, `G: Fresh`), which names no loans.
+fn branded(f: &a::Function, t: &str) -> bool {
+    f.generics.iter().zip(&f.bounds).any(|(g, bounds)| g == t && bounds.iter().any(|b| b == "Brand" || b == "Fresh"))
+}
+/// The library types whose value is changed through a `&` to it: a `GhostCell`'s value through
+/// its brand's token, an `Arena`'s elements by `alloc`. (A `Cell` holds only `'static` values; a
+/// `Shared` is changed only by a function given its value `&mut`, `written_through`.)
+const INTERIOR: [&str; 2] = ["GhostCell", "Arena"];
+/// Whether a type holds, at any depth (through references, fields and variants of the
+/// program's types too), a value of an `INTERIOR` type.
+fn interior_in(t: &a::Type, shapes: &Shapes, depth: usize) -> bool {
+    if depth > 16 { return true; }
+    match t {
+        a::Type::Named(name, arguments) => INTERIOR.contains(&name.as_str())
+            || arguments.iter().any(|t| interior_in(t, shapes, depth + 1))
+            || shapes.types.get(name).is_some_and(|shape| match &shape.body {
+                Body::Fields(fields) => fields.iter().any(|(_, t)| interior_in(t, shapes, depth + 1)),
+                Body::Variants(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(|t| interior_in(t, shapes, depth + 1)),
+                Body::Alias(t) => interior_in(t, shapes, depth + 1),
+            }),
+        a::Type::Borrow { inner, .. } | a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => interior_in(inner, shapes, depth + 1),
+        a::Type::Record(fields) => fields.iter().any(|(_, t)| interior_in(t, shapes, depth + 1)),
+        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(|t| interior_in(t, shapes, depth + 1)),
+        a::Type::Unit | a::Type::Lifetime(_) => false,
+    }
+}
 fn generics_in(t: &a::Type, generics: &[String], out: &mut BTreeSet<String>) {
     match t {
         a::Type::Named(name, arguments) => {
@@ -1446,9 +1517,15 @@ pub(super) struct Held {
     pub(super) loans: Vec<u32>,
     pub(super) variants: Option<Vec<Vec<u32>>>,
     pub(super) positions: Option<Vec<Vec<u32>>>,
+    /// Of a reference, what a value read out of its referent carries, where that is known to be
+    /// less than `loans`: the result of a call `-> &'r T` carries at `'r` the loans of every
+    /// argument `'r` names (the `&mut GhostToken<G>` of `borrow_mut`), and its referent only
+    /// those of the lifetimes `T` names. None where not known; a holder given a loan later
+    /// forgets it (each loan stays in `loans`, so this is never more than they are).
+    pub(super) through: Option<Vec<u32>>,
 }
 impl Held {
-    pub(super) fn whole(loans: Vec<u32>) -> Held { Held { loans, variants: None, positions: None } }
+    pub(super) fn whole(loans: Vec<u32>) -> Held { Held { loans, variants: None, positions: None, through: None } }
     /// The loans at the positions listed (each once, as many times as the whole has it).
     pub(super) fn at(&self, named: &[usize]) -> Vec<u32> {
         let Some(positions) = &self.positions else { return self.loans.clone() };

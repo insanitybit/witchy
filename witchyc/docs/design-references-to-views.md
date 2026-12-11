@@ -1,11 +1,11 @@
 # Design: references to views
 
-Status: decided 2026-11-16; step 1 (shared references) built, the rest to follow, each with
-its own adversarial review.
+Status: decided 2026-11-16; steps 1-3 built; the two-level limit lifted 2026-12-11 (below,
+"Any depth").
 
 ## Why
 
-Today a `&` never points at a value that holds a reference (a *view*, such as `Span`,
+Before 2026-11-16 a `&` never pointed at a value that holds a reference (a *view*, such as `Span`,
 `View<T>` or a record with a `&Point` field). That keeps every loan one level deep, and it is
 why the checker is simple. It also blocks:
 
@@ -22,21 +22,19 @@ A reference to a view is allowed, with these meanings:
    every loan the view itself carries for as long as the reference is in use (the reference
    inherits the view's loans, as a copy of the view does today). Reading `(*r).point` through
    it gives a reference that depends on those same loans. Nothing can change through it.
-2. **`&mut v` (unique), step 2.** The view's scalar fields may be written through it (a
-   generator's counters). Its reference fields may not be written at all: they are bound once,
-   as they are today for a local view, so a callee can never store a reference that lives
-   shorter than the caller's view. A whole view is never assigned through a `&mut` reference
-   (that would replace its reference fields), and `memory.exchange` keeps refusing views.
-3. **Still refused.** A view in a Buffer or Vec element (heap cells outlive any loan the
-   checker tracks), a `&` to a reference-to-view (two levels is the limit: the checker tracks a
-   view's loans and one reference over it), a function with a contract over a view.
+2. **`&mut v` (unique), step 2.** Every field may be written through it, the whole view too
+   (`*r = other`, `(*r).point = q`): what is written must be what the place may hold, so
+   a callee can never store a reference that lives shorter than the caller's view (below,
+   "Any depth"). `memory.exchange` keeps refusing views.
+3. **Still refused.** A view in a Buffer or an array, a reference to a reference (`&&T`), a
+   function with a contract over a view.
 
 ## What changes where
 
 - **Layout** (layout.rs): a view gets a stored form like any record; its reference fields are
   addresses. It is still never a Buffer element.
-- **Types** (semantic_types.rs `Borrow`): `&V`/`&mut V` with `V` a view is a type; `&&V`-shaped
-  pointees (a pointee that is itself a reference to a view) stay refused.
+- **Types** (semantic_types.rs `Borrow`): `&V`/`&mut V` with `V` a view is a type, at any depth
+  (`&'a W<'a>` with `W` holding `&'a V<'a>`); a pointee that is itself a reference stays refused.
 - **Checker** (check.rs `borrow`, `inherit`): borrowing a view local takes the local's loan
   and inherits its held loans; reading a reference field through a view reference inherits the
   same.
@@ -46,8 +44,9 @@ A reference to a view is allowed, with these meanings:
 1. Shared references to views, with `Show`/`Format` taking `&Self` again as the first user.
 2. Unique references with frozen reference fields; generators over containers. **Built**
    (the references; generators next): `&mut v` of a shared view takes a unique loan on it
-   and keeps what it borrows; through such a reference only fields that hold no reference
-   are written (`*r = other` and `(*r).point = q` are refused); generic code gets a
+   and keeps what it borrows; through such a reference any field is written, what is written
+   held to what the place may hold (until 2026-12-11 only fields that held no reference
+   were); generic code gets a
    view behind `&mut T` for any `T` not bounded `'static`, and the caller writes there only
    what the place already borrows ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument);
    until 2026-12-09 this was refused where the code was made concrete, and until 2026-12-10
@@ -69,8 +68,8 @@ A reference to a view is allowed, with these meanings:
   found it is `references/view-reference-bad1.refused.wy`.
 - A view addressed this way is laid out in the frame; reference fields are 4-byte cells
   (layout.rs `cells`, emit.rs `memory`).
-- Still refused: a record field that is a reference to a view, a view in a Buffer. (`&mut`
-  to a view came with step 2.)
+- A record field that is a reference to a view came on 2026-12-11 (below); a view in a
+  Buffer is still refused. (`&mut` to a view came with step 2.)
 
 - A loan on a view itself (`&v`, kept apart as path `VIEW_ITSELF` from the references it
   carries) points into this frame, so a
@@ -80,3 +79,33 @@ A reference to a view is allowed, with these meanings:
   return (*r).point` is refused though the point is the caller's (write `return s.point`).
 
 Fixtures: `references/view-reference*.wy`, `view-borrowed-generic*.wy`.
+
+## Any depth (2026-12-11)
+
+A reference may point at a value that holds references, which may itself hold references to
+values that hold references: `&'a W<'a>` where `W<'a>` holds `&'a V<'a>`, a record field
+`Option<&'a Node<'a>>`, an `Arena<Node<'a>>`, `&'a GhostCell<G, Node<'a, G>>`. The checker
+needs no new depth of loans for this: a holder's loans are a flat set, and each rule below
+reads a value through any number of levels as carrying all of them.
+
+- **Reading.** What is read through a reference carries the reference's loans, at every level
+  (`inherit_place`). Read through the result of a call `-> &'r T`, it carries only what the
+  arguments lend at the lifetimes `T` names (`Held::through`), so the `&mut GhostToken` that
+  `borrow_mut` takes is not kept by a node read through it. The callee is held to that: a
+  value returned there may borrow, from what a parameter holds, only at those lifetimes
+  (`returned_referent`, `references/referent-widened.refused.wy`).
+- **Writing.** A write through a reference whose referent holds references
+  (`(*node).next = Some(to)`, `*seen = other`, a value given `&` to a `GhostCell` or an
+  `Arena`, which change through `&`) is a write into every value the reference may reach:
+  the roots of its loans, and the roots of theirs (`write_targets`). Each of them, and every
+  local that holds a loan on one of them, takes on the written value's loans
+  (`write_into`). Where a reached value is what a parameter points at, the written value must
+  borrow only at lifetimes that place already holds (`places_all`: invariance), and never a
+  local of the function.
+- **Disposal.** A value that holds a loan on itself (an arena whose values point at each
+  other) is disposed of only where its disposal cannot follow one of those references
+  (`Types::disposal_follows`), [library-arena.md](library-arena.md#values-that-point-at-each-other).
+
+Fixtures: `references/write-through*.wy`, `references/referent-*.wy`, `node-links/*.wy`,
+`ghost/doubly-linked.wy`, `arena/derived-node.wy`, `arena/ghost-ring.wy`,
+`arena/teardown-reverse.wy`, `arena/discard-reads-element*.refused.wy`.

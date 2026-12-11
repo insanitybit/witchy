@@ -1,5 +1,4 @@
-// Refused: as `invariant-holder-field`, writing a reference to a local of the outer block; the
-// record is refused where it is declared.
+// Refused: as `invariant-holder-field`, writing a reference to a local of the outer block.
 import console
 import vec
 

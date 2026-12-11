@@ -6406,3 +6406,142 @@ a `Console` or a reference to a log, so a printing `discard` cannot be written;
 
 **`Pool<G, T>` was done in D1.** `library/wasm-pool.wy` has §7's branded ids with 32-bit
 generations; D3 changes nothing there.
+
+## References to values that hold references, at any depth, and D3's disposal check (2026-12-11)
+
+**The two-level rule is gone.** A reference may point at a value that holds references, at any
+depth: `&'a W<'a>` where `W<'a>` holds `&'a V<'a>`, a record field `Option<&'a Node<'a>>`, a
+sum that holds a `&` in a record, an anonymous record, a `Vec` or an allocation, a reference to
+a view as a type argument (`Box<&R>`, `same(seen)` with `seen: &Seen`), `Arena<Node<'a>>`,
+`&'a GhostCell<G, Node<'a, G>>`. The refusals that kept loans one level deep are deleted, not
+kept behind a switch: "a reference points at a storable value, not at a value that holds a
+reference", "a record field is no `Option` or `Result` (a sum) that holds a reference",
+"through such a reference only its fields that hold none are changed", and the "pass the
+value itself" refusal of a reference to a view as a type argument. Still refused: a reference
+to a reference (`&&T`, `&mut &T`: "a reference points at a storable value, not at another
+reference"), a reference or a value holding one in an array, a sum holding a `&mut` in a
+record, an allocation of a recursive sum that holds a reference, a `&mut` field reassigned,
+and any reference assigned in a function with a contract.
+
+**No new depth of loans: the loans stay a flat set, read through every level.** The checker
+does not track loans per level (a loan on a loan). A holder's loans are still one set, and
+each rule reads a value as carrying all of them however many levels down it was reached:
+
+- *Reading.* What is read through a reference carries the reference's loans (`inherit_place`),
+  so a node read through `&'r Node<'a>` keeps both `'r`'s and `'a`'s loans. One refinement: what
+  is read through the result of a call `-> &'r T` (not a sum, not a record with several
+  lifetimes) carries only what the arguments lend at the lifetimes `T` names
+  (`Reading::referent`, kept in `Held::through` and forgotten the moment the holder takes on
+  any loan). Without it a node read through `cell.borrow_mut(token)` kept the token lent, and a
+  walk along `GhostCell` links could not take the token again. The callee is held to it
+  (`returned_referent`): a returned reference whose referent holds references may borrow, from
+  what a parameter holds, only at those lifetimes. The first version of this did not check
+  the callee; the review's rerun of the older probe sets found it (`w15`, `c1`, `c3`, `c4`:
+  `fn widen<'r, 'b, 'c>(x: &'r Slot<&'c U64>, y: &'b U64) -> &'r Slot<&'b U64>: return x` let a
+  caller read a closed vector's cell through `'b`). Fixed before anything else;
+  `references/referent-widened.refused.wy`.
+- *Writing.* A write through a reference into a value that holds references (`(*node).next =
+  Some(to)`, `*seen = other`, `link(&mut b, &c)`; and a value given `&` to a `GhostCell` or an
+  `Arena`, which change through `&`) is a write into every value the reference may reach: the
+  roots of its loans, and the roots of theirs, transitively (`write_targets`). Each of those,
+  and every local holding a loan on one (`write_readers`), takes on the written value's loans
+  (`write_into`, `join_held`). So `b.next = Some(&d)` keeps `d` lent while `b`, or anything that
+  read through `b`, is in use. Where a reached value is what a parameter points at, its caller
+  holds it, so the written value must borrow only at lifetimes the place already holds
+  (`Reading::places_all`: the lifetimes and type parameters named under each reference
+  parameter, intersected), and never a local of the function. This is invariance (Rust's
+  `&'a mut T` is invariant in `T`) read as loans. A `GhostCell` or `Arena` behind `&` is
+  invariant in what it holds too (`INTERIOR`), as Rust's `UnsafeCell<T>` is.
+- *A brand names no loans.* `G: Brand` (and `Fresh`) carries an empty set: without that, the
+  invariance of a `GhostCell<G, T>` tied the token's lifetime to `T`'s.
+
+The single-level loan model suffices because a write reaches every value it may land in
+rather than the one it does, and a read takes every loan of what it was read through. That
+over-approximates (below) and never under-approximates where a loan's root is a local or a
+parameter.
+
+**Arena disposal is checked where the arena is disposed of, by flow (dropck).** An arena
+whose values point at each other holds loans on itself (`alloc` takes `&self`, and the value
+given is written into it). At its disposal (the end of `using`, `arena.discard()`, a scope's
+end), those loans are subtracted, and the disposal is allowed only if it can follow no
+reference: `Types::disposal_follows` walks the arena's type and names the first path to a
+`discard` that may read one. A hand-written `discard` in the program (at any depth: a field
+of a derived record, a type argument behind `impl<T: Discard> Discard for Holder<T>`), a
+closure's or generator's disposal, or a type parameter's, may; derived disposal and the
+library's never do. Refused with the path, e.g. "the disposal of `Arena<Holder<Link>>` reaches
+`Arena<Holder<Link>>` to `Holder<Link>` to `Link`, whose `discard` is written by hand"
+(`arena/discard-reads-element*.refused.wy`). Two choices made here:
+
+- *The check is made at the disposal, on the arena's concrete type, not where the type is
+  named.* `Arena<T>` of a `T` whose `discard` reads a reference is fine while nothing in the
+  arena points into it (`teardown-reverse.wy`: eleven values each logging through `&'l Log`
+  outside the arena, disposed of newest first). Rust's `#[may_dangle]` reaches the same
+  verdicts by type; checking by flow accepts the arena whose values point outward and refuses
+  only one that holds loans on itself. Generic code holding such an arena sees `T` and is
+  refused (a type parameter may follow).
+- *The library's disposals are trusted to follow no reference.* `library_discard` lists the
+  `Discard` impls of library files (`Vec`, `GhostCell`, `Arena`...), which dispose of
+  values one by one and never read through a reference they hold. This is the library's
+  promise, not a proof; a library `discard` that reads a reference would need taking off it.
+
+D3's pending fixtures are fixtures now: `arena/derived-node.wy`, `arena/ghost-ring.wy`
+(three `GhostCell` nodes linked in a ring in an arena), `arena/teardown-reverse.wy`,
+`arena/discard-reads-element.refused.wy` and `-generic.refused.wy`, `ghost/doubly-linked.wy`.
+Each runs on Wasm, native and native-checked. The paths `tests/pending/...` in the D2 and D3
+entries above are where they waited.
+
+**Smaller changes.**
+- A recursive record's or sum's properties are settled when it is complete
+  (`settle_properties`); before, `GhostCell<G, Node<G>>` read a half-built `Node` and was
+  thought to hold an owner.
+- `GhostChunks<ChunkHeader<T>>` holds `T` for the loan walks (`token_holds`), so `Arena<T>`
+  carries `T`'s loans.
+- `derive(Discard)` bounds only the type parameters held in owning fields; a brand `G` is no
+  longer required to be `Discard`.
+- A loop's widening of loans is cumulative across passes; without it a write in a loop could
+  join loans on one pass and drop them on the next.
+- A field assignment of a value that holds references no longer lends its loans twice (a
+  `d` assigned into `b.next` stayed lent after `b`'s last use, "root access conflicts with an
+  active call-argument loan").
+- `VIEW_ITSELF` of a `&` parameter is the caller's (`external_origin`), so `return
+  Some(&*made)` of a reference parameter is accepted; of a `&mut` one it is still refused.
+
+**Over-refusals kept** (each sound, each recorded by a probe in the review):
+- A reference to a reference (`&mut &'a T`) is still no type. `&mut Node<'a>` covers what it
+  would be used for.
+- A value read through a local reference carries the loan on the local too, so it cannot
+  outlive the local even where the referent's loans would let it (`let r = &w; let v = (*r).f`
+  keeps `w` lent while `v` is in use).
+- A closure that captures `&u` and writes it through its `&mut` argument is refused at the
+  closure ("the value given for `v` borrows what `self` holds"): a closure's signature has no
+  lifetime tying the two.
+- An arena's scope end is a use of what its values borrow even with derived disposal: closing
+  a vector its values point into before the arena ends is refused.
+- `GhostCell<G, T>` and `Arena<T>` are invariant in `T` even behind `&` where nothing writes.
+
+**The Lean model must follow.** The Lean model of the checker (branch
+`cobrien/ownership-lean`, entry "Move fragment conditions into the checker") assumes the
+two-level rule: no reference to a value that holds references, no sum holding a reference in
+a stored position, no write of a reference-holding value through a reference. It must be
+extended before it covers what the compiler now accepts:
+
+1. `&'a T` and `&'a mut T` where `T` holds references (a view, a sum holding `&`, a record
+   with such a field), at any depth, as parameters, results, locals, record and sum fields,
+   `Vec`/allocation elements and type arguments (`&`-only for type arguments).
+2. A sum that holds `&` references as a record field, an anonymous record's field, an
+   allocation or `Vec` element, and behind a reference.
+3. Writes of a value that holds references into a part of a local (`b.next = Some(&d)`) or
+   through a reference (`(*node).next = Some(to)`, `*seen = other`): every reachable value and
+   every reader joins the written loans; through a parameter the loans must be within
+   `places_all`.
+4. Interior-mutable referents (`GhostCell`, `Arena`) behind `&`: invariant in all inner
+   lifetimes and non-brand type parameters; a value passed to their `&self` methods is a
+   write into them.
+5. The `through` refinement of a call's `-> &'r T` result, with `returned_referent` as the
+   callee-side obligation.
+6. Self-loans at disposal: loans a local holds on itself are released at its disposal when
+   `disposal_follows` finds no path.
+
+Programs that use none of these give the same obligations byte for byte: the fixture
+snapshots against the D3 compiler differ only in the fixtures that use them (and two port
+numbers in net fixtures' logs).

@@ -1,5 +1,6 @@
-// Refused: a place chosen between two through `&mut` is not written a value that borrows
-// more: no union of what each borrows is kept (stage 3's join rule).
+// Refused: a place chosen between two through `&mut` is written a value that borrows `b`: both
+// places take that loan on (stage 3's join rule, read as loans), so `b` is not changed while
+// `sa` is in use.
 import console
 
 type Slot<'a>:

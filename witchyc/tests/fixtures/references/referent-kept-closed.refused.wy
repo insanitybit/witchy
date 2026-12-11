@@ -1,0 +1,24 @@
+// What is read through a result `&'r Slot<&'c U64>` keeps lent what the argument's referent
+// holds: `v` cannot be closed while `q` is in use.
+import console
+import vec
+
+type Slot<T>:
+    x: T
+
+fn keep<'r, 'c>(x: &'r Slot<&'c U64>) -> &'r Slot<&'c U64>:
+    return x
+
+fn shorten<'r, 'c>(x: &'r Slot<&'c U64>) -> &'r Slot<&'r U64>:
+    return x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 40)
+    let s: Slot<&U64> = Slot(&v[0])
+    let kept = keep(&s)
+    let shortened = shorten(&s)
+    let q = (*kept).x
+    let r = (*shortened).x
+    v.close()
+    console.print_int(*q + *r)

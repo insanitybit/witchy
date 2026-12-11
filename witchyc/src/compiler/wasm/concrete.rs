@@ -13,7 +13,10 @@ struct Lower<'a> { types:&'a Types, layouts:Layouts, mapping:HashMap<s::Ty,c::Ty
     tasks:Option<u32>,
     /// The locals of the function being lowered that are indexed in place (`a[i]`): they live
     /// in the frame, so an element is reached at its address instead of chosen among locals.
-    indexed:std::collections::BTreeSet<u32> }
+    indexed:std::collections::BTreeSet<u32>,
+    /// The records and sums being laid out, outermost first, and the layouts taken ahead for
+    /// those of them a reference inside them points back at (`Layouts::reserve_aggregate`).
+    building:Vec<s::Ty>, forward:HashMap<s::Ty,c::Ty> }
 impl Lower<'_> {
     fn ty(&mut self, ty:s::Ty)->Result<c::Ty> {
         self.depth+=1; let concrete=self.shape(ty); self.depth-=1; let concrete=concrete?;
@@ -39,7 +42,15 @@ impl Lower<'_> {
             s::Ty::Console=>c::Ty::Console,s::Ty::Input=>c::Ty::Input,s::Ty::Host(h)=>c::Ty::Host(h),s::Ty::Allocator=>c::Ty::Allocator,
             // A permission token, and a reference to one, are erased: nothing at run time.
             s::Ty::Token(..) | s::Ty::Borrow{pointee:s::Pointee::Token(..),..}=>c::Ty::Unit,
-            s::Ty::Borrow{mutable,pointee}=>{ let t=self.ty(pointee.ty())?;
+            s::Ty::Borrow{mutable,pointee}=>{
+                // A reference back to a record or sum being laid out (`prev: Option<&'a Node<'a>>`
+                // in `Node`): its layout's place is taken now and written when it is known.
+                let target=pointee.ty();
+                if self.building.contains(&target) && !self.mapping.contains_key(&target) {
+                    let reserved=match target { s::Ty::Sum(_)=>self.layouts.reserve_sum()?, _=>self.layouts.reserve_aggregate()? };
+                    self.forward.insert(target,reserved); self.mapping.insert(target,reserved);
+                }
+                let t=self.ty(target)?;
                 c::Ty::Borrow{mutable,pointee:Pointee::from_ty(t).ok_or_else(|| error("unsupported concrete borrow pointee"))?} },
             s::Ty::Slice(i)=>{ let element=self.ty(self.types.slice_element(i))?; self.layouts.slice(element)? },
             s::Ty::Pointer(_, _)=>c::Ty::Unsigned(crate::compiler::scalar::Scalar::U32),
@@ -51,10 +62,17 @@ impl Lower<'_> {
                 // A unit field is refused; an erased token's field is unit too, and is kept
                 // (layout.rs `aggregate`).
                 if fields.iter().any(|f| f.ty==s::Ty::Unit) { return Err(error("unit or duplicate aggregate field")); }
-                let fields=fields.into_iter().map(|f| Ok((f.name,self.ty(f.ty)?))).collect::<Result<Vec<_>>>()?;
-                self.layouts.aggregate(kind,fields)? },
+                self.building.push(ty);
+                let fields=fields.into_iter().map(|f| Ok((f.name,self.ty(f.ty)?))).collect::<Result<Vec<_>>>();
+                self.building.pop();
+                let into=self.forward.remove(&ty).map(|t| match t { c::Ty::Aggregate(i)=>i, _=>unreachable!() });
+                self.layouts.aggregate_into(kind,fields?,into)? },
             s::Ty::Sum(_)=>{ let sum=self.types.sum(ty).expect("semantic sum"); let arms=sum.arms.clone(); let names=sum.names.clone(); let name=self.types.type_name(ty)?;
-                let arms=arms.into_iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>()?; self.layouts.sum_layout(name,arms,names)? },
+                self.building.push(ty);
+                let arms=arms.into_iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>();
+                self.building.pop();
+                let into=self.forward.remove(&ty).map(|t| match t { c::Ty::Sum(i)=>i, _=>unreachable!() });
+                self.layouts.sum_layout_into(name,arms?,names,into)? },
         };
         // An erased token is unit: what unit is (copied, dropped freely) does not change.
         let erased = matches!(ty, s::Ty::Token(..) | s::Ty::Borrow{pointee:s::Pointee::Token(..),..});
@@ -377,7 +395,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
         let backtrace = interpolation_backtrace_name(definition, &name);
         (name, backtrace)
     }).unzip();
-    let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&plan.types);
+    let mut lower=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default(),building:vec![],forward:HashMap::new()};lower.layouts.initialize(&plan.types);
     // A library may name `Console<Read>` in functions the program never reaches: the module
     // imports the input function only when an emitted function holds the grant or a reference to it.
     let input=plan.instances.iter().any(|i|i.function.locals.iter().any(|l|matches!(l.ty,s::Ty::Input|s::Ty::Borrow{pointee:s::Pointee::Input,..})));
@@ -432,7 +450,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     // count here, since one indexed in place lives in the frame and only lowering says which:
     // the count never refuses what lowering would accept. Laid out apart, so nothing about these
     // bodies reaches the module (an Allocation one names must not make it import the allocator).
-    let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};
+    let mut probe=Lower{types:&plan.types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default(),building:vec![],forward:HashMap::new()};
     for i in &plan.unreached {
         let name=i.function.name.split('#').next().unwrap_or("").split('@').next().unwrap_or("").to_string();
         let at=i.function.locals.iter().find_map(|l| l.span).or(Some(i.function.span).filter(|span| *span!=(0,0))).map(|(s,e)| s..e).unwrap_or(0..0);
@@ -518,7 +536,7 @@ fn granted_by_main(types:&Types, params:&[s::Ty], holders:&[(String,std::ops::Ra
 pub(super) fn test_layouts(source:&str, requests:&[crate::ast::Type])->Result<(Layouts,Vec<c::Ty>)> {
     let syntax=crate::compiler::parse(source)?; let mut types=Types::new(&syntax)?;
     let ids=requests.iter().map(|t|types.ty(t)).collect::<Result<Vec<_>>>()?;
-    let mut lower=Lower{types:&types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default()};lower.layouts.initialize(&types);
+    let mut lower=Lower{types:&types,layouts:Layouts::default(),mapping:HashMap::new(),pointee_layouts:HashMap::new(),waiting:vec![],depth:0,tasks:None,indexed:Default::default(),building:vec![],forward:HashMap::new()};lower.layouts.initialize(&types);
     for entry in &types.order {
         match *entry {
             LayoutEntry::Value(t) => { lower.ty(t)?; }

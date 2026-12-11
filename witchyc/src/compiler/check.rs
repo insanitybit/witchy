@@ -433,6 +433,10 @@ struct Checker<'a> {
     split: Option<(std::ops::Range<usize>, FunctionId, Held)>,
     /// A `let` bound to such a call, before the statement ends: the local, and what it holds.
     pending_parts: Option<(u32, Held)>,
+    /// A call's result that is a reference, with what a value read out of its referent carries
+    /// (`Held::through`), for the `let` binding it; then that binding's local.
+    reread: Option<(std::ops::Range<usize>, Vec<u32>)>,
+    pending_through: Option<(u32, Vec<u32>)>,
     /// The value just checked, where it is written, when it is of a type with several lifetime
     /// parameters and what it carries at each is known (a record built here, a holder read
     /// whole, a call whose signature reads the result's lifetimes apart): its loans, position
@@ -461,6 +465,10 @@ struct Checker<'a> {
     /// Checking the `discard` a scope's end makes: it is the language's call, so the file
     /// need not import where `discard` is declared.
     dropping: bool,
+    /// The local whose disposal is being checked (a scope's end, `using`'s exit, `x.discard()`):
+    /// what it holds on itself (an arena's elements that point at each other) does not keep it
+    /// lent from its own disposal, where that disposal follows no reference (`access`).
+    disposing: Option<u32>,
     /// Owning values borrowed with no name, each in a hidden local: disposed of where the
     /// statement that made them ends.
     temporaries: Vec<String>,

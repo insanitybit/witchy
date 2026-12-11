@@ -10,9 +10,6 @@ fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic { Dia
 /// No type is `&&T`: said where a generic body is made for a type argument that is a reference,
 /// and shown at the call that gave it (instances.rs).
 pub(super) const REFERENCE_TO_REFERENCE: &str = "generic code reached from here lends a value of its type parameter (`&T`, `&mut T`, a method that takes `&self`; a `gen fn` lends each parameter it keeps to its steps), and the type given for that parameter is itself a reference, which nothing points at: give a record that holds the reference";
-/// A sum that holds a reference lives in a local and nothing points at it: said where a generic
-/// body that lends its value is made for one, and shown at the call (instances.rs).
-pub(super) const REFERENCE_TO_SUM: &str = "generic code reached from here lends a value of its type parameter (`&T`, `&mut T`, a method that takes `&self`), and the type given for that parameter is a sum that holds a reference (`Option<&T>`, `Result<Span, E>`), which nothing points at: `match` on it and pass what it holds";
 pub(super) const NOT_BORROWED: &str = "this type argument does not live long enough: it is a reference, or a value that holds one (a view such as `Span`, a generator over a borrowed container, a closure that captured a reference), and the type parameter is bounded `'static`, so the generic code may keep its value for as long as the program runs: give a value that borrows nothing";
 /// `message`, saying which type: these refusals have no place in the source of their own.
 /// Edits from one name to another.
@@ -128,6 +125,9 @@ pub(super) struct Types {
     /// The types with an `impl Discard` written by hand in the program's own files: a value
     /// of one is not ended by doing nothing, whatever it holds (see `properties`).
     pub own_discard: BTreeSet<String>,
+    /// Of those, the ones in the standard library's files: each disposes of what it holds value
+    /// by value and follows no reference (`disposal_follows`).
+    library_discard: BTreeSet<String>,
     /// The records `gen fn`s became (parser/generator.rs).
     pub generators: BTreeSet<String>,
     pub order: Vec<LayoutEntry>,
@@ -266,6 +266,7 @@ impl Types {
                 // A part of a type parameter bounded by a call-once trait has that trait's `discard`.
                 && !i.bounds.iter().flatten().any(|bound| super::methods::once_bound(bound)) && !reaches_other(&i.target);
             if !plain { types.own_discard.insert(i.target.clone()); }
+            if !plain && program.packages.get(i.module as usize).is_some_and(|(_, library)| *library) { types.library_discard.insert(i.target.clone()); }
         }
         // Borrowed UTF-8 exists in every program: a literal is one.
         types.str_borrow();
@@ -675,15 +676,13 @@ impl Types {
             T::Unique(inner) if matches!(**inner, T::Str) => Err(error("str may only be borrowed as &str")),
             T::Str => Err(error("str is dynamically sized and is used behind a shared reference: &str")),
             T::Slice(_) => Err(error("a slice `[T]` is used behind a reference: `&[T]`")),
+            // A reference to a value that holds references (a view, a sum, a record of them) keeps
+            // that value's loans while in use; its own lifetime and what the value borrows are
+            // told apart by the checker (docs/wasm-references.md, "References to values that
+            // hold references").
             T::Shared(inner) => { let inner=self.materialize(inner,params)?;
-                // A shared reference to a shared view keeps the view's loans while in use
-                // (docs/design-references-to-views.md, step 1).
-                if self.lends(inner) && !self.view(inner) { return Err(error("a reference points at a storable value, not at a value that holds a reference")); }
                 Ok(Ty::Borrow{mutable:false,pointee:super::logical_body::Pointee::from_ty(inner).ok_or_else(||error("a reference points at a storable value, not at another reference"))?}) },
             T::Unique(inner) => { let inner=self.materialize(inner,params)?;
-                // `&mut` to a shared view: its scalar fields may change, never its references
-                // (docs/design-references-to-views.md, step 2; check.rs refuses those writes).
-                if self.lends(inner) && !self.view(inner) { return Err(error("a reference points at a storable value, not at a value that holds a reference")); }
                 if matches!(inner,Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)) && inner!=Ty::Host(super::host::Host::Task) { return Err(error("mutable Console/Allocator/Dir/File references are unsupported")); }
                 Ok(Ty::Borrow{mutable:true,pointee:super::logical_body::Pointee::from_ty(inner).ok_or_else(||error("a reference points at a storable value, not at another reference"))?}) }
             T::Union(variants) => { let variants=variants.iter().map(|(n,t)| Ok((n.clone(),self.materialize(t,params)?))).collect::<Result<Vec<_>>>()?; self.union(variants) },
@@ -695,11 +694,6 @@ impl Types {
         fields.sort_by(|a,b| a.0.cmp(&b.0));
         if fields.is_empty() || fields.len()>32 { return Err(error(format!("aggregate shape limit: a record has 1 to 32 fields, and this one has {}", fields.len()))); }
         if let Some(w) = fields.windows(2).find(|w| w[0].0==w[1].0) { return Err(error(format!("duplicate aggregate field: `{}` is given twice", w[0].0))); }
-        // A `&` reference, or a record that holds one, makes this record a view too; a reference
-        // to a view stays a local's (docs/design-references-to-views.md).
-        if fields.iter().any(|(_,t)| matches!(t, Ty::Borrow{pointee,..} if self.lends(pointee.ty()))) {
-            return Err(error("a reference points at a storable value, not at a value that holds a reference: a record field cannot hold a reference to a view"));
-        }
         // A tuple may hold a token itself (what `memory.into_parts` gives): it lives in locals.
         // A tuple may hold a `&mut` as a record field does, as the one holder of its loan: the
         // two parts `split_at_mut` gives are in one.
@@ -855,7 +849,7 @@ impl Types {
     /// bounded `'static`, `may_borrow`): the same walk, stopping at the first found. Asked of
     /// every signature's result (`check/lifetimes.rs`).
     pub(super) fn mentions_lending_parameter(&self, t: Ty) -> bool {
-        match t { Ty::Param { .. } => return self.may_borrow(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Borrow { .. } => {}, _ => return false }
+        match t { Ty::Param { .. } => return self.may_borrow(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..) | Ty::Borrow { .. } => {}, _ => return false }
         let mut pending = vec![t];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -866,6 +860,7 @@ impl Types {
                 Ty::Sum(i) => { let sum = &self.sums[i as usize]; pending.extend(sum.arms.iter().copied()); if let Some((_, args)) = &sum.origin { pending.extend(args.iter().copied()); } }
                 Ty::Aggregate(i) => { let record = &self.aggregates[i as usize]; pending.extend(record.fields.iter().map(|f| f.ty)); if let Some((_, args)) = &record.origin { pending.extend(args.iter().copied()); } }
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                 Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
                 _ => {}
             }
@@ -892,6 +887,7 @@ impl Types {
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                 _ => {}
             }
         }
@@ -950,6 +946,72 @@ impl Types {
     /// none behind a reference to a value that holds one (`Vec<&T>` and `Slot<Span>` do;
     /// `&mut Slot<&T>` and a record holding one do not, nor a `&mut` at all). A value written
     /// into such a value through `&mut` is in it, and nowhere else (stage 5's join).
+    /// Whether disposing of a value of this type may follow a reference it holds: the path from
+    /// the type to the first disposal written by hand (in the program's own files, `own_discard`)
+    /// of a type that holds a reference, or to a type parameter's (generic code cannot see it),
+    /// a closure's or a `gen fn`'s (which read what their captures borrow). None where every
+    /// disposal on the way is derived or the library's, which dispose field by field and value
+    /// by value and never follow a reference (OWNERSHIP-DESIGN §7).
+    pub fn disposal_follows(&self, t: Ty) -> Option<Vec<String>> {
+        let mut seen = Vec::new();
+        self.disposal_path(t, &mut seen, 0)
+    }
+    fn disposal_path(&self, t: Ty, seen: &mut Vec<Ty>, depth: usize) -> Option<Vec<String>> {
+        if depth > 32 { return Some(vec!["a type nested too deep to follow".into()]); }
+        if seen.contains(&t) || !self.lends(t) { return None; }
+        seen.push(t);
+        let name = || self.type_name(t).unwrap_or_else(|_| self.nominal(t).map(str::to_string).unwrap_or_else(|| "a value".into()));
+        let deeper = |parts: Vec<(Option<String>, Ty)>, seen: &mut Vec<Ty>| parts.into_iter().find_map(|(label, part)| self.disposal_path(part, seen, depth + 1).map(|mut rest| {
+            if let (Some(label), Some(first)) = (label, rest.first_mut()) { *first = format!("{label}: {first}"); }
+            rest
+        }));
+        match t {
+            // A reference is not disposed of through: what it points at is someone else's.
+            Ty::Borrow { .. } => None,
+            Ty::Param { .. } => Some(vec![self.type_name(t).unwrap_or_else(|_| "a type parameter".into())]),
+            Ty::Aggregate(i) => {
+                let record = &self.aggregates[i as usize];
+                let own = (self.discards_itself(t) && !self.nominal(t).is_some_and(|n| self.library_discard.contains(n))) || self.nominal(t).is_some_and(|n| n.starts_with("Closure#") || self.generators.contains(n));
+                // A library type's fields are its own business: named by type alone.
+                let library = self.nominal(t).is_some_and(|n| self.library_discard.contains(n));
+                let mut parts: Vec<(Option<String>, Ty)> = record.fields.iter().map(|f| ((!library).then(|| f.name.clone()), f.ty)).collect();
+                if let Some((_, args)) = &record.origin { parts.extend(args.iter().map(|a| (None, *a))); }
+                let below = deeper(parts, seen);
+                match (own, below) {
+                    (true, Some(rest)) => Some(std::iter::once(name()).chain(rest).collect()),
+                    (true, None) => Some(vec![name()]),
+                    (false, Some(rest)) => Some(std::iter::once(name()).chain(rest).collect()),
+                    (false, None) => None,
+                }
+            }
+            Ty::Sum(i) => {
+                let sum = &self.sums[i as usize];
+                let own = self.discards_itself(t) && !self.nominal(t).is_some_and(|n| self.library_discard.contains(n));
+                let mut parts: Vec<(Option<String>, Ty)> = sum.names.iter().cloned().map(Some).zip(sum.arms.iter().copied()).collect();
+                if let Some((_, args)) = &sum.origin { parts.extend(args.iter().map(|a| (None, *a))); }
+                match (own, deeper(parts, seen)) {
+                    (_, Some(rest)) => Some(std::iter::once(name()).chain(rest).collect()),
+                    (true, None) => Some(vec![name()]),
+                    (false, None) => None,
+                }
+            }
+            Ty::OwnedBox(i) | Ty::Allocation(i) => self.disposal_path(self.element_layouts[i as usize].element, seen, depth + 1),
+            Ty::Token(_, i) => self.token_holds(i).into_iter().find_map(|e| self.disposal_path(e, seen, depth + 1)),
+            _ => None,
+        }
+    }
+    /// What the memory a permission token stands for holds: its element, and where that is a
+    /// record (an arena chunk's header), what each raw pointer field of it points at (the
+    /// chunk's slots). A token is the one owner of that memory, so its values are held as an
+    /// allocation's are.
+    fn token_holds(&self, i: u32) -> Vec<Ty> {
+        let element = self.element_layouts[i as usize].element;
+        let mut out = vec![element];
+        if let Ty::Aggregate(a) = element {
+            for field in &self.aggregates[a as usize].fields { if let Ty::Pointer(_, p) = field.ty { out.push(self.element_layouts[p as usize].element); } }
+        }
+        out
+    }
     pub fn holds_loans_itself(&self, t: Ty) -> bool {
         let _loan_time = super::loan_time::span();
         let mut pending = vec![t];
@@ -963,13 +1025,14 @@ impl Types {
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                 Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                 _ => {}
             }
         }
         true
     }
     pub fn lends_unique(&self, t: Ty) -> bool {
-        match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..) => {}, _ => return false }
         if let Some(answer) = self.recalled(t, Walk::Unique) { return answer; }
         let _loan_time = super::loan_time::span();
         let mut pending = vec![t];
@@ -985,6 +1048,7 @@ impl Types {
                     Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
                     Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
                     Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                    Ty::Token(_, i) => pending.extend(self.token_holds(i)),
                     _ => {}
                 }
             }
@@ -1034,11 +1098,6 @@ impl Types {
     /// of a type parameter counts only where it is held as a view (`borrowed`): what an
     /// instance gives any other is admitted where the instance is made.
     pub fn lends(&self, t: Ty) -> bool { self.lends_by(t, false) }
-    /// What a reference points at holds references: a view, or a slice of them (`&[Span]`). A
-    /// record field holds no such reference (`record`, `reference_storage`).
-    pub fn pointee_lends(&self, t: Ty) -> bool {
-        match t { Ty::Slice(id) => self.lends(self.slice_element(id)), t => self.lends(t) }
-    }
     /// Whether a value of this type may carry loans in generic code: `lends`, or it is or holds
     /// a value of a type parameter not bounded `'static`, which may be given a reference
     /// (LIFETIMES-DESIGN.md §3.2). The loan flow follows such a value as it follows a view's.
@@ -1046,7 +1105,7 @@ impl Types {
     fn lends_by(&self, t: Ty, generic: bool) -> bool {
         let parameter = |t: Ty| if generic { self.lending_parameter(t) } else { self.borrowed_parameter(t) };
         // Most types asked about are numbers: answered without the walk's two allocations.
-        match t { Ty::Borrow { .. } => return true, Ty::Param { .. } => return parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        match t { Ty::Borrow { .. } => return true, Ty::Param { .. } => return parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..) => {}, _ => return false }
         let question = if generic { Walk::Carries } else { Walk::Lends };
         if let Some(answer) = self.recalled(t, question) { return answer; }
         let _loan_time = super::loan_time::span();
@@ -1069,6 +1128,12 @@ impl Types {
                     // the generic body was given (it makes a `T` of nothing else, §4.6), whose loans the
                     // caller holds to the signature: the body need not follow them into its own
                     // containers. A concrete element that holds a reference is followed.
+                    // The memory a permission token stands for holds its values (an arena's
+                    // `GhostChunks` holds every element): followed as an allocation's are.
+                    Ty::Token(_, i) => for element in self.token_holds(i) {
+                        if !generic || self.lends(element) { pending.push(element); }
+                        else if !match element { Ty::Aggregate(_) | Ty::Sum(_) => self.recalled(element, Walk::Lends) == Some(false), _ => true } { settled = false; }
+                    },
                     Ty::OwnedBox(i) | Ty::Allocation(i) => {
                         let element = self.element_layouts[i as usize].element;
                         if !generic || self.lends(element) { pending.push(element); }
@@ -1108,19 +1173,17 @@ impl Types {
         let found = self.sites.partition_point(|(_, made, _)| made[kind] <= index);
         self.sites.get(found).filter(|(from, ..)| from[kind] <= index).map(|(.., (start, end))| *start..*end)
     }
-    fn reference_storage(&self, [elements, aggregates, sums]: [usize; 3]) -> Result<()> {
+    fn reference_storage(&self, [elements, aggregates, _]: [usize; 3]) -> Result<()> {
         // A named view may hold shared references or nested views. Sums carrying
         // references live in locals, where matching them preserves loan origins.
-        let pointee = |t: &Ty| matches!(t, Ty::Borrow { pointee, .. } if self.pointee_lends(pointee.ty()));
-        let invalid_field = |t: &Ty| (matches!(t, Ty::Sum(_)) && self.lends(*t)) || pointee(t);
-        if self.element_layouts.iter().skip(elements).any(|b| self.lends_unique(b.element) || (matches!(b.element, Ty::Sum(_)) && self.lends(b.element))) {
-            return Err(error("stored values cannot contain references, including inside nested sums: a Vec, a box or an allocation stores `&` references and records that hold them, not a `&mut` reference or a sum that holds a reference"));
+        let invalid_field = |t: &Ty| matches!(t, Ty::Sum(_)) && self.lends_unique(*t);
+        if self.element_layouts.iter().skip(elements).any(|b| self.lends_unique(b.element)) {
+            return Err(error("stored values cannot contain references, including inside nested sums: a Vec, a box or an allocation stores `&` references and values that hold them, not a `&mut` reference or a value that holds one"));
         }
         if self.aggregates.iter().skip(aggregates).any(|a| !matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| self.lends(f.ty))) {
             return Err(error("stored values cannot contain references, including inside nested sums: an array or a tuple holds no reference yet (a Vec or a record does)"));
         }
-        if self.aggregates.iter().skip(aggregates).any(|a| matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| invalid_field(&f.ty)))
-            || self.sums.iter().skip(sums).any(|s| s.arms.iter().any(pointee)) {
+        if self.aggregates.iter().skip(aggregates).any(|a| matches!(a.kind, Kind::Record(_)) && a.fields.iter().any(|f| invalid_field(&f.ty))) {
             return Err(error("stored values cannot contain references, including inside nested sums"));
         }
         for (index, a) in self.aggregates.iter().enumerate().skip(aggregates) {
@@ -1325,11 +1388,8 @@ impl Types {
     fn borrowed_argument(&self, ty: Ty, any: bool) -> Result<()> {
         if self.lends_unique(ty) { return Err(error("a `&mut` reference, or a value that holds one, is not a type argument: a type parameter takes `&` references and values that hold them")); }
         match ty {
-            Ty::Borrow { pointee, .. } if self.lends(pointee.ty()) => return Err(error("a reference to a value that holds a reference is not a type argument: pass the value itself")),
             Ty::Borrow { .. } => return Ok(()),
-            // A sum that holds one is passed, returned and wrapped as a view is. Nothing points
-            // at it and no record holds it: a body that does either is refused where it is made
-            // concrete for the sum (`REFERENCE_TO_SUM`, `storable`).
+            // A sum that holds one is passed, returned, pointed at and stored as a view is.
             Ty::Aggregate(_) | Ty::Param { .. } | Ty::Sum(_) => {}
             _ => return Err(error("this type holds a reference and is not a type argument: pass what it holds")),
         }
@@ -1385,9 +1445,6 @@ impl Types {
             return Err(error("a permission token (`PointsTo<T>`, `PointsToRange<T>`, `AllocationToken<T>`, `GhostPool<T>`, `GhostChunks<H>`) is never stored in memory or a generic function's type: it lives in locals, tuples, sums such as `Option` and record fields")); }
         if matches!(ty,Ty::Slice(_)) {
             return Err(error("a slice `[T]` has no size of its own: it is stored behind `&`")); }
-        // A sum that holds a reference: also what generic code given one would keep in a record.
-        if matches!(ty,Ty::Sum(_)) && self.lends(ty) {
-            return Err(error("a sum that holds a reference (`Option<&T>`, `Result<Span, E>`) lives in a local: no record, tuple or Vec holds one, in generic code given one as a type argument too; `match` on it and keep what it holds")); }
         // A `&mut`, or a value that holds one, is a type argument of no container: generic code
         // may copy a value of its type parameter, and a second holder would break the one loan.
         if self.lends_unique(ty) {
@@ -1433,16 +1490,11 @@ impl Types {
             properties:Properties{copy:false,implicit_discard:false}, building:true, recursive:false }); self.walked_grow();
         self.instances.push((id,args.to_vec(),ty));
         let fields=self.definitions[id].fields.clone().into_iter().map(|(name,t)| Ok(Field { name, ty:self.materialize(&t,args)? })).collect::<Result<Vec<_>>>()?;
-        // A record holds references to values that hold none: a reference to a view (`&'a
-        // Seen<'b>`, `&'a mut Vec<&'b T>`) is a local's or a parameter's, so loans stay at most
-        // two levels deep (docs/design-references-to-views.md). Stage 5 leaves this as it was.
-        if fields.iter().any(|f| matches!(f.ty, Ty::Borrow{pointee,..} if self.pointee_lends(pointee.ty()))) {
-            return Err(error("a reference points at a storable value, not at a value that holds a reference: a record field cannot hold a reference to a view"));
-        }
-        // A sum that holds a reference lives in a local, where matching it keeps its loans:
-        // said here, where the type is written, for a type parameter too.
-        if fields.iter().any(|f| matches!(f.ty, Ty::Sum(_)) && self.lends(f.ty)) {
-            return Err(error("a record field is no `Option` or `Result` (a sum) that holds a reference: stored values cannot contain references, including inside nested sums"));
+        // A record field may be a reference to a value that holds references (`&'a Node<'a>`,
+        // `&'a mut Vec<&'b T>`) or a sum that holds `&` references (`Option<&'a Node<'a>>`). A sum
+        // that holds a `&mut` is not stored: the record would be a second holder of its loan.
+        if fields.iter().any(|f| matches!(f.ty, Ty::Sum(_)) && self.lends_unique(f.ty)) {
+            return Err(error("a record field is no `Option` or `Result` (a sum) that holds a `&mut` reference: a `&mut` field is held by its record directly"));
         }
         let recursive=self.aggregates[found].recursive;
         if recursive && fields.iter().any(|f| self.holds_inline(f.ty,ty,0)) { return Err(error(ITSELF)); }
@@ -1454,6 +1506,7 @@ impl Types {
         let properties=self.combine(fields.iter().map(|f|f.ty));
         let properties=if self.definitions[id].unique { Properties{copy:false,..properties} } else { properties };
         let record=&mut self.aggregates[found]; record.fields=fields; record.properties=properties; record.building=false;
+        if recursive { self.settle_properties(); }
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     pub fn has_record(&self,name:&str)->bool { self.names.contains_key(name) }
@@ -1571,7 +1624,37 @@ impl Types {
         let properties=if recursive { Properties{copy:false,implicit_discard:false} } else { self.combine(arms.iter().copied()) };
         let concrete=concrete&&arms.iter().all(|t|self.concrete(*t));
         let sum=&mut self.sums[found]; sum.arms=arms; sum.properties=properties; sum.concrete=concrete; sum.building=false;
+        if recursive { self.settle_properties(); }
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
+    }
+    /// A type that names itself (`Node<'a>` through `&'a GhostCell<G, Node<'a, G>>`) was named
+    /// while it was being built, so a type made meanwhile (`GhostCell<G, Node<'a, G>>`) read its
+    /// properties before it had any. Once no type is being built, each is read again from what it
+    /// holds, until none changes.
+    fn settle_properties(&mut self) {
+        if self.aggregates.iter().any(|a| a.building) || self.sums.iter().any(|s| s.building) { return; }
+        loop {
+            let mut changed=false;
+            for i in 0..self.aggregates.len() {
+                let a=&self.aggregates[i];
+                let properties=match (&a.kind,&a.origin) {
+                    (Kind::Array(element,_),_)=>self.properties(*element),
+                    (Kind::Record(_),origin)=>{
+                        let p=self.combine(a.fields.iter().map(|f|f.ty));
+                        if origin.as_ref().is_some_and(|(id,_)| self.definitions[*id].unique) { Properties{copy:false,..p} } else { p }
+                    }
+                };
+                if self.aggregates[i].fields.is_empty() { continue; }
+                if properties!=self.aggregates[i].properties { self.aggregates[i].properties=properties; changed=true; }
+            }
+            for i in 0..self.sums.len() {
+                let s=&self.sums[i];
+                if s.recursive || s.arms.is_empty() { continue; }
+                let properties=self.combine(s.arms.iter().copied());
+                if properties!=self.sums[i].properties { self.sums[i].properties=properties; changed=true; }
+            }
+            if !changed { break; }
+        }
     }
     /// Whether a value of type `t` holds a `target` directly, not behind an allocation.
     fn holds_inline(&self,t:Ty,target:Ty,depth:usize)->bool { t==target || depth<32 && match t {
@@ -1893,8 +1976,6 @@ impl Types {
             Ty::Borrow{mutable,pointee}=>{let t=self.sub_inner(pointee.ty(),owner,args,depth+1,visits)?;
                 // A reference to `()` refers to nothing, and is nothing.
                 if t==Ty::Unit{return Ok(Ty::Unit);}
-                // Nothing points at a sum that holds a reference, as where a type is written.
-                if matches!(t,Ty::Sum(_))&&self.lends(t){return Err(error(REFERENCE_TO_SUM));}
                 // Nothing points at a reference: no type is `&&T`.
                 Ty::Borrow{mutable,pointee:super::logical_body::Pointee::from_ty(t).ok_or_else(||error(REFERENCE_TO_REFERENCE))?}},
             _=>t })
@@ -1904,9 +1985,7 @@ impl Types {
         if needed.iter().enumerate().any(|(i,n)|*n&&args[i].is_none()){return Ok(None);}
         // Unused entries retain THEIR real symbolic identity, never a physical stand-in.
         let args=args.iter().enumerate().map(|(i,t)|t.unwrap_or(Ty::Param{owner,index:i as u32})).collect::<Vec<_>>();
-        // A reference to a sum that holds one is refused where the call's types are made
-        // (`substitute`), after each type argument was asked for its kind, which says more.
-        match self.substitute(t,owner,&args) { Err(refusal) if refusal.message==REFERENCE_TO_SUM=>Ok(None), other=>other.map(Some) }
+        self.substitute(t,owner,&args).map(Some)
     }
     /// Whether a type written in `owner`'s signature names any of its `count` type parameters:
     /// one that names none has nothing for an argument to settle.

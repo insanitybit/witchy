@@ -1,0 +1,33 @@
+// A write through `&mut` of a reference to a value that holds references: `b` takes on what
+// `link` writes into it, and reading through both levels gives the linked node.
+import console
+
+type Node<'a>:
+    n: U64
+    next: Option<&'a Node<'a>>
+
+fn link<'a>(node: &mut Node<'a>, to: &'a Node<'a>):
+    (*node).next = Some(to)
+
+fn after(node: Node) -> U64:
+    match node.next:
+        Some(t):
+            return t.n
+        None:
+            return 0
+
+fn main(console: Console<Write>):
+    let c = Node(3, None)
+    let mut b = Node(2, None)
+    link(&mut b, &c)
+    let a = Node(1, Some(&b))
+    match a.next:
+        Some(t):
+            console.print_int(after(*t))
+        None:
+            return
+    let mut d = Node(4, None)
+    b.next = Some(&d)
+    console.print_int(after(b))
+    d.n = 5
+    console.print_int(d.n)

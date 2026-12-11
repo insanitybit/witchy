@@ -78,20 +78,42 @@ been taken off, which is the proof that each allocation was given back once.
 
 ## What it does not do yet
 
-- **Values that hold references.** `alloc` gives `&'a mut T`, and a reference to a
-  value that holds a reference is not a type yet (record and sum fields hold at most
-  one level of loans, [references to views](design-references-to-views.md)). So
-  `Arena<T>` is used with `T` that holds no reference: a node holding
-  `&'a Node`, or `Option<&'a Node>`, is refused where `alloc` is called. The pending
-  fixtures `tests/pending/arena/derived-node.wy` and
-  `tests/pending/ghost/doubly-linked.wy` wait for that.
-- **A `discard` that reads a reference into the arena.** Disposing of the values one
-  by one is safe only while no value's `discard` reads another value through a
-  reference. With no value holding a reference this cannot happen, so the check
-  OWNERSHIP-DESIGN §7 describes (naming the path to the `discard` that reads) has
-  nothing to refuse yet; it comes with the item above
-  (`tests/pending/arena/discard-reads-element*.refused.wy`).
-- **A `discard` that prints.** A capability is never held in a container or a type
-  argument, so a value in an arena cannot hold a `Console`.
-  `tests/pending/arena/teardown-reverse.wy` waits for values that can hold a
-  reference to a log.
+- **A `discard` that holds a capability.** A capability is never held in a container or a
+  type argument, so a value in an arena cannot hold a `Console`. It may hold a reference
+  to a log outside the arena and write there (`arena/teardown-reverse.wy`).
+- **Disposal through generic code.** Generic code that holds an `Arena<T>` whose values
+  point into it cannot see `T`'s disposal, so it is refused there (below); the check on the
+  concrete type is made where the arena is disposed of, not where `Arena<Holder<Link>>` is
+  named.
+
+## Values that point at each other
+
+The values in an arena may hold references, to each other too: `alloc` gives `&'a mut T`,
+and `Node<'a>` may hold `Option<&'a Node<'a>>` (`arena/derived-node.wy`). The arena holds
+what its values borrow: the memory its `GhostChunks` stands for holds them, as an
+allocation holds its element. `alloc` takes the arena `&`, and an `Arena` is changed
+through `&` (`INTERIOR` in `check/lifetimes.rs`), so `alloc`'s `value` is written into the
+arena: the arena takes on what the value borrows, and a value that points at another of
+the arena's values makes the arena hold a loan on itself. Cycles go through `GhostCell`s:
+the arena holds `GhostCell<G, Node<'a, G>>` and each node's link is set through the brand's
+token after both ends are made (`arena/ghost-ring.wy`).
+
+**Disposal.** The arena disposes of its values one by one, newest first, so a disposal that
+follows a reference into the arena could read a value already disposed of. Where the arena
+holds a loan on itself, its disposal (the end of `using`, `arena.discard()`) is checked
+transitively over what `T`'s disposal runs (`Types::disposal_follows`):
+
+- a `discard` written by hand in the program, at any depth: inside a record whose own
+  disposal is derived, or reached through a type parameter's `Discard` bound
+  (`impl<T: Discard> Discard for Holder<T>` calling `T`'s), followed on the concrete type;
+- a closure's or a generator's disposal, which reads what their captures borrow;
+- a value of a type parameter, whose disposal generic code cannot see.
+
+Derived disposal, and the library's (`Vec`, `GhostCell`, `Arena` itself, which dispose
+value by value and hold no lifetime of their own), never follow a reference. A disposal
+that may is refused, naming the path from the arena's type to the `discard` that may
+read (`arena/discard-reads-element.refused.wy`, `...-generic.refused.wy`). One that may not
+is accepted: the arena's loans on itself end with it. Moving an arena that holds a loan on
+itself is refused as moving any lent value is. An arena whose values' disposal reads a
+reference to something outside it (`teardown-reverse.wy`'s log) holds that loan until it
+is disposed of, so the log outlives it.
