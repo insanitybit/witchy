@@ -104,6 +104,7 @@ theorem checkWrite_field {st live p o st'} (h : checkWrite env st live p o = .ok
     (getH st p.root).init = .yes ∧ ∃ pi, placeInfo env.adts env.locals p = some pi ∧
       ∃ av st1 cs, Borrowck.evalOperand env st (lunion (lunion live [p.root]) o.uses) o = .ok (av, st1) ∧
       contribs pi.ty av = some cs ∧ (getH st1 p.root).init = .yes ∧ p.pf.isSome ∧
+      pi.ty.hasTok env.adts = false ∧
       accessOK env st1 (lunion (lunion live [p.root]) o.uses) p .shallow = true ∧
       fieldWriteOK ((env.local p.root).ty.slotInv env.adts) (getH st1 p.root).slots cs = true ∧
       st' = killThrough env (setH st1 p.root { getH st1 p.root with
@@ -111,14 +112,14 @@ theorem checkWrite_field {st live p o st'} (h : checkWrite env st live p o = .ok
         p.root p.pf := by
   simp only [checkWrite] at h
   exsimp at h
-  obtain ⟨u, hi, pi, hpi, -, ⟨av, st1⟩, he, h⟩ := h
+  obtain ⟨u, hi, pi, hpi, hnt, ⟨av, st1⟩, he, h⟩ := h
   split at h
   · rename_i cs hcs
     simp only [hd, Bool.false_eq_true, ite_false] at h
     exsimp at h
     obtain ⟨u2, hi2, hpf, u', ha, hf, rfl⟩ := h
-    refine ⟨requireInit_ok hi, pi, pinfo_ok hpi, av, st1, cs, he, hcs, requireInit_ok hi2, ?_, checkAccess_ok ha,
-      by simpa using hf, rfl⟩
+    refine ⟨requireInit_ok hi, pi, pinfo_ok hpi, av, st1, cs, he, hcs, requireInit_ok hi2, ?_, by simpa using hnt,
+      checkAccess_ok ha, by simpa using hf, rfl⟩
     cases hp : p.pf <;> simp_all
   · simp at h
 

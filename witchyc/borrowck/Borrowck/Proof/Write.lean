@@ -185,7 +185,7 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
     (hok : opOK env.N o = true) (hd : p.deref = false)
     (hc : checkWrite env st after p o = .ok st') :
     Safe (exec P (n + 1) fr m (.write p o)) fun r => r.2.2 = .normal ∧ Inv env ext stk after st' r.1 r.2.1 := by
-  obtain ⟨hinit, pi, hpi, av, st1, cs, he, hcs, hinit1, hpf, hacc, hfw, rfl⟩ := checkWrite_field hc hd
+  obtain ⟨hinit, pi, hpi, av, st1, cs, he, hcs, hinit1, hpf, hnt, hacc, hfw, rfl⟩ := checkWrite_field hc hd
   clear hc
   generalize (env.local p.root).ty.slotInv env.adts = inv at hfw ⊢
   rw [exec_write]
@@ -232,10 +232,16 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
   -- the written value is a leaf
   obtain ⟨hera, -⟩ := contribs_mem hcs
   rw [hpty] at hera
-  obtain ⟨x, rfl⟩ : ∃ x, v = .lf x := by
+  obtain ⟨x, rfl, hxt⟩ : ∃ x, v = .lf x ∧ tokOf x = none := by
     cases hat : av.ty with
     | adt _ _ => rw [hat] at hera; simp [Ty.erase] at hera
-    | leaf t => rw [hat] at hv; obtain ⟨lv, rfl, -⟩ := hv; exact ⟨lv, rfl⟩
+    | leaf t =>
+      rw [hat] at hv hera; obtain ⟨lv, rfl, hlv⟩ := hv
+      refine ⟨lv, rfl, LVOK_notok hlv ?_⟩
+      rw [hpty] at hnt
+      simp only [Ty.erase, Ty.leaf.injEq] at hera
+      rw [← Leaf.hasTok_erase, ← hera, Leaf.hasTok_erase]
+      simpa [Ty.hasTok] using hnt
   -- the owner's write
   obtain ⟨M2, hM2⟩ : ∃ M2, M2 = revoke m1 none (fr.addr p.root p.pf) true := ⟨_, rfl⟩
   have hk2 : KeepFor env fr (Covd st1 (lunion (lunion after [p.root]) o.uses)) m1.loans M2.loans := by
@@ -252,6 +258,10 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
     simp [setCell, Frame.addr, hi] at hal2 ⊢
     simp [hal2, hil]
   rw [hs]
+  have htok : TokInv (allLa fr stk) M3 := by
+    have h2 : TokInv (allLa fr stk) M2 := by rw [hM2]; exact hI1.tok.congr rfl rfl rfl rfl
+    refine h2.setCell (List.mem_append_left _ (local_mem hm1 hp _)) hs (fun h => by simp [Frame.addr, hi] at h) ?_
+    intro _; rw [toks_lf, hxt]; rfl
   obtain ⟨al, old, nv, hal3, hold, hM3, hnv⟩ := setCell_some hs
   have hal3' : M2.allocs (fr.addr p.root none).aid = some al := hal3
   rw [hal2] at hal3'; cases hal3'
@@ -274,7 +284,7 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
     rw [hM2]
     exact Frozen.of_deact hI1.las rfl rfl (deact_revoke _ _ _ _)
       (fun l r h _ hn => keep_other (p := p) hm1 hp h hn) rfl
-  refine hI1.lift ⟨?_, ?_, ?_⟩ (hzM.trans (Frozen.setCell hI1.las (local_mem hm2 hp _) hs))
+  refine hI1.lift ⟨?_, ?_, ?_⟩ (hzM.trans (Frozen.setCell hI1.las (local_mem hm2 hp _) hs)) htok
   · rw [hM3']
     refine hm2.update hp ?_
     intro l r hl hact haid

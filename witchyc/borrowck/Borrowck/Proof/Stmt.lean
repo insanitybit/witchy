@@ -1,4 +1,4 @@
-import Borrowck.Proof.Call
+import Borrowck.Proof.Builtin
 
 /-! Every statement the checker accepts runs safely: induction on fuel. -/
 set_option linter.unusedSimpArgs false
@@ -102,13 +102,73 @@ theorem assign_call_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.
   simp only [evalRv, bind_assoc]
   refine Safe.bind (evalOperands_sound hI (fun y hy => hy)
     (fun o ho y hy => by simp only [mem_lunion, mem_opsUses]; exact Or.inr ⟨o, ho, hy⟩) hok he) ?_
-  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -⟩
-  have hpre := call_pre hI1 henvP.1 (hsigs fd (List.mem_of_getElem? hfd)) hl hcs hokc hvs
+  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv⟩
+  have hpre := call_pre hI1 henvP.1 (hsigs fd (List.mem_of_getElem? hfd)) hl hcs hokc hvs hmv.2.1
   refine Safe.bind (hC i fd _ _ m1 vs hfd hpre) ?_
   rintro ⟨m3, v⟩ hpost
-  obtain ⟨hI3, hv⟩ := call_post hI1 henvP.1 hokc hpost
+  obtain ⟨hI3, hv, hfl⟩ := call_post hI1 henvP.1 hokc hpost
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hv
-  refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv') ?_
+  refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
+    hfl) ?_
+  rintro m4 ⟨hI4, -⟩
+  exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
+
+/-- A value of a base type, whatever lifetimes its type was written with. -/
+theorem ValOK_base {lo tk S} {t : Ty} {b : Base} {v : Val} (ht : t.erase = tBase b)
+    (hv : ValOK env fr ext lo tk S t v) : ArgOK tk (tBase b) v := by
+  cases t with
+  | adt a as => simp [Ty.erase, tBase] at ht
+  | leaf l =>
+    cases l with
+    | base b' =>
+      simp only [Ty.erase, Leaf.erase, tBase, Ty.leaf.injEq, Leaf.base.injEq] at ht
+      subst ht
+      exact hv
+    | ref k l p => simp [Ty.erase, Leaf.erase, tBase] at ht
+
+theorem builtin_params_base {b : Builtin} (hb : builtinOK b = true) :
+    ∀ p ∈ (builtinSig b).params, ∃ bb, p = tBase bb := by
+  cases b <;> simp [builtinOK, builtinSig, tInt] at hb ⊢ <;>
+    first | exact ⟨_, rfl⟩ | exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩ | exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
+
+theorem calleeSig_builtin {b : Builtin} {fname : String} {sig : Sig}
+    (h : calleeSig env (.builtin b) = .ok (fname, sig)) : sig = builtinSig b := by
+  simp only [calleeSig, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  exact h.2.symm
+
+theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns = P.fns)
+    (hbA : builtinAdtsOK P.adts = true) {x : Nat} {b : Builtin} (hbok : builtinOK b = true)
+    {os : List Operand} {st'}
+    (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
+    (hok : ∀ o ∈ os, opOK env.N o = true)
+    (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
+    Safe (exec P (n + 1) fr m (.assign x (.call (.builtin b) os))) fun r =>
+      r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
+  obtain ⟨fname, sig, avs, st1, inst, slots, hcal, he, hinst, hb, ha⟩ := checkAssign_call hc
+  obtain rfl := calleeSig_builtin hcal
+  obtain ⟨hl, cs, hcs, hokc, rfl⟩ := instantiate_ok hinst
+  rw [exec_assign]
+  simp only [evalRv, bind_assoc]
+  refine Safe.bind (evalOperands_sound hI (fun y hy => hy)
+    (fun o ho y hy => by simp only [mem_lunion, mem_opsUses]; exact Or.inr ⟨o, ho, hy⟩) hok he) ?_
+  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv⟩
+  have hargs : All2 (ArgOK m1.toks) (builtinSig b).params vs := by
+    obtain ⟨hvl, hvall⟩ := All2_iff.mp hvs
+    refine All2_iff.mpr ⟨by rw [← hl, hvl], fun i hi => ?_⟩
+    have hia : i < avs.length := by rw [hl]; exact hi
+    obtain ⟨bb, hbb⟩ := builtin_params_base hbok _ (List.getElem_mem hi)
+    obtain ⟨herase, -⟩ := argContribs_mem hcs hi hia
+    have := hvall i hia
+    rw [hbb] at herase ⊢
+    exact ValOK_base (by rw [← herase]; rfl) this
+  refine Safe.bind (builtin_sound hI1.tok (allLa_lt hI1) hmv.2.1 hbok hargs) ?_
+  rintro ⟨m3, v⟩ ⟨hs, htok, hfl, hres⟩
+  have hI3 := hI1.tokStep hs htok
+  have hv := hres env fr ext m3.loans
+    ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV).set (henvP.1 ▸ hbA)
+  have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hv
+  refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
+    hfl) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -239,8 +299,8 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
       rw [exec]
       refine Safe.bind (evalOperand_sound hI (fun y hy => by rw [mem_lunion] at hy ⊢; exact hy.symm) (by simp [Operand.uses])
         (by simpa [opOK] using hs.1) heval) ?_
-      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -⟩
-      simp only at hv hI1
+      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv⟩
+      simp only at hv hI1 hmv
       rw [hty] at hv
       obtain ⟨tag, fs, d', vr, hd', hvr, rfl, hlenfs, hfs⟩ := hv
       rw [hd] at hd'; cases hd'
@@ -257,7 +317,7 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
       have hbl' : bs.length = fs.length := by rw [hbl, hlenfs]
       simp only [hbl', bne_self_eq_false, Bool.false_eq_true, ite_false]
       rw [List.range_eq_range'] at hbf
-      refine Safe.bind (bindAll_sound henv bs 0 fs (hI1.anti ?_) hbs hbf (by omega) ?_) ?_
+      refine Safe.bind (bindAll_sound henv bs 0 fs (hI1.anti ?_) hbs hbf (by omega) ?_ ?_) ?_
       · intro y hy
         simp only [List.mem_filter, Bool.not_eq_eq_eq_not, Bool.not_true, List.contains_eq_any_beq,
           List.any_eq_false, beq_iff_eq] at hy
@@ -267,13 +327,14 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
         refine ⟨vr.fields[i], by simp [List.getElem?_eq_getElem (by omega : i < vr.fields.length)], ?_⟩
         have := hfs i (by omega) hi
         simpa using this
+      · rw [← toks_con]; exact hmv.2.1
       · intro m2 hI2
         exact Safe.mono (hS ext stk body st2 after brk cnt o1 fr m2 gbody hbody hI2) (fun r hr => SPost.le hle hr)
     · simp [throw, throwThe, MonadExceptOf.throw] at hc
   · simp [throw, throwThe, MonadExceptOf.throw] at hc
 
 theorem sound_assign (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns = P.fns)
-    (hsigs : ∀ fd ∈ P.fns, sigOK P.adts fd.sig = true) (hC : CallSound P n)
+    (hbA : builtinAdtsOK P.adts = true) (hsigs : ∀ fd ∈ P.fns, sigOK P.adts fd.sig = true) (hC : CallSound P n)
     {x : Nat} {rv : Rv} (hg : Good env (.assign x rv))
     (hc : checkStmt env env.N (.assign x rv) st after brk cnt = .ok o)
     (hI : Inv env ext stk (liveBefore env.N (.assign x rv) after brk cnt) st fr m) :
@@ -306,7 +367,9 @@ theorem sound_assign (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns =
   | call f os =>
     simp only [Rv.uses] at hI
     cases f with
-    | builtin b => simp [rvOK] at hs
+    | builtin b =>
+      simp only [rvOK, Bool.and_eq_true, List.all_eq_true] at hs
+      exact Safe.mono (assign_builtin_sound henv henvP hbA hs.2.1 hI hs.1 hs.2.2 hca) hpost
     | fn i =>
       simp only [rvOK, List.all_eq_true] at hs
       exact Safe.mono (assign_call_sound henv henvP hsigs hC hI hs.1 hs.2 hca) hpost
@@ -366,6 +429,7 @@ structure FnOK (P : Program) (env : Env) : Prop where
   sig : ∀ lt ∈ env.fn.sig.result.lts, ltOK env.fn.sig.nlts lt = true
   prog : env.adts = P.adts ∧ env.fns = P.fns
   sigs : ∀ fd ∈ P.fns, sigOK P.adts fd.sig = true
+  badts : builtinAdtsOK P.adts = true
 
 theorem stmt_step {P : Program} (hok : FnOK P env) {n : Nat} (hS : StmtSound P env n) (hL : LoopSound P env n)
     (hC : CallSound P n) : StmtSound P env (n + 1) ∧ LoopSound P env (n + 1) := by
@@ -378,7 +442,7 @@ theorem stmt_step {P : Program} (hok : FnOK P env) {n : Nat} (hS : StmtSound P e
     rw [exec]; rw [liveBefore] at hI
     exact ⟨st, rfl, hI⟩
   | seq a b => exact sound_seq hS hg hc hI
-  | assign x rv => exact sound_assign hok.tys hok.prog hok.sigs hC hg hc hI
+  | assign x rv => exact sound_assign hok.tys hok.prog hok.badts hok.sigs hC hg hc hI
   | write p o' => exact sound_write hok.tys hg hc hI
   | ite c a b => exact sound_ite hS hg hc hI
   | mtch x arms => exact sound_mtch hok.tys hS hg hc hI

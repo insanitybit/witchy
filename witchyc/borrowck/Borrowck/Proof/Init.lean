@@ -44,7 +44,8 @@ theorem ProgOK.body {P : Program} (h : ProgOK P) {fd : FnDecl} (hf : fd ∈ P.fn
   have hfi := h.fn hf
   simp only [fnInFragment, hb, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hfi
   obtain ⟨hsig, ⟨⟨hstmt, htys⟩, hnd⟩, hpar⟩ := hfi
-  refine ⟨⟨?_, ?_, ⟨rfl, rfl⟩, h.sigs⟩, ⟨hstmt, fun p hp => site_of_mem hnd hp⟩, hpar⟩
+  refine ⟨⟨?_, ?_, ⟨rfl, rfl⟩, h.sigs, (Bool.and_eq_true _ _ ▸ h.1).1⟩, ⟨hstmt, fun p hp => site_of_mem hnd hp⟩,
+    hpar⟩
   · intro x hx
     have hx' : x < fd.locals.length := hx
     have := htys fd.locals[x] (List.getElem_mem hx')

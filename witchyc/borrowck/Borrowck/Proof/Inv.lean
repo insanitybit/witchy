@@ -125,6 +125,35 @@ def StackGround : List SFrame → Prop
 /-- The storage of every frame. -/
 def allLa (fr : Frame) (stk : List SFrame) : List Nat := fr.la ++ (stk.map fun F => F.fr.la).flatten
 
+/-! Tokens. The token invariant is physical: it speaks of the cells of the frames' storage and
+the token table, not of the checker's states. -/
+
+/-- The tokens a cell of allocation `aid` holds are distinct and record `aid` as their home. -/
+def HomeOK (tk : Toks) (aid : Nat) (v : Val) : Prop :=
+  v.toks.Nodup ∧ ∀ t ∈ v.toks, ∃ r, tk t = some r ∧ r.home = aid
+
+/-- Token `t` sits in a cell of an allocation of `K`. -/
+def InCells (K : List Nat) (m : Mem) (t : Nat) : Prop :=
+  ∃ aid ∈ K, ∃ al, m.allocs aid = some al ∧ ∃ v ∈ al.cells, t ∈ v.toks
+
+/-- An owner or an `AllocationToken`: the permission for the allocation as a whole. -/
+def Whole (k : TK) : Prop := k = .owner ∨ k = .atok
+
+/-- The token table against the storage `K` of every frame: a token in a cell of `K` is homed
+there (so two locals never hold one token); tokens beyond `nextT` are unused; a live token's
+allocation is not frame storage, and when the token is an owner or an `AllocationToken`, the
+allocation is live and no other live owner or `AllocationToken` names it. -/
+structure TokInv (K : List Nat) (m : Mem) : Prop where
+  homes : ∀ aid ∈ K, ∀ al, m.allocs aid = some al → ∀ v ∈ al.cells, HomeOK m.toks aid v
+  fresh : ∀ t, m.nextT ≤ t → m.toks t = none
+  aid : ∀ t r, m.toks t = some r → r.alive = true → r.aid < m.nextA ∧ r.aid ∉ K
+  live : ∀ t r, m.toks t = some r → r.alive = true → Whole r.kind → isLive m r.aid = true
+  uniq : ∀ t t' r r', m.toks t = some r → m.toks t' = some r' → r.alive = true → r'.alive = true →
+    Whole r.kind → Whole r'.kind → r.aid = r'.aid → t = t'
+
+/-- Tokens in flight (in values being moved): distinct, and in no cell of `K`. -/
+def Flight (K : List Nat) (m : Mem) (ts : List Nat) : Prop := ts.Nodup ∧ ∀ t ∈ ts, ¬ InCells K m t
+
 /-- The invariant of a running frame with the suspended frames `stk` below it. -/
 structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : AState)
     (fr : Frame) (m : Mem) : Prop extends FInv env ext L st fr m where
@@ -133,6 +162,7 @@ structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : A
   ground : Ground ext stk
   sground : StackGround stk
   adts : ∀ F ∈ stk, F.env.adts = env.adts
+  tok : TokInv (allLa fr stk) m
 
 /-! The abstract order: a weaker state promises less. -/
 

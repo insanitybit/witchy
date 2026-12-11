@@ -7,8 +7,9 @@ For a program in the fragment (`inFragment`, see `Borrowck/Proof/Fragment.lean`)
 functions all pass `checkFn`, a call never reaches a bad state (a use of freed storage, a read
 of uninitialized storage, a use of a revoked reference, a write through a shared one, a use
 of a dead token, or a double free) when it starts from a well-formed state: the suspended
-frames below it keep their invariants, and its arguments have the parameter types, each
-lifetime parameter standing for places of those frames (`CallPre`). Running a function on
+frames below it keep their invariants, its arguments have the parameter types, each
+lifetime parameter standing for places of those frames, the token table agrees with the
+frames' storage, and no frame holds an argument's token (`CallPre`). Running a function on
 numbers from empty memory is such a start.
 -/
 set_option linter.unusedSimpArgs false
@@ -33,7 +34,8 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
   intro fuel args b
   unfold runFn
   by_cases hlen : args.length = f.sig.params.length
-  · refine soundness P hfrag hcheck fuel main f [] (fun _ _ _ _ => False) {} _ hmain ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
+  · refine soundness P hfrag hcheck fuel main f [] (fun _ _ _ _ => False) {} _ hmain
+      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
     · simp
     · exact ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ h => (by cases h), fun _ _ _ _ _ h => (by cases h)⟩
     · simp [keepLa]
@@ -46,6 +48,14 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
       rw [hparams _ (List.getElem_mem h2)]
       simp only [List.getElem_map]
       exact ⟨.int args[i], rfl, args[i], rfl⟩
+    · refine ⟨fun _ h => by simp [keepLa] at h, fun _ _ => rfl, ?_, ?_, ?_⟩
+      · intro _ _ h; cases h
+      · intro _ _ h; cases h
+      · intro _ _ _ _ h; cases h
+    · have : (args.map fun n => Val.lf (.int n)).flatMap Val.toks = [] := by
+        rw [List.flatMap_eq_nil_iff]; intro v hv; simp only [List.mem_map] at hv
+        obtain ⟨n, -, rfl⟩ := hv; rfl
+      rw [this]; exact ⟨List.nodup_nil, fun _ h => by cases h⟩
   · cases fuel with
     | zero => rw [callFn]; simp
     | succ n =>

@@ -19,13 +19,14 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       bs.length ≤ fs.length →
       (∀ i (h : i < fs.length), ∃ f, fields[k + i]? = some f ∧
         LVOK env fr ext m.loans m.toks (slotSet src) (f.subst args) fs[i]) →
+      Flight (allLa fr stk) m (fs.filterMap tokOf) →
       Safe (bindAll fr m (bs.zip fs)) fun m' => Inv env ext stk live st' fr m'
-  | [], k, st, st', m, fs, hI, hbs, hb, hlen, hfs => by
+  | [], k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl => by
     simp only [List.zip_nil_left, List.length_nil, List.range'_zero] at hb ⊢
     simp only [bindFields, ex_pure_ok] at hb; subst hb
     simp only [bindAll]
     exact hI.anti (fun y hy => by simp [hy])
-  | b :: bs, k, st, st', m, fs, hI, hbs, hb, hlen, hfs => by
+  | b :: bs, k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl => by
     cases fs with
     | nil => simp at hlen
     | cons v fs =>
@@ -50,10 +51,10 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
         (by exact ⟨v, rfl, hlv⟩)
     simp only [bindAll]
     refine Safe.bind (storeLocal_sound (extra := src) hI hb0 (by rw [buildSlots_len hsl]; exact Nat.le_refl _) ha
-      (by simpa using hsrc) hval) ?_
-    rintro m1 ⟨hI1, hk1, htk1⟩
+      (by simpa using hsrc) hval (by rw [filterMap_tokOf_cons] at hfl; exact hfl.head)) ?_
+    rintro m1 ⟨hI1, hk1, htk1, hback⟩
     refine bindAll_sound henv bs (k + 1) fs (hI1 _ ?_) (fun b' hb' => hbs b' (by simp [hb'])) hb
-      (by simpa using hlen) ?_
+      (by simpa using hlen) ?_ (by rw [filterMap_tokOf_cons] at hfl; exact hfl.tail hback)
     · intro y hy hyb
       simp only [List.mem_filter, Bool.not_eq_eq_eq_not, Bool.not_true, List.contains_eq_any_beq,
         List.any_eq_false, beq_iff_eq, List.contains_cons] at hy ⊢

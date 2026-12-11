@@ -9,8 +9,10 @@ The fragment of the core the soundness proof covers, as a computable check.
   A record or sum field is a leaf of these kinds. Every lifetime variable a type mentions
   is one of its declaration's slots or parameters.
 * Statements: all of them. A borrow names a place of a local, not a place behind a
-  reference (no reborrows). Calls reach functions with bodies and functions known only by
-  their signature; the token operations are not in the fragment.
+  reference (no reborrows). Calls reach functions with bodies, functions known only by
+  their signature, and the token operations that create no loan (`alloc`, `free`,
+  `into_parts`, `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`); `borrow`,
+  `borrow_mut`, `init` and `take` are not in the fragment.
 * Functions: the signature's types are of these kinds, and the parameters are the first
   locals, with the signature's types and one slot per lifetime parameter.
 -/
@@ -49,12 +51,17 @@ def opOK (N : Nat) : Operand → Bool
   | .move x => decide (x < N)
   | .const _ => true
 
+/-- The token operations in the fragment: those that create no loan. -/
+def builtinOK : Builtin → Bool
+  | .borrow | .borrowMut | .init | .take => false
+  | _ => true
+
 def rvOK (N : Nat) : Rv → Bool
   | .use o => opOK N o
   | .borrow _ _ p => decide (p.root < N) && !p.deref
   | .con _ os => os.all (opOK N)
   | .call (.fn _) os => os.all (opOK N)
-  | .call (.builtin _) _ => false
+  | .call (.builtin b) os => builtinOK b && os.all (opOK N)
 
 mutual
 def stmtOK (N : Nat) : Stmt → Bool

@@ -16,7 +16,7 @@ def OpPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (st : AState
     (m : Mem) (av : AV) (st1 : AState) (m1 : Mem) (v : Val) : Prop :=
   Inv env ext stk live st1 fr m1 ∧ ValOK env fr ext m1.loans m1.toks av.set av.ty v ∧
     SitesIn av.set (Covd st live) ∧ SameSlots st st1 ∧ KeepFor env fr (Covd st live) m.loans m1.loans ∧
-    m1.toks = m.toks
+    m1.toks = m.toks ∧ TokMove (allLa fr stk) m m1 v.toks
 
 theorem Frozen.setCell {stk : List SFrame} {m m2 : Mem} {t : Addr} {v : Val}
     (hlas : (allLa fr stk).Nodup) (ht : t.aid ∈ fr.la) (hs : setCell m t v = some m2) :
@@ -60,7 +60,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
   cases o with
   | const n =>
     obtain ⟨rfl, rfl⟩ := evalOperand_const hc
-    refine ⟨hI.anti hlive, ⟨.int n, rfl, n, rfl⟩, ?_, SameSlots.refl _, KeepFor.refl, rfl⟩
+    refine ⟨hI.anti hlive, ⟨.int n, rfl, n, rfl⟩, ?_, SameSlots.refl _, KeepFor.refl, rfl, TokMove.nil⟩
     intro lt n h; cases lt <;> simp [AV.set] at h
   | move x =>
     obtain ⟨hinit, hacc, rfl, rfl⟩ := evalOperand_move hc
@@ -81,6 +81,14 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
     cases hs : setCell (revoke m none (fr.addr x none) true) (fr.addr x none) .uninit with
     | none => exact Safe.stuck
     | some m2 =>
+      have hKx : (fr.addr x none).aid ∈ allLa fr stk := List.mem_append_left _ (local_mem hm hx none)
+      have htok : TokInv (allLa fr stk) m2 :=
+        (hI.tok.congr (m' := revoke m none (fr.addr x none) true) rfl rfl rfl rfl).setCell hKx hs
+          (fun _ => HomeOK_nil (v := .uninit) rfl) (fun h => absurd rfl h)
+      have hmove : TokMove (allLa fr stk) m m2 v0.toks := by
+        have := TokMove.take (m := revoke m none (fr.addr x none) true)
+          (hI.tok.congr (m' := revoke m none (fr.addr x none) true) rfl rfl rfl rfl) hKx hal rfl hs
+        exact this
       obtain ⟨al, old, nv, hal', hold, rfl, hnv⟩ := setCell_some hs
       rw [revoke_allocs, hal] at hal'
       cases hal'
@@ -94,7 +102,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
       have hM1 := hI1.mem
       have hno := no_active_after_overwrite hm hx
       refine ⟨hI1.lift ⟨hM1.store_whole hx hno, hI.wf.same (by simp) sameSlots_setInit, ?_⟩
-        (Frozen.setCell hI.las (local_mem hm hx none) hs), ?_, ?_, sameSlots_setInit, hk, rfl⟩
+        (Frozen.setCell hI.las (local_mem hm hx none) hs) htok, ?_, ?_, sameSlots_setInit, hk, rfl, hmove⟩
       · intro y hy hyl hyi
         have hxy : y ≠ x := by
           intro h; subst h
@@ -134,7 +142,8 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
       have hread : readCell (revoke m none (fr.addr p.root p.pf) false) (fr.addr p.root p.pf) = .ok w :=
         readCell_ok (by rw [cellAt_revoke]; exact hw) (ValOK_ne_uninit hwok)
       simp only [Bool.false_eq_true, ite_false, hread, res_bind_ok]
-      exact ⟨hI1, ValOK_keep hk hS (by simpa using hwok), by simpa using hS, SameSlots.refl _, hk, rfl⟩
+      exact ⟨hI1, ValOK_keep hk hS (by simpa using hwok), by simpa using hS, SameSlots.refl _, hk, rfl,
+        by rw [ValOK_copy_toks hwok hcopy]; exact TokMove.congr rfl⟩
     | true =>
       obtain ⟨loc, k, l, pt, hloc, hty, hdk, hdl, hqf⟩ := placeInfo_deref hpi hd
       rw [← local_eq hloc] at hty
@@ -172,7 +181,8 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         have hk2' : KeepFor env fr (Covd st live) M1.loans (revoke M1 (some l0) a false).loans :=
           keepFor_of_all hk2
         refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' rfl, ?_, by simpa using hS,
-          SameSlots.refl _, hk.trans hk2', by rw [hM1def]; rfl⟩
+          SameSlots.refl _, hk.trans hk2', by rw [hM1def]; rfl,
+          by rw [PtVal_toks hpw]; exact TokMove.congr (by rw [hM1def]; rfl)⟩
         rw [hpty]
         exact ValOK_of_PtVal hpok hpw
       · simp only [refTarget, hq]
@@ -208,7 +218,8 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
                 readCell_ok (by rw [cellAt_revoke]; simp [hct, hj]) (by simp)
               simp only [hread2, res_bind_ok]
               refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' rfl, ?_,
-                by simpa using hS, SameSlots.refl _, hk.trans hk2', by rw [hM1def]; rfl⟩
+                by simpa using hS, SameSlots.refl _, hk.trans hk2', by rw [hM1def]; rfl,
+                TokMove.congr (by rw [hM1def]; rfl)⟩
               rw [hpty]
               -- the field is a number
               simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff, hd', List.all_eq_true] at hpok

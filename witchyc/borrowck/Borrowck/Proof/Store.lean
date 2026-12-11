@@ -77,8 +77,6 @@ theorem killThrough_slen {st : AState} {x y : Nat} {pf : Option Nat} (hy : y < s
     (getH (killThrough env st x pf) y).slots.length = (getH st y).slots.length := by
   rw [getH_killThrough hy]; simp
 
-theorem setHomes_allocs (m : Mem) v aid : (setHomes m v aid).allocs = m.allocs := rfl
-theorem setHomes_loans (m : Mem) v aid : (setHomes m v aid).loans = m.loans := rfl
 
 theorem MemOK.congr {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs) (hA : m'.nextA = m.nextA)
     (hl : m'.loans = m.loans) (hL : m'.nextL = m.nextL) : MemOK env fr m' :=
@@ -96,12 +94,14 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
     (hslen : (env.local x).nslots ≤ slots.length)
     (ha : assignLocal env st live x slots = .ok st')
     (hex : (extra.all fun s => s.all (loanOK env { root := x } .shallow)) = true)
-    (hv : ValOK env fr ext m.loans m.toks (slotSet slots) (env.local x).ty v) :
+    (hv : ValOK env fr ext m.loans m.toks (slotSet slots) (env.local x).ty v)
+    (hfl : Flight (allLa fr stk) m v.toks) :
     Safe (storeLocal fr m x v) fun m' =>
       (∀ L', (∀ y ∈ L', y ≠ x → y ∈ L ∧ y ∈ live) → Inv env ext stk L' st' fr m') ∧
       KeepFor env fr (fun n => Covd st (lerase live x) n ∨ ∃ s ∈ extra, Loan.site n ∈ s) m.loans m'.loans ∧
-      ∀ t r, m.toks t = some r → r.alive = true →
-        ∃ r', m'.toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind := by
+      (∀ t r, m.toks t = some r → r.alive = true →
+        ∃ r', m'.toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind) ∧
+      (∀ t, InCells (allLa fr stk) m' t → InCells (allLa fr stk) m t ∨ t ∈ v.toks) := by
   obtain ⟨hacc, hall, rfl⟩ := assignLocal_ok ha
   have hm := hI.mem
   have hlen := hI.wf.len
@@ -132,6 +132,12 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
       ((Frozen.of_deact (m := m) (m' := revoke m none (fr.addr x none) true) hI.las rfl rfl (deact_revoke _ _ _ _)
         (fun l r h _ hn => keep_other (p := { root := x }) hm hx h hn) rfl).trans
         (Frozen.setCell hI.las (local_mem hm hx none) hs)).trans (Frozen.setHomes _ _ _ _)
+    have hKx : (fr.addr x none).aid ∈ allLa fr stk := List.mem_append_left _ (local_mem hm hx none)
+    have htok : TokInv (allLa fr stk) (setHomes m2 v (fr.addr x none).aid) :=
+      (hI.tok.congr (m' := revoke m none (fr.addr x none) true) rfl rfl rfl rfl).store hKx rfl hs hfl
+        (fun t ht => by obtain ⟨r, hr, -⟩ := ValOK_toks_alive hv t ht; exact ⟨r, hr⟩)
+    have hback : ∀ t, InCells (allLa fr stk) (setHomes m2 v (fr.addr x none).aid) t →
+        InCells (allLa fr stk) m t ∨ t ∈ v.toks := fun t ht => InCells_setCell hs ht
     obtain ⟨al, old, nv, hal', hold, rfl, hnv⟩ := setCell_some hs
     rw [revoke_allocs, hal] at hal'
     cases hal'
@@ -143,7 +149,7 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
     have hfld : (fr.addr x none).idx = 0 := rfl
     simp only [hfld, List.set_cons_zero, List.set_nil]
     have hm2 := hm1.store_whole (v := nv) hx (no_active_after_overwrite hm hx)
-    refine ⟨fun L' hL' => hI.lift ⟨hm2.congr rfl rfl rfl rfl, ?_, ?_⟩ hz, hkE, hz.toks⟩
+    refine ⟨fun L' hL' => hI.lift ⟨hm2.congr rfl rfl rfl rfl, ?_, ?_⟩ hz htok, hkE, hz.toks, hback⟩
     · -- the abstract state stays well formed
       refine ⟨by rw [killThrough_length]; simp [hlen], fun y hy => ?_⟩
       have hys : y < (setH st x { init := .yes, slots }).length := by simp; omega

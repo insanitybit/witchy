@@ -252,11 +252,22 @@ theorem Frozen.of_deact {stk : List SFrame} {m m' : Mem} (hlas : (allLa fr stk).
     rw [this] at h; cases h; exact hr
   toks := by intro t r h ha; rw [htk]; exact ⟨r, h, ha, rfl⟩
 
+/-- The token invariant depends only on the cells, the token table and the counters. -/
+theorem TokInv.congr {K : List Nat} {m m' : Mem} (h : TokInv K m) (ha : m'.allocs = m.allocs)
+    (hA : m'.nextA = m.nextA) (ht : m'.toks = m.toks) (hT : m'.nextT = m.nextT) : TokInv K m' where
+  homes := by rw [ha, ht]; exact h.homes
+  fresh := by rw [ht, hT]; exact h.fresh
+  aid := by rw [ht, hA]; exact h.aid
+  live := by
+    have : ∀ b, isLive m' b = isLive m b := fun b => by simp [isLive, ha]
+    intro t r h1 h2 h3; rw [this]; rw [ht] at h1; exact h.live t r h1 h2 h3
+  uniq := by rw [ht]; exact h.uniq
+
 /-- The running frame's invariant after a step that leaves the suspended frames' storage alone. -/
 theorem Inv.lift {stk L L' st st' m m'} (hI : Inv env ext stk L st fr m)
-    (hF : FInv env ext L' st' fr m') (hz : Frozen (keepLa stk) m m') :
+    (hF : FInv env ext L' st' fr m') (hz : Frozen (keepLa stk) m m') (ht : TokInv (allLa fr stk) m') :
     Inv env ext stk L' st' fr m' :=
-  { hI with toFInv := hF, outer := outer_frozen hI.outer hI.sground hz hF.mem.global }
+  { hI with toFInv := hF, outer := outer_frozen hI.outer hI.sground hz hF.mem.global, tok := ht }
 
 /-- A step that changes only cells of this frame's storage and adds loans on it. -/
 theorem Frozen.local {stk : List SFrame} {m m' : Mem} (hlas : (allLa fr stk).Nodup)
@@ -276,7 +287,7 @@ theorem Frozen.local {stk : List SFrame} {m m' : Mem} (hlas : (allLa fr stk).Nod
 theorem Inv.access {stk L st m m' live} (hI : Inv env ext stk L st fr m) (hl : ∀ x ∈ live, x ∈ L)
     (ha : m'.allocs = m.allocs) (hA : m'.nextA = m.nextA) (hL : m'.nextL = m.nextL)
     (hd : Deact m.loans m'.loans) (hk : KeepFor env fr (Covd st live) m.loans m'.loans)
-    (htk : m'.toks = m.toks) :
+    (htk : m'.toks = m.toks) (hT : m'.nextT = m.nextT := by first | rfl | (subst_vars; rfl)) :
     Inv env ext stk live st fr m' where
   toFInv := hI.toFInv.access hl ha hA hL hd hk htk
   outer := outer_frozen hI.outer hI.sground (Frozen.of_deact hI.las ha hA hd hk.2 htk)
@@ -285,6 +296,7 @@ theorem Inv.access {stk L st m m' live} (hI : Inv env ext stk L st fr m) (hl : �
   ground := hI.ground
   sground := hI.sground
   adts := hI.adts
+  tok := hI.tok.congr ha hA htk hT
 
 /-! The revocations. -/
 

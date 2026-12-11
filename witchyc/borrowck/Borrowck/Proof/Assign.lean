@@ -89,22 +89,23 @@ theorem evalOperands_sound {stk live} :
       Inv env ext stk live st1 fr r.1 ∧
       All2 (fun (av : AV) v => ValOK env fr ext r.1.loans r.1.toks av.set av.ty v) avs r.2 ∧
       (∀ av ∈ avs, SitesIn av.set (Covd st live)) ∧ SameSlots st st1 ∧
-      KeepFor env fr (Covd st live) m.loans r.1.loans ∧ r.1.toks = m.toks
+      KeepFor env fr (Covd st live) m.loans r.1.loans ∧ r.1.toks = m.toks ∧
+      TokMove (allLa fr stk) m r.1 (r.2.flatMap Val.toks)
   | [], L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands, ex_pure_ok, Prod.mk.injEq] at hc
     obtain ⟨rfl, rfl⟩ := hc
-    exact ⟨hI.anti hl, .nil, by simp, SameSlots.refl _, KeepFor.refl, rfl⟩
+    exact ⟨hI.anti hl, .nil, by simp, SameSlots.refl _, KeepFor.refl, rfl, TokMove.nil⟩
   | o :: os, L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands] at hc
     exsimp at hc
     obtain ⟨⟨av, st2⟩, h1, ⟨avs', st3⟩, h2, rfl, rfl⟩ := hc
     simp only [Sem.evalOperands]
     refine Safe.bind (evalOperand_sound hI hl (hu o (by simp)) (hok o (by simp)) h1) ?_
-    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1⟩
+    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1, hmv1⟩
     refine Safe.bind (evalOperands_sound hI1 (fun y hy => hy) (fun o' ho' => hu o' (by simp [ho']))
       (fun o' ho' => hok o' (by simp [ho'])) h2) ?_
-    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2⟩
-    refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2, ?_, ht2.trans ht1⟩
+    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2, hmv2⟩
+    refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2, ?_, ht2.trans ht1, ?_⟩
     · simp only at ht2 ⊢; rw [ht2]; exact ValOK_keep hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1
     · intro av' hav'
       rcases List.mem_cons.mp hav' with rfl | hav'
@@ -115,6 +116,7 @@ theorem evalOperands_sound {stk live} :
         exact ⟨y, hy, s, by rw [← hsame1]; exact hsl, hn'⟩
     · refine ⟨fun l r n pt hl0 ha hp hc hw => hk2.1 l r n pt (hk1.1 l r n pt hl0 ha hp hc hw) ha hp (hc.same hsame1) hw,
         fun l r hl0 ha hn => hk2.2 l r (hk1.2 l r hl0 ha hn) ha hn⟩
+    · simp only [List.flatMap_cons]; exact hmv1.append hmv2
 
 
 theorem All2_iff {α β} {R : α → β → Prop} :

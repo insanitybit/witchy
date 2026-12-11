@@ -168,7 +168,49 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
     have h1 : aid ≠ m.nextA := by have := hKlt aid hK; omega
     have h2 : aid ≠ fr.la[x] := fun h => nodup_append_disj hI.las (h ▸ List.getElem_mem hx') hK
     simp only [h1, h2, ite_false]
-  refine Inv.mk ⟨hM, ?_, ?_⟩ (outer_frozen hI.outer hI.sground hz hM.global) ?_ hI.ground hI.sground hI.adts
+  -- the token invariant: the old storage leaves the frames, the new one is empty and fresh
+  have hK' : ∀ b ∈ allLa (killFrame fr x m.nextA) stk, b = m.nextA ∨ b ∈ allLa fr stk := by
+    intro b hb
+    rw [allLa_eq] at hb ⊢
+    rcases List.mem_append.mp hb with hb | hb
+    · rcases List.mem_or_eq_of_mem_set hb with hb | hb
+      · exact Or.inr (List.mem_append_left _ hb)
+      · exact Or.inl hb
+    · exact Or.inr (List.mem_append_right _ hb)
+  have hxK : fr.la[x] ∈ allLa fr stk := List.mem_append_left _ (List.getElem_mem hx')
+  have htok : TokInv (allLa (killFrame fr x m.nextA) stk) (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
+    have ht := hI.tok
+    refine ⟨?_, ht.fresh, ?_, ?_, ht.uniq⟩
+    · intro aid hK al hal' w hw
+      rw [hal] at hal'
+      by_cases h1 : aid = m.nextA
+      · simp only [h1, ite_true, Option.some.injEq] at hal'
+        subst hal'; simp at hw; subst hw; exact HomeOK_nil rfl
+      · rcases hK' aid hK with h | hK0
+        · exact absurd h h1
+        simp only [h1, ite_false] at hal'
+        split at hal'
+        · cases hm0 : m.allocs aid with
+          | none => rw [hm0] at hal'; cases hal'
+          | some al0 =>
+            rw [hm0] at hal'; simp only [Option.map_some, Option.some.injEq] at hal'
+            subst hal'
+            exact ht.homes aid hK0 al0 hm0 w hw
+        · exact ht.homes aid hK0 al hal' w hw
+    · intro t r h1 h2
+      obtain ⟨ha, hn⟩ := ht.aid t r h1 h2
+      refine ⟨by show _ < m.nextA + 1; omega, fun hin => ?_⟩
+      rcases hK' _ hin with h | h
+      · omega
+      · exact hn h
+    · intro t r h1 h2 h3
+      obtain ⟨ha, hn⟩ := ht.aid t r h1 h2
+      have hl := ht.live t r h1 h2 h3
+      have e1 : r.aid ≠ m.nextA := by omega
+      have e2 : r.aid ≠ fr.la[x] := fun h => hn (h ▸ hxK)
+      simp only [isLive] at hl ⊢
+      rw [hal]; simp only [e1, e2, ite_false]; exact hl
+  refine Inv.mk ⟨hM, ?_, ?_⟩ (outer_frozen hI.outer hI.sground hz hM.global) ?_ hI.ground hI.sground hI.adts htok
   · exact (hI.wf.set (by simp)).killThrough _ _
   · intro y hy hyl hyi
     have hys : y < (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }).length := by

@@ -1,4 +1,4 @@
-import Borrowck.Proof.Cells
+import Borrowck.Proof.Tokens
 
 /-! Operands: the checker's view, and reading them in the semantics. -/
 set_option linter.unusedSimpArgs false

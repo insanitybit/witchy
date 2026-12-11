@@ -73,7 +73,7 @@ theorem checkWrite_wf {st live p o st'} (hw : StWF env st) (h : checkWrite env s
     obtain ⟨-, pi, -, av, he, -⟩ := checkWrite_deref h hd
     exact evalOperand_wf hw he
   | false =>
-    obtain ⟨-, pi, -, av, st1, cs, he, -, -, -, -, -, rfl⟩ := checkWrite_field h hd
+    obtain ⟨-, pi, -, av, st1, cs, he, -, -, -, -, -, -, rfl⟩ := checkWrite_field h hd
     exact ((evalOperand_wf hw he).setSlots (by simp [writeSlots_length])).killThrough _ _
 
 theorem bindFields_wf {fields args src live} :

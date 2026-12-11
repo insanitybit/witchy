@@ -5296,3 +5296,23 @@ its arguments are well typed against frames below it (`CallPre`). No rule change
 call rule held in the fragment as written. Token operations stay outside the proof: they
 need a second invariant (one live owner token per allocation, a token in one local at a
 time), and reborrows need loan chains in the invariant.
+
+## Token operations in the loan checker's proof (2026-12-10)
+
+The soundness proof of `witchyc/borrowck/` now covers the token operations that create no
+loan: `alloc`, `free`, `into_parts`, `from_parts`, `release`, `split`, `join`, `cell` and
+`unsplit`. A checked program in the fragment never uses a dead token and never frees
+twice. The second invariant is physical, not a property of the checker's states. It
+speaks of the cells of every frame's storage and of the token table (`TokInv`). A token
+in a cell is in the table, appears once in its cell, and has that cell's allocation as
+its ghost `home`. A live token never names frame storage. A live owner or
+`AllocationToken` names a live allocation, and no other live owner or `AllocationToken`
+names the same one. A value on the move (an operand, the arguments, a result, a returned
+value) is in flight: its tokens are distinct and in no cell. So the tokens an operation
+consumes are held by no local, and every local's tokens stay alive. `free` and `release`
+find their allocation live because the token they consume is the only whole token on it.
+We kept the checker's states out of the invariant because a held token's liveness follows
+from where it sits in memory, whatever the checker thinks of the local. No checker rule
+changed. `borrow`, `borrow_mut`, `init` and `take` stay outside: their reference's loan
+has the token's loan as parent, which needs the loan chains that reborrows need. 40 of the
+corpus's 60 function bodies are now in the fragment, up from 34.

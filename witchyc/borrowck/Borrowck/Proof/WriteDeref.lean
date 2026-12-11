@@ -134,7 +134,7 @@ theorem flatten_nodup_unique {α β} {f : α → List β} :
 /-- After a write to allocation `aid` that the frames owning it keep their invariant across,
 the whole invariant holds. -/
 theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2)
-    (haid : aid < M2.nextA) (hon : OnlyAt aid M2 M3)
+    (haid : aid < M2.nextA) (hon : OnlyAt aid M2 M3) (htok : TokInv (allLa fr stk) M3)
     (htop : aid ∈ fr.la → FInv env ext L st fr M3)
     (hout : ∀ F ∈ stk, aid ∈ F.fr.la → FInv F.env F.ext F.live F.st F.fr M3) :
     Inv env ext stk L st fr M3 := by
@@ -145,7 +145,7 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
     rw [ha b (by omega)]; exact hI.mem.allocs_fresh b hb
   have hun : ∀ (la : List Nat), aid ∉ la → ∀ x (h : x < la.length), M3.allocs la[x] = M2.allocs la[x] :=
     fun la hn x h => ha _ (fun he => hn (he ▸ List.getElem_mem h))
-  refine { toFInv := ?_, outer := ?_, las := hI.las, ground := hI.ground, sground := hI.sground, adts := hI.adts }
+  refine Inv.mk ?_ ?_ hI.las hI.ground hI.sground hI.adts htok
   · by_cases h : aid ∈ fr.la
     · exact htop h
     · exact hI.toFInv.untouched (hun _ h) hlo hA hL htk hfresh
@@ -163,23 +163,32 @@ theorem OnlyAt.of_upd {M2 M3 : Mem} {aid : Nat} {al : Alloc}
 theorem target_frame {stk L st m} (hI : Inv env ext stk L st fr m) {a : Addr} {pt : Pointee}
     (hloc : TopLoc env fr a pt ∨ ∃ F ∈ stk, TopLoc F.env F.fr a pt ∧ a.aid ∉ fr.la ∧ F.env.adts = env.adts) :
     ∃ (env' : Env) (ext' : Ext) (L' : List Nat) (st'' : AState) (fr' : Frame),
-      TopLoc env' fr' a pt ∧ env'.adts = env.adts ∧
+      TopLoc env' fr' a pt ∧ env'.adts = env.adts ∧ a.aid ∈ allLa fr stk ∧
       (∀ M, Inv env ext stk L st fr M → FInv env' ext' L' st'' fr' M) ∧
       (∀ M2 M3, Inv env ext stk L st fr M2 → a.aid < M2.nextA → OnlyAt a.aid M2 M3 →
-        FInv env' ext' L' st'' fr' M3 → Inv env ext stk L st fr M3) := by
+        TokInv (allLa fr stk) M3 → FInv env' ext' L' st'' fr' M3 → Inv env ext stk L st fr M3) := by
   rcases hloc with hT | ⟨F, hF, hT, hn, hadts⟩
-  · refine ⟨env, ext, L, st, fr, hT, rfl, fun M h => h.toFInv, ?_⟩
-    intro M2 M3 hI2 hlt hon hF3
-    refine finish_all hI2 hlt hon (fun _ => hF3) ?_
+  · have hmem0 : a.aid ∈ fr.la := by
+      obtain ⟨z, -, hz, hza, -⟩ := hT
+      have hz' : z < fr.la.length := by rw [hI.mem.la_len]; exact hz
+      rw [hza, addr_aid hz']; exact List.getElem_mem hz'
+    refine ⟨env, ext, L, st, fr, hT, rfl, List.mem_append_left _ hmem0, fun M h => h.toFInv, ?_⟩
+    intro M2 M3 hI2 hlt hon htok hF3
+    refine finish_all hI2 hlt hon htok (fun _ => hF3) ?_
     intro F hF hin
     exfalso
     obtain ⟨z, -, hz, hza, -⟩ := hT
     have hz' : z < fr.la.length := by rw [hI.mem.la_len]; exact hz
     have hmem : a.aid ∈ fr.la := by rw [hza, addr_aid hz']; exact List.getElem_mem hz'
     exact nodup_append_disj hI.las hmem (mem_keepLa.mpr ⟨F, hF, hin⟩)
-  · refine ⟨F.env, F.ext, F.live, F.st, F.fr, hT, hadts, fun M h => h.outer F hF, ?_⟩
-    intro M2 M3 hI2 hlt hon hF3
-    refine finish_all hI2 hlt hon (fun h => absurd h hn) ?_
+  · have hmem0 : a.aid ∈ F.fr.la := by
+      obtain ⟨z, -, hz, hza, -⟩ := hT
+      have hz' : z < F.fr.la.length := by rw [(hI.outer F hF).mem.la_len]; exact hz
+      rw [hza, addr_aid hz']; exact List.getElem_mem hz'
+    refine ⟨F.env, F.ext, F.live, F.st, F.fr, hT, hadts,
+      List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, hmem0⟩), fun M h => h.outer F hF, ?_⟩
+    intro M2 M3 hI2 hlt hon htok hF3
+    refine finish_all hI2 hlt hon htok (fun h => absurd h hn) ?_
     intro G hG hin
     obtain ⟨z, -, hz, hza, -⟩ := hT
     have hz' : z < F.fr.la.length := by rw [(hI.outer F hF).mem.la_len]; exact hz
@@ -279,7 +288,7 @@ theorem write_deref_sound {P n after st st' m p o}
   obtain ⟨r0, w, h0, ha0, hk0, hadr, hp0, hw, hpw, hpok, hlive0, hloc⟩ := ref_target hI2 hlv1
   have hafter : ∀ y ∈ after, y ∈ lunion (lunion after [p.root]) o.uses := by
     intro y hy; simp [hy]
-  obtain ⟨env', ext', L', st'', fr', hT, hadts, hproj, hinj⟩ := target_frame (hI2.anti hafter) hloc
+  obtain ⟨env', ext', L', st'', fr', hT, hadts, hmemK, hproj, hinj⟩ := target_frame (hI2.anti hafter) hloc
   obtain ⟨z, piz, hz, hza, hidx, hpiz, hptz⟩ := hT
   have hpok' : ptOK env'.adts pt = true := by rw [hadts]; exact hpok
   have hread1 : readCell M1 (fr.addr p.root p.pf) = .ok (.lf (.ref a l0)) :=
@@ -339,7 +348,9 @@ theorem write_deref_sound {P n after st st' m p o}
       rw [halr] at hal3; cases hal3
       have hM3' := hM3form a M3 nv rfl hidx (by rw [hM3])
       have hself := cellAt_setCell_self hs
-      refine hinj _ _ hI3 (hlt _ h0' hI3.mem) (OnlyAt.of_upd (haidz ▸ hM3')) ?_
+      have htok : TokInv (allLa fr stk) M3 :=
+        hI3.tok.setCell hmemK hs (fun _ => HomeOK_nil (PtVal_toks hPv')) (fun _ => PtVal_toks hPv')
+      refine hinj _ _ hI3 (hlt _ h0' hI3.mem) (OnlyAt.of_upd (haidz ▸ hM3')) htok ?_
       refine deref_finish (hproj _ hI3) h0' ha0 hk0 hadr hz hza (htgt a (Or.inl rfl)) hM3'
         (fun b hb => cellAt_setCell_other hs (overlap_false_ovlF hb))
         ⟨piz, v, hidx, hpiz, hptz, hpok', hself, hPv'⟩ ?_
@@ -419,6 +430,9 @@ theorem write_deref_sound {P n after st st' m p o}
     subst hfint
     have hPv' := hPv (.base .int) rfl (by rw [hpty]; rfl)
     obtain ⟨kk, rfl⟩ := hPv'
+    have htok : TokInv (allLa fr stk) M3 :=
+      hI3.tok.setCell (a := { a with fld := some j }) hmemK hs (fun _ => HomeOK_nil (v := .lf (.int kk)) rfl)
+        (fun _ => rfl)
     obtain ⟨al, old, nv, hal3, hold, hM3, hnv⟩ := setCell_some hs
     rw [halr] at hal3; cases hal3
     have hM3' := hM3form { a with fld := some j } M3 nv rfl hidx (by rw [hM3])
@@ -440,7 +454,7 @@ theorem write_deref_sound {P n after st st' m p o}
       rw [hM3', hae]
       exact cellAt_local (live := true) (by simp)
     rw [← hadts] at hpw'
-    refine hinj _ _ hI3 (hlt _ h0' hI3.mem) (OnlyAt.of_upd (haidz ▸ hM3')) ?_
+    refine hinj _ _ hI3 (hlt _ h0' hI3.mem) (OnlyAt.of_upd (haidz ▸ hM3')) htok ?_
     refine deref_finish (hproj _ hI3) h0' ha0 hk0 hadr hz hza (htgt _ (Or.inr ⟨j, hfa, rfl⟩)) hM3'
       (fun b hb => cellAt_setCell_other hs (overlap_false_ovlF hb))
       ⟨piz, _, hidx, hpiz, hptz, hpok', hnewc, PtVal_set_int hpw'⟩ ?_

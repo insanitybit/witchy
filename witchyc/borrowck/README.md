@@ -133,8 +133,10 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
 `CallPre` (`Borrowck/Proof/Call.lean`) is a well-formed start for a call: a stack of
 suspended frames, each keeping the invariant of its own locals, with disjoint storage; a
 meaning for each lifetime parameter (`ext`), which must be places of those frames; and
-arguments of the parameter types, whose references are witnessed by those meanings. An
-empty stack and number arguments are such a start, which gives `soundness_run`.
+arguments of the parameter types, whose references are witnessed by those meanings; a
+token table that agrees with the frames' storage; and arguments whose tokens no frame
+holds. An empty stack and number arguments are such a start, which gives
+`soundness_run`.
 
 `#print axioms` gives `[propext, Classical.choice, Quot.sound]` for both. The proof uses no
 `sorry`, `native_decide` or `implemented_by`, and `./check-proof.sh` enforces this.
@@ -151,6 +153,13 @@ running frame and one for each suspended frame:
   A token in it is alive.
 - Every active loan on a local's place has an initialized target of the place's type.
 - The frames' storage is disjoint, and a symbolic loan stands for a site of a frame below.
+- The token table (`TokInv`) is physical: it speaks of the cells of every frame's storage,
+  not of the checker's states. A token in a cell is in the table, appears once in its
+  cell, and has that cell's allocation as its ghost `home`. A live token names an
+  allocation that is not frame storage. A live owner or `AllocationToken` names a live
+  allocation, and no other live one names it. A value being moved (an argument, a
+  result, a value about to be stored) is in flight (`Flight`): its tokens are distinct
+  and in no cell, so consuming them leaves every local's tokens alive.
 
 A callee's `'i` means what the caller's loans in `'i`'s base set (`baseSet`) witness. The
 checker's `instOK` puts every argument's loans for `'i` in that set, and puts the set into
@@ -167,29 +176,33 @@ A return hands back a value whose references are witnessed only by such symbolic
 - **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
   call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
   `continue`; `return`; `end`.
-- **Calls** reach functions with bodies (recursion included) and functions known only by
-  their signature. A function's parameters are its first locals, with the signature's
-  types.
+- **Calls** reach functions with bodies (recursion included), functions known only by
+  their signature, and the token operations that create no loan: `alloc`, `free`,
+  `into_parts`, `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`. A function's
+  parameters are its first locals, with the signature's types. The program's first three
+  declarations are the records those operations build (`builtinAdtsOK`).
 - **Borrows** name a place of a local, not a place behind a reference (no reborrow).
 - **The started function** takes any parameter types of the fragment, given `CallPre`.
 
 Covered: calls and recursion, lifetime instantiation at covariant positions, the return
 check across frames, `'a: 'b`, references passed down several frames and written through
 there, loops, branches, matches, records with two lifetimes, `&mut` written and read
-through, references stored in record fields, strong update, `end`.
+through, references stored in record fields, strong update, `end`, and tokens moved
+through locals, records, matches, calls and returns into and out of the loan-free token
+operations.
 
 **Not covered yet:**
 
-- **Token operations** (every builtin call). The rules against a dead token and a double
-  free need a second invariant: one live owner token per allocation, and each token held
-  by one local at a time. The ghost `home` field of a token is there for it.
+- **The token operations that create a loan**: `borrow`, `borrow_mut`, `init`, `take`.
+  Their reference carries a loan whose parent is the token's loan, so they need the loan
+  chains that reborrows need.
 - **Reborrows through a dereference, and references to references.** A pointee with
   lifetime arguments is outside the fragment, so no lifetime is in an invariant position.
   The proof of instantiation handles invariant positions (the base set is then the set of
   the place passed `&mut`), but no run in the fragment uses that case. A reborrow's loan
   has a parent, and the invariant would have to follow loan chains across frames.
 
-34 of the corpus's 60 function bodies are in the fragment.
+40 of the corpus's 60 function bodies are in the fragment.
 
 ## Corpus
 
