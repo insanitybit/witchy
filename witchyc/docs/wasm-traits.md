@@ -251,6 +251,18 @@ A trait's method has lifetimes as a function does
   whose result borrows anything else is refused where it is written. `Iterator.next` is one:
   an item of a generic `I: Iterator` does not keep the iterator lent. A sequence whose items
   borrow it is a `LendingIterator` ([wasm-iteration.md](wasm-iteration.md));
+- a value made through a bound carries what it is made of. A trait method that takes one
+  type and gives another ties them (`Conv<R>.conv(self: Self) -> R` ties `Self` to `R`), and
+  a bound maps the tie onto the function's own parameters: `fn go<T: Conv<R>, R>(x: T) -> R`
+  gives a result that borrows what `x` does (`lifetimes/bound-tie*.wy`). A `T` made in a
+  generic body from what is not a `T` (`T.from_ref(r)` of `T: FromRef<&'a U64>`) lives as
+  long as the caller's data, as Rust's `T` does: it may hold only what the caller's `T` may,
+  so a loan on the body's own value is refused ("borrowed value does not live long enough:
+  `v` is given to `from_ref`, which makes of it a value of `T`",
+  `lifetimes/made-from-local*.refused.wy`);
+- an impl's lifetime is fixed by what it implements: one that only its associated type names
+  (`impl<'a> Iterator for Unit1: type Item = &'a U64`) is refused, as Rust's E0207 ("the
+  lifetime parameter `'a` is not constrained", `lifetimes/impl-unconstrained.refused.wy`);
 - an impl's method asks no more than the trait's: one that asks `'static` of what the trait
   leaves free is refused ("impl has stricter requirements than trait",
   `lifetimes/impl-static-*.refused.wy`), since generic code calls it by the trait's

@@ -26,7 +26,7 @@ fn show(console: &Console<Write>, line: Option<Span>):
         None:
             console.print_int(0)
 
-fn f<'lines, I: Any + Iterator<Item = Span>>(lines: &mut I) -> Option<Span<'lines>>:
+fn f<'lines, 's, I: Any + Iterator<Item = Span<'s>>>(lines: &mut I) -> Option<Span<'lines>>:
     return lines.next()
 fn main(console: Console<Write>, allocator: Allocator):
     let made = text(&allocator, 65)

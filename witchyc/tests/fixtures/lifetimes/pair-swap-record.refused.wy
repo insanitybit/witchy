@@ -1,0 +1,42 @@
+// Refused: as pair-swap-variant, swapped in an anonymous record whose result reaches a caller
+// through another function (review of stage 3, `s5`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+type Flip<'a, 'b> = Pair<'b, 'a>
+
+type Rec<'a, 'b> = .{l: &'a U64, r: &'b U64}
+
+fn mk<'x, 'y>(a: &'x U64, b: &'y U64) -> Rec<'x, 'y>:
+    return .{l: b, r: a}
+
+fn get<'x, 'y>(a: &'x U64, b: &'y U64) -> &'x U64:
+    let q = mk(a, b)
+    return q.l
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let w = filled(&allocator, 3, 50)
+    let v = filled(&allocator, 3, 40)
+    let got = get(w.cell(0), v.cell(1))
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    console.print_int(*got)
+    junk.close()
+    w.close()

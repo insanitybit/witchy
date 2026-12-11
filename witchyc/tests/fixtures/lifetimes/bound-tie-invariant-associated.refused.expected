@@ -1,0 +1,1 @@
+lifetime may not live long enough (an invariant position): `u` borrows `v`, which `keep`, written through `&mut` here, does not already borrow: a value written through `&mut` must borrow only what is already there; bind a new value with `let` instead

@@ -5657,3 +5657,102 @@ of an unbounded type parameter (`caps/k1`). The unmigrated set (2,187) changed o
 
 **Limits kept.** `&mut` record fields (`cursor-field.wy`) and stored references stay pending.
 Several lifetimes behind more than one reference are still held as one set.
+
+## Values made through a bound, bounds that name their lifetimes, results part by part (2026-12-11)
+
+The review of stage 3 found programs that freed what a result still pointed into. Each is a
+refusal fixture now. Its lettered name is in the fixture's comment.
+
+**A value made through a bound carries what it is made of.** The entry above said that a
+generic body can make a `T` only from a `T` it was given. That is false where a bound gives
+a method that makes one: `fn go<T: Conv<R>, R>(x: T) -> R` returns `x.conv()`, an `R` made of
+`x`. The result read as borrowing nothing, so the caller closed the `Vec` the `R` pointed
+into (`a1` to `a11`, `c9`, `j4`). Two rules fix it.
+
+- **Ties.** Each trait method that takes one type and gives another ties them:
+  - every type name in its parameters is tied to every name in its result;
+  - it is tied to every name behind a `&mut` parameter;
+  - a bound maps these ties onto the function's type parameters and lifetimes;
+  - a bound on a trait the program does not define ties its arguments both ways.
+
+  The ties join the lifetime sets as the outlives edges do. A result that holds an `R` made
+  of `x` therefore keeps lent what `x` borrows (`lifetimes/bound-tie*.wy`). A `&mut`
+  parameter tied the same way is an invariant position (`f2`, `f3`,
+  `bound-tie-invariant*.refused.wy`).
+- **A `T` made from what is not a `T`.** It lives as long as the caller's data, as Rust's
+  `T: 'fn` says. This applies when the call's argument types do not name `T`, as in
+  `T.from_ref(v.cell(1))` of `T: FromRef<&'a U64>`. The argument may then borrow only what
+  the calling function's own `T` may: what its signature lets `T` hold. A loan on the body's
+  own value is refused ("`v` is given to `from_ref`, which makes of it a value of `T`", `j3`,
+  `j7`, `j11`, `j12`, `made-from-local*.refused.wy`). Such a value is not followed as a holder
+  in the body. Its caller was held to its signature.
+
+**A bound's lifetimes are written.** `T: FromRef<&U64>` and `I: Iterator<Item = Span>` named
+no lifetime. The tie above had nothing to join them to, and each probe of the family freed
+what an item held (`j3`, `j6`, `j8`, `l2`, `l6`, `l10`, `l11`, `l13`, `l15`). Rust refuses
+them (E0637, E0106), and so does this compiler now: "missing lifetime specifier: `Span` in
+the bound `Iterator<Item = Span>` names no lifetime" (`bound-elided-*.refused.wy`). The bound
+names one the function or impl declares (`I: Iterator<Item = Span<'x>>`), which the result
+may name too. That form was refused before as "use of undeclared lifetime" when a bound was
+parsed again (`l1`, `l8`, `l12`). It parses now (`bound-own-lifetime.wy`). Four fixtures were
+rewritten with the lifetime named, each with the same verdict: `borrowed/sum-argument.wy`,
+`generators/yield-view.wy`, `iterators/generic.wy` and
+`lifetimes/generic-through-mut.refused.wy`. `borrowed/next-item.wy` bound a lending item to a
+type parameter (below) and takes its concrete sequence now.
+
+**A generic associated type is not bound to a type parameter.** `I: LendingIterator<Item =
+R>` gave an `R` that hid the step each item borrows. Generic code then held two items, or
+used one after the sequence was closed (`g1`, `g6`, `g11` to `g13`). Rust refuses the binding
+("missing generics for associated type"), and so does this compiler. The item is named where
+it is used, `I.Item<'a>`, with the lifetime of the `&'a mut I` it comes from
+(`iterators/lending-named.wy`, `lending-binding*.refused.wy`).
+
+**An impl's lifetime is constrained.** `impl<'a> Iterator for Unit1: type Item = &'a U64`
+let each caller choose `'a` (`h3`). It is refused as Rust's E0207: "the lifetime parameter
+`'a` is not constrained by the impl trait, self type, or predicates". A generic associated
+type's own lifetimes are exempt.
+
+**A result built at a `return` is held part by part.** A result can name different lifetimes
+below its top, as in a record inside a variant, an `Option` or an alias of an anonymous
+record. Each construction written at the `return` is then held to the lifetime its part
+names. Before this, `return Both(Pair(y, x))` for an `Either<'a, 'b>` was held to the union
+(`q4`, `q10`, `s5`, `s7`, `pair-swap-variant.refused.wy` and the refusals beside it). The
+signature's shape is read once, into `Reading::nest`, and only where the result names two
+lifetimes or type parameters. It does not reach into a type the compiler writes, and stops at
+depth four.
+
+**A record read whole through a reference keeps its parts.** Both of these are run fixtures
+now, and Rust accepts both:
+
+- `sw(*pair)` of `pair: &Pair<'l, 'r>` carries each field at its own lifetime (`e5`, `e7`,
+  `e10`, `e11`, `pair-read-whole.wy`, `pair-reference-rebuilt.wy`);
+- `right(&pair)` keeps lent only what the result's lifetime names (`e9`,
+  `pair-reference-part.wy`).
+
+**A trait's type parameter given a reference** (`impl<'a> Call<&'a U64, &'a U64> for Id1`) is
+judged by what the argument carries, the reference included. The impl is accepted (`c8`,
+`bound-tie-argument.wy`). Before this, it was refused as borrowing more than the trait's
+result names.
+
+**Messages.** A value that holds two lifetimes as one set said "borrowed from `o` (`'a`)
+where the signature promises `'a`", which contradicts itself (`e5`, `q14`, `s4`). It now
+says what happened: "`o`, which holds `'a` and `'b` as one set of loans here". A value of a
+type parameter that writes no lifetime of its own is named by the lifetimes its set holds,
+"borrowed from `it` (`'z`)". `alias-two-lifetimes.refused.expected` changed its words.
+
+**`&x` of a value of a type parameter** carries the loans of what `x` holds, kept apart from
+the loan on `x` itself (`l15` with the lifetime named, `bound-item-*.refused.wy`).
+
+**Over-refusals kept.**
+
+- `n6` to `n8`: `impl Tr for Holder<'static>` is still refused as stricter than its trait.
+  Accepting it needs impl selection that compares lifetimes at each instance. Rust does that
+  selection, and this compiler does not yet.
+- `q7` and `q14`: a match binder of a variant that holds a `Pair<'a, 'b>` holds both
+  lifetimes as one set.
+- a caller's local of an alias with two lifetimes holds them as one set.
+- `pm/round4/c9b` went from accepted to refused, as an elided bound.
+
+**Verdicts.** Every other review probe of stages 1, 2 and 3, and all 2,187 migrated probes
+in both sets, kept its verdict. Four stage 3 probes went from refused to accepted: `e7`,
+`e9`, `e10` and `e11`, above, and none other.

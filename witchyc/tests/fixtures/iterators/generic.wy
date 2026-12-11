@@ -42,7 +42,7 @@ fn sum<I: Iterator<Item = U64>>(source: I) -> U64:
     return total
 
 // A sequence that holds a reference may be given; so may its items.
-fn sum_of<I: Iterator<Item = &U64>>(source: I) -> U64:
+fn sum_of<'a, I: Iterator<Item = &'a U64>>(source: I) -> U64:
     let mut total: U64 = 0
     for n in source:
         total += *n

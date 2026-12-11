@@ -1,0 +1,31 @@
+// Refused: as pair-swap-variant, the record inside an `Option` (review of stage 3, `q10`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Either<'a, 'b>:
+    L(&'a U64)
+    R(&'b U64)
+    Both(Pair<'a, 'b>)
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn mk<'a, 'b>(x: &'a U64, y: &'b U64) -> Option<Pair<'a, 'b>>:
+    return Some(Pair(y, x))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

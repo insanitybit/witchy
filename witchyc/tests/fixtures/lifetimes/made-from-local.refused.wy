@@ -1,0 +1,41 @@
+// Refused: `T.from_ref(v.cell(1))` makes a `T` of a loan on this function's own `v`, and a value of
+// a type parameter lives as long as the caller's data, as in Rust (review of stage 3, `j3`, with
+// the bound's lifetime named).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Holder<'z>:
+    r: &'z U64
+
+trait FromRef<X>:
+    fn from_ref(r: X) -> Self
+
+impl<'a> FromRef<&'a U64> for Holder<'a>:
+    fn from_ref(r: &'a U64) -> Holder<'a>:
+        return Holder(r)
+
+fn g<'a, T: FromRef<&'a U64>>(allocator: &Allocator) -> T:
+    let v = filled(allocator, 3, 40)
+    let t = T.from_ref(v.cell(1))
+    v.close()
+    return t
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let h: Holder = g(&allocator)
+    let junk = filled(&allocator, 3, 900)
+    let r = h.r
+    console.print_int(*r)
+    junk.close()

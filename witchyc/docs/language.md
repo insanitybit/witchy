@@ -274,7 +274,10 @@ result keeps lent what its lifetimes name and nothing else; a sum's variants may
 different ones (`Result<&'l U64, &'r U64>`), and a `match` on the call then frees the other
 input in each arm. A record or sum with several lifetimes (`type Pair<'a, 'b>`) keeps what
 it holds at each apart, in a local, a call's result and a field read through a reference to
-it. A type parameter may be given a reference unless it is bounded `'static`; a `&mut`
+it, and a value built at a `return` is held to its result part by part, inside a variant,
+an `Option` or an alias too. A bound's lifetimes are written (`I: Iterator<Item = &'a U64>`),
+and a value made through a bound (`T: Conv<R>` giving an `R` of a `T`) carries what it is
+made of. A type parameter may be given a reference unless it is bounded `'static`; a `&mut`
 argument and another whose type names the same lifetime or type parameter must borrow the
 same things (invariance). A returned view keeps its backing storage lent.
 Destructuring a view can expose the individual loans it holds. An inherent

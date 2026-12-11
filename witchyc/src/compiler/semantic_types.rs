@@ -779,6 +779,27 @@ impl Types {
         }
         out
     }
+    /// Whether `parameters_of` would find a type parameter that may be given a reference (not
+    /// bounded `'static`, `may_borrow`): the same walk, stopping at the first found. Asked of
+    /// every signature's result (`check/lifetimes.rs`).
+    pub(super) fn mentions_lending_parameter(&self, t: Ty) -> bool {
+        match t { Ty::Param { .. } => return self.may_borrow(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Borrow { .. } => {}, _ => return false }
+        let mut pending = vec![t];
+        let mut seen = Vec::new();
+        while let Some(t) = pending.pop() {
+            if seen.contains(&t) { continue; }
+            seen.push(t);
+            match t {
+                Ty::Param { .. } => if self.may_borrow(t) { return true; },
+                Ty::Sum(i) => { let sum = &self.sums[i as usize]; pending.extend(sum.arms.iter().copied()); if let Some((_, args)) = &sum.origin { pending.extend(args.iter().copied()); } }
+                Ty::Aggregate(i) => { let record = &self.aggregates[i as usize]; pending.extend(record.fields.iter().map(|f| f.ty)); if let Some((_, args)) = &record.origin { pending.extend(args.iter().copied()); } }
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
+                _ => {}
+            }
+        }
+        false
+    }
     /// Every reference type a value of this type is or holds: whether it is `&mut`, and what it points at.
     pub fn references(&self, t: Ty) -> Vec<(bool, Ty)> {
         let mut pending = vec![t];
@@ -1088,7 +1109,9 @@ impl Types {
     }
     /// Whether a type parameter may be given a reference or a value that holds one: any not
     /// bounded `'static` (LIFETIMES-DESIGN.md §3.2).
-    pub fn may_borrow(&self, t: Ty) -> bool { !matches!(t, Ty::Param { owner, index } if self.statics.contains(&(owner.0, index))) }
+    /// A function type's result (`R` of `F: fn(T) -> R`) is given none either: a function value
+    /// gives no reference (`result_argument`).
+    pub fn may_borrow(&self, t: Ty) -> bool { !matches!(t, Ty::Param { owner, index } if self.statics.contains(&(owner.0, index)) || self.results.contains(&(owner.0, index))) }
     /// A type argument of a generic function, for a type parameter of these kinds. `()` is one
     /// too: a function stores nothing by itself, and a record or allocation it builds from the
     /// argument is checked where it is made.

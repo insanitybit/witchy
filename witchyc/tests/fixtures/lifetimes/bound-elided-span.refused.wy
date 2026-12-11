@@ -1,0 +1,51 @@
+// Refused: as bound-elided-item, `Iterator<Item = Span>` (review of stage 3, `l2`).
+import option
+import iter
+import shared
+import string
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+fn text(allocator: &Allocator, c: U64) -> String:
+    let Ok(start): String = String.new(allocator) else Err(code):
+        return text(allocator, c)
+    let mut made = start
+    for i in 0..12:
+        let _ = made.push(allocator, c)
+        let _ = made.push(allocator, c)
+        let _ = made.push(allocator, 10)
+    return made
+
+fn show(console: &Console<Write>, line: Option<Span>):
+    match line:
+        Some(s):
+            console.print_int(s.byte_or_end(0))
+        None:
+            console.print_int(0)
+
+fn f<'x, I: Iterator<Item = Span>>(lines: I) -> Option<Span<'x>>:
+    let mut l = lines
+    return l.next()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made = text(&allocator, 65)
+    let whole = made.span()
+    let mut lines = whole.lines()
+    let a = f(lines)
+    made.close()
+    let other = text(&allocator, 66)
+    show(&console, a)
+    other.close()

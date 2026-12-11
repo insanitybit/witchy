@@ -1,1 +1,1 @@
-lifetime may not live long enough: this returns a value borrowed from `lines`, where the signature promises `'lines`
+lifetime may not live long enough: this returns a value borrowed from `lines` (`'s`), where the signature promises `'lines`

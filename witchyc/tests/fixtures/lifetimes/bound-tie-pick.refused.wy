@@ -1,0 +1,38 @@
+// Refused: `keep<R, F: Pick<R>>(f: F) -> R`: the `R` is made of `f`, and carries what it borrows
+// (review of stage 3, `c9`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+trait Pick<R>:
+    fn pick(self: &Self) -> R
+
+type Src<'a>:
+    r: &'a U64
+
+impl<'a> Pick<&'a U64> for Src<'a>:
+    fn pick(self: &Src<'a>) -> &'a U64:
+        return self.r
+
+fn keep<R, F: Pick<R>>(f: F) -> R:
+    return f.pick()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = filled(&allocator, 3, 40)
+    let r = keep(Src(v.cell(1)))
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    console.print_int(*r)
+    junk.close()

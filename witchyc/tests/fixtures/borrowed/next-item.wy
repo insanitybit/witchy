@@ -59,7 +59,7 @@ impl Steps for Cells:
                 return Some(n)
             Err(e):
                 return None
-fn sum<W: Steps<Item = &U64>>(w: W) -> U64:
+fn sum(w: Cells) -> U64:
     let mut held = w
     let mut total: U64 = 0
     while true:

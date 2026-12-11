@@ -12,7 +12,7 @@ mod loans;
 mod traits;
 mod loan_flow;
 mod lifetimes;
-use lifetimes::{Held, Lifetime, Reading};
+use lifetimes::{Held, Lifetime, Nest, Reading};
 mod inference;
 mod contracts;
 mod invariants;
@@ -95,7 +95,7 @@ pub(super) struct Signature {
     view: Vec<(String, bool)>,
     /// Its lifetimes, as its signature says them (lifetimes.rs): per position of the result, the
     /// parameters' lifetimes a value there may carry.
-    reading: Reading,
+    reading: std::rc::Rc<Reading>,
     /// `keeps lent`: the parameters whose loans the first parameter, a `&mut`, keeps until
     /// the value it points at is consumed (docs/wasm-borrowed-tasks.md).
     keeps: Vec<usize>,
@@ -418,6 +418,10 @@ struct Checker<'a> {
     /// whole, a call whose signature reads the result's lifetimes apart): its loans, position
     /// by position (§4.1).
     parted: Option<(std::ops::Range<usize>, Held)>,
+    /// While a `return`'s value is checked, where the result's lifetimes differ part by part
+    /// (`Reading::nest`): each record, literal or variant built there, and the loans each of
+    /// its values took, in the order written.
+    built: Option<Vec<(std::ops::Range<usize>, Vec<Vec<u32>>)>>,
     /// Where the value a `return` gives is written: a call there whose result's lifetimes differ
     /// by variant is forwarded variant by variant.
     returned_at: std::ops::Range<usize>,
@@ -425,7 +429,7 @@ struct Checker<'a> {
     /// result is `Result<T, E>` (the synthesised `ensures` covers the `Ok` arm).
     returned_payload_at: Option<std::ops::Range<usize>>,
     /// This function's own lifetimes (`Signature::reading`): what each `return` is held to.
-    own: Reading,
+    own: std::rc::Rc<Reading>,
     /// This function's own `keeps` clause.
     own_keeps: Vec<usize>,
     /// Loans a local owner keeps for work it was given (`keeps`): the owner's local and the

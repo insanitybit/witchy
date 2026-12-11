@@ -259,7 +259,7 @@ pub(super) struct Snapshot {
     overwrites: BTreeSet<u32>,
     addressed: BTreeSet<u32>,
     paths: Vec<(u32, Vec<u32>)>,
-    own: (Reading, Vec<usize>),
+    own: (std::rc::Rc<Reading>, Vec<usize>),
     adopt: Vec<(String, u32)>,
     calls: (usize, usize, usize),
 }

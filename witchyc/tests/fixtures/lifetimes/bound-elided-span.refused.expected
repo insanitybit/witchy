@@ -1,0 +1,1 @@
+missing lifetime specifier: `Span` in the bound `Iterator<Item = Span>` names no lifetime, and a bound's lifetimes are not elided: declare one where the bound is written (the function's or the impl's `<'a>`) and name it there (`Span<'a>`), or `'static` for data that lives as long as the program

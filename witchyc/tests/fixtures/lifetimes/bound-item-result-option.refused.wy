@@ -1,0 +1,47 @@
+// Refused: as bound-item-result, with an `Option` of the item (review of stage 3, `l13`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Holder<'z>:
+    r: &'z U64
+
+type It<'z>:
+    src: &'z Vec<U64>
+    at: U64
+
+impl<'z> Iterator for It<'z>:
+    type Item = Holder<'z>
+    fn next(self: &mut It<'z>) -> Option<Holder<'z>>:
+        self.at += 1
+        return Some(Holder(self.src.cell(1)))
+
+fn f<'z, I: Iterator<Item = Holder<'z>>>(it: I, d: &U64) -> Option<Holder>:
+    let mut l = it
+    return l.next()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = filled(&allocator, 3, 40)
+    let d: U64 = 1
+    let got = f(It(&v, 0), &d)
+    v.close()
+    let junk = filled(&allocator, 3, 900)
+    match got:
+        Some(h):
+            let r = h.r
+            console.print_int(*r)
+        None:
+            console.print_int(0)
+    junk.close()

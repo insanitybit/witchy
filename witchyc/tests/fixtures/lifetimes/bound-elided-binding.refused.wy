@@ -1,0 +1,44 @@
+// Refused: as bound-elided-argument, in an associated type's binding, `FromRef<In = &U64>`
+// (review of stage 3, `j13`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Holder<'z>:
+    r: &'z U64
+
+trait FromRef:
+    type In
+    fn from_ref(r: Self.In) -> Self
+    fn show(self: &Self) -> U64
+
+impl<'a> FromRef for Holder<'a>:
+    type In = &'a U64
+    fn from_ref(r: &'a U64) -> Holder<'a>:
+        return Holder(r)
+    fn show(self: &Holder<'a>) -> U64:
+        let r = self.r
+        return *r
+
+fn g<T: FromRef<In = &U64>>(console: &Console<Write>, allocator: &Allocator):
+    let v = filled(allocator, 3, 40)
+    let t = T.from_ref(v.cell(1))
+    v.close()
+    let junk = filled(allocator, 3, 900)
+    console.print_int(t.show())
+    junk.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    g<Holder>(&console, &allocator)

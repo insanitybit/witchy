@@ -45,7 +45,12 @@ next step may change the sequence (`iterators/lending-for.wy`, `lending-two-held
 and yields references into it is a `LendingIterator`
 ([wasm-generators.md](wasm-generators.md)). One is given where an `Iterator` is asked for
 (`map`, `filter`, generic code) is refused, naming the difference
-(`iterators/lending-generator-map.refused.wy`).
+(`iterators/lending-generator-map.refused.wy`). Generic code names a lending item where it
+uses it, with the lifetime of the `&'a mut` it comes from: `fn first<'a, I:
+LendingIterator>(it: &'a mut I) -> Option<I.Item<'a>>` (`iterators/lending-named.wy`). A bound
+does not bind it to a type parameter (`LendingIterator<Item = R>`): each item borrows its own
+step, which one `R` cannot say, and that is refused as Rust refuses it ("missing generics for
+associated type", `iterators/lending-binding*.refused.wy`).
 
 `Option` (`Some(T)` or `None`) is the language's type too; `import option` gives its
 methods. A program declares no trait or type of these names
@@ -165,8 +170,10 @@ sum(0..5)            // a range
 sum(Countdown(4))
 ```
 
-A sequence that holds a reference is bounded `I: Iterator<Item = &U64>`
-(`iterators/generic.wy`).
+A sequence that holds a reference is bounded `I: Iterator<Item = &'a U64>`, with `'a`
+declared on the function (`fn sum<'a, I: Iterator<Item = &'a U64>>`, `iterators/generic.wy`).
+A bound's lifetimes are not elided: `Iterator<Item = &U64>` or `Iterator<Item = Span>` is
+refused ("missing lifetime specifier", `lifetimes/bound-elided-*.refused.wy`).
 
 ### Ranges as values
 

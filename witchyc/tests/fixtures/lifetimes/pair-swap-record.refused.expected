@@ -1,0 +1,1 @@
+lifetime may not live long enough: this returns a value borrowed from `b` (`'y`) in a part of the result where the signature promises `'x`: write `'y: 'x`, or give `b` the lifetime `'x`, and a caller keeps it lent while the result is in use

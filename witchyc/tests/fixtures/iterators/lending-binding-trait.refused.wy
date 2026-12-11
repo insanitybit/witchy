@@ -1,0 +1,40 @@
+// Refused: as lending-binding, for a trait of the program's own, `Lend<Out = R>` (review of stage
+// 3, `g13`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Bag:
+    items: Vec<U64>
+
+trait Lend:
+    type Out<'a> where Self: 'a
+    fn get<'a>(self: &'a Self) -> Self.Out<'a>
+
+impl Lend for Bag:
+    type Out<'a> = &'a U64
+    fn get<'a>(self: &'a Bag) -> &'a U64:
+        return self.items.cell(1)
+
+fn first<T: Any + Lend<Out = R>, R>(t: &T) -> R:
+    return t.get()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let bag = Bag(filled(&allocator, 3, 40))
+    let a = first(&bag)
+    bag.items.close()
+    let junk = filled(&allocator, 3, 900)
+    console.print_int(*a)
+    junk.close()

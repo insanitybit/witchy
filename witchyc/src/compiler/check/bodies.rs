@@ -336,6 +336,7 @@ fn check_bodies(
                 split: None,
                 pending_parts: None,
                 parted: None,
+                built: None,
                 returned_at: 0..0,
                 returned_payload_at: None,
                 own: sig.reading.clone(),

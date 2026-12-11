@@ -1,0 +1,55 @@
+// Records nested in a variant, an `Option` and an alias, each part at the lifetime the
+// signature names.
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Either<'a, 'b>:
+    L(&'a U64)
+    R(&'b U64)
+    Both(Pair<'a, 'b>)
+
+type Pair<'a, 'b>:
+    left: &'a U64
+    right: &'b U64
+
+fn both<'a, 'b>(x: &'a U64, y: &'b U64) -> Either<'a, 'b>:
+    return Both(Pair(x, y))
+
+fn some<'a, 'b>(x: &'a U64, y: &'b U64) -> Option<Pair<'a, 'b>>:
+    return Some(Pair(x, y))
+type Rec<'a, 'b> = .{l: &'a U64, r: &'b U64}
+fn rec<'x, 'y>(a: &'x U64, b: &'y U64) -> Rec<'x, 'y>:
+    return .{l: a, r: b}
+fn main(console: Console<Write>, allocator: Allocator):
+    let v = filled(&allocator, 3, 40)
+    match both(v.cell(0), v.cell(1)):
+        Both(p):
+            let l = p.left
+            console.print_int(*l)
+        L(x):
+            console.print_int(0)
+        R(y):
+            console.print_int(0)
+    match some(v.cell(1), v.cell(2)):
+        Some(p):
+            let r = p.right
+            console.print_int(*r)
+        None:
+            console.print_int(0)
+    let q = rec(v.cell(2), v.cell(0))
+    let l = q.l
+    console.print_int(*l)
+    v.close()

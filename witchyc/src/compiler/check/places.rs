@@ -224,7 +224,20 @@ impl Checker<'_> {
             let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };
             self.loan(FIELD_LOAN + index as u32, mutable)?;
             self.inherit(place.root);
-        } else { let id = self.loan_id(&place); self.loan(id, mutable)?; }
+            // Of a record with several lifetimes, what it holds at each is known (review of
+            // stage 3, `e9`: `right(&pair)` giving `&'l U64` kept what `'r` borrows too).
+            if !mutable && let Some(held) = self.holds.get(&place.root).filter(|held| held.positions.is_some()) {
+                self.parted = Some((expr.span.clone(), Held { variants: None, ..held.clone() }));
+            }
+        } else {
+            let id = self.loan_id(&place);
+            self.loan(id, mutable)?;
+            // `&x` of a value of a type parameter (or a part of one that is): the reference
+            // points into this frame, and what it reaches holds what `x` carries, the caller's
+            // (`THROUGH`), kept apart so a result may hold one and not the other (review of
+            // stage 3, `l15`: `it.peek()` of `it: I` gave a `Holder<'z>` that carried nothing).
+            if !place.pointer && !self.layouts.lends(place.root_ty) && self.layouts.carries(place.ty) && self.holds.contains_key(&place.root) { self.inherit(place.root); }
+        }
         Ok(Expr { ty: expected, kind: Value::Address(place) })
     }
     /// A borrow argument whose evaluation runs nothing: a reference passed on, or `&`/`&mut` of a

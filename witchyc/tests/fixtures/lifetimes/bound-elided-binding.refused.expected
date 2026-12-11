@@ -1,0 +1,1 @@
+missing lifetime specifier: `&U64` in the bound `FromRef<In = &U64>` names no lifetime, and a bound's lifetimes are not elided: declare one where the bound is written (the function's or the impl's `<'a>`) and name it there (`&'a U64`), or `'static` for data that lives as long as the program

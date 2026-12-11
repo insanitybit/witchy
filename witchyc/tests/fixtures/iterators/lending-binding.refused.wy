@@ -1,0 +1,46 @@
+// Refused: a generic associated type is not bound to one type parameter, `LendingIterator<Item =
+// R>`: each item borrows its own step, which `R` cannot say (Rust's E0107; review of stage 3, `g6`).
+import console
+import vec
+import string
+import span
+
+fn filled(allocator: &Allocator, n: U64, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + base):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+
+type Bag:
+    items: Vec<U64>
+    at: U64
+
+impl Bag:
+    fn shut(self: Bag):
+        self.items.close()
+
+impl LendingIterator for Bag:
+    type Item<'s> = &'s U64
+    fn next<'s>(self: &'s mut Bag) -> Option<&'s U64>:
+        self.at += 1
+        return Some(self.items.cell(1))
+
+fn first<I: Any + LendingIterator<Item = R>, R>(it: &mut I) -> Option<R>:
+    return it.next()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut bag = Bag(filled(&allocator, 3, 40), 0)
+    let a = first(&mut bag)
+    bag.shut()
+    let junk = filled(&allocator, 3, 900)
+    match a:
+        Some(x):
+            console.print_int(*x)
+        None:
+            console.print_int(0)
+    junk.close()

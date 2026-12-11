@@ -76,7 +76,9 @@ impl Checker<'_> {
                 let arms = self.layouts.result_sum(ty).ok_or_else(|| error("Result constructor requires a Result context"))?.arms.clone();
                 let [payload] = args else { return Err(error("Result constructor requires one payload")); };
                 let arm = u8::from(name == "Err");
+                let mark = self.carried.len();
                 let payload = self.expect(payload, arms[arm as usize])?;
+                if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
             }
             a::Expression::Name(_) | a::Expression::Field(..) if let Some(named) = self.constructor(callee) => {
@@ -95,6 +97,7 @@ impl Checker<'_> {
                 };
                 let mark = self.carried.len();
                 let payload = self.expect(payload, payload_ty)?;
+                if args.len() == 1 && let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
                 // A sum with several lifetime parameters: the payload's loans are at the
                 // positions the variant's declared type names (§4.1).
                 if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && let Some(part) = table.parts.get(arm as usize) {
@@ -143,6 +146,7 @@ impl Checker<'_> {
                         Ok(value)
                     })
                     .collect::<Result<Vec<_>>>()?;
+                if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each.iter().map(|(loans, _)| loans.clone()).collect())); }
                 // A type with several lifetime parameters: each field's loans are at the
                 // positions its declared type names (§4.1).
                 if let Some(table) = self.layouts.nominal(ty).and_then(|name| self.layouts.positional.get(name)).cloned() && table.parts.len() == each.len() {

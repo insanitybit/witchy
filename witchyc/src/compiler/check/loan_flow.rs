@@ -99,6 +99,8 @@ impl Checker<'_> {
         let Ty::Borrow { pointee: Pointee::Aggregate(index), .. } = self.locals[p].ty else { return None };
         let pointee = Ty::Aggregate(index);
         let table = self.layouts.nominal(pointee).and_then(|name| self.layouts.positional.get(name))?;
+        // The whole record, read out (`*pair`): every position, each apart.
+        if place.projections.is_empty() { return Some((0..table.count).collect()); }
         let Some(Projection::Field { ordinal }) = place.projections.first() else { return None };
         table.parts.get(*ordinal as usize).map(|part| part.named.clone())
     }
@@ -154,6 +156,68 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    /// A value built at a `return`, where the result's parts name different lifetimes below
+    /// its top (`Reading::nest`): each variant, record or literal written there is held to the
+    /// part of the result's type it is built as, field by field (review of stage 3: `q4`, `q10`,
+    /// `s7`, `Some(Pair(y, x))` for `Option<Pair<'a, 'b>>` passed while held as one set).
+    pub(super) fn nested_sources(&self, expr: &a::Expr, nest: &Nest, built: &[(std::ops::Range<usize>, Vec<Vec<u32>>)]) -> Result<()> {
+        let _loan_time = crate::compiler::loan_time::span();
+        let loans_of = |at: &std::ops::Range<usize>| built.iter().rev().find(|(span, _)| span == at).map(|(_, each)| each);
+        let mut pending: Vec<(&a::Expr, &Nest)> = vec![(expr, nest)];
+        while let Some((expr, nest)) = pending.pop() {
+            let a::Expression::Call(callee, args) = &expr.kind else {
+                // A literal `.{l: b, r: a}` of a record part.
+                if let (a::Expression::Record(fields), Nest::Fields(parts)) = (&expr.kind, nest) && let Some(each) = loans_of(&expr.span) {
+                    for (index, (label, value)) in fields.iter().enumerate() {
+                        let Some((_, part)) = parts.iter().find(|(name, _)| name == label) else { continue };
+                        self.part_sources(value, part, each.get(index), &mut pending)?;
+                    }
+                }
+                continue;
+            };
+            let name = match &callee.kind { a::Expression::Name(n) => n.as_str(), a::Expression::Field(_, n) => n.as_str(), _ => continue };
+            let name = name.split('@').next().unwrap_or(name);
+            let Some(each) = loans_of(&expr.span) else { continue };
+            match nest {
+                Nest::Variants(variants) => {
+                    let Some((_, Some(payload))) = variants.iter().find(|(v, _)| v.split('@').next().unwrap_or(v) == name) else { continue };
+                    match (args.as_slice(), payload) {
+                        ([one], _) => self.part_sources(one, payload, each.first(), &mut pending)?,
+                        // `Variant(a, b)`: built as a record of its values (calls.rs).
+                        (many, Nest::Fields(parts)) => if let Some(together) = loans_of(&many[0].span) {
+                            for (index, (value, (_, part))) in many.iter().zip(parts).enumerate() { self.part_sources(value, part, together.get(index), &mut pending)?; }
+                        },
+                        _ => {}
+                    }
+                }
+                Nest::Fields(parts) => for (index, (value, (_, part))) in args.iter().zip(parts).enumerate() { self.part_sources(value, part, each.get(index), &mut pending)?; },
+                Nest::Leaf(..) => {}
+            }
+        }
+        Ok(())
+    }
+    /// `nested_sources`, one value built into a part: a leaf is held to its lifetimes, and a part
+    /// with parts of its own is looked into.
+    fn part_sources<'e>(&self, value: &'e a::Expr, part: &'e Nest, loans: Option<&Vec<u32>>, pending: &mut Vec<(&'e a::Expr, &'e Nest)>) -> Result<()> {
+        let Nest::Leaf(held) = part else { pending.push((value, part)); return Ok(()) };
+        let Some((allowed, words)) = held else { return Ok(()) };
+        for root in loans.into_iter().flatten() {
+            let Some(lifetime) = self.lifetime_of(*root) else { continue };
+            if self.own.statics.contains(&lifetime) || lifetime.within(allowed) { continue; }
+            let p = lifetime.parameter();
+            let name = self.parameter_names.get(p).cloned().unwrap_or_default();
+            let own = match lifetime { Lifetime::Own(_) => self.own.own_names.get(p).cloned().flatten(), _ => self.own.inner_names.get(p).and_then(|names| names.first().cloned()) };
+            let what = match &own { Some(own) => format!("`{name}` (`{own}`)"), None => format!("`{name}`") };
+            let promise = if words.is_empty() { "a part of the result that names no lifetime of it".to_string() } else { format!("a part of the result where the signature promises {}", words.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(", ")) };
+            let fix = match (&own, words.first()) {
+                (Some(own), Some(wanted)) => format!("write `{own}: {wanted}`, or give `{name}` the lifetime `{wanted}`"),
+                (None, Some(wanted)) => format!("give `{name}` the lifetime `{wanted}`"),
+                _ => format!("build this part from what its type names"),
+            };
+            return Err(error(format!("lifetime may not live long enough: this returns a value borrowed from {what} in {promise}: {fix}, and a caller keeps it lent while the result is in use")));
+        }
+        Ok(())
+    }
     /// "lifetime may not live long enough": a returned value carries `lifetime`, which the
     /// result's position `tag` does not name. `any`: some other variant names it, and the
     /// value could be any of them.
@@ -179,6 +243,13 @@ impl Checker<'_> {
         if inside_allowed {
             let inner = self.own.inner_names.get(p).and_then(|names| names.first().cloned()).map_or(String::new(), |n| format!(" (`{n}`)"));
             return format!("lifetime may not live long enough: this returns a value that may point into what `{name}` refers to, {promise}, which is only what that value borrows{inner}: return what is read out of it (a field that is a reference or holds one), or name `{name}`'s own lifetime in the result (`{name}: &'a T` and `'a` there), and a caller keeps it lent while the result is in use");
+        }
+        // A value that holds several lifetimes as one set (a sum or alias of a record with
+        // several, a record behind a reference read whole): it may borrow for any of them.
+        let several = self.own.inner_names.get(p).filter(|names| names.len() >= 2);
+        if let (Lifetime::Inner(_), Some(names)) = (lifetime, several) {
+            let listed = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" and ");
+            return format!("lifetime may not live long enough: this returns a value borrowed from `{name}`, which holds {listed} as one set of loans here, so what is returned may borrow for any of them, {promise}: return a field read from `{name}` itself, whose lifetime is its own (`(*{name}).field`, or a field of a value given by value), or give `{name}`'s lifetimes the one the result names, and a caller keeps it lent while the result is in use");
         }
         let own = match lifetime {
             Lifetime::Own(_) => self.own.own_names.get(p).cloned().flatten(),

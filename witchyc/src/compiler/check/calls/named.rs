@@ -136,6 +136,7 @@ impl Checker<'_> {
             self.carried.extend(unique);
             self.release(&shared);
         }
+        if !sig.reading.made.is_empty() && !self.layouts.lends(result) && self.layouts.carries(result) { self.made_into(&sig, &args, &borrowed, result, name, call_span)?; }
         // `'static`: an argument at a `'static` lifetime carries no loan (§4.2).
         for lifetime in &sig.reading.statics {
             let index = lifetime.parameter();
@@ -186,6 +187,17 @@ impl Checker<'_> {
             // several lifetimes, the loans it carries only at positions no position names.
             let mut own = Vec::new();
             for (index, parameter) in sig.params.iter().enumerate() {
+                // A reference to a record with several lifetimes, its fields read apart in the
+                // body (`Reading::through`): of what the record holds, only the parts the
+                // result's lifetimes name stay lent (review of stage 3, `e9`).
+                if let Some(parts) = &arg_parts[index] && matches!(parameter, Ty::Borrow { mutable: false, .. }) {
+                    let at: Vec<usize> = (0..reading.positions.len()).filter(|k| reading.positions[*k].contains(&Lifetime::Inner(index))).collect();
+                    let apart: Option<Vec<usize>> = at.iter().map(|k| reading.through.get(&(index, *k)).cloned()).collect::<Option<Vec<Vec<usize>>>>().map(|all| all.concat());
+                    if let Some(named) = apart.filter(|_| !at.is_empty() && !reading.statics.contains(&Lifetime::Inner(index))) {
+                        let kept: Vec<u32> = named.iter().flat_map(|k| parts.get(*k).cloned().unwrap_or_default()).collect();
+                        for root in parts.iter().flatten().copied().collect::<Vec<u32>>() { if !kept.contains(&root) { self.free_carried(mark, root); } }
+                    }
+                }
                 if !reading.allows(Lifetime::Inner(index)) {
                     let named: Vec<usize> = reading.positions.iter().chain(std::iter::once(&reading.statics)).flatten().filter_map(|l| match l { Lifetime::Part(p, k) if *p == index => Some(*k), _ => None }).collect();
                     let kept: Option<Vec<u32>> = if named.is_empty() { Some(Vec::new()) }
@@ -291,6 +303,45 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// A call that makes a value of this function's type parameter (`T.from_ref(r)`, `x.conv()`
+    /// of `go<T: Conv<R>, R>`) from what an argument carries: the value is not followed as a
+    /// view is, since a value of a type parameter lives as long as its caller's data (Rust's
+    /// `T: 'fn`), so what it is made of must be what the type parameter may carry by this
+    /// function's signature (`Reading::kinds`): a parameter's, never this function's own
+    /// (reviews of stage 3, `j3` to `j15`).
+    fn made_into(&mut self, sig: &Signature, args: &[Expr], borrowed: &[Vec<u32>], result: Ty, name: &str, at: &Range<usize>) -> Result<()> {
+        let mut allowed: Vec<Lifetime> = Vec::new();
+        let mut shown: Vec<String> = Vec::new();
+        for t in self.layouts.parameters_of(result) {
+            if let Ty::Param { owner, index } = t && owner == self.definition {
+                if let Some(kind) = self.own.kinds.get(index as usize) { allowed.extend(kind.iter().copied()); }
+                if let Some(g) = self.generics.get(index as usize) { shown.push(format!("`{}`", g.split('#').next().unwrap_or(g))); }
+            }
+        }
+        let shown = if shown.is_empty() { "a type parameter".to_string() } else { shown.join(" and ") };
+        let callee = name.rsplit('.').next().unwrap_or(name);
+        for &p in &sig.reading.made {
+            // At a reference parameter whose own lifetime the result does not name, the place
+            // lent is not made into the result; what it holds is.
+            let own_free = matches!(sig.params[p], Ty::Borrow { .. }) && !sig.reading.allows(Lifetime::Own(p));
+            let lent = match &args[p].kind { Value::Address(place) if own_free && !place.pointer => Some(self.loan_id(&place.clone())), _ => None };
+            for root in &borrowed[p] {
+                let lifetime = match self.lifetime_of(*root) {
+                    Some(Lifetime::Own(q)) if own_free => Lifetime::Inner(q),
+                    Some(lifetime) => lifetime,
+                    None if lent == Some(*root & !UNIQUE) || self.decode(*root & !UNIQUE).1.first() == Some(&VIEW_ITSELF) && own_free => continue,
+                    None => {
+                        let what = self.local_name(self.decode(*root & !UNIQUE).0).unwrap_or_else(|| "a value".into());
+                        return Err(Diagnostic::new("W0401", at.clone(), format!("borrowed value does not live long enough: `{what}` is given to `{callee}`, which makes of it a value of {shown}, and a value of a type parameter lives as long as its caller's data: it may hold only what the parameters that name it borrow. Give `{callee}` a value borrowed from a parameter, or one that borrows nothing")));
+                    }
+                };
+                if self.own.statics.contains(&lifetime) || lifetime.within(&allowed) { continue; }
+                let parameter = self.parameter_names.get(lifetime.parameter()).cloned().unwrap_or_default();
+                return Err(Diagnostic::new("W0401", at.clone(), format!("lifetime may not live long enough: `{parameter}` is given to `{callee}`, which makes of it a value of {shown}, and that holds only what the parameters that name it, or its bounds, borrow: name {shown} in `{parameter}`'s type, or tie their lifetimes with a bound (`T: Trait<&'a U>` beside `{parameter}: &'a U`)")));
+            }
+        }
+        Ok(())
+    }
     /// The name a local is in scope under, for a refusal: none for one no source named.
     fn local_name(&self, id: u32) -> Option<String> {
         if id < self.parameters { return self.parameter_names.get(id as usize).cloned(); }

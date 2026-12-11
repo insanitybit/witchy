@@ -1,0 +1,22 @@
+// Refused: as lending-named, with a second step taken while the first item is in use.
+import console
+type Counter:
+    n: U64
+    at: U64
+impl LendingIterator for Counter:
+    type Item<'s> = &'s U64
+    fn next<'s>(self: &'s mut Counter) -> Option<&'s U64>:
+        self.at += 1
+        self.n += 10
+        return Some(&self.n)
+fn first<'a, I: LendingIterator>(it: &'a mut I) -> Option<I.Item<'a>>:
+    return it.next()
+fn main(console: Console<Write>):
+    let mut c = Counter(0, 0)
+    let a = first(&mut c)
+    let b = first(&mut c)
+    match a:
+        Some(x):
+            console.print_int(*x)
+        None:
+            console.print_int(0)

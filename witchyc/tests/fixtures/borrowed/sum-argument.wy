@@ -59,7 +59,7 @@ gen fn firsts(grid: &Vec<Vec<U64>>) -> Option<&U64>:
     for row in grid:
         yield first_of(row)
 
-fn total<I: Iterator<Item = Option<&U64>>>(source: I) -> U64:
+fn total<'a, I: Iterator<Item = Option<&'a U64>>>(source: I) -> U64:
     let mut sum: U64 = 0
     for item in source:
         sum += value(item)

@@ -214,26 +214,35 @@ impl Checker<'_> {
                     // A field of a record with several lifetimes, read through a reference
                     // parameter: what it carries at each lifetime position its type names.
                     let parts = self.through_parts(&place);
+                    let whole = place.projections.is_empty() && parts.is_some();
                     let paths: Vec<Vec<u32>> = match parts {
                         Some(parts) => parts.into_iter().map(|k| vec![THROUGH, PART + k as u32]).collect(),
                         None => vec![vec![THROUGH]],
                     };
+                    let mut roots = Vec::new();
                     for path in paths {
                         let root = self.path_loan(place.root, path);
                         self.lend_again(&[root]);
                         self.carried.push(root);
+                        roots.push(root);
                     }
+                    // The whole record (`*pair`): what it carries at each position is known.
+                    if whole { self.parted = Some((expr.span.clone(), Held { loans: roots.clone(), variants: None, positions: Some(roots.iter().map(|root| vec![*root]).collect()) })); }
                 }
                 (place.ty, Value::ReadPlace(place))
             }
             a::Expression::Record(fields) => {
                 let hints = expected.filter(|ty| self.layouts.is_anonymous(*ty)).map(|ty| self.layouts.get(ty).unwrap().fields.clone());
                 let mut values: Vec<(String, Expr)> = Vec::new();
+                let mut each: Vec<Vec<u32>> = Vec::new();
                 for (label, value) in fields {
                     let hint = hints.as_ref().and_then(|fields| fields.iter().find(|field| field.name == *label)).map(|field| field.ty);
+                    let before = self.carried.len();
                     let value = self.expr_expected(value, hint)?;
+                    each.push(self.carried[before.min(self.carried.len())..].to_vec());
                     values.push((label.clone(), value));
                 }
+                if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each)); }
                 // Fields are stored in label order. Writing them in another order is fine
                 // while no operand has an effect whose position could be observed.
                 let ordered = values.windows(2).all(|pair| pair[0].0 < pair[1].0);

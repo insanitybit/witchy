@@ -82,6 +82,29 @@ pub(super) struct Reading {
     /// lifetime positions whose lifetime outlives one written there (`(*self).left` of `self:
     /// &Pair<'l, 'r>`, at `'l`).
     pub(super) through: BTreeMap<(usize, usize), Vec<usize>>,
+    /// Parameters whose lifetimes reach the result only through a bound (`x: T` of `go<T:
+    /// Conv<R>, R>(x: T) -> R`, `r: X` of `FromRef<X>.from_ref(r: X) -> Self`): what the
+    /// argument there carries is made into a value of a type parameter the result names, not
+    /// handed on as one. A caller whose own type parameter that is checks it (`made_into`).
+    pub(super) made: Vec<usize>,
+    /// Per type parameter of the function, the lifetimes a value of it may carry (`#T`, closed
+    /// over its bounds): what its caller gave at every parameter that names it, or names what
+    /// a bound ties it to.
+    pub(super) kinds: Vec<Vec<Lifetime>>,
+    /// The result's type, part by part, where its parts name different lifetimes inside a sum
+    /// or an alias (`Option<Pair<'a, 'b>>`, `Either<'a, 'b>`'s `Both(Pair<'a, 'b>)`): a value
+    /// built at a `return` is held to it field by field (`Checker::nested_sources`).
+    pub(super) nest: Option<std::rc::Rc<Nest>>,
+}
+
+/// A result type's shape for the body's check (`Reading::nest`): what each part may carry.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum Nest {
+    /// The lifetimes a value here may carry, and how the signature names them; `None` for a
+    /// part that holds no reference.
+    Leaf(Option<(Vec<Lifetime>, Vec<String>)>),
+    Variants(Vec<(String, Option<Nest>)>),
+    Fields(Vec<(String, Nest)>),
 }
 impl Reading {
     /// Whether some position of the result may carry `lifetime`.
@@ -120,7 +143,14 @@ const CAPTURED: &str = "'#captured";
 
 /// Every declared type's shape, by the name the checker knows it by.
 #[derive(Default)]
-pub(super) struct Shapes { types: BTreeMap<String, Shape>, positional: std::cell::OnceCell<std::sync::Arc<BTreeMap<String, crate::compiler::semantic_types::Positional>>> }
+pub(super) struct Shapes { types: BTreeMap<String, Shape>, positional: std::cell::OnceCell<std::sync::Arc<BTreeMap<String, crate::compiler::semantic_types::Positional>>>, ties: BTreeMap<String, Ties> }
+
+/// What a trait's methods may make of what: its type parameters, in order, and pairs `(from,
+/// to)` of its names (`Self`, a type parameter, `Self.Item`) where some method is given a value
+/// naming `from` and gives, or writes through a `&mut`, one naming `to` (`Conv<R>.conv(self:
+/// Self) -> R`: `Self` to `R`; `Iterator.next`: `Self` to `Self.Item`).
+#[derive(Default, Debug)]
+struct Ties { parameters: Vec<String>, made: BTreeSet<(String, String)> }
 
 fn refuse(span: &std::ops::Range<usize>, message: String) -> Diagnostic { Diagnostic::new("W0401", span.clone(), message) }
 fn shown(name: &str) -> &str { name.split('@').next().unwrap_or(name) }
@@ -129,7 +159,7 @@ fn shown(name: &str) -> &str { name.split('@').next().unwrap_or(name) }
 /// finds that a function needs a contract (`checked_program`), and only contracts change
 /// then: the types, and each signature's lifetimes, are read once.
 #[derive(Default)]
-struct Memo { shapes: Option<std::rc::Rc<Shapes>>, readings: BTreeMap<String, (std::ops::Range<usize>, Reading)>, conforms: bool }
+struct Memo { shapes: Option<std::rc::Rc<Shapes>>, readings: BTreeMap<String, (std::ops::Range<usize>, std::rc::Rc<Reading>)>, conforms: bool }
 thread_local! { static MEMO: std::cell::RefCell<Option<Memo>> = const { std::cell::RefCell::new(None) }; }
 /// While it is held, readings are remembered (`checked_program`).
 pub(super) struct Remembered(Option<Memo>);
@@ -165,7 +195,7 @@ impl Shapes {
             spans.insert(name.clone(), span);
             types.insert(name.clone(), Shape { lifetimes: lifetimes.clone(), generics: generics.clone(), body, made });
         }
-        let mut shapes = Shapes { types, ..Shapes::default() };
+        let mut shapes = Shapes { types, ties: trait_ties(program), ..Shapes::default() };
         // A type the compiler wrote holds a reference when a field is one, or is of a type
         // that has lifetimes: read to a fixed point.
         loop {
@@ -356,7 +386,7 @@ fn substitute(t: &a::Type, lifetimes: &BTreeMap<String, String>, types: &BTreeMa
 /// What one written type names: each lifetime (with whether it is a parameter's outermost
 /// reference), each type parameter, and what outlives what by the type's own shape.
 #[derive(Default)]
-struct Named { lifetimes: Vec<(String, bool)>, parts: Vec<Option<usize>>, parameters: Vec<String>, implied: Vec<(String, String)> }
+struct Named { lifetimes: Vec<(String, bool)>, parts: Vec<Option<usize>>, parameters: Vec<String>, implied: Vec<(String, String)>, spelled: Vec<String> }
 impl Named {
     fn push(&mut self, lifetime: String, top: bool, part: Option<usize>) { self.lifetimes.push((lifetime, top)); self.parts.push(part); }
 }
@@ -384,6 +414,7 @@ impl Walk<'_> {
                 out.lifetimes.extend(within.lifetimes);
                 out.parts.extend(within.parts);
                 out.parameters.extend(within.parameters);
+                out.spelled.extend(within.spelled);
                 out.implied.extend(within.implied);
             }
             a::Type::Named(name, _) if name == "#Fn" || name == "#Once" => {}
@@ -392,6 +423,7 @@ impl Walk<'_> {
                 // A type parameter, or one's associated type; `Self.Item<'a>` names `'a` too.
                 if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && (self.generics.iter().any(|g| g == name) || self.generics.iter().any(|g| g == root)) {
                     out.parameters.push(root.to_string());
+                    out.spelled.push(name.clone());
                     for argument in arguments {
                         if let a::Type::Lifetime(l) = argument { let l = if l == "'_" { self.fresh() } else { l.clone() }; out.push(l, false, None); }
                     }
@@ -467,11 +499,11 @@ fn variants(shapes: &Shapes, t: &a::Type, names: &[String]) -> Option<Vec<Option
 
 /// A function's signature read for its lifetimes: its reading, or the refusal of a result
 /// whose elided lifetime no rule gives.
-pub(super) fn read(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types) -> Result<Reading> {
+pub(super) fn read(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types) -> Result<std::rc::Rc<Reading>> {
     let _loan_time = crate::compiler::loan_time::span();
     let known = MEMO.with(|m| m.borrow().as_ref().and_then(|m| m.readings.get(&f.name).filter(|(at, _)| *at == f.span).map(|(_, r)| r.clone())));
     if let Some(reading) = known { return Ok(reading); }
-    let reading = read_once(f, params, result, shapes, layouts)?;
+    let reading = std::rc::Rc::new(read_once(f, params, result, shapes, layouts)?);
     MEMO.with(|m| if let Some(m) = m.borrow_mut().as_mut() { m.readings.insert(f.name.clone(), (f.span.clone(), reading.clone())); });
     Ok(reading)
 }
@@ -488,17 +520,24 @@ fn names_generic(t: &a::Type, generics: &[String]) -> bool {
 fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types) -> Result<Reading> {
     if let Some(a::Made::Step { lent }) = f.made {
         let position = if lent { vec![Lifetime::Own(0), Lifetime::Inner(0)] } else { vec![Lifetime::Inner(0)] };
-        return Ok(Reading { positions: vec![position], ..Reading::default() });
+        // A generator's record holds what it was given: a value of any of its type parameters
+        // may carry what the record does.
+        return Ok(Reading { kinds: vec![position.clone(); f.generics.len()], positions: vec![position], ..Reading::default() });
     }
     if params.len() != f.parameters.len() { return Ok(Reading::whole(params)); }
     let at = f.span.clone();
+    bound_lifetimes(f, shapes)?;
     // A result that holds no reference carries nothing, and with no lifetime written, no bound
     // and no `&mut` to a value that holds a lifetime nothing else is read: no `'static`, no
     // invariant position.
     // A type parameter in the result may be given a reference unless it is bounded `'static`.
-    let generic_result = layouts.parameters_of(result).into_iter().any(|t| layouts.may_borrow(t));
-    if !f.required && !layouts.lends(result) && !generic_result && f.lifetimes.types.is_empty() && f.lifetimes.outlives.is_empty()
-        && !f.parameters.iter().any(|(_, t)| t.names_lifetime() || matches!(t, a::Type::Borrow { mutable: true, inner, .. } if shapes.borrows(inner) || names_generic(inner, &f.generics))) {
+    // A bound that ties type parameters (`T: FromRef<X>`) lets the body make a value of one from
+    // another: what each may carry is read (`kinds`).
+    let ties = bound_ties(f, shapes);
+    // The written tests come first: the walk of the result's type is the dearest.
+    if !f.required && ties.is_empty() && f.lifetimes.types.is_empty() && f.lifetimes.outlives.is_empty()
+        && !f.parameters.iter().any(|(_, t)| t.names_lifetime() || matches!(t, a::Type::Borrow { mutable: true, inner, .. } if shapes.borrows(inner) || names_generic(inner, &f.generics)))
+        && !layouts.lends(result) && !layouts.mentions_lending_parameter(result) {
         for t in f.parameters.iter().map(|(_, t)| t).chain(std::iter::once(&f.result)) { arities(shapes, t, &at)?; }
         let n = params.len();
         return Ok(Reading { positions: vec![Vec::new()], own_names: vec![None; n], inner_names: vec![Vec::new(); n], spoken: vec![Vec::new()], ..Reading::default() });
@@ -536,26 +575,16 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         let family: BTreeSet<Lifetime> = parameters.values().flatten().copied().collect();
         for g in &f.generics { parameters.insert(g.clone(), family.clone()); }
     }
-    // A type parameter an associated type is bound to (`R` of `F: Make<T, Out = R>`): its
-    // values come from the bound's methods, so it may carry what the bounded parameter and the
-    // bound's type arguments carry (review of stage 2, round 4 `i2`).
-    let mentions = |written: &str, name: &str| written.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#' || c == '.')).any(|word| word == name || word.split('.').next() == Some(name));
-    for _ in 0..f.generics.len() {
-        let mut grown = false;
-        for projection in &f.projections {
-            let Some(g) = f.generics.get(projection.parameter as usize) else { continue };
-            let (bound, given) = (projection.ty.render(), projection.arguments.iter().map(|a| a.render()).collect::<Vec<_>>().join(" "));
-            let mut from: BTreeSet<Lifetime> = parameters.get(g).cloned().unwrap_or_default();
-            for h in f.generics.iter().filter(|h| mentions(&given, h)) { from.extend(parameters.get(h).cloned().unwrap_or_default()); }
-            for h in f.generics.iter().filter(|h| *h != g && mentions(&bound, h)) {
-                let set = parameters.entry(h.clone()).or_default();
-                for l in &from { grown |= set.insert(*l); }
-            }
-        }
-        if !grown { break; }
-    }
     // A type parameter is a set too, under `#T`, so `T: 'a` and `&'a T` close over it.
     for (t, set) in &parameters { sets.insert(format!("#{t}"), set.clone()); }
+    // A bound ties the type parameter it bounds to the type parameters and lifetimes its
+    // arguments and bindings name (`T: Conv<R>`, `T: FromRef<&'a U64>`, `F: Make<T, Out = R>`):
+    // the trait's methods make a value of one from values of others (`x.conv()` an `R` from a
+    // `T`, `T.from_ref(r)` a `T` from an `&'a U64`), so what is made may carry what it is made
+    // from (`bound_ties`; reviews of stages 2 and 3: `i2`, `a1`, `j3`, `f2`). `'static` adds
+    // nothing to a set.
+    edges.extend(ties);
+    edges.retain(|(a, b)| a != b);
     // `'a: 'static`, `T: 'static`: carries nothing.
     let static_names: BTreeSet<String> = std::iter::once("'static".to_string()).chain(edges.iter().filter(|(_, b)| b == "'static").map(|(a, _)| a.clone())).collect();
     for _ in 0..64 {
@@ -581,8 +610,8 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     statics.sort(); statics.dedup();
     // The result's positions, as written.
     walk.result = true;
-    let sum = layouts.sum(result).map(|s| s.names.clone());
-    let written: Vec<Option<a::Type>> = match sum.as_ref().and_then(|names| variants(shapes, &f.result, names)) {
+    let sum = layouts.sum(result).map(|s| &s.names);
+    let written: Vec<Option<a::Type>> = match sum.and_then(|names| variants(shapes, &f.result, names)) {
         Some(each) => each,
         None => vec![Some(f.result.clone())],
     };
@@ -596,18 +625,20 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         else if !receiver.is_empty() { receiver }
         else if among.len() == 1 { among.clone() }
         else { return Err(missing(f, &named, &among, shapes)); };
-    let everything_set: BTreeSet<Lifetime> = sets.values().flatten().copied().chain(parameters.values().flatten().copied()).collect();
+    // Every lifetime of every parameter: what a value the compiler wrote may carry (`CAPTURED`).
+    let everything_set = std::cell::OnceCell::new();
+    let everything = || everything_set.get_or_init(|| sets.values().flatten().copied().chain(parameters.values().flatten().copied()).collect::<BTreeSet<Lifetime>>());
     let mut positions: Vec<Vec<Lifetime>> = Vec::new();
     let mut spoken: Vec<Vec<String>> = Vec::new();
     for out in &by_payload {
         let mut set: BTreeSet<Lifetime> = BTreeSet::new();
         let mut words = Vec::new();
         for (l, _) in &out.lifetimes {
-            let ls: Vec<String> = if l == ELIDED { given.clone() } else { vec![l.clone()] };
+            let ls: &[String] = if l == ELIDED { &given } else { std::slice::from_ref(l) };
             for l in ls {
-                if l == CAPTURED { set.extend(everything_set.iter().copied()); continue; }
-                if let Some(found) = sets.get(&l) { set.extend(found.iter().copied()); }
-                if !words.contains(&l) { words.push(l); }
+                if l == CAPTURED { set.extend(everything().iter().copied()); continue; }
+                if let Some(found) = sets.get(l) { set.extend(found.iter().copied()); }
+                if !words.contains(l) { words.push(l.clone()); }
             }
         }
         for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
@@ -622,11 +653,11 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         let written: Vec<String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) if l != "'_" => Some(l.clone()), a::Type::Lifetime(_) => Some(ELIDED.to_string()), _ => None }).collect();
         let written = if written.len() == shape.lifetimes.len() { written } else { vec![ELIDED.to_string(); shape.lifetimes.len()] };
         let resolve = |l: &String, set: &mut BTreeSet<Lifetime>, words: &mut Vec<String>| {
-            let ls: Vec<String> = if l == ELIDED { given.clone() } else { vec![l.clone()] };
+            let ls: &[String] = if l == ELIDED { &given } else { std::slice::from_ref(l) };
             for l in ls {
-                if l == CAPTURED { set.extend(everything_set.iter().copied()); continue; }
-                if let Some(found) = sets.get(&l) { set.extend(found.iter().copied()); }
-                if !words.contains(&l) { words.push(l); }
+                if l == CAPTURED { set.extend(everything().iter().copied()); continue; }
+                if let Some(found) = sets.get(l) { set.extend(found.iter().copied()); }
+                if !words.contains(l) { words.push(l.clone()); }
             }
         };
         let (mut shared, mut shared_words) = (BTreeSet::new(), Vec::new());
@@ -671,32 +702,39 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         }
         false
     };
-    let mut body = positions.clone();
-    for (k, position) in body.iter_mut().enumerate() {
-        let words = spoken.get(k).cloned().unwrap_or_default();
-        position.retain(|l| {
-            let Lifetime::Inner(p) = l else { return true };
-            let unsplit: BTreeSet<&String> = named[*p].lifetimes.iter().zip(&named[*p].parts).filter(|((_, top), part)| !*top && part.is_none()).map(|((l, _), _)| l).collect();
-            unsplit.len() < 2 || unsplit.iter().all(|m| words.iter().any(|w| reaches(m, w)) || static_names.contains(*m))
-        });
-    }
-    // A reference to a record with several lifetimes and no type arguments: a field read
-    // through it carries the lifetimes its type names, each of which is judged on its own.
-    let mut through = BTreeMap::new();
-    for (p, (_, t)) in f.parameters.iter().enumerate() {
-        let a::Type::Borrow { inner, .. } = t else { continue };
-        let a::Type::Named(name, arguments) = inner.as_ref() else { continue };
-        let Some(shape) = shapes.types.get(name).filter(|s| !s.made && s.lifetimes.len() >= 2 && matches!(s.body, Body::Fields(_))) else { continue };
-        let given: Vec<&String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) if l != "'_" => Some(l), _ => None }).collect();
-        if given.len() != shape.lifetimes.len() || arguments.len() != given.len() { continue; }
-        for (k, position) in body.iter().enumerate() {
-            if position.contains(&Lifetime::Inner(p)) || !positions[k].contains(&Lifetime::Inner(p)) { continue; }
-            let words = spoken.get(k).cloned().unwrap_or_default();
-            let allowed: Vec<usize> = given.iter().enumerate().filter(|(_, m)| words.iter().any(|w| reaches(m, w)) || static_names.contains(**m)).map(|(j, _)| j).collect();
-            through.insert((p, k), allowed);
+    // Per parameter, the lifetimes it holds as one set: a position can lose it only where there
+    // are two or more, and where none has, `body` is `positions` and nothing is read through.
+    let unsplit: Vec<Vec<&String>> = named.iter().map(|out| {
+        let mut each: Vec<&String> = out.lifetimes.iter().zip(&out.parts).filter(|((_, top), part)| !*top && part.is_none()).map(|((l, _), _)| l).collect();
+        each.sort(); each.dedup(); each
+    }).collect();
+    let (mut body, mut through) = (None, BTreeMap::new());
+    if unsplit.iter().any(|each| each.len() >= 2) {
+        let mut each = positions.clone();
+        for (k, position) in each.iter_mut().enumerate() {
+            let words: &[String] = spoken.get(k).map_or(&[], Vec::as_slice);
+            position.retain(|l| {
+                let Lifetime::Inner(p) = l else { return true };
+                unsplit[*p].len() < 2 || unsplit[*p].iter().all(|m| words.iter().any(|w| reaches(m, w)) || static_names.contains(*m))
+            });
         }
+        // A reference to a record with several lifetimes and no type arguments: a field read
+        // through it carries the lifetimes its type names, each of which is judged on its own.
+        for (p, (_, t)) in f.parameters.iter().enumerate() {
+            let a::Type::Borrow { inner, .. } = t else { continue };
+            let a::Type::Named(name, arguments) = inner.as_ref() else { continue };
+            let Some(shape) = shapes.types.get(name).filter(|s| !s.made && s.lifetimes.len() >= 2 && matches!(s.body, Body::Fields(_))) else { continue };
+            let given: Vec<&String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) if l != "'_" => Some(l), _ => None }).collect();
+            if given.len() != shape.lifetimes.len() || arguments.len() != given.len() { continue; }
+            for (k, position) in each.iter().enumerate() {
+                if position.contains(&Lifetime::Inner(p)) || !positions[k].contains(&Lifetime::Inner(p)) { continue; }
+                let words: &[String] = spoken.get(k).map_or(&[], Vec::as_slice);
+                let allowed: Vec<usize> = given.iter().enumerate().filter(|(_, m)| words.iter().any(|w| reaches(m, w)) || static_names.contains(**m)).map(|(j, _)| j).collect();
+                through.insert((p, k), allowed);
+            }
+        }
+        body = (each != positions).then_some(each);
     }
-    let body = (body != positions).then_some(body);
     // Invariance: a `&mut` parameter's referent and another parameter at one lifetime.
     let (mut invariant, mut generic_only) = (Vec::new(), Vec::new());
     for (p, out) in named.iter().enumerate() {
@@ -708,19 +746,256 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         // §3.2; this is Rust's invariance of `&mut T` in `T`).
         let generic: BTreeSet<&String> = out.parameters.iter().collect();
         if inside.is_empty() && generic.is_empty() { continue; }
+        // A parameter tied to one of them through a bound (`u: U` with `U: Conv<T>` beside
+        // `slot: &mut Slot<T>`) is one too: `u.conv()` may be written there (review of stage
+        // 3, `f2`).
+        let tied: BTreeSet<String> = generic.iter().map(|g| format!("#{g}")).collect();
         let others: Vec<usize> = named.iter().enumerate().filter(|(q, other)| *q != p && (other.lifetimes.iter().any(|(l, _)| inside.contains(l)
             || inside.iter().any(|i| sets.get(*i).is_some_and(|s| s.iter().any(|l| !matches!(l, Lifetime::Own(_)) && l.parameter() == *q))))
-            || other.parameters.iter().any(|t| generic.contains(t)))).map(|(q, _)| q).collect();
+            || other.parameters.iter().any(|t| generic.contains(t))
+            || tied.iter().any(|g| sets.get(g).is_some_and(|s| s.contains(&Lifetime::Inner(*q)))))).map(|(q, _)| q).collect();
         if !others.is_empty() {
             if inside.is_empty() { generic_only.push(p); }
             invariant.push((p, others));
         }
     }
+    // The result part by part, where its parts name different lifetimes below the top.
+    let nest = {
+        let resolve = |t: &a::Type, walk: &mut Walk| -> Option<(Vec<Lifetime>, Vec<String>)> {
+            let mut out = Named::default();
+            walk.walk(t, false, &mut out, 0);
+            let (mut set, mut words) = (BTreeSet::new(), Vec::new());
+            for (l, _) in &out.lifetimes {
+                let ls: Vec<String> = if l == ELIDED { given.clone() } else { vec![l.clone()] };
+                for l in ls {
+                    if l == CAPTURED { set.extend(everything().iter().copied()); continue; }
+                    if let Some(found) = sets.get(&l) { set.extend(found.iter().copied()); }
+                    if !l.starts_with("'#") && !words.contains(&l) { words.push(l); }
+                }
+            }
+            for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
+            // A part that names no lifetime and no type parameter holds no reference: what was
+            // read to make it (`slice.from + 1`) is not held to anything.
+            if out.lifetimes.is_empty() && out.parameters.is_empty() { return None; }
+            Some((set.into_iter().collect(), words))
+        };
+        let mut distinct: BTreeSet<&String> = BTreeSet::new();
+        for out in &by_payload { distinct.extend(out.lifetimes.iter().map(|(l, _)| l)); distinct.extend(out.parameters.iter()); }
+        if distinct.len() < 2 { None } else {
+            let built = nest_of(&f.result, shapes, &mut walk, &resolve, 0);
+            (!matches!(built, Nest::Leaf(..))).then(|| std::rc::Rc::new(built))
+        }
+    };
+    // What each type parameter may carry, and the parameters made into the result's.
+    let kinds: Vec<Vec<Lifetime>> = f.generics.iter().map(|g| sets.get(&format!("#{g}")).map(|s| s.iter().copied().collect()).unwrap_or_default()).collect();
+    // An associated type is told from its parameter here (`Self.In` from `Self`): a value of
+    // one is made from the other by the bound's methods.
+    let result_named: BTreeSet<&String> = by_payload.iter().flat_map(|out| out.spelled.iter()).collect();
+    let made: Vec<usize> = if result_named.is_empty() { Vec::new() } else {
+        named.iter().enumerate().filter(|(p, out)| !out.spelled.iter().any(|t| result_named.contains(t))
+            && positions.iter().flatten().any(|l| l.parameter() == *p)).map(|(p, _)| p).collect()
+    };
     let label = |l: &String| if l.starts_with("'#") { None } else { Some(l.clone()) };
     let own_names = named.iter().map(|out| out.lifetimes.iter().find(|(_, top)| *top).and_then(|(l, _)| label(l))).collect();
-    let inner_names = named.iter().map(|out| out.lifetimes.iter().filter(|(_, top)| !*top).filter_map(|(l, _)| label(l)).collect()).collect();
+    // A value of a type parameter is named by the lifetimes its bounds tie it to (`it: I` of
+    // `I: Peek<Item = Holder<'z>>` carries `'z`).
+    let inner_names = named.iter().enumerate().map(|(p, out)| {
+        let written: Vec<String> = out.lifetimes.iter().filter(|(_, top)| !*top).filter_map(|(l, _)| label(l)).collect();
+        if !written.is_empty() || out.parameters.is_empty() { return written; }
+        f.lifetimes.names.iter().filter(|l| sets.get(*l).is_some_and(|set| set.contains(&Lifetime::Inner(p)))).cloned().collect()
+    }).collect();
     let spoken = spoken.into_iter().map(|words| words.iter().filter_map(label).collect()).collect();
-    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through })
+    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest })
+}
+
+/// Each trait's `Ties`, read from its methods (written as functions `Trait.method` whose first
+/// type parameter is `Self`, bounded by the trait).
+fn trait_ties(program: &a::Program) -> BTreeMap<String, Ties> {
+    let mut out: BTreeMap<String, Ties> = BTreeMap::new();
+    for declaration in &program.declarations {
+        let a::Declaration::Function(f) = declaration else { continue };
+        if f.generics.first().map(String::as_str) != Some("Self") { continue; }
+        let Some(bound) = f.bounds.first().and_then(|b| b.first()) else { continue };
+        let name = crate::compiler::methods::bound_name(bound);
+        if !f.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')) { continue; }
+        let ties = out.entry(name.to_string()).or_default();
+        if ties.parameters.is_empty() { ties.parameters = arguments_of(bound); }
+        let mut from = BTreeSet::new();
+        let mut to = BTreeSet::new();
+        for (_, t) in &f.parameters {
+            generics_in(t, &f.generics, &mut from);
+            if let a::Type::Borrow { mutable: true, inner, .. } = t { generics_in(inner, &f.generics, &mut to); }
+        }
+        generics_in(&f.result, &f.generics, &mut to);
+        for a in &from { for b in &to { if a != b { ties.made.insert((a.clone(), b.clone())); } } }
+    }
+    out
+}
+/// The type parameters among `generics` a written type names.
+fn generics_in(t: &a::Type, generics: &[String], out: &mut BTreeSet<String>) {
+    match t {
+        a::Type::Named(name, arguments) => {
+            if generics.contains(name) { out.insert(name.clone()); }
+            for t in arguments { generics_in(t, generics, out); }
+        }
+        a::Type::Borrow { inner, .. } | a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => generics_in(inner, generics, out),
+        a::Type::Record(fields) => for (_, t) in fields { generics_in(t, generics, out); },
+        a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { generics_in(t, generics, out); },
+        a::Type::Unit | a::Type::Lifetime(_) => {}
+    }
+}
+/// A bound's type arguments as written (`Make<T, &'a U64>`: `T` and `&'a U64`).
+fn arguments_of(bound: &str) -> Vec<String> {
+    let Some((_, rest)) = bound.split_once('<') else { return Vec::new() };
+    let rest = rest.strip_suffix('>').unwrap_or(rest);
+    let (mut out, mut depth, mut current, mut last) = (Vec::new(), 0i32, String::new(), ' ');
+    for c in rest.chars() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if last != '-' => depth -= 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => { out.push(current.trim().to_string()); current.clear(); last = c; continue; }
+            _ => {}
+        }
+        current.push(c);
+        last = c;
+    }
+    if !current.trim().is_empty() { out.push(current.trim().to_string()); }
+    out
+}
+
+/// The lifetimes a rendered type names, but `'static` and `'_`.
+fn lifetimes_named(written: &str, out: &mut BTreeSet<String>) {
+    for word in words(written) { if word.starts_with('\'') && word != "'static" && word != "'_" { out.insert(word.to_string()); } }
+}
+/// The words of a written type or bound: its type parameter and lifetime names.
+fn words(written: &str) -> impl Iterator<Item = &str> {
+    written.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#' || c == '.' || c == '\'')).filter(|w| !w.is_empty())
+}
+/// `bound_ties`: what one bound names, beside the parameter it bounds.
+fn tied_in(f: &a::Function, written: &str, out: &mut BTreeSet<String>) {
+    for word in words(written) {
+        if let Some(lifetime) = word.strip_prefix('\'') {
+            if lifetime != "static" && lifetime != "_" { out.insert(word.to_string()); }
+            continue;
+        }
+        let root = word.split('.').next().unwrap_or(word);
+        if let Some(g) = f.generics.iter().find(|g| *g == word).or_else(|| f.generics.iter().find(|g| *g == root)) { out.insert(format!("#{g}")); }
+    }
+}
+/// A bound names every lifetime it holds: `T: FromRef<&'a U64>`, `I: Iterator<Item = Span<'a>>`.
+/// Rust elides none there (E0637, E0106), and an elided one would tie the type parameter to no
+/// lifetime of the signature, so its values would carry nothing a caller could see (review of
+/// stage 3, `j3`, `l15`). A function type's own lifetimes are its own, at each call, and may be
+/// elided (`F: fn(&T) -> &U`).
+fn bound_lifetimes(f: &a::Function, shapes: &Shapes) -> Result<()> {
+    if f.projections.is_empty() && !f.bounds.iter().flatten().any(|bound| bound.contains('<')) { return Ok(()); }
+    // Only a reference or a type with lifetimes can leave one out: other bounds are not parsed.
+    let may_elide = |written: &str| written.contains('&') || written.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '#' | '@'))).any(|w| shapes.types.get(w).is_some_and(|s| !s.lifetimes.is_empty()));
+    let mut written: Vec<(Option<&a::Projection>, &String, a::Type)> = Vec::new();
+    for bound in f.bounds.iter().flatten() {
+        let name = crate::compiler::methods::bound_name(bound);
+        if !bound.contains('<') || name.starts_with("WitchyFn") || name.starts_with("WitchyOnce") || name.contains('#') || !may_elide(bound) { continue; }
+        if let Ok(a::Type::Named(_, arguments)) = crate::parser::parse_type(bound) {
+            for t in arguments { written.push((None, bound, t)); }
+        }
+    }
+    for projection in &f.projections {
+        if projection.trait_name.starts_with("WitchyFn") || projection.trait_name.starts_with("WitchyOnce") { continue; }
+        written.push((Some(projection), &projection.trait_name, projection.ty.clone()));
+        for t in &projection.arguments { written.push((None, &projection.trait_name, t.clone())); }
+    }
+    for (projection, bound, t) in written {
+        let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: true };
+        let mut out = Named::default();
+        walk.walk(&t, false, &mut out, 0);
+        if out.lifetimes.iter().any(|(l, _)| l == ELIDED || l == CAPTURED) {
+            let bound = match projection {
+                Some(projection) => format!("{}<{} = {}>", shown(&projection.trait_name), projection.name, projection.ty.render()),
+                None => shown(bound).to_string(),
+            };
+            let fresh = (0..).map(|i| if i == 0 { "'a".to_string() } else { format!("'a{i}") }).find(|l| !f.lifetimes.names.contains(l)).unwrap_or_else(|| "'a".into());
+            return Err(refuse(&f.span, format!("missing lifetime specifier: `{}` in the bound `{}` names no lifetime, and a bound's lifetimes are not elided: declare one where the bound is written (the function's or the impl's `<'a>`) and name it there (`{}`), or `'static` for data that lives as long as the program", t.render(), bound, fill_elided(&t, &fresh, shapes).render())));
+        }
+    }
+    Ok(())
+}
+
+/// Edges between a bounded type parameter and what its bounds name (`read_once`): `(from, to)`
+/// where the bound's trait may make a value naming `to` from one naming `from` (`Ties`). A bound
+/// of a trait not read gives edges both ways.
+fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
+    let mut edges = Vec::new();
+    if f.projections.is_empty() && !f.bounds.iter().flatten().any(|bound| bound.contains('<')) { return edges; }
+    let both = |named: BTreeSet<String>, edges: &mut Vec<(String, String)>| {
+        for a in &named { for b in &named { if a != b { edges.push((a.clone(), b.clone())); } } }
+    };
+    for (index, (g, bounds)) in f.generics.iter().zip(&f.bounds).enumerate() {
+        for bound in bounds {
+            let name = crate::compiler::methods::bound_name(bound);
+            let projections: Vec<&a::Projection> = f.projections.iter().filter(|p| p.parameter as usize == index && p.trait_name == name).collect();
+            if !bound.contains('<') && projections.is_empty() { continue; }
+            let Some(ties) = shapes.ties.get(name) else {
+                let mut named = BTreeSet::from([format!("#{g}")]);
+                tied_in(f, bound.split_once('<').map_or("", |(_, rest)| rest), &mut named);
+                for projection in &projections { tied_in(f, &projection.ty.render(), &mut named); }
+                both(named, &mut edges);
+                continue;
+            };
+            let arguments = arguments_of(bound);
+            let at = |local: &str| -> BTreeSet<String> {
+                let mut named = BTreeSet::new();
+                if local == "Self" { named.insert(format!("#{g}")); }
+                else if let Some(k) = ties.parameters.iter().position(|p| p == local) { if let Some(given) = arguments.get(k) { tied_in(f, given, &mut named); } }
+                else if let Some(output) = local.strip_prefix("Self.") { for projection in projections.iter().filter(|p| p.name == output) { tied_in(f, &projection.ty.render(), &mut named); } }
+                named
+            };
+            for (from, to) in &ties.made {
+                let (from, to) = (at(from), at(to));
+                for a in &from { for b in &to { if a != b { edges.push((a.clone(), b.clone())); } } }
+            }
+        }
+    }
+    edges
+}
+
+/// `Reading::nest` of a written type: its variants and fields where it has them, each part
+/// what its own type names. A part whose parts all carry the same is one leaf.
+fn nest_of(t: &a::Type, shapes: &Shapes, walk: &mut Walk, resolve: &dyn Fn(&a::Type, &mut Walk) -> Option<(Vec<Lifetime>, Vec<String>)>, depth: usize) -> Nest {
+    let leaf = |walk: &mut Walk| Nest::Leaf(resolve(t, walk));
+    if depth > 4 { return leaf(walk); }
+    let collapse = |parts: Vec<&Nest>, whole: Nest| -> Nest {
+        let leaves: Vec<Option<&Vec<Lifetime>>> = parts.iter().filter_map(|n| match n { Nest::Leaf(held) => Some(held.as_ref().map(|(set, _)| set)), _ => None }).collect();
+        let holding: Vec<&Vec<Lifetime>> = leaves.iter().flatten().copied().collect();
+        if leaves.len() == parts.len() && holding.windows(2).all(|w| w[0] == w[1]) { Nest::Leaf(None) } else { whole }
+    };
+    let shaped = match t {
+        a::Type::Named(name, arguments) if name == "Result" => {
+            let types: Vec<&a::Type> = arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).collect();
+            let [ok, err] = types.as_slice() else { return leaf(walk) };
+            Nest::Variants(vec![("Ok".into(), Some(nest_of(ok, shapes, walk, resolve, depth + 1))), ("Err".into(), Some(nest_of(err, shapes, walk, resolve, depth + 1)))])
+        }
+        a::Type::Named(name, arguments) => {
+            // A type the compiler wrote (a generator's record) captures every lifetime: one part.
+            if shapes.types.get(name).is_none_or(|shape| shape.made && !shape.lifetimes.is_empty()) { return leaf(walk); }
+            let mut keep = || ELIDED.to_string();
+            match shapes.applied(name, arguments, &mut keep) {
+                Some((Body::Fields(fields), _)) => Nest::Fields(fields.iter().map(|(n, t)| (n.clone(), nest_of(t, shapes, walk, resolve, depth + 1))).collect()),
+                Some((Body::Variants(variants), _)) => Nest::Variants(variants.iter().map(|(n, t)| (n.clone(), t.as_ref().map(|t| nest_of(t, shapes, walk, resolve, depth + 1)))).collect()),
+                Some((Body::Alias(body), _)) => return nest_of(&body, shapes, walk, resolve, depth + 1),
+                None => return leaf(walk),
+            }
+        }
+        a::Type::Record(fields) => Nest::Fields(fields.iter().map(|(n, t)| (n.clone(), nest_of(t, shapes, walk, resolve, depth + 1))).collect()),
+        a::Type::Union(variants) => Nest::Variants(variants.iter().map(|(n, t)| (n.clone(), t.as_ref().map(|t| nest_of(t, shapes, walk, resolve, depth + 1)))).collect()),
+        _ => return leaf(walk),
+    };
+    let parts: Vec<&Nest> = match &shaped {
+        Nest::Fields(fields) => fields.iter().map(|(_, n)| n).collect(),
+        Nest::Variants(variants) => variants.iter().filter_map(|(_, n)| n.as_ref()).collect(),
+        Nest::Leaf(..) => Vec::new(),
+    };
+    match collapse(parts, shaped.clone()) { Nest::Leaf(..) => leaf(walk), whole => whole }
 }
 
 /// Lifetime arguments given to a type are none, or all it has.
@@ -793,7 +1068,36 @@ pub(super) fn conforms(program: &a::Program, signatures: &BTreeMap<String, Signa
         a::Declaration::Function(f) if matches!(f.made, Some(a::Made::Step { .. })) => f.name.split('.').next(),
         _ => None,
     }).collect();
+    // The generic associated types (`type Item<'a>`): bounded as lent in their trait's methods.
+    // Read only where an impl's associated type names a lifetime.
+    let generic_outputs = std::cell::OnceCell::new();
+    let generic_outputs = || generic_outputs.get_or_init(|| program.declarations.iter().filter_map(|d| match d {
+        a::Declaration::Function(f) if f.generics.first().map(String::as_str) == Some("Self") => Some(f),
+        _ => None,
+    }).flat_map(|f| {
+        let owner = f.name.split('.').next().unwrap_or_default().to_string();
+        f.generics.iter().zip(&f.bounds).filter(|(g, b)| g.starts_with("Self.") && b.iter().any(|b| b == super::LENT)).map(move |(g, _)| (owner.clone(), g["Self.".len()..].to_string()))
+    }).collect::<BTreeSet<(String, String)>>());
     for implements in program.implements.iter().filter(|i| !made.contains(i.target.as_str())) {
+        // A lifetime an associated type names is one the implementing type or the trait's
+        // arguments name: otherwise one value of the type could give items of any lifetime
+        // (Rust's E0207; review of stage 3, `h3`). A generic associated type names its own.
+        let mut constrained = None;
+        for (name, ty, _, _) in implements.outputs.iter().filter(|(_, ty, _, _)| ty.names_lifetime()) {
+            let constrained = constrained.get_or_insert_with(|| {
+                let mut constrained = BTreeSet::new();
+                lifetimes_named(&implements.self_type.render(), &mut constrained);
+                for argument in &implements.arguments { lifetimes_named(&argument.render(), &mut constrained); }
+                constrained
+            });
+            if generic_outputs().iter().any(|(t, o)| *t == implements.trait_name && o == name) { continue; }
+            let mut named = BTreeSet::new();
+            lifetimes_named(&ty.render(), &mut named);
+            if let Some(free) = named.difference(constrained).next() {
+                let target = implements.self_type.render();
+                return Err(Diagnostic::new("W0401", implements.at..implements.at + 1, format!("the lifetime parameter `{free}` is not constrained by the impl trait, self type, or predicates: `type {name} = {}` names it, and `{}` and the trait's arguments do not, so one value of `{}` could give a `{name}` of any lifetime: name it in the type (`impl<{free}> {} for {}<{free}>`), or give `type {name}` the lifetime `'static`", ty.render(), shown(&target), shown(&target), shown(&implements.trait_name), shown(&target))));
+            }
+        }
         for (name, ty, _, _) in &implements.outputs {
             let mut walk = Walk { shapes, generics: &[], counter: 0, result: true };
             let mut out = Named::default();
@@ -835,7 +1139,10 @@ fn conforms_once(program: &a::Program, signatures: &BTreeMap<String, Signature>)
                 // A variant whose type names no lifetime and no type parameter holds no reference
                 // in the trait, and so none in the implementation, whose type there is the same.
                 if w.is_empty() && wanted.positions.len() > 1 && given.positions.len() == 1 { continue; }
-                if let Some(extra) = g.iter().find(|l| !l.within(w) && !wanted.statics.contains(l)) {
+                // A parameter the trait takes by value as a type parameter (`a: A`, given `&'a
+                // U64` here): its `Inner` is all the argument carries, the reference too.
+                let whole = |l: &Lifetime| matches!(l, Lifetime::Own(p) if !matches!(sig.params.get(*p), Some(Ty::Borrow { .. })) && w.contains(&Lifetime::Inner(*p)));
+                if let Some(extra) = g.iter().find(|l| !l.within(w) && !wanted.statics.contains(l) && !whole(l)) {
                     let parameter = own.names.get(extra.parameter()).cloned().unwrap_or_default();
                     let what = match extra { Lifetime::Own(_) => format!("`{parameter}` itself"), Lifetime::Inner(_) | Lifetime::Part(..) => format!("what `{parameter}` borrows") };
                     return Err(Diagnostic::new("W0401", own.at..own.at + 1, format!("lifetime may not live long enough: this implementation of `{}` gives a result that may borrow {what}, which the trait's signature does not name, so a generic caller has it free again when the call returns: write the trait's lifetimes in this signature", method.split('#').next().unwrap_or(method))));

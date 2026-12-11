@@ -488,6 +488,7 @@ impl Checker<'_> {
                     let leaving_at = written_at.clone().or_else(|| Some(keyword.clone()).filter(|span| *span != (0..0)));
                     let value = match value {
                         Some(value) => { self.split = None; self.parted = None; self.returned_at = value.span.clone();
+                            self.built = self.own.nest.is_some().then(Vec::new);
                             self.returned_payload_at = match &value.kind { a::Expression::Call(callee, args) if matches!(&callee.kind, a::Expression::Name(n) if n == "Ok") && args.len() == 1 => Some(args[0].span.clone()), _ => None }; self.returning = true; let value = self.expect(value, self.result); self.returning = false; value? }
                         None if self.result == Ty::Unit => Expr {
                             ty: Ty::Unit,
@@ -522,6 +523,7 @@ impl Checker<'_> {
                         return Err(error("borrowed value does not live long enough: a returned reference must borrow from a reference parameter or a reference carried by a value parameter, not from a value this function owns"));
                     }
                     self.returned_sources(&value)?;
+                    if let (Some(built), Some(nest), a::Statement::Return(Some(written), _)) = (self.built.take(), self.own.nest.clone(), stmt) { self.nested_sources(written, &nest, &built)?; }
                     returns = true;
                     let expired = self.expire_visible().map_err(|e| match &self.try_exit {
                         Some(at) if e.message.contains("still holds an owner when it goes out of scope") => {

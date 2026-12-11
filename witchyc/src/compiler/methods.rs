@@ -53,7 +53,7 @@ pub(super) fn overlaps(trait_name: &str, earlier: usize) -> String {
 pub(super) const FROM: &str = "From";
 
 /// The trait a bound names: `Equivalent` for `Equivalent<K>`.
-pub(super) fn bound_name(bound: &str) -> &str { bound.split_once('<').map_or(bound, |(name, _)| name) }
+pub(crate) fn bound_name(bound: &str) -> &str { bound.split_once('<').map_or(bound, |(name, _)| name) }
 
 /// `Self` replaced by the implementing type, and a trait's own parameters by its arguments.
 fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
@@ -151,6 +151,13 @@ fn project(generics: &mut Vec<String>, any: &mut Vec<bool>, bounds: &mut Vec<Vec
             let (trait_name, arguments, mut bindings) = crate::parser::parse_bound(bound).map_err(|e| Diagnostic::new("W0401", at.clone(), e.message))?;
             for output in &declared.outputs {
                 let bound_to = bindings.iter().position(|(name, _)| *name == output.name).map(|index| bindings.remove(index).1);
+                // A generic associated type (`type Item<'a>`) gives a type per lifetime: bound to
+                // one type parameter, that parameter would stand for every item and borrow from
+                // none of the steps (review of stage 3, `g6`). Rust: E0107.
+                if bound_to.is_some() && !output.lifetimes.is_empty() {
+                    let shown = trait_name.split('@').next().unwrap_or(&trait_name);
+                    return Err(refused(at, format!("missing generics for associated type `{shown}.{}`: it is a generic associated type (`type {}<{}>`), whose type depends on the step that gives it, so a bound cannot bind it to one type: name it where it is used, `{}.{}<'a>`, with the lifetime of the `&'a mut` it is given by", output.name, output.name, output.lifetimes.join(", "), generics[parameter], output.name)));
+                }
                 if bindings.iter().any(|(name, _)| *name == output.name) { return Err(refused(at, format!("a bound binds each associated type once: `{}` is bound twice in `{bound}`", output.name))); }
                 found.push((parameter, trait_name.clone(), arguments.clone(), output, bound_to));
             }

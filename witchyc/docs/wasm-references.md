@@ -514,6 +514,22 @@ Holding still has one set of loans per value: a `Pair<'a, 'b>` in a local keeps 
 lifetimes name lent (`tests/pending/lifetimes/pair.wy`); a call's result is split by
 variant, not yet by lifetime.
 
+A value built at a `return` is held to the result part by part where the result's parts name
+different lifetimes: a record inside a variant, an `Option` or an alias of an anonymous
+record (`return Both(Pair(y, x))` for `Either<'a, 'b>` is refused, "in a part of the result
+where the signature promises `'a`", `lifetimes/pair-swap-variant.refused.wy` and the
+refusals beside it). A record read whole through a reference to it (`sw(*pair)` of `pair:
+&Pair<'l, 'r>`) keeps each field at its own lifetime (`lifetimes/pair-read-whole.wy`), and
+given as `&pair`, the call keeps lent only what the result's lifetimes name
+(`lifetimes/pair-reference-part.wy`). A value that holds two lifetimes as one set (a binder of
+a sum's variant, an alias) may borrow for any of them, and returning it where one is promised
+says so ("which holds `'a` and `'b` as one set of loans here").
+
+A bound names its lifetimes, as Rust's do: `I: Iterator<Item = Span<'x>>` with `'x` declared
+on the function, which the result may name too (`lifetimes/bound-own-lifetime.wy`). Elided
+there, it is refused ("missing lifetime specifier: `Span` in the bound `Iterator<Item = Span>`
+names no lifetime", `lifetimes/bound-elided-*.refused.wy`).
+
 ### `'static`, bounds and `&mut`
 
 A parameter of lifetime `'static`, or of a type parameter bound `T: 'static`, keeps what it is
