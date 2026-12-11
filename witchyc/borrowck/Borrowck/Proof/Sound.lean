@@ -61,7 +61,7 @@ def RetPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (m : Mem) (
     (∀ x (h : x < fr.la.length), fr.la[x] < m.nextA) ∧
     ValOK env fr ext (freeAll m fr.la) (retSets env.fn.sig) env.fn.sig.result v ∧
     TokInv (allLa fr stk) m ∧ Flight (allLa fr stk) m v.toks ∧ RefInv m ∧
-    Unpinned env stk fr [] [] (freeAll m fr.la) [v]
+    Unpinned env stk fr [] [] (freeAll m fr.la) [v] ∧ HeapInv m
 
 /-- What a statement's run promises: the invariant for the outcome's continuation. -/
 def SPost (env : Env) (ext : Ext) (stk : List SFrame) (o : Out) (after brk cnt : List Nat)

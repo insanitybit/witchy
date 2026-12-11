@@ -28,8 +28,9 @@ def PinsKept (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S S' : Lt → LSet)
 theorem ChainOK.drop {m S S'} (h : SetSubW env S S') {lt l} (hk : PinsKept env fr ext m S S' l)
     (hc : ChainOK env fr ext m (· ∈ S lt) l) : ChainOK env fr ext m (· ∈ S' lt) l := by
   intro d hd
-  obtain ⟨rd, hrd, ha, ⟨L, k, a, pt, hL, hw, hwi, hkk⟩, hpin⟩ := hc d hd
-  refine ⟨rd, hrd, ha, ⟨L, k, a, pt, h.wit hL hw, hw, hwi, hkk⟩, fun p rp hp hrp hmk pos hr => ?_⟩
+  obtain ⟨rd, hrd, ha, hcov, hpin⟩ := hc d hd
+  refine ⟨rd, hrd, ha, hcov.imp_left fun ⟨L, k, a, pt, hL, hw, hwi, hkk⟩ => ⟨L, k, a, pt, h.wit hL hw, hw, hwi, hkk⟩,
+    fun p rp hp hrp hmk pos hr => ?_⟩
   obtain ⟨L', hL', hpw⟩ := hpin p rp hp hrp hmk pos hr
   exact ⟨L', hk lt d hd rd p rp hrd hp hrp hmk pos L' hr hL' hpw, hpw⟩
 
@@ -39,8 +40,9 @@ theorem LVOK_mono_w {m S S'} (h : SetSubW env S S') {t lv}
   cases t with
   | base b => exact hv
   | ref k lt pt =>
-    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, L, k', a', pt', hL, hw, hkk, hsub⟩ := hv
-    exact ⟨a, l, r, h1, h2, h3, h4, h5, h6.drop h (hk a l h1), L, k', a', pt', h.wit hL hw, hw, hkk, hsub⟩
+    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, htop⟩ := hv
+    exact ⟨a, l, r, h1, h2, h3, h4, h5, h6.drop h (hk a l h1), htop.imp_left
+      fun ⟨L, k', a', pt', hL, hw, hkk, hsub⟩ => ⟨L, k', a', pt', h.wit hL hw, hw, hkk, hsub⟩⟩
 
 theorem ValOK_mono_w {m S S'} (h : SetSubW env S S') {t v}
     (hk : ∀ l ∈ v.loans, PinsKept env fr ext m S S' l) (hv : ValOK env fr ext m S t v) :
@@ -336,7 +338,9 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
         rw [← this]; rfl
       · show cellAt _ (fr.addr x none) = some nv
         simp [cellAt, setHomes_allocs, Frame.addr]
-    refine ⟨fun L' hL' => hI.lift ⟨hm2'.congr rfl rfl rfl rfl, ?_, ?_⟩ hz ?_ htok hrefs, hkeepN,
+    have hhi : HeapInv (setHomes m2 v (fr.addr x none).aid) :=
+      (hI.hinv.owner_write hm.loans (hm.haid_local hx none) hs).setHomes _ _
+    refine ⟨fun L' hL' => hI.lift ⟨hm2'.congr rfl rfl rfl rfl, ?_, ?_⟩ hz ?_ htok hrefs hhi, hkeepN,
       fun t r h ha => htk t r h ha, hback, hsm⟩
     · -- the abstract state stays well formed
       refine ⟨by rw [killThrough_length]; simp [hlen], fun y hy => ?_⟩

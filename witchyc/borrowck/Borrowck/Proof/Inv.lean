@@ -106,9 +106,18 @@ def PinOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (W : Loan → Prop) (rd
   ∀ p rp, rd.parent = some p → m.loans p = some rp → rp.kind = .mut →
     ∀ pos, RefAt m pos p → ∃ L, W L ∧ PinW env fr ext L rp rd pos
 
-/-- One loan of a chain a value holds: active, witnessed and pinned by members of `W`. -/
+/-- Every edge of `p`'s chain stays inside its parent's target: the chain crosses into no
+heap cell. -/
+def Pure (m : Mem) (p : Nat) : Prop :=
+  ∀ e ∈ chainOf m p, ∀ re q rq, m.loans e = some re → re.parent = some q → m.loans q = some rq →
+    Within re.addr rq.addr
+
+/-- One loan of a chain a value holds: active, witnessed by members of `W` or below a heap edge
+(`borrow` and `borrow_mut` through a reference to a `PointsTo` token), and pinned by members of
+`W`. -/
 def ElOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (W : Loan → Prop) (d : Nat) : Prop :=
-  ∃ rd, m.loans d = some rd ∧ rd.active = true ∧ CovW env fr ext W rd ∧ PinOK env fr ext m W rd
+  ∃ rd, m.loans d = some rd ∧ rd.active = true ∧ (CovW env fr ext W rd ∨ ¬ Pure m d) ∧
+    PinOK env fr ext m W rd
 
 /-- Every loan of `l`'s chain is in force for `W`. -/
 def ChainOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (W : Loan → Prop) (l : Nat) : Prop :=
@@ -143,12 +152,17 @@ def TopWit (env : Env) (fr : Frame) (ext : Ext) (W : Loan → Prop) (k : RK) (a 
     Prop :=
   ∃ L k' a' pt', W L ∧ Wit env fr ext L k' a' pt' ∧ (k = .mut → k' = .mut) ∧ SubAt env.adts a' pt' a pt
 
+/-- The top of a reference into the heap: a whole cell holding a number, below a heap edge. -/
+def HeapTop (m : Mem) (l : Nat) (a : Addr) (pt : Pointee) : Prop :=
+  pt = .base .int ∧ a.fld = none ∧ ¬ Pure m l
+
 /-- A leaf value of a leaf type, whose lifetimes have loan sets `S`. -/
 def LVOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
     Leaf → LV → Prop
   | .base b, v => BaseVal m.toks b v
   | .ref k lt pt, v => ∃ a l r, v = .ref a l ∧ m.loans l = some r ∧ r.active = true ∧ r.kind = k ∧
-      r.addr = a ∧ ChainOK env fr ext m (· ∈ S lt) l ∧ TopWit env fr ext (· ∈ S lt) k a pt
+      r.addr = a ∧ ChainOK env fr ext m (· ∈ S lt) l ∧
+      (TopWit env fr ext (· ∈ S lt) k a pt ∨ HeapTop m l a pt)
 
 def ValOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
     Ty → Val → Prop
@@ -157,12 +171,6 @@ def ValOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
       v = .con tag fs ∧ fs.length = vr.fields.length ∧
       ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length),
         LVOK env fr ext m S (vr.fields[i].subst args) fs[i]
-
-/-- Every edge of `p`'s chain stays inside its parent's target: the chain crosses into no
-heap cell. -/
-def Pure (m : Mem) (p : Nat) : Prop :=
-  ∀ e ∈ chainOf m p, ∀ re q rq, m.loans e = some re → re.parent = some q → m.loans q = some rq →
-    Within re.addr rq.addr
 
 /-- A loan taken through a parent loan: the parent is older, exists, is mutable if the child
 is, and its target holds the child's, or (a heap edge: `borrow` and `borrow_mut` through a
@@ -179,10 +187,11 @@ structure LoanTree (m : Mem) : Prop where
   tree : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → validLoan m i = true →
     validLoan m j = true → ri.addr.overlap rj.addr = true → (ri.kind = .mut ∨ rj.kind = .mut) →
     i ∈ chainOf m j ∨ j ∈ chainOf m i
-  /-- Scaffolding until `borrow` and `borrow_mut` are in the fragment: no loan crosses a heap
-  edge yet. Removing it leaves exactly the proofs that must handle heap edges. -/
-  inside : ∀ l r p rp, m.loans l = some r → r.parent = some p → m.loans p = some rp →
-    Within r.addr rp.addr
+
+/-- The child of a heap edge is off the storage `K` of every frame. -/
+def HeapAid (K : List Nat) (m : Mem) : Prop :=
+  ∀ d rd p rp, m.loans d = some rd → rd.parent = some p → m.loans p = some rp →
+    ¬ Within rd.addr rp.addr → rd.addr.aid ∉ K
 
 /-- Memory facts that do not mention the checker's state. -/
 structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
@@ -193,6 +202,7 @@ structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
   allocs_fresh : ∀ aid, m.nextA ≤ aid → m.allocs aid = none
   loans_fresh : ∀ l, m.nextL ≤ l → m.loans l = none
   loans : LoanTree m
+  haid : HeapAid fr.la m
   /-- An active root loan on a place of a local has an initialized target of the place's type. -/
   targets : ∀ l r, m.loans l = some r → r.active = true → r.parent = none → ∀ z (hz : z < fr.la.length),
     r.addr.aid = fr.la[z] → ∃ pi pt v, r.addr.idx = 0 ∧
@@ -278,6 +288,8 @@ structure Ivl (tk : Toks) : Prop where
     r.aid = r'.aid → r.hi ≤ r'.lo ∨ r'.hi ≤ r.lo ∨ r.hi ≤ r.lo ∨ r'.hi ≤ r'.lo
   cover : ∀ t r, Live tk t r → ¬ Whole r.kind → r.lo < r.hi →
     ∃ w rw, Live tk w rw ∧ rw.kind = .atok ∧ rw.aid = r.aid ∧ r.hi ≤ rw.hi
+  /-- A `PointsTo` token names one cell. -/
+  pt : ∀ t r, Live tk t r → r.kind = .pt → r.lo < r.hi
 
 /-- A live allocation that is not frame storage (the heap) holds numbers and uninitialized
 cells. -/
@@ -294,6 +306,14 @@ structure TokInv (K : List Nat) (m : Mem) : Prop extends TokBase K m where
 /-- Tokens in flight (in values being moved): distinct, and in no cell of `K`. -/
 def Flight (K : List Nat) (m : Mem) (ts : List Nat) : Prop := ts.Nodup ∧ ∀ t ∈ ts, ¬ InCells K m t
 
+/-- A valid heap edge whose parent's cell is live: the parent's cell holds a live `PointsTo`
+token, the child's target is the token's cell, and that cell holds a number. -/
+def HeapInv (m : Mem) : Prop :=
+  ∀ d rd p rp, m.loans d = some rd → rd.parent = some p → m.loans p = some rp →
+    ¬ Within rd.addr rp.addr → validLoan m d = true → isLive m rp.addr.aid = true →
+    ∃ t tr, cellAt m rp.addr = some (.lf (.tok t)) ∧ Live m.toks t tr ∧ tr.kind = .pt ∧
+      rd.addr = { aid := tr.aid, idx := tr.lo, fld := none } ∧ ∃ n, cellAt m rd.addr = some (.lf (.int n))
+
 /-- The invariant of a running frame with the suspended frames `stk` below it. -/
 structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : AState)
     (fr : Frame) (m : Mem) : Prop extends FInv env ext L st fr m where
@@ -304,6 +324,7 @@ structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : A
   adts : ∀ F ∈ stk, F.env.adts = env.adts
   tok : TokInv (allLa fr stk) m
   refs : RefInv m
+  hinv : HeapInv m
 
 /-! The abstract order: a weaker state promises less. -/
 

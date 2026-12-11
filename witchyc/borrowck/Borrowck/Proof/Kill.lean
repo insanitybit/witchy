@@ -69,10 +69,10 @@ theorem ChainOK_frame {m x a} {W : Loan → Prop} {l}
     (hpos : ∀ pos p, RefAt m pos p → pos.aid ≠ (fr.addr x none).aid ∧ pos.aid ≠ a)
     (h : ChainOK env fr ext m W l) : ChainOK env (killFrame fr x a) ext m W l := by
   intro d hd
-  obtain ⟨rd, hrd, ha, ⟨L, k, b, pt, hL, hw, hwi, hk⟩, hpin⟩ := h d hd
-  refine ⟨rd, hrd, ha, ⟨L, k, b, pt, hL, Wit_frame (fun n si he => hS n si (he ▸ hL)) ?_ hw, hwi, hk⟩,
+  obtain ⟨rd, hrd, ha, hcov, hpin⟩ := h d hd
+  refine ⟨rd, hrd, ha, hcov.imp_left fun ⟨L, k, b, pt, hL, hw, hwi, hk⟩ =>
+    ⟨L, k, b, pt, hL, Wit_frame (fun n si he => hS n si (he ▸ hL)) (by rw [← hwi.1]; exact hfr d rd hrd) hw, hwi, hk⟩,
     fun p rp hp hrp hmk pos hr => ?_⟩
-  · rw [← hwi.1]; exact hfr d rd hrd
   · obtain ⟨L', hL', hpw⟩ := hpin p rp hp hrp hmk pos hr
     exact ⟨L', hL', PinW_frame (hpos pos p hr).1 (hpos pos p hr).2 hpw⟩
 
@@ -84,11 +84,12 @@ theorem LVOK_frame {m S x a} (hS : ∀ lt n si, Loan.site n ∈ S lt → env.sit
   cases t with
   | base b => exact hv
   | ref k lt pt =>
-    obtain ⟨a', l, r, h1, h2, h3, h4, h5, h6, L, k', b, pt', hL, hw, hkk, hsub⟩ := hv
+    obtain ⟨a', l, r, h1, h2, h3, h4, h5, h6, htop⟩ := hv
+    refine ⟨a', l, r, h1, h2, h3, h4, h5, ChainOK_frame (fun n si hn => hS lt n si hn) hfr hpos h6,
+      htop.imp_left fun ⟨L, k', b, pt', hL, hw, hkk, hsub⟩ => ?_⟩
     have hb : b.aid = a'.aid := by
       rcases hsub with ⟨he, -⟩ | ⟨-, j, f, he, -⟩ <;> rw [he]
-    exact ⟨a', l, r, h1, h2, h3, h4, h5, ChainOK_frame (fun n si hn => hS lt n si hn) hfr hpos h6,
-      L, k', b, pt', hL, Wit_frame (fun n si he => hS lt n si (he ▸ hL)) (by rw [hb, ← h5]; exact hfr l r h2) hw,
+    exact ⟨L, k', b, pt', hL, Wit_frame (fun n si he => hS lt n si (he ▸ hL)) (by rw [hb, ← h5]; exact hfr l r h2) hw,
       hkk, hsub⟩
 
 theorem ValOK_frame {m S x a} (hS : ∀ lt n si, Loan.site n ∈ S lt → env.site n = some si →
@@ -161,7 +162,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
   have hgetx : (killFrame fr x m.nextA).la[x]'(by rw [hlen]; exact hx') = m.nextA := by
     simp [killFrame]
   have hM : MemOK env (killFrame fr x m.nextA) (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hlen]; exact hm.la_len
     · exact nodup_set hm.la_nodup hnot
     · intro y hy
@@ -191,6 +192,10 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       exact hm.allocs_fresh aid (by have : m.nextA + 1 ≤ aid := h; omega)
     · exact hm.loans_fresh
     · exact hm.loans.congr rfl (by show m.nextA ≤ m.nextA + 1; omega)
+    · intro d rd q rq h1 h2 h3 hw hin
+      rcases List.mem_or_eq_of_mem_set hin with hin | hin
+      · exact hm.haid d rd q rq h1 h2 h3 hw hin
+      · have := hm.aid_lt d rd h1; omega
     · intro l r h hact hroot z hz hza
       rw [hlen] at hz
       have hlt := hm.aid_lt l r h
@@ -208,7 +213,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
     exact (hI.outer F hF).mem.la_lt i hi
   have hz : Frozen (keepLa stk) (fun _ => False) m (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
     refine ⟨by show m.nextA ≤ m.nextA + 1; omega, ?_, fun _ _ h _ _ _ => h, fun _ _ _ _ _ => rfl,
-      fun pos p _ h => Or.inl (hRA pos p h).1, fun _ h => h, fun t r h ha => ⟨r, h, ha, rfl⟩⟩
+      fun pos p _ h => Or.inl (hRA pos p h).1, fun _ h => h, fun h => h.congr rfl, fun t r h ha => ⟨r, h, ha, rfl⟩⟩
     intro aid hK
     rw [hal]
     have h1 : aid ≠ m.nextA := by have := hKlt aid hK; omega
@@ -276,8 +281,25 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       have e2 : r.aid ≠ fr.la[x] := fun h => hn (h ▸ hxK)
       simp only [isLive] at hl ⊢
       rw [hal]; simp only [e1, e2, ite_false]; exact hl
+  have hhi : HeapInv (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
+    have hxn : fr.la[x] ≠ m.nextA := by have := hm.la_lt x hx'; omega
+    refine hI.hinv.of_cells (Deact.refl _) TokEqv.rfl' (fun q rq hq hl => ?_) ?_
+    · have h1 : rq.addr.aid ≠ m.nextA := by have := hm.aid_lt q rq hq; omega
+      by_cases h2 : rq.addr.aid = fr.la[x]
+      · simp only [isLive, hal, h1, h2, hxn, ite_false, ite_true] at hl
+        cases hmx : m.allocs fr.la[x] <;> simp [hmx] at hl
+      · simpa [isLive, hal, h1, h2] using hl
+    · intro d rd q rq t h1 h2 h3 hw hv hl' hl hct hfd
+      have hq1 : rq.addr.aid ≠ m.nextA := by have := hm.aid_lt q rq h3; omega
+      have hq2 : rq.addr.aid ≠ fr.la[x] := fun h2 => by
+        simp only [isLive, hal, hq1, h2, hxn, ite_false, ite_true] at hl'
+        cases hmx : m.allocs fr.la[x] <;> simp [hmx] at hl'
+      have hd1 : rd.addr.aid ≠ m.nextA := by have := hm.aid_lt d rd h1; omega
+      have hd2 : rd.addr.aid ≠ fr.la[x] := fun h =>
+        hm.haid d rd q rq h1 h2 h3 hw (by rw [h]; exact List.getElem_mem hx')
+      exact ⟨hcell _ hq1 hq2, Or.inl (hcell _ hd1 hd2)⟩
   refine Inv.mk ⟨hM, ?_, ?_⟩ (outer_frozen hI.outer hI.sground hz (OuterFree.none _ _) hM.global) ?_ hI.ground
-    hI.sground hI.adts htok (hI.refs.congr (fun pos l h => (hRA pos l h).1) fun l r h => ⟨r, h, rfl⟩)
+    hI.sground hI.adts htok (hI.refs.congr (fun pos l h => (hRA pos l h).1) fun l r h => ⟨r, h, rfl⟩) hhi
   · exact (hI.wf.set (by simp)).killThrough _ _
   · intro y hy hyl hyi
     have hys : y < (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }).length := by

@@ -92,14 +92,9 @@ theorem LoanTree.congr {m m' : Mem} (ht : LoanTree m) (h : m'.loans = m.loans) (
     intro i j ri rj hij hi hj vi vj hov hk
     rw [h] at hi hj; rw [validLoan_congr h] at vi vj; rw [chainOf_congr h, chainOf_congr h]
     exact ht.tree i j ri rj hij hi hj vi vj hov hk
-  inside := by
-    intro l r p rp hl hp hrp
-    rw [h] at hl hrp; exact ht.inside l r p rp hl hp hrp
+
 
 /-! Facts the loan forest gives. -/
-
-theorem LoanTree.pure {m : Mem} (ht : LoanTree m) (l : Nat) : Pure m l :=
-  fun e _ re q rq h1 h2 h3 => ht.inside e re q rq h1 h2 h3
 
 theorem LoanTree.aid_lt {m : Mem} (h : LoanTree m) :
     ∀ l r, m.loans l = some r → r.addr.aid < m.nextA := fun l r hr => (h.wf l r hr).1

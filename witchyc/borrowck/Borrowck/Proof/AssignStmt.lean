@@ -134,6 +134,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
       exact ⟨u, hu, ValOK_keep hI1.mem.loans (keepFor_newLoan hI1.mem) (sitesIn_holder hyl) huok⟩⟩
       (Frozen.newLoan hI1.las hI1.mem (local_mem hm hp p.pf)) (OuterFree.none _ _)
       (hI1.tok.congr rfl rfl rfl rfl) (hI1.refs.congr (fun _ _ h => h) fun l r h => ⟨r, newLoan_keep hI1.mem h, rfl⟩)
+      (hI1.hinv.newLoan hI1.mem.loans hI1.mem.loans_fresh fun q rq hq => by cases hq)
   -- the value
   have hval : ValOK env fr ext (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k
       (fr.addr p.root p.pf) none).1
@@ -151,10 +152,10 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
     have hwit : Wit env fr ext (.site site) k (fr.addr p.root p.pf) pt :=
       ⟨{ place := p, kind := k }, pi, hsite, rfl, hpd, hp, hpi, hpt, hptok, rfl⟩
     refine ⟨_, rfl, fr.addr p.root p.pf, _, _, rfl, hnew, rfl, rfl, rfl, ?_,
-      .site site, k, _, pt, hmem, hwit, id, Or.inl ⟨rfl, rfl⟩⟩
+      Or.inl ⟨.site site, k, _, pt, hmem, hwit, id, Or.inl ⟨rfl, rfl⟩⟩⟩
     intro d hd
     rw [chainOf_root hnew rfl, List.mem_singleton] at hd; subst hd
-    exact ⟨_, hnew, rfl, ⟨.site site, k, _, pt, hmem, hwit, Within.refl _, id⟩,
+    exact ⟨_, hnew, rfl, Or.inl ⟨.site site, k, _, pt, hmem, hwit, Within.refl _, id⟩,
       fun p' _ h => by cases h⟩
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hval
   refine Safe.bind (storeLocal_sound hI2 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'

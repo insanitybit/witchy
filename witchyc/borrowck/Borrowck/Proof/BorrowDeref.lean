@@ -43,17 +43,22 @@ theorem spare_holder_self {m : Mem} {W : Loan → Prop} {p : Place} {k l pt}
     (hm : MemOK env fr m) (hp : p.root < env.N)
     (hty : (p.pf = none ∧ (env.local p.root).ty = .leaf (.ref k l pt)) ∨
       (∃ i, p.pf = some i ∧ (env.local p.root).ty.field env.adts i = some (.ref k l pt))) {l0 : Nat}
-    (hc : ∀ d ∈ chainOf m l0, ∃ rd, m.loans d = some rd ∧ CovW env fr ext W rd) :
+    (hc : ∀ d ∈ chainOf m l0, ∃ rd, m.loans d = some rd ∧ (CovW env fr ext W rd ∨ ¬ Pure m d)) :
     ∀ d ∈ chainOf m l0, (revoke m none (fr.addr p.root p.pf) false).loans d = m.loans d := by
   apply spare_of_revokes
   intro d hd rd hrd
-  obtain ⟨rd', hrd', L, k', a, pt', hL, hwit, hwi, hkk⟩ := hc d hd
+  obtain ⟨rd', hrd', hcov⟩ := hc d hd
   rw [hrd] at hrd'; cases hrd'
   cases hrv : revokes m none (fr.addr p.root p.pf) false d rd
   · rfl
   · exfalso
     simp only [revokes, Bool.and_eq_true] at hrv
     obtain ⟨⟨⟨-, hov⟩, -⟩, -⟩ := hrv
+    rcases hcov with ⟨L, k', a, pt', hL, hwit, hwi, hkk⟩ | hcov
+    rotate_left
+    · have hp' : p.root < fr.la.length := by rw [hm.la_len]; exact hp
+      simp only [Addr.overlap, Bool.and_eq_true, beq_iff_eq] at hov
+      exact hm.haid.of_impure hm.loans hrd hcov (by rw [hov.1.1, addr_aid hp']; exact List.getElem_mem hp')
     have hov' := hwi.overlap hov
     cases L with
     | site n => exact site_not_holder hm hp hty hwit hov'
@@ -152,7 +157,6 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
   obtain ⟨a2, l2, r2, he2, -, -, -, -, -, htop⟩ := hlv1
   simp only [LV.ref.injEq] at he2
   obtain ⟨rfl, rfl⟩ := he2
-  obtain ⟨L, k', a', pt', hLS, hwitL, hk', hsubL⟩ := htop
   have hM1 := hI1.mem
   have hread1 : readCell M1 (fr.addr p.root p.pf) = .ok (.lf (.ref a l0)) :=
     readCell_ok (by rw [hM1def, cellAt_revoke]; exact hcell) (by simp)
@@ -188,7 +192,9 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
     simp [borrowAV, AV.set, List.getD_eq_getElem?_getD, List.getElem?_append_right]
   -- the access through `l0` and the new loan
   have hfin : ∀ t, (t = a ∨ ∃ j, a.fld = none ∧ t = { a with fld := some j }) →
-      refTarget r0.addr p.qf = .ok t → SubAt env.adts a' pt' t pt →
+      refTarget r0.addr p.qf = .ok t →
+      ((∃ L k' a' pt', L ∈ (getH st p.root).set l ∧ Wit env fr ext L k' a' pt' ∧ (k0 = .mut → k' = .mut) ∧
+        SubAt env.adts a' pt' t pt) ∨ (pt = .base .int ∧ t.fld = none ∧ ¬ Pure M1 l0)) →
       Safe (do
         let m2 ← storeLocal fr (Sem.newLoan (revoke M1 (some l0) t (k == .mut)) k t (some l0)).1 x
           (.lf (.ref t (Sem.newLoan (revoke M1 (some l0) t (k == .mut)) k t (some l0)).2))
@@ -212,8 +218,9 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
     have hch2 : ChainOK env fr ext M2 (· ∈ (getH st p.root).set l) l0 :=
       hch0.keep hM1.loans hs2 (fun e _ re q _ _ _ pos hr => by rw [hM2def] at hr; exact RefAt_revoke.mp hr)
     have hm2 := hI2.mem
+    have hwi0 : Within t r0.addr := by rw [hadr]; exact refTarget_within (by rw [← hadr]; exact hrt)
     have hm3 : MemOK env fr (Sem.newLoan M2 k t (some l0)).1 :=
-      hm2.newLoan_child h0' hkr (by rw [hadr]; exact refTarget_within (by rw [← hadr]; exact hrt))
+      hm2.newLoan_child h0' hkr hwi0
         (fun j r hj hv hov hk => by
           rw [hM2def] at hj hv ⊢
           exact revoke_conf hj hv hov (hk.elim (fun h => Or.inl (by simp [h])) Or.inr))
@@ -221,8 +228,10 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
       hI2.lift ⟨hm3, hI2.wf, fun y hy hyl hyi => by
         obtain ⟨u, hu, huok⟩ := hI2.held y hy hyl hyi
         exact ⟨u, hu, ValOK_keep hm2.loans (keepFor_newLoan hm2) (sitesIn_holder hyl) huok⟩⟩
-        (Frozen.newLoan_child hm2) (OuterFree.none _ _)
+        (Frozen.newLoan_child hm2 h0' hwi0) (OuterFree.none _ _)
         (hI2.tok.congr rfl rfl rfl rfl) (hI2.refs.congr (fun _ _ h => h) fun l r h => ⟨r, newLoan_keep hm2 h, rfl⟩)
+        (hI2.hinv.newLoan hm2.loans hm2.loans_fresh fun q rq hq hrq => by
+          simp only [Option.some.injEq] at hq; subst hq; rw [h0'] at hrq; cases hrq; exact hwi0)
     have hl2lt : l0 < M2.nextL := newLoan_lt hm2.loans_fresh h0'
     have hnew : (Sem.newLoan M2 k t (some l0)).1.loans M2.nextL =
         some { kind := k, addr := t, parent := some l0, active := true } := by
@@ -231,13 +240,27 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
         (borrowAV st (env.local p.root).nslots site k pt ((getH st p.root).set l) p.root).set
         (borrowAV st (env.local p.root).nslots site k pt ((getH st p.root).set l) p.root).ty
         (.lf (.ref t (Sem.newLoan M2 k t (some l0)).2)) := by
-      refine ⟨_, rfl, t, _, _, rfl, hnew, rfl, rfl, rfl, ?_, L, k', a', pt', hWS L hLS, hwitL,
-        fun h => hk' (hkk h), hst⟩
+      have hnp : ¬ Pure M1 l0 → ¬ Pure (Sem.newLoan M2 k t (some l0)).1 M2.nextL := by
+        intro hn hp
+        apply hn
+        have h1 : Pure (Sem.newLoan M2 k t (some l0)).1 l0 := fun e he re q rq hre hq hrq =>
+          hp e (chainOf_sub hm3.loans hnew rfl e he) re q rq hre hq hrq
+        have h2 : Pure M2 l0 := Pure.of_spare hm2.loans
+          (fun d hd => by obtain ⟨rd, hrd, -⟩ := hch2 d hd; rw [newLoan_keep hm2 hrd, hrd]) h1
+        exact Pure.of_spare hM1.loans hs2 h2
+      refine ⟨_, rfl, t, _, _, rfl, hnew, rfl, rfl, rfl, ?_, ?_⟩
+      rotate_left
+      · rcases hst with ⟨L, k', a', pt', hLS, hwitL, hk', hst⟩ | ⟨hpt, hfa, hn⟩
+        · exact Or.inl ⟨L, k', a', pt', hWS L hLS, hwitL, fun h => hk' (hkk h), hst⟩
+        · exact Or.inr ⟨hpt, hfa, by rw [newLoan_snd]; exact hnp hn⟩
       intro d hd
       rw [newLoan_snd, chainOf_newLoan_self hm2.loans hm2.loans_fresh (fun q hq => by cases hq; exact hl2lt)]
         at hd
       rcases List.mem_cons.mp hd with rfl | hd
-      · refine ⟨_, hnew, rfl, ⟨L, k', a', pt', hWS L hLS, hwitL, hst.within, fun h => hk' (hkk h)⟩, ?_⟩
+      · refine ⟨_, hnew, rfl, ?_, ?_⟩
+        · rcases hst with ⟨L, k', a', pt', hLS, hwitL, hk', hst⟩ | ⟨-, -, hn⟩
+          · exact Or.inl ⟨L, k', a', pt', hWS L hLS, hwitL, hst.within, fun h => hk' (hkk h)⟩
+          · exact Or.inr (hnp hn)
         intro q rq hq hrq hkq pos hr
         simp only [Option.some.injEq] at hq; subst hq
         rw [newLoan_keep hm2 h0', Option.some.injEq] at hrq; subst hrq
@@ -268,7 +291,8 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
       readCell_ok (by rw [cellAt_revoke]; exact hw) (PtVal_ne_uninit hpw)
     simp only [refTarget, hq, res_bind_ok, hread2]
     exact hfin a (Or.inl rfl) (by rw [hadr]; simp [refTarget, hq])
-      (hsubL.deref (by simp [refTarget, hq]) (Or.inl ⟨hq, rfl⟩))
+      (htop.imp (fun ⟨L, k', a', pt', hLS, hwitL, hk', hsubL⟩ =>
+        ⟨L, k', a', pt', hLS, hwitL, hk', hsubL.deref (by simp [refTarget, hq]) (Or.inl ⟨hq, rfl⟩)⟩) id)
   · rw [hpty] at hpt
     simp only [refTarget, hq]
     cases hfa : a.fld with
@@ -276,6 +300,9 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
     | none =>
     simp only [hfa, Option.isNone_none, ite_true, res_bind_ok]
     have hrt : refTarget a (some j) = .ok { a with fld := some j } := by simp [refTarget, hfa]
+    rcases htop with ⟨L1, k1, a1, pt1, hLS, hwitL, hk', hsubL⟩ | ⟨rfl, -, -⟩
+    rotate_left
+    · simp [Pointee.toTy, Ty.field] at hf
     have hst := hsubL.deref hrt (Or.inr ⟨j, f, rfl, hf, hpt⟩)
     cases pt0 with
     | base b => simp [Pointee.toTy, Ty.field] at hf
@@ -301,6 +328,6 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
         .ok (.lf (.int n0)) :=
       readCell_ok (by rw [cellAt_revoke]; simp [hct, hj]) (by simp)
     simp only [hread2, res_bind_ok]
-    exact hfin _ (Or.inr ⟨j, hfa, rfl⟩) (by rw [hadr, hq]; exact hrt) hst
+    exact hfin _ (Or.inr ⟨j, hfa, rfl⟩) (by rw [hadr, hq]; exact hrt) (Or.inl ⟨L1, k1, a1, pt1, hLS, hwitL, hk', hst⟩)
 
 end Borrowck.Proof

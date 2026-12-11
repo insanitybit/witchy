@@ -78,7 +78,7 @@ theorem Frozen.setCell {stk : List SFrame} {m m2 : Mem} {t : Addr} {v : Val}
   have hlo : m2.loans = m.loans := by rw [hm2]
   refine ⟨by rw [hm2]; exact Nat.le_refl _, fun aid hn => ?_, fun l r h _ _ _ => by rw [hlo] at h; exact h,
     fun l _ _ d _ => by rw [hlo], fun pos p hm hr => ?_, fun p ⟨r, h1, h2⟩ => ⟨r, by rw [hlo]; exact h1, h2⟩,
-    fun t r h ha => ⟨r, by rw [hm2]; exact h, ha, rfl⟩⟩
+    fun h => h.congr hlo, fun t r h ha => ⟨r, by rw [hm2]; exact h, ha, rfl⟩⟩
   · have : aid ≠ t.aid := fun h => nodup_append_disj hlas ht (h ▸ hn)
     rw [hm2]; simp [upd, this]
   · rcases RefAt_setCell hs hr with ⟨h, -⟩ | ⟨-, -, hin⟩
@@ -93,6 +93,7 @@ theorem Frozen.setHomes (K : List Nat) (m : Mem) (v : Val) (aid : Nat) :
   chains := fun _ _ _ _ _ => rfl
   pos := fun _ _ _ h => Or.inl h
   kinds := fun _ h => h
+  haid := id
   toks := by
     intro t r h ha
     simp only [Sem.setHomes, h]
@@ -515,6 +516,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
       have hvok2 : ValOK env fr ext m2 (getH st x).set (env.local x).ty v0 :=
         ValOK_keep hm.loans (hk.trans hm.loans (hk2 _)) (sitesIn_holder hxl) hvok
           (TokKeep.of_eq (by obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h]; rfl))
+      have hhi := hI.hinv.owner_write hm.loans (hm.haid_local hx none) hs
       obtain ⟨al, old, nv, hal', hold, rfl, hnv⟩ := setCell_some hs
       rw [revoke_allocs, hal] at hal'
       cases hal'
@@ -524,11 +526,11 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         · simp [Frame.addr] at h
       subst hnv'
       have hfld : (fr.addr x none).idx = 0 := rfl
-      simp only [hfld, List.set_cons_zero, List.set_nil] at hunp hvok2 hrefs htok hmove hz hk2 ⊢
+      simp only [hfld, List.set_cons_zero, List.set_nil] at hunp hvok2 hrefs htok hmove hz hk2 hhi ⊢
       have hM1 := hI1.mem
       have hno := no_active_after_overwrite hm hx
       refine ⟨hI1.lift ⟨hM1.store_whole hx hno, hI.wf.same (by simp) sameSlots_setInit, ?_⟩
-        hz (fun F _ p hp => absurd hp.1 (by simp [Val.loans])) htok hrefs, hvok2, sitesIn_holder hxl,
+        hz (fun F _ p hp => absurd hp.1 (by simp [Val.loans])) htok hrefs hhi, hvok2, sitesIn_holder hxl,
         sameSlots_setInit, hk.trans hm.loans (hk2 _), rfl, hmove, hunp, hmore⟩
       intro y hy hyl hyi
       have hxy : y ≠ x := by

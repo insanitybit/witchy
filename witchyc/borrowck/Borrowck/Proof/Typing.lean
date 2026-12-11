@@ -27,7 +27,7 @@ theorem ChainOK.mono {m} {W W' : Loan → Prop} (h : ∀ L, W L → W' L) {l} (h
     ChainOK env fr ext m W' l := by
   intro d hd
   obtain ⟨rd, h1, h2, h3, h4⟩ := hc d hd
-  exact ⟨rd, h1, h2, h3.mono h, h4.mono h⟩
+  exact ⟨rd, h1, h2, h3.imp_left (·.mono h), h4.mono h⟩
 
 theorem TopWit.mono {W W' : Loan → Prop} (h : ∀ L, W L → W' L) {k a pt} (hc : TopWit env fr ext W k a pt) :
     TopWit env fr ext W' k a pt := by
@@ -39,7 +39,7 @@ theorem LVOK_mono {m S S'} (h : SetSub S S') {t v} (hv : LVOK env fr ext m S t v
   | base b => exact hv
   | ref k lt pt =>
     obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, hw⟩ := hv
-    exact ⟨a, l, r, h1, h2, h3, h4, h5, h6.mono (h lt), hw.mono (h lt)⟩
+    exact ⟨a, l, r, h1, h2, h3, h4, h5, h6.mono (h lt), hw.imp_left (·.mono (h lt))⟩
 
 theorem ValOK_mono {m S S'} (h : SetSub S S') {t v} (hv : ValOK env fr ext m S t v) :
     ValOK env fr ext m S' t v := by
@@ -98,6 +98,28 @@ theorem TopWit.ptOK {W k a pt} (h : TopWit env fr ext W k a pt) : ptOK env.adts 
   obtain ⟨L, k', a', pt', hL, hw, hk, hsub⟩ := h
   exact hsub.ptOK hw.ptOK
 
+theorem TopOr.ptOK {m W k a pt l} (h : TopWit env fr ext W k a pt ∨ HeapTop m l a pt) :
+    ptOK env.adts pt = true := by
+  rcases h with h | ⟨rfl, -⟩
+  · exact h.ptOK
+  · rfl
+
+/-- A chain whose records stay has no heap edge after the step only if it had none before. -/
+theorem Pure.of_spare {m m' : Mem} (ht : LoanTree m) {l : Nat} (hs : ∀ d ∈ chainOf m l, m'.loans d = m.loans d)
+    (h : Pure m' l) : Pure m l := by
+  intro e he re q rq hre hq hrq
+  have hqc := chainOf_trans' ht he hre hq
+  exact h e (by rw [chainOf_spare hs]; exact he) re q rq (by rw [hs e he]; exact hre) hq
+    (by rw [hs q hqc]; exact hrq)
+
+theorem HeapTop.keep {m m' : Mem} (ht : LoanTree m) {l a pt} (hs : ∀ d ∈ chainOf m l, m'.loans d = m.loans d)
+    (h : HeapTop m l a pt) : HeapTop m' l a pt :=
+  ⟨h.1, h.2.1, fun hp => h.2.2 (Pure.of_spare ht hs hp)⟩
+
+theorem HeapTop.congr {m m' : Mem} (hlo : m'.loans = m.loans) {l a pt} (h : HeapTop m l a pt) :
+    HeapTop m' l a pt :=
+  ⟨h.1, h.2.1, fun hp => h.2.2 (Pure.congr hlo.symm hp)⟩
+
 /-! Loans that survive. -/
 
 /-- A step keeps a chain: its loans keep their records, and its `&mut` parents gain no holder. -/
@@ -109,7 +131,8 @@ theorem ChainOK.keep {m m' W l} (ht : LoanTree m) (hc : ChainOK env fr ext m W l
   intro d hd
   rw [chainOf_spare hs] at hd
   obtain ⟨rd, hrd, ha, hcov, hpin⟩ := hc d hd
-  refine ⟨rd, by rw [hs d hd]; exact hrd, ha, hcov, ?_⟩
+  refine ⟨rd, by rw [hs d hd]; exact hrd, ha,
+    hcov.imp_right (impure_keep ht fun x hx => hs x (chainOf_trans ht l d hd x hx)), ?_⟩
   intro p rp hp hrp hk pos hr
   have hpc := chainOf_trans' ht hd hrd hp
   rw [hs p hpc] at hrp
@@ -122,7 +145,8 @@ theorem ChainOK.congr {m m' W l} (hlo : m'.loans = m.loans)
   intro d hd
   rw [chainOf_congr hlo] at hd
   obtain ⟨rd, hrd, ha, hcov, hpin⟩ := hc d hd
-  refine ⟨rd, by rw [hlo]; exact hrd, ha, hcov, fun p rp hp hrp hk pos hr => ?_⟩
+  refine ⟨rd, by rw [hlo]; exact hrd, ha, hcov.imp_right fun h hp => h (Pure.congr hlo.symm hp),
+    fun p rp hp hrp hk pos hr => ?_⟩
   rw [hlo] at hrp
   exact hpin p rp hp hrp hk pos (hpos pos p hr)
 
@@ -179,7 +203,7 @@ theorem LVOK_keep' {m m' S} (ht : LoanTree m) {t lv}
   | ref k lt pt =>
     obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, hw⟩ := hv
     obtain ⟨hs, hpos⟩ := hk a l h1 lt h6
-    refine ⟨a, l, r, h1, ?_, h3, h4, h5, h6.keep ht hs hpos, hw⟩
+    refine ⟨a, l, r, h1, ?_, h3, h4, h5, h6.keep ht hs hpos, hw.imp_right (·.keep ht hs)⟩
     rw [hs l (mem_chainOf_self m l)]; exact h2
 
 theorem ValOK_keep' {m m' S} (ht : LoanTree m) {t v}
@@ -293,10 +317,10 @@ theorem LVOK_transfer {m S S'} (hS : ∀ L, L ∉ S .static) {td ts : Leaf}
       simp only [Leaf.erase, Leaf.ref.injEq, true_and] at he
       obtain ⟨rfl, he⟩ := he
       obtain ⟨a, ln, r, h1, h2, h3, h4, h5, h6, hw⟩ := hv
-      have hp : p' = p := ptOK_erase hw.ptOK he
+      have hp : p' = p := ptOK_erase (TopOr.ptOK hw) he
       subst hp
       exact ⟨a, ln, r, h1, h2, h3, h4, h5, h6.mono (hmap _ l' p' l p' rfl rfl),
-        hw.mono (hmap _ l' p' l p' rfl rfl)⟩
+        hw.imp_left (·.mono (hmap _ l' p' l p' rfl rfl))⟩
 
 theorem getD_mem_zip {α β} {l1 : List α} {l2 : List β} {j : Nat} {d1 : α} {d2 : β}
     (hl : l1.length = l2.length) (hj : j < l2.length) :
@@ -489,7 +513,7 @@ theorem LVOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, RefAt
   cases t with
   | ref k lt pt =>
     obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, hw⟩ := hv
-    exact ⟨a, l, r, h1, by rw [hlo]; exact h2, h3, h4, h5, h6.congr hlo hpos, hw⟩
+    exact ⟨a, l, r, h1, by rw [hlo]; exact h2, h3, h4, h5, h6.congr hlo hpos, hw.imp_right (·.congr hlo)⟩
   | base b =>
     cases b <;> simp only [LVOK, BaseVal, TokVal] at hv ⊢
     all_goals first

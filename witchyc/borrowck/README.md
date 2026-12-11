@@ -255,9 +255,12 @@ operations.
   such a heap edge (`ParentOK`: inside the parent's target, or on another allocation with
   a parent chain of ordinary edges, `Pure`), so a chain has at most one heap edge, and the
   chain lemmas handle it (`chain_within'`, `chain_anchor`, `revokes_via_edge`, the
-  owner's access through `Anchor`s in `spared_of_root`). A scaffolding field,
-  `LoanTree.inside`, still says no edge is a heap edge; the typing of a heap reference
-  (`ElOK`, `TopWit`, a heap invariant) and the four steps remain.
+  owner's access through `Anchor`s in `spared_of_root`). The invariant types a heap
+  reference: a loan below a heap edge needs no borrow site (`ElOK`'s cover is a witness
+  or `¬ Pure`), a reference whose target is a heap number may stand on `HeapTop` instead
+  of `TopWit`, a heap edge's child is on no frame's allocation (`HeapAid`), and a valid
+  heap edge's parent holds a live `PointsTo` whose cell the child names, a number
+  (`HeapInv`). Every step keeps these; only the four steps remain.
 - **References to references.** A pointee with lifetime arguments is outside the
   fragment, so no lifetime is in an invariant position. The proof of instantiation handles
   invariant positions (the base set is then the set of the place passed `&mut`), but no run

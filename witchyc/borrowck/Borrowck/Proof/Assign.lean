@@ -361,7 +361,6 @@ the loan table a forest. -/
 theorem LoanTree.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.loans l = none)
     (haid : a.aid < m.nextA)
     (hpar : ParentOK m m.nextL { kind := k, addr := a, parent := p, active := true })
-    (hin : ∀ q rq, p = some q → m.loans q = some rq → Within a rq.addr)
     (hconf : ∀ j r, m.loans j = some r → validLoan m j = true → r.addr.overlap a = true →
       (k = .mut ∨ r.kind = .mut) → j ∈ ancOf m p) :
     LoanTree (Sem.newLoan m k a p).1 where
@@ -413,20 +412,47 @@ theorem LoanTree.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.
         rw [chainOf_newLoan_self ht hfresh hp]
         exact List.mem_cons_of_mem _ (hconf j rj hj vj (by rw [overlap_comm]; exact hov) hk)
       · exact absurd rfl hij
-  inside := by
-    intro l r q rq hl hq hrq
-    rcases Nat.lt_trichotomy l m.nextL with hl' | rfl | hl'
-    · rw [newLoan_old hfresh hl'] at hl
-      have := ht.parentLt l r q hl hq
-      rw [newLoan_old hfresh (by omega)] at hrq
-      exact ht.inside l r q rq hl hq hrq
-    · simp only [newLoan_fst, upd_same, Option.some.injEq] at hl; subst hl
-      have := (hpar q hq).1
-      rw [newLoan_old hfresh this] at hrq
-      exact hin q rq hq hrq
-    · rw [newLoan_none hfresh hl'] at hl; cases hl
+
 
 end newLoan
+
+/-- A new loan that is a root or inside its parent's target keeps the heap edges' facts. -/
+theorem HeapInv.newLoan {m : Mem} {k a p} (h : HeapInv m) (ht : LoanTree m)
+    (hfresh : ∀ l, m.nextL ≤ l → m.loans l = none)
+    (hnew : ∀ q rq, p = some q → m.loans q = some rq → Within a rq.addr) :
+    HeapInv (Sem.newLoan m k a p).1 := by
+  intro d rd q rq h1 h2 h3 hw hv hl
+  rcases Nat.lt_trichotomy d m.nextL with hd | rfl | hd
+  · rw [newLoan_old hfresh hd] at h1
+    obtain ⟨hlt, -⟩ := (ht.wf d rd h1).2 q h2
+    rw [newLoan_old hfresh (by omega)] at h3
+    rw [validLoan_newLoan ht hfresh hd] at hv
+    exact h d rd q rq h1 h2 h3 hw hv hl
+  · simp only [newLoan_fst, upd_same, Option.some.injEq] at h1; subst h1
+    rcases Nat.lt_trichotomy q m.nextL with hq | rfl | hq
+    · rw [newLoan_old hfresh hq] at h3; exact absurd (hnew q rq h2 h3) hw
+    · simp only [newLoan_fst, upd_same, Option.some.injEq] at h3; subst h3; exact absurd (Within.refl _) hw
+    · rw [newLoan_none hfresh hq] at h3; cases h3
+  · rw [newLoan_none hfresh hd] at h1; cases h1
+
+/-- A new loan that is a root, inside its parent's target, or off `K` keeps every heap edge's
+child off `K`. -/
+theorem HeapAid.newLoan {K : List Nat} {m : Mem} {k a p} (h : HeapAid K m) (ht : LoanTree m)
+    (hfresh : ∀ l, m.nextL ≤ l → m.loans l = none)
+    (hnew : ∀ q rq, p = some q → m.loans q = some rq → ¬ Within a rq.addr → a.aid ∉ K) :
+    HeapAid K (Sem.newLoan m k a p).1 := by
+  intro d rd q rq h1 h2 h3 hw
+  rcases Nat.lt_trichotomy d m.nextL with hd | rfl | hd
+  · rw [newLoan_old hfresh hd] at h1
+    obtain ⟨hlt, -⟩ := (ht.wf d rd h1).2 q h2
+    rw [newLoan_old hfresh (by omega)] at h3
+    exact h d rd q rq h1 h2 h3 hw
+  · simp only [newLoan_fst, upd_same, Option.some.injEq] at h1; subst h1
+    rcases Nat.lt_trichotomy q m.nextL with hq | rfl | hq
+    · rw [newLoan_old hfresh hq] at h3; exact hnew q rq h2 h3 hw
+    · simp only [newLoan_fst, upd_same, Option.some.injEq] at h3; subst h3; exact absurd (Within.refl _) hw
+    · rw [newLoan_none hfresh hq] at h3; cases h3
+  · rw [newLoan_none hfresh hd] at h1; cases h1
 
 /-- A new loan, after the revocation its access made, keeps the memory facts. -/
 theorem MemOK.newLoan {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr}
@@ -448,10 +474,11 @@ theorem MemOK.newLoan {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr}
     rw [upd_other _ _ (by omega)]
     exact hm.loans_fresh l (by omega)
   loans := by
-    refine hm.loans.newLoan hm.loans_fresh haid (fun q hq => by cases hq) (fun q _ hq => by cases hq) ?_
+    refine hm.loans.newLoan hm.loans_fresh haid (fun q hq => by cases hq) ?_
     intro j r hj vj hov hk
     obtain ⟨h1, h2⟩ := hdisj j r hj (validLoan_active hj vj) hov
     rw [h1, h2] at hk; simp at hk
+  haid := hm.haid.newLoan hm.loans hm.loans_fresh fun q rq hq => by cases hq
   targets := by
     intro l r h hact hroot z hz hza
     simp only [newLoan_fst] at h
@@ -481,6 +508,7 @@ theorem Frozen.newLoan {stk : List SFrame} {m : Mem} (hlas : (allLa fr stk).Nodu
   chains := fun l hK _ d hd => by obtain ⟨rd, hrd, -⟩ := hK d hd; rw [newLoan_keep hm hrd, hrd]
   pos := fun _ _ _ h => Or.inl h
   kinds := fun _ ⟨r, h1, h2⟩ => ⟨r, newLoan_keep hm h1, h2⟩
+  haid := fun h => h.newLoan hm.loans hm.loans_fresh fun q rq hq => by cases hq
   toks := fun t r h ha => ⟨r, h, ha, rfl⟩
 
 theorem keepFor_newLoan {C : Nat → Prop} {m : Mem} (hm : MemOK env fr m) {k a par} :
@@ -506,11 +534,12 @@ theorem MemOK.newLoan_child {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr} 
     rw [upd_other _ _ (by omega)]
     exact hm.loans_fresh l (by omega)
   loans := by
-    refine hm.loans.newLoan hm.loans_fresh (by rw [hwi.1]; exact (hm.loans.wf l0 r0 h0).1) ?_
-      (fun q rq hq hrq => by simp only [Option.some.injEq] at hq; subst hq; rw [h0] at hrq; cases hrq; exact hwi) hconf
+    refine hm.loans.newLoan hm.loans_fresh (by rw [hwi.1]; exact (hm.loans.wf l0 r0 h0).1) ?_ hconf
     intro q hq
     simp only [Option.some.injEq] at hq; subst hq
     exact ⟨newLoan_lt hm.loans_fresh h0, r0, h0, hk, Or.inl hwi⟩
+  haid := hm.haid.newLoan hm.loans hm.loans_fresh fun q rq hq hrq hn => by
+    simp only [Option.some.injEq] at hq; subst hq; rw [h0] at hrq; cases hrq; exact absurd hwi hn
   targets := by
     intro l r h hact hroot z hz hza
     simp only [newLoan_fst] at h
@@ -520,7 +549,8 @@ theorem MemOK.newLoan_child {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr} 
       exact hm.targets l r h hact hroot z hz hza
 
 /-- A new loan with a parent is no root, so the suspended frames see no new root loan. -/
-theorem Frozen.newLoan_child {stk : List SFrame} {m : Mem} (hm : MemOK env fr m) {k a l0} :
+theorem Frozen.newLoan_child {stk : List SFrame} {m : Mem} (hm : MemOK env fr m) {k a l0 r0}
+    (h0 : m.loans l0 = some r0) (hwi : Within a r0.addr) :
     Frozen (keepLa stk) (fun _ => False) m (Sem.newLoan m k a (some l0)).1 where
   nextA := Nat.le_refl _
   allocs := fun _ _ => rfl
@@ -533,6 +563,8 @@ theorem Frozen.newLoan_child {stk : List SFrame} {m : Mem} (hm : MemOK env fr m)
   chains := fun l hK _ d hd => by obtain ⟨rd, hrd, -⟩ := hK d hd; rw [newLoan_keep hm hrd, hrd]
   pos := fun _ _ _ h => Or.inl h
   kinds := fun _ ⟨r, h1, h2⟩ => ⟨r, newLoan_keep hm h1, h2⟩
+  haid := fun h => h.newLoan hm.loans hm.loans_fresh fun q rq hq hrq hn => by
+    simp only [Option.some.injEq] at hq; subst hq; rw [h0] at hrq; cases hrq; exact absurd hwi hn
   toks := fun t r h ha => ⟨r, h, ha, rfl⟩
 
 end Borrowck.Proof

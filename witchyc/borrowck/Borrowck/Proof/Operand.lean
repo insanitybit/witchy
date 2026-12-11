@@ -188,6 +188,7 @@ theorem MemOK.store_whole {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < en
     simp only [upd_other _ _ this]; exact hm.allocs_fresh aid ha
   loans_fresh := hm.loans_fresh
   loans := hm.loans.congr rfl (Nat.le_refl _)
+  haid := hm.haid
   targets := by
     intro l r h hact hroot z hz hza
     have hne := hno l r h hact hroot
@@ -501,27 +502,99 @@ theorem topwit_loc {stk L st m} (hI : Inv env ext stk L st fr m) {W k a pt}
       · exact hnot
     exact Or.inr ⟨F, hF, hloc.sub hs', hn, hadts⟩
 
+theorem TopLoc.aid_mem {m : Mem} (hm : MemOK env fr m) {a pt} (h : TopLoc env fr a pt) : a.aid ∈ fr.la := by
+  obtain ⟨z, pi, hz, hza, -⟩ := h
+  have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
+  rw [hza, addr_aid hz']; exact List.getElem_mem hz'
+
+theorem TopLoc.live {m : Mem} (hm : MemOK env fr m) {a pt} (h : TopLoc env fr a pt) : isLive m a.aid = true := by
+  obtain ⟨z, pi, hz, hza, -⟩ := h
+  have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
+  obtain ⟨v, hv⟩ := hm.la_alloc z hz'
+  rw [hza, addr_aid hz']; simp [isLive, hv]
+
+/-- No heap edge's child is on the storage of a frame. -/
+theorem Inv.haidAll {stk L st m} (hI : Inv env ext stk L st fr m) : HeapAid (allLa fr stk) m := by
+  intro d rd p rp h1 h2 h3 hw hK
+  rw [allLa_eq] at hK
+  rcases List.mem_append.mp hK with h | h
+  · exact hI.mem.haid d rd p rp h1 h2 h3 hw h
+  · obtain ⟨F, hF, ha⟩ := mem_keepLa.mp h
+    exact (hI.outer F hF).mem.haid d rd p rp h1 h2 h3 hw ha
+
+/-- A witnessed place is on the storage of a frame, and live. -/
+theorem wit_mem {stk L st m} (hI : Inv env ext stk L st fr m) {Lo k a pt}
+    (hw : Wit env fr ext Lo k a pt) : a.aid ∈ allLa fr stk ∧ isLive m a.aid = true := by
+  obtain ⟨-, hloc⟩ := wit_loc hI hw
+  rw [allLa_eq]
+  rcases hloc with hloc | ⟨F, hF, hloc, -⟩
+  · exact ⟨List.mem_append_left _ (hloc.aid_mem hI.mem), hloc.live hI.mem⟩
+  · exact ⟨List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, hloc.aid_mem (hI.outer F hF).mem⟩),
+      hloc.live (hI.outer F hF).mem⟩
+
+/-- A live `PointsTo` token names a live allocation. -/
+theorem pt_live {stk L st m} (hI : Inv env ext stk L st fr m) {t tr} (hl : Live m.toks t tr)
+    (hk : tr.kind = .pt) : isLive m tr.aid = true := by
+  have hnw : ¬ Whole tr.kind := fun h => by rcases h with h | h <;> rw [hk] at h <;> cases h
+  obtain ⟨w, rw, hlw, hwk, hwa, -⟩ := hI.tok.ivl.cover t tr hl hnw (hI.tok.ivl.pt t tr hl hk)
+  rw [← hwa]; exact hI.tok.live w rw hlw.1 hlw.2 (Or.inr hwk)
+
+/-- The target of a reference: below a root on a frame's storage, or below a heap edge in a heap
+cell holding a number. -/
 theorem ref_target {stk L st m} (hI : Inv env ext stk L st fr m) {S k l pt a l0}
     (h : LVOK env fr ext m S (.ref k l pt) (.ref a l0)) :
     ∃ r0 w, m.loans l0 = some r0 ∧ r0.active = true ∧ r0.kind = k ∧ r0.addr = a ∧
       ChainOK env fr ext m (· ∈ S l) l0 ∧ cellAt m a = some w ∧ PtVal env.adts pt w ∧
       ptOK env.adts pt = true ∧
       isLive m a.aid = true ∧ (TopLoc env fr a pt ∨
-        ∃ F ∈ stk, TopLoc F.env F.fr a pt ∧ a.aid ∉ fr.la ∧ F.env.adts = env.adts) := by
+        (∃ F ∈ stk, TopLoc F.env F.fr a pt ∧ a.aid ∉ fr.la ∧ F.env.adts = env.adts) ∨
+        (pt = .base .int ∧ a.fld = none ∧ a.aid ∉ allLa fr stk)) := by
   obtain ⟨a', l', r0, he, h1, h2, h3, h4, h5, hw⟩ := h
   simp only [LV.ref.injEq] at he
   obtain ⟨rfl, rfl⟩ := he
-  obtain ⟨hok, hloc⟩ := topwit_loc hI hw
-  obtain ⟨ρ, hρ, rρ, hrρ, hpρ⟩ := chain_root hI.mem.loans l0 r0 h1
-  obtain ⟨rρ', hrρ', haρ, -⟩ := h5 ρ hρ
-  rw [hrρ] at hrρ'; cases hrρ'
-  have hwi : Within a rρ.addr := by rw [← h4]; exact (chain_within hI.mem.loans (hI.mem.loans.pure l0) h1 hρ hrρ).1
-  rcases hloc with hloc | ⟨F, hF, hloc, hnot, hadts⟩
-  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.within_target hI.mem hrρ haρ hpρ hwi hok
-    exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inl hloc⟩
-  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.within_target (hI.outer F hF).mem hrρ haρ hpρ hwi
-      (by rw [hadts]; exact hok)
-    rw [hadts] at hpw
-    exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inr ⟨F, hF, hloc, hnot, hadts⟩⟩
+  have ht := hI.mem.loans
+  obtain ⟨y, hy, ry, hry, hanc, hwi, -, hpure⟩ := chain_anchor ht l0 r0 h1
+  obtain ⟨ry', hry', hay, hcovy, -⟩ := h5 y hy
+  rw [hry] at hry'; cases hry'
+  rw [h4] at hwi
+  rcases hanc with hroot | ⟨q, rq, hq, hrq, hwq⟩
+  · rcases hw with hw | ⟨-, -, hnp⟩
+    · obtain ⟨hok, hloc⟩ := topwit_loc hI hw
+      rcases hloc with hloc | ⟨F, hF, hloc, hnot, hadts⟩
+      · obtain ⟨w, hw, hpw, hlive⟩ := hloc.within_target hI.mem hry hay hroot hwi hok
+        exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inl hloc⟩
+      · obtain ⟨w, hw, hpw, hlive⟩ := hloc.within_target (hI.outer F hF).mem hry hay hroot hwi
+          (by rw [hadts]; exact hok)
+        rw [hadts] at hpw
+        exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inr (Or.inl ⟨F, hF, hloc, hnot, hadts⟩)⟩
+    · exact absurd (hpure hroot) hnp
+  · have haa : a.aid ∉ allLa fr stk := by
+      rw [hwi.aid]; exact hI.haidAll y ry q rq hry hq hrq hwq
+    rcases hw with hw | ⟨hpt, hfld, -⟩
+    · exfalso
+      obtain ⟨L, k', a', pt', -, hw', -, hs⟩ := hw
+      have ha' : a.aid = a'.aid := by
+        rcases hs with ⟨rfl, -⟩ | ⟨-, j, f, rfl, -⟩ <;> rfl
+      exact haa (ha' ▸ (wit_mem hI hw').1)
+    · subst hpt
+      have hv : validLoan m l0 = true := List.all_eq_true.mpr fun d hd => by
+        obtain ⟨rd, hrd, ha, -⟩ := h5 d hd; simp [loanActive, hrd, ha]
+      have hvy := validLoan_of_mem ht hv hy
+      have hqc : q ∈ chainOf m l0 := chainOf_trans' ht hy hry hq
+      obtain ⟨-, hpq⟩ := ht.heap_edge hry hq hrq hwq
+      obtain ⟨rq', hrq', -, hcq, -⟩ := h5 q hqc
+      rw [hrq] at hrq'; cases hrq'
+      have hlq : isLive m rq.addr.aid = true := by
+        rcases hcq with ⟨L, k', a', pt', -, hw', hwi', -⟩ | hcq
+        · rw [hwi'.aid]; exact (wit_mem hI hw').2
+        · exact absurd hpq hcq
+      obtain ⟨t, tr, -, c2, c3, c4, n, c5⟩ := hI.hinv y ry q rq hry hq hrq hwq hvy hlq
+      have hay' : a = ry.addr := by
+        obtain ⟨e1, e2, -⟩ := hwi
+        rw [c4] at e1 e2 ⊢
+        cases a; simp_all
+      have hlive : isLive m a.aid = true := by rw [hay', c4]; exact pt_live hI c2 c3
+      exact ⟨r0, _, h1, h2, h3, h4, h5, by rw [hay']; exact c5, PtVal_base.mpr (Or.inr ⟨by decide, n, rfl⟩),
+        rfl, hlive, Or.inr (Or.inr ⟨rfl, by rw [hay', c4], haa⟩)⟩
 
 end Borrowck.Proof

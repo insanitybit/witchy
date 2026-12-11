@@ -5491,3 +5491,24 @@ standard axioms.
   the field and types a heap anchor: the build then fails exactly where a heap edge must
   be handled.
 
+## Typing heap references in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) takes the third step towards `borrow`,
+`borrow_mut`, `init` and `take`. No checker rule or semantics changed and no rule was
+found unsound; the fragment still covers 47 of 60 corpus bodies. The proof builds with
+no `sorry` and only Lean's three standard axioms.
+
+- **The scaffolding is gone.** `LoanTree.inside` and `LoanTree.pure` are deleted; every
+  place that located a target through a root now also handles an anchor that is a heap
+  edge's child.
+- **A loan below a heap edge needs no borrow site.** `ElOK`'s cover is `CovW ∨ ¬ Pure`.
+  The planned separate predicate for heap edges was dropped: a reborrow below a heap
+  edge is also below it, and `¬ Pure` says exactly that.
+- **A heap top.** A reference's top is `TopWit ∨ HeapTop`: a number on the heap, at a
+  whole cell, reached through an impure chain. `ref_target` gains that case, and the
+  write through a reference splits on it (`TokInv.setCell_heap`, `HeapInv.write_int`).
+- **Two invariants.** `HeapAid` (in `MemOK`): a heap edge's child is not on the frames'
+  allocations, so frame accesses spare it. `HeapInv` (in `Inv`): a valid heap edge's
+  parent, while live, holds a live `PointsTo` whose interval's first cell is the child's
+  address, and that cell holds a number. `Ivl.pt` (a `PointsTo` is nonempty) supports
+  it. Every step, call and return keeps both.

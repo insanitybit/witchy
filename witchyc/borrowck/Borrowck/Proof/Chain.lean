@@ -141,21 +141,40 @@ theorem chain_root {m : Mem} (ht : LoanTree m) :
     exact ⟨ρ, chainOf_sub ht hl hq ρ hρ, rρ, h1, h2⟩
 
 /-- Every chain has a lowest anchor (a root or the child of a heap edge) whose target holds the
-chain's own. -/
+chain's own; when the anchor is a root, the chain has no heap edge. -/
 theorem chain_anchor {m : Mem} (ht : LoanTree m) :
     ∀ l rl, m.loans l = some rl → ∃ y ∈ chainOf m l, ∃ ry, m.loans y = some ry ∧ Anchor m y ry ∧
-      Within rl.addr ry.addr ∧ (rl.kind = .mut → ry.kind = .mut) := by
+      Within rl.addr ry.addr ∧ (rl.kind = .mut → ry.kind = .mut) ∧ (ry.parent = none → Pure m l) := by
   intro l
   refine Nat.strongRecOn l ?_
   intro l ih rl hl
   cases hq : rl.parent with
-  | none => exact ⟨l, mem_chainOf_self m l, rl, hl, Or.inl hq, Within.refl _, id⟩
+  | none =>
+    refine ⟨l, mem_chainOf_self m l, rl, hl, Or.inl hq, Within.refl _, id, fun _ => ?_⟩
+    intro e he re q rq hre hpe _
+    rw [chainOf_root hl hq, List.mem_singleton] at he; subst he
+    rw [hl] at hre; cases hre; rw [hq] at hpe; cases hpe
   | some q =>
     obtain ⟨hlt, rq, hrq, hk, -⟩ := (ht.wf l rl hl).2 q hq
     by_cases hw : Within rl.addr rq.addr
-    · obtain ⟨y, hy, ry, h1, h2, h3, h4⟩ := ih q hlt rq hrq
-      exact ⟨y, chainOf_sub ht hl hq y hy, ry, h1, h2, hw.trans h3, fun h => h4 (hk h)⟩
-    · exact ⟨l, mem_chainOf_self m l, rl, hl, Or.inr ⟨q, rq, hq, hrq, hw⟩, Within.refl _, id⟩
+    · obtain ⟨y, hy, ry, h1, h2, h3, h4, h5⟩ := ih q hlt rq hrq
+      refine ⟨y, chainOf_sub ht hl hq y hy, ry, h1, h2, hw.trans h3, fun h => h4 (hk h), fun hn => ?_⟩
+      have hpq := h5 hn
+      intro e he re q' rq' hre hpe hrq'
+      rw [chainOf_parent ht.parentLt hl hq] at he
+      rcases List.mem_cons.mp he with rfl | he
+      · rw [hl] at hre; cases hre; rw [hq] at hpe; cases hpe; rw [hrq] at hrq'; cases hrq'; exact hw
+      · exact hpq e he re q' rq' hre hpe hrq'
+    · exact ⟨l, mem_chainOf_self m l, rl, hl, Or.inr ⟨q, rq, hq, hrq, hw⟩, Within.refl _, id,
+        fun h => by rw [hq] at h; cases h⟩
+
+/-- A loan below a heap edge is off `K`. -/
+theorem HeapAid.of_impure {K : List Nat} {m : Mem} (h : HeapAid K m) (ht : LoanTree m) {d rd}
+    (hd : m.loans d = some rd) (hp : ¬ Pure m d) : rd.addr.aid ∉ K := by
+  obtain ⟨y, -, ry, hry, hanc, hwi, -, hpure⟩ := chain_anchor ht d rd hd
+  rcases hanc with hr | ⟨q, rq, hq, hrq, hw⟩
+  · exact absurd (hpure hr) hp
+  · rw [hwi.aid]; exact h y ry q rq hry hq hrq hw
 
 /-- The parent of a heap edge: on another allocation, with no heap edge on its chain. -/
 theorem LoanTree.heap_edge {m : Mem} (ht : LoanTree m) {y ry q rq} (hy : m.loans y = some ry)
@@ -361,7 +380,7 @@ theorem chainOf_trans' {m : Mem} (ht : LoanTree m) {l d rd p} (hd : d ∈ chainO
 `K`, and every cell holding a `&mut` parent on `K`. -/
 
 def KChain (K : List Nat) (m : Mem) (l : Nat) : Prop :=
-  ∀ d ∈ chainOf m l, ∃ rd, m.loans d = some rd ∧ rd.active = true ∧ rd.addr.aid ∈ K ∧
+  ∀ d ∈ chainOf m l, ∃ rd, m.loans d = some rd ∧ rd.active = true ∧ (rd.addr.aid ∈ K ∨ ¬ Pure m d) ∧
     ∀ p rp, rd.parent = some p → m.loans p = some rp → rp.kind = .mut → ∀ pos, RefAt m pos p → pos.aid ∈ K
 
 theorem KChain.valid {K : List Nat} {m : Mem} {l : Nat} (h : KChain K m l) : validLoan m l = true := by
@@ -370,9 +389,9 @@ theorem KChain.valid {K : List Nat} {m : Mem} {l : Nat} (h : KChain K m l) : val
   obtain ⟨rd, hrd, ha, -⟩ := h d hd
   simp [loanActive, hrd, ha]
 
-/-- An owner's access off `K` leaves a chain on `K`. -/
-theorem KChain.spare_owner {K : List Nat} {m : Mem} {l : Nat} (h : KChain K m l) {a : Addr} {w}
-    (ha : a.aid ∉ K) : ∀ d ∈ chainOf m l, (revoke m none a w).loans d = m.loans d := by
+/-- An owner's access off `K` and off every heap edge's child leaves a chain on `K`. -/
+theorem KChain.spare_owner {K : List Nat} {m : Mem} (ht : LoanTree m) {l : Nat} (h : KChain K m l) {a : Addr} {w}
+    (ha : a.aid ∉ K) (hh : HeapAid [a.aid] m) : ∀ d ∈ chainOf m l, (revoke m none a w).loans d = m.loans d := by
   apply spare_of_revokes
   intro d hd rd hrd
   obtain ⟨rd', hrd', -, hK, -⟩ := h d hd
@@ -381,7 +400,9 @@ theorem KChain.spare_owner {K : List Nat} {m : Mem} {l : Nat} (h : KChain K m l)
   · rfl
   · exfalso
     simp only [revokes, Bool.and_eq_true, Addr.overlap, beq_iff_eq] at hrv
-    exact ha (hrv.1.1.2.1.1 ▸ hK)
+    rcases hK with hK | hK
+    · exact ha (hrv.1.1.2.1.1 ▸ hK)
+    · exact hh.of_impure ht hrd hK (by rw [hrv.1.1.2.1.1]; exact List.mem_singleton_self _)
 
 /-- An access through a valid loan held by a cell off `K` leaves a chain on `K`. -/
 theorem KChain.spare_via {K : List Nat} {m : Mem} (ht : LoanTree m) {l : Nat} (h : KChain K m l)
@@ -399,6 +420,15 @@ theorem KChain.spare_via {K : List Nat} {m : Mem} (ht : LoanTree m) {l : Nat} (h
     rw [hre] at hre'; cases hre'
     exact hpK (hpins l0 r0 hpe h0 hk0 pos0 hpos)
 
+/-- A loan below a heap edge stays below it while its chain keeps its records. -/
+theorem impure_keep {m m' : Mem} (ht : LoanTree m) {d : Nat} (hs : ∀ x ∈ chainOf m d, m'.loans x = m.loans x)
+    (h : ¬ Pure m d) : ¬ Pure m' d := by
+  intro hp; apply h
+  intro e he re q rq hre hq hrq
+  have hqc := chainOf_trans' ht he hre hq
+  exact hp e (by rw [chainOf_spare hs]; exact he) re q rq (by rw [hs e he]; exact hre) hq
+    (by rw [hs q hqc]; exact hrq)
+
 /-- A chain on `K` whose records stay and whose `&mut` parents gain no holder stays on `K`. -/
 theorem KChain.keep {K : List Nat} {m m' : Mem} (ht : LoanTree m) {l : Nat} (h : KChain K m l)
     (hs : ∀ d ∈ chainOf m l, m'.loans d = m.loans d)
@@ -408,7 +438,8 @@ theorem KChain.keep {K : List Nat} {m m' : Mem} (ht : LoanTree m) {l : Nat} (h :
   rw [KChain, chainOf_spare hs]
   intro d hd
   obtain ⟨rd, hrd, ha, hK, hp⟩ := h d hd
-  refine ⟨rd, by rw [hs d hd]; exact hrd, ha, hK, fun p rp hpp hrp hk pos hr => ?_⟩
+  refine ⟨rd, by rw [hs d hd]; exact hrd, ha,
+    hK.imp_right (impure_keep ht fun x hx => hs x (chainOf_trans ht l d hd x hx)), fun p rp hpp hrp hk pos hr => ?_⟩
   have hpc : p ∈ chainOf m l := chainOf_trans' ht hd hrd hpp
   rw [hs p hpc] at hrp
   exact hp p rp hpp hrp hk pos (hpos d hd rd p rp hrd hpp hrp hk pos hr)

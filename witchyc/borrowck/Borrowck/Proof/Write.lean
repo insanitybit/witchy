@@ -41,6 +41,7 @@ theorem MemOK.update {m : Mem} (hm : MemOK env fr m) {z : Nat} (hz : z < env.N) 
     simp only [upd_other _ _ this]; exact hm.allocs_fresh aid ha
   loans_fresh := hm.loans_fresh
   loans := hm.loans.congr rfl (Nat.le_refl _)
+  haid := hm.haid
   targets := by
     intro l r h hact hroot z' hz' hza
     have hz2 : z < fr.la.length := by rw [hm.la_len]; exact hz
@@ -52,37 +53,6 @@ theorem MemOK.update {m : Mem} (hm : MemOK env fr m) {z : Nat} (hz : z < env.N) 
       exact htg l r h hact hroot he
     · rw [cellAt_other he]
       exact hm.targets l r h hact hroot z' hz' hza
-
-/-- A write leaves the cells it does not overlap alone. -/
-theorem cellAt_setCell_other {m m' : Mem} {t b : Addr} {v : Val} (h : setCell m t v = some m')
-    (hb : b.aid = t.aid → b.idx = t.idx → ovlF b.fld t.fld = false) : cellAt m' b = cellAt m b := by
-  obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some h
-  by_cases ha : b.aid = t.aid
-  · simp only [cellAt, Option.bind_eq_bind, ha, upd_same, hal, Option.bind_some]
-    by_cases hi : b.idx = t.idx
-    · have hf := hb ha hi
-      rw [hi, List.getElem?_set_self ((List.getElem?_eq_some_iff.mp hold).1), hold]
-      simp only [Option.bind_some]
-      rcases hnv with ⟨hn, -⟩ | ⟨i, tg, fs, x, hti, rfl, rfl, hlt, rfl⟩
-      · simp [ovlF, hn] at hf
-      · cases hbf : b.fld with
-        | none => simp [ovlF, hbf] at hf
-        | some j =>
-          simp only [ovlF, hbf, hti, Option.isNone_some, Bool.false_or, beq_eq_false_iff_ne, ne_eq,
-            Option.some.injEq, Bool.or_eq_false_iff, Bool.false_eq_true, false_and] at hf
-          simp only
-          rw [List.getElem?_set_ne (Ne.symm (by simpa using hf))]
-    · rw [List.getElem?_set_ne (Ne.symm hi)]
-  · rw [cellAt_other ha]
-
-theorem cellAt_setCell_self {m m' : Mem} {t : Addr} {v : Val} (h : setCell m t v = some m') :
-    cellAt m' t = some v := by
-  obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some h
-  have hlt : t.idx < al.cells.length := (List.getElem?_eq_some_iff.mp hold).1
-  simp only [cellAt, Option.bind_eq_bind, upd_same, Option.bind_some, List.getElem?_set_self hlt]
-  rcases hnv with ⟨hn, rfl⟩ | ⟨i, tg, fs, x, hti, rfl, rfl, hl, rfl⟩
-  · simp [hn]
-  · simp [hti, List.getElem?_set_self hl]
 
 /-! The slots after a write to a field. -/
 
@@ -267,6 +237,8 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
     have h1 : Frozen (keepLa stk) (fun _ => False) m1 M2 := by rw [hM2]; exact frozen_owner hI1.las hm1 hp p.pf true
     exact h1.trans hm1.loans (Frozen.setCell hI1.las (local_mem hm1 hp _) hs)
   have hlo3 : M3.loans = M2.loans := by obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h]
+  have hhi : HeapInv M3 := by
+    rw [hM2] at hs; exact hI1.hinv.owner_write hm1.loans (hm1.haid_local hp p.pf) hs
   have htk3 : TokKeep m1 M3 := TokKeep.of_eq (by
     obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h, hM2]; rfl)
   have hrefs : RefInv M3 := by
@@ -335,7 +307,7 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
   -- the invariant after the write
   have hwf1 := hI1.wf
   have hslen : (env.local p.root).nslots ≤ (getH st1 p.root).slots.length := hwf1.slen _ hp
-  refine hI1.lift ⟨?_, ?_, ?_⟩ hz ?_ htok hrefs
+  refine hI1.lift ⟨?_, ?_, ?_⟩ hz ?_ htok hrefs hhi
   · rw [hM3']
     refine hm2.update hp ?_
     intro l r hl hact hroot haid

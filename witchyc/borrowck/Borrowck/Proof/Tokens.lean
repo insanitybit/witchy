@@ -109,6 +109,34 @@ theorem TokInv.setCell {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : Tok
   · intro t r h1 h2 h3
     rw [isLive_upd (hne t r h1 h2)]; exact h.live t r h1 h2 h3
 
+/-- A write of a number or an uninitialized value to a whole heap cell. -/
+theorem TokInv.setCell_heap {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
+    (hK : a.aid ∉ K) (hfa : a.fld = none) (hs : Sem.setCell m a v = some m2)
+    (hv : v = .uninit ∨ ∃ n, v = .lf (.int n)) : TokInv K m2 := by
+  have hlv := isLive_setCell hs
+  obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some hs
+  have hnv' : nv = v := by
+    rcases hnv with ⟨-, h⟩ | ⟨i, _, _, _, h, -⟩
+    · exact h
+    · rw [hfa] at h; cases h
+  subst hnv'
+  refine ⟨⟨?_, h.fresh, h.aid, fun t r h1 h2 h3 => by rw [hlv]; exact h.live t r h1 h2 h3, h.uniq⟩, h.ivl, ?_⟩
+  · intro aid hK' al' hal' w hw
+    have ha : aid ≠ a.aid := fun he => hK (he ▸ hK')
+    simp only [upd_other _ _ ha] at hal'
+    exact h.homes aid hK' al' hal' w hw
+  · intro aid hK' hl al' hal' w hw
+    rw [hlv] at hl
+    by_cases ha : aid = a.aid
+    · subst ha
+      simp only [upd_same, Option.some.injEq] at hal'
+      subst hal'
+      rcases List.mem_or_eq_of_mem_set hw with hw | rfl
+      · exact h.heap _ hK' hl al hal w hw
+      · exact hv
+    · simp only [upd_other _ _ ha] at hal'
+      exact h.heap aid hK' hl al' hal' w hw
+
 @[simp] theorem setHomes_allocs (m : Mem) v aid : (setHomes m v aid).allocs = m.allocs := rfl
 @[simp] theorem setHomes_loans (m : Mem) v aid : (setHomes m v aid).loans = m.loans := rfl
 @[simp] theorem setHomes_nextA (m : Mem) v aid : (setHomes m v aid).nextA = m.nextA := rfl
@@ -121,6 +149,13 @@ theorem setHomes_toks_eq (m : Mem) (v : Val) (aid t : Nat) :
   cases m.toks t with
   | none => rfl
   | some r => by_cases ht : t ∈ v.toks <;> simp [ht]
+
+theorem HeapInv.setHomes {m : Mem} (h : HeapInv m) (v : Val) (aid : Nat) : HeapInv (setHomes m v aid) :=
+  h.of_cells (Deact.refl _) (fun t tr hl => by
+      refine ⟨if v.toks.contains t then { tr with home := aid } else tr, ?_, ?_⟩
+      · unfold Live; rw [setHomes_toks_eq, hl.1]; split <;> simp [hl.2]
+      · split <;> exact ⟨rfl, rfl, rfl, rfl⟩)
+    (fun _ _ _ hb => hb) fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨rfl, Or.inl rfl⟩
 
 theorem setHomes_toks_some {m : Mem} {v : Val} {aid t : Nat} {r' : TokR}
     (h : (setHomes m v aid).toks t = some r') :
