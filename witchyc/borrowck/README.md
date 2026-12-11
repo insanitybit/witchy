@@ -265,10 +265,15 @@ write through a `&mut` keep every holder's view:
   holder's sets for the pointee's lifetimes (`TgtVal`). A field that holds a token is typed
   only as some token: no copy or write through a reference moves a token (`isCopy`,
   `hasTok`), so the token's kind is never read there, and the token table has no say in
-  (A). It is one level deep: a copy through a reference reads the holder's (A) for the
-  place it copies, and the copied value's own references point at places with no
-  references (`flatOK`), whose typing is the owner's `PtVal`, which covers every base
-  type. A join only grows the holder's sets; a borrow of a local takes the local's
+  (A). It holds at every depth (`DeepOK`): from the target, every node reached through
+  active shared references (`Below`, `ShrHop`) holds a value of its pointee type, in the
+  holder's sets at that node's lifetime arguments, so records that hold themselves through
+  references are covered by reachability, not by a bound on depth. Only the first hop may be
+  a `&mut`: a write through a `&mut` revokes every shared loan overlapping what it writes,
+  and a `&mut` loan's chain holds only `&mut` loans, so a node reached below the first hop
+  never changes under a holder. A copy through a reference reads the holder's (A) for the
+  place it copies, and the copied value's references, which are shared, reach what the
+  holder reaches one hop further down (`TgtOK.of_below`). A join only grows the holder's sets; a borrow of a local takes the local's
   `held`; a reborrow of a whole pointee copies the parent's (A); a call carries each
   argument's (A) into the callee's view (`CallPre.tgt`) and the result's back (`CallPost`).
   No argument's or result's reference target holds a chain taken through an argument's
@@ -290,20 +295,13 @@ write through a `&mut` keep every holder's view:
   result's `ValB` (`ret_B`, `call_post`).
 
 **Well-formedness the checker checks** (`fnWF`, `checkProgram`). A lowering always produces
-these, except the last two, which the Witchy compiler refuses at the declaration:
+these, except the last, which the Witchy compiler refuses:
 
 - Every lifetime a type mentions is a variable of its declaration, and every record it names
   is declared (`tyWF`); every outlives bound names lifetime parameters (`sigWF`); the
   parameters are the first locals, with the signature's types (`paramsOK`); every local a
   statement names exists and no two borrows share a site (`stmtOK`, `fnWF`); the first three
   declarations are the records the token operations build (`builtinAdtsOK`).
-- A place copied through a reference holds only references to places that hold no reference
-  (`flatOK`): (A) types what a holder's reference points at one level deep, so the copied
-  references' own targets are typed by their owners. The checker refuses the copy. The
-  compiler refuses every record that could hold such a place: a record field never holds a
-  reference to a value that holds a reference (W0403, `a reference points at a storable
-  value, not at a value that holds a reference: a record field cannot hold a reference to a
-  view`, for `Slot1<&Holder>` and for `type Outer<'a>: h: &'a Holder<'a>`).
 - A place behind a reference whose type holds a `&mut` is not written (`wrOK`). The checker
   refuses the write. The compiler refuses more: through a `&mut` to a value that holds a
   reference it changes only the fields that hold none (W0401, for `(*s).r = y` and
@@ -311,7 +309,9 @@ these, except the last two, which the Witchy compiler refuses at the declaration
   all (W0403). A shared reference, or a record of numbers and shared references, written
   through a `&mut` is accepted here and covered.
 
-`tests/well-formed.core` has one refusal of each of the last two.
+`tests/well-formed.core` has a refusal of the last. A copy through a reference of a place
+holding references to values that hold references is accepted at any depth
+(`tests/deep-refs.core`).
 
 **What the theorem covers.** Every program the checker accepts:
 

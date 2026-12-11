@@ -49,7 +49,7 @@ theorem assignLocal_wf {st live x slots st'} (hw : StWF env st)
   obtain ⟨-, -, rfl⟩ := assignLocal_ok h
   exact (hw.set hl).killThrough _ _
 
-theorem checkAssign_wf {st live x rv st'} (hw : StWF env st) (hrv : rvOK env.adts env.locals env.N rv = true)
+theorem checkAssign_wf {st live x rv st'} (hw : StWF env st) (hrv : rvOK env.N rv = true)
     (h : checkAssign env st live x rv = .ok st') : StWF env st' := by
   cases rv with
   | use o =>

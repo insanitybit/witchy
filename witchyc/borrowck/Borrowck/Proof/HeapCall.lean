@@ -390,6 +390,13 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
       (fun F hF h' => absurd (List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, h'⟩)) hnK) hhi
       (hI2.w.onlyAt_off (OnlyAt.of_upd hM3 fun a b h => Or.inl (hposM a b h)) (hI2.addr_off hnK))
       (hI2.b.onlyAt_off (OnlyAt.of_upd hM3 fun a b h => Or.inl (hposM a b h)) (hI2.addr_off hnK))
+      fun l r _ _ _ w hw hc => by
+        -- a heap cell holds no record
+        by_cases ha : r.addr.aid = h.aid
+        · exfalso
+          obtain ⟨t, fs, rfl⟩ := hc
+          rcases hI2.tok.heap.cell (ha ▸ hnK) (ha ▸ hlv) (cellAt_con_fld hw) hw with h1 | ⟨_, h1⟩ <;> cases h1
+        · rw [cellAt_setCell_other hs (fun h1 => absurd h1 ha)]; exact hw
   rcases hb with rfl | rfl
   · obtain ⟨a0, a1, a2, rfl⟩ : ∃ a0 a1 a2, avs = [a0, a1, a2] := by
       match avs, hl with
@@ -441,7 +448,7 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
 theorem assign_heapwrite_sound (henv : EnvOK env) {x : Nat} {b : Builtin} (hb : b = .init ∨ b = .take)
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.N o = true)
     (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.call (.builtin b) os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
@@ -616,7 +623,7 @@ theorem heapop_borrow {stk live st m vs avs cs} {b : Builtin} (hb : b = .borrow 
 theorem assign_heapborrow_sound (henv : EnvOK env) {x : Nat} {b : Builtin} (hb : b = .borrow ∨ b = .borrowMut)
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.N o = true)
     (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.call (.builtin b) os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
@@ -647,7 +654,7 @@ theorem assign_heapborrow_sound (henv : EnvOK env) {x : Nat} {b : Builtin} (hb :
     (buildSlots_tgtEdge hb' (List.mem_singleton_self _)
       (av := ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV))
       fun _ _ _ hl => by
-        obtain ⟨_, _, _, _, _, _, hrl, -⟩ := hl
+        obtain ⟨_, _, _, _, _, hrl, -⟩ := hl
         rcases hb with rfl | rfl <;> simp [builtinSig, RefLeaf] at hrl)) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩

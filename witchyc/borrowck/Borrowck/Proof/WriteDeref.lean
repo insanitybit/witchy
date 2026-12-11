@@ -103,10 +103,11 @@ theorem deref_finish {L st M2 M3 ρ rρ z nv} {a t : Addr} (hI : FInv env ext L 
     (hval : z ∈ L → (getH st z).init = .yes → ∀ vz, cellAt M2 (fr.addr z none) = some vz →
       ValOK env fr ext M2 (getH st z).set (env.local z).ty vz → ValOK env fr ext M2 (getH st z).set (env.local z).ty nv)
     (htz : z ∈ L → (getH st z).init = .yes → TgtOK env fr ext M3 (getH st z).set (env.local z).ty nv)
+    (hsh : ∀ l r, M2.loans l = some r → r.active = true → r.kind = .shr → ∀ w, cellAt M2 r.addr = some w →
+      (∃ t fs, w = .con t fs) → cellAt M3 r.addr = some w)
     (htc : ∀ y, y ≠ z → y < env.N → y ∈ L → (getH st y).init = .yes → ∀ v, cellAt M2 (fr.addr y none) = some v →
       ∀ b as a l r, RefLeaf env.adts (env.local y).ty v (.adt b as) a l → M2.loans l = some r →
-      r.active = true → r.addr = a → a.aid = (fr.addr z none).aid →
-        ∃ w, cellAt M3 a = some w ∧ TgtVal env fr ext M3 (getH st y).set b as w) :
+      r.active = true → r.addr = a → a.aid = (fr.addr z none).aid → DeepOK env fr ext M3 (getH st y).set b as a) :
     FInv env ext L st fr M3 := by
   have hm := hI.mem
   have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
@@ -130,8 +131,12 @@ theorem deref_finish {L st M2 M3 ρ rρ z nv} {a t : Addr} (hI : FInv env ext L 
       by_cases hza : a'.aid = (fr.addr z none).aid
       · exact htc y hyz hy hyl hyi v hv b as a' l r hrl hlr hact hra hza
       · have heq : cellAt M3 a' = cellAt M2 a' := by rw [hM3, cellAt_other hza]
-        obtain ⟨w, hw, hok⟩ := hI.tgt y hy hyl hyi v hv b as a' l r hrl hlr hact hra
-        exact ⟨w, by rw [heq]; exact hw, TgtVal_tokmap hlo hpos hok⟩
+        exact DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+          (fun l r r0 _ h1 h2 _ h3 => by rw [hlo, h3] at h1; cases h1; exact ⟨h2, rfl, rfl⟩)
+          (fun l r _ _ h1 h2 hk _ w hw hc => hsh l r (by rw [← hlo]; exact h1) h2 hk w hw hc)
+          (fun w hw _ => by rw [heq]; exact hw)
+          (fun _ _ _ _ _ h _ _ hv => h ▸ TgtVal_tokmap hlo hpos hv) rfl
+          (hI.tgt y hy hyl hyi v hv b as a' l r hrl hlr hact hra)
   · rw [hM3]
     refine hm.update hz ?_
     intro l r hl hact hroot haid
@@ -225,10 +230,11 @@ theorem FInv.untouched {L st m m'} (hF : FInv env ext L st fr m)
     (hlo : m'.loans = m.loans) (hA : m'.nextA = m.nextA) (hL : m'.nextL = m.nextL)
     (htk : m'.toks = m.toks) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
     (hfresh : ∀ aid, m'.nextA ≤ aid → m'.allocs aid = none)
+    (hsh : ∀ l r, m.loans l = some r → r.active = true → r.kind = .shr → ∀ w, cellAt m r.addr = some w →
+      (∃ t fs, w = .con t fs) → cellAt m' r.addr = some w)
     (htc : ∀ x, x < env.N → x ∈ L → (getH st x).init = .yes → ∀ v, cellAt m (fr.addr x none) = some v →
       ∀ b as a l r, RefLeaf env.adts (env.local x).ty v (.adt b as) a l → m.loans l = some r →
-      r.active = true → r.addr = a → cellAt m' a = cellAt m a ∨
-        ∃ w, cellAt m' a = some w ∧ TgtVal env fr ext m' (getH st x).set b as w) :
+      r.active = true → r.addr = a → cellAt m' a = cellAt m a ∨ DeepOK env fr ext m' (getH st x).set b as a) :
     FInv env ext L st fr m' where
   mem := by
     have hm := hF.mem
@@ -257,8 +263,12 @@ theorem FInv.untouched {L st m m'} (hF : FInv env ext L st fr m)
     rw [hc] at hv
     rw [hlo] at hlr
     rcases htc x hx hxl hy v hv b as a l r hrl hlr hact hra with heq | h
-    · obtain ⟨w, hw, hok⟩ := hF.tgt x hx hxl hy v hv b as a l r hrl hlr hact hra
-      exact ⟨w, by rw [heq]; exact hw, TgtVal_tokmap hlo hpos hok⟩
+    · exact DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+        (fun l r r0 _ h1 h2 _ h3 => by rw [hlo, h3] at h1; cases h1; exact ⟨h2, rfl, rfl⟩)
+        (fun l r _ _ h1 h2 hk _ w hw hc => hsh l r (by rw [← hlo]; exact h1) h2 hk w hw hc)
+        (fun w hw _ => by rw [heq]; exact hw)
+        (fun _ _ _ _ _ h _ _ hv => h ▸ TgtVal_tokmap hlo hpos hv) rfl
+        (hF.tgt x hx hxl hy v hv b as a l r hrl hlr hact hra)
     · exact h
 
 theorem flatten_nodup_unique {α β} {f : α → List β} :
@@ -297,7 +307,7 @@ def TgtAt (Fs : List SFrame) (aid : Nat) (M2 M3 : Mem) : Prop :=
   ∀ F ∈ Fs, ∀ y, y < F.env.N → y ∈ F.live → (getH F.st y).init = .yes → ∀ v,
     cellAt M2 (F.fr.addr y none) = some v → ∀ b as a l r, RefLeaf F.env.adts (F.env.local y).ty v (.adt b as) a l →
     M2.loans l = some r → r.active = true → r.addr = a → a.aid = aid →
-    ∃ w, cellAt M3 a = some w ∧ TgtVal F.env F.fr F.ext M3 (getH F.st y).set b as w
+    DeepOK F.env F.fr F.ext M3 (getH F.st y).set b as a
 
 /-- A whole heap cell holds a number or nothing. -/
 theorem HeapCells.cell {K : List Nat} {m : Mem} (h : HeapCells K m) {b : Addr} (hK : b.aid ∉ K)
@@ -322,7 +332,9 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
     (htgt : aid ∈ allLa fr stk → TgtAt (⟨env, ext, L, st, fr⟩ :: stk) aid M2 M3)
     (htop : aid ∈ fr.la → FInv env ext L st fr M3)
     (hout : ∀ F ∈ stk, aid ∈ F.fr.la → FInv F.env F.ext F.live F.st F.fr M3) (hhi : HeapInv M3)
-    (hw : InvW (⟨env, ext, L, st, fr⟩ :: stk) M3) (hb : InvB (⟨env, ext, L, st, fr⟩ :: stk) M3) :
+    (hw : InvW (⟨env, ext, L, st, fr⟩ :: stk) M3) (hb : InvB (⟨env, ext, L, st, fr⟩ :: stk) M3)
+    (hsh : ∀ l r, M2.loans l = some r → r.active = true → r.kind = .shr → ∀ w, cellAt M2 r.addr = some w →
+      (∃ t fs, w = .con t fs) → cellAt M3 r.addr = some w) :
     Inv env ext stk L st fr M3 := by
   have hposM := hon.posM
   obtain ⟨ha, hlo, hA, hL, htk, hpos⟩ := hon
@@ -335,8 +347,7 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
   have htc : ∀ F ∈ (⟨env, ext, L, st, fr⟩ :: stk), ∀ y, y < F.env.N → y ∈ F.live → (getH F.st y).init = .yes →
       ∀ v, cellAt M2 (F.fr.addr y none) = some v → ∀ b as a l r,
       RefLeaf F.env.adts (F.env.local y).ty v (.adt b as) a l → M2.loans l = some r → r.active = true →
-      r.addr = a → cellAt M3 a = cellAt M2 a ∨
-        ∃ w, cellAt M3 a = some w ∧ TgtVal F.env F.fr F.ext M3 (getH F.st y).set b as w := by
+      r.addr = a → cellAt M3 a = cellAt M2 a ∨ DeepOK F.env F.fr F.ext M3 (getH F.st y).set b as a := by
     intro F hF y hy hyl hyi v hv b as a l r hrl hlr hact hra
     by_cases h : a.aid = aid
     · by_cases hK : aid ∈ allLa fr stk
@@ -347,7 +358,7 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
           rcases List.mem_cons.mp hF with rfl | hF
           · exact hI.toFInv
           · exact hI.outer F hF
-        obtain ⟨w, hw, hok⟩ := hFI.tgt y hy hyl hyi v hv b as a l r hrl hlr hact hra
+        obtain ⟨w, hw, hok⟩ := (hFI.tgt y hy hyl hyi v hv b as a l r hrl hlr hact hra).here
         obtain ⟨tg, fs, _, _, _, _, rfl, _⟩ := hok
         rcases hI.tok.heap.cell (h ▸ hK) (h ▸ hlv hK) (cellAt_con_fld hw) hw with h1 | ⟨_, h1⟩ <;> cases h1
     · exact Or.inl (by simp [cellAt, ha _ h])
@@ -355,12 +366,12 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
     (hI.refs.congrS hlo hpos) hhi hw hb hI.outl
   · by_cases h : aid ∈ fr.la
     · exact htop h
-    · exact hI.toFInv.untouched (hun _ h) hlo hA hL htk hposM hfresh
+    · exact hI.toFInv.untouched (hun _ h) hlo hA hL htk hposM hfresh hsh
         (htc _ List.mem_cons_self)
   · intro F hF
     by_cases h : aid ∈ F.fr.la
     · exact hout F hF h
-    · exact (hI.outer F hF).untouched (hun _ h) hlo hA hL htk hposM hfresh
+    · exact (hI.outer F hF).untouched (hun _ h) hlo hA hL htk hposM hfresh hsh
         (htc F (List.mem_cons_of_mem _ hF))
 
 theorem OnlyAt.of_upd {M2 M3 : Mem} {aid : Nat} {al : Alloc}
@@ -426,6 +437,7 @@ theorem target_frame {stk L st m} (hI : Inv env ext stk L st fr m) {a : Addr} {p
         TokInv (allLa fr stk) M3 → TgtAt (⟨env, ext, L, st, fr⟩ :: stk) a.aid M2 M3 →
         FInv env' ext' L' st'' fr' M3 → HeapInv M3 →
         InvW (⟨env, ext, L, st, fr⟩ :: stk) M3 → InvB (⟨env, ext, L, st, fr⟩ :: stk) M3 →
+        (∀ l r, M2.loans l = some r → r.active = true → r.kind = .shr → cellAt M3 r.addr = cellAt M2 r.addr) →
         Inv env ext stk L st fr M3) := by
   rcases hloc with hT | ⟨F, hF, hT, hn, hadts⟩
   · have hmem0 : a.aid ∈ fr.la := by
@@ -441,9 +453,9 @@ theorem target_frame {stk L st m} (hI : Inv env ext stk L st fr m) {a : Addr} {p
         have hh' : h < H.fr.la.length := by rw [(hI.outer H hH).mem.la_len]; exact hh
         rw [addr_aid hh'] at he
         exact nodup_append_disj hI.las hmem0 (mem_keepLa.mpr ⟨H, hH, he ▸ List.getElem_mem hh'⟩)
-    intro M2 M3 hI2 hlt hon htok htg hF3 hhi hw3
+    intro M2 M3 hI2 hlt hon htok htg hF3 hhi hw3 hb3 hsh
     refine finish_all hI2 hlt hon htok (fun h => absurd (List.mem_append_left _ hmem0) h) (fun _ => htg)
-      (fun _ => hF3) ?_ hhi hw3
+      (fun _ => hF3) ?_ hhi hw3 hb3 (fun l r h1 h2 hk w hw _ => by rw [hsh l r h1 h2 hk]; exact hw)
     intro F hF hin
     exfalso
     obtain ⟨z, -, -, hz, hza, -⟩ := hT
@@ -467,9 +479,9 @@ theorem target_frame {stk L st m} (hI : Inv env ext stk L st fr m) {a : Addr} {p
         have hnd : ((stk.map fun F => F.fr.la).flatten).Nodup := (List.nodup_append.mp hI.las).2.1
         have := flatten_nodup_unique hnd hH hF (he ▸ List.getElem_mem hh') hmem0
         subst this; exact ⟨rfl, rfl⟩
-    intro M2 M3 hI2 hlt hon htok htg hF3 hhi hw3
+    intro M2 M3 hI2 hlt hon htok htg hF3 hhi hw3 hb3 hsh
     refine finish_all hI2 hlt hon htok (fun h => absurd (List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, hmem0⟩)) h)
-      (fun _ => htg) (fun h => absurd h hn) ?_ hhi hw3
+      (fun _ => htg) (fun h => absurd h hn) ?_ hhi hw3 hb3 (fun l r h1 h2 hk w hw _ => by rw [hsh l r h1 h2 hk]; exact hw)
     intro G hG hin
     obtain ⟨z, -, -, hz, hza, -⟩ := hT
     have hz' : z < F.fr.la.length := by rw [(hI.outer F hF).mem.la_len]; exact hz
@@ -841,22 +853,61 @@ theorem revoke_ovl_mut {m : Mem} (ht : LoanTree m) {l0 r0 t l r} (h0 : m.loans l
   let ⟨hc, hl⟩ := revoke_ovl_chain h ha ho
   chain_mut ht (l0 + 1) l0 r0 h0 hk0 l hc r hl
 
-/-- A value's target typing moves to a memory with the same loans and the targets' cells. -/
+/-- `DeepOK` moves to a memory with the same loans, where every active shared loan and the top
+keep their cells. -/
+theorem DeepOK.move {m m' S} {b : Nat} {as : List Lt} {a : Addr} (hlo : m'.loans = m.loans)
+    (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
+    (hsh : ∀ l r, m.loans l = some r → r.active = true → r.kind = .shr → cellAt m' r.addr = cellAt m r.addr)
+    (h0 : cellAt m' a = cellAt m a) (h : DeepOK env fr ext m S b as a) : DeepOK env fr ext m' S b as a :=
+  DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+    (fun l r r0 _ h1 h2 _ h3 => by rw [hlo, h3] at h1; cases h1; exact ⟨h2, rfl, rfl⟩)
+    (fun l r _ _ h1 h2 hk _ w hw _ => by rw [hlo] at h1; rw [hsh l r h1 h2 hk]; exact hw)
+    (fun w hw _ => by rw [h0]; exact hw)
+    (fun _ _ _ _ _ h _ _ hv => h ▸ TgtVal_tokmap hlo hpos hv) rfl h
+
+/-- `DeepOK` where the top cell changes to a value whose references the old one held. -/
+theorem DeepOK.retop {m m' S} {b : Nat} {as : List Lt} {a : Addr} {w' : Val} (hlo : m'.loans = m.loans)
+    (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
+    (hsh : ∀ l r, m.loans l = some r → r.active = true → r.kind = .shr → cellAt m' r.addr = cellAt m r.addr)
+    (hw' : cellAt m' a = some w') (hv' : TgtVal env fr ext m' S b as w')
+    (hsub : ∀ pt a2 l2, RefLeaf env.adts (.adt b as) w' pt a2 l2 →
+      (∃ w, cellAt m a = some w ∧ RefLeaf env.adts (.adt b as) w pt a2 l2) ∨
+      ∀ b1 as1 r, pt = .adt b1 as1 → m'.loans l2 = some r → r.active = true → r.addr = a2 →
+        DeepOK env fr ext m' S b1 as1 a2)
+    (h : DeepOK env fr ext m S b as a) : DeepOK env fr ext m' S b as a :=
+  DeepOK.intro hw' hv' fun _ _ _ ⟨l, r, hrl, hr, hact, hra, hk⟩ => by
+    rcases hsub _ _ _ hrl with ⟨w, hw, hrl0⟩ | hn
+    · rw [hlo] at hr
+      exact DeepOK.move hlo hpos hsh (by rw [← hra]; exact hsh l r hr hact hk) (h.next hw ⟨l, r, hrl0, hr, hact, hra, hk⟩)
+    · exact hn _ _ r rfl hr hact hra
+
+/-- A value's target typing moves to a memory with the same loans and the targets' cells,
+where every active shared loan keeps its cell. -/
 theorem TgtOK.move {m m' S} {ty : Ty} {v : Val} (h : TgtOK env fr ext m S ty v) (hlo : m'.loans = m.loans)
     (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p) (htk : m'.toks = m.toks)
+    (hsh : ∀ l r, m.loans l = some r → r.active = true → r.kind = .shr → cellAt m' r.addr = cellAt m r.addr)
     (hc : ∀ b as a l r, RefLeaf env.adts ty v (.adt b as) a l → m.loans l = some r → r.active = true →
       r.addr = a → cellAt m' a = cellAt m a) : TgtOK env fr ext m' S ty v := by
   intro b as a l r hrl hlr hact hra
   rw [hlo] at hlr
-  obtain ⟨w, hw, hok⟩ := h b as a l r hrl hlr hact hra
-  exact ⟨w, by rw [hc b as a l r hrl hlr hact hra]; exact hw, TgtVal_tokmap hlo hpos hok⟩
+  exact DeepOK.move hlo hpos hsh (hc b as a l r hrl hlr hact hra) (h b as a l r hrl hlr hact hra)
 
-theorem Lt.subst_subst (lt : Lt) (ps as : List Lt) : (lt.subst ps).subst as = lt.subst (ps.map (Lt.subst as)) := by
-  cases lt with
-  | static => rfl
-  | v j =>
-    simp only [Lt.subst, List.getD_eq_getElem?_getD, List.getElem?_map]
-    cases ps[j]? <;> rfl
+/-- `DeepOK` read in other sets, through an inclusion of every lifetime's sets. -/
+theorem DeepOK_conv {env2 : Env} {fr2 : Frame} {ext2 : Ext} {m S1 S2} (hadts : env.adts = env2.adts)
+    {as1 as2 : List Lt}
+    (hmap : ∀ lt : Lt, WInc env fr ext (S1 (lt.subst as1)) env2 fr2 ext2 (S2 (lt.subst as2)))
+    {b : Nat} {ps : List Lt} {a : Addr} (h : DeepOK env fr ext m S1 b (ps.map (Lt.subst as1)) a) :
+    DeepOK env2 fr2 ext2 m S2 b (ps.map (Lt.subst as2)) a := by
+  refine DeepOK.imp (fun das sas => ∃ qs : List Lt, das = qs.map (Lt.subst as2) ∧ sas = qs.map (Lt.subst as1))
+    (fun das sas qs ⟨q0, h1, h2⟩ => ⟨qs.map (Lt.subst q0), by
+      subst h1; simp only [List.map_map]; congr 1; funext x; simp [Function.comp, Lt.subst_subst], by
+      subst h2; simp only [List.map_map]; congr 1; funext x; simp [Function.comp, Lt.subst_subst]⟩)
+    hadts.symm (fun l r r0 _ h1 h2 _ h3 => by rw [h3] at h1; cases h1; exact ⟨h2, rfl, rfl⟩)
+    (fun _ _ _ _ _ _ _ _ _ hw _ => hw) (fun _ hw _ => hw)
+    (fun _ das sas _ _ ⟨qs, hd, hs⟩ _ _ hv => ?_) ⟨ps, rfl, rfl⟩ h
+  subst hd hs
+  refine TgtVal.imp hadts.symm (fun f lv _ h => LVOK_conv hadts (fun μ => ?_) h) hv
+  rw [← Lt.subst_subst, ← Lt.subst_subst]; exact hmap _
 
 /-- `ValOK_conv` for what the references of a record point at. -/
 theorem TgtOK_conv {env2 : Env} {fr2 : Frame} {ext2 : Ext} {m S1 S2} (hadts : env.adts = env2.adts)
@@ -870,10 +921,8 @@ theorem TgtOK_conv {env2 : Env} {fr2 : Frame} {ext2 : Ext} {m S1 S2} (hadts : en
   | adt b' ps =>
     simp only [Pointee.subst, Pointee.adt.injEq] at hpt
     obtain ⟨rfl, rfl⟩ := hpt
-    obtain ⟨w, hw, hok⟩ := h b (ps.map (Lt.subst as1)) a l r
-      ⟨tag, fs, d, vr, i, k, lt, .adt b ps, by rw [hadts]; exact hd, hvr, hv, hfi, rfl, hfs⟩ hlr hact hra
-    refine ⟨w, hw, TgtVal.imp hadts.symm (fun f lv _ h => LVOK_conv hadts (fun μ => ?_) h) hok⟩
-    rw [← Lt.subst_subst, ← Lt.subst_subst]; exact hmap _
+    exact DeepOK_conv hadts hmap (h b (ps.map (Lt.subst as1)) a l r
+      ⟨tag, fs, d, vr, i, k, lt, .adt b ps, by rw [hadts]; exact hd, hvr, hv, hfi, rfl, hfs⟩ hlr hact hra)
 
 /-- Two leaves of one base type that is not a token: numbers alike or addresses alike. -/
 def NumLV (y x : LV) : Prop := (∃ n k, y = .int n ∧ x = .int k) ∨ (∃ a a', y = .raw a ∧ x = .raw a')
@@ -1035,7 +1084,7 @@ theorem RefLeaf_MutAt_eq {m : Mem} (hr : RefInv m) {x : Nat} {v : Val} {adts : L
 /-- A write through a `&mut`. -/
 theorem write_deref_sound {P n after st st' m p o}
     (hI : Inv env ext stk (lunion (lunion after [p.root]) o.uses) st fr m) (hp : p.root < env.N)
-    (hok : opOK env.adts env.locals env.N o = true) (hwr : wrOK env.adts env.locals p = true)
+    (hok : opOK env.N o = true) (hwr : wrOK env.adts env.locals p = true)
     (hd : p.deref = true) (hc : checkWrite env st after p o = .ok st') :
     Safe (exec P (n + 1) fr m (.write p o)) fun r => r.2.2 = .normal ∧ Inv env ext stk after st' r.1 r.2.1 := by
   obtain ⟨hinit, pi, hpi, av, he, ⟨cs, hcs, hsubc⟩, hinit1, hdk, hacc, hnt⟩ := checkWrite_deref hc hd
@@ -1123,6 +1172,14 @@ theorem write_deref_sound {P n after st st' m p o}
     · have hkm := revoke_ovl_mut hM1.loans h0 hk0 hr ha ho
       obtain ⟨r', hr', hk'⟩ := ValOK_shr (hvH2 t hrt) hwr' l hl
       rw [hr] at hr'; cases hr'; rw [hkm] at hk'; cases hk'
+  -- a write at `t` leaves every cell an active shared loan points at
+  have hshK : ∀ (t : Addr) {M3 : Mem} (w : Val), setCell (revoke M1 (some l0) t true) t w = some M3 →
+      ∀ l r, (revoke M1 (some l0) t true).loans l = some r → r.active = true → r.kind = .shr →
+        cellAt M3 r.addr = cellAt (revoke M1 (some l0) t true) r.addr := by
+    intro t M3 w hs l r hr ha hk
+    cases ho : r.addr.overlap t
+    · exact cellAt_setCell_other hs (overlap_false_ovlF (by rw [overlap_comm]; exact ho))
+    · rw [revoke_ovl_mut hM1.loans h0 hk0 hr ha ho] at hk; cases hk
   have hnoMut : ∀ T : Ty, T.erase = pi.ty.erase → ∀ pt2 a2 l2, ¬ MutAt env.adts T v pt2 a2 l2 := by
     intro T hT pt2 a2 l2 hm
     obtain ⟨pt3, hm3, -, -⟩ := MutAt_transfer hm hT
@@ -1189,6 +1246,7 @@ theorem write_deref_sound {P n after st st' m p o}
         (fun h => absurd (List.mem_append_left _ h) hnK)
         (fun F hF h => absurd (List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, h⟩)) hnK) hhi hW
         (hI3.b.onlyAt_off (OnlyAt.of_upd hM3 fun a b h => Or.inl (hposM a b h)) (hI3.addr_off hnK))
+        (fun l r h1 h2 hk w hw _ => by rw [hshK a _ hs l r h1 h2 hk]; exact hw)
   have hloc' : TopLoc env fr a pt ∨ ∃ F ∈ stk, TopLoc F.env F.fr a pt ∧ a.aid ∉ fr.la ∧ F.env.adts = env.adts := by
     rcases hloc with h | h | h
     · exact Or.inl h
@@ -1456,7 +1514,7 @@ theorem write_deref_sound {P n after st st' m p o}
               have hlen : zs.length = as'.length := by simpa using congrArg List.length hzs
               have ht2 := htvH2 a hrtA
               rw [hpty] at ht2
-              refine TgtOK_conv hadts.symm (hmapZ rfl (hzT hfa) hlen hfa hzl hzi) (ht2.move hlo3 hpos3 htk3 ?_)
+              refine TgtOK_conv hadts.symm (hmapZ rfl (hzT hfa) hlen hfa hzl hzi) (ht2.move hlo3 hpos3 htk3 (hshK a _ hs) ?_)
               intro b as a2 l r hrl hlr hact hra
               rw [← hra]
               exact cellAt_setCell_other hs (overlap_false_ovlF (by
@@ -1481,18 +1539,21 @@ theorem write_deref_sound {P n after st st' m p o}
           rotate_left
           · rcases hn0 with ⟨_, _, -, rfl⟩ | ⟨_, _, -, rfl⟩ <;> cases hx
           rw [← hvzc, ← hzt] at hrl0
-          obtain ⟨w2, hw2, hok2⟩ := (hproj _ hI3).tgt z hz hzl hzi vz hcz b as a2 l r hrl0 hlr hact hra
-          have hok3 := TgtVal_tokmap hlo3 hpos3 hok2
+          have hD := (hproj _ hI3).tgt z hz hzl hzi vz hcz b as a2 l r hrl0 hlr hact hra
+          obtain ⟨w2, hw2, hok2⟩ := hD.here
           by_cases haz : a2.aid = a.aid
           · obtain ⟨tg, fsw, hwc⟩ : ∃ tg fsw, w2 = .con tg fsw := by
               obtain ⟨tg, fsw, _, _, _, _, h3, _⟩ := hok2; exact ⟨tg, fsw, h3⟩
             obtain ⟨ha2, rfl⟩ := cellAt_whole (by rw [revoke_allocs, haz]; exact halza) hw2 hwc
             have ha2' : a2 = fr'.addr z none := by rw [ha2, haz, ← haidz]; rfl
-            refine ⟨Val.con t2 (fs2.set i x'), by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp), ?_⟩
-            rw [hvzc] at hok3
-            exact TgtVal_set_num hok3 hy0 hn0
-          · refine ⟨w2, ?_, hok3⟩
-            rw [hM3', haidz, cellAt_other haz]; exact hw2
+            rw [hvzc] at hok2
+            refine DeepOK.retop hlo3 hpos3 (hshK a _ hs)
+              (by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp))
+              (TgtVal_tokmap hlo3 hpos3 (TgtVal_set_num hok2 hy0 hn0)) (fun pt3 a3 l3 h3 => ?_) hD
+            rcases RefLeaf_set h3 with h4 | ⟨hx, -⟩
+            · exact Or.inl ⟨_, hw2, by rw [hvzc]; exact h4⟩
+            · rcases hn0 with ⟨_, _, -, rfl⟩ | ⟨_, _, -, rfl⟩ <;> cases hx
+          · exact DeepOK.move hlo3 hpos3 (hshK a _ hs) (by rw [hM3', haidz, cellAt_other haz]) hD
       -- what the holders' references into the written local point at
       have hcont : TgtAt (⟨env, ext, after, st', fr⟩ :: stk) a.aid (revoke M1 (some l0) a true) M3 := by
         intro F hF y hy hyl hyi vy hvy b as a2 l r hrl hlr hact hra haz
@@ -1500,7 +1561,7 @@ theorem write_deref_sound {P n after st st' m p o}
           rcases List.mem_cons.mp hF with rfl | hF
           · exact hI3.toFInv
           · exact hI3.outer F hF
-        obtain ⟨w2, hw2, hok2⟩ := hFI.tgt y hy hyl hyi vy hvy b as a2 l r hrl hlr hact hra
+        obtain ⟨w2, hw2, hok2⟩ := (hFI.tgt y hy hyl hyi vy hvy b as a2 l r hrl hlr hact hra).here
         obtain ⟨tg, fsw, hwc⟩ : ∃ tg fsw, w2 = .con tg fsw := by
           obtain ⟨tg, fsw, _, _, _, _, h3, _⟩ := hok2; exact ⟨tg, fsw, h3⟩
         obtain ⟨ha2, hwv⟩ := cellAt_whole (by rw [revoke_allocs, haz]; exact halza) hw2 hwc
@@ -1510,8 +1571,7 @@ theorem write_deref_sound {P n after st st' m p o}
         have hlo3 : M3.loans = (revoke M1 (some l0) a true).loans := by rw [hM3']
         have htk3 : M3.toks = (revoke M1 (some l0) a true).toks := by rw [hM3']
         have hpos3 := (OnlyAt.of_upd (haidz ▸ hM3') hposM).posM
-        refine ⟨nv, by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp),
-          TgtVal_tokmap hlo3 hpos3 ?_⟩
+        have hc3 : cellAt M3 a2 = some nv := by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp)
         rcases hnv with ⟨hfa, rfl⟩ | ⟨i, t2, fs2, x', hfi, hold', rfl, hil, rfl⟩
         · -- the whole record: the value written, in the holder's sets by (B)
           cases pt with
@@ -1531,21 +1591,35 @@ theorem write_deref_sound {P n after st st' m p o}
               hrl hl1 hact hra hch
             have hv2 := hvH2 a hrtA
             rw [hpty] at hv2
-            exact (ValOK_conv (hFad F hF) hwi' hv2).tgt
+            have ht2 := htvH2 a hrtA
+            rw [hpty] at ht2
+            have hT3 := (TgtOK_conv (hFad F hF) hwi' ht2).move hlo3 hpos3 htk3 (hshK a _ hs)
+              fun _ _ a3 l3 r3 hrl3 hlr3 hact3 hra3 => by
+                rw [← hra3]
+                exact cellAt_setCell_other hs (overlap_false_ovlF (by
+                  rw [overlap_comm]; exact hoffv a hrtA l3 r3 (RefLeaf_loans hrl3) hlr3 hact3))
+            exact DeepOK.intro hc3 (TgtVal_tokmap hlo3 hpos3 (ValOK_conv (hFad F hF) hwi' hv2).tgt)
+              fun b1 as1 a1 ⟨l1, r1, hrl1, hr1, hact1, hra1, _⟩ => hT3 b1 as1 a1 l1 r1 hrl1 hr1 hact1 hra1
         · -- a number field: the old record with a number for a number
           have hvzc : vz = .con t2 fs2 := hold0.symm.trans hold'
           obtain ⟨y0, hy0, hn0⟩ := hint i t2 fs2 x' hfi hvzc rfl
-          rw [hvzc] at hok2
-          exact TgtVal_set_num hok2 hy0 hn0
+          have hok2' := hok2
+          rw [hvzc] at hok2'
+          refine DeepOK.retop hlo3 hpos3 (hshK a _ hs) hc3 (TgtVal_tokmap hlo3 hpos3 (TgtVal_set_num hok2' hy0 hn0))
+            (fun pt3 a3 l3 h3 => ?_) (hFI.tgt y hy hyl hyi vy hvy b as a2 l r hrl hlr hact hra)
+          rcases RefLeaf_set h3 with h4 | ⟨hx, -⟩
+          · exact Or.inl ⟨_, hw2, by rw [hwv, hvzc]; exact h4⟩
+          · rcases hn0 with ⟨_, _, -, rfl⟩ | ⟨_, _, -, rfl⟩ <;> cases hx
       have hZmem : (⟨env', ext', L', st'', fr'⟩ : SFrame) ∈ (⟨env, ext, after, st', fr⟩ :: stk) := by
         rcases hZ with ⟨rfl, rfl, rfl, rfl, rfl⟩ | h
         · exact List.mem_cons_self
         · exact List.mem_cons_of_mem _ h
       refine hinj _ _ hI3 (hlt _ h0' hI3.mem) (OnlyAt.of_upd (haidz ▸ hM3') hposM) htok hcont ?_
-        (hI2.hinv.deref_write hM1.loans hmemK hI2.haidAll hnotok hs) hW.1 hW.2
+        (hI2.hinv.deref_write hM1.loans hmemK hI2.haidAll hnotok hs) hW.1 hW.2 (hshK a _ hs)
       refine deref_finish (hproj _ hI3) h0' haρ hpρ hkρ hwi hz (htgt a (Or.inl rfl)) hM3'
         (OnlyAt.of_upd (haidz ▸ hM3') hposM).posM
         (fun b hb => cellAt_setCell_other hs (overlap_false_ovlF hb)) ?_ ?_ htz
+        (fun l r h1 h2 hk w hw _ => by rw [hshK a _ hs l r h1 h2 hk]; exact hw)
         (fun y _ hy hyl hyi v hv b as a2 l r hrl hlr hact hra haz =>
           hcont _ hZmem y hy hyl hyi v hv b as a2 l r hrl hlr hact hra (haz.trans haidz))
       · intro pi' pt' w' hpi' hpt' hw' hpw'
@@ -1731,19 +1805,21 @@ theorem write_deref_sound {P n after st st' m p o}
         rcases List.mem_cons.mp hF with rfl | hF
         · exact hI3.toFInv
         · exact hI3.outer F hF
-      obtain ⟨w2, hw2, hok2⟩ := hFI.tgt y hy hyl hyi vy hvy b as a2 l r hrl hlr hact hra
+      have hD := hFI.tgt y hy hyl hyi vy hvy b as a2 l r hrl hlr hact hra
+      obtain ⟨w2, hw2, hok2⟩ := hD.here
       obtain ⟨tg, fsw, hwc⟩ : ∃ tg fsw, w2 = .con tg fsw := by
         obtain ⟨tg, fsw, _, _, _, _, h3, _⟩ := hok2; exact ⟨tg, fsw, h3⟩
       obtain ⟨ha2, hwv⟩ := cellAt_whole (by rw [revoke_allocs, haz]; exact halza) hw2 hwc
       rw [hwv, hvzw] at hok2
+      rw [hwv, hvzw] at hw2
       have ha2' : a2 = fr'.addr z none := by rw [ha2, haz, ← haidz]; rfl
       have hov : r.addr.overlap { a with fld := some j } = true := by
         rw [hra, ha2]; simp [Addr.overlap, ovlF, haz, hidx]
       have hlo3 : M3.loans = (revoke M1 (some l0) { a with fld := some j } true).loans := by rw [hM3']
       have htk3 : M3.toks = (revoke M1 (some l0) { a with fld := some j } true).toks := by rw [hM3']
       have hpos3 := (OnlyAt.of_upd (haidz ▸ hM3') hposM).posM
-      refine ⟨Val.con 0 (fs.set j x), by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp),
-        TgtVal_tokmap hlo3 hpos3 ?_⟩
+      have hc3 : cellAt M3 a2 = some (Val.con 0 (fs.set j x)) := by
+        rw [ha2', hM3']; exact cellAt_local (live := true) (by simp)
       rcases hgk with ⟨c, hgi, hc⟩ | hgr
       · -- a number for a number, an address for an address
         have hj := (List.getElem?_eq_some_iff.mp hg)
@@ -1751,7 +1827,12 @@ theorem write_deref_sound {P n after st st' m p o}
         rw [hj.2, hgi] at h5j
         have hptlv' := hptlv
         rw [hfg, hgi] at hptlv'
-        exact TgtVal_set_num hok2 (List.getElem?_eq_getElem hil) (BShape.numLV hc h5j hptlv')
+        refine DeepOK.retop hlo3 hpos3 (hshK _ _ hs) hc3 (TgtVal_tokmap hlo3 hpos3
+          (TgtVal_set_num hok2 (List.getElem?_eq_getElem hil) (BShape.numLV hc h5j hptlv')))
+          (fun pt3 a3 l3 h3 => ?_) hD
+        rcases RefLeaf_set h3 with h4 | ⟨hx, -⟩
+        · exact Or.inl ⟨_, hw2, h4⟩
+        · rcases BShape.numLV hc h5j hptlv' with ⟨_, _, -, rfl⟩ | ⟨_, _, -, rfl⟩ <;> cases hx
       · -- a reference: in the holder's sets by (B)
         obtain ⟨hch, hl1⟩ := revoke_ovl_chain hlr hact hov
         obtain ⟨rfl, hwi'⟩ := hB a' as' rfl F hF y hy hyl hyi vy (by rw [← hvy, cellAt_revoke]) b as a2 l r
@@ -1761,11 +1842,31 @@ theorem write_deref_sound {P n after st st' m p o}
           have := hvH2 _ hrtJ
           rw [hpty, hfg] at this
           obtain ⟨x', hx', hl⟩ := this; cases hx'; exact hl
-        refine TgtVal_set_field hok2 fun d0 vr0 g0 hd0 hvr0 hg0 => Or.inr ?_
+        refine DeepOK.retop hlo3 hpos3 (hshK _ _ hs) hc3 (TgtVal_tokmap hlo3 hpos3
+          (TgtVal_set_field hok2 fun d0 vr0 g0 hd0 hvr0 hg0 => Or.inr ?_)) (fun pt3 a3 l3 h3 => ?_) hD
+        · rw [← hFad F hF, hd'] at hd0; cases hd0
+          rw [hvr] at hvr0; simp at hvr0; subst hvr0
+          rw [hg] at hg0; cases hg0
+          exact LVOK_conv (hFad F hF) hwi' hx2
+        rcases RefLeaf_set h3 with h4 | ⟨rfl, d0, vr0, k0, lt0, p0, hd0, hvr0, hf0, hpt0⟩
+        · exact Or.inl ⟨_, hw2, h4⟩
+        refine Or.inr fun b1 as1 r1 hp1 hr1 hact1 hra1 => ?_
+        subst hp1
         rw [← hFad F hF, hd'] at hd0; cases hd0
         rw [hvr] at hvr0; simp at hvr0; subst hvr0
-        rw [hg] at hg0; cases hg0
-        exact LVOK_conv (hFad F hF) hwi' hx2
+        rw [hg] at hf0; cases hf0
+        cases p0 with
+        | base _ => simp [Pointee.subst] at hpt0
+        | adt b0 ps =>
+        simp only [Pointee.subst, Pointee.adt.injEq] at hpt0
+        obtain ⟨rfl, rfl⟩ := hpt0
+        have ht2 := htvH2 _ hrtJ
+        rw [hpty, hfg] at ht2
+        rw [hlo3] at hr1
+        exact DeepOK.move hlo3 hpos3 (hshK _ _ hs) (by
+            rw [← hra1, cellAt_setCell_other hs (overlap_false_ovlF (by
+              rw [overlap_comm]; exact hoffv _ hrtJ l3 r1 (by simp [Val.loans]) hr1 hact1))])
+          (DeepOK_conv (hFad F hF) hwi' (ht2 b1 (ps.map (Lt.subst as')) a3 l3 r1 ⟨rfl, rfl⟩ hr1 hact1 hra1))
     have hZmem : (⟨env', ext', L', st'', fr'⟩ : SFrame) ∈ (⟨env, ext, after, st', fr⟩ :: stk) := by
       rcases hZ with ⟨rfl, rfl, rfl, rfl, rfl⟩ | h
       · exact List.mem_cons_self
@@ -1787,12 +1888,11 @@ theorem write_deref_sound {P n after st st' m p o}
         have hcz : cellAt (revoke M1 (some l0) { a with fld := some j } true) (fr'.addr z none) = some vz := by
           rw [cellAt_revoke]; exact cellAt_local halz
         rw [← hvzw, ← hzty] at hrl0
-        obtain ⟨w2, hw2, hok2⟩ := (hproj _ hI3).tgt z hz hzl hzi vz hcz b as a2 l r hrl0 hlr hact hra
         by_cases haz : a2.aid = a.aid
         · -- a reference of the local to itself
           exact hcont _ hZmem z hz hzl hzi vz hcz b as a2 l r hrl0 hlr hact hra haz
-        · refine ⟨w2, ?_, TgtVal_tokmap hlo3 hpos3 hok2⟩
-          rw [hM3', haidz, cellAt_other haz]; exact hw2
+        · exact DeepOK.move hlo3 hpos3 (hshK _ _ hs) (by rw [hM3', haidz, cellAt_other haz])
+            ((hproj _ hI3).tgt z hz hzl hzi vz hcz b as a2 l r hrl0 hlr hact hra)
       · -- the reference written: its target is off the place, typed in the writer's sets
         rw [hadts, hd'] at hd0; cases hd0
         rw [hvr] at hvr0; simp at hvr0; subst hvr0
@@ -1804,17 +1904,18 @@ theorem write_deref_sound {P n after st st' m p o}
         obtain ⟨rfl, rfl⟩ := hpt0
         have ht2 := htvH2 _ hrtJ
         rw [hpty, hfg] at ht2
-        obtain ⟨w2, hw2, hok2⟩ := ht2 b (ps.map (Lt.subst as')) a2 l r ⟨rfl, rfl⟩ hlr hact hra
-        refine ⟨w2, ?_, TgtVal_tokmap hlo3 hpos3
-          (TgtVal.imp hadts (fun f lv _ h => LVOK_conv hadts.symm (fun μ => ?_) h) hok2)⟩
-        · rw [← hra, cellAt_setCell_other hs (overlap_false_ovlF (by
-            rw [overlap_comm]; exact hoffv _ hrtJ l r (by simp [Val.loans]) hlr hact)), hra]; exact hw2
-        · rw [← Lt.subst_subst, ← Lt.subst_subst]; exact hmapZ rfl hzty hlen hfa hzl hzi _
+        refine DeepOK.move hlo3 hpos3 (hshK _ _ hs) (by
+            rw [← hra, cellAt_setCell_other hs (overlap_false_ovlF (by
+              rw [overlap_comm]; exact hoffv _ hrtJ l r (by simp [Val.loans]) hlr hact))])
+          (DeepOK_conv hadts.symm (fun μ => hmapZ rfl hzty hlen hfa hzl hzi μ)
+            (ht2 b (ps.map (Lt.subst as')) a2 l r ⟨rfl, rfl⟩ hlr hact hra))
     refine hinj _ _ hI3 (hlt _ h0' hI3.mem) (OnlyAt.of_upd (haidz ▸ hM3') hposM) htok hcont ?_
       (hI2.hinv.deref_write (t := { a with fld := some j }) hM1.loans hmemK hI2.haidAll hnotok hs) hW.1 hW.2
+      (hshK _ _ hs)
     refine deref_finish (hproj _ hI3) h0' haρ hpρ hkρ hwi hz (htgt _ (Or.inr ⟨j, hfa, rfl⟩)) hM3'
       (OnlyAt.of_upd (haidz ▸ hM3') hposM).posM
       (fun b hb => cellAt_setCell_other hs (overlap_false_ovlF hb)) ?_ ?_ htz
+      (fun l r h1 h2 hk w hw _ => by rw [hshK _ _ hs l r h1 h2 hk]; exact hw)
       (fun y _ hy hyl hyi v hv b as a2 l r hrl hlr hact hra haz =>
         hcont _ hZmem y hy hyl hyi v hv b as a2 l r hrl hlr hact hra (haz.trans haidz))
     · intro pi' pt' w' hpi' hpt' hw' hpw2

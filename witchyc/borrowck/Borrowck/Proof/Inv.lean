@@ -402,12 +402,33 @@ def TgtVal (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) (b :
     ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length),
       (vr.fields[i].hasTok = true ∧ ∃ t, fs[i] = .tok t) ∨ LVOK env fr ext m S (vr.fields[i].subst as) fs[i]
 
-/-- What the references of a value point at, one level deep: the target of each active
-reference to a record or sum is a value of the pointee type in the value's own loan sets,
-except at its token fields. -/
+/-- The value `w` of record or sum `b` with arguments `as` holds an active shared reference to the
+record or sum `b'` with arguments `as'` at `a'`. -/
+def ShrHop (adts : List AdtDecl) (m : Mem) (b : Nat) (as : List Lt) (w : Val) (b' : Nat) (as' : List Lt)
+    (a' : Addr) : Prop :=
+  ∃ l r, RefLeaf adts (.adt b as) w (.adt b' as') a' l ∧ m.loans l = some r ∧ r.active = true ∧
+    r.addr = a' ∧ r.kind = .shr
+
+/-- The record or sum `b'` with arguments `as'` at `a'` is reached from the one at `a` through
+active shared references, at any depth (lifetimes in the space of the first). -/
+inductive Below (adts : List AdtDecl) (m : Mem) (b : Nat) (as : List Lt) (a : Addr) :
+    Nat → List Lt → Addr → Prop
+  | refl : Below adts m b as a b as a
+  | hop {b1 as1 a1 w b2 as2 a2} : Below adts m b as a b1 as1 a1 → cellAt m a1 = some w →
+      ShrHop adts m b1 as1 w b2 as2 a2 → Below adts m b as a b2 as2 a2
+
+/-- What the record or sum at `a` holds, and everything reached from it through shared
+references, is typed in the loan sets `S`. -/
+def DeepOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) (b : Nat) (as : List Lt)
+    (a : Addr) : Prop :=
+  ∀ b' as' a', Below env.adts m b as a b' as' a' → ∃ w, cellAt m a' = some w ∧ TgtVal env fr ext m S b' as' w
+
+/-- What the references of a value point at, at every depth: the target of each active reference
+to a record or sum is a value of the pointee type in the value's own loan sets, except at its
+token fields, and so is everything reached from it through shared references. -/
 def TgtOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) (ty : Ty) (v : Val) : Prop :=
   ∀ b as a l r, RefLeaf env.adts ty v (.adt b as) a l → m.loans l = some r → r.active = true →
-    r.addr = a → ∃ w, cellAt m a = some w ∧ TgtVal env fr ext m S b as w
+    r.addr = a → DeepOK env fr ext m S b as a
 
 /-- The checker's state has a holder per local, with at least its declared slots. -/
 structure StWF (env : Env) (st : AState) : Prop where
@@ -426,11 +447,15 @@ structure FInv (env : Env) (ext : Ext) (L : List Nat) (st : AState) (fr : Frame)
   tgt : ∀ x, x < env.N → x ∈ L → (getH st x).init = .yes → ∀ v, cellAt m (fr.addr x none) = some v →
     TgtOK env fr ext m (getH st x).set (env.local x).ty v
 
+/-- A loan held by the record or sum at `a` or by one reached from it through shared references. -/
+def LoanBelow (adts : List AdtDecl) (m : Mem) (b : Nat) (as : List Lt) (a : Addr) (l : Nat) : Prop :=
+  ∃ b' as' a' w, Below adts m b as a b' as' a' ∧ cellAt m a' = some w ∧ l ∈ w.loans
+
 /-- A loan of the target of an active reference to a record or sum that the value `v` of type
-`ty` holds. -/
+`ty` holds, or of what that target reaches through shared references. -/
 def TgtLoan (adts : List AdtDecl) (m : Mem) (ty : Ty) (v : Val) (l : Nat) : Prop :=
-  ∃ b as a l0 r w, RefLeaf adts ty v (.adt b as) a l0 ∧ m.loans l0 = some r ∧ r.active = true ∧
-    r.addr = a ∧ cellAt m a = some w ∧ l ∈ w.loans
+  ∃ b as a l0 r, RefLeaf adts ty v (.adt b as) a l0 ∧ m.loans l0 = some r ∧ r.active = true ∧
+    r.addr = a ∧ LoanBelow adts m b as a l
 
 /-- Loan `l` is held by a local of `L` that is initialized in `st`, or by the target of one of
 its references. -/

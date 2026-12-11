@@ -90,7 +90,7 @@ theorem assign_call_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.
     (hsigs : ∀ fd ∈ P.fns, sigOK P.adts fd.sig = true) (hC : CallSound P n) {x : Nat} {i : Nat}
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.N o = true)
     (hc : checkAssign env st after x (.call (.fn i) os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.call (.fn i) os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
@@ -128,7 +128,7 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
     (hbA : builtinAdtsOK P.adts = true) {x : Nat} {b : Builtin} (hbok : tokOp b = true)
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.N o = true)
     (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.call (.builtin b) os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
@@ -389,8 +389,8 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
           have hml : mutLoans m1 (fs.map .lf) = mutLoans m1 [.con tag fs] := by
             simp only [mutLoans, List.flatMap_cons, List.flatMap_nil, List.append_nil, loans_con_leaves]
           refine (hte p (hml ▸ hp)).mono fun l hl => ?_
-          obtain ⟨b, as, a', l0, r, w, hrl, h1, h2, h3, h4, h5⟩ := hl
-          exact ⟨b, as, a', l0, r, w, RefLeaf_field hd hvr hfi hi hrl, h1, h2, h3, h4, h5⟩
+          obtain ⟨b, as, a', l0, r, hrl, h1, h2, h3, h4⟩ := hl
+          exact ⟨b, as, a', l0, r, RefLeaf_field hd hvr hfi hi hrl, h1, h2, h3, h4⟩
       · rw [← toks_con]; exact hmv.2.1
       · intro m2 hI2
         exact Safe.mono (hS ext stk body st2 after brk cnt o1 fr m2 gbody hbody hI2) (fun r hr => SPost.le hle hr)

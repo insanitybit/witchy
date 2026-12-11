@@ -1,16 +1,8 @@
-; The shapes the Witchy compiler refuses at the declaration, which the checker refuses where they
-; are used. `deep` copies, through a reference, a reference to a record that holds a reference:
-; the compiler refuses `Outer` (W0403, a record field cannot hold a reference to a view). `put`
-; writes a `&mut` through a `&mut`: the compiler refuses the write (W0401, through a `&mut` to a
-; value that holds a reference only its fields that hold none are changed). `count` writes a
-; number field of the same record through a `&mut`, which both accept.
-(struct Holder (lt a) (r (& a int)))
-(struct Outer (lt a b) (h (& a (Holder b))))
+; `put` writes a `&mut` through a `&mut`: the Witchy compiler refuses the write (W0401, through
+; a `&mut` to a value that holds a reference only its fields that hold none are changed), and
+; so does the checker. `count` writes a number field of the same record through a `&mut`, which
+; both accept.
 (struct MH (lt a) (r (&mut a int)) (n int))
-
-(fn deep (lt x y z) (params (o (& x (Outer y z)))) (result (& y (Holder z)))
-  (body
-    (return (copy (. (* o) h)))))
 
 (fn put (lt a b) (params (s (&mut a (MH b))) (y (&mut b int))) (result int)
   (body

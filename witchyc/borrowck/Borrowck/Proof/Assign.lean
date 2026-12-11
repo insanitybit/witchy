@@ -207,7 +207,7 @@ theorem evalOperand_init {st live o av st1} (h : Borrowck.evalOperand env st liv
 
 theorem evalOperands_sound {stk live} :
     ∀ {os : List Operand} {L st avs st1 m}, Inv env ext stk L st fr m → (∀ y ∈ live, y ∈ L) →
-    (∀ o ∈ os, ∀ y ∈ o.uses, y ∈ live) → (∀ o ∈ os, opOK env.adts env.locals env.N o = true) →
+    (∀ o ∈ os, ∀ y ∈ o.uses, y ∈ live) → (∀ o ∈ os, opOK env.N o = true) →
     evalOperands env live st os = .ok (avs, st1) →
     Safe (Sem.evalOperands fr m os) fun r =>
       Inv env ext stk live st1 fr r.1 ∧
@@ -256,10 +256,7 @@ theorem evalOperands_sound {stk live} :
           refine .cons (((hE1 p hp1).deact hmo2.deact).mono fun l hl => hTb _ l hl) ?_
           exact hHs.imp fun _ _ h => ((hun1.held p hp1).deact hmo2.deact).mono fun l hl => h l hl
         · refine .cons (fun l hl => ?_) (hEs p hp)
-          obtain ⟨b, as, a, l0, r, w, hleaf, hr, hact, hra, hw, hlw⟩ := hTb _ l hl
-          obtain ⟨w', hw', hwok⟩ := hT1 b as a l0 r hleaf hr hact hra
-          rw [hw, Option.some.injEq] at hw'; subst hw'
-          obtain ⟨lt, hc⟩ := hwok.chain hlw
+          obtain ⟨lt, hc⟩ := hT1.chain (hTb _ l hl)
           exact (hmo2.pins p hp _ l (fun n hn => hS1 lt n hn) hc).deact hmo2.deact l rfl,
       .cons (fun l hl => hH1 l (hTb _ l hl)) (hHs.imp fun _ _ h l hl => hmo1.back l (h l hl)), fun l r' h1 h2 => by
         obtain ⟨r0, h0, -, ha0, -, hact0⟩ := hmo2.deact.1 l r' h1

@@ -532,17 +532,25 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
     · rw [addr_aid hy']; have := hm.la_lt y hy'; omega
     · rw [addr_aid hy']; exact hne y hy' hyx
     intro b as a l0 r hleaf hr hact hra
-    obtain ⟨w2, hw2, hok⟩ := hI.tgt y hy (by simp [hyl, hyx]) hyi w hw b as a l0 r hleaf hr hact hra
-    refine ⟨w2, ?_, ?_⟩
-    · have hlt : a.aid < m.nextA := by rw [← hra]; exact hm.aid_lt l0 r hr
-      have hne' : a.aid ≠ m.nextA := by omega
+    have hceq : ∀ l r, m.loans l = some r → ∀ w', cellAt m r.addr = some w' →
+        cellAt (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 r.addr = some w' := by
+      intro l r hr a2 hw2
+      have hlt : r.addr.aid < m.nextA := hm.aid_lt l r hr
+      have hne' : r.addr.aid ≠ m.nextA := by omega
       rw [← hw2]
       simp only [cellAt, hal, hne', ite_false]
-      by_cases hax : a.aid = fr.la[x]
+      by_cases hax : r.addr.aid = fr.la[x]
       · simp only [hax, ite_true]
         cases m.allocs fr.la[x] <;> rfl
       · simp only [hax, ite_false]
-    · have hw1 : TgtVal env fr ext (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 (getH st y).set b as w2 :=
+    refine DeepOK.imp (fun x y => x = y) (fun _ _ _ h => by rw [h]) rfl
+      (fun l r r0 _ h1 h2 _ h3 => by
+        change m.loans l = some r at h1; rw [h3] at h1; cases h1; exact ⟨h2, rfl, rfl⟩)
+      (fun l r _ _ h1 h2 _ _ w hw _ => hceq l r h1 w hw)
+      (fun w hw _ => by rw [← hra] at hw ⊢; exact hceq l0 r hr w hw)
+      (fun b1 _ as1 a1 w2 he _ _ hok => he ▸ ?_) rfl
+      (hI.tgt y hy (by simp [hyl, hyx]) hyi w hw b as a l0 r hleaf hr hact hra)
+    · have hw1 : TgtVal env fr ext (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 (getH st y).set b1 as1 w2 :=
         TgtVal_tokmap (m := m) (m' := (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1) rfl (fun pos p _ h => (hRA pos p h).1) hok
       refine TgtVal.of_val rfl (fun t u _ hu => ValOK_mono_w (setSubW_killThrough _ _ _) (fun l _ => ?_) (ValOK_frame ?_
         (fun l r h => by have := hm.aid_lt l r h; omega)
