@@ -510,6 +510,9 @@ def checkAssign (env : Env) (st : AState) (live : List Nat) (x : Nat) (rv : Rv) 
     if pi.derefKind == some .shr && k == .mut then
       throw s!"cannot borrow `{showPlace env p}` as mutable, as it is behind a `&` reference"
     checkAccess env st (lerase live x) p (if k == .mut then .write else .read)
+    if !(pt.lts.all fun l => ((getH st p.root).set l).all (loanOK env p (if k == .mut then .write else .read))) then
+      throw s!"cannot borrow `{showPlace env p}`: the value there borrows a loan on that place \
+        itself, which the new reference would reach"
     let inh : LSet := if p.deref then (getH st p.root).set pi.derefLt else []
     let av := borrowAV st (env.local p.root).nslots n k pt inh p.root
     let slots ← buildSlots env loc.name loc.ty loc.nslots [(loc.ty, av)]
@@ -562,10 +565,20 @@ def checkWrite (env : Env) (st : AState) (live : List Nat) (p : Place) (o : Oper
     if pi.derefKind != some .mut then
       throw s!"cannot assign to `{showPlace env p}`, which is behind a `&` reference"
     checkAccess env st1 liveC p .write
-    if cs.all fun c => c.set.sub (rootH.set c.dl) then pure st1
+    if !(cs.all fun c => c.set.sub (rootH.set c.dl)) then
+      throw s!"lifetime may not live long enough: the value written to `{showPlace env p}` \
+        borrows a loan that the place does not already borrow; a value written through \
+        `&mut` must borrow only what is already there"
+    -- At a position invariant in the written place's type the value must borrow exactly what
+    -- the place records: the place's own holder carries that set, and a smaller one would let
+    -- a later write through the stored `&mut` borrow what its target never recorded.
+    let invW := pi.ty.slotInv env.adts
+    if cs.all fun c => match c.dl with
+        | .v j => !invW j || (rootH.set c.dl).sub c.set
+        | .static => true
+    then pure st1
     else throw s!"lifetime may not live long enough: the value written to `{showPlace env p}` \
-      borrows a loan that the place does not already borrow; a value written through \
-      `&mut` must borrow only what is already there"
+      borrows, at an invariant position, fewer loans than the place records"
   else
     if p.pf.isNone then throw "internal: whole-local write"
     checkAccess env st1 liveC p .shallow

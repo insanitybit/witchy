@@ -12,3 +12,33 @@
     (let s (copy (. x f)))
     (let v (copy (* s)))
     (return (copy v))))
+
+; A `&mut` to a record that holds a loan on one of its own fields: a write through the
+; reference ends that loan, and a read through it then follows it. Refused at the borrow.
+(fn reach_self (params) (result int)
+  (locals (a int) (ra (& l int)) (s (W2 m)) (t (& p int)) (r (&mut q (W2 o))) (y (& u int)) (z int))
+  (body
+    (let a 1)
+    (let ra (& a))
+    (let s (con W2 (copy ra) 5))
+    (let t (& (. s g)))
+    (<- (. s f) (copy t))
+    (let r (&mut s))
+    (<- (. (* r) g) 7)
+    (let y (copy (. (* r) f)))
+    (let z (copy (* y)))
+    (return (copy z))))
+
+; The same through a shared reference: reading is allowed.
+(fn reach_self_shared (params) (result int)
+  (locals (a int) (ra (& l int)) (s (W2 m)) (t (& p int)) (r (& q (W2 o))) (y (& u int)) (z int))
+  (body
+    (let a 1)
+    (let ra (& a))
+    (let s (con W2 (copy ra) 5))
+    (let t (& (. s g)))
+    (<- (. s f) (copy t))
+    (let r (& s))
+    (let y (copy (. (* r) f)))
+    (let z (copy (* y)))
+    (return (copy z))))

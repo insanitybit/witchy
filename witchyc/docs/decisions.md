@@ -5545,3 +5545,35 @@ Lean's three standard axioms.
 - **`builtinOK` is gone.** With every operation covered, the fragment test no longer
   names token operations. The proof splits the operations that do not reach a heap cell
   (`tokOp`) from the four that do.
+
+## References to references in the loan checker: two rules and a plan (2026-12-11)
+
+Starting the last step of the loan checker's proof (`witchyc/borrowck`), pointees that hold
+references, two checker rules changed. The proof itself is unchanged and still covers the
+fragment without references to references (52 of the corpus's 62 bodies); it builds with no
+`sorry` and only Lean's three standard axioms.
+
+- **A borrow may not reach a loan on its own place.** `s.f = &s.g` followed by
+  `r = &mut s`, with `s` not used again, was accepted: the only live holder of the loan on
+  `s.g` was `r`, through its pointee's set, and the access check skips the local being
+  assigned. A write to `(*r).g` then ended the loan and `*(*r).f` used it (a run reached
+  `revoked`). A borrow now refuses when a loan in the borrowed place's sets for the
+  pointee's lifetimes conflicts with the borrow itself. Rust refuses the same program,
+  since the loan's lifetime appears in `r`'s type. Corpus case `reach_self`; the shared
+  version, `reach_self_shared`, stays accepted.
+- **Equal sets at invariant positions of a write through `&mut`.** A write through `&mut`
+  checked only that the value's sets are subsets of the place's. At a position invariant
+  in the written place's type (a stored `&mut`'s pointee) it now needs equal sets, as a
+  field write already did and as Rust's subtyping does. No program was found that the
+  old rule accepted and this one refuses: the sets the checker keeps at invariant slots
+  are exact, and a stored `&mut`'s own site must already be in the place's set, which
+  blocks re-taking it. The proof needs the equality all the same: after storing `w`
+  through `h` into `z`, `z`'s set for `w`'s pointee must be no larger than what `w`'s
+  target records, and only equality carries that through `h`.
+- **The plan for the proof** (recorded in the session notes): compare pointees up to
+  erasure in witnesses; type the targets of a live holder's references deeply (everything
+  reachable through them, under the holder's own sets, since a pointee's lifetimes are
+  already in the holder's lifetime space); and keep, for each live holder's `&mut` to a
+  live local, the holder's pointee sets included in the local's (equal at the local's
+  invariant slots), across frames through the callers' meanings of symbolic loans. The
+  join rule, the field-write rule and the call rule are exactly what keeps that equality.

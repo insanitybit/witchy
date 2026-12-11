@@ -86,7 +86,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
     (hc : checkAssign env st after x (.borrow site k p) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.borrow site k p))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
-  obtain ⟨hinit, pi, pt, hpi, hpt, -, hacc, slots, hb, ha⟩ := checkAssign_borrow hc
+  obtain ⟨hinit, pi, pt, hpi, hpt, -, hacc, -, slots, hb, ha⟩ := checkAssign_borrow hc
   simp only [hpd, Bool.false_eq_true, ite_false] at hb
   have hm := hI.mem
   have hq := placeInfo_qf hpi hpd

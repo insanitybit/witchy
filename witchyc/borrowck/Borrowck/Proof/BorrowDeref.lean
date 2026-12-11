@@ -130,7 +130,7 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
     (hc : checkAssign env st after x (.borrow site k p) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.borrow site k p))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
-  obtain ⟨hinit, pi, pt, hpi, hpt, hshr, hacc, slots, hb, ha⟩ := checkAssign_borrow hc
+  obtain ⟨hinit, pi, pt, hpi, hpt, hshr, hacc, -, slots, hb, ha⟩ := checkAssign_borrow hc
   simp only [hpd, ite_true] at hb
   obtain ⟨loc, k0, l, pt0, hloc, hty, hdk, hdl, hqf⟩ := placeInfo_deref hpi hpd
   rw [← local_eq hloc] at hty

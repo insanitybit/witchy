@@ -71,7 +71,9 @@ state (yes, no, maybe).
 3. **Strong update.** Assigning a whole local replaces its sets and ends the loans taken
    through the reference it held. Writing a field adds to the record's sets.
 4. **`&mut` and invariance.** A value written through `&mut` may borrow only loans the
-   place already borrows. A call instantiates each lifetime parameter: covariant
+   place already borrows, and at a position invariant in the written place's type it
+   borrows exactly those. A borrow is refused when the value at the place borrows a loan
+   that the borrow itself conflicts with (the reference would reach it). A call instantiates each lifetime parameter: covariant
    positions take the union of argument sets and of every lifetime that outlives it.
    Invariant positions take the set of the place passed `&mut`, which must contain the
    rest.
@@ -271,7 +273,7 @@ written through, and `init` and `take` through a `&mut pt`.
   invariant positions (the base set is then the set of the place passed `&mut`), but no run
   in the fragment uses that case.
 
-52 of the corpus's 60 function bodies are in the fragment.
+52 of the corpus's 62 function bodies are in the fragment; the ten left take references to references.
 
 ## Corpus
 
@@ -341,7 +343,7 @@ corpus case.
    (`pair-lifetimes.core`) wrote `x` while `l` still borrowed it, and the run reached
    `revoked`.
 
-The proof found seven more slips in the model's first version, each a program accepted
+The proof found eight more slips in the model's first version, each a program accepted
 that reached a bad state. Each is now refused or fixed, with a corpus case:
 
 - Moving a local of a `Copy` type, or matching a `Copy` record, left it initialized in the
@@ -358,6 +360,29 @@ that reached a bad state. Each is now refused or fixed, with a corpus case:
   (`write-operand.core`).
 - `(let x (con W (copy (. x f)) 5))`: a local overwritten with a value that borrows
   itself (`self-borrow.core`).
+- A `&mut` to a record that holds a loan on one of its own fields. With `s.f = &s.g`
+  and `s` not used again, `r = &mut s` was accepted: no live local held the loan on
+  `s.g` except `r` itself, whose pointee set records it. A write to `(*r).g` then ends
+  that loan, and reading `*(*r).f` uses it (`reach_self`, `self-borrow.core`). A borrow
+  now also checks the loans of the pointee's lifetimes in the borrowed place's own sets.
+  Rust refuses this too, because the loan's lifetime is in `r`'s type.
+
+  ```
+  (<- (. s f) (copy t))              ; t = &s.g
+  (let r (&mut s))
+  (<- (. (* r) g) 7)                 ; ends the loan s.f holds
+  (let y (copy (. (* r) f)))
+  (let z (copy (* y)))               ; revoked
+  ```
+
+A related tightening has no corpus program behind it: a write through `&mut` now needs
+equal sets, not a subset, at a position invariant in the written place's type, as a field
+write already does (Rust requires the lifetimes to be equal there too). The sets the
+checker keeps for an invariant slot are exact (taken whole at a borrow, equal at joins,
+field writes and calls), and no program was found that the subset rule accepted and this
+rule refuses. The proof of references to references needs the equality: a `&mut` stored
+through another one keeps the set the place records, and later writes through it are
+checked against that set.
 
 ## Build and run
 
