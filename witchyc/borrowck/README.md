@@ -256,9 +256,11 @@ parameter too (`sigOK`), so that the caller instantiates it with the `&mut` argu
 - **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
   call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
   `continue`; `return`; `end`. A place behind a reference whose type holds a reference is
-  neither copied nor written (`flatOK`): what lies behind a reference is typed only by its
-  owner, so a copy or a write through a reference moves only numbers. Borrowing such a
-  place, or a record holding references through a reference, is covered.
+  not copied (`flatOK`): what lies behind a reference is typed only by its owner, so a copy
+  through a reference moves only numbers. A place behind a reference whose type holds a
+  `&mut` is not written (`wrOK`); a shared reference, or a record of numbers and shared
+  references, is written through a `&mut`. Borrowing such a place, or a record holding
+  references through a reference, is covered.
 - **Calls** reach functions with bodies (recursion included), functions known only by
   their signature, and every token operation: `alloc`, `free`, `into_parts`,
   `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`, `borrow`, `borrow_mut`,
@@ -283,16 +285,17 @@ written through, and `init` and `take` through a `&mut pt`.
 
 **Not covered yet:**
 
-- **Reading or writing a reference through a reference.** `copy (. (* r) f)` with `f` a
-  reference, and `(<- (. (* r) f) ...)`, are outside the fragment (`flatOK`). Covering
-  them needs the targets of a holder's references typed deeply under the holder's sets,
-  and, for writes, the holder's pointee sets kept included in the target owner's.
+- **Reading a reference through a reference.** `copy (. (* r) f)` with `f` a reference is
+  outside the fragment (`flatOK`). Covering it needs the targets of a holder's references
+  typed deeply under the holder's sets.
+- **Writing a `&mut` through a `&mut`.** `(<- (. (* r) f) (move y))` with `f` a `&mut` is
+  outside the fragment (`wrOK`). The stored loan gains a holder inside another frame's
+  local, which the pins of every chain through it must then name.
 
-59 of the corpus's 66 function bodies are in the fragment. Six read or write a reference
-through a reference (`put`, `put_other` and `join_two` in `invariance.core`, `reach_self`
-and `reach_self_shared` in `self-borrow.core`, `attack` in `return-widen.core`), and
-`widen` (`return-widen.core`, refused) has a result lifetime behind `&mut` that no
-parameter has behind `&mut`.
+63 of the corpus's 66 function bodies are in the fragment. Two read a reference through a
+reference (`reach_self` and `reach_self_shared` in `self-borrow.core`), and `widen`
+(`return-widen.core`, refused) has a result lifetime behind `&mut` that no parameter has
+behind `&mut`.
 
 ## Corpus
 

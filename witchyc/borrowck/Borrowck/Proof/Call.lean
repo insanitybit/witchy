@@ -452,7 +452,7 @@ theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
   refine Safe.mono (evalOperand_sound hI hu (fun y hy => hy) hok he) ?_
   rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -, hvw⟩
   obtain ⟨f1, -, -, f4, -⟩ := freeAll_spec fr.la m1
-  have hv' := ValOK_tokmap (m := m1) (m' := freeAll m1 fr.la) f1 (fun pos p h => (RefAt_freeAll _ h).1)
+  have hv' := ValOK_tokmap (m := m1) (m' := freeAll m1 fr.la) f1 (fun pos p _ h => (RefAt_freeAll _ h).1)
     (fun x _ r h ha => ⟨r, by rw [f4]; exact h, ha, rfl⟩) hv
   exact ⟨hI1.outer, hI1.mem.global, hI1.las, hI1.mem.la_lt,
     ret_value hI1.mem.la_len (fun pos p h => (RefAt_freeAll _ h).2) hsig hv' ht hall, hI1.tok, hmv.2.1, hI1.refs,
@@ -1413,7 +1413,7 @@ theorem exit_common {stk : List SFrame} {fr2 : Frame} {m2 : Mem}
     fun aid h => f6 aid (hG.allocs_fresh aid (f2 ▸ h))
   refine ⟨fun F hF => ?_, ⟨hfresh, fun l hl => by rw [f1]; exact hG.loans_fresh l (f3 ▸ hl),
     hG.loans.congr f1 (by rw [f2]; exact Nat.le_refl _)⟩, ?_⟩
-  · refine (hout F hF).untouched (fun x hx => f5 _ ?_) f1 f2 f3 f4 (fun _ _ h => (RefAt_freeAll _ h).1) hfresh
+  · refine (hout F hF).untouched (fun x hx => f5 _ ?_) f1 f2 f3 f4 (fun _ _ _ h => (RefAt_freeAll _ h).1) hfresh
     intro hin
     exact nodup_append_disj hlas hin (mem_keepLa.mpr ⟨F, hF, List.getElem_mem hx⟩)
   · intro b hb

@@ -406,10 +406,10 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
       RefAt_setCell_noref hs (by rcases hnv with rfl | ⟨n, rfl⟩ <;> rfl) hr
     have htok : TokInv (allLa fr stk) M3 := hI2.tok.setCell_heap hnK hf hs hnv
     obtain ⟨al, old, nv', hal3, hold, hM3, -⟩ := setCell_some hs
-    exact finish_all hI2 hlt (OnlyAt.of_upd hM3 hposM) htok
+    exact finish_all hI2 hlt (OnlyAt.of_upd hM3 fun a b h => Or.inl (hposM a b h)) htok
       (fun h' => absurd (List.mem_append_left _ h') hnK)
       (fun F hF h' => absurd (List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, h'⟩)) hnK) hhi
-      (hI2.w.onlyAt_off (OnlyAt.of_upd hM3 hposM) (hI2.addr_off hnK))
+      (hI2.w.onlyAt_off (OnlyAt.of_upd hM3 fun a b h => Or.inl (hposM a b h)) (hI2.addr_off hnK))
   rcases hb with rfl | rfl
   · obtain ⟨a0, a1, a2, rfl⟩ : ∃ a0 a1 a2, avs = [a0, a1, a2] := by
       match avs, hl with

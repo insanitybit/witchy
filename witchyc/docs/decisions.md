@@ -5629,3 +5629,22 @@ the caller's `'c` loans, then overwrite `b` while the slot still reads it. Rust 
   some parameter (`sigOK`): the caller then instantiates it with exactly the `&mut`
   argument's set, which is what a returned `&mut` may be written through. No accepted corpus
   body is left out by it; `widen` is. 59 of the corpus's 66 bodies are in the fragment.
+
+## Writing references through `&mut` in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) left out every write, through a
+reference, of a place whose type holds a reference (`flatOK`). `put` in `invariance.core`,
+which stores a shared reference into a `Slot` through a `&mut Slot`, was outside it.
+
+- **Decision:** the proof covers a write through a `&mut` of a value whose loans are all
+  shared: a place of a copyable type, or of a type without references. The value is typed
+  in the holder's sets by the write check's inclusion rule, and moved into the target
+  local's sets by the holder's `ValW` (the `&mut` inclusion invariant). Writing a `&mut`
+  through a `&mut` stays outside the fragment (`wrOK`): the moved loan would gain a holder
+  in another frame's storage.
+- **Evidence:** `put`, `put_other`, `join_two` (`invariance.core`) and `attack`
+  (`return-widen.core`) are now in the fragment: 63 of the corpus's 66 bodies. No checker
+  rule changed and no verdict changed.
+- **Proof:** a write may now add a holder of a shared loan (`OnlyAt` admits new `RefAt`s of
+  shared loans; a value's typing depends only on the holders of `&mut` loans). The
+  remaining fragment conditions are `flatOK` for copies, `wrOK`, and `sigOK`.

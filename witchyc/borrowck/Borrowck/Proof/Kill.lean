@@ -369,7 +369,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       · rw [addr_aid hy']; exact hne y hy' hyx
     · have hw1 : ValOK env fr ext (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 (getH st y).set
           (env.local y).ty w :=
-        ValOK_tokmap (m := m) (m' := (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1) rfl (fun pos p h => (hRA pos p h).1) (fun x _ r h ha => ⟨r, h, ha, rfl⟩) hwok
+        ValOK_tokmap (m := m) (m' := (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1) rfl (fun pos p _ h => (hRA pos p h).1) (fun x _ r h ha => ⟨r, h, ha, rfl⟩) hwok
       refine ValOK_mono_w (setSubW_killThrough _ _ _) (fun l _ => ?_) (ValOK_frame ?_
         (fun l r h => by have := hm.aid_lt l r h; omega)
         (fun pos p h => ⟨by rw [addr_aid hx']; exact (hRA pos p h).2.1, (hRA pos p h).2.2⟩) hw1)

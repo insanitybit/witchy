@@ -423,7 +423,7 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
         simp only [cellAt, Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx',
           Option.getD_some, hw]; rfl
       rw [hv] at this; cases this; simp
-    exact ValOK_tokmap h.loans h.refs
+    exact ValOK_tokmap h.loans (fun pos p _ hr => h.refs pos p hr)
       (fun i hi r hr ha => ⟨r, by rw [h.toks i (hin i hi)]; exact hr, ha, rfl⟩) hok
 
 theorem RefInv.tokStep {K : List Nat} {m m' : Mem} (hr : RefInv m) (h : TokStep K m m') : RefInv m' where

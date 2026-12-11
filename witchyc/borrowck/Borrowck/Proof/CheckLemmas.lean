@@ -90,7 +90,8 @@ theorem checkWrite_deref {st live p o st'} (h : checkWrite env st live p o = .ok
     (hd : p.deref = true) :
     (getH st p.root).init = .yes ∧ ∃ pi, placeInfo env.adts env.locals p = some pi ∧
       ∃ av, Borrowck.evalOperand env st (lunion (lunion live [p.root]) o.uses) o = .ok (av, st') ∧
-      (∃ cs, contribs pi.ty av = some cs) ∧ (getH st' p.root).init = .yes ∧ pi.derefKind = some .mut ∧
+      (∃ cs, contribs pi.ty av = some cs ∧ (cs.all fun c => c.set.sub ((getH st' p.root).set c.dl)) = true) ∧
+      (getH st' p.root).init = .yes ∧ pi.derefKind = some .mut ∧
       accessOK env st' (lunion (lunion live [p.root]) o.uses) p .write = true ∧
       pi.ty.hasTok env.adts = false := by
   simp only [checkWrite] at h
@@ -100,8 +101,8 @@ theorem checkWrite_deref {st live p o st'} (h : checkWrite env st live p o = .ok
   · rename_i cs hcs
     simp only [hd, ite_true] at h
     exsimp at h
-    obtain ⟨u2, hi2, hk, u', ha, -, -, rfl⟩ := h
-    refine ⟨requireInit_ok hi, pi, pinfo_ok hpi, av, he, ⟨cs, hcs⟩, requireInit_ok hi2, ?_, checkAccess_ok ha,
+    obtain ⟨u2, hi2, hk, u', ha, hsub, -, rfl⟩ := h
+    refine ⟨requireInit_ok hi, pi, pinfo_ok hpi, av, he, ⟨cs, hcs, by simpa using hsub⟩, requireInit_ok hi2, ?_, checkAccess_ok ha,
       by simpa using hnt⟩
     simpa using hk
   · simp at h

@@ -9,7 +9,8 @@ The fragment of the core the soundness proof covers, as a computable check.
   A record or sum field is a leaf of these kinds. Every lifetime variable a type mentions
   is one of its declaration's slots or parameters.
 * Statements: all of them, except that no place behind a reference whose type holds a
-  reference is copied or written (`flatOK`). A borrow names a place of a local or a place behind a
+  reference is copied (`flatOK`), and no place behind a reference whose type holds a `&mut` is
+  written (`wrOK`). A borrow names a place of a local or a place behind a
   reference a local holds (a reborrow). Calls reach functions with bodies, functions known only by
   their signature, and every token operation.
 * Functions: the signature's types are of these kinds, a lifetime behind `&mut` in the result
@@ -60,6 +61,14 @@ def flatOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
     | some pi => !pi.ty.hasRef adts
     | none => false
 
+/-- A place written through a reference holds no `&mut`: what is written there is copied, or holds no
+reference at all. -/
+def wrOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
+  !p.deref ||
+    match placeInfo adts locals p with
+    | some pi => pi.ty.isCopy adts || !pi.ty.hasRef adts
+    | none => false
+
 def opOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Operand → Bool
   | .copy p => decide (p.root < N) && flatOK adts locals p
   | .move x => decide (x < N)
@@ -76,7 +85,7 @@ def stmtOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Stmt → Bool
   | .skip => true
   | .seq a b => stmtOK adts locals N a && stmtOK adts locals N b
   | .assign x rv => decide (x < N) && rvOK adts locals N rv
-  | .write p o => decide (p.root < N) && flatOK adts locals p && opOK adts locals N o
+  | .write p o => decide (p.root < N) && wrOK adts locals p && opOK adts locals N o
   | .ite c a b => opOK adts locals N c && stmtOK adts locals N a && stmtOK adts locals N b
   | .mtch x arms => decide (x < N) && armsOK adts locals N arms
   | .loop b => stmtOK adts locals N b

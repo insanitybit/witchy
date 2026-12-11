@@ -174,7 +174,7 @@ theorem ChainOK.keep {m m' W l} (ht : LoanTree m) (hc : ChainOK env fr ext m W l
 
 /-- The same loan table, and no new holder. -/
 theorem ChainOK.congr {m m' W l} (hlo : m'.loans = m.loans)
-    (hpos : ∀ pos p, RefAt m' pos p → RefAt m pos p) (hc : ChainOK env fr ext m W l) :
+    (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p) (hc : ChainOK env fr ext m W l) :
     ChainOK env fr ext m' W l := by
   intro d hd
   rw [chainOf_congr hlo] at hd
@@ -182,7 +182,7 @@ theorem ChainOK.congr {m m' W l} (hlo : m'.loans = m.loans)
   refine ⟨rd, by rw [hlo]; exact hrd, ha, hcov.imp_right fun h hp => h (Pure.congr hlo.symm hp),
     fun p rp hp hrp hk pos hr => ?_⟩
   rw [hlo] at hrp
-  exact hpin p rp hp hrp hk pos (hpos pos p hr)
+  exact hpin p rp hp hrp hk pos (hpos pos p ⟨rp, hrp, hk⟩ hr)
 
 /-- Every chain in force for sets whose sites satisfy `C` keeps its records, and no cell gains a
 reference. -/
@@ -504,7 +504,7 @@ theorem ValOK_toks_alive {m S} {t : Ty} {v : Val} (h : ValOK env fr ext m S t v)
       exact LVOK_tok this
     | _ => rw [hfi] at hlx; simp at hlx
 
-theorem LVOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, RefAt m' pos p → RefAt m pos p)
+theorem LVOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
     {t : Leaf} {lv : LV}
     (h : ∀ x, lv = .tok x → ∀ r, m.toks x = some r → r.alive = true →
       ∃ r', m'.toks x = some r' ∧ r'.alive = true ∧ r'.kind = r.kind)
@@ -521,7 +521,7 @@ theorem LVOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, RefAt
          obtain ⟨r', h1', h2', h3'⟩ := h x rfl r h1 h2
          exact ⟨x, r', rfl, h1', h2', h3'.trans h3⟩)
 
-theorem ValOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, RefAt m' pos p → RefAt m pos p)
+theorem ValOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
     {t : Ty} {v : Val}
     (h : ∀ x ∈ v.toks, ∀ r, m.toks x = some r → r.alive = true →
       ∃ r', m'.toks x = some r' ∧ r'.alive = true ∧ r'.kind = r.kind)
@@ -542,6 +542,6 @@ theorem ValOK_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, RefA
 theorem ValOK_congr {m m' S} (hlo : m'.loans = m.loans) (htk : m'.toks = m.toks)
     (ha : m'.allocs = m.allocs) {t : Ty} {v : Val}
     (hv : ValOK env fr ext m S t v) : ValOK env fr ext m' S t v :=
-  ValOK_tokmap hlo (fun pos p h => (RefAt.loans_congr ha).mp h) (fun x _ r h ha => TokKeep.of_eq htk x r h ha) hv
+  ValOK_tokmap hlo (fun pos p _ h => (RefAt.loans_congr ha).mp h) (fun x _ r h ha => TokKeep.of_eq htk x r h ha) hv
 
 end Borrowck.Proof
