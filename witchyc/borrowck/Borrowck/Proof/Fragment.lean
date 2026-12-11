@@ -8,8 +8,8 @@ The fragment of the core the soundness proof covers, as a computable check.
   that takes no lifetime arguments, so no reference is ever reached through another one.
   A record or sum field is a leaf of these kinds. Every lifetime variable a type mentions
   is one of its declaration's slots or parameters.
-* Statements: all of them. A borrow names a place of a local, not a place behind a
-  reference (no reborrows). Calls reach functions with bodies, functions known only by
+* Statements: all of them. A borrow names a place of a local or a place behind a
+  reference a local holds (a reborrow). Calls reach functions with bodies, functions known only by
   their signature, and the token operations that create no loan (`alloc`, `free`,
   `into_parts`, `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`); `borrow`,
   `borrow_mut`, `init` and `take` are not in the fragment.
@@ -58,7 +58,7 @@ def builtinOK : Builtin → Bool
 
 def rvOK (N : Nat) : Rv → Bool
   | .use o => opOK N o
-  | .borrow _ _ p => decide (p.root < N) && !p.deref
+  | .borrow _ _ p => decide (p.root < N)
   | .con _ os => os.all (opOK N)
   | .call (.fn _) os => os.all (opOK N)
   | .call (.builtin b) os => builtinOK b && os.all (opOK N)

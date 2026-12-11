@@ -31,7 +31,7 @@ theorem checkAssign_use {st live x o st'} (h : checkAssign env st live x (.use o
 
 theorem checkAssign_borrow {st live x n k p st'} (h : checkAssign env st live x (.borrow n k p) = .ok st') :
     (getH st p.root).init = .yes ∧ ∃ pi pt, placeInfo env.adts env.locals p = some pi ∧
-      pi.ty.toPointee = some pt ∧
+      pi.ty.toPointee = some pt ∧ (pi.derefKind = some .shr → k = .shr) ∧
       accessOK env st (lerase live x) p (if k == .mut then .write else .read) = true ∧
       ∃ slots, buildSlots env (env.local x).name (env.local x).ty (env.local x).nslots
         [((env.local x).ty, borrowAV st (env.local p.root).nslots n k pt
@@ -43,8 +43,9 @@ theorem checkAssign_borrow {st live x n k p st'} (h : checkAssign env st live x 
   split at h
   · rename_i pt hpt
     exsimp at h
-    obtain ⟨-, u', ha, slots, hb, has⟩ := h
-    exact ⟨requireInit_ok hi, pi, pt, pinfo_ok hpi, hpt, checkAccess_ok ha, slots, hb, has⟩
+    obtain ⟨hshr, u', ha, slots, hb, has⟩ := h
+    refine ⟨requireInit_ok hi, pi, pt, pinfo_ok hpi, hpt, fun hd => ?_, checkAccess_ok ha, slots, hb, has⟩
+    cases k <;> simp_all
   · simp at h
 
 theorem checkAssign_con {st live x tag os st'} (h : checkAssign env st live x (.con tag os) = .ok st') :

@@ -1,4 +1,4 @@
-import Borrowck.Proof.WriteDeref
+import Borrowck.Proof.BorrowDeref
 
 /-! The checker's states stay well formed: one holder per local, enough slots. -/
 set_option linter.unusedSimpArgs false
@@ -56,7 +56,7 @@ theorem checkAssign_wf {st live x rv st'} (hw : StWF env st) (hrv : rvOK env.N r
     obtain ⟨av, st1, slots, he, hb, ha⟩ := checkAssign_use h
     exact assignLocal_wf (evalOperand_wf hw he) (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha
   | borrow n k p =>
-    obtain ⟨-, pi, pt, -, -, -, slots, hb, ha⟩ := checkAssign_borrow h
+    obtain ⟨-, pi, pt, -, -, -, -, slots, hb, ha⟩ := checkAssign_borrow h
     exact assignLocal_wf hw (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha
   | con tag os =>
     obtain ⟨a, args, d, vr, -, -, -, -, avs, st1, slots, he, hb, ha⟩ := checkAssign_con h

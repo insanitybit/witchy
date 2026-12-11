@@ -171,7 +171,17 @@ running frame and one for each suspended frame:
   spared (`KChain`). The end of `Access.lean` proves that an access the checker allows
   spares every chain its loan sets cover: by the owner (`spare_owner`, `spare_holder`), and
   through a reference, where the element it would end is pinned by a reborrow site whose
-  holder the access conflicts with (`spare_deref`).
+  holder the access conflicts with (`spare_deref`). The owner's read of the reference
+  itself spares every chain, whatever the live sets (`keep_holder_self`): a borrow site's
+  place has a pointee type, whose fields are numbers, so no loan lies on a cell that holds
+  a reference (`site_not_holder`).
+- A reborrow (`BorrowDeref.lean`) takes its loan as a child of the holder's loan `l0`. The
+  access through `l0` ends every valid loan that conflicts with the new one off `l0`'s
+  chain (`revoke_conf`), so the loan table stays a forest (`MemOK.newLoan_child`). The new
+  reference's chain is the new loan over `l0`'s chain: `l0`'s chain is in force for the
+  holder's set, which the new set contains; the new loan is covered by the holder's top
+  witness (`SubAt.deref`) and, when `l0` is `&mut`, pinned by the reborrow site at the
+  holder's cell, the only cell holding `l0`.
 - Only one cell holds a given `&mut` loan (`RefInv`, part of `Inv`). A value in flight (an
   operand, the arguments of a call, a result) carries `&mut` loans that no cell holds, each
   once, and none of them is the parent of an edge in a chain the value itself, a live
@@ -209,13 +219,16 @@ A return hands back a value whose references are witnessed only by such symbolic
   `into_parts`, `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`. A function's
   parameters are its first locals, with the signature's types. The program's first three
   declarations are the records those operations build (`builtinAdtsOK`).
-- **Borrows** name a place of a local, not a place behind a reference (no reborrow).
+- **Borrows** name a place of a local or a place behind a reference a local holds (a
+  reborrow, `&*r` or `&mut *r.f`).
 - **The started function** takes any parameter types of the fragment, given `CallPre`.
 
 Covered: calls and recursion, lifetime instantiation at covariant positions, the return
 check across frames, `'a: 'b`, references passed down several frames and written through
 there, loops, branches, matches, records with two lifetimes, `&mut` written and read
-through, references stored in record fields, strong update, `end`, and tokens moved
+through, reborrows through a dereference (`&*r`, `&mut *r`, of the whole target or a
+field, kept, overwritten into the holder, or returned), references stored in record
+fields, strong update, `end`, and tokens moved
 through locals, records, matches, calls and returns into and out of the loan-free token
 operations.
 
@@ -224,13 +237,12 @@ operations.
 - **The token operations that create a loan**: `borrow`, `borrow_mut`, `init`, `take`.
   Their reference carries a loan whose parent is the token's loan, so they need the loan
   chains that reborrows need.
-- **Reborrows through a dereference, and references to references.** A pointee with
-  lifetime arguments is outside the fragment, so no lifetime is in an invariant position.
-  The proof of instantiation handles invariant positions (the base set is then the set of
-  the place passed `&mut`), but no run in the fragment uses that case. A reborrow's loan
-  has a parent, and the invariant would have to follow loan chains across frames.
+- **References to references.** A pointee with lifetime arguments is outside the
+  fragment, so no lifetime is in an invariant position. The proof of instantiation handles
+  invariant positions (the base set is then the set of the place passed `&mut`), but no run
+  in the fragment uses that case.
 
-40 of the corpus's 60 function bodies are in the fragment.
+47 of the corpus's 60 function bodies are in the fragment.
 
 ## Corpus
 

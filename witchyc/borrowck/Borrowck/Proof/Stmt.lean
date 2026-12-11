@@ -366,10 +366,12 @@ theorem sound_assign (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns =
     exact Safe.mono (assign_use_sound henv hI hs.1 (by simpa [rvOK] using hs.2) hca) hpost
   | borrow site k p =>
     simp only [Rv.uses] at hI
-    simp only [rvOK, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hs
+    simp only [rvOK, Bool.and_eq_true, decide_eq_true_eq] at hs
     have hsite : env.site site = some { place := p, kind := k } :=
       hsites (site, { place := p, kind := k }) (by simp [collectSites])
-    exact Safe.mono (assign_borrow_sound henv hsite hI hs.1 hs.2.1 hs.2.2 hca) hpost
+    cases hd : p.deref with
+    | false => exact Safe.mono (assign_borrow_sound henv hsite hI hs.1 hs.2 hd hca) hpost
+    | true => exact Safe.mono (assign_borrow_deref_sound henv hsite hI hs.1 hs.2 hd hca) hpost
   | con tag os =>
     simp only [Rv.uses] at hI
     simp only [rvOK, List.all_eq_true] at hs

@@ -5391,3 +5391,40 @@ result holds no loan at all, so it is trivially unpinned. A token step now recor
 cell gains a reference (`TokStep.refs`). That needed `TokStep.newAlloc` to take the number
 of uninitialized cells instead of arbitrary cells, which is the only way it is used.
 Reborrows through a dereference are the next step and are what move the fragment.
+
+## Reborrows through a dereference in the loan checker's proof (2026-12-11)
+
+The proven fragment now admits a borrow of a place behind a reference a local holds
+(`x := &*r`, `x := &mut *r.f`): `rvOK` no longer requires `!p.deref`. That brings the
+fragment from 40 to 47 of the corpus's 60 function bodies. No checker rule and no
+semantics changed. The proof builds with no `sorry` and only Lean's three standard axioms.
+
+- **The new loan is a child.** `borrowPlace` takes the loan with the holder's loan `l0` as
+  parent. The access through `l0` has ended every valid loan that overlaps the target and
+  conflicts with the new one, unless it is on `l0`'s chain (`revoke_conf`). That is what
+  `LoanTree.newLoan` needs, so the memory facts hold with no "every overlapping loan is
+  shared" premise (`MemOK.newLoan_child`). The new loan is not a root, so `targets` and the
+  suspended frames' `loansNew` say nothing about it (`Frozen.newLoan_child`).
+  `newLoan_keep`, `keepFor_newLoan`, `noEdge_newLoan` and `unpinned_newLoan` now take any
+  parent older than the new loan.
+- **The new reference's chain** is the new loan over `l0`'s chain. `l0`'s chain is in force
+  for the holder's set for the reference's lifetime, and the checker puts that set into
+  the new reference's set. The new loan is covered by the holder's top witness: the target
+  is the holder's target or a field of it (`SubAt.deref`), and a `&mut` reborrow goes
+  through a `&mut` holder, which the checker's existing refusal of `&mut *r` for a shared
+  `r` gives (now part of `checkAssign_borrow`). When `l0` is `&mut`, the only cell holding
+  it is the holder (`RefInv`), and the reborrow site is the pin there.
+- **The holder read spares every chain.** The checker checks the access against the
+  locals live after the assignment, which need not include the holder (`r = &mut *r`, or a
+  holder that dies here). The proof no longer needs it to: the owner's read of the cell
+  holding a reference cannot end a loan of any chain (`keep_holder_self`), because a
+  borrow site's place has a pointee type, whose fields are numbers, while the holder's
+  place has a reference type (`site_not_holder`). A symbolic witness is on a caller's
+  storage, off this frame's cells.
+- **Returning a reborrow** needed nothing new. The return check already lets a loan of a
+  holder site leave (`retLoanOK`), and `RetPost` types the result with the callee's sites
+  filtered to witnesses (`canWit`): a reborrow site witnesses nothing and its pins are on
+  freed storage.
+
+Still outside: references to references (pointees with lifetime arguments) and the token
+operations that create a loan (`borrow`, `borrow_mut`, `init`, `take`).

@@ -26,25 +26,26 @@ theorem Unpinned.congr {stk live st m} {vs ws : List Val} (h : ws.flatMap Val.lo
   have hm : mutLoans m ws = mutLoans m vs := by simp only [mutLoans, h]
   exact ⟨hm ▸ hu.nodup, hm ▸ hu.free, by rw [hm, h]; exact hu.self, hm ▸ hu.held, by rw [hm]; exact hu.outer⟩
 
-theorem noEdge_newLoan {m : Mem} (hm : MemOK env fr m) {k a} (C : Nat → Prop) :
-    NoEdge (Sem.newLoan m k a none).1 C m.nextL := by
+theorem noEdge_newLoan {m : Mem} (hm : MemOK env fr m) {k a par} (hpar : ∀ q, par = some q → q < m.nextL)
+    (C : Nat → Prop) : NoEdge (Sem.newLoan m k a par).1 C m.nextL := by
   intro l hl e he re hre hpe
   simp only [newLoan_fst] at hre
   by_cases he' : e = m.nextL
-  · subst he'; simp at hre; subst hre; simp at hpe
+  · subst he'; simp at hre; subst hre; simp at hpe; have := hpar _ hpe; omega
   · rw [upd_other _ _ he'] at hre
     obtain ⟨-, hpo⟩ := hm.loans.wf e re hre
     obtain ⟨-, rp, hrp, -⟩ := hpo _ hpe
     rw [hm.loans_fresh _ (Nat.le_refl _)] at hrp; cases hrp
 
 /-- A fresh loan is held nowhere and no chain goes through it. -/
-theorem unpinned_newLoan {stk live st m} (hm : MemOK env fr m) (hr : RefInv m) {k a} :
-    Unpinned env stk fr live st (Sem.newLoan m k a none).1 [.lf (.ref a m.nextL)] := by
-  have hsub : ∀ p ∈ mutLoans (Sem.newLoan m k a none).1 [.lf (.ref a m.nextL)], p = m.nextL := by
+theorem unpinned_newLoan {stk live st m} (hm : MemOK env fr m) (hr : RefInv m) {k a par}
+    (hpar : ∀ q, par = some q → q < m.nextL) :
+    Unpinned env stk fr live st (Sem.newLoan m k a par).1 [.lf (.ref a m.nextL)] := by
+  have hsub : ∀ p ∈ mutLoans (Sem.newLoan m k a par).1 [.lf (.ref a m.nextL)], p = m.nextL := by
     intro p hp; simp [mutLoans, Val.loans] at hp; exact hp.1
-  refine ⟨?_, fun p hp pos hra => ?_, fun p hp => by rw [hsub p hp]; exact noEdge_newLoan hm _,
-    fun p hp => by rw [hsub p hp]; exact noEdge_newLoan hm _,
-    fun F _ p hp => by rw [hsub p hp]; exact noEdge_newLoan hm _⟩
+  refine ⟨?_, fun p hp pos hra => ?_, fun p hp => by rw [hsub p hp]; exact noEdge_newLoan hm hpar _,
+    fun p hp => by rw [hsub p hp]; exact noEdge_newLoan hm hpar _,
+    fun F _ p hp => by rw [hsub p hp]; exact noEdge_newLoan hm hpar _⟩
   · exact List.Nodup.sublist List.filter_sublist (by simp [Val.loans])
   · obtain ⟨r, h⟩ := hr.ex pos p hra
     rw [hsub p hp, hm.loans_fresh _ (Nat.le_refl _)] at h; cases h
@@ -72,7 +73,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
     (hc : checkAssign env st after x (.borrow site k p) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.borrow site k p))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
-  obtain ⟨hinit, pi, pt, hpi, hpt, hacc, slots, hb, ha⟩ := checkAssign_borrow hc
+  obtain ⟨hinit, pi, pt, hpi, hpt, -, hacc, slots, hb, ha⟩ := checkAssign_borrow hc
   simp only [hpd, Bool.false_eq_true, ite_false] at hb
   have hm := hI.mem
   have hq := placeInfo_qf hpi hpd
@@ -157,7 +158,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
       fun p' _ h => by cases h⟩
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hval
   refine Safe.bind (storeLocal_sound hI2 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    Flight.nil (by rw [newLoan_snd]; exact unpinned_newLoan hI1.mem hI1.refs)) ?_
+    Flight.nil (by rw [newLoan_snd]; exact unpinned_newLoan hI1.mem hI1.refs (fun _ h => by cases h))) ?_
   rintro m3 ⟨hI3, -⟩
   exact ⟨rfl, rfl, hI3 after (fun y hy hxy => by simp [hy, hxy])⟩
 
