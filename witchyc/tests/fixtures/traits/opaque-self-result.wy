@@ -1,0 +1,26 @@
+import console
+
+trait Step:
+    fn step(self: Self) -> Option<Self>
+    fn get(self: &Self) -> U64
+
+type Counter:
+    value: U64
+
+impl Step for Counter:
+    fn step(self: Counter) -> Option<Counter>:
+        return Some(Counter(self.value + 1))
+
+    fn get(self: &Counter) -> U64:
+        return self.value
+
+fn make() -> impl Step:
+    return Counter(41)
+
+fn main(console: Console<Write>):
+    let start = make()
+    match start.step():
+        Some(next):
+            console.print_int(next.get())
+        None:
+            unreachable

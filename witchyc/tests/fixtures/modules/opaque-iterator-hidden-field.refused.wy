@@ -1,0 +1,6 @@
+import console
+import "parts/opaque_countdown.wy"
+
+fn main(console: Console<Write>):
+    let sequence = opaque_countdown.countdown(3)
+    console.print_int(sequence.current)

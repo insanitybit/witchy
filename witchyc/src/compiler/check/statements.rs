@@ -599,13 +599,45 @@ impl Checker<'_> {
                     self.assign(&mut out, target, operation, value)?;
                 }
                 a::Statement::Return(value, keyword) => {
+                    // Infer from a concrete return even when a direct recursive return
+                    // is written first. This provisional body is never emitted.
+                    if self.inferred_opaque_result.is_none()
+                        && matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult")
+                        && let Some(a::Expr { kind: a::Expression::Call(callee, _), .. }) = value
+                        && let a::Expression::Name(name) = &callee.kind
+                        && !self.scope.contains_key(name)
+                        && self.signatures.get(&self.function_named(name))
+                            .is_some_and(|signature| signature.definition == self.definition)
+                    {
+                        self.deferred_recursive_return = true;
+                        returns = true;
+                        continue;
+                    }
                     // Where the `return` is written, as far as its value says.
                     let written_at = value.as_ref().map(|value| value.span.clone()).filter(|span| *span != (0..0));
                     let leaving_at = written_at.clone().or_else(|| Some(keyword.clone()).filter(|span| *span != (0..0)));
                     let value = match value {
                         Some(value) => { self.split = None; self.parted = None; self.returned_at = value.span.clone();
                             self.built = self.own.nest.is_some().then(Vec::new);
-                            self.returned_payload_at = match &value.kind { a::Expression::Call(callee, args) if matches!(&callee.kind, a::Expression::Name(n) if n == "Ok") && args.len() == 1 => Some(args[0].span.clone()), _ => None }; self.returning = true; let value = self.expect(value, self.result); self.returning = false; value? }
+                            self.returned_payload_at = match &value.kind { a::Expression::Call(callee, args) if matches!(&callee.kind, a::Expression::Name(n) if n == "Ok") && args.len() == 1 => Some(args[0].span.clone()), _ => None }; self.returning = true;
+                            let first_opaque_return = self.inferred_opaque_result.is_none()
+                                && matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult");
+                            let checked = if first_opaque_return {
+                                self.expr_expected(value, None)
+                            } else {
+                                self.expect(value, self.result)
+                            };
+                            self.returning = false;
+                            let checked = checked?;
+                            if first_opaque_return {
+                                self.inferred_opaque_result = Some(checked.ty);
+                                self.result = checked.ty;
+                            }
+                            checked
+                        }
+                        None if matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult") => {
+                            return Err(error("an opaque return requires a value"));
+                        }
                         None if self.result == Ty::Unit => Expr {
                             ty: Ty::Unit,
                             kind: Value::Unit,

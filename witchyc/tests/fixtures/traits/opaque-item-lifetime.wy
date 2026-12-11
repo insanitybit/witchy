@@ -1,0 +1,30 @@
+// A lifetime named in a bound's binding (`Item = &'a U64`) is one the hidden value borrows at.
+import console
+import vec
+
+type Walker<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+impl<'a> Iterator for Walker<'a>:
+    type Item = &'a U64
+    fn next(self: &mut Walker<'a>) -> Option<&'a U64>:
+        let items = (*self).items
+        if (*self).at >= items.len():
+            return None
+        let at = (*self).at
+        (*self).at = at + 1
+        return Some(&items[at])
+
+fn walk<'a>(items: &'a Vec<U64>) -> impl Iterator<Item = &'a U64>:
+    return Walker(items, 0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut items: Vec<U64> = Vec.new()
+    let _ = items.push_mut(&allocator, 4)
+    let _ = items.push_mut(&allocator, 5)
+    let mut total: U64 = 0
+    for x in walk(&items):
+        total += *x
+    console.print_int(total)
+    items.close()

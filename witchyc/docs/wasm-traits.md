@@ -466,8 +466,31 @@ Fixtures: `tests/fixtures/traits/contract*.wy`.
 with type parameters no source can name, one for each such parameter, so two `impl Before`
 parameters may be different types (`traits/impl-parameter.wy`). Like a type parameter without
 `Any`, it takes copied values, not owners (`impl-owner.refused.wy`); a function that takes an
-owner writes `<T: Any + Trait>`. It is written only as a parameter's type
-(`impl-elsewhere.refused.wy`); `-> impl Trait`, a result whose type is hidden, is not taken.
+owner writes `<T: Any + Trait>`. Local type annotations use a concrete type or a named
+type parameter.
+
+## `impl Trait` returns
+
+An opaque return exposes the traits in the signature. For example, callers of
+`fn countdown(start: U64) -> impl Iterator<Item = U64>` can use `for` or pass
+the result to a generic iterator consumer. The function body chooses one concrete
+type that implements the declared traits, with the specified associated types.
+Different declarations give distinct opaque types, even when both return the same
+concrete representation. A signature can declare several bounds with `+`.
+A directly recursive return can share the hidden type determined by a concrete
+base case anywhere in the body. A cycle that supplies no hidden representation
+is refused.
+
+The compiler selects the trait implementation at compile time. An owning return
+declares `Discard` when the hidden value requires cleanup. A borrowing return
+names the lifetimes its hidden value borrows at as bounds: `-> impl Read + 'a`,
+`-> impl Read + '_` (elided as any result is), or in a bound's binding
+(`-> impl Iterator<Item = &'a U64>`). As in Rust, every type parameter of the
+function is captured whether or not a bound names it, and a lifetime only where
+one does: a caller keeps the arguments at those lifetimes, and those whose types
+name a type parameter, lent while the result is in use, and each `return` is
+held to them (`traits/opaque-*.wy`). The hidden type is not `!Move`
+(`immovable/opaque-return.refused.wy`): the value a caller holds moves.
 
 ## Operators
 

@@ -1915,6 +1915,35 @@ impl Parser {
         self.lifetime_scope.truncate(outer_lifetimes);
         function
     }
+    /// `impl Trait + 'a`: the traits the hidden type implements, and the lifetimes it may
+    /// borrow at (`Type::Lifetime` among the bounds; `'_` an elided one).
+    fn opaque_result(&mut self) -> Result<Type, Diagnostic> {
+        let mut bounds = Vec::new();
+        loop {
+            if let Kind::Lifetime(name) = self.token().kind.clone() {
+                let at = self.take().span.clone();
+                self.used_lifetime(&name, &at)?;
+                if name.starts_with("'self") { return Err(Diagnostic::new("W0100", at, "an opaque return borrows at a lifetime of the function's (`impl Trait + 'a`)")); }
+                bounds.push(Type::Lifetime(name));
+                if !self.symbol("+") { break; }
+                continue;
+            }
+            let at = self.token().span.clone();
+            let trait_name = self.name()?;
+            self.type_use(&trait_name, at);
+            let arguments = if self.symbol("<") {
+                self.parameters(">", Self::bound_argument)?
+            } else {
+                Vec::new()
+            };
+            bounds.push(Type::Named(trait_name, arguments));
+            if !self.symbol("+") {
+                break;
+            }
+        }
+        Ok(Type::Named("#OpaqueResult".into(), bounds))
+    }
+
     fn function_inner(&mut self) -> Result<Function, Diagnostic> {
         let start = self.token().span.clone();
         let module = self.module();
@@ -1978,7 +2007,11 @@ impl Parser {
         self.scope_types = parameters.iter().map(|(n, t)| (n.clone(), Some(t.clone()), level)).collect();
         // A function may return a closure: `-> fn(U64) -> U64` (closure.rs `returned`).
         self.fn_types = true;
-        let result = if self.symbol("->") { self.ty() } else { Ok(Type::Unit) };
+        let result = if self.symbol("->") {
+            if self.keyword("impl") { self.opaque_result() } else { self.ty() }
+        } else {
+            Ok(Type::Unit)
+        };
         self.fn_types = false;
         let result = result?;
         // `-> T suspends`: this function may pause its task (docs/design-async.md).

@@ -7796,3 +7796,26 @@ reference variant. Rust accepts both.
   writing the number while the reference matched out of the sum is used. `witchyc` at
   cbe1a62f gives the same verdicts (W0401 for the three refusals). `deep` leaves
   `tests/well-formed.core`.
+
+## Opaque returns meet lifetimes (2026-12-11)
+
+`main`'s opaque returns (`-> impl Trait`) said what the hidden value borrows with `borrows from`,
+which the lifetimes work removed. They now say it as Rust does, with lifetimes:
+
+- **Decision:** a lifetime is a bound of the opaque type (`impl Read + 'a`, `'_` elided as
+  any result is), and one written in a bound's arguments or bindings (`impl Iterator<Item =
+  &'a U64>`) counts too. `lifetimes::read` reads the result as a record holding a `&'x ()` for
+  each such lifetime, each bound's arguments, and a value of each of the function's type
+  parameters: so the result has one position, the set those name. Each `return` is held to
+  it (`returned_sources`, as for any result), and a caller keeps the arguments at it lent.
+- **Decision:** every type parameter is captured, a lifetime only where named: Rust's rule
+  before the 2024 edition for lifetimes, and its rule in every edition for type parameters.
+  Capturing every lifetime would keep `scratch` lent in `opaque-borrowed.wy`, which `main`'s
+  fixture frees; `use<..>` to narrow is not needed while nothing is captured unasked.
+- **Decision:** the hidden type is not `!Move`: the caller's opaque value is an ordinary
+  record that moves, and a `!Move` value inside it would move with it.
+- **Rejected:** keeping `borrows from` for opaque returns alone (no deprecation; one way to
+  say what a result borrows).
+- **Left as found:** a hidden value that holds a `&mut` is refused where a trait method is
+  called on it ("a `&mut` reference, or a value that holds one, is not a type argument"), as a
+  type argument holding one is anywhere.

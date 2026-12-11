@@ -82,6 +82,7 @@ pub(super) struct Signature {
     requires: bool,
     pub(super) params: Vec<Ty>,
     pub(super) result: Ty,
+    opaque_bounds: Vec<String>,
     /// The file it was written in, and whether other files may call it.
     pub(super) module: u32,
     pub(super) public: bool,
@@ -424,6 +425,8 @@ struct Checker<'a> {
     result: Ty,
     /// The result type as written, for names a rewrite binds to a value about to be returned.
     written_result: a::Type,
+    inferred_opaque_result: Option<Ty>,
+    deferred_recursive_return: bool,
     nodes: usize,
     nesting: usize,
     addressed: BTreeSet<u32>,
@@ -652,6 +655,8 @@ const HINT_WORK: u32 = 1 << 21;
 /// whole: two expressions the checker wrote may share a span) with this expected type, the
 /// type, the steps it added to its counter and how far below its own `depth` it went.
 struct Hinted { expr: a::Expr, expected: Option<Ty>, result: Option<Ty>, steps: usize, reach: usize }
+const OPAQUE_RETURN_PENDING: &str = "this opaque return has not been resolved for callers";
+
 const HINT_WORK_MESSAGE: &str = "type inference work limit: this function's expressions take too many steps to type; give the parts of a long chain of operators names with `let`";
 /// Whether `statement` could change `counter`: assigns it (or through it), lends it uniquely,
 /// calls a method on it (unless `methods` is false: a slice's `len` changes nothing), or binds

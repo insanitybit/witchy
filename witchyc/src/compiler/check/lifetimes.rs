@@ -704,7 +704,10 @@ pub(super) fn read(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, 
     let _loan_time = crate::compiler::loan_time::span();
     let known = MEMO.with(|m| m.borrow().as_ref().and_then(|m| m.readings.get(&f.name).filter(|(at, _)| *at == f.span).map(|(_, r)| r.clone())));
     if let Some(reading) = known { return Ok(reading); }
-    let reading = std::rc::Rc::new(read_once(f, params, result, shapes, layouts)?);
+    let reading = match opaque_captures(f) {
+        Some(captures) => { let mut seen = f.clone(); seen.result = captures; std::rc::Rc::new(read_once(&seen, params, result, shapes, layouts, true)?) }
+        None => std::rc::Rc::new(read_once(f, params, result, shapes, layouts, false)?),
+    };
     MEMO.with(|m| if let Some(m) = m.borrow_mut().as_mut() { m.readings.insert(f.name.clone(), (f.span.clone(), reading.clone())); });
     Ok(reading)
 }
@@ -718,7 +721,30 @@ fn names_generic(t: &a::Type, generics: &[String]) -> bool {
         a::Type::Unit | a::Type::Lifetime(_) => false,
     }
 }
-fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types) -> Result<Reading> {
+/// An opaque result (`-> impl Trait<Item = &'b U64> + 'a`) read as what it may hold: a value
+/// that borrows at each lifetime its bounds name (`'a`, `'b`; `'_` elided as any result is), and a
+/// value of each of the function's type parameters, which the hidden type may hold whether or not
+/// a bound names them (Rust's rule: type parameters are captured, lifetimes only where named).
+fn opaque_captures(f: &a::Function) -> Option<a::Type> {
+    let a::Type::Named(marker, bounds) = &f.result else { return None };
+    if marker != "#OpaqueResult" { return None; }
+    let mut fields: Vec<(String, a::Type)> = Vec::new();
+    for bound in bounds {
+        let held = match bound {
+            a::Type::Lifetime(l) => a::Type::Borrow { mutable: false, inner: Box::new(a::Type::Unit), lifetime: Some(l.clone()) },
+            // A bound's arguments and bindings (`Iterator<Item = &'b U64>`), as a record holds them.
+            a::Type::Named(_, arguments) => a::Type::Record(arguments.iter().enumerate().map(|(k, t)| (format!("#{k}"), match t {
+                a::Type::Named(name, values) if name.starts_with('=') && values.len() == 1 => values[0].clone(),
+                t => t.clone(),
+            })).collect()),
+            t => t.clone(),
+        };
+        fields.push((format!("#{}", fields.len()), held));
+    }
+    for g in &f.generics { fields.push((format!("#{}", fields.len()), a::Type::Named(g.clone(), Vec::new()))); }
+    Some(a::Type::Record(fields))
+}
+fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types, opaque: bool) -> Result<Reading> {
     if let Some(a::Made::Step { lent }) = f.made {
         let position = if lent { vec![Lifetime::Own(0), Lifetime::Inner(0)] } else { vec![Lifetime::Inner(0)] };
         // A generator's record holds what it was given: a value of any of its type parameters
@@ -736,7 +762,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     // another: what each may carry is read (`kinds`).
     let ties = bound_ties(f, shapes);
     // The written tests come first: the walk of the result's type is the dearest.
-    if !f.required && ties.is_empty() && f.lifetimes.types.is_empty() && f.lifetimes.outlives.is_empty()
+    if !f.required && !opaque && ties.is_empty() && f.lifetimes.types.is_empty() && f.lifetimes.outlives.is_empty()
         && !f.parameters.iter().any(|(_, t)| t.names_lifetime() || (!f.bounds.iter().all(Vec::is_empty) && names_generic(t, &f.generics))
             || shapes.has_invariant(t, Var::Co, &f.generics, &|_| false, 0))
         && !layouts.lends(result) && !layouts.mentions_lending_parameter(result) {

@@ -12,7 +12,7 @@ impl Checker<'_> {
         args: &[a::Expr],
         expected: Option<Ty>,
     ) -> Result<(Ty, Value)> {
-        let sig = self
+        let mut sig = self
             .signatures
             .get(&self.function_named(name))
             .ok_or_else(|| self.unknown_function(name, name_span))?
@@ -40,6 +40,15 @@ impl Checker<'_> {
         if sig.sealed && !self.reach.same_package(self.module, sig.module) {
             let shown = name.split('@').next().unwrap_or(name);
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{shown}` is offered only to the files of its own package (`pub sealed fn`){}: no other file calls it", if self.reach.standard(sig.module) { ", the standard library" } else { "" })));
+        }
+        if !sig.opaque_bounds.is_empty() && sig.result == Ty::Unit {
+            if sig.definition == self.definition && let Some(hidden) = self.inferred_opaque_result {
+                // A recursive call inside a defining body can use the representation
+                // established by an earlier return in that body.
+                sig.result = hidden;
+            } else {
+                return Err(Diagnostic::new("W0401", name_span.clone(), OPAQUE_RETURN_PENDING));
+            }
         }
         if args.len() != sig.params.len() {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("call argument count mismatch: `{name}` takes {}, and {} {} given", sig.params.len(), args.len(), if args.len() == 1 { "is" } else { "are" })));

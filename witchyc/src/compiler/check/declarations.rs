@@ -79,6 +79,7 @@ pub(super) fn declarations(
         }
         layouts.grantable.insert(name.clone());
     }
+    let mut opaque_traits = None;
     let mut signatures = BTreeMap::new();
     let mut main = None;
     let mut secret_slots = Vec::new();
@@ -136,7 +137,58 @@ pub(super) fn declarations(
             if super::static_bound(bounds){layouts.declare_static(definition,i as u32);}
             if bounds.iter().any(|b|b=="?Move"){layouts.declare_unmoved(definition,i as u32);}
         }
-        let result = layouts.ty_in(&f.result,definition,&f.generics)?;
+        let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
+            let traits = opaque_traits.get_or_insert_with(|| {
+                program.declarations.iter().filter_map(|declaration| match declaration {
+                    a::Declaration::Function(function) if function.required =>
+                        function.name.split_once('.').map(|(trait_name, _)| trait_name),
+                    _ => None,
+                }).chain(program.implements.iter().map(|implementation| implementation.trait_name.as_str()))
+                    .collect::<BTreeSet<_>>()
+            });
+            let mut seen = BTreeSet::new();
+            // `+ 'a`: a lifetime the hidden value may borrow at (check/lifetimes.rs `read`).
+            let traits_named: Vec<&a::Type> = bounds.iter().filter(|bound| !matches!(bound, a::Type::Lifetime(_))).collect();
+            if traits_named.is_empty() { return Err(error("an opaque return names a trait its hidden type implements (`impl Trait + 'a`)")); }
+            for bound in traits_named.iter().copied() {
+                let a::Type::Named(name, arguments) = bound else {
+                    return Err(error("an opaque return bound names a trait"));
+                };
+                if !traits.contains(name.as_str()) {
+                    let shown = name.split('@').next().unwrap_or(name);
+                    return Err(error(format!("opaque return bound `{shown}` must name a declared trait")));
+                }
+                if !seen.insert(bound.render()) {
+                    return Err(error(format!("duplicate opaque return bound `{}`", bound.render())));
+                }
+                let mut associated = BTreeSet::new();
+                for argument in arguments {
+                    let ty = match argument {
+                        a::Type::Named(name, values) if name.starts_with('=') && values.len() == 1 => {
+                            if !associated.insert(name) {
+                                return Err(error(format!("duplicate binding for associated type `{}`", &name[1..])));
+                            }
+                            &values[0]
+                        }
+                        _ => argument,
+                    };
+                    layouts.ty_in(ty, definition, &f.generics)?;
+                }
+            }
+            if f.required || f.name == "main" {
+                return Err(error("this declaration cannot define an opaque return type"));
+            }
+            traits_named.iter().map(|bound| bound.render()).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let result = if opaque_bounds.is_empty() {
+            layouts.ty_in(&f.result, definition, &f.generics)?
+        } else {
+            // Only used while checking the hidden return expressions. Calls to this
+            // signature remain unavailable until its opaque result is resolved.
+            Ty::Unit
+        };
         let params = if f.name == "main" {
             if result != Ty::Unit {
                 if !layouts.result_sum(result).is_some_and(|sum| sum.arms == [Ty::Unit, Ty::U64]) {
@@ -294,6 +346,7 @@ pub(super) fn declarations(
                     requires: !f.requires.is_empty(),
                     params,
                     result,
+                    opaque_bounds,
                     module: f.module,
                     public: f.public,
                     sealed: f.sealed,

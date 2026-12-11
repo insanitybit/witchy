@@ -1,0 +1,20 @@
+// Refused: an opaque return's value moves, so its hidden type is not `!Move`.
+import console
+
+trait Step:
+    fn get(self: &Self) -> U64
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+impl Step for Node:
+    fn get(self: &Node) -> U64:
+        return self.mark
+
+fn make() -> impl Step:
+    return Node(41)
+
+fn main(console: Console<Write>):
+    let n = make()
+    console.print_int(n.get())

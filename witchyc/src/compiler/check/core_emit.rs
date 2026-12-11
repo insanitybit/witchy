@@ -508,6 +508,9 @@ impl<'p> Emitter<'p> {
         // aside (LIFETIMES-DESIGN §4.5).
         let skip = usize::from(f.made == Some(a::Made::Call) && f.parameters.first().is_some_and(|(n, _)| n == "self"));
         if matches!(f.made, Some(a::Made::Step { .. })) { return out("generator step", f.name.clone()); }
+        // `-> impl Trait + 'a`: the core has no type whose lifetimes are a set the hidden type's
+        // own do not show.
+        if matches!(&f.result, a::Type::Named(marker, _) if marker == "#OpaqueResult") { return out("opaque return", f.name.clone()); }
         for n in own.iter().skip(skip).flatten() { if n != "static" && !distinct.contains(n) { distinct.push(n.clone()); } }
         let receiver = f.parameters.first().filter(|(n, _)| n == "self" && skip == 0).and_then(|_| own.first()).and_then(|n| n.first()).cloned();
         let elide = if distinct.len() == 1 { Some(distinct[0].clone()) } else { receiver };

@@ -1,0 +1,23 @@
+// Refused: the result of `view` borrows `input` (`+ 'a`), so `input` is not changed while
+// the result is in use.
+import console
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type View<'a>:
+    number: &'a U64
+
+impl<'a> Read for View<'a>:
+    fn read(self: &View<'a>) -> U64:
+        let number = self.number
+        return *number
+
+fn view<'a>(input: &'a U64) -> impl Read + 'a:
+    return View(input)
+
+fn main(console: Console<Write>):
+    let mut input: U64 = 41
+    let borrowed = view(&input)
+    input = 3
+    console.print_int(borrowed.read())

@@ -401,6 +401,33 @@ impl Checker<'_> {
         let literal = matches!(receiver.kind, a::Expression::Integer(_)).then_some(Ty::Unsigned(Scalar::U64));
         let Some(ty) = self.hint(receiver).or_else(|| self.infer_hint(receiver, None, 0, &mut 0).ok().flatten()).or(literal) else { return Ok(None) };
         let (owner, lent) = match ty { Ty::Borrow { pointee, .. } => (pointee.ty(), true), owner => (owner, false) };
+        if let Some((declaration, _, _)) = self.layouts.opaque_return_parts(owner) {
+            let defining = self.signatures.values().find(|signature| signature.definition == declaration)
+                .expect("opaque type has a defining signature");
+            let functions = defining.opaque_bounds.iter().map(|bound| {
+                crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)
+            }).filter(|name| self.signatures.contains_key(name)).collect::<BTreeSet<_>>();
+            let mut functions = functions.into_iter();
+            let Some(function) = functions.next() else {
+                return Err(Diagnostic::new("W0401", callee.span.clone(),
+                    format!("no declared bound of this opaque return has a method `{method}`")));
+            };
+            if functions.next().is_some() {
+                return Err(Diagnostic::new("W0401", callee.span.clone(),
+                    format!("multiple declared bounds of this opaque return have a method `{method}`")));
+            }
+            let signature = &self.signatures[&function];
+            let span = receiver.span.clone();
+            let argument = match signature.params.first() {
+                Some(Ty::Borrow { mutable, .. }) if !lent => a::Expr {
+                    kind: a::Expression::Unary(if *mutable { "&mut" } else { "&" }, receiver.clone()),
+                    span,
+                },
+                Some(_) => (**receiver).clone(),
+                None => return Err(error("this opaque trait method needs a receiver")),
+            };
+            return Ok(Some(call(function, Some(argument))));
+        }
         let function = match owner {
             // A value of a type parameter has the methods of the traits the parameter is bound by.
             Ty::Param { owner: declared, index } if declared == self.definition => {

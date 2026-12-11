@@ -1,0 +1,26 @@
+// An opaque return that borrows: `+ 'a` names the lifetime its hidden value borrows at, so
+// `scratch`, which it does not name, is free while the result is in use.
+import console
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type View<'a>:
+    number: &'a U64
+
+impl<'a> Read for View<'a>:
+    fn read(self: &View<'a>) -> U64:
+        let number = self.number
+        return *number
+
+fn view<'a>(input: &'a U64, scratch: &U64) -> impl Read + 'a:
+    return View(input)
+
+fn main(console: Console<Write>):
+    let mut input: U64 = 41
+    let mut scratch: U64 = 0
+    let borrowed = view(&input, &scratch)
+    scratch = 1
+    console.print_int(borrowed.read() + scratch)
+    input = 3
+    console.print_int(input)

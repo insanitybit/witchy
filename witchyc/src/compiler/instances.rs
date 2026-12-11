@@ -182,6 +182,7 @@ impl Builder {
                 // A reference given as a type argument here, or a call written in code that is not generic.
                 let gave=args.is_empty()||call.substitutions.iter().any(|t|matches!(t,Ty::Borrow{..})||(matches!(t,Ty::Sum(_))&&self.types.concrete(*t)&&self.types.lends(*t)));
                 call.substitutions=call.substitutions.into_iter().map(|t|self.types.substitute(t,owner,args)).collect::<Result<_>>()?;
+                let mut opaque_result = None;
                 if self.functions[call.definition.0 as usize].required {
                     // A trait method: `Self` and the trait's arguments are known now, so the call is
                     // to the method of the impl they name, with that impl's own parameters: the
@@ -192,7 +193,58 @@ impl Builder {
                     let arguments=call.substitutions.get(1..1+inputs).ok_or_else(||error("a trait method was called with too few type arguments"))?;
                     let Some((found,given))=self.impls.select(&mut self.types,&trait_name,this,arguments,None,0)? else { return Err(error("a trait method was called on a type with no implementation")) };
                     let implementation=*self.by_name.get(&found.method(&method)).ok_or_else(||error("a trait method was called on a type with no implementation"))?;
+                    if self.types.opaque_return_parts(this).is_some() {
+                        let defining = &self.functions[implementation.0 as usize];
+                        let parameters = defining.params.iter().map(|ty| {
+                            self.types.substitute(*ty, implementation, &given)
+                        }).collect::<Result<Vec<_>>>()?;
+                        let result = self.types.substitute(defining.result, implementation, &given)?;
+                        if parameters.len() != call.args.len() {
+                            return Err(error("opaque trait dispatch argument count mismatch"));
+                        }
+                        if call.result != result {
+                            if !self.types.same_opaque_representation(call.result, result, this) {
+                                return Err(error("opaque trait dispatch cannot adapt this result type"));
+                            }
+                            opaque_result = Some(call.result);
+                            call.result = result;
+                        }
+                        for (operand, parameter) in call.args.iter_mut().zip(parameters) {
+                            if operand.ty == parameter { continue; }
+                            if !self.types.same_opaque_representation(operand.ty, parameter, this) {
+                                return Err(error("opaque trait dispatch argument type mismatch"));
+                            }
+                            if matches!(operand.kind, Value::Address(_)) {
+                                // An address also records which typed place the pointer refers to.
+                                // Preserve that projection when stripping an outer wrapper.
+                                if let Ok(projected) = self.opaque_argument(operand.clone(), parameter) {
+                                    *operand = projected;
+                                    continue;
+                                }
+                            }
+                            let public = std::mem::replace(operand, Expr { ty: Ty::Unit, kind: Value::Unit });
+                            *operand = Expr { ty: parameter, kind: Value::Widen(Box::new(public)) };
+                        }
+                    }
                     call.substitutions=given;call.definition=implementation;call.contract_site=None;
+                } else if let Some((declaration, _, _)) =
+                    self.types.opaque_return_parts(self.functions[call.definition.0 as usize].result)
+                    && declaration == owner
+                {
+                    // During checking a recursive call may have read the hidden return
+                    // directly. The emitted call follows the same ABI as external callers.
+                    let published = self.types.substitute(
+                        self.functions[call.definition.0 as usize].result,
+                        call.definition,
+                        &call.substitutions,
+                    )?;
+                    if published != call.result {
+                        if !self.types.same_opaque_representation(published, call.result, published) {
+                            return Err(error("recursive opaque return representation mismatch"));
+                        }
+                        opaque_result = Some(call.result);
+                        call.result = published;
+                    }
                 }
                 // A body that cannot be made for these type arguments is refused at the call that gave
                 // them; any other refusal of an instance (one a `nosuspend` parameter refuses, a
@@ -206,6 +258,12 @@ impl Builder {
                 self.expand(instance).map_err(placed)?;
                 // A type this instance made that no value may have, at the call written in code that is not generic.
                 if args.is_empty(){self.types.made_at(&(call.at.0 as usize..call.at.1 as usize))?;}
+                if let Some(ty) = opaque_result {
+                    // The wrapper has the same carriers and storage as its sole field,
+                    // so the logical type changes while the emitted value passes through.
+                    let value = Expr { ty: call.result, kind: Value::Call(call) };
+                    return Ok(Expr { ty, kind: Value::Widen(Box::new(value)) });
+                }
                 Value::Call(call)
             },
             Value::TryAlloc{allocator,capacity,type_id}=>Value::TryAlloc{allocator:Box::new(self.expr(*allocator,owner,args)?),capacity:Box::new(self.expr(*capacity,owner,args)?),type_id:self.buffer(type_id-1,owner,args)?+1},
@@ -216,6 +274,34 @@ impl Builder {
             leaf @ (Value::StaticStr(_)|Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_))=>leaf,
         };Ok(e)
     }
+    fn opaque_argument(&self, mut value: Expr, expected: Ty) -> Result<Expr> {
+        while value.ty != expected {
+            match value.ty {
+                Ty::Borrow { mutable, pointee } => {
+                    let Some((_, _, hidden)) = self.types.opaque_return_parts(pointee.ty()) else {
+                        return Err(error("opaque trait dispatch argument type mismatch"));
+                    };
+                    let pointee = Pointee::from_ty(hidden)
+                        .ok_or_else(|| error("opaque trait dispatch cannot borrow the hidden value"))?;
+                    value.ty = Ty::Borrow { mutable, pointee };
+                    // The sole field is at offset zero. For address expressions preserve the
+                    // projection as well, so the backend sees the exact addressed place.
+                    if let Value::Address(place) = &mut value.kind {
+                        place.projections.push(Projection::Field { ordinal: 0 });
+                        place.ty = hidden;
+                    }
+                }
+                other => {
+                    let Some((_, _, hidden)) = self.types.opaque_return_parts(other) else {
+                        return Err(error("opaque trait dispatch argument type mismatch"));
+                    };
+                    value = Expr { ty: hidden, kind: Value::Project(Box::new(value), 0) };
+                }
+            }
+        }
+        Ok(value)
+    }
+
     fn block(&mut self,body:Vec<Stmt>,owner:FunctionId,args:&[Ty])->Result<Vec<Stmt>>{body.into_iter().map(|s|Ok(match s{
         Stmt::Set(id,e)=>Stmt::Set(id,self.expr(e,owner,args)?),Stmt::StorePlace(p,op,e)=>Stmt::StorePlace(self.place(p,owner,args)?,op,self.expr(e,owner,args)?),
         Stmt::Eval(e)=>Stmt::Eval(self.expr(e,owner,args)?),Stmt::Return(e,x,at)=>Stmt::Return(self.expr(e,owner,args)?,x,at),

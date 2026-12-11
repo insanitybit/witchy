@@ -539,18 +539,22 @@ any other refusal counts as a loan refusal, so a new kind shows up as a disagree
 Disagreements and emit errors fail the run unless `compare-allowlist.txt` lists them with
 a reason; an entry that no longer happens fails it too.
 
-On the fixtures (2026-12-11): 3260 programs and 14492 functions of their own (the standard
-library's, which most import by path, are left out), of which 6337 are inside the model
-(43.7%): 6151 agree-accept, 177 agree-refuse, 9 allowed disagreements, no emit errors, and
-654 the compiler never reached (it stopped at an earlier refusal). The largest reasons
-outside are a record field holding a record (1736), a method the emitter does not resolve
-(922, mostly trait methods on a type parameter), a destructuring `let` of fields the core
-does not copy (627), callees without a signature (331), compiler operations (`memory.*`,
-324), brands (318), generic callees whose instance cannot be written (315), function type
-bounds (302) and arrays with their indexing (555). On the review probes of stages B1 to S2
-(2281 programs, 15736 functions) 9478 are inside (60.2%).
+On the fixtures (2026-12-11, after the ownership branches and `main` were merged): 3497
+programs and 15576 functions of their own (the standard library's, which most import by path,
+are left out), of which 6597 are inside the model (42.4%): 6406 agree-accept, 181
+agree-refuse, 10 allowed disagreements, no emit errors, and 696 the compiler never reached (it
+stopped at an earlier refusal). The largest reasons outside are a record field holding a
+record (1944), a method the emitter does not resolve (926, mostly trait methods on a type
+parameter), a destructuring `let` of fields the core does not copy (741), brands (374),
+callees without a signature (366), compiler operations (`memory.*`, 345), generic callees whose
+instance cannot be written (319), function type bounds (312) and arrays with their indexing
+(578). A field naming `'self.F` is outside (`field borrowing its own record`), and so is a
+function whose result is opaque (`opaque return`: the core has no type whose lifetimes are a
+set its hidden type's do not show). A refusal of a `!Move` value's move or disposal, or of a
+`pub sealed fn` called from outside its package, is not about loans. On the review probes of
+stages B1 to S2 (2281 programs, 15736 functions) 9478 were inside (60.2%).
 
-The nine allowed disagreements on the fixtures are of three kinds:
+The ten allowed disagreements on the fixtures are of four kinds:
 
 - The model is stricter where the compiler joins loans at one invariant lifetime: two
   places passed `&mut` to one `'a` each take what the other borrows in the compiler
@@ -560,10 +564,14 @@ The nine allowed disagreements on the fixtures are of three kinds:
   loan on its own site, so `&(*p).x` is not "only what the place already borrows" when it
   is written through `&mut` (`while-condition-loan-unnamed.refused.wy`'s `addp`, which the
   compiler accepts and refuses `main` for). Passing `p` itself is accepted.
+- The model is stricter at an invariant result position, and about `&'a mut W<'a>`: it wants
+  `Err(1)` at `Result<&'p mut Peek<'a>, U64>` to borrow exactly `'a`
+  (`sum-reference-to-view.wy`'s `pick`), and, as Rust, keeps `w` lent for all of `'a` after
+  `mid(H(&mut w), ..)` (`by-value-forwarded.refused.wy`'s `main`); the compiler ends that loan
+  at the call, as a `&mut` is never stored after its record is built.
 - The compiler is stricter, by rules each pinned by its own fixture: no per-branch
-  liveness, a `&mut` local lending its view and the view's loans as one, the stage 3 join
-  rule for writes through `&mut`, a returned sum held to every variant, and no reassigned
-  references.
+  liveness, a `&mut` local lending its view and the view's loans as one, a returned sum held
+  to every variant, and no reassigned references.
 
 The probes add one more kind, model stricter: a shared result position is covariant in the
 compiler and not checked in the callee (`fn widen<'r, 'b, 'c>(x: &'r Slot1<&'c U64>, y: &'b

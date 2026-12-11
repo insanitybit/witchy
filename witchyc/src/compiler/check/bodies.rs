@@ -56,7 +56,7 @@ fn check_bodies(
     required: &mut BTreeSet<String>,
     target: crate::parser::Target,
 ) -> Result<Program> {
-    let CheckedDeclarations { mut layouts, signatures, main, secret_slots } = declarations(program, at, target)?;
+    let CheckedDeclarations { mut layouts, mut signatures, main, secret_slots } = declarations(program, at, target)?;
     let main = match main { Some(main) => main, None => return Err(error(missing_main(program))) };
     let reach = Reach::of(program);
     // A type or trait named where only one can be: declared in the naming file, or offered by a
@@ -225,10 +225,11 @@ fn check_bodies(
         signatures.get(key).and_then(|s| s.params.first()).copied().ok_or_else(|| error("missing checked test reporter"))
     }).transpose()?;
     LATER.with(|later| later.borrow_mut().clear());
+    let has_opaque_returns = signatures.values().any(|signature| !signature.opaque_bounds.is_empty());
     // Checking only deferred generators' bodies (check/generators.rs): no other body, and no
     // checkpoint of a check that is not whole.
     let collecting = super::generators::collecting();
-    let checkpoint = (crate::compiler::compiler_session::active() && !collecting)
+    let checkpoint = (!has_opaque_returns && crate::compiler::compiler_session::active() && !collecting)
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
         })).flatten();
@@ -270,7 +271,21 @@ fn check_bodies(
         });
     }
     let mut pending = None;
-    for (slot, declaration) in program.declarations.iter().enumerate().skip(start) {
+    let opaque_declaration = |declaration: &a::Declaration| {
+        matches!(declaration, a::Declaration::Function(function)
+            if matches!(&function.result, a::Type::Named(marker, _) if marker == "#OpaqueResult"))
+    };
+    let declarations = || program.declarations.iter().enumerate().skip(start);
+    let mut opaque_first = std::collections::VecDeque::new();
+    if has_opaque_returns {
+        opaque_first.extend(declarations().filter(|(_, declaration)| opaque_declaration(declaration)));
+    }
+    let mut ordinary = declarations().filter(|(_, declaration)| {
+        !has_opaque_returns || !opaque_declaration(declaration)
+    });
+    let mut deferred = 0;
+    let mut recursive_seeds = BTreeMap::new();
+    while let Some((slot, declaration)) = opaque_first.pop_front().or_else(|| ordinary.next()) {
         if start == 0 && first.is_none() && required.is_empty()
             && checkpoint == Some(slot) && slot > 0 {
             pending = Some(BodyCheckpoint {
@@ -289,6 +304,11 @@ fn check_bodies(
         // One function at a time: a refusal is kept and the rest are still checked, so one
         // build reports a refusal in each function that has one (`LATER`).
         let needs_contract=std::cell::Cell::new(false);
+        let mut resolved_opaque = None;
+        let mut recursive_seed = None;
+        let seed = recursive_seeds.remove(&slot);
+        let effects_before = effects.len();
+        let opaque_assertions = opaque_declaration(declaration).then(|| assertion_sites.clone());
         let mut one = || -> Result<()> {
             let sig = &signatures[&f.name];
             let assertion_result = program.test_members.contains(&f.module).then_some(required_result).flatten();
@@ -351,8 +371,10 @@ fn check_bodies(
                 overwrites: BTreeSet::new(),
                 guarded: crate::compiler::guarded::counters(&f.body),
                 open_numbers: false,
-                result: sig.result,
+                result: seed.unwrap_or(sig.result),
                 written_result: f.result.clone(),
+                inferred_opaque_result: seed,
+                deferred_recursive_return: false,
                 nodes: 0,
                 at: 0..0,
                 nesting: 0,
@@ -583,7 +605,7 @@ fn check_bodies(
             let mut source_body = f.body.clone();
             checker.labels(&mut source_body,&mut assertion_sites,&f.name)?;
             deref_lets(&mut source_body);
-            if sig.result != Ty::Unit { source_body = tail(source_body); }
+            if sig.result != Ty::Unit || !sig.opaque_bounds.is_empty() { source_body = tail(source_body); }
             // Each parameter's scope is the body: an owner taken by value and still held
             // where the function ends is disposed of there.
             let taken: Vec<String> = f.parameters.iter().map(|parameter| parameter.0.clone()).collect();
@@ -598,8 +620,59 @@ fn check_bodies(
             if checker.hint_work > HINT_WORK { return Err(Diagnostic::new("W0401", f.span.clone(), HINT_WORK_MESSAGE)); }
             let (mut body, returns) = checked?;
             checker.layouts.made_at(&checker.at)?;
-            if sig.result != Ty::Unit && !returns {
+            if (sig.result != Ty::Unit || !sig.opaque_bounds.is_empty()) && !returns {
                 return Err(error(format!("function can fall through without a return: the end of `{}` can be reached, and it returns a value", f.name.split('@').next().unwrap_or(&f.name))));
+            }
+            if !sig.opaque_bounds.is_empty() {
+                let hidden = checker.inferred_opaque_result
+                    .ok_or_else(|| error("an opaque return needs a return expression to determine its hidden type"))?;
+                if checker.deferred_recursive_return {
+                    recursive_seed = Some(hidden);
+                    return Ok(());
+                }
+                let mut public_bounds = Vec::new();
+                for bound in &sig.opaque_bounds {
+                    let (name, inputs, outputs) = crate::parser::parse_bound(bound)?;
+                    let inputs = inputs.iter().map(|ty| checker.layouts.ty_in(ty, sig.definition, &sig.generics))
+                        .collect::<Result<Vec<_>>>()?;
+                    checker.satisfies(hidden, &name, &inputs)?;
+                    let mut checked_outputs = Vec::new();
+                    for (output, written) in outputs {
+                        let expected = checker.layouts.ty_in(&written, sig.definition, &sig.generics)?;
+                        let actual = checker.project(hidden, &name, &inputs, &output)?;
+                        if expected != actual {
+                            return Err(error(crate::compiler::impls::bound_mismatch(
+                                checker.layouts, hidden, &output, actual, expected,
+                            )));
+                        }
+                        checked_outputs.push((output, expected));
+                    }
+                    public_bounds.push(crate::compiler::semantic_types::OpaqueBound { name, inputs, outputs: checked_outputs });
+                }
+                if checker.layouts.authority_in(hidden, 0) {
+                    return Err(error("an opaque return cannot hide capability authority"));
+                }
+                // Its caller holds a value of a type that moves: a `!Move` value is made in the
+                // place it stays in, and the hidden type would let it be moved there.
+                if checker.layouts.immovable_type(hidden) {
+                    let shown = checker.layouts.type_name(hidden).unwrap_or_default();
+                    return Err(error(format!("`{shown}` is `!Move`, and an opaque return's value moves as any value does: return the `{shown}` by its own type, built in the caller's place, or behind a `Box`")));
+                }
+                // What the hidden value borrows was held to the lifetimes the opaque type
+                // captures (`impl Trait + 'a`) at each `return` (`returned_sources`).
+                let properties = checker.layouts.properties(hidden);
+                if !properties.copy && !properties.implicit_discard
+                    && !public_bounds.iter().any(|bound| bound.name == "Discard" && bound.inputs.is_empty())
+                {
+                    return Err(error("an owning opaque return must expose its cleanup with a `Discard` bound"));
+                }
+                let arguments = sig.generics.iter().enumerate().map(|(index, _)| Ty::Param {
+                    owner: sig.definition, index: index as u32,
+                }).collect();
+                checker.layouts.declare_opaque_traits(sig.definition, public_bounds);
+                let opaque = checker.layouts.opaque_return(sig.definition, arguments, hidden);
+                wrap_opaque_returns(&mut body, opaque);
+                resolved_opaque = Some(opaque);
             }
             let expired = checker.expire_visible()?;
             if !expired.is_empty() { body.push(Stmt::Expire(expired)); }
@@ -614,7 +687,7 @@ fn check_bodies(
                 name: f.name.clone(),
                 checked_nodes: checker.nodes,
                 params: sig.params.clone(),
-                result: sig.result,
+                result: resolved_opaque.unwrap_or(sig.result),
                 locals: checker.locals,
                 local_names: checker.local_names,
                 body,
@@ -642,6 +715,31 @@ fn check_bodies(
             std::panic::set_hook(hook);
             match caught { Ok(outcome) => outcome, Err(_) => break }
         };
+        if let Some(hidden) = recursive_seed {
+            effects.truncate(effects_before);
+            assertion_sites = opaque_assertions.expect("opaque body checkpoint");
+            recursive_seeds.insert(slot, hidden);
+            opaque_first.push_front((slot, declaration));
+            continue;
+        }
+        if let Err(refusal) = &outcome
+            && refusal.message == OPAQUE_RETURN_PENDING
+            && let Some(assertions) = opaque_assertions
+        {
+            if deferred >= opaque_first.len() {
+                return Err(Diagnostic::new("W0401", refusal.span.clone(),
+                    "cannot resolve this opaque return: its hidden type depends on an unresolved opaque return"));
+            }
+            effects.truncate(effects_before);
+            assertion_sites = assertions;
+            opaque_first.push_back((slot, declaration));
+            deferred += 1;
+            continue;
+        }
+        deferred = 0;
+        if outcome.is_ok() && let Some(opaque) = resolved_opaque {
+            signatures.get_mut(&f.name).expect("checked signature").result = opaque;
+        }
         if let Some((started, (loans, spans))) = timing {
             let (now, counted) = crate::compiler::loan_time::spent();
             crate::compiler::loan_time::function(&f.name, (now - loans, counted - spans), started.elapsed().as_nanos() as u64);
@@ -667,6 +765,11 @@ fn check_bodies(
     }
     *at = None;
     if let Some(first) = first { return Err(first); }
+    if has_opaque_returns {
+        let mut checked = functions.into_iter().zip(effects).collect::<Vec<_>>();
+        checked.sort_by_key(|(function, _)| function.definition.0);
+        (functions, effects) = checked.into_iter().unzip();
+    }
     for (&id,span) in &program.proof_views {
         crate::compiler::scalar_vc::view_projection(&functions,id).map_err(|mut e|{e.span=span.clone();e})?;
     }
@@ -727,4 +830,26 @@ fn immovable_return(body: &[a::Statement], record: &str) -> Option<std::ops::Ran
         if found.is_some() { return found; }
     }
     None
+}
+
+fn wrap_opaque_returns(body: &mut [Stmt], opaque: Ty) {
+    for statement in body {
+        match statement {
+            Stmt::Return(value, ..) => {
+                let hidden = std::mem::replace(value, Expr { ty: Ty::Unit, kind: Value::Unit });
+                *value = Expr { ty: opaque, kind: Value::Aggregate(vec![hidden]) };
+            }
+            Stmt::If(_, yes, no) => {
+                wrap_opaque_returns(yes, opaque);
+                wrap_opaque_returns(no, opaque);
+            }
+            Stmt::While(_, body, _) => wrap_opaque_returns(body, opaque),
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    wrap_opaque_returns(&mut arm.body, opaque);
+                }
+            }
+            _ => {}
+        }
+    }
 }

@@ -102,6 +102,10 @@ impl Impls {
     /// None: the type has none. A refusal: the impl that is for this type and these arguments
     /// asks, in a bound, for an associated type the type's arguments do not have.
     pub fn select(&self, types: &mut Types, trait_name: &str, ty: Ty, arguments: &[Ty], own: Option<&Own>, depth: u32) -> Result<Option<(&Impl, Vec<Ty>)>> {
+        if types.opaque_return_parts(ty).is_some() && types.opaque_bound(ty, trait_name, arguments)?.is_none() {
+            return Ok(None);
+        }
+        let Some(ty) = types.opaque_trait_representation(ty, trait_name) else { return Ok(None) };
         let Some(of_trait) = self.by_trait.get(trait_name) else { return Ok(None) };
         if let Some(owner) = types.impl_owner(ty).map(std::borrow::Cow::into_owned) && let Some(candidates) = of_trait.get(owner.as_str()) {
             let given = types.impl_arguments(ty);
@@ -161,6 +165,12 @@ impl Impls {
             let found = own.filter(|own| own.definition == owner).and_then(|own| own.projections.iter()
                 .find(|p| p.parameter == index && p.trait_name == trait_name && p.name == name && p.arguments == arguments));
             return found.map(|p| p.ty).ok_or_else(|| error(format!("this type parameter is not bound by `{shown}`, so it has no `{name}`: bound it, `T: {shown}`")));
+        }
+        if types.opaque_return_parts(ty).is_some() {
+            return types.opaque_bound(ty, trait_name, arguments)?
+                .and_then(|bound| bound.outputs.into_iter().find(|(output, _)| output == name))
+                .map(|(_, ty)| ty)
+                .ok_or_else(|| error(format!("the opaque return does not bind associated type `{shown}.{name}`")));
         }
         let Some((found, given)) = self.select(types, trait_name, ty, arguments, own, depth)? else {
             let written = types.type_name(ty).unwrap_or_else(|_| "this type".into());

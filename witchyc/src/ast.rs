@@ -73,6 +73,8 @@ impl Type {
             Type::Unit => "()".into(),
             Type::Named(name, arguments) if matches!(name.as_str(), "*const" | "*mut") && arguments.len() == 1 =>
                 format!("{name} {}", arguments[0].render()),
+            Type::Named(name, bounds) if name == "#OpaqueResult" =>
+                format!("impl {}", bounds.iter().map(Type::render).collect::<Vec<_>>().join(" + ")),
             // An associated type a bound binds: `Seq<Item = U64>`.
             Type::Named(name, arguments) if name.starts_with('=') && arguments.len() == 1 => format!("{} = {}", &name[1..], arguments[0].render()),
             Type::Named(name, arguments) if arguments.is_empty() => name.clone(),

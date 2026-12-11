@@ -1,0 +1,20 @@
+import console
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type Number:
+    value: U64
+
+impl Read for Number:
+    fn read(self: &Number) -> U64:
+        return self.value
+
+fn make(n: U64) -> impl Read:
+    if n != 0:
+        return make(n - 1)
+    return Number(42)
+
+fn main(console: Console<Write>):
+    let answer = make(3)
+    console.print_int(answer.read())
