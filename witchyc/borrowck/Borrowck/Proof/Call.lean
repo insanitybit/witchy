@@ -14,9 +14,9 @@ variable {env : Env} {fr : Frame} {ext : Ext}
 
 /-! Moving a value between two views of the same memory. -/
 
-theorem LVOK_rewit {env2 : Env} {fr2 : Frame} {ext2 : Ext} {lo tk S1 S2}
+theorem LVOK_rewit {env2 : Env} {fr2 : Frame} {ext2 : Ext} {m S1 S2}
     (h : ∀ lt L k a pt, L ∈ S1 lt → Wit env fr ext L k a pt → ∃ L' ∈ S2 lt, Wit env2 fr2 ext2 L' k a pt)
-    {t v} (hv : LVOK env fr ext lo tk S1 t v) : LVOK env2 fr2 ext2 lo tk S2 t v := by
+    {t v} (hv : LVOK env fr ext m S1 t v) : LVOK env2 fr2 ext2 m S2 t v := by
   cases t with
   | base b => exact hv
   | ref k lt pt =>
@@ -24,9 +24,9 @@ theorem LVOK_rewit {env2 : Env} {fr2 : Frame} {ext2 : Ext} {lo tk S1 S2}
     obtain ⟨L', hL', hw'⟩ := h lt L k a pt hn hw
     exact ⟨a, l, r, h1, h2, h3, h4, h5, h6, L', hL', hw'⟩
 
-theorem ValOK_rewit {env2 : Env} {fr2 : Frame} {ext2 : Ext} {lo tk S1 S2} (hadts : env.adts = env2.adts)
+theorem ValOK_rewit {env2 : Env} {fr2 : Frame} {ext2 : Ext} {m S1 S2} (hadts : env.adts = env2.adts)
     (h : ∀ lt L k a pt, L ∈ S1 lt → Wit env fr ext L k a pt → ∃ L' ∈ S2 lt, Wit env2 fr2 ext2 L' k a pt)
-    {t v} (hv : ValOK env fr ext lo tk S1 t v) : ValOK env2 fr2 ext2 lo tk S2 t v := by
+    {t v} (hv : ValOK env fr ext m S1 t v) : ValOK env2 fr2 ext2 m S2 t v := by
   cases t with
   | leaf t =>
     obtain ⟨lv, h1, h2⟩ := hv
@@ -64,13 +64,13 @@ def canWit (env : Env) : Loan → Bool
     | none => false
   | .sym _ => true
 
-theorem ret_value {lo tk} {av : AV} {v : Val} {pairs : List (Lt × Lt)}
+theorem ret_value {m} {av : AV} {v : Val} {pairs : List (Lt × Lt)}
     (hsig : ∀ lt ∈ env.fn.sig.result.lts, ltOK env.fn.sig.nlts lt = true)
-    (hv : ValOK env fr ext lo tk av.set av.ty v) (ht : transfer env.fn.sig.result av.ty = some pairs)
+    (hv : ValOK env fr ext m av.set av.ty v) (ht : transfer env.fn.sig.result av.ty = some pairs)
     (hall : ∀ p ∈ pairs, ∀ L ∈ av.set p.2, retLoanOK env env.fn.sig p.1 L = true) :
-    ValOK env fr ext lo tk (retSets env.fn.sig) env.fn.sig.result v := by
+    ValOK env fr ext m (retSets env.fn.sig) env.fn.sig.result v := by
   let S0 : Lt → LSet := fun lt => (av.set lt).filter (canWit env)
-  have hv0 : ValOK env fr ext lo tk S0 av.ty v := by
+  have hv0 : ValOK env fr ext m S0 av.ty v := by
     refine ValOK_mono_w ⟨?_, ?_⟩ hv
     · intro lt n si hn hsi hd
       simp only [S0, List.mem_filter]; exact ⟨hn, by simp [canWit, hsi, hd]⟩
@@ -462,7 +462,7 @@ structure CallPre (P : Program) (fd : FnDecl) (stk : List SFrame) (ext : Ext) (m
   adts : ∀ F ∈ stk, F.env.adts = P.adts
   len : vs.length = fd.sig.params.length
   args : ∀ i (h1 : i < vs.length) (h2 : i < fd.sig.params.length),
-    ValOK (sigEnv P fd) noFrame ext m.loans m.toks (initSets fd.sig) fd.sig.params[i] vs[i]
+    ValOK (sigEnv P fd) noFrame ext m (initSets fd.sig) fd.sig.params[i] vs[i]
   tok : TokInv (keepLa stk) m
   flight : Flight (keepLa stk) m (vs.flatMap Val.toks)
 
@@ -470,7 +470,7 @@ structure CallPre (P : Program) (fd : FnDecl) (stk : List SFrame) (ext : Ext) (m
 what the parameters allowed. -/
 def CallPost (P : Program) (fd : FnDecl) (stk : List SFrame) (ext : Ext) (m : Mem) (v : Val) : Prop :=
   (∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m) ∧ GMem m ∧ (∀ b ∈ keepLa stk, b < m.nextA) ∧
-    ValOK (sigEnv P fd) noFrame ext m.loans m.toks (retSets fd.sig) fd.sig.result v ∧
+    ValOK (sigEnv P fd) noFrame ext m (retSets fd.sig) fd.sig.result v ∧
     TokInv (keepLa stk) m ∧ Flight (keepLa stk) m v.toks
 
 theorem paramsOK_get {fd : FnDecl} (h : paramsOK fd = true) {i : Nat} (hi : i < fd.sig.params.length) :
@@ -492,7 +492,7 @@ theorem paramsOK_len {fd : FnDecl} (h : paramsOK fd = true) : fd.sig.params.leng
 
 theorem ground_lt {ext : Ext} {stk : List SFrame} {m : Mem} (hg : Ground ext stk)
     (hm : ∀ F ∈ stk, F.fr.la.length = F.env.N) (hlt : ∀ b ∈ keepLa stk, b < m.nextA) {i k a pt}
-    (h : ext i k a pt) : a.aid < m.nextA :=
+    (h : ext.wit i k a pt) : a.aid < m.nextA :=
   hlt _ (hg.aid_mem hm h)
 
 /-- The callee's invariant at entry. -/
@@ -514,7 +514,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
   have hfresh : ∀ b ∈ (allocLocals m vals).2, m.nextA ≤ b := by
     intro b hb; rw [h1] at hb; simp [List.mem_range'] at hb; omega
   have hM : MemOK (mkEnv P fd body) { fn := f, la := (allocLocals m vals).2 } (allocLocals m vals).1 := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · simp [h1, hvl, hN]
     · rw [h1]; exact List.nodup_range' _
     · intro x hx
@@ -529,8 +529,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
       rw [h6 aid (Or.inr (by omega))]
       exact hG.allocs_fresh aid (by omega)
     · intro l hl; rw [h3]; exact hG.loans_fresh l (by rw [h4] at hl; exact hl)
-    · intro l r h; rw [h3] at h; obtain ⟨p1, p2⟩ := hG.loans_wf l r h; exact ⟨p1, by rw [h2]; omega⟩
-    · intro i j ri rj hij hi hj; rw [h3] at hi hj; exact hG.disj i j ri rj hij hi hj
+    · exact hG.loans.congr h3 (by rw [h2]; omega)
     · intro l r h hact z hz hza
       rw [h3] at h
       have := (hG.loans_wf l r h).2
@@ -588,8 +587,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
           rw [List.getElem?_eq_getElem hx] at hloc; cases hloc; rfl
         simp only [hloc2, hloc', hty, hns]
         have hv := hpre.args x hxv hxp
-        refine ValOK_tokmap (fun t _ r h ha => allocLocals_toks vals m t r h ha) ?_
-        rw [h3]
+        refine ValOK_tokmap h3 (fun t _ r h ha => allocLocals_toks vals m t r h ha) ?_
         refine ValOK_rewit (env := sigEnv P fd) (by rfl) ?_ hv
         intro lt L k a pt hL hw
         cases lt with
@@ -630,8 +628,7 @@ theorem exit_common {stk : List SFrame} {fr2 : Frame} {m2 : Mem}
   have hfresh : ∀ aid, (freeAll m2 fr2.la).nextA ≤ aid → (freeAll m2 fr2.la).allocs aid = none :=
     fun aid h => f6 aid (hG.allocs_fresh aid (f2 ▸ h))
   refine ⟨fun F hF => ?_, ⟨hfresh, fun l hl => by rw [f1]; exact hG.loans_fresh l (f3 ▸ hl),
-    fun l r h => by rw [f1] at h; rw [f2]; exact hG.loans_wf l r h,
-    fun i j ri rj hij hi hj => by rw [f1] at hi hj; exact hG.disj i j ri rj hij hi hj⟩, ?_⟩
+    hG.loans.congr f1 (by rw [f2]; exact Nat.le_refl _)⟩, ?_⟩
   · refine (hout F hF).untouched (fun x hx => f5 _ ?_) f1 f2 f3 f4 hfresh
     intro hin
     exact nodup_append_disj hlas hin (mem_keepLa.mpr ⟨F, hF, List.getElem_mem hx⟩)
@@ -647,7 +644,7 @@ theorem exit_ret {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} {
   obtain ⟨c1, c2, c3⟩ := exit_common hout hG hlas
   obtain ⟨f1, -, -, f4, -⟩ := freeAll_spec fr2.la m2
   refine ⟨c1, c2, c3, ?_, htok.freeAll hlas, hfl.freeAll hlas⟩
-  rw [f1, f4]
+  refine ValOK_congr f1 f4 ?_
   refine ValOK_rewit (env := mkEnv P fd body) (by rfl) ?_ hv
   intro lt L k a pt hL hw
   cases L with
@@ -687,13 +684,14 @@ theorem Wit.ptOK {L k a pt} (h : Wit env fr ext L k a pt) : ptOK env.adts pt = t
 /-- The meaning of the callee's symbolic loans: what the caller's loans in each lifetime's
 base set witness. -/
 def calleeExt (env : Env) (fr : Frame) (ext : Ext) (cs : List (Lt × LSet × Bool)) : Ext :=
-  fun i k a pt => ∃ L ∈ baseSet cs i, Wit env fr ext L k a pt
+  { wit := fun i k a pt => ∃ L ∈ baseSet cs i, Wit env fr ext L k a pt
+    pin := fun _ _ _ _ => False }
 
 theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     (henvP : env.adts = P.adts) {fd : FnDecl} {avs : List AV} {vs : List Val} {cs}
     (hsig : sigOK P.adts fd.sig = true) (hl : avs.length = fd.sig.params.length)
     (hcs : argContribs env.adts fd.sig avs = some cs) (hok : instOK fd.sig cs = true)
-    (hvs : All2 (fun (av : AV) v => ValOK env fr ext m1.loans m1.toks av.set av.ty v) avs vs)
+    (hvs : All2 (fun (av : AV) v => ValOK env fr ext m1 av.set av.ty v) avs vs)
     (hfl : Flight (allLa fr stk) m1 (vs.flatMap Val.toks)) :
     CallPre P fd (⟨env, ext, L, st1, fr⟩ :: stk) (calleeExt env fr ext cs) m1 vs := by
   obtain ⟨hvl, hvall⟩ := All2_iff.mp hvs
@@ -723,7 +721,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     let Sb : Lt → LSet := fun lt => match lt with
       | .v j => if j < fd.sig.nlts then baseSet cs j else []
       | .static => []
-    have hv1 : ValOK env fr ext m1.loans m1.toks Sb fd.sig.params[i] vs[i] := by
+    have hv1 : ValOK env fr ext m1 Sb fd.sig.params[i] vs[i] := by
       refine ValOK_transfer (fun L hL => by simp [AV.set] at hL) he ?_ hv
       intro dl sl hds L hL
       obtain ⟨inv, hc⟩ := hmem dl sl hds
@@ -752,7 +750,7 @@ theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr
     (hok : instOK fd.sig cs = true)
     (hpost : CallPost P fd (⟨env, ext, L, st1, fr⟩ :: stk) (calleeExt env fr ext cs) m3 v) :
     Inv env ext stk L st1 fr m3 ∧
-      ValOK env fr ext m3.loans m3.toks ({ ty := fd.sig.result, env := instOf fd.sig cs } : AV).set
+      ValOK env fr ext m3 ({ ty := fd.sig.result, env := instOf fd.sig cs } : AV).set
         fd.sig.result v ∧ Flight (allLa fr stk) m3 v.toks := by
   obtain ⟨hout, -, -, hv, htok, hfl⟩ := hpost
   rw [keepLa_cons] at htok hfl

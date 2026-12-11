@@ -39,8 +39,7 @@ theorem MemOK.update {m : Mem} (hm : MemOK env fr m) {z : Nat} (hz : z < env.N) 
       rw [addr_aid hz']; have := hm.la_lt z hz'; simp at ha; omega
     simp only [upd_other _ _ this]; exact hm.allocs_fresh aid ha
   loans_fresh := hm.loans_fresh
-  loans_wf := hm.loans_wf
-  disj := hm.disj
+  loans := hm.loans.congr rfl (Nat.le_refl _)
   targets := by
     intro l r h hact z' hz' hza
     have hz2 : z < fr.la.length := by rw [hm.la_len]; exact hz
@@ -135,8 +134,8 @@ theorem contribs_mem {dty : Ty} {av : AV} {cs : List Contrib} (h : contribs dty 
 /-- The value written to a field has the root's new slots. -/
 theorem written_ok {inv : Nat → Bool} {slots : List LSet} {cs : List Contrib} {dty : Ty} {av : AV}
     (hcs : contribs dty av = some cs) (hf : fieldWriteOK inv slots cs = true)
-    (hlts : ∀ lt ∈ dty.lts, ∀ j, lt = .v j → j < slots.length) {lo v}
-    (hv : ValOK env fr ext lo tk av.set av.ty v) : ValOK env fr ext lo tk (slotSet (writeSlots inv slots cs)) dty v := by
+    (hlts : ∀ lt ∈ dty.lts, ∀ j, lt = .v j → j < slots.length) {m v}
+    (hv : ValOK env fr ext m av.set av.ty v) : ValOK env fr ext m (slotSet (writeSlots inv slots cs)) dty v := by
   obtain ⟨he, hmem⟩ := contribs_mem hcs
   refine ValOK_transfer (fun n h => by simp [AV.set] at h) he ?_ hv
   intro dl sl hds n hn
@@ -320,13 +319,12 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
         by_cases hij : j = i
         · subst hij
           simp only [List.getElem_set_self]
-          have hvx := ValOK_keep hk2 (fun lt n hn => (hS lt n hn).same hsame) hv
+          have hvx := ValOK_keep hk2 (fun lt n hn => (hS lt n hn).same hsame) hv (TokKeep.of_eq htM2)
           have hw := written_ok (inv := inv) hcs hfw ?_ hvx
           · rw [hpty, hfg, ← hgi] at hw
             obtain ⟨lv, hlv, hlvok⟩ := hw
             simp at hlv; subst hlv
             rw [hM3']
-            rw [← htM2] at hlvok
             exact hlvok
           · have htyok := henv _ hp
             rw [hrt] at htyok
@@ -342,10 +340,9 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
         · have hji : i ≠ j := Ne.symm hij
           simp only [List.getElem_set_ne hji]
           have h5j := h5 j hj1 hjl
-          have h5k := LVOK_keep hk2 (sitesIn_holder hrl) h5j
+          have h5k := LVOK_keep hk2 (sitesIn_holder hrl) h5j (TokKeep.of_eq htM2)
           rw [hM3']
           simp only [holder_set] at h5k
-          rw [← htM2] at h5k
           exact LVOK_mono (setSub_writeSlots _ _ _) h5k
     · rw [getH_setH_other hxy] at hyi ⊢
       obtain ⟨w, hw, hwok⟩ := hI1.held y hy hyl' hyi
@@ -358,7 +355,6 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
       · rw [hM3', cellAt_other hne, hM2, cellAt_revoke]; exact hw
       · apply ValOK_mono_w (setSubW_killThrough _ _ _)
         rw [hM3']
-        rw [← htM2] at hwok
-        exact ValOK_keep hk2 (sitesIn_holder hyl') hwok
+        exact ValOK_keep hk2 (sitesIn_holder hyl') hwok (TokKeep.of_eq htM2)
 
 end Borrowck.Proof

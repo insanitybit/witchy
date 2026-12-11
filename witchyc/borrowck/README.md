@@ -152,6 +152,11 @@ running frame and one for each suspended frame:
   frame on the reference's place, or a symbolic loan `'i` whose meaning holds the place.
   A token in it is alive.
 - Every active loan on a local's place has an initialized target of the place's type.
+- The loan table is a forest (`LoanTree`). A loan's parent is older, exists, is `&mut`
+  when the child is, and its target holds the child's. Two valid loans (all of their
+  chain active) that overlap, with one of them `&mut`, lie on one chain. The field
+  `roots` still says every loan is parentless. It goes with the reborrow step, and every
+  other fact about loans is already stated over the forest.
 - The frames' storage is disjoint, and a symbolic loan stands for a site of a frame below.
 - The token table (`TokInv`) is physical: it speaks of the cells of every frame's storage,
   not of the checker's states. A token in a cell is in the table, appears once in its
@@ -161,7 +166,9 @@ running frame and one for each suspended frame:
   result, a value about to be stored) is in flight (`Flight`): its tokens are distinct
   and in no cell, so consuming them leaves every local's tokens alive.
 
-A callee's `'i` means what the caller's loans in `'i`'s base set (`baseSet`) witness. The
+A callee's `'i` means what the caller's loans in `'i`'s base set (`baseSet`) witness
+(`Ext.wit`). `Ext.pin` is reserved for the reborrows a caller pins through a reference and
+is empty for now. The
 checker's `instOK` puts every argument's loans for `'i` in that set, and puts the set into
 the result's instantiation for each lifetime the result's lifetime allows (`upClosure`).
 A return hands back a value whose references are witnessed only by such symbolic loans

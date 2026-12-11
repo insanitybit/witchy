@@ -281,7 +281,7 @@ theorem Leaf.isCopy_subst (args : List Lt) (l : Leaf) : (l.subst args).isCopy = 
   | base b => rfl
   | ref k lt pt => cases k <;> rfl
 
-theorem LVOK_copy_tok {lo tk S} {l : Leaf} {lv : LV} (h : LVOK env fr ext lo tk S l lv)
+theorem LVOK_copy_tok {m S} {l : Leaf} {lv : LV} (h : LVOK env fr ext m S l lv)
     (hc : l.isCopy = true) : tokOf lv = none := by
   cases l with
   | ref k lt pt => obtain ⟨a, l, r, rfl, -⟩ := h; rfl
@@ -303,7 +303,7 @@ theorem mem_adtFields {adts : List AdtDecl} {a : Nat} {d : AdtDecl} (hd : adts[a
     · exact Or.inr (ih hv)
 
 /-- A value of a copyable type holds no token. -/
-theorem ValOK_copy_toks {lo tk S} {t : Ty} {v : Val} (h : ValOK env fr ext lo tk S t v)
+theorem ValOK_copy_toks {m S} {t : Ty} {v : Val} (h : ValOK env fr ext m S t v)
     (hc : t.isCopy env.adts = true) : v.toks = [] := by
   cases t with
   | leaf l =>
@@ -324,7 +324,7 @@ theorem Leaf.hasTok_erase (l : Leaf) : l.erase.hasTok = l.hasTok := by
   cases l <;> rfl
 
 /-- A leaf of a type without tokens is not a token. -/
-theorem LVOK_notok {lo tk S} {l : Leaf} {lv : LV} (h : LVOK env fr ext lo tk S l lv)
+theorem LVOK_notok {m S} {l : Leaf} {lv : LV} (h : LVOK env fr ext m S l lv)
     (hc : l.hasTok = false) : tokOf lv = none := by
   cases l with
   | ref k lt pt => obtain ⟨a, l, r, rfl, -⟩ := h; rfl

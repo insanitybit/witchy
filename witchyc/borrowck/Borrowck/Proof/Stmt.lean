@@ -55,7 +55,7 @@ theorem loop_zero {P : Program} : LoopSound P env 0 := by
   rw [exec_zero]; exact Safe.outOfFuel
 
 /-- A value of a number type is a number. -/
-theorem ValOK_int {lo tk S} {t : Ty} {v : Val} (ht : t.erase = tInt) (hv : ValOK env fr ext lo tk S t v) :
+theorem ValOK_int {m S} {t : Ty} {v : Val} (ht : t.erase = tInt) (hv : ValOK env fr ext m S t v) :
     ∃ k, v = .lf (.int k) := by
   cases t with
   | adt a as => simp [Ty.erase, tInt] at ht
@@ -114,8 +114,8 @@ theorem assign_call_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
 /-- A value of a base type, whatever lifetimes its type was written with. -/
-theorem ValOK_base {lo tk S} {t : Ty} {b : Base} {v : Val} (ht : t.erase = tBase b)
-    (hv : ValOK env fr ext lo tk S t v) : ArgOK tk (tBase b) v := by
+theorem ValOK_base {m S} {t : Ty} {b : Base} {v : Val} (ht : t.erase = tBase b)
+    (hv : ValOK env fr ext m S t v) : ArgOK m.toks (tBase b) v := by
   cases t with
   | adt a as => simp [Ty.erase, tBase] at ht
   | leaf l =>
@@ -164,8 +164,8 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
   refine Safe.bind (builtin_sound hI1.tok (allLa_lt hI1) hmv.2.1 hbok hargs) ?_
   rintro ⟨m3, v⟩ ⟨hs, htok, hfl, hres⟩
   have hI3 := hI1.tokStep hs htok
-  have hv := hres env fr ext m3.loans
-    ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV).set (henvP.1 ▸ hbA)
+  have hv := hres env fr ext m3
+    ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV).set rfl (henvP.1 ▸ hbA)
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hv
   refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
     hfl) ?_

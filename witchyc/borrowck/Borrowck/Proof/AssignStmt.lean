@@ -99,8 +99,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
       (Frozen.newLoan hI1.las hI1.mem (local_mem hm hp p.pf)) (hI1.tok.congr rfl rfl rfl rfl)
   -- the value
   have hval : ValOK env fr ext (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k
-      (fr.addr p.root p.pf) none).1.loans (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k
-      (fr.addr p.root p.pf) none).1.toks
+      (fr.addr p.root p.pf) none).1
       (borrowAV st (env.local p.root).nslots site k pt [] p.root).set
       (borrowAV st (env.local p.root).nslots site k pt [] p.root).ty
       (.lf (.ref (fr.addr p.root p.pf)
@@ -143,7 +142,7 @@ theorem assign_con_sound {P n after st st' m x tag os} (henv : EnvOK env)
   have hvr' : vr ∈ d.variants := List.mem_of_getElem? hvr
   -- every field value is a leaf of the field's type
   have hfields : All2 (fun (f : Leaf) v => ∃ lv, v = .lf lv ∧
-      LVOK env fr ext m1.loans m1.toks (slotSet slots) (f.subst args) lv) vr.fields vs := by
+      LVOK env fr ext m1 (slotSet slots) (f.subst args) lv) vr.fields vs := by
     refine All2_iff.mpr ⟨by rw [hlen, ← havl, hvl], fun i hi => ?_⟩
     have hia : i < avs.length := by rw [havl, ← hlen]; exact hi
     have hiv : i < vs.length := by rw [← hvl]; exact hia
@@ -159,7 +158,7 @@ theorem assign_con_sound {P n after st st' m x tag os} (henv : EnvOK env)
   obtain ⟨lvs, hmap, hlvs⟩ := mapM_asLeaf hfields
   simp only [hmap, res_bind_ok]
   obtain ⟨hll, hlall⟩ := All2_iff.mp hlvs
-  have hval : ValOK env fr ext m1.loans m1.toks (slotSet slots) (env.local x).ty (.con tag lvs) := by
+  have hval : ValOK env fr ext m1 (slotSet slots) (env.local x).ty (.con tag lvs) := by
     rw [hty]
     exact ⟨tag, lvs, d, vr, hd, hvr, rfl, hll.symm, fun i h1 h2 => hlall i h1⟩
   have hfl : Flight (allLa fr stk) m1 (Val.con tag lvs).toks := by

@@ -87,7 +87,7 @@ theorem evalOperands_sound {stk live} :
     evalOperands env live st os = .ok (avs, st1) →
     Safe (Sem.evalOperands fr m os) fun r =>
       Inv env ext stk live st1 fr r.1 ∧
-      All2 (fun (av : AV) v => ValOK env fr ext r.1.loans r.1.toks av.set av.ty v) avs r.2 ∧
+      All2 (fun (av : AV) v => ValOK env fr ext r.1 av.set av.ty v) avs r.2 ∧
       (∀ av ∈ avs, SitesIn av.set (Covd st live)) ∧ SameSlots st st1 ∧
       KeepFor env fr (Covd st live) m.loans r.1.loans ∧ r.1.toks = m.toks ∧
       TokMove (allLa fr stk) m r.1 (r.2.flatMap Val.toks)
@@ -106,7 +106,7 @@ theorem evalOperands_sound {stk live} :
       (fun o' ho' => hok o' (by simp [ho'])) h2) ?_
     rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2, hmv2⟩
     refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2, ?_, ht2.trans ht1, ?_⟩
-    · simp only at ht2 ⊢; rw [ht2]; exact ValOK_keep hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1
+    · exact ValOK_keep hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1 (TokKeep.of_eq ht2)
     · intro av' hav'
       rcases List.mem_cons.mp hav' with rfl | hav'
       · exact hs1
@@ -206,27 +206,27 @@ theorem MemOK.newLoan {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr}
     simp only [newLoan_fst] at hl ⊢
     rw [upd_other _ _ (by omega)]
     exact hm.loans_fresh l (by omega)
-  loans_wf := by
-    intro l r h
-    simp only [newLoan_fst] at h ⊢
-    by_cases hl : l = m.nextL
-    · subst hl; simp at h; subst h; exact ⟨rfl, haid⟩
-    · rw [upd_other _ _ hl] at h; exact hm.loans_wf l r h
-  disj := by
-    intro i j ri rj hij hi hj hai haj hov
-    simp only [newLoan_fst] at hi hj
-    by_cases hin : i = m.nextL
-    · subst hin; simp at hi; subst hi
-      rw [upd_other _ _ (Ne.symm hij)] at hj
-      obtain ⟨h1, h2⟩ := hdisj j rj hj haj (by rw [overlap_comm]; exact hov)
-      exact ⟨h1, h2⟩
-    · rw [upd_other _ _ hin] at hi
-      by_cases hjn : j = m.nextL
-      · subst hjn; simp at hj; subst hj
-        obtain ⟨h1, h2⟩ := hdisj i ri hi hai hov
-        exact ⟨h2, h1⟩
-      · rw [upd_other _ _ hjn] at hj
-        exact hm.disj i j ri rj hij hi hj hai haj hov
+  loans := by
+    refine LoanTree.of_disj ?_ ?_
+    · intro l r h
+      simp only [newLoan_fst] at h ⊢
+      by_cases hl : l = m.nextL
+      · subst hl; simp at h; subst h; exact ⟨rfl, haid⟩
+      · rw [upd_other _ _ hl] at h; exact hm.loans_wf l r h
+    · intro i j ri rj hij hi hj hai haj hov
+      simp only [newLoan_fst] at hi hj
+      by_cases hin : i = m.nextL
+      · subst hin; simp at hi; subst hi
+        rw [upd_other _ _ (Ne.symm hij)] at hj
+        obtain ⟨h1, h2⟩ := hdisj j rj hj haj (by rw [overlap_comm]; exact hov)
+        exact ⟨h1, h2⟩
+      · rw [upd_other _ _ hin] at hi
+        by_cases hjn : j = m.nextL
+        · subst hjn; simp at hj; subst hj
+          obtain ⟨h1, h2⟩ := hdisj i ri hi hai hov
+          exact ⟨h2, h1⟩
+        · rw [upd_other _ _ hjn] at hj
+          exact hm.disj i j ri rj hij hi hj hai haj hov
   targets := by
     intro l r h hact z hz hza
     simp only [newLoan_fst] at h

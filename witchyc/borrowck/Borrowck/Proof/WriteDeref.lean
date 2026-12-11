@@ -25,9 +25,9 @@ theorem toTy_lts {pt : Pointee} (h : ptOK env.adts pt = true) : pt.toTy.lts = []
     simp [Pointee.toTy, Ty.lts, h.1]
 
 /-- A value of a type equal up to lifetimes to a pointee type is a value of the pointee. -/
-theorem PtVal_of_erase {lo tk S} (hS : ∀ L, L ∉ S .static) {t : Ty} {pt : Pointee}
+theorem PtVal_of_erase {m S} (hS : ∀ L, L ∉ S .static) {t : Ty} {pt : Pointee}
     (hok : ptOK env.adts pt = true)
-    (he : pt.toTy.erase = t.erase) {v} (hv : ValOK env fr ext lo tk S t v) : PtVal env.adts pt v := by
+    (he : pt.toTy.erase = t.erase) {v} (hv : ValOK env fr ext m S t v) : PtVal env.adts pt v := by
   have h := ValOK_transfer (S' := fun _ => []) hS he
     (fun dl sl hds => by rw [toTy_lts hok] at hds; simp at hds) hv
   exact PtVal_of_ValOK (toTy_toPointee pt) hok h
@@ -43,8 +43,8 @@ theorem deref_finish {L st M2 M3 l0 r0 z pt nv} {a t : Addr} (hI : FInv env ext 
     (hother : ∀ b, t.overlap b = false → cellAt M3 b = cellAt M2 b)
     (hnew : ∃ pi w, a.idx = 0 ∧ placeInfo env.adts env.locals { root := z, pf := a.fld } = some pi ∧
       pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧ cellAt M3 a = some w ∧ PtVal env.adts pt w)
-    (hval : ∀ S vz, cellAt M2 (fr.addr z none) = some vz → ValOK env fr ext M2.loans M2.toks S (env.local z).ty vz →
-      ValOK env fr ext M2.loans M2.toks S (env.local z).ty nv) :
+    (hval : ∀ S vz, cellAt M2 (fr.addr z none) = some vz → ValOK env fr ext M2 S (env.local z).ty vz →
+      ValOK env fr ext M2 S (env.local z).ty nv) :
     FInv env ext L st fr M3 := by
   have hm := hI.mem
   have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
@@ -100,8 +100,7 @@ theorem FInv.untouched {L st m m'} (hF : FInv env ext L st fr m)
     have hm := hF.mem
     refine ⟨hm.la_len, hm.la_nodup, fun x hx => by rw [ha x hx]; exact hm.la_alloc x hx,
       fun x hx => by rw [hA]; exact hm.la_lt x hx, hfresh, fun l hl => by rw [hlo]; exact hm.loans_fresh l (hL ▸ hl),
-      fun l r h => by rw [hlo] at h; rw [hA]; exact hm.loans_wf l r h,
-      fun i j ri rj hij hi hj => by rw [hlo] at hi hj; exact hm.disj i j ri rj hij hi hj, ?_⟩
+      hm.loans.congr hlo (by rw [hA]; exact Nat.le_refl _), ?_⟩
     intro l r h hact z hz hza
     rw [hlo] at h
     obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r h hact z hz hza
@@ -112,7 +111,7 @@ theorem FInv.untouched {L st m m'} (hF : FInv env ext L st fr m)
     intro x hx hxl hy
     obtain ⟨v, hv, hok⟩ := hF.held x hx hxl hy
     have hx' : x < fr.la.length := by rw [hF.mem.la_len]; exact hx
-    refine ⟨v, ?_, by rw [hlo, htk]; exact hok⟩
+    refine ⟨v, ?_, ValOK_congr hlo htk hok⟩
     rw [← hv]; simp only [cellAt, Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx',
       Option.getD_some, ha x hx']
 
@@ -211,9 +210,9 @@ theorem PtVal_set_int {pt : Pointee} {t : Nat} {fs : List LV} {j : Nat} {k : Int
     · exact h5 lv h
     · exact ⟨k, h⟩
 
-theorem ValOK_set_int {lo tk S} {ty : Ty} {i : Nat} {b : Base} {t : Nat} {fs : List LV} {k : Int}
-    (hb : b = .int) (hf : ty.field env.adts i = some (.base b)) (hv : ValOK env fr ext lo tk S ty (.con t fs)) :
-    ValOK env fr ext lo tk S ty (.con t (fs.set i (.int k))) := by
+theorem ValOK_set_int {m S} {ty : Ty} {i : Nat} {b : Base} {t : Nat} {fs : List LV} {k : Int}
+    (hb : b = .int) (hf : ty.field env.adts i = some (.base b)) (hv : ValOK env fr ext m S ty (.con t fs)) :
+    ValOK env fr ext m S ty (.con t (fs.set i (.int k))) := by
   cases ty with
   | leaf l => simp [Ty.field] at hf
   | adt a args =>
@@ -283,8 +282,7 @@ theorem write_deref_sound {P n after st st' m p o}
   have hI2 : Inv env ext stk (lunion (lunion after [p.root]) o.uses) st' fr M1 :=
     hI1.access (fun x hx => hx) (by rw [hM1def]; rfl) (by rw [hM1def]; rfl) (by rw [hM1def]; rfl)
       (by rw [hM1def]; exact deact_revoke _ _ _ _) hkh (by rw [hM1def]; rfl)
-  have hlv1 := LVOK_keep hkh hSr hlv
-  rw [show m1.toks = M1.toks by rw [hM1def]; rfl] at hlv1
+  have hlv1 := LVOK_keep hkh hSr hlv (TokKeep.of_eq (by rw [hM1def]; rfl))
   obtain ⟨r0, w, h0, ha0, hk0, hadr, hp0, hw, hpw, hpok, hlive0, hloc⟩ := ref_target hI2 hlv1
   have hafter : ∀ y ∈ after, y ∈ lunion (lunion after [p.root]) o.uses := by
     intro y hy; simp [hy]

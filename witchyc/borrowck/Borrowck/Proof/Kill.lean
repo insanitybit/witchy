@@ -34,10 +34,10 @@ theorem killFrame_addr {x a y : Nat} (hy : y ≠ x) (pf : Option Nat) :
     (killFrame fr x a).addr y pf = fr.addr y pf := by
   simp only [killFrame, Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hy)]
 
-theorem LVOK_frame {lo tk S x a} (hS : ∀ lt n si, Loan.site n ∈ S lt → env.site n = some si →
-    si.place.deref = false → si.place.root ≠ x) (hfr : ∀ l r, lo l = some r → r.addr.aid ≠ a)
-    {t v} (hv : LVOK env fr ext lo tk S t v) :
-    LVOK env (killFrame fr x a) ext lo tk S t v := by
+theorem LVOK_frame {m S x a} (hS : ∀ lt n si, Loan.site n ∈ S lt → env.site n = some si →
+    si.place.deref = false → si.place.root ≠ x) (hfr : ∀ l r, m.loans l = some r → r.addr.aid ≠ a)
+    {t v} (hv : LVOK env fr ext m S t v) :
+    LVOK env (killFrame fr x a) ext m S t v := by
   cases t with
   | base b => exact hv
   | ref k lt pt =>
@@ -55,10 +55,10 @@ theorem LVOK_frame {lo tk S x a} (hS : ∀ lt n si, Loan.site n ∈ S lt → env
       · exact hn' h
       · exact hfr l r h2 (by rw [h5]; exact h)
 
-theorem ValOK_frame {lo tk S x a} (hS : ∀ lt n si, Loan.site n ∈ S lt → env.site n = some si →
-    si.place.deref = false → si.place.root ≠ x) (hfr : ∀ l r, lo l = some r → r.addr.aid ≠ a)
-    {t v} (hv : ValOK env fr ext lo tk S t v) :
-    ValOK env (killFrame fr x a) ext lo tk S t v := by
+theorem ValOK_frame {m S x a} (hS : ∀ lt n si, Loan.site n ∈ S lt → env.site n = some si →
+    si.place.deref = false → si.place.root ≠ x) (hfr : ∀ l r, m.loans l = some r → r.addr.aid ≠ a)
+    {t v} (hv : ValOK env fr ext m S t v) :
+    ValOK env (killFrame fr x a) ext m S t v := by
   cases t with
   | leaf t =>
     obtain ⟨lv, h1, h2⟩ := hv
@@ -112,7 +112,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
   have hgetx : (killFrame fr x m.nextA).la[x]'(by rw [hlen]; exact hx') = m.nextA := by
     simp [killFrame]
   have hM : MemOK env (killFrame fr x m.nextA) (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · rw [hlen]; exact hm.la_len
     · exact nodup_set hm.la_nodup hnot
     · intro y hy
@@ -141,10 +141,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       simp only [h1, h2, ite_false]
       exact hm.allocs_fresh aid (by have : m.nextA + 1 ≤ aid := h; omega)
     · exact hm.loans_fresh
-    · intro l r h
-      obtain ⟨h1, h2⟩ := hm.loans_wf l r h
-      exact ⟨h1, by show _ < m.nextA + 1; omega⟩
-    · exact hm.disj
+    · exact hm.loans.congr rfl (by show m.nextA ≤ m.nextA + 1; omega)
     · intro l r h hact z hz hza
       rw [hlen] at hz
       obtain ⟨-, hlt⟩ := hm.loans_wf l r h

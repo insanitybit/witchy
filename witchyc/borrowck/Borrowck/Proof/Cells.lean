@@ -111,8 +111,8 @@ theorem field_some {adts : List AdtDecl} {a : Nat} {args : List Lt} {i : Nat} {f
     | [], h => simp [hd] at h
     | _ :: _ :: _, h => simp [hd] at h
 
-theorem PtVal_of_ValOK {lo tk S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee = some pt)
-    (hok : ptOK env.adts pt = true) (hv : ValOK env fr ext lo tk S t v) : PtVal env.adts pt v := by
+theorem PtVal_of_ValOK {m S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee = some pt)
+    (hok : ptOK env.adts pt = true) (hv : ValOK env fr ext m S t v) : PtVal env.adts pt v := by
   cases t with
   | leaf l =>
     cases l with
@@ -139,9 +139,9 @@ theorem PtVal_of_ValOK {lo tk S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPoi
 
 /-- The cell of a borrowable place of a local holding a well-typed value has the place's
 pointee type. -/
-theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : Pointee} {lo tk S}
+theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : Pointee} {M S}
     {live : Bool} {v : Val} (hal : m.allocs (fr.addr x pf).aid = some { live, cells := [v] })
-    (hv : ValOK env fr ext lo tk S (env.local x).ty v)
+    (hv : ValOK env fr ext M S (env.local x).ty v)
     (hpi : placeInfo env.adts env.locals { root := x, pf } = some pi)
     (hpt : pi.ty.toPointee = some pt) (hok : ptOK env.adts pt = true) :
     ∃ w, cellAt m (fr.addr x pf) = some w ∧ PtVal env.adts pt w := by

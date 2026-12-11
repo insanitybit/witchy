@@ -78,17 +78,17 @@ theorem MemOK.deact {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs)
     | some r' =>
       obtain ⟨r, hr, -⟩ := hd l r' h
       rw [hm.loans_fresh l (hL ▸ hl)] at hr; cases hr
-  loans_wf := by
-    intro l r' h
-    obtain ⟨r, hr, -, ha', hp, -⟩ := hd l r' h
-    obtain ⟨h1, h2⟩ := hm.loans_wf l r hr
-    exact ⟨hp.trans h1, by rw [ha', hA]; exact h2⟩
-  disj := by
-    intro i j ri rj hij hi hj hai haj hov
-    obtain ⟨ri0, hi0, k1, a1, -, act1⟩ := hd i ri hi
-    obtain ⟨rj0, hj0, k2, a2, -, act2⟩ := hd j rj hj
-    rw [k1, k2]
-    exact hm.disj i j ri0 rj0 hij hi0 hj0 (act1 hai) (act2 haj) (by rw [← a1, ← a2]; exact hov)
+  loans := by
+    refine LoanTree.of_disj ?_ ?_
+    · intro l r' h
+      obtain ⟨r, hr, -, ha', hp, -⟩ := hd l r' h
+      obtain ⟨h1, h2⟩ := hm.loans_wf l r hr
+      exact ⟨hp.trans h1, by rw [ha', hA]; exact h2⟩
+    · intro i j ri rj hij hi hj hai haj hov
+      obtain ⟨ri0, hi0, k1, a1, -, act1⟩ := hd i ri hi
+      obtain ⟨rj0, hj0, k2, a2, -, act2⟩ := hd j rj hj
+      rw [k1, k2]
+      exact hm.disj i j ri0 rj0 hij hi0 hj0 (act1 hai) (act2 haj) (by rw [← a1, ← a2]; exact hov)
   targets := by
     intro l r' h hact z hz hza
     obtain ⟨r, hr, -, ha', -, act⟩ := hd l r' h
@@ -103,12 +103,18 @@ theorem MemOK.deact {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs)
 structure GMem (m : Mem) : Prop where
   allocs_fresh : ∀ aid, m.nextA ≤ aid → m.allocs aid = none
   loans_fresh : ∀ l, m.nextL ≤ l → m.loans l = none
-  loans_wf : ∀ l r, m.loans l = some r → r.parent = none ∧ r.addr.aid < m.nextA
-  disj : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → ri.active = true →
-    rj.active = true → ri.addr.overlap rj.addr = true → ri.kind = .shr ∧ rj.kind = .shr
+  loans : LoanTree m
+
+theorem GMem.loans_wf {m : Mem} (h : GMem m) :
+    ∀ l r, m.loans l = some r → r.parent = none ∧ r.addr.aid < m.nextA := h.loans.loans_wf
+
+theorem GMem.disj {m : Mem} (h : GMem m) :
+    ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → ri.active = true →
+      rj.active = true → ri.addr.overlap rj.addr = true → ri.kind = .shr ∧ rj.kind = .shr :=
+  h.loans.disj
 
 theorem MemOK.global {m : Mem} (hm : MemOK env fr m) : GMem m :=
-  ⟨hm.allocs_fresh, hm.loans_fresh, hm.loans_wf, hm.disj⟩
+  ⟨hm.allocs_fresh, hm.loans_fresh, hm.loans⟩
 
 /-- A step that leaves the storage `K` of the suspended frames alone: their cells, the active
 loans on them, and the tokens they hold. -/
@@ -143,7 +149,7 @@ theorem FInv.frozen {L st m m'} {K : List Nat} (hF : FInv env ext L st fr m)
     (hz : Frozen K m m') (hG : GMem m') : FInv env ext L st fr m' where
   mem := by
     have hm := hF.mem
-    refine ⟨hm.la_len, hm.la_nodup, ?_, ?_, hG.allocs_fresh, hG.loans_fresh, hG.loans_wf, hG.disj, ?_⟩
+    refine ⟨hm.la_len, hm.la_nodup, ?_, ?_, hG.allocs_fresh, hG.loans_fresh, hG.loans, ?_⟩
     · intro x hx; rw [hz.allocs _ (hK x hx)]; exact hm.la_alloc x hx
     · intro x hx; exact Nat.lt_of_lt_of_le (hm.la_lt x hx) hz.nextA
     · intro l r h hact z hz' hza
@@ -163,7 +169,7 @@ theorem FInv.frozen {L st m m'} {K : List Nat} (hF : FInv env ext L st fr m)
       simp only [Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx']; exact hK x hx'
     refine ⟨v, ?_, ?_⟩
     · rw [← hv]; simp only [cellAt, hz.allocs _ hK']
-    · exact ValOK_tokmap (fun t _ r hr ha => hz.toks t r hr ha) (ValOK_keepK hz.loans hW hok)
+    · exact ValOK_keepK hz.loans (fun t r hr ha => hz.toks t r hr ha) hW hok
 
 /-- After an access that spares the loans `live` protects, the frame's invariant holds for `live`. -/
 theorem FInv.access {L st m m' live} (hI : FInv env ext L st fr m) (hl : ∀ x ∈ live, x ∈ L)
@@ -177,7 +183,7 @@ theorem FInv.access {L st m m' live} (hI : FInv env ext L st fr m) (hl : ∀ x �
     intro x hx hxl hy
     obtain ⟨v, hv, hok⟩ := hI.held x hx (hl x hxl) hy
     refine ⟨v, by rw [← hv]; simp [cellAt, ha], ?_⟩
-    rw [htk]; exact ValOK_keep hk (sitesIn_holder hxl) hok
+    exact ValOK_keep hk (sitesIn_holder hxl) hok (TokKeep.of_eq htk)
 
 /-! The suspended frames' storage. -/
 
@@ -199,7 +205,7 @@ theorem SiteWit.aid_mem {env : Env} {fr : Frame} {n k a pt} (hm : fr.la.length =
 
 theorem Ground.aid_mem {ext : Ext} {stk : List SFrame}
     (hg : Ground ext stk) (hm : ∀ F ∈ stk, F.fr.la.length = F.env.N) {i k a pt}
-    (h : ext i k a pt) : a.aid ∈ keepLa stk := by
+    (h : ext.wit i k a pt) : a.aid ∈ keepLa stk := by
   obtain ⟨F, hF, n, hw⟩ := hg i k a pt h
   exact mem_keepLa.mpr ⟨F, hF, hw.aid_mem (hm F hF)⟩
 

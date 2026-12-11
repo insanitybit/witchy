@@ -113,13 +113,13 @@ theorem PtVal_ne_uninit {adts pt v} (h : PtVal adts pt v) : v ≠ .uninit := by
   | base b => obtain ⟨n, rfl⟩ := h; simp
   | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
 
-theorem ValOK_ne_uninit {lo tk S t v} (h : ValOK env fr ext lo tk S t v) : v ≠ .uninit := by
+theorem ValOK_ne_uninit {m S t v} (h : ValOK env fr ext m S t v) : v ≠ .uninit := by
   cases t with
   | leaf l => obtain ⟨_, rfl, _⟩ := h; simp
   | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
 
-theorem ValOK_of_PtVal {lo tk S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt = true)
-    (h : PtVal env.adts pt v) : ValOK env fr ext lo tk S pt.toTy v := by
+theorem ValOK_of_PtVal {m S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt = true)
+    (h : PtVal env.adts pt v) : ValOK env fr ext m S pt.toTy v := by
   cases pt with
   | base b =>
     simp only [ptOK, beq_iff_eq] at hok; subst hok
@@ -184,8 +184,7 @@ theorem MemOK.store_whole {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < en
       rw [addr_aid hx']; have := hm.la_lt x hx'; simp at ha; omega
     simp only [upd_other _ _ this]; exact hm.allocs_fresh aid ha
   loans_fresh := hm.loans_fresh
-  loans_wf := hm.loans_wf
-  disj := hm.disj
+  loans := hm.loans.congr rfl (Nat.le_refl _)
   targets := by
     intro l r h hact z hz hza
     have hne := hno l r h hact
@@ -278,11 +277,11 @@ theorem placeInfo_deref {adts locals} {p : Place} {pi} (h : placeInfo adts local
         · simp at h
 
 /-- The value at a place of a local holding a well-typed value. -/
-theorem place_value {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {lo tk S} {v : Val}
+theorem place_value {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {M S} {v : Val}
     (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
-    (hv : ValOK env fr ext lo tk S (env.local x).ty v)
+    (hv : ValOK env fr ext M S (env.local x).ty v)
     (hpi : placeInfo env.adts env.locals { root := x, pf } = some pi) :
-    ∃ w, cellAt m (fr.addr x pf) = some w ∧ ValOK env fr ext lo tk S pi.ty w := by
+    ∃ w, cellAt m (fr.addr x pf) = some w ∧ ValOK env fr ext M S pi.ty w := by
   obtain ⟨loc, hloc, hcase⟩ := placeInfo_local hpi
   rw [local_eq hloc] at hv
   simp only [Frame.addr] at hal ⊢
@@ -312,13 +311,13 @@ theorem place_value {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {lo t
       simp [List.getElem?_eq_getElem (h4 ▸ hi : i < fs.length)]
 
 /-- The reference held at a place of a local. -/
-theorem holder_cell {m : Mem} {x : Nat} {pf : Option Nat} {k l pt} {lo tk S} {v : Val}
+theorem holder_cell {m : Mem} {x : Nat} {pf : Option Nat} {k l pt} {M S} {v : Val}
     (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
-    (hv : ValOK env fr ext lo tk S (env.local x).ty v)
+    (hv : ValOK env fr ext M S (env.local x).ty v)
     (hty : (pf = none ∧ (env.local x).ty = .leaf (.ref k l pt)) ∨
       (∃ i, pf = some i ∧ (env.local x).ty.field env.adts i = some (.ref k l pt))) :
     ∃ a l0, cellAt m (fr.addr x pf) = some (.lf (.ref a l0)) ∧
-      LVOK env fr ext lo tk S (.ref k l pt) (.ref a l0) := by
+      LVOK env fr ext M S (.ref k l pt) (.ref a l0) := by
   simp only [Frame.addr] at hal ⊢
   rcases hty with ⟨rfl, hty⟩ | ⟨i, rfl, hf⟩
   · rw [hty] at hv
@@ -393,7 +392,7 @@ theorem wit_loc {stk L st m} (hI : Inv env ext stk L st fr m) {Lo k a pt}
     exact ⟨hok, Or.inr ⟨F, hF, hsw.loc, hn, hI.adts F hF⟩⟩
 
 theorem ref_target {stk L st m} (hI : Inv env ext stk L st fr m) {S k l pt a l0}
-    (h : LVOK env fr ext m.loans m.toks S (.ref k l pt) (.ref a l0)) :
+    (h : LVOK env fr ext m S (.ref k l pt) (.ref a l0)) :
     ∃ r0 w, m.loans l0 = some r0 ∧ r0.active = true ∧ r0.kind = k ∧ r0.addr = a ∧
       r0.parent = none ∧ cellAt m a = some w ∧ PtVal env.adts pt w ∧ ptOK env.adts pt = true ∧
       isLive m a.aid = true ∧ (TopLoc env fr a pt ∨

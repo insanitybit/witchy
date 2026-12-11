@@ -5316,3 +5316,22 @@ from where it sits in memory, whatever the checker thinks of the local. No check
 changed. `borrow`, `borrow_mut`, `init` and `take` stay outside: their reference's loan
 has the token's loan as parent, which needs the loan chains that reborrows need. 40 of the
 corpus's 60 function bodies are now in the fragment, up from 34.
+
+## Loan chains in the loan checker's proof (2026-12-10)
+
+The proof's memory invariant now describes the loan table as a forest, not as a set of
+root loans (`LoanTree` in `witchyc/borrowck/Borrowck/Proof/Inv.lean`). A loan's parent is
+older, exists, is `&mut` if the child is, and holds the child's target. Two valid loans
+that overlap, with one of them `&mut`, are on one chain. A loan is valid when every loan on
+its chain is active. That is what the semantics' `validLoan` already checks, and what
+Tree Borrows requires. The old fact, that two active overlapping loans are both shared, is
+now a lemma (`LoanTree.disj`). It is proved from the forest and from the field `roots`,
+which still says every loan is parentless. `roots` is the one fact that keeps reborrows and
+the four token operations that create a child loan out of the fragment. It is deleted, not
+weakened, when they come in. Two other changes prepare for that step. A value's typing
+(`LVOK`, `ValOK`) now reads the whole memory, because a reborrow's validity depends on the
+cell that holds its parent reference. A function's meaning for its lifetime parameters
+(`Ext`) now carries a second relation, `pin`, for the reborrows a caller pins through a
+reference. It is empty for now. No checker rule changed, and no statement of the two
+soundness theorems changed. 40 of the corpus's 60 function bodies are in the fragment, as
+before.

@@ -35,13 +35,17 @@ def SiteWit (env : Env) (fr : Frame) (n : Nat) (k : RK) (a : Addr) (pt : Pointee
     si.place.root < env.N ∧ placeInfo env.adts env.locals si.place = some pi ∧
     pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧ a = fr.addr si.place.root si.place.pf
 
-/-- The meaning of a function's symbolic loans: what each lifetime parameter may point at. -/
-abbrev Ext := Nat → RK → Addr → Pointee → Prop
+/-- The meaning of a function's symbolic loans, given by the caller: `wit i k a pt` says what
+lifetime parameter `i` may point at; `pin i rp rd pos` says that a loan `rd` taken through the
+loan `rp` is pinned by a reborrow site of a caller whose holder is the cell `pos`. -/
+structure Ext where
+  wit : Nat → RK → Addr → Pointee → Prop
+  pin : Nat → LoanR → LoanR → Addr → Prop
 
 /-- What a member of a loan set witnesses: a site of this frame, or a place of a caller. -/
 def Wit (env : Env) (fr : Frame) (ext : Ext) : Loan → RK → Addr → Pointee → Prop
   | .site n, k, a, pt => SiteWit env fr n k a pt
-  | .sym i, k, a, pt => ext i k a pt ∧ a.aid ∉ fr.la ∧ ptOK env.adts pt = true
+  | .sym i, k, a, pt => ext.wit i k a pt ∧ a.aid ∉ fr.la ∧ ptOK env.adts pt = true
 
 abbrev Loans := Nat → Option LoanR
 abbrev Toks := Nat → Option TokR
@@ -59,19 +63,41 @@ def BaseVal (tk : Toks) : Base → LV → Prop
   | .alloc, v => TokVal tk .owner v
 
 /-- A leaf value of a leaf type, whose lifetimes have loan sets `S`. -/
-def LVOK (env : Env) (fr : Frame) (ext : Ext) (lo : Loans) (tk : Toks) (S : Lt → LSet) :
+def LVOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
     Leaf → LV → Prop
-  | .base b, v => BaseVal tk b v
-  | .ref k lt pt, v => ∃ a l r, v = .ref a l ∧ lo l = some r ∧ r.active = true ∧ r.kind = k ∧
+  | .base b, v => BaseVal m.toks b v
+  | .ref k lt pt, v => ∃ a l r, v = .ref a l ∧ m.loans l = some r ∧ r.active = true ∧ r.kind = k ∧
       r.addr = a ∧ r.parent = none ∧ ∃ L ∈ S lt, Wit env fr ext L k a pt
 
-def ValOK (env : Env) (fr : Frame) (ext : Ext) (lo : Loans) (tk : Toks) (S : Lt → LSet) :
+def ValOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
     Ty → Val → Prop
-  | .leaf t, v => ∃ lv, v = .lf lv ∧ LVOK env fr ext lo tk S t lv
+  | .leaf t, v => ∃ lv, v = .lf lv ∧ LVOK env fr ext m S t lv
   | .adt a args, v => ∃ tag fs d vr, env.adts[a]? = some d ∧ d.variants[tag]? = some vr ∧
       v = .con tag fs ∧ fs.length = vr.fields.length ∧
       ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length),
-        LVOK env fr ext lo tk S (vr.fields[i].subst args) fs[i]
+        LVOK env fr ext m S (vr.fields[i].subst args) fs[i]
+
+/-- Address `a` lies inside address `b`: the same cell, and the whole cell or the same field. -/
+def Within (a b : Addr) : Prop :=
+  a.aid = b.aid ∧ a.idx = b.idx ∧ (b.fld = none ∨ a.fld = b.fld)
+
+/-- A loan taken through a parent loan: the parent is older, exists, is mutable if the child
+is, and its target holds the child's. -/
+def ParentOK (m : Mem) (l : Nat) (r : LoanR) : Prop :=
+  ∀ p, r.parent = some p → p < l ∧ ∃ rp, m.loans p = some rp ∧ (r.kind = .mut → rp.kind = .mut) ∧
+    Within r.addr rp.addr
+
+/-- The loan table is a forest of Tree-Borrows-style loans: every loan's parent chain is well
+formed, and two valid loans that overlap with one of them mutable are on one chain.
+
+`roots` keeps the current fragment's loans parentless; it goes when the fragment admits
+reborrows through a dereference. -/
+structure LoanTree (m : Mem) : Prop where
+  wf : ∀ l r, m.loans l = some r → r.addr.aid < m.nextA ∧ ParentOK m l r
+  roots : ∀ l r, m.loans l = some r → r.parent = none
+  tree : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → validLoan m i = true →
+    validLoan m j = true → ri.addr.overlap rj.addr = true → (ri.kind = .mut ∨ rj.kind = .mut) →
+    i ∈ chainOf m j ∨ j ∈ chainOf m i
 
 /-- Memory facts that do not mention the checker's state. -/
 structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
@@ -81,9 +107,7 @@ structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
   la_lt : ∀ x (h : x < fr.la.length), fr.la[x] < m.nextA
   allocs_fresh : ∀ aid, m.nextA ≤ aid → m.allocs aid = none
   loans_fresh : ∀ l, m.nextL ≤ l → m.loans l = none
-  loans_wf : ∀ l r, m.loans l = some r → r.parent = none ∧ r.addr.aid < m.nextA
-  disj : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → ri.active = true →
-    rj.active = true → ri.addr.overlap rj.addr = true → ri.kind = .shr ∧ rj.kind = .shr
+  loans : LoanTree m
   /-- An active loan on a place of a local has an initialized target of the place's type. -/
   targets : ∀ l r, m.loans l = some r → r.active = true → ∀ z (hz : z < fr.la.length),
     r.addr.aid = fr.la[z] → ∃ pi pt v, r.addr.idx = 0 ∧
@@ -103,7 +127,7 @@ structure FInv (env : Env) (ext : Ext) (L : List Nat) (st : AState) (fr : Frame)
   wf : StWF env st
   held : ∀ x, x < env.N → x ∈ L → (getH st x).init = .yes →
     ∃ v, cellAt m (fr.addr x none) = some v ∧
-      ValOK env fr ext m.loans m.toks (getH st x).set (env.local x).ty v
+      ValOK env fr ext m (getH st x).set (env.local x).ty v
 
 /-- A suspended frame: its function, the meaning of its symbolic loans, the locals live
 after the call it is waiting on, its abstract state there, and its storage. -/
@@ -116,7 +140,7 @@ structure SFrame where
 
 /-- Each symbolic loan stands for sites of frames below. -/
 def Ground (ext : Ext) (stk : List SFrame) : Prop :=
-  ∀ i k a pt, ext i k a pt → ∃ F ∈ stk, ∃ n, SiteWit F.env F.fr n k a pt
+  ∀ i k a pt, ext.wit i k a pt → ∃ F ∈ stk, ∃ n, SiteWit F.env F.fr n k a pt
 
 def StackGround : List SFrame → Prop
   | [] => True

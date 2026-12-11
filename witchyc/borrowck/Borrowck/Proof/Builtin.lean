@@ -274,10 +274,10 @@ theorem getTok_ok {m : Mem} {t : Nat} {k : TK} {r : TokR} (h : m.toks t = some r
 section
 variable {env : Env} {fr : Frame} {ext : Ext}
 
-theorem ValOK_record {lo tk S} {a : Nat} {fields : List Leaf} {lvs : List LV}
+theorem ValOK_record {m S} {a : Nat} {fields : List Leaf} {lvs : List LV}
     (hA : adtFieldsAre env.adts a fields = true)
-    (hall : All2 (fun (f : Leaf) lv => ∃ bb, f = .base bb ∧ BaseVal tk bb lv) fields lvs) :
-    ValOK env fr ext lo tk S (.adt a []) (.con 0 lvs) := by
+    (hall : All2 (fun (f : Leaf) lv => ∃ bb, f = .base bb ∧ BaseVal m.toks bb lv) fields lvs) :
+    ValOK env fr ext m S (.adt a []) (.con 0 lvs) := by
   simp only [adtFieldsAre] at hA
   split at hA
   · rename_i d hd
@@ -296,8 +296,8 @@ theorem ValOK_record {lo tk S} {a : Nat} {fields : List Leaf} {lvs : List LV}
       rw [this]; exact hbv
   · simp at hA
 
-theorem ValOK_tok {lo tk S} {b : Base} {t : Nat} (h : BaseVal tk b (.tok t)) :
-    ValOK env fr ext lo tk S (tBase b) (.lf (.tok t)) := ⟨_, rfl, h⟩
+theorem ValOK_tok {m S} {b : Base} {t : Nat} (h : BaseVal m.toks b (.tok t)) :
+    ValOK env fr ext m S (tBase b) (.lf (.tok t)) := ⟨_, rfl, h⟩
 
 end
 
@@ -352,27 +352,27 @@ theorem isLive_newTok (m : Mem) k aid lo hi a : isLive (Sem.newTok m k aid lo hi
 
 /-! The frames across a token step. -/
 
-theorem LVOK_toks {env fr ext lo tk tk' S} {t : Leaf} {lv : LV}
-    (h : ∀ i, tokOf lv = some i → tk' i = tk i) (hv : LVOK env fr ext lo tk S t lv) :
-    LVOK env fr ext lo tk' S t lv := by
+theorem LVOK_toks {env fr ext m m' S} (hlo : m'.loans = m.loans) {t : Leaf} {lv : LV}
+    (h : ∀ i, tokOf lv = some i → m'.toks i = m.toks i) (hv : LVOK env fr ext m S t lv) :
+    LVOK env fr ext m' S t lv := by
   cases t with
-  | ref k lt pt => exact hv
+  | ref k lt pt => simp only [LVOK, hlo]; exact hv
   | base b =>
     cases b <;> simp only [LVOK, BaseVal, TokVal] at hv ⊢ <;> first
       | exact hv
       | (obtain ⟨i, r, rfl, h1, h2⟩ := hv; exact ⟨i, r, rfl, by rw [h i rfl]; exact h1, h2⟩)
 
-theorem ValOK_toks {env fr ext lo tk tk' S} {t : Ty} {v : Val}
-    (h : ∀ i ∈ v.toks, tk' i = tk i) (hv : ValOK env fr ext lo tk S t v) :
-    ValOK env fr ext lo tk' S t v := by
+theorem ValOK_toks {env fr ext m m' S} (hlo : m'.loans = m.loans) {t : Ty} {v : Val}
+    (h : ∀ i ∈ v.toks, m'.toks i = m.toks i) (hv : ValOK env fr ext m S t v) :
+    ValOK env fr ext m' S t v := by
   cases t with
   | leaf l =>
     obtain ⟨lv, rfl, hl⟩ := hv
-    refine ⟨lv, rfl, LVOK_toks (fun i hi => h i ?_) hl⟩
+    refine ⟨lv, rfl, LVOK_toks hlo (fun i hi => h i ?_) hl⟩
     rw [toks_lf, hi]; simp
   | adt a args =>
     obtain ⟨tag, fs, d, vr, h1, h2, rfl, h3, h4⟩ := hv
-    refine ⟨tag, fs, d, vr, h1, h2, rfl, h3, fun i hi1 hi2 => LVOK_toks (fun j hj => h j ?_) (h4 i hi1 hi2)⟩
+    refine ⟨tag, fs, d, vr, h1, h2, rfl, h3, fun i hi1 hi2 => LVOK_toks hlo (fun j hj => h j ?_) (h4 i hi1 hi2)⟩
     rw [toks_con, List.mem_filterMap]; exact ⟨fs[i], List.getElem_mem hi2, hj⟩
 
 theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv env ext L st fr m)
@@ -384,8 +384,7 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
     refine ⟨hm.la_len, hm.la_nodup, fun x hx => by rw [ha x hx]; exact hm.la_alloc x hx,
       fun x hx => Nat.lt_of_lt_of_le (hm.la_lt x hx) h.nextA, h.fresh hm.allocs_fresh,
       fun l hl => by rw [h.loans]; exact hm.loans_fresh l (h.nextL ▸ hl),
-      fun l r hr => by rw [h.loans] at hr; exact ⟨(hm.loans_wf l r hr).1, Nat.lt_of_lt_of_le (hm.loans_wf l r hr).2 h.nextA⟩,
-      fun i j ri rj hij hi hj => by rw [h.loans] at hi hj; exact hm.disj i j ri rj hij hi hj, ?_⟩
+      hm.loans.congr h.loans h.nextA, ?_⟩
     intro l r hr hact z hz hza
     rw [h.loans] at hr
     obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hr hact z hz hza
@@ -400,8 +399,7 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
       simp only [cellAt, Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx',
         Option.getD_some, h.allocs _ (hK _ (List.getElem_mem hx'))]
     refine ⟨v, by rw [hc]; exact hv, ?_⟩
-    rw [h.loans]
-    refine ValOK_toks (fun i hi => h.toks i ?_) hok
+    refine ValOK_toks h.loans (fun i hi => h.toks i ?_) hok
     obtain ⟨w, hw⟩ := hF.mem.la_alloc x hx'
     refine ⟨fr.la[x], hK _ (List.getElem_mem hx'), _, hw, v, ?_, hi⟩
     have : cellAt m (fr.addr x none) = some w := by
@@ -421,7 +419,7 @@ theorem Inv.tokStep {env ext stk L st fr} {m m' : Mem} (hI : Inv env ext stk L s
 /-- A result of the operation's result type, in any function of a program whose first
 declarations are the token operations' records. -/
 def ResOK (tk : Toks) (t : Ty) (v : Val) : Prop :=
-  ∀ (env : Env) fr ext lo S, builtinAdtsOK env.adts = true → ValOK env fr ext lo tk S t v
+  ∀ (env : Env) fr ext (m : Mem) S, m.toks = tk → builtinAdtsOK env.adts = true → ValOK env fr ext m S t v
 
 def BPost (K : List Nat) (m : Mem) (t : Ty) (r : Mem × Val) : Prop :=
   TokStep K m r.1 ∧ TokInv K r.1 ∧ Flight K r.1 r.2.toks ∧ ResOK r.1.toks t r.2
@@ -435,16 +433,16 @@ theorem TokInv.newPart {K : List Nat} {m : Mem} (h : TokInv K m) {k : TK} (hk : 
   h.newTok ha hK fun w => absurd w hk
 
 theorem ResOK.int {tk : Toks} (n : Int) : ResOK tk tInt (.lf (.int n)) :=
-  fun _ _ _ _ _ _ => ⟨_, rfl, n, rfl⟩
+  fun _ _ _ _ _ _ _ => ⟨_, rfl, n, rfl⟩
 
 theorem ResOK.tok {tk : Toks} {b : Base} {t : Nat} (h : BaseVal tk b (.tok t)) : ResOK tk (tBase b) (.lf (.tok t)) :=
-  fun _ _ _ _ _ _ => ValOK_tok h
+  fun _ _ _ _ _ ht _ => ValOK_tok (ht ▸ h)
 
 theorem ResOK.record {tk : Toks} {a : Nat} {fields : List Leaf} {lvs : List LV}
     (hA : ∀ adts, builtinAdtsOK adts = true → adtFieldsAre adts a fields = true)
     (hall : All2 (fun (f : Leaf) lv => ∃ bb, f = .base bb ∧ BaseVal tk bb lv) fields lvs) :
     ResOK tk (.adt a []) (.con 0 lvs) :=
-  fun env _ _ _ _ hb => ValOK_record (hA _ hb) hall
+  fun env _ _ _ _ ht hb => ValOK_record (hA _ hb) (ht ▸ hall)
 
 theorem tokVal_of {tk : Toks} {k : TK} {t : Nat} {r : TokR} (h : tk t = some r) (ha : r.alive = true)
     (hk : r.kind = k) : TokVal tk k (.tok t) := ⟨t, r, rfl, h, ha, hk⟩

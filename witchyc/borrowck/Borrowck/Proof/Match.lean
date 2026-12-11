@@ -18,7 +18,7 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       bindFields env fields args src live st (bs.zip (List.range' k bs.length)) = .ok st' →
       bs.length ≤ fs.length →
       (∀ i (h : i < fs.length), ∃ f, fields[k + i]? = some f ∧
-        LVOK env fr ext m.loans m.toks (slotSet src) (f.subst args) fs[i]) →
+        LVOK env fr ext m (slotSet src) (f.subst args) fs[i]) →
       Flight (allLa fr stk) m (fs.filterMap tokOf) →
       Safe (bindAll fr m (bs.zip fs)) fun m' => Inv env ext stk live st' fr m'
   | [], k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl => by
@@ -46,7 +46,7 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
     rename_i st1 ha
     simp only [Bool.not_eq_true', Bool.not_eq_false'] at hsrc
     have hb0 : b < env.N := hbs b (by simp)
-    have hval : ValOK env fr ext m.loans m.toks (slotSet slots) (env.local b).ty (.lf v) :=
+    have hval : ValOK env fr ext m (slotSet slots) (env.local b).ty (.lf v) :=
       buildSlots_part hsl (List.mem_singleton_self _) (tyOK_lts (henv b hb0))
         (by exact ⟨v, rfl, hlv⟩)
     simp only [bindAll]
@@ -67,7 +67,7 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       obtain ⟨f', hf', hlv'⟩ := hfs (i + 1) (by simp; omega)
       refine ⟨f', by rw [show k + 1 + i = k + (i + 1) by omega]; exact hf', ?_⟩
       simp only [List.getElem_cons_succ] at hlv'
-      refine LVOK_keep hk1 ?_ (LVOK_tokmap (fun t _ r h ha => htk1 t r h ha) hlv')
+      refine LVOK_keep hk1 ?_ hlv' htk1
       intro lt n hn
       refine Or.inr ?_
       cases lt with

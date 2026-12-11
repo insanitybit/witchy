@@ -14,7 +14,7 @@ abstract value whose loans are protected by the live set, and the loans the live
 protects kept. -/
 def OpPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (st : AState) (live : List Nat)
     (m : Mem) (av : AV) (st1 : AState) (m1 : Mem) (v : Val) : Prop :=
-  Inv env ext stk live st1 fr m1 ∧ ValOK env fr ext m1.loans m1.toks av.set av.ty v ∧
+  Inv env ext stk live st1 fr m1 ∧ ValOK env fr ext m1 av.set av.ty v ∧
     SitesIn av.set (Covd st live) ∧ SameSlots st st1 ∧ KeepFor env fr (Covd st live) m.loans m1.loans ∧
     m1.toks = m.toks ∧ TokMove (allLa fr stk) m m1 v.toks
 
@@ -154,7 +154,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
       have hI1 : Inv env ext stk live st fr M1 :=
         hI.access hlive (by rw [hM1def]; rfl) (by rw [hM1def]; rfl) (by rw [hM1def]; rfl)
           (by rw [hM1def]; exact deact_revoke _ _ _ _) hk (by rw [hM1def]; rfl)
-      have hlv1 := LVOK_keep hk hS hlv
+      have hlv1 := LVOK_keep hk hS hlv (TokKeep.of_eq (by rw [hM1def]; rfl))
       obtain ⟨r0, w, h0, ha0, hk0, hadr, hp0, hw, hpw, hpok, hlive0, -⟩ :=
         ref_target hI1 hlv1
       have hread1 : readCell M1 (fr.addr p.root p.pf) = .ok (.lf (.ref a l0)) :=

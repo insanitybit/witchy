@@ -34,10 +34,10 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
   intro fuel args b
   unfold runFn
   by_cases hlen : args.length = f.sig.params.length
-  · refine soundness P hfrag hcheck fuel main f [] (fun _ _ _ _ => False) {} _ hmain
+  · refine soundness P hfrag hcheck fuel main f [] ⟨fun _ _ _ _ => False, fun _ _ _ _ => False⟩ {} _ hmain
       ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
     · simp
-    · exact ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ h => (by cases h), fun _ _ _ _ _ h => (by cases h)⟩
+    · exact ⟨fun _ _ => rfl, fun _ _ => rfl, LoanTree.of_disj (fun _ _ h => by cases h) (fun _ _ _ _ _ h => by cases h)⟩
     · simp [keepLa]
     · simp [keepLa]
     · intro _ _ _ _ h; exact h.elim
