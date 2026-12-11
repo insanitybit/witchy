@@ -507,6 +507,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Shared and unique references, loan lifetimes, result borrowing (`borrows from p`, `borrows Variant from p`, `borrows from past p`), owners with no name, view receivers, and evaluation order | [References](wasm-references.md), [borrow order](wasm-borrow-order.md) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
+| Pools of values reached by storable, branded ids with 32-bit generations (`import pool`: `Pool<G, T>`, `Id<G>`) | [Pools](library-pool.md), [pool fixtures](../tests/fixtures/pool/) |
 | Pointer storage, initialization, and bulk slice copies and fills | [Storage](#typed-storage-and-links), [proved allocation operations](wasm-proof-memory.md), [slice operations](design-slices.md#operations-built) |
 | Heap boxes, weak links, and proofs of linked-list membership | [Linked storage](wasm-linked-storage.md) |
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |

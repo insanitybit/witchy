@@ -1,0 +1,30 @@
+// Pending (OWNERSHIP-DESIGN §7, stage D3): the arena disposes of its elements one by one, so a
+// disposal that follows a reference of the arena's lifetime could read an element already
+// disposed of. `Outer`'s disposal is derived, but its field `link` has a hand-written `discard`
+// that reads the element it points at: `Arena<Outer>` is refused, naming the path to it.
+import console
+import arena
+
+type Link<'a>:
+    to: Option<&'a Outer<'a>>
+    out: Console<Write>
+
+impl<'a> Discard for Link<'a>:
+    fn discard(self: Link<'a>):
+        let Link(to, out) = self
+        if let Some(other) = to:
+            out.print_int(other.n)
+
+type Outer<'a>:
+    n: U64
+    link: Link<'a>
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let arena: Arena<Outer> = Arena.new()
+    let Ok(a): &mut Outer = arena.alloc(&allocator, Outer(1, Link(None, console))) else Err(back):
+        back.discard()
+        return
+    let Ok(b): &mut Outer = arena.alloc(&allocator, Outer(2, Link(Some(a), console))) else Err(back):
+        back.discard()
+        return
+    arena.discard()

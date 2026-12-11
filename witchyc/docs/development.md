@@ -24,6 +24,12 @@ scripts/run-fixtures.py --compiler BIN --runtime HOST [--binding READY_BINDING] 
 Each `NAME.wy` is compiled, run in Wasmtime and compared with `NAME.expected`;
 every proof obligation must be freshly kernel checked. `NAME.refused.wy` must
 fail to compile with each line of its `.expected` in the diagnostics.
+`tests/pending/` holds fixtures, in the same layout, for features not built yet:
+each states the verdict its feature must give, in the syntax the design proposes.
+The fixture run leaves them out; `scripts/run-pending.py` (same options) runs them
+and lists those that already give their verdict, to be moved into `tests/fixtures`
+by the change that builds the feature ([decisions](decisions.md#pending-fixtures-2026-12-10)).
+
 Proof-free fixtures take milliseconds and need no Lean. A program that imports
 the Vec library currently spends about 2 s in Lean plus about 3 s hashing the
 SDK on each one-shot build; a build session pays the hashing once.

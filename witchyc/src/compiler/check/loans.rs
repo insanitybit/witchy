@@ -76,6 +76,7 @@ impl Checker<'_> {
     /// field lent `&mut` beside it would change what the reference reads, and a view may own
     /// a container whose storage a `&mut` to it moves.
     pub(super) fn overlaps(&self, a: u32, b: u32) -> bool {
+        let _loan_time = crate::compiler::loan_time::span();
         let ((la, pa), (lb, pb)) = (self.decode(a), self.decode(b));
         la == lb && (pa.starts_with(pb) || pb.starts_with(pa) || pa.first() == Some(&VIEW_ITSELF) || pb.first() == Some(&VIEW_ITSELF))
     }
@@ -84,6 +85,7 @@ impl Checker<'_> {
     /// else the place's identity. (A reference held in a local lends what it borrows instead:
     /// `borrow`.)
     pub(super) fn loan_id(&mut self, place: &Place) -> u32 {
+        let _loan_time = crate::compiler::loan_time::span();
         if place.identity != place.root { return place.identity; }
         // A literal index is a step of the path too (`cells[0]` and `cells[1]` are different
         // places); any other index ends it, so it overlaps every element.
@@ -101,11 +103,13 @@ impl Checker<'_> {
     }
     /// The loans now held that reach the same memory as `root`, as (shared, unique) totals.
     pub(super) fn related(&self, root: u32) -> (usize, usize) {
+        let _loan_time = crate::compiler::loan_time::span();
         let (shared, unique) = self.loans.iter().filter(|(id, _)| self.overlaps(**id, root)).fold((0, 0), |(s, u), (_, (a, b))| (s + a, u + b));
         (shared + self.scope_kept.iter().filter(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root)).count(), unique)
     }
     /// The owner whose work keeps `root` lent (`keeps`), while that owner is held: its name.
     pub(super) fn lent_to_work(&self, root: u32) -> Option<String> {
+        let _loan_time = crate::compiler::loan_time::span();
         let (holder, _) = self.scope_kept.iter().find(|(holder, loan)| !self.flow.gone(*holder) && self.overlaps(*loan, root))?;
         if self.scope.iter().any(|(name, local)| local.id == *holder && name.starts_with("?temporary")) { return None; }
         Some(self.scope.iter().find(|(_, local)| local.id == *holder).map_or_else(|| "a scope".to_string(), |(name, _)| format!("`{name}`")))
@@ -113,6 +117,7 @@ impl Checker<'_> {
     /// After a call to a function that `keeps`: the owner its first argument names takes on
     /// the loans of what was lent, until it is consumed.
     pub(super) fn keep_for_work(&mut self, receiver: &Expr, lent: &[(u32, Vec<u32>)]) -> Result<()> {
+        let _loan_time = crate::compiler::loan_time::span();
         let Value::Address(place) = &receiver.kind else { return Err(error("work that borrows is given to a scope held in a variable of this function")); };
         if place.pointer || !place.projections.is_empty() {
             // Handing on: this function's own first parameter keeps what its own kept
@@ -139,6 +144,7 @@ impl Checker<'_> {
         Ok(())
     }
     pub(super) fn loan(&mut self, root: u32, mutable: bool) -> Result<()> {
+        let _loan_time = crate::compiler::loan_time::span();
         let loan = self.related(root);
         if loan.1 != 0 || (mutable && loan.0 != 0) {
             if let Some(scope) = self.lent_to_work(root) { return Err(error(format!("this value is lent to work of {scope} until that scope ends: it is not changed, moved or lent `&mut` meanwhile"))); }

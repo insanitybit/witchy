@@ -122,6 +122,7 @@ impl Signature {
     /// caller has their arguments free when the call returns (check/calls/named.rs), and the
     /// body is held to it at each `return`.
     pub(super) fn freed(&self, layouts: &Types) -> Vec<usize> {
+        let _loan_time = crate::compiler::loan_time::span();
         if self.way_in || !layouts.lends(self.result) || layouts.holds_borrowed_parameter(self.result) { return Vec::new(); }
         self.params.iter().enumerate().filter(|(_, parameter)| matches!(parameter, Ty::Borrow { .. }) && !layouts.may_lend_to(**parameter, self.result)).map(|(index, _)| index).collect()
     }

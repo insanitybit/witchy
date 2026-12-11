@@ -1,0 +1,14 @@
+// Pending (OWNERSHIP-DESIGN §5, stage P1): at capacity zero, splitting the empty range at 0
+// gives two ranges that each cover the whole capacity and are each all uninitialized. Owner
+// mode must still be restored only once: the second `from_parts` is refused because the
+// allocation token, which only `from_parts` and `release` consume, was moved by the first.
+import console
+
+fn main(console: Console<Write>):
+    let owner: Allocation<U64> = memory.empty_allocation()
+    let (raw, whole, cells) = owner.into_parts()
+    let (left, right) = cells.split(0)
+    let first = memory.from_parts(raw, whole, left)
+    let second = memory.from_parts(raw, whole, right)
+    memory.release_allocation(first, 0)
+    memory.release_allocation(second, 0)

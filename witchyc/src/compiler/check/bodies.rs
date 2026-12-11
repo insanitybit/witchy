@@ -36,7 +36,9 @@ pub(super) fn checked_program(
     let mut expanded = prepare(program)?;
     loop {
         let mut required = BTreeSet::new();
+        let started = crate::compiler::loan_time::on().then(std::time::Instant::now);
         let result = check_bodies(&expanded, at, &mut required, target);
+        if let Some(started) = started { crate::compiler::loan_time::check(started.elapsed()); }
         if required.is_empty() { return result; }
         // A body can discover a proof requirement through its resolved operand types.
         // Rebuild signatures too, so every caller consumes the same checked contract.
@@ -585,6 +587,7 @@ fn check_bodies(
             });
             Ok(())
         };
+        let timing = crate::compiler::loan_time::on().then(|| (std::time::Instant::now(), crate::compiler::loan_time::spent()));
         let outcome = if first.is_none() { one() } else {
             // After a refusal, state another function left may not hold: a panic ends the list.
             let hook = std::panic::take_hook();
@@ -593,6 +596,10 @@ fn check_bodies(
             std::panic::set_hook(hook);
             match caught { Ok(outcome) => outcome, Err(_) => break }
         };
+        if let Some((started, (loans, spans))) = timing {
+            let (now, counted) = crate::compiler::loan_time::spent();
+            crate::compiler::loan_time::function(&f.name, (now - loans, counted - spans), started.elapsed().as_nanos() as u64);
+        }
         if needs_contract.get() && f.name!="main" && f.ensures.is_empty() {
             required.insert(f.name.clone());
         }

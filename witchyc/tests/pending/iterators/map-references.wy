@@ -1,0 +1,31 @@
+// Pending (LIFETIMES-DESIGN §5, stage L4): a closure returning a reference, and `map` yielding
+// references (`R` may carry loans). Under elision the closure's `fn(&User) -> &str` returns what
+// its argument borrows.
+import console
+import string
+import vec
+import iter
+
+type User:
+    name: String
+    age: U64
+
+gen fn each<T: Any>(items: &Vec<T>) -> &T:
+    for item in items:
+        yield item
+
+fn user(allocator: &Allocator, name: &str, age: U64) -> Result<User, U64>:
+    let mut text = String.new(allocator)?
+    text.push_text(allocator, name)?
+    return Ok(User(text, age))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut users: Vec<User> = Vec.new()
+    if let Ok(made) = user(&allocator, "ada", 36):
+        let _ = users.push_mut(&allocator, made)
+    if let Ok(made) = user(&allocator, "grace", 45):
+        let _ = users.push_mut(&allocator, made)
+    let names = map(each(&users), fn(user: &User) -> &str: user.name.as_str())
+    for name in names:
+        console.line(name)
+    users.discard()

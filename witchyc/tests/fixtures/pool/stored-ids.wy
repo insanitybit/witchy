@@ -1,0 +1,47 @@
+// Ids are copied and stored: in a Vec, in a record, passed to a helper that names the brand.
+// A team stores its leader and members by id; the pool holds the players.
+import console
+import pool
+import vec
+
+type Player:
+    score: U64
+
+type Team<G>:
+    leader: Id<G>
+    members: Vec<Id<G>>
+
+fn total<G: Brand>(players: &Pool<G, Player>, team: &Team<G>) -> U64:
+    let mut sum: U64 = 0
+    for id in &team.members:
+        if let Some(player) = players.get(*id):
+            sum += player.score
+    return sum
+
+// Four players, scored 10 to 40, and their ids in the order they were put in.
+fn sign_up<G: Brand>(players: &mut Pool<G, Player>, allocator: &Allocator) -> Vec<Id<G>>:
+    let mut ids: Vec<Id<G>> = Vec.new()
+    for score in 1..5:
+        match players.insert(allocator, Player(score * 10)):
+            Ok(id):
+                let _ = ids.push_mut(allocator, id)
+            Err(back):
+                ()
+    return ids
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand Id.pool<Player>() as opened:
+        let mut players = opened
+        let ids = sign_up(&mut players, &allocator)
+        let Ok(leader) = ids.get(0) else Err(code):
+            ids.close()
+            players.close()
+            return
+        let team = Team(leader, ids)
+        console.print_int(total(&players, &team))
+        let _ = players.remove(team.leader)
+        console.print_int(total(&players, &team))
+        let Team(_, members) = team
+        console.print_int(members.len())
+        members.close()
+        players.close()

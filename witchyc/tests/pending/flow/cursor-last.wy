@@ -1,0 +1,45 @@
+// Pending (OWNERSHIP-DESIGN §4, stage B1): a `&mut` cursor reassigned in a loop over a
+// recursive Box list. Strong update replaces the cursor's loans on each assignment, and the loop
+// is checked to a fixpoint. Today it is refused (tests/fixtures/flow/cursor-reassign.refused.wy,
+// the same program); that fixture is deleted when this one moves in.
+import console
+
+type List:
+    Cons(U64, Box<List>)
+    Nil
+
+fn last(list: &mut List) -> &mut List:
+    let mut cur = list
+    while let Cons(_, next) = cur:
+        cur = memory.box_mut(next)
+    return cur
+
+fn release(list: List):
+    match list:
+        Cons(n, rest):
+            release(memory.unbox(rest))
+        Nil:
+            ()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Box<List>, List> = memory.try_box(&allocator, Nil)
+    let Ok(tail) = made else Err(back):
+        release(back)
+        return
+    let mid: Result<Box<List>, List> = memory.try_box(&allocator, Cons(2, tail))
+    let Ok(middle) = mid else Err(back):
+        release(back)
+        return
+    let mut list = Cons(1, middle)
+    let end = last(&mut list)
+    match end:
+        Cons(n, _):
+            console.line("not the end")
+        Nil:
+            console.line("at the end")
+    match list:
+        Cons(n, rest):
+            console.print_int(n)
+            release(memory.unbox(rest))
+        Nil:
+            console.line("empty")

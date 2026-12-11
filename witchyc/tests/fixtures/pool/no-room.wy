@@ -1,0 +1,42 @@
+// With the heap exhausted, `insert` into an empty pool fails with the value handed back, and
+// the pool is still empty and still closed cleanly.
+import console
+import pool
+import vec
+
+type Player:
+    score: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    // Take the whole heap in halves until nothing is left.
+    let mut hoard: Vec<Vec<U8>> = Vec.new()
+    let mut size: U64 = 65536
+    while size > 0:
+        let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, size)
+        match made:
+            Ok(block):
+                match hoard.push_mut(&allocator, block):
+                    Ok(done):
+                        ()
+                    Err(back):
+                        back.close()
+                        size = size / 2
+            Err(code):
+                size = size / 2
+    brand Id.pool<Player>() as opened:
+        let mut players = opened
+        match players.insert(&allocator, Player(42)):
+            Ok(id):
+                console.line("inserted")
+            Err(back):
+                console.print_int(back.score)
+        console.print_int(players.len())
+        players.close()
+    while hoard.len() > 0:
+        match hoard.take_last_mut():
+            Ok(block):
+                block.close()
+            Err(code):
+                ()
+    hoard.release_empty()
+    console.line("done")

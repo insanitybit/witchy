@@ -5261,3 +5261,88 @@ is checked first with an empty body and its call edges kept (bounds, `nosuspend`
 `wasm-caps`); a source a call does not make is bound for the loop; where the rewrite is
 refused the loop as written is checked and used. 400M items of `map` over a range: 641 ms
 to 122 ms (by hand 121). Compile time within noise. [wasm-iteration.md](wasm-iteration.md#map-and-filter).
+
+## Measuring the loan check (2026-12-10)
+
+`WITCHY_LOAN_TIMES=1` in `witchyc`'s environment makes it write, to standard error after
+everything else, one line per function body checked (`loan-time function NAME loan_us=…
+adjusted_us=… spans=… check_us=…`) and a total: loan time, the whole check (`check::program`,
+every round of it), and the whole run from `main`'s start (`compile_us`). Unset, nothing is printed and nothing
+changes but one relaxed load per timed function. A variable, not a flag, so that any command
+and any harness that builds can be measured without new arguments.
+
+The loan check is not a pass of its own: the body checker takes, holds and ends loans as it
+types each statement. What the figure counts is the time inside the functions that do only loan
+work, each timed from entry to exit, and only the outermost when they nest: `check/loans.rs`
+(except the move checks `available`, `discardable` and `expire_*`), all of
+`check/loan_flow.rs`, the last-use scans of `lending.rs` (`last`, `last_held`, `held`), the
+loan-shape walks of `semantic_types.rs` (`lends`, `lends_shared`, `lends_unique`,
+`holds_borrowed_parameter`, `can_hold`, `may_lend_to`, past their answers for types that
+cannot hold a reference), `Signature::freed`, and in a named call the part after the
+arguments are checked that decides which loans the result keeps. Not counted: loan
+bookkeeping written inline in the type checker (an argument's loan taken as the argument is
+checked, a `let` recording what it holds), and move checking (`flow.rs`). So it is a floor on
+the loan check's cost. Loan-shape questions asked outside any body (declarations, code
+generation) are reported apart (`outside_bodies_loan_us`).
+
+Timing a span costs about one clock read inside it (16 ns here); the HTTP example times
+81,000 spans, so the raw figure is about 1.3 ms high on 4.6 ms. The report measures the
+clock at its end and gives the adjusted figures, the raw ones less one read per span; the
+baselines in [benchmarks.md](benchmarks.md#loan-check-baseline-2026-12-10) quote both. With
+the variable set, whole compile time rises 2-4%; unset, it is within noise of the
+uninstrumented compiler.
+
+## Pending fixtures (2026-12-10)
+
+`tests/pending/` holds fixtures for features not built yet, each stating the verdict the
+feature must give: the same layout and naming as `tests/fixtures/` (a fixture sits under the
+directory it will land in), written in the syntax the design proposes. The fixture run never
+reads them (`all-fixtures` and `run-fixtures.py` callers list `tests/fixtures`).
+`scripts/run-pending.py` runs them on demand, through `run-fixtures.py`, and lists those that
+already give their verdict. The stage that builds a feature moves its fixtures into
+`tests/fixtures` with the same relative path, in the same change; `run-pending.py` fails if a
+name is in both places. A pending fixture's `.expected` may change when its stage lands (the
+exact refusal text is the stage's to settle), but not its verdict without a recorded reason.
+
+The first set is OWNERSHIP-DESIGN's review cases for stages P1, D2, D3, S1, S2 and B1, and
+the examples of LIFETIMES-DESIGN §5 and §3.3: `tokens/`, `ghost/`, `arena/`,
+`self-reference/`, `generators/`, `iterators/`, `lifetimes/`, `closures/`, `flow/`.
+
+## Today's flow verdicts, pinned (2026-12-10)
+
+`tests/fixtures/flow/` records what the one-pass checker accepts today of the cases a
+flow-sensitive checker is built for, so a later change to loans shows up as a changed
+verdict. Accepted: NLL problem case #3 with the match inline (`problem-case-3.wy`) and with
+the borrow bound by `let` before an `if let` (`problem-case-3-let.wy`), the same through a
+map's `get_mut` (`map-get-or-insert.wy`), a loop returning a `&mut` element found by search
+(`search-mut.wy`), and a loop that returns the borrow on one path and changes the place and
+tries again on the other (`retry-loop.wy`); Rust's NLL refuses the first and the last, and
+Polonius accepts them. All rest on a branch that leaves the function ending the loans it does
+not read. Refused: a `&mut` cursor reassigned in a loop over a Box list
+(`cursor-reassign.refused.wy`), because a local holding a reference is never assigned again
+("reference/Unit bindings are not addressable places"). Its intended verdict is
+`tests/pending/flow/cursor-last.wy`.
+
+## `import pool`: storable ids on brands alone (2026-12-10)
+
+`Pool<G, T>` and `Id<G>` (library/wasm-pool.wy, [library-pool.md](library-pool.md)) are an
+ordinary library module; the compiler only lists the file among the standard modules. An id
+is a sealed record of a slot and a 32-bit generation; `remove` advances the slot's generation,
+so an id used after its value was removed finds nothing even once the slot is refilled, and
+the brand refuses an id of one opening used with another. Generations wrap after 2^32
+removals from one slot: a wrong answer then, never a memory error (every access is through
+`Vec`'s checked operations).
+
+The design's `brand Pool.new() as mut pool:` is spelled `brand Id.pool<Player>() as opened:`
+then `let mut pool = opened`: an opening binds an immutable name, and since a call that
+writes type arguments writes all of them while a `Fresh` one cannot be written, the opener
+sits on `Id<G>`'s impl (its one parameter the `Fresh` one) with `T` its own. Two small
+compiler changes would give the design's spelling, `as mut` in an opening and leaving a
+`Fresh` parameter out of written type arguments; neither was needed, so neither was made.
+
+`T: Any`, owners included; `discard()` for `T: Discard`, `close()` for copied values.
+`insert` reserves room in all three vectors before it changes anything, so it fails whole
+and `remove` needs no allocator. No invariant clauses: the agreement of the three vectors is
+bookkeeping, not memory safety; the two arms only broken bookkeeping could reach end in
+`unreachable`. A pool of values whose `discard` prints cannot be written (a capability is not
+a type argument), so `pool/disposal.wy` shows disposal by the heap being whole again.

@@ -750,6 +750,7 @@ impl Types {
     /// element, at any depth. A type parameter is itself and nothing else: asked only where
     /// the function has no way into a value of one (check/calls/named.rs).
     pub fn can_hold(&self, whole: Ty, part: Ty) -> bool {
+        let _loan_time = super::loan_time::span();
         let mut pending = vec![whole];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -844,6 +845,7 @@ impl Types {
     /// unlike every other: the caller says when that is so (check/calls/named.rs). A
     /// parameter that is not a reference is not judged here.
     pub fn may_lend_to(&self, parameter: Ty, result: Ty) -> bool {
+        let _loan_time = super::loan_time::span();
         let Ty::Borrow { mutable, pointee } = parameter else { return true };
         self.references(result).into_iter().any(|(unique, part)| (mutable || !unique) && self.can_hold(pointee.ty(), part))
     }
@@ -857,6 +859,7 @@ impl Types {
     pub fn holds_borrowed_parameter(&self, t: Ty) -> bool {
         if self.borrowed.is_empty() { return false; }
         match t { Ty::Param { .. } => return self.borrowed_parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::Borrow { .. } | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        let _loan_time = super::loan_time::span();
         let mut pending = vec![t];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -878,6 +881,7 @@ impl Types {
     pub fn lends_shared(&self, t: Ty) -> bool {
         // Most types asked about are numbers: answered without the walk's two allocations.
         match t { Ty::Borrow { mutable: false, .. } => return true, Ty::Param { .. } => return self.borrowed_parameter(t), Ty::Borrow { .. } | Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        let _loan_time = super::loan_time::span();
         let mut pending = vec![t];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -898,6 +902,7 @@ impl Types {
     }
     pub fn lends_unique(&self, t: Ty) -> bool {
         match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        let _loan_time = super::loan_time::span();
         let mut pending = vec![t];
         let mut seen = Vec::new();
         while let Some(t) = pending.pop() {
@@ -955,6 +960,7 @@ impl Types {
     pub fn lends(&self, t: Ty) -> bool {
         // Most types asked about are numbers: answered without the walk's two allocations.
         match t { Ty::Borrow { .. } => return true, Ty::Param { .. } => return self.borrowed_parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        let _loan_time = super::loan_time::span();
         // Walk identities, not expanded type names. Recursive owners and shared
         // subgraphs must terminate, and a reference at any depth must be seen.
         let mut pending = vec![t];

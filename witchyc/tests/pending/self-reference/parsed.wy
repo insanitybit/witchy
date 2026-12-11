@@ -1,0 +1,39 @@
+// Pending (OWNERSHIP-DESIGN §8 case 1, stage S1): a record whose `words` borrow the heap
+// contents of its own `text`. The words are taken before the record exists; the literal moves
+// `text` while they borrow it, which is allowed because `String` is `StableDeref` and every
+// borrower moves into a field typed `&'self.text`. Moving the record afterwards is safe.
+// When `split` fails, `text` is disposed of at the `?` as any owner is.
+import console
+import span
+import string
+import vec
+
+type Parsed:
+    text: String
+    words: Vec<&'self.text str>
+
+fn split<'t>(allocator: &Allocator, text: &'t String) -> Result<Vec<&'t str>, U64>:
+    let mut words: Vec<&'t str> = Vec.new()
+    for word in text.span().words():
+        let Ok(piece) = word.as_str() else Err(code):
+            words.close()
+            return Err(code)
+        words.push_mut(allocator, piece)?
+    return Ok(words)
+
+fn parse(allocator: &Allocator, text: String) -> Result<Parsed, U64>:
+    let words = split(allocator, &text)?
+    return Ok(Parsed(text, words))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "one two  three")
+    let Ok(parsed): Parsed = parse(&allocator, text) else Err(code):
+        return
+    let moved = parsed
+    for word in &moved.words:
+        console.line(*word)
+    console.print_int(moved.words.len())
+    moved.discard()

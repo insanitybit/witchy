@@ -95,8 +95,14 @@ fn main() -> ExitCode {
     // The front end recurses over the program's expressions and blocks. Its syntax limits bound
     // that, and this thread's stack is sized for them in any build: the main thread's 8 MiB was
     // not (a development build overflowed it on 60 nested calls).
+    let started = std::time::Instant::now();
     match std::thread::Builder::new().name("witchyc".into()).stack_size(witchy_two::compiler::COMPILER_STACK).spawn(run) {
-        Ok(compiler) => compiler.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Ok(compiler) => {
+            let status = compiler.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            // `WITCHY_LOAN_TIMES=1`: the loan check's time per function, beside the whole check's and the run's.
+            witchy_two::compiler::loan_time::report(started.elapsed());
+            status
+        }
         Err(error) => { eprintln!("cannot start compiler worker: {error}"); ExitCode::FAILURE }
     }
 }

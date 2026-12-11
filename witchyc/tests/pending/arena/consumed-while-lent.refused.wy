@@ -1,0 +1,14 @@
+// Pending (OWNERSHIP-DESIGN §7, stage D3): consuming the arena takes it by value, which needs no
+// `alloc` result live: here `first` is read after the arena is consumed.
+import console
+import arena
+
+type Node:
+    value: U64
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let arena: Arena<Node> = Arena.new()
+    let Ok(first): &mut Node = arena.alloc(&allocator, Node(1)) else Err(back):
+        return
+    arena.discard()
+    console.print_int(first.value)

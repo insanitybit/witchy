@@ -113,6 +113,8 @@ impl Checker<'_> {
         } else { args.iter().zip(&params).enumerate().map(|(index,(arg,t))|lent(self,index,arg,*t)).collect::<Result<Vec<_>>>() };
         if args.is_err() { self.loans = saved.clone(); }
         let args=args?;
+        // From here to the result: which loans the result keeps (the loan check, measured).
+        let loan_time = crate::compiler::loan_time::span();
         if self.layouts.lends_unique(result) {
             for arg in &args { if let (Ty::Borrow { mutable: true, .. }, Value::Address(place)) = (arg.ty, &arg.kind) { self.lasting(place, true)?; } }
         }
@@ -276,6 +278,7 @@ impl Checker<'_> {
             }).collect()).collect();
             self.split = Some((call_span.clone(), sig.definition, kept, parts));
         }
+        drop(loan_time);
         let contract_site=if sig.contracted {let site=self.contract_sites;self.contract_sites+=1;self.call_spans.push((call_span.start,call_span.end));Some(site)}else{None};
         Ok((result, Value::Call(InstanceCall { definition:sig.definition, instance:None, contract_site, substitutions, args, result, at: (call_span.start as u32, call_span.end as u32) })))
     }

@@ -125,6 +125,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-grouped-hashmap.wy", include_str!("../../library/wasm-grouped-hashmap.wy")),
     ("wasm-keymap.wy", include_str!("../../library/wasm-keymap.wy")),
     ("wasm-graph.wy", include_str!("../../library/wasm-graph.wy")),
+    ("wasm-pool.wy", include_str!("../../library/wasm-pool.wy")),
     ("wasm-heap.wy", include_str!("../../library/wasm-heap.wy")),
     ("wasm-big.wy", include_str!("../../library/wasm-big.wy")),
     ("wasm-int.wy", include_str!("../../library/wasm-int.wy")),

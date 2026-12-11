@@ -1,0 +1,17 @@
+// Pending (LIFETIMES-DESIGN §5.1, stage L3): a generator that owns a Vec and yields references
+// into it lends from its own state. It is not an `Iterator` (whose items may outlive the step),
+// so `map` refuses it, naming the fix.
+import console
+import vec
+import iter
+
+gen fn owned(items: Vec<U64>) -> &U64:
+    for item in &items:
+        yield item
+    items.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut items: Vec<U64> = Vec.new()
+    let _ = items.push_mut(&allocator, 4)
+    for doubled in map(owned(items), fn(n: &U64) -> U64: *n * 2):
+        console.print_int(doubled)

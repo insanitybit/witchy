@@ -1,0 +1,191 @@
+// Values reached by ids that can be stored anywhere (docs/library-pool.md):
+//
+//     brand Id.pool<Player>() as opened:
+//         let mut pool = opened
+//         let Ok(id) = pool.insert(&allocator, Player(3)) else Err(back):
+//             ...
+//         if let Some(player) = pool.get(id):
+//             ...
+//         let _ = pool.remove(id)
+//         pool.close()          // `discard()` for a pool of owners
+//
+// An `Id<G>` is a slot of the pool whose brand is `G` and the generation of that slot it was
+// issued for. It is copied and stored freely: in a Vec, in a record, in another pool's values.
+// The brand keeps an id of one pool from being used with another; only this file makes one.
+// The generation is what tells a slot's old occupant from its new one, which a brand cannot:
+// each slot keeps a 32-bit generation that `remove` advances, and an id whose generation is
+// not its slot's finds nothing. That is one compare per access (`get`, `get_mut`, `remove`,
+// `contains`).
+// After 2^32 removals from one slot an old id's generation comes round again and it finds the
+// slot's current value: a wrong answer, never a memory error.
+//
+// A removed slot is reused by the next `insert`. `remove` needs no allocator: `insert` keeps
+// room in the list of free slots for every slot there is.
+import option
+import vec
+
+// A slot of the pool whose brand is `G`, and the generation it was issued for.
+pub sealed type Id<G>:
+    slot: U64
+    generation: U32
+
+// Values of type `T`, each at an `Id<G>`. `values[s]` is `Some` exactly when slot `s` is in
+// use; `generations[s]` is slot `s`'s generation; `free` lists the slots not in use, and has
+// capacity for every slot.
+pub sealed type Pool<G, T>:
+    values: Vec<Option<T>>
+    generations: Vec<U32>
+    free: Vec<U64>
+    count: U64
+
+// The ids of the values in a pool, slot by slot (an `Iterator`, which a `for` steps).
+pub sealed type PoolIds<G, T>:
+    pool: &Pool<G, T>
+    slot: U64
+
+impl<G: Fresh> Id<G>:
+    // An empty pool of `T`, its brand new at this opening: `brand Id.pool<Player>() as opened:`.
+    // It takes no allocator and cannot fail; the first `insert` allocates. (On `Id`'s impl, so
+    // that `T` is written at the call while the opening supplies `G`.)
+    pub fn pool<T: Any>() -> Pool<G, T>:
+        return Pool(Vec.new(), Vec.new(), Vec.new(), 0)
+
+// The generation after `generation`, coming round to 0 after the largest.
+fn next_generation(generation: U32) -> U32:
+    if generation == 4294967295:
+        return 0
+    return generation + 1
+
+impl<G: Brand, T: Any> Pool<G, T>:
+    // How many values it holds.
+    pub fn len(self: &Pool<G, T>) -> U64:
+        return self.count
+
+    // Whether `id` is of a value still in the pool: its slot is in use, and at the generation
+    // the id was issued for.
+    pub fn contains(self: &Pool<G, T>, id: Id<G>) -> Bool:
+        let Ok(generation) = self.generations.get(id.slot) else Err(code):
+            return false
+        if generation != id.generation:
+            return false
+        match self.values.at(id.slot):
+            Ok(cell):
+                return cell.is_some()
+            Err(code):
+                return false
+
+    // Put `value` in and give its id. Err: no room, and the value comes back; the pool is as
+    // it was.
+    pub fn insert(self: &mut Pool<G, T>, allocator: &Allocator, value: T) -> Result<Id<G>, T>:
+        match self.free.take_last_mut():
+            Ok(slot):
+                let Ok(generation) = self.generations.get(slot) else Err(code):
+                    unreachable
+                let Ok(cell) = self.values.at_mut(slot) else Err(code):
+                    unreachable
+                match cell.replace(Some(value)):
+                    None:
+                        self.count += 1
+                        return Ok(Id(slot, generation))
+                    Some(stale):
+                        // A free slot holds nothing: `remove` empties a slot before listing it.
+                        unreachable
+            Err(empty):
+                let slot = self.values.len()
+                // Room first, so that nothing below can fail half way: a slot, its
+                // generation, and its place in the free list should it be removed.
+                if let Err(code) = self.values.reserve_mut(allocator, slot + 1):
+                    return Err(value)
+                if let Err(code) = self.generations.reserve_mut(allocator, slot + 1):
+                    return Err(value)
+                if let Err(code) = self.free.reserve_mut(allocator, slot + 1):
+                    return Err(value)
+                match self.values.push_spare_mut(Some(value)):
+                    Ok:
+                        let _ = self.generations.push_spare_mut(0)
+                        self.count += 1
+                        return Ok(Id(slot, 0))
+                    Err(back):
+                        // The room was reserved above.
+                        unreachable
+
+    // The value at `id`, or None: it was removed (its slot's generation has moved on, even if
+    // the slot holds a value again).
+    pub fn get(self: &Pool<G, T>, id: Id<G>) -> Option<&T>:
+        let Ok(generation) = self.generations.get(id.slot) else Err(code):
+            return None
+        if generation != id.generation:
+            return None
+        match self.values.at(id.slot):
+            Ok(cell):
+                match cell:
+                    Some(value):
+                        return Some(value)
+                    None:
+                        return None
+            Err(code):
+                return None
+
+    // As `get`, to change the value in place.
+    pub fn get_mut(self: &mut Pool<G, T>, id: Id<G>) -> Option<&mut T>:
+        let Ok(generation) = self.generations.get(id.slot) else Err(code):
+            return None
+        if generation != id.generation:
+            return None
+        match self.values.at_mut(id.slot):
+            Ok(cell):
+                match cell:
+                    Some(value):
+                        return Some(value)
+                    None:
+                        return None
+            Err(code):
+                return None
+
+    // Take the value at `id` out, or None: it was removed already. The slot's generation moves
+    // on, so `id` and every copy of it find nothing from now on, and the slot is free for the
+    // next `insert`.
+    pub fn remove(self: &mut Pool<G, T>, id: Id<G>) -> Option<T>:
+        if !self.contains(id):
+            return None
+        let _ = self.generations.set(id.slot, next_generation(id.generation))
+        let Ok(cell) = self.values.at_mut(id.slot) else Err(code):
+            return None
+        let taken = cell.take()
+        // `insert` keeps room for every slot in the free list.
+        let _ = self.free.push_spare_mut(id.slot)
+        self.count -= 1
+        return taken
+
+    // The ids of the values it holds, in slot order: `for id in pool.ids():`.
+    pub fn ids(self: &Pool<G, T>) -> PoolIds<G, T>:
+        return PoolIds(self, 0)
+
+impl<G: Brand, T: Any> Iterator for PoolIds<G, T>:
+    type Item = Id<G>
+    pub fn next(self: &mut PoolIds<G, T>) -> Option<Id<G>>:
+        let pool = self.pool
+        while self.slot < (*pool).values.len():
+            let slot = self.slot
+            self.slot = slot + 1
+            if let Ok(cell) = (*pool).values.at(slot):
+                if cell.is_some():
+                    if let Ok(generation) = (*pool).generations.get(slot):
+                        return Some(Id(slot, generation))
+        return None
+
+// The values still in the pool are discarded, the last slot first, and its memory given back.
+impl<G: Brand, T: Any + Discard> Discard for Pool<G, T>:
+    fn discard(self: Pool<G, T>):
+        let Pool(values, generations, free, count) = self
+        values.discard()
+        generations.close()
+        free.close()
+
+impl<G: Brand, T> Pool<G, T>:
+    // A pool of values that are copied (numbers, records of them): its memory given back.
+    pub fn close(self: Pool<G, T>):
+        let Pool(values, generations, free, count) = self
+        values.close()
+        generations.close()
+        free.close()

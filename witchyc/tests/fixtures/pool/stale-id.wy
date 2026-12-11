@@ -1,0 +1,33 @@
+// An id used after its value was removed finds nothing: `get`, `get_mut` and `remove` all give
+// None, and the pool is unchanged.
+import console
+import pool
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand Id.pool<U64>() as opened:
+        let mut numbers = opened
+        let Ok(id) = numbers.insert(&allocator, 7) else Err(back):
+            numbers.close()
+            return
+        let kept = id
+        if let Some(n) = numbers.remove(id):
+            console.print_int(n)
+        match numbers.get(kept):
+            Some(n):
+                console.print_int(*n)
+            None:
+                console.line("get: none")
+        match numbers.get_mut(kept):
+            Some(n):
+                *n = 8
+            None:
+                console.line("get_mut: none")
+        match numbers.remove(kept):
+            Some(n):
+                console.print_int(n)
+            None:
+                console.line("remove: none")
+        if !numbers.contains(kept):
+            console.line("contains: false")
+        console.print_int(numbers.len())
+        numbers.close()

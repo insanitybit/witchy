@@ -1,0 +1,23 @@
+// NLL problem case #3, the match written inline: a `&mut` borrow returned on one path, the
+// place changed on the other. Rust's NLL refuses this; Polonius accepts it. Witchy accepts it
+// today because a branch that leaves the function ends the loans it does not read
+// (docs/decisions.md, "A branch that leaves ends outer holders at their last use there").
+import console
+import vec
+
+fn first_or_fill(v: &mut Vec<U64>) -> Result<&mut U64, U64>:
+    match v.at_mut(0):
+        Ok(x):
+            return Ok(x)
+        Err(e):
+            let nothing = e
+    let _ = v.push_spare_mut(7)
+    return v.at_mut(0)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut v): Vec<U64> = Vec.with_capacity(&allocator, 4) else Err(e):
+        return
+    if let Ok(x) = first_or_fill(&mut v):
+        *x += 1
+    if let Ok(x) = v.at(0):
+        console.print("${*x}")

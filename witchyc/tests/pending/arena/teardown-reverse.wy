@@ -1,0 +1,25 @@
+// Pending (OWNERSHIP-DESIGN §7, stage D3): eleven elements fill the 8-slot first chunk and 3 of
+// the 16 slots of the second, leaving a tail that was never initialized. Consuming the arena
+// runs every element's `discard` once, newest first, then releases each allocation once; the
+// tail is not touched.
+import console
+import arena
+
+type Loud:
+    n: U64
+    out: Console<Write>
+
+impl Discard for Loud:
+    fn discard(self: Loud):
+        let Loud(n, out) = self
+        out.print_int(n)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let arena: Arena<Loud> = Arena.new()
+    for i in 1..12:
+        let Ok(_): &mut Loud = arena.alloc(&allocator, Loud(i, console)) else Err(back):
+            back.discard()
+            return
+    console.line("built")
+    arena.discard()
+    console.line("done")

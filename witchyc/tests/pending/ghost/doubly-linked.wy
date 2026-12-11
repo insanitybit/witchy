@@ -1,0 +1,51 @@
+// Pending (OWNERSHIP-DESIGN §6, stage D2): a doubly linked list of three nodes, each a
+// `GhostCell` shared by its neighbours in both directions. One `&mut GhostToken<G>` gives
+// exclusive mutation of the whole aliased structure: values are doubled through the forward
+// links, then the list is walked forward and backward. `borrow_mut2` swaps the ends' values.
+import console
+import ghost
+
+type Node<'a, G>:
+    value: U64
+    prev: Option<&'a GhostCell<G, Node<'a, G>>>
+    next: Option<&'a GhostCell<G, Node<'a, G>>>
+
+fn link<'a, G: Brand>(token: &mut GhostToken<G>, left: &'a GhostCell<G, Node<'a, G>>, right: &'a GhostCell<G, Node<'a, G>>):
+    left.borrow_mut(token).next = Some(right)
+    right.borrow_mut(token).prev = Some(left)
+
+fn double_all<'a, G: Brand>(token: &mut GhostToken<G>, first: &'a GhostCell<G, Node<'a, G>>):
+    let mut at: Option<&'a GhostCell<G, Node<'a, G>>> = Some(first)
+    while let Some(cell) = at:
+        let node = cell.borrow_mut(token)
+        node.value = node.value * 2
+        at = node.next
+
+fn forward<'a, G: Brand>(console: &Console<Write>, token: &GhostToken<G>, first: &'a GhostCell<G, Node<'a, G>>):
+    let mut at: Option<&'a GhostCell<G, Node<'a, G>>> = Some(first)
+    while let Some(cell) = at:
+        console.print_int(cell.borrow(token).value)
+        at = cell.borrow(token).next
+
+fn backward<'a, G: Brand>(console: &Console<Write>, token: &GhostToken<G>, last: &'a GhostCell<G, Node<'a, G>>):
+    let mut at: Option<&'a GhostCell<G, Node<'a, G>>> = Some(last)
+    while let Some(cell) = at:
+        console.print_int(cell.borrow(token).value)
+        at = cell.borrow(token).prev
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as token:
+        let mut token = token
+        let a = GhostCell.new(&token, Node(1, None, None))
+        let b = GhostCell.new(&token, Node(2, None, None))
+        let c = GhostCell.new(&token, Node(3, None, None))
+        link(&mut token, &a, &b)
+        link(&mut token, &b, &c)
+        double_all(&mut token, &a)
+        forward(&console, &token, &a)
+        backward(&console, &token, &c)
+        let (first, last) = GhostCell.borrow_mut2(&mut token, &a, &c)
+        let held = first.value
+        first.value = last.value
+        last.value = held
+        forward(&console, &token, &a)

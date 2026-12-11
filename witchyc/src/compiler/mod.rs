@@ -101,6 +101,7 @@ mod nested_patterns;
 mod iteration;
 pub(crate) mod inline_generator;
 mod lending;
+pub mod loan_time;
 mod check;
 mod files;
 

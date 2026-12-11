@@ -1,0 +1,14 @@
+// Pending (OWNERSHIP-DESIGN §6, stage D2): `borrow`'s result is bounded by the cell's loan as
+// well as the token's. A token from an outer scope cannot carry a reference out of a scope
+// whose cell has ended: if the result carried only the token's lifetime, this would compile and
+// read a dead cell.
+import console
+import ghost
+
+fn read_fresh<'t, G: Brand>(token: &'t GhostToken<G>) -> &'t U64:
+    let cell = GhostCell.new(token, 2)
+    return cell.borrow(token)
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as token:
+        console.print_int(*read_fresh(&token))

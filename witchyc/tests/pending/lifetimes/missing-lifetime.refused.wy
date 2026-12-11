@@ -1,0 +1,14 @@
+// Pending (LIFETIMES-DESIGN §3.3 rule 4, stage L2): a free function with two reference
+// parameters and a reference result no longer compiles unannotated (today's default, that the
+// result borrows every reference parameter, is gone). The refusal opens as rustc's does.
+import console
+
+fn longest(x: &U64, y: &U64) -> &U64:
+    if *x >= *y:
+        return x
+    return y
+
+fn main(console: Console<Write>):
+    let a: U64 = 1
+    let b: U64 = 2
+    console.print_int(*longest(&a, &b))

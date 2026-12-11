@@ -3,6 +3,7 @@ use super::*;
 impl Checker<'_> {
     /// How each root's loan counts differ from `before`.
     pub(super) fn loan_change(&self, before: &BTreeMap<u32, (usize, usize)>) -> Vec<(u32, i64, i64)> {
+        let _loan_time = crate::compiler::loan_time::span();
         let roots = before.keys().chain(self.loans.keys()).copied().collect::<BTreeSet<_>>();
         roots.into_iter().filter_map(|root| {
             let (a, b) = before.get(&root).copied().unwrap_or_default();
@@ -12,6 +13,7 @@ impl Checker<'_> {
         }).collect()
     }
     pub(super) fn apply_loan_change(&mut self, change: &[(u32, i64, i64)]) {
+        let _loan_time = crate::compiler::loan_time::span();
         for (root, shared, unique) in change {
             let loan = self.loans.entry(*root).or_default();
             loan.0 = (loan.0 as i64 + shared).max(0) as usize;
@@ -20,12 +22,14 @@ impl Checker<'_> {
         }
     }
     pub(super) fn lend_again(&mut self, roots: &[u32]) {
+        let _loan_time = crate::compiler::loan_time::span();
         for root in roots {
             let loan = self.loans.entry(root & !UNIQUE).or_default();
             if root & UNIQUE != 0 { loan.1 += 1; } else { loan.0 += 1; }
         }
     }
     pub(super) fn release(&mut self, roots: &[u32]) {
+        let _loan_time = crate::compiler::loan_time::span();
         for root in roots {
             let id = root & !UNIQUE;
             if let Some(loan) = self.loans.get_mut(&id) {
@@ -36,6 +40,7 @@ impl Checker<'_> {
     }
     /// A value read from a reference-holding local depends on the same loans.
     pub(super) fn inherit(&mut self, local: u32) {
+        let _loan_time = crate::compiler::loan_time::span();
         if let Some(held) = self.holds.get(&local).cloned() {
             self.lend_again(&held);
             self.carried.extend(held);
@@ -47,6 +52,7 @@ impl Checker<'_> {
     /// loans only on the parameters its variant names. A value that is not built here (a local, a
     /// call) may be any variant, so it is held to every variant's sources at once.
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
+        let _loan_time = crate::compiler::loan_time::span();
         // `past p`: what is returned borrows from `p` only by having been read out of the
         // value `p` refers to (`THROUGH`): a copy of a reference that value holds, which
         // points where the caller's loans on that value's sources reach. Anything else that
@@ -100,6 +106,7 @@ impl Checker<'_> {
         Ok(())
     }
     pub(super) fn external_origin(&self, root: u32) -> bool {
+        let _loan_time = crate::compiler::loan_time::span();
         // `&v` of a view: it points into this frame, which ends with the call (adversarial
         // review round 15: `return &s` of a view parameter). A plain loan on a view's id
         // stands for the references it carries instead.
@@ -128,6 +135,7 @@ impl Checker<'_> {
     /// array elements at a literal index (`INDEX | k`). `None` when the path says no more than
     /// that (a marker, a reference on the way, a step this cannot follow).
     fn part_type(&self, mut ty: Ty, path: &[u32]) -> Option<Ty> {
+        let _loan_time = crate::compiler::loan_time::span();
         const INDEX: u32 = 1 << 31;
         for step in path {
             if *step == THROUGH || *step == VIEW_ITSELF { return None; }
@@ -149,12 +157,14 @@ impl Checker<'_> {
     /// the view's own count with them (until 2026-12-09: the source of a view could then be
     /// closed while the view was in use).
     pub(super) fn unlend(&mut self, (loans, unsettled): (BTreeMap<u32, (usize, usize)>, usize)) {
+        let _loan_time = crate::compiler::loan_time::span();
         self.loans = loans;
         self.carried.truncate(unsettled);
     }
     /// After a call: a result that holds a reference keeps every loan its arguments took;
     /// any other result ends them.
     pub(super) fn keep(&mut self, saved: BTreeMap<u32, (usize, usize)>, mark: usize, result: Ty) {
+        let _loan_time = crate::compiler::loan_time::span();
         if !self.layouts.lends(result) { self.loans = saved; self.carried.truncate(mark); return; }
         self.carried.truncate(mark);
         let taken = self.loans.iter().flat_map(|(root, (shared, unique))| {
@@ -166,6 +176,7 @@ impl Checker<'_> {
     /// Holders, from this block or one around it, that `body` never names. For a branch that
     /// leaves the function: nothing after the branch runs on its path, so their loans end there.
     pub(super) fn unread_holders(&self, body: &[a::Statement]) -> Vec<u32> {
+        let _loan_time = crate::compiler::loan_time::span();
         self.holds.keys().copied().filter(|local| {
             let disposed = self.disposal_reads(*local);
             let mut names = self.scope.iter().filter(|(_, held)| held.id == *local).map(|(name, _)| name);
@@ -179,6 +190,7 @@ impl Checker<'_> {
     /// once nothing there reads it: `c.discard()` or a disposal its scope's end makes, then
     /// `return shut(b)` of what `c` borrowed (review round 3, `g13`).
     pub(super) fn adopt_read_holders(&mut self, body: &[a::Statement]) {
+        let _loan_time = crate::compiler::loan_time::span();
         for local in self.holds.keys().copied().collect::<Vec<_>>() {
             let disposed = self.disposal_reads(local);
             let mut names = self.scope.iter().filter(|(_, held)| held.id == local).map(|(name, _)| name.clone());
@@ -189,6 +201,7 @@ impl Checker<'_> {
     /// What a refusal of a use of `root` adds where a holder that its scope's end discards,
     /// reading what it borrows, keeps `root` lent: which, and what to write.
     pub(super) fn lent_to_disposal(&self, root: u32) -> String {
+        let _loan_time = crate::compiler::loan_time::span();
         let holder = self.holds.iter().find(|(local, held)| self.disposal_reads(**local) && held.iter().any(|loan| self.overlaps(*loan & !UNIQUE, root)));
         let Some(name) = holder.and_then(|(local, _)| self.scope.iter().find(|(name, held)| held.id == *local && !name.contains(['?', '#']) && !name.starts_with("_unnamed"))).map(|(name, _)| name) else { return String::new() };
         format!(": `{name}` holds a reference into it, and its scope's end discards it, which reads what it borrows; end `{name}` before this (`{name}.discard()`), or hand it on")
@@ -198,6 +211,7 @@ impl Checker<'_> {
     /// doing nothing. Its loans last to that disposal on every path that makes it, as a
     /// `using` owner's do, and not only to its last written use.
     pub(super) fn disposal_reads(&self, local: u32) -> bool {
+        let _loan_time = crate::compiler::loan_time::span();
         let Some(ty) = self.locals.get(local as usize).map(|local| local.ty) else { return false };
         let p = self.layouts.properties(ty);
         !p.copy && !p.implicit_discard && self.layouts.lends(ty)
@@ -206,6 +220,7 @@ impl Checker<'_> {
     /// `body` after `index` names: it was moved away, so its scope's end has nothing of it
     /// to dispose of, and nothing assigns it again.
     pub(super) fn moved_away(&self, local: u32, body: &[a::Statement], index: usize) -> bool {
+        let _loan_time = crate::compiler::loan_time::span();
         self.disposal_reads(local) && self.flow.gone(local) && {
             let mut names = self.scope.iter().filter(|(_, held)| held.id == local).map(|(name, _)| name);
             names.next().is_some_and(|name| crate::compiler::lending::last(body, index + 1, name).is_none()) && names.next().is_none()
@@ -214,14 +229,17 @@ impl Checker<'_> {
     /// The last statement of `body` at or after `from` that uses the local `name` is: a
     /// written use, or the disposal its scope's end makes where that reads what it borrows.
     pub(super) fn last_use(&self, body: &[a::Statement], from: usize, name: &str, local: u32) -> Option<usize> {
+        let _loan_time = crate::compiler::loan_time::span();
         crate::compiler::lending::last_held(body, from, name, self.disposal_reads(local))
     }
     pub(super) fn drop_holder(&mut self, local: u32) {
+        let _loan_time = crate::compiler::loan_time::span();
         if let Some(held) = self.holds.remove(&local) { self.release(&held); }
     }
     /// End of a statement: a `let` takes over its value's loans until the name's last use
     /// in this block; every other loan the statement took ends here.
     pub(super) fn settle(&mut self, watch: &mut Vec<(usize, u32)>, index: usize, body: &[a::Statement]) {
+        let _loan_time = crate::compiler::loan_time::span();
         let rest = std::mem::take(&mut self.carried);
         if let Some((name, local)) = self.bound.take() {
             if let Some((bound, kept, parts)) = self.pending_parts.take() && bound == local && same_loans(&kept, &rest) {
@@ -251,6 +269,7 @@ impl Checker<'_> {
     /// that used it has been evaluated, and nothing reads it again. And of an owner that
     /// borrows which that part moved away (`moved_away`).
     pub(super) fn finish(&mut self, watch: &mut Vec<(usize, u32)>, index: usize, body: &[a::Statement], blocks: &[&[a::Statement]]) {
+        let _loan_time = crate::compiler::loan_time::span();
         let finished: Vec<u32> = watch.iter().filter(|(at, local)| (*at == index && {
             let disposed = self.disposal_reads(*local);
             let mut names = self.scope.iter().filter(|(_, held)| held.id == *local).map(|(name, _)| name);
