@@ -174,7 +174,7 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
       (by rw [hM1def]; exact deact_revoke _ _ _ _) hkh
       (by rw [hM1def]; exact frozen_owner hI.las hm hp p.pf false) (by rw [hM1def]; rfl)
   have hlv1 := LVOK_keep hm.loans hkh (sitesIn_holder hrl) hlv (TokKeep.of_eq (by rw [hM1def]; rfl))
-  obtain ⟨r0, w, h0, ha0, hk0, hadr, hch0, hw, hpw, hpok, hlive0, -⟩ := ref_target hI1 hlv1
+  obtain ⟨r0, w, h0, ha0, hk0, hadr, hch0, hw, hpw, hlive0, -⟩ := ref_target hI1 hlv1
   obtain ⟨a2, l2, r2, he2, -, -, -, -, -, htop⟩ := hlv1
   simp only [LV.ref.injEq] at he2
   obtain ⟨rfl, rfl⟩ := he2
@@ -481,14 +481,14 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
       have hlts := holder_lts henv hp hty
       rw [hpp, ← hptb] at hlts
       let S0 : Lt → LSet := fun lt => if lt ∈ as then (getH st p.root).set lt else []
-      have h0v : ValOK env fr ext m S0 (.adt b as) w' :=
-        ValOK_sets_lts (fun L h => by simp [Holder.set] at h) (fun lt hlt L hL => by
-          simp only [S0, Ty.lts] at hlt ⊢; simp only [hlt, ite_true]; exact hL) hok'
+      have h0v : TgtVal env fr ext m S0 b as w' :=
+        TgtVal_sets_lts (fun L h => by simp [Holder.set] at h) (fun lt hlt L hL => by
+          simp only [S0]; simp only [hlt, ite_true]; exact hL) hok'
       have hS0 : SitesIn S0 (Covd st (lunion (lerase after x) [p.root])) := fun lt n hn => by
         simp only [S0] at hn; split at hn
         · exact sitesIn_holder hrl lt n hn
         · simp at hn
-      have h1v := ValOK_keep hm.loans hkh hS0 h0v (TokKeep.of_eq (by rw [hM1def]; rfl))
+      have h1v := TgtVal_keep hm.loans hkh hS0 h0v (TokKeep.of_eq (by rw [hM1def]; rfl))
       have hkC : KeepFor env fr ext (fun n => ∃ lt ∈ as, Loan.site n ∈ (getH st p.root).set lt) M1 M2 := by
         rw [hM2def]
         refine ⟨fun W hW l hc => spare_deref hM1 hpd hp (ak := if k == .mut then .write else .read)
@@ -497,17 +497,17 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
         obtain ⟨lt, hlt, hn⟩ := hW n hn
         rw [← hptb] at hself
         exact List.all_eq_true.mp (List.all_eq_true.mp hself lt (by simpa [Pointee.lts] using hlt)) _ hn
-      have h2v := ValOK_keep hM1.loans hkC (fun lt n hn => by
+      have h2v := TgtVal_keep hM1.loans hkC (fun lt n hn => by
         simp only [S0] at hn; split at hn
         · exact ⟨lt, by assumption, hn⟩
         · simp at hn) h1v (TokKeep.of_eq (by rw [hM2def]; rfl))
-      have h3v := ValOK_keep (C := fun _ => True) hm2.loans
+      have h3v := TgtVal_keep (C := fun _ => True) hm2.loans
         (keepFor_newLoan (k := k) (a := t) (par := some l0) hm2) (fun _ _ _ => trivial) h2v
-      refine ValOK_sets_lts (fun L h => by simp [S0, Holder.set] at h) (fun lt hlt L hL => ?_) h3v
+      refine TgtVal_sets_lts (fun L h => by simp [S0, Holder.set] at h) (fun lt hlt L hL => ?_) h3v
       simp only [S0] at hL
       split at hL
       rotate_left
-      · simp at hL
+      · exact absurd hlt ‹_›
       cases lt with
       | static => simp [Holder.set] at hL
       | v j =>
@@ -568,17 +568,8 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
       simp only [readCell, cellAt_revoke, hct, hj, Option.map_none, res_bind_ok]
       exact Safe.stuck
     | some x0 =>
-    obtain ⟨n0, rfl⟩ : ∃ n0, x0 = .int n0 := by
-      obtain ⟨bb, rfl, -⟩ := toPointee_base hpt
-      have hgb : g = .base bb := by cases g <;> simp_all [Leaf.subst]
-      obtain ⟨hj1, hxe⟩ := List.getElem?_eq_some_iff.mp hj
-      have hgj := List.getElem?_eq_some_iff.mp hg
-      have h5j := h5 j hgj.1 hj1
-      simp only [hgj.2, hgb] at h5j
-      obtain ⟨n, hn⟩ := h5j
-      exact ⟨n, hxe.symm.trans hn⟩
     have hread2 : readCell (revoke M1 (some l0) { a with fld := some j } (k == .mut)) { a with fld := some j } =
-        .ok (.lf (.int n0)) :=
+        .ok (.lf x0) :=
       readCell_ok (by rw [cellAt_revoke]; simp [hct, hj]) (by simp)
     simp only [hread2, res_bind_ok]
     exact hfin _ (Or.inr ⟨j, hfa, rfl⟩) (by rw [hadr, hq]; exact hrt) (Or.inl ⟨L1, k1, a1, pt1, hLS, hwitL, hk', hst⟩)

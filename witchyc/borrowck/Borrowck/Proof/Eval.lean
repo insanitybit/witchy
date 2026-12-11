@@ -192,6 +192,20 @@ theorem ValOK.chain {m S t v l} (hv : ValOK env fr ext m S t v) (hl : l ∈ v.lo
       exact hy'.chain
     | _ => rw [hfi] at hyr; simp [refOf] at hyr
 
+theorem TgtVal.chain {m S b as w l} (hv : TgtVal env fr ext m S b as w) (hl : l ∈ w.loans) :
+    ∃ lt, ChainOK env fr ext m (· ∈ S lt) l := by
+  obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := hv
+  rw [loans_con] at hl
+  obtain ⟨y, hy, hyr⟩ := List.mem_filterMap.mp hl
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hy
+  cases hfi : fs[i] with
+  | ref a l' =>
+    rw [hfi] at hyr; simp only [refOf, Option.some.injEq] at hyr; subst hyr
+    rcases h5 i (by omega) hi with ⟨-, t, e⟩ | hy'
+    · rw [hfi] at e; cases e
+    · rw [hfi] at hy'; exact hy'.chain
+  | _ => rw [hfi] at hyr; simp [refOf] at hyr
+
 /-- A chain in force for `W` has no edge out of a `&mut` loan held at `pos` when no member of
 `W` pins there. -/
 theorem noEdge_of_pins {E : Env} {F : Frame} {X : Ext} {m : Mem} {C : Nat → Prop} {p : Nat} {pos : Addr}
@@ -348,12 +362,13 @@ theorem mutLoans_nil {m : Mem} {v : Val} (h : ∀ p ∈ v.loans, ¬ MutL m p) : 
 theorem PtVal_loans {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adts pt v)
     (hnr : pt.toTy.hasRef adts = false) : v.loans = [] := by
   cases pt with
-  | base b => rcases PtVal_base.mp h with ⟨-, n, rfl⟩ | ⟨-, n, rfl⟩ <;> rfl
+  | base b => obtain ⟨lv, rfl, h⟩ := h; cases b <;> obtain ⟨_, rfl⟩ := h <;> rfl
   | adt a as =>
     obtain ⟨tag, fs, rfl, h5⟩ := PtVal_flat h hnr
     rw [loans_con, List.filterMap_eq_nil_iff]
     intro x hx
-    obtain ⟨n, rfl⟩ := h5 x hx; rfl
+    obtain ⟨b, hb⟩ := h5 x hx
+    cases b <;> obtain ⟨_, rfl⟩ := hb <;> rfl
 
 /-- A value read from a cell of a local holds loans of the local's value. -/
 theorem loans_of_cell {m : Mem} {x : Nat} {v0 w : Val} {pf : Option Nat}
@@ -411,7 +426,7 @@ theorem TgtOK.keep {m m' S C} {ty : Ty} {v : Val} (h : TgtOK env fr ext m S ty v
   intro b as a l r hleaf hlr hact hra
   obtain ⟨r0, h0, -, ha0, -, hact0⟩ := hd.1 l r hlr
   obtain ⟨w, hw, hwok⟩ := h b as a l r0 hleaf h0 (hact0 hact) (ha0 ▸ hra)
-  exact ⟨w, by rw [← hra, hc l r hlr hact, hra]; exact hw, ValOK_keep ht hk hS hwok htk⟩
+  exact ⟨w, by rw [← hra, hc l r hlr hact, hra]; exact hw, TgtVal_keep ht hk hS hwok htk⟩
 
 /-- What a place of a local holds points where the local's references do. -/
 theorem place_tgt {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {M S} {v : Val}
@@ -553,6 +568,25 @@ theorem Pointee.hasRef_subst {adts : List AdtDecl} (p : Pointee) (as : List Lt) 
     (p.subst as).toTy.hasRef adts = p.toTy.hasRef adts := by
   cases p <;> rfl
 
+/-- A pointee value of a record holding no reference is typed except at its token fields. -/
+theorem PtVal.tgt {m S} {b : Nat} {as : List Lt} {w : Val} (h : PtVal env.adts (.adt b as) w)
+    (hnr : (Pointee.adt b as).toTy.hasRef env.adts = false) : TgtVal env fr ext m S b as w := by
+  obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
+  refine ⟨tag, fs, d, vr, h1, h2, rfl, h4, fun i hi1 hi2 => ?_⟩
+  have hmem := mem_adtFields h1 (List.mem_of_getElem? h2) (List.getElem_mem hi1)
+  have hp := h5 i hi1 hi2
+  cases hg : vr.fields[i] with
+  | base c =>
+    rw [hg] at hp
+    cases ht : c.isToken
+    · exact Or.inr (BaseVal_of_shape hp ht)
+    · left; refine ⟨ht, ?_⟩
+      cases c <;> simp [Base.isToken] at ht <;> exact hp
+  | ref k l p =>
+    rw [hg] at hmem
+    simp only [Pointee.toTy, Ty.hasRef, List.any_eq_false] at hnr
+    exact absurd rfl (hnr _ hmem)
+
 /-- The references of a value whose references point at places without references point at
 values of their pointee types, in any sets. -/
 theorem TgtOK_flat {stk L st m S} (hI : Inv env ext stk L st fr m) {ty : Ty} {v : Val}
@@ -575,8 +609,8 @@ theorem TgtOK_flat {stk L st m S} (hI : Inv env ext stk L st fr m) {ty : Ty} {v 
       simp only [Leaf.flatRef, Bool.not_eq_true'] at this
       rw [hpt, Pointee.hasRef_subst]; exact this
   obtain ⟨k, lt, hlv⟩ := ValOK_refLeaf hleaf hv
-  obtain ⟨r0, w, -, -, -, -, -, hw, hpw, hpok, -⟩ := ref_target hI hlv
-  exact ⟨w, hw, ValOK_of_PtVal (pt := .adt b as) hpok (by simp) hnr hpw⟩
+  obtain ⟨r0, w, -, -, -, -, -, hw, hpw, -⟩ := ref_target hI hlv
+  exact ⟨w, hw, PtVal.tgt hpw hnr⟩
 
 /-- What the references of a value whose references point at places without references point
 at holds no loan. -/
@@ -929,7 +963,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
           (by rw [hM1def]; exact deact_revoke _ _ _ _) hk
           (by rw [hM1def]; exact frozen_owner hI.las hm hroot p.pf false) (by rw [hM1def]; rfl)
       have hlv1 := LVOK_keep hm.loans hk hS hlv (TokKeep.of_eq (by rw [hM1def]; rfl))
-      obtain ⟨r0, w, h0, ha0, hk0, hadr, hch0, hw, hpw, hpok, hlive0, -⟩ :=
+      obtain ⟨r0, w, h0, ha0, hk0, hadr, hch0, hw, hpw, hlive0, -⟩ :=
         ref_target hI1 hlv1
       have hread1 : readCell M1 (fr.addr p.root p.pf) = .ok (.lf (.ref a l0)) :=
         readCell_ok (by rw [hM1def, cellAt_revoke]; exact hcell) (by simp)
@@ -955,7 +989,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
       have hleaf := holder_leaf hal hvok hty hcell
       -- what the holder's reference points at is typed in the holder's sets
       have htw : ∀ b as, pt = .adt b as → ∀ w, cellAt m a = some w →
-          ValOK env fr ext m (getH st p.root).set (.adt b as) w := by
+          TgtVal env fr ext m (getH st p.root).set b as w := by
         intro b as hpt w hwm; subst hpt
         obtain ⟨_, _, r, he, h1, h2, -, h4, -⟩ := hlv
         cases he
@@ -987,12 +1021,13 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
           rw [hpty]
           cases pt with
           | base b =>
-            exact ValOK_of_PtVal hpok (ne_pt_of_copy (hpty ▸ hcopy)) (by simp [Pointee.toTy, Ty.hasRef, Leaf.isRef]) hpw
+            exact ValOK_of_PtVal (noTok_of_copy (hpty ▸ hcopy)) (by simp [Pointee.toTy, Ty.hasRef, Leaf.isRef]) hpw
           | adt b as =>
-            simpa [Pointee.toTy] using ValOK_keep hm.loans hkk hS (htw b as rfl w hwm) (TokKeep.of_eq (by rw [hM1def]; rfl))
+            simpa [Pointee.toTy] using (TgtVal_keep hm.loans hkk hS (htw b as rfl w hwm) (TokKeep.of_eq (by rw [hM1def]; rfl))).valOK
+              (noTok_of_copy (hpty ▸ hcopy))
         refine ⟨hI3, hw1, by simpa using hS,
           SameSlots.refl _, hkk, by rw [hM1def]; rfl,
-          by rw [PtVal_toks hpw (ne_pt_of_copy (hpty ▸ hcopy))]; exact TokMove.congr (by rw [hM1def]; rfl),
+          by rw [PtVal_toks hpw (noTok_of_copy (hpty ▸ hcopy))]; exact TokMove.congr (by rw [hM1def]; rfl),
           Unpinned.nil (mutLoans_nil (ValOK_copy_shr hw1 hcopy)),
           ⟨hd3, fun l hl => ?_, fun _ h => HeldIn.of_cells (fun _ => by rw [hM1def]; rfl) hd3 h,
             fun _ _ _ h => HeldIn.of_cells (fun _ => by rw [hM1def]; rfl) hd3 h,
@@ -1048,14 +1083,16 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
               -- the field, typed in the holder's sets
               have hxok : LVOK env fr ext (revoke M1 (some l0) { a with fld := some j } false) (getH st p.root).set
                   (g.subst as') x := by
-                obtain ⟨tag', fs', d3, vr3, e1, e2, e3, e4, e5⟩ := hwt
-                rw [hd'] at e1; cases e1
-                cases e3
-                rw [hvr] at e2; simp at e2; subst e2
-                have := e5 j hgj.1 hj1
-                rw [hgj.2] at this
-                rw [← hxe]
-                exact LVOK_keep hm.loans hkk hS this (TokKeep.of_eq (by rw [hM1def]; rfl))
+                have hgc : g.hasTok = false := by
+                  have := Leaf.noTok_of_copy (f := g.subst as') (by rw [hpty, hfg] at hcopy; exact hcopy)
+                  rwa [Leaf.hasTok_subst] at this
+                have hnt : ∀ t, x ≠ .tok t := by
+                  intro t ht; rw [← hxe] at ht
+                  cases g with
+                  | base gb =>
+                    rcases BShape.noTok h5j hgc with ⟨n, hn⟩ | ⟨n, hn⟩ <;> rw [hn] at ht <;> cases ht
+                  | ref _ _ _ => obtain ⟨_, _, hn⟩ := h5j; rw [hn] at ht; cases ht
+                exact LVOK_keep hm.loans hkk hS (hwt.field hd' (by simp [hvr]) hg hj hnt) (TokKeep.of_eq (by rw [hM1def]; rfl))
               have hread2 : readCell (revoke M1 (some l0) { a with fld := some j } false) { a with fld := some j } = .ok (.lf x) :=
                 readCell_ok (by rw [cellAt_revoke]; simp [hct, hj]) (by simp)
               simp only [hread2, res_bind_ok]
@@ -1073,7 +1110,10 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
                 rw [← hxe]
                 cases g with
                 | base gb =>
-                  obtain ⟨n, hn⟩ := h5j; rw [hn]; rfl
+                  have hgc : gb.isToken = false := by
+                    have := Leaf.noTok_of_copy (f := (Leaf.base gb).subst as') (by rw [hpty, hfg] at hcopy; exact hcopy)
+                    simpa [Leaf.subst, Leaf.hasTok] using this
+                  rcases BShape.noTok h5j hgc with ⟨n, hn⟩ | ⟨n, hn⟩ <;> rw [hn] <;> rfl
                 | ref _ _ _ =>
                   obtain ⟨_, _, hn⟩ := h5j; rw [hn]; rfl
               refine ⟨hI3, hw1, by simpa using hS, SameSlots.refl _, hkk, by rw [hM1def]; rfl,

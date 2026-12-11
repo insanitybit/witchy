@@ -292,18 +292,14 @@ theorem local_eq {env : Env} {x : Nat} {loc : Local} (h : env.locals[x]? = some 
 
 
 theorem PtVal_of_ValOK {m S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee = some pt)
-    (hok : ptOK env.adts pt = true) (hv : ValOK env fr ext m S t v) : PtVal env.adts pt v := by
+    (hv : ValOK env fr ext m S t v) : PtVal env.adts pt v := by
   cases t with
   | leaf l =>
     cases l with
     | base b =>
       simp [Ty.toPointee] at ht; subst ht
-      simp only [ptOK, Bool.or_eq_true, beq_iff_eq] at hok
-      rcases hok with rfl | rfl
-      · obtain ⟨lv, rfl, n, rfl⟩ := hv
-        exact ⟨n, rfl⟩
-      · obtain ⟨lv, rfl, t, r, rfl, -⟩ := hv
-        exact ⟨t, rfl⟩
+      obtain ⟨lv, rfl, h⟩ := hv
+      exact ⟨lv, rfl, BaseVal.shape h⟩
     | ref k l p => simp [Ty.toPointee] at ht
   | adt a args =>
     simp [Ty.toPointee] at ht; subst ht
@@ -311,15 +307,10 @@ theorem PtVal_of_ValOK {m S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee
     refine ⟨tag, fs, d, vr, h1, h2, h3, h4, ?_⟩
     intro i hi1 hi2
     have hf := h5 i hi1 hi2
-    simp only [ptOK, h1, List.all_eq_true] at hok
-    have hfi := hok vr (List.mem_of_getElem? h2) _ (List.getElem_mem hi1)
     cases hg : vr.fields[i] with
     | base b =>
-      rw [hg] at hfi hf
-      simp only [Bool.or_eq_true, beq_iff_eq, Leaf.base.injEq, Leaf.isRef] at hfi
-      simp only [hfi.resolve_right (by simp)] at hf
-      obtain ⟨n, hn⟩ := hf
-      exact ⟨n, hn⟩
+      rw [hg] at hf
+      exact BaseVal.shape hf
     | ref k l p =>
       rw [hg] at hf
       obtain ⟨a, l', r, hn, -⟩ := hf
@@ -331,20 +322,19 @@ theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : 
     {live : Bool} {v : Val} (hal : m.allocs (fr.addr x pf).aid = some { live, cells := [v] })
     (hv : ValOK env fr ext M S (env.local x).ty v)
     (hpi : placeInfo env.adts env.locals { root := x, pf } = some pi)
-    (hpt : pi.ty.toPointee = some pt) (hok : ptOK env.adts pt = true) :
+    (hpt : pi.ty.toPointee = some pt) :
     ∃ w, cellAt m (fr.addr x pf) = some w ∧ PtVal env.adts pt w := by
   obtain ⟨loc, hloc, hcase⟩ := placeInfo_local hpi
   rw [local_eq hloc] at hv
   simp only [Frame.addr] at hal ⊢
   rcases hcase with ⟨rfl, hty⟩ | ⟨i, f, rfl, hf, hty⟩
   · rw [hty] at hpt
-    exact ⟨v, cellAt_one_none hal, PtVal_of_ValOK hpt hok hv⟩
+    exact ⟨v, cellAt_one_none hal, PtVal_of_ValOK hpt hv⟩
   · rw [hty] at hpt
     cases f with
     | ref k l p => simp [Ty.toPointee] at hpt
     | base b =>
       simp [Ty.toPointee] at hpt; subst hpt
-      simp only [ptOK, Bool.or_eq_true, beq_iff_eq] at hok
       cases hlt : loc.ty with
       | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
       | adt a args =>
@@ -366,10 +356,6 @@ theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : 
         rw [cellAt_one_con hal]
         simp only [List.getElem?_eq_getElem (h4 ▸ hi : i < fs.length), Option.map_some, Option.some.injEq,
           exists_eq_left']
-        rcases hok with rfl | rfl
-        · obtain ⟨n, hn⟩ : ∃ n, fs[i] = .int n := hf'
-          simp [PtVal, hn]
-        · obtain ⟨t, r, hn, -⟩ : TokVal _ .pt fs[i] := hf'
-          simp [PtVal, hn]
+        exact ⟨fs[i], rfl, BaseVal.shape hf'⟩
 
 end Borrowck.Proof

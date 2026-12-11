@@ -391,26 +391,6 @@ theorem isLive_newTok (m : Mem) k aid lo hi a : isLive (Sem.newTok m k aid lo hi
 
 /-! The frames across a token step. -/
 
-/-- The target of a typed reference to a record holds no token: records behind references have
-number and reference fields only. -/
-theorem tgt_toks {m m' S S'} {ty : Ty} {v w : Val} {b : Nat} {as : List Lt} {a : Addr} {l : Nat}
-    (hv : ValOK env fr ext m S ty v) (hrl : RefLeaf env.adts ty v (.adt b as) a l)
-    (hw : ValOK env fr ext m' S' (.adt b as) w) : w.toks = [] := by
-  obtain ⟨k, lt, a', l', r, -, -, -, -, -, -, htop⟩ := ValOK_refLeaf hrl hv
-  have hok := TopOr.ptOK htop
-  obtain ⟨tag, fs, d, vr, hd, hvr, rfl, hlen, hf⟩ := hw
-  rw [toks_con, List.filterMap_eq_nil_iff]
-  intro x hx
-  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
-  have hfi := hf i (hlen ▸ hi) hi
-  simp only [ptOK, hd, List.all_eq_true] at hok
-  have hg := hok vr (List.mem_of_getElem? hvr) _ (List.getElem_mem (hlen ▸ hi))
-  refine LVOK_notok hfi ?_
-  simp only [Bool.or_eq_true, beq_iff_eq] at hg
-  rcases hg with h | h
-  · rw [h]; rfl
-  · revert h; cases vr.fields[i] <;> simp [Leaf.isRef, Leaf.subst, Leaf.hasTok]
-
 /-- A value without references points at nothing. -/
 theorem TgtOK.of_nil {m S} {ty : Ty} {v : Val} (h : v.loans = []) : TgtOK env fr ext m S ty v :=
   fun _ _ _ _ _ hrl => absurd (RefLeaf_loans hrl) (by simp [h])
@@ -427,8 +407,8 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
       hm.loans.congr h.loans h.nextA, hm.haid.congr h.loans, ?_⟩
     intro l r hr hact hroot z hz hza
     rw [h.loans] at hr
-    obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hr hact hroot z hz hza
-    refine ⟨pi, pt, v, h1, h2, h3, h4, ?_, h6⟩
+    obtain ⟨pi, pt, v, h1, h2, h3, h5, h6⟩ := hm.targets l r hr hact hroot z hz hza
+    refine ⟨pi, pt, v, h1, h2, h3, ?_, h6⟩
     rw [← h5]; simp only [cellAt, hza, ha z hz]
   wf := hF.wf
   held := by
@@ -458,11 +438,8 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
     rw [hc] at hv
     rw [h.loans] at hlr
     obtain ⟨w, hw, hok⟩ := hF.tgt x hx hxl hy v hv b as a l r hrl hlr hact hra
-    obtain ⟨v', hv', hvok⟩ := hF.held x hx hxl hy
-    rw [hv] at hv'; cases hv'
-    have hnt := tgt_toks hvok hrl hok
     refine ⟨w, by rw [h.cells _ (by rw [← hra]; exact hF.mem.global.aid_lt l r hlr)]; exact hw, ?_⟩
-    exact ValOK_tokmap h.loans (fun pos p _ hr => h.refs pos p hr) (fun i hi => by simp [hnt] at hi) hok
+    exact TgtVal_tokmap h.loans (fun pos p _ hr => h.refs pos p hr) hok
 
 theorem RefInv.tokStep {K : List Nat} {m m' : Mem} (hr : RefInv m) (h : TokStep K m m') : RefInv m' where
   ex := fun pos l hp => by rw [h.loans]; exact hr.ex pos l (h.refs pos l hp)

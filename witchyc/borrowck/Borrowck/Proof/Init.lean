@@ -67,11 +67,11 @@ theorem fnWF_ok {P : Program} {fd : FnDecl} (h : fnWF P fd = .ok ()) :
   rename_i h1 h2 h3 h4
   exact ⟨by simpa using h1, by simpa using h2, by simpa using h3, by simpa using h4⟩
 
-/-- A program in the fragment that passes the checker. -/
-def ProgOK (P : Program) : Prop := inFragment P = true ∧ checkProgram P = .ok ()
+/-- A program that passes the checker. -/
+def ProgOK (P : Program) : Prop := checkProgram P = .ok ()
 
 theorem ProgOK.check {P : Program} (h : ProgOK P) : builtinAdtsOK P.adts = true ∧ ∀ f ∈ P.fns, checkFn P f = .ok () := by
-  have h2 := h.2
+  have h2 : checkProgram P = .ok () := h
   simp only [checkProgram] at h2
   split at h2
   · cases h2
@@ -79,33 +79,29 @@ theorem ProgOK.check {P : Program} (h : ProgOK P) : builtinAdtsOK P.adts = true 
   exact ⟨by simpa using hb, checkFns_ok h2⟩
 
 theorem ProgOK.fn {P : Program} (h : ProgOK P) {fd : FnDecl} (hf : fd ∈ P.fns) :
-    fnInFragment P.adts fd = true := by
+    fnOK P.adts fd = true := by
   obtain ⟨hsw, hbody⟩ := fnWF_ok (checkFn_split (h.check.2 fd hf)).1
-  have hk := List.all_eq_true.mp h.1 fd hf
-  simp only [Bool.and_eq_true] at hk
-  simp only [fnInFragment, Bool.and_eq_true]
-  refine ⟨sigOK_of hsw (by simp only [Bool.and_eq_true]; exact hk.1), ?_⟩
+  simp only [fnOK, Bool.and_eq_true]
+  refine ⟨sigOK_of hsw, ?_⟩
   cases hb : fd.body with
   | none => rfl
   | some body =>
     obtain ⟨hl, hp, hn, hs⟩ := hbody body hb
-    have hk2 := hk.2
-    simp only [hb, List.all_eq_true] at hk2
     simp only [List.all_eq_true] at hl
     simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq]
-    exact ⟨⟨⟨hs, fun l hl' => tyOK_of (hl l hl') (hk2 l hl')⟩, hn⟩, hp⟩
+    exact ⟨⟨⟨hs, fun l hl' => tyOK_of (hl l hl')⟩, hn⟩, hp⟩
 
 theorem ProgOK.sigs {P : Program} (h : ProgOK P) : ∀ fd ∈ P.fns, sigOK P.adts fd.sig = true := by
   intro fd hf
   have := h.fn hf
-  simp only [fnInFragment, Bool.and_eq_true] at this
+  simp only [fnOK, Bool.and_eq_true] at this
   exact this.1
 
 theorem ProgOK.body {P : Program} (h : ProgOK P) {fd : FnDecl} (hf : fd ∈ P.fns) {body : Stmt}
     (hb : fd.body = some body) :
     FnOK P (mkEnv P fd body) ∧ Good (mkEnv P fd body) body ∧ paramsOK fd = true := by
   have hfi := h.fn hf
-  simp only [fnInFragment, hb, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hfi
+  simp only [fnOK, hb, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hfi
   obtain ⟨hsig, ⟨⟨hstmt, htys⟩, hnd⟩, hpar⟩ := hfi
   refine ⟨⟨?_, ?_, ⟨rfl, rfl⟩, h.sigs, h.check.1⟩, ⟨hstmt, fun p hp => site_of_mem hnd hp⟩,
     hpar⟩

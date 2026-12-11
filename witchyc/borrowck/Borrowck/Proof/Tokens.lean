@@ -375,17 +375,36 @@ theorem LVOK_notok {m S} {l : Leaf} {lv : LV} (h : LVOK env fr ext m S l lv)
     · obtain ⟨n, rfl⟩ := h; rfl
     · obtain ⟨n, rfl⟩ := h; rfl
 
+/-- A target's typing does not depend on the token table: its token fields are only shapes. -/
+theorem TgtVal_tokmap {m m' S} (hlo : m'.loans = m.loans) (hpos : ∀ pos p, MutL m p → RefAt m' pos p → RefAt m pos p)
+    {b as w} (hv : TgtVal env fr ext m S b as w) : TgtVal env fr ext m' S b as w := by
+  obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := hv
+  refine ⟨tag, fs, d, vr, h1, h2, h3, h4, fun i hi1 hi2 => ?_⟩
+  rcases h5 i hi1 hi2 with h | h
+  · exact Or.inl h
+  · cases ht : (vr.fields[i]).hasTok
+    · right; refine LVOK_tokmap hlo hpos (fun x hx => ?_) h
+      have := LVOK_notok h (by rw [Leaf.hasTok_subst]; exact ht); rw [hx] at this; cases this
+    · left; refine ⟨by first | rfl | exact ht, ?_⟩
+      cases hf : vr.fields[i] with
+      | ref k l p => rw [hf] at ht; cases ht
+      | base c =>
+        rw [hf] at h ht
+        cases c <;> simp [Leaf.hasTok, Base.isToken] at ht <;>
+          simp only [Leaf.subst, LVOK, BaseVal, TokVal] at h <;>
+          (obtain ⟨t, -, ht', -⟩ := h; exact ⟨t, ht'⟩)
+
 theorem PtVal_toks {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adts pt v)
-    (hn : pt ≠ .base .pt) : v.toks = [] := by
+    (hn : pt.toTy.hasTok adts = false) : v.toks = [] := by
   cases pt with
   | base b =>
-    have hb : b ≠ .pt := fun e => hn (e ▸ rfl)
-    simp only [PtVal, hb, ite_false] at h; obtain ⟨n, rfl⟩ := h; rfl
+    obtain ⟨lv, rfl, h⟩ := h
+    rcases BShape.noTok h hn with ⟨n, rfl⟩ | ⟨n, rfl⟩ <;> rfl
   | adt a as =>
-    obtain ⟨tag, fs, rfl, h5⟩ := PtVal_mem h
+    obtain ⟨tag, fs, rfl, h5⟩ := PtVal_mem_noTok h hn
     rw [toks_con, List.filterMap_eq_nil_iff]
     intro x hx
-    rcases h5 x hx with ⟨n, rfl⟩ | ⟨a, l, rfl⟩ <;> rfl
+    rcases h5 x hx with ⟨n, rfl⟩ | ⟨n, rfl⟩ | ⟨a, l, rfl⟩ <;> rfl
 
 end
 

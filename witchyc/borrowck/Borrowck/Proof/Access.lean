@@ -213,8 +213,8 @@ theorem MemOK.deact {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs)
     rw [ha'] at hza ⊢
     have hc : ∀ b, cellAt m' b = cellAt m b := by
       intro b; simp [cellAt, ha]
-    obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hr (act hact) (hp ▸ hroot) z hz hza
-    exact ⟨pi, pt, v, h1, h2, h3, h4, by rw [hc]; exact h5, h6⟩
+    obtain ⟨pi, pt, v, h1, h2, h3, h5, h6⟩ := hm.targets l r hr (act hact) (hp ▸ hroot) z hz hza
+    exact ⟨pi, pt, v, h1, h2, h3, by rw [hc]; exact h5, h6⟩
 
 /-! The memory facts that hold for every frame. -/
 
@@ -375,8 +375,8 @@ theorem FInv.frozen {L st m m'} {K : List Nat} {N : Nat → Prop} (hF : FInv env
     · intro l r h hact hroot z hz' hza
       have hKz : r.addr.aid ∈ K := by rw [hza]; exact hK z hz'
       have hold := hz.loansNew l r h hact hroot hKz
-      obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hold hact hroot z hz' hza
-      refine ⟨pi, pt, v, h1, h2, h3, h4, ?_, h6⟩
+      obtain ⟨pi, pt, v, h1, h2, h3, h5, h6⟩ := hm.targets l r hold hact hroot z hz' hza
+      refine ⟨pi, pt, v, h1, h2, h3, ?_, h6⟩
       have : cellAt m' r.addr = cellAt m r.addr := by
         simp only [cellAt, hz.allocs _ hKz]
       rw [this]; exact h5
@@ -409,7 +409,7 @@ theorem FInv.frozen {L st m m'} {K : List Nat} {N : Nat → Prop} (hF : FInv env
     obtain ⟨w, hw', hwok⟩ := hF.tgt x hx hxl hy v0 hv0 b as a l r hleaf hr0 hact hra
     have hKa : a.aid ∈ K := by rw [haid]; exact hW L1 k' a' pt' hw
     refine ⟨w, by rw [← hw']; simp only [cellAt, hz.allocs _ hKa], ?_⟩
-    exact ValOK_keep' hF.mem.loans (fun l2 hl2 => frozen_keeps hW hP hz hN
+    exact TgtVal_keep' hF.mem.loans (fun l2 hl2 => frozen_keeps hW hP hz hN
       ⟨x, hxl, hx, hy, v0, hv0, Or.inr ⟨b, as, a, l, r, w, hleaf, hr0, hact, hra0, hw', hl2⟩⟩) hwok hz.toks
 
 /-- After an access that spares the chains `live` protects, the frame's invariant holds for `live`. -/
@@ -431,7 +431,7 @@ theorem FInv.access {L st m m' live} (hI : FInv env ext L st fr m) (hl : ∀ x �
     obtain ⟨w, hw, hwok⟩ := hI.tgt x hx (hl x hxl) hy v (by rw [← hv]; simp [cellAt, ha]) b as a l r0
       hleaf h0 (hact0 hact) (ha0 ▸ hra)
     exact ⟨w, by rw [← hw]; simp [cellAt, ha],
-      ValOK_keep hI.mem.loans hk (sitesIn_holder hxl) hwok (TokKeep.of_eq htk)⟩
+      TgtVal_keep hI.mem.loans hk (sitesIn_holder hxl) hwok (TokKeep.of_eq htk)⟩
 
 /-! The suspended frames' storage. -/
 
@@ -958,7 +958,7 @@ theorem spare_owner {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc} {w : Bo
     have hlen := hm.la_len
     cases L with
     | site n =>
-      obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := hwit
+      obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, haddr⟩ := hwit
       rw [haddr] at hov'
       obtain ⟨heq, hf⟩ := addr_overlap (by rw [hlen]; exact hroot) (by rw [hlen]; exact hp)
         hm.la_nodup hov'
@@ -971,7 +971,7 @@ theorem spare_owner {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc} {w : Bo
       · rw [hw hr] at hwk; cases hwk
       · exact hkm (hk.trans (hkk hwk))
     | sym i =>
-      obtain ⟨-, hn, -⟩ := hwit
+      obtain ⟨-, hn⟩ := hwit
       have hp' : p.root < fr.la.length := by rw [hlen]; exact hp
       simp only [Addr.overlap, Bool.and_eq_true, beq_iff_eq] at hov'
       exact hn (by rw [hov'.1.1, addr_aid hp']; exact List.getElem_mem hp')
@@ -1001,7 +1001,7 @@ theorem spare_holder {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc}
     have hlen := hm.la_len
     cases L with
     | site n =>
-      obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := hwit
+      obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, haddr⟩ := hwit
       rw [haddr] at hov'
       obtain ⟨heq, hf⟩ := addr_overlap (by rw [hlen]; exact hroot) (by rw [hlen]; exact hp)
         hm.la_nodup hov'
@@ -1012,7 +1012,7 @@ theorem spare_holder {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc}
         bne_eq_false_iff_eq] at hlo
       exact hlo.1 (hk.trans (hkk hwk))
     | sym i =>
-      obtain ⟨-, hn, -⟩ := hwit
+      obtain ⟨-, hn⟩ := hwit
       have hp' : p.root < fr.la.length := by rw [hlen]; exact hp
       simp only [Addr.overlap, Bool.and_eq_true, beq_iff_eq] at hov'
       exact hn (by rw [hov'.1.1, addr_aid hp']; exact List.getElem_mem hp')

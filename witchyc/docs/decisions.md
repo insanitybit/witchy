@@ -5746,3 +5746,32 @@ with `'b: 'c` and `'c: 'b`; Rust and `witchyc` accept it, the model refused it.
   one that writes another loan through it, refused at the write); `witchyc` builds and runs
   the Witchy translation. `one_way`, with only `'c: 'b`, stays refused, as `widen` in
   `return-widen.core`.
+
+## The loan checker's proof assumes only the checker's verdict (2026-12-11)
+
+The soundness theorem of the loan checker's model (`witchyc/borrowck`) still took
+`inFragment P`, which kept references to addresses, `PointsToRange`, `AllocationToken` and
+`Allocation`, and to records holding them, outside the proof. The compiler forms such
+references (`&Vec<U64>`).
+
+- **Decision:** the fragment condition and `Fragment.lean` are deleted. The theorem is
+  `soundness (P) (hcheck : checkProgram P = .ok ())`. The shape of a value behind a
+  reference (`PtVal`, `BShape`) covers every base type: a number, an address, or some token.
+  The witnesses (`Wit`, `SiteWit`) and the memory invariant no longer carry `ptOK`.
+- **Decision:** a record behind a reference is typed by `TgtVal`, not by the full value
+  typing: every field is typed for its type, except that a field holding a token is only
+  some token, of no known kind and not known to be alive. Reason: the checker never copies
+  a token out through a reference nor writes one through it (`isCopy`, `hasTok`), so a
+  token's kind is never read there; a token reborrowed through a reference is checked by
+  the token operation that uses it, and a mismatch only makes a run stuck, never bad.
+  Tracking the kinds would need the token table inside (A) and every token step to keep it.
+- **Decision:** a copy or write through a reference is typed by `hasTok`, not by the field
+  being a number. A number or an address written through a `&mut` replaces a value of the
+  same kind (`NumLV`).
+- **Rejected:** keeping `inFragment` until the token kinds behind references are tracked.
+  No checker rule depends on them, so nothing would be gained.
+- **Corpus:** no verdict changed. `tests/vec-ref.core` adds a `Vec` record (an address, a
+  `PointsToRange`, an `AllocationToken`, a length) used through shared and `&mut`
+  references: read, written, reborrowed and passed to calls, and refusals for copying a
+  token out, writing a token in, writing through a shared reference, giving the tokens back
+  while a reference is used, and using the vector while a `&mut` from it is used.

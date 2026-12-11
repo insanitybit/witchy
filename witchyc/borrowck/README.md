@@ -122,13 +122,11 @@ compiler, Lean proves those clauses, so they are outside the checker's job.
 `Borrowck/Proof.lean`, checked by `lake build`:
 
 ```lean
-theorem soundness (P : Program) (hfrag : inFragment P = true)
-    (hcheck : checkProgram P = .ok ()) :
+theorem soundness (P : Program) (hcheck : checkProgram P = .ok ()) :
     ∀ fuel f fd stk ext m vs, P.fns[f]? = some fd → CallPre P fd stk ext m vs →
       ∀ b, callFn P fuel f m vs ≠ .bad b
 
-theorem soundness_run (P : Program) (hfrag : inFragment P = true)
-    (hcheck : checkProgram P = .ok ())
+theorem soundness_run (P : Program) (hcheck : checkProgram P = .ok ())
     (main : Nat) (f : FnDecl) (hmain : P.fns[main]? = some f)
     (hparams : ∀ t ∈ f.sig.params, t = tInt) :
     ∀ fuel args b, Sem.runFn P fuel main args ≠ .bad b
@@ -136,8 +134,7 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
 
 `checkProgram` is the checker's verdict on the whole program: the records the token operations
 build are the first three declarations, and every function passes `checkFn`, which checks
-well-formedness (`fnWF`) before the forward pass. `inFragment` is the one condition left
-outside the checker (below).
+well-formedness (`fnWF`) before the forward pass. No condition is left outside the checker.
 
 `CallPre` (`Borrowck/Proof/Call.lean`) is a well-formed start for a call: a stack of
 suspended frames, each keeping the invariant of its own locals, with disjoint storage; a
@@ -262,10 +259,13 @@ write through a `&mut` keep every holder's view:
 
 - **(A) Targets** (`TgtOK`, part of `FInv`). Each active reference a live, initialized local
   holds to a record or sum points at a cell holding a value of the pointee type, typed in the
-  holder's sets for the pointee's lifetimes. It is one level deep: a copy through a
-  reference reads the holder's (A) for the place it copies, and the copied value's own
-  references point at places with no references (`flatOK`), whose typing is the owner's
-  `PtVal`. A join only grows the holder's sets; a borrow of a local takes the local's
+  holder's sets for the pointee's lifetimes (`TgtVal`). A field that holds a token is typed
+  only as some token: no copy or write through a reference moves a token (`isCopy`,
+  `hasTok`), so the token's kind is never read there, and the token table has no say in
+  (A). It is one level deep: a copy through a reference reads the holder's (A) for the
+  place it copies, and the copied value's own references point at places with no
+  references (`flatOK`), whose typing is the owner's `PtVal`, which covers every base
+  type. A join only grows the holder's sets; a borrow of a local takes the local's
   `held`; a reborrow of a whole pointee copies the parent's (A); a call carries each
   argument's (A) into the callee's view (`CallPre.tgt`) and the result's back (`CallPost`).
   No argument's or result's reference target holds a chain taken through an argument's
@@ -310,20 +310,13 @@ these, except the last two, which the Witchy compiler refuses at the declaration
 
 `tests/well-formed.core` has one refusal of each of the last two.
 
-**The proven fragment** (`inFragment`, a computable test; `Borrowck/Proof/Fragment.lean`):
-
-- **Pointee kinds.** A reference in a signature or a local's type points at a number, at a
-  `PointsTo` token, or at a record or sum whose fields are numbers or references, with any
-  lifetime arguments (`ptOK`). A reference to an address, a `PointsToRange`, an
-  `AllocationToken` or an `Allocation`, or to a record holding one, is outside. The
-  compiler forms such references (`&Vec<U64>`), so this is not a checker refusal.
-
-Everything else is covered:
+**What the theorem covers.** Every program the checker accepts:
 
 - **Types.** Numbers, addresses, permission tokens, references, and records or sums of
-  these. A `&pt` or `&mut pt` can be formed, but copying a token out or writing one through
-  a reference is refused by the checker (`isCopy`, `hasTok`). Records may have several
-  lifetime parameters.
+  these. A reference may point at any of them, `&Vec<U64>` included: a number, an
+  address, any token, or a record holding them. A token can be reborrowed through a
+  reference, but copying a token out or writing one through a reference is refused by the
+  checker (`isCopy`, `hasTok`). Records may have several lifetime parameters.
 - **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
   call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
   `continue`; `return`; `end`. Borrowing a place behind a reference, or a record holding
@@ -336,7 +329,7 @@ Everything else is covered:
   declarations are the records those operations build (`builtinAdtsOK`).
 - **Borrows** name a place of a local or a place behind a reference a local holds (a
   reborrow, `&*r` or `&mut *r.f`).
-- **The started function** takes any parameter types of the fragment, given `CallPre`.
+- **The started function** takes any parameter types, given `CallPre`.
 
 Covered: calls and recursion, lifetime instantiation at covariant positions, the return
 check across frames, `'a: 'b`, references passed down several frames and written through
@@ -346,14 +339,9 @@ field, kept, overwritten into the holder, or returned), references stored in rec
 fields, strong update, `end`, and tokens moved
 through locals, records, matches, calls and returns into and out of the token
 operations, including references to heap cells from `borrow` and `borrow_mut`, read and
-written through, and `init` and `take` through a `&mut pt`.
-
-**Not covered yet:** references to the pointee kinds above. Covering `&Vec<U64>` needs
-`PtVal` and the witnesses (`Wit` carries `ptOK`) to type addresses and the whole-allocation
-tokens behind a reference.
-
-All the corpus's programs are in the fragment. `reach_self` and `reach_self_shared`
-(`self-borrow.core`) read a `&int` through a reference, which (A) covers.
+written through, and `init` and `take` through a `&mut pt`, and references to a record
+holding an address, a `PointsToRange` and an `AllocationToken` (`tests/vec-ref.core`),
+shared and `&mut`, read, written and reborrowed through, and passed to calls.
 
 ## Corpus
 

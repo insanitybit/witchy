@@ -87,11 +87,9 @@ theorem heap_ref {stk L st m S k lt a l0} (hI : Inv env ext stk L st fr m)
       ChainOK env fr ext m (· ∈ S lt) l0 ∧ validLoan m l0 = true ∧ isLive m a.aid = true ∧
       cellAt m a = some (.lf (.tok t)) ∧ a.aid ∈ allLa fr stk ∧
       ∃ tr, m.toks t = some tr ∧ tr.alive = true := by
-  obtain ⟨r0, w, h0, ha0, hk0, hadr, hch, hw, hpw, -, hlive, -⟩ := ref_target hI h
+  obtain ⟨r0, w, h0, ha0, hk0, hadr, hch, hw, hpw, hlive, -⟩ := ref_target hI h
   obtain ⟨t, rfl⟩ : ∃ t, w = .lf (.tok t) := by
-    rcases PtVal_base.mp hpw with ⟨-, h⟩ | ⟨hn, -⟩
-    · exact h
-    · exact absurd rfl hn
+    obtain ⟨_, rfl, t, rfl⟩ := hpw; exact ⟨t, rfl⟩
   have hK := hI.tok.heap.tok_in hlive hw
   obtain ⟨tr, htr, -, hal⟩ := cell_tok_home hI.tok.toTokBase hK hw
   exact ⟨r0, t, h0, ha0, hk0, hadr, hch, hch.valid, hlive, hw, hK, tr, htr, hal⟩

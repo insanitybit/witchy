@@ -1,5 +1,4 @@
 import Borrowck.Proof.Basic
-import Borrowck.Proof.Fragment
 
 /-!
 The invariant relating the checker's abstract states to a memory of the semantics.
@@ -21,27 +20,102 @@ namespace Borrowck.Proof
 
 open Sem
 
-/-! Values of pointee type: numbers, `PointsTo` tokens, or records and sums whose fields are
-numbers or references. Only the shape: the references are typed by the target's owner. -/
+/-! Well-formedness in the shape the proof unfolds: the checker's `tyWF`, `sigWF` and `fnWF`
+(`fnOK_of`). -/
 
-/-- A field value of a pointee: a number, or a reference for a reference field. -/
+def leafOK (ns : Nat) : Leaf → Bool
+  | .base _ => true
+  | .ref _ l p => ltOK ns l && p.lts.all (ltOK ns)
+
+def adtOK (adts : List AdtDecl) (a : Nat) : Bool :=
+  match adts[a]? with
+  | some d => d.variants.all fun v => v.fields.all (leafOK d.nparams)
+  | none => false
+
+def tyOK (adts : List AdtDecl) (ns : Nat) : Ty → Bool
+  | .leaf t => leafOK ns t
+  | .adt a as => as.all (ltOK ns) && adtOK adts a
+
+def sigOK (adts : List AdtDecl) (sig : Sig) : Bool :=
+  sig.params.all (tyOK adts sig.nlts) && tyOK adts sig.nlts sig.result &&
+  sig.outlives.all fun p => decide (p.1 < sig.nlts) && decide (p.2 < sig.nlts)
+
+def fnOK (adts : List AdtDecl) (f : FnDecl) : Bool :=
+  sigOK adts f.sig &&
+  match f.body with
+  | none => true
+  | some body =>
+    stmtOK adts f.locals f.locals.length body &&
+    f.locals.all (fun l => tyOK adts l.nslots l.ty) &&
+    decide ((collectSites body).map (·.1)).Nodup &&
+    paramsOK f
+
+theorem leafOK_of {ns} {t : Leaf} (hw : leafWF ns t = true) : leafOK ns t = true := by
+  cases t with
+  | base b => rfl
+  | ref k l p =>
+    simp only [leafWF, Leaf.lts, List.all_cons, Bool.and_eq_true] at hw
+    simp [leafOK, hw.1, hw.2]
+
+theorem tyOK_of {adts ns} {t : Ty} (hw : tyWF adts ns t = true) : tyOK adts ns t = true := by
+  cases t with
+  | leaf t => exact leafOK_of hw
+  | adt a as =>
+    simp only [tyWF, Bool.and_eq_true] at hw
+    simp only [tyOK, hw.1, Bool.true_and]
+    simp only [adtWF] at hw
+    simp only [adtOK]
+    cases hd : adts[a]? with
+    | none => simp [hd] at hw
+    | some d =>
+      simp only [hd, List.all_eq_true] at hw ⊢
+      exact fun v hv f hf => leafOK_of (hw.2 v hv f hf)
+
+theorem sigOK_of {adts} {sig : Sig} (hw : sigWF adts sig = true) : sigOK adts sig = true := by
+  simp only [sigWF, Bool.and_eq_true, List.all_eq_true] at hw
+  simp only [sigOK, Bool.and_eq_true, List.all_eq_true]
+  exact ⟨⟨fun t ht => tyOK_of (hw.1.1 t ht), tyOK_of hw.1.2⟩, hw.2⟩
+
+/-! Values of pointee type: a leaf of a base type, or a record or sum of such leaves and
+references. Only the shape: the references are typed by the target's owner. -/
+
+/-- The shape of a leaf value of a base type: a number, an address or a token. -/
+def BShape : Base → LV → Prop
+  | .int, v => ∃ n, v = .int n
+  | .raw, v => ∃ a, v = .raw a
+  | .pt, v => ∃ t, v = .tok t
+  | .range, v => ∃ t, v = .tok t
+  | .atok, v => ∃ t, v = .tok t
+  | .alloc, v => ∃ t, v = .tok t
+
+/-- A field value of a pointee: a leaf of the field's base type, or a reference for a
+reference field. -/
 def PtLV : Leaf → LV → Prop
-  | .base _, v => ∃ n, v = .int n
+  | .base b, v => BShape b v
   | .ref .., v => ∃ a l, v = .ref a l
 
 def PtVal (adts : List AdtDecl) : Pointee → Val → Prop
-  | .base b, v => if b = .pt then ∃ t, v = .lf (.tok t) else ∃ n, v = .lf (.int n)
+  | .base b, v => ∃ lv, v = .lf lv ∧ BShape b lv
   | .adt a _, v => ∃ tag fs d vr, adts[a]? = some d ∧ d.variants[tag]? = some vr ∧
       v = .con tag fs ∧ fs.length = vr.fields.length ∧
       ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length), PtLV vr.fields[i] fs[i]
 
-theorem PtLV.cases {f : Leaf} {v : LV} (h : PtLV f v) : (∃ n, v = .int n) ∨ ∃ a l, v = .ref a l := by
+/-- A leaf of a base type that is not a token is a number or an address, and holds no
+token. -/
+theorem BShape.noTok {b : Base} {v : LV} (h : BShape b v) (hb : b.isToken = false) :
+    (∃ n, v = .int n) ∨ ∃ a, v = .raw a := by
+  cases b <;> simp [Base.isToken] at hb
+  · exact Or.inl h
+  · exact Or.inr h
+
+theorem PtLV.cases {f : Leaf} {v : LV} (h : PtLV f v) :
+    (∃ b, BShape b v) ∨ ∃ a l, v = .ref a l := by
   cases f with
-  | base b => exact Or.inl h
+  | base b => exact Or.inl ⟨b, h⟩
   | ref k l p => exact Or.inr h
 
 theorem PtVal_mem {adts : List AdtDecl} {a : Nat} {as : List Lt} {v : Val} (h : PtVal adts (.adt a as) v) :
-    ∃ tag fs, v = .con tag fs ∧ ∀ lv ∈ fs, (∃ n, lv = .int n) ∨ ∃ a l, lv = .ref a l := by
+    ∃ tag fs, v = .con tag fs ∧ ∀ lv ∈ fs, (∃ b, BShape b lv) ∨ ∃ a l, lv = .ref a l := by
   obtain ⟨tag, fs, d, vr, -, -, rfl, h4, h5⟩ := h
   refine ⟨tag, fs, rfl, fun lv hlv => ?_⟩
   obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hlv
@@ -61,13 +135,13 @@ theorem mem_adtFields {adts : List AdtDecl} {a : Nat} {d : AdtDecl} {vr : Varian
 /-- A pointee value of a type holding no reference: its fields are numbers. -/
 theorem PtVal_flat {adts : List AdtDecl} {a : Nat} {as : List Lt} {v : Val} (h : PtVal adts (.adt a as) v)
     (hnr : (Pointee.adt a as).toTy.hasRef adts = false) :
-    ∃ tag fs, v = .con tag fs ∧ ∀ lv ∈ fs, ∃ n, lv = .int n := by
+    ∃ tag fs, v = .con tag fs ∧ ∀ lv ∈ fs, ∃ b, BShape b lv := by
   obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
   refine ⟨tag, fs, rfl, fun lv hlv => ?_⟩
   obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hlv
   have hp := h5 i (h4 ▸ hi) hi
   cases hg : vr.fields[i]'(h4 ▸ hi) with
-  | base b => rw [hg] at hp; exact hp
+  | base b => rw [hg] at hp; exact ⟨b, hp⟩
   | ref k l p =>
     have := mem_adtFields h1 (List.mem_of_getElem? h2) (hg ▸ List.getElem_mem (h4 ▸ hi))
     simp only [Pointee.toTy, Ty.hasRef, List.any_eq_false] at hnr
@@ -77,17 +151,42 @@ theorem PtVal_erase {adts : List AdtDecl} {p q : Pointee} {v : Val} (he : q.eras
     (h : PtVal adts p v) : PtVal adts q v := by
   cases p <;> cases q <;> simp_all [Pointee.erase] <;> (obtain ⟨rfl, -⟩ := he; exact h)
 
-theorem PtVal_base {adts : List AdtDecl} {b : Base} {v : Val} :
-    PtVal adts (.base b) v ↔ (b = .pt ∧ ∃ t, v = .lf (.tok t)) ∨ (b ≠ .pt ∧ ∃ n, v = .lf (.int n)) := by
-  by_cases hb : b = .pt <;> simp [PtVal, hb]
+theorem PtVal_ne_lf_ref {adts : List AdtDecl} {b : Base} {v : Val} (h : PtVal adts (.base b) v) {a l}
+    (he : v = .lf (.ref a l)) : False := by
+  obtain ⟨lv, rfl, h⟩ := h
+  cases he; cases b <;> obtain ⟨_, h⟩ := h <;> cases h
 
-theorem ne_pt_of_copy {adts : List AdtDecl} {pt : Pointee} (h : pt.toTy.isCopy adts = true) :
-    pt ≠ .base .pt := by
-  rintro rfl; simp [Pointee.toTy, Ty.isCopy, Leaf.isCopy, Base.isToken] at h
+theorem Leaf.noTok_of_copy {f : Leaf} (h : f.isCopy = true) : f.hasTok = false := by
+  cases f with
+  | base b => cases b <;> simp_all [Leaf.isCopy, Leaf.hasTok, Base.isToken]
+  | ref k l p => rfl
 
-theorem ne_pt_of_noTok {adts : List AdtDecl} {pt : Pointee} (h : pt.toTy.hasTok adts = false) :
-    pt ≠ .base .pt := by
-  rintro rfl; simp [Pointee.toTy, Ty.hasTok, Leaf.hasTok, Base.isToken] at h
+theorem noTok_of_copy {adts : List AdtDecl} {pt : Pointee} (h : pt.toTy.isCopy adts = true) :
+    pt.toTy.hasTok adts = false := by
+  cases pt with
+  | base b => exact Leaf.noTok_of_copy (f := .base b) h
+  | adt a as =>
+    simp only [Pointee.toTy, Ty.isCopy, Ty.hasTok, List.all_eq_true, List.any_eq_false] at h ⊢
+    intro f hf e; rw [Leaf.noTok_of_copy (h f hf)] at e; cases e
+
+/-- A field leaf of a pointee holding no token. -/
+theorem PtLV.noTok {f : Leaf} {v : LV} (h : PtLV f v) (hf : f.hasTok = false) :
+    (∃ n, v = .int n) ∨ (∃ a, v = .raw a) ∨ ∃ a l, v = .ref a l := by
+  cases f with
+  | base b => rcases BShape.noTok h hf with h | h
+              · exact Or.inl h
+              · exact Or.inr (Or.inl h)
+  | ref k l p => exact Or.inr (Or.inr h)
+
+theorem PtVal_mem_noTok {adts : List AdtDecl} {a : Nat} {as : List Lt} {v : Val} (h : PtVal adts (.adt a as) v)
+    (hn : (Pointee.adt a as).toTy.hasTok adts = false) :
+    ∃ tag fs, v = .con tag fs ∧ ∀ lv ∈ fs, (∃ n, lv = .int n) ∨ (∃ a, lv = .raw a) ∨ ∃ a l, lv = .ref a l := by
+  obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
+  refine ⟨tag, fs, rfl, fun lv hlv => ?_⟩
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hlv
+  have hm := mem_adtFields h1 (List.mem_of_getElem? h2) (List.getElem_mem (h4 ▸ hi))
+  simp only [Pointee.toTy, Ty.hasTok, List.any_eq_false] at hn
+  exact (h5 i (h4 ▸ hi) hi).noTok (by simpa using hn _ hm)
 
 def _root_.Borrowck.Env.N (env : Env) : Nat := env.fn.locals.length
 
@@ -95,7 +194,7 @@ def _root_.Borrowck.Env.N (env : Env) : Nat := env.fn.locals.length
 def SiteWit (env : Env) (fr : Frame) (n : Nat) (k : RK) (a : Addr) (pt : Pointee) : Prop :=
   ∃ si pi, env.site n = some si ∧ si.kind = k ∧ si.place.deref = false ∧
     si.place.root < env.N ∧ placeInfo env.adts env.locals si.place = some pi ∧
-    pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧ a = fr.addr si.place.root si.place.pf
+    pi.ty.toPointee = some pt ∧ a = fr.addr si.place.root si.place.pf
 
 /-- The meaning of a function's symbolic loans, given by the caller: `wit i k a pt` says what
 lifetime parameter `i` may point at; `pin i rp rd pos` says that a loan `rd` taken through the
@@ -107,7 +206,7 @@ structure Ext where
 /-- What a member of a loan set witnesses: a site of this frame, or a place of a caller. -/
 def Wit (env : Env) (fr : Frame) (ext : Ext) : Loan → RK → Addr → Pointee → Prop
   | .site n, k, a, pt => SiteWit env fr n k a pt
-  | .sym i, k, a, pt => ext.wit i k a pt ∧ a.aid ∉ fr.la ∧ ptOK env.adts pt = true
+  | .sym i, k, a, pt => ext.wit i k a pt ∧ a.aid ∉ fr.la
 
 abbrev Loans := Nat → Option LoanR
 abbrev Toks := Nat → Option TokR
@@ -123,6 +222,18 @@ def BaseVal (tk : Toks) : Base → LV → Prop
   | .range, v => TokVal tk .range v
   | .atok, v => TokVal tk .atok v
   | .alloc, v => TokVal tk .owner v
+
+theorem BaseVal.shape {tk : Toks} {b : Base} {v : LV} (h : BaseVal tk b v) : BShape b v := by
+  cases b <;> simp only [BaseVal, TokVal] at h
+  all_goals first
+    | exact h
+    | (obtain ⟨t, -, rfl, -⟩ := h; exact ⟨t, rfl⟩)
+
+theorem BaseVal_of_shape {tk : Toks} {b : Base} {v : LV} (h : BShape b v) (hb : b.isToken = false) :
+    BaseVal tk b v := by
+  cases b <;> simp [Base.isToken] at hb
+  · exact h
+  · exact h
 
 /-- Address `a` lies inside address `b`: the same cell, and the whole cell or the same field. -/
 def Within (a b : Addr) : Prop :=
@@ -270,7 +381,7 @@ structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
   targets : ∀ l r, m.loans l = some r → r.active = true → r.parent = none → ∀ z (hz : z < fr.la.length),
     r.addr.aid = fr.la[z] → ∃ pi pt v, r.addr.idx = 0 ∧
       placeInfo env.adts env.locals { root := z, pf := r.addr.fld } = some pi ∧
-      pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧ cellAt m r.addr = some v ∧
+      pi.ty.toPointee = some pt ∧ cellAt m r.addr = some v ∧
       PtVal env.adts pt v
 
 /-- A reference leaf of a value of type `ty`: to `a` under loan `l`, of pointee `pt` (lifetimes in
@@ -282,11 +393,21 @@ def RefLeaf (adts : List AdtDecl) : Ty → Val → Pointee → Addr → Nat → 
       adts[b]? = some d ∧ d.variants[tag]? = some vr ∧ v = .con tag fs ∧
       vr.fields[i]? = some (Leaf.ref k lt p) ∧ pt = Pointee.subst as p ∧ fs[i]? = some (LV.ref a l)
 
+/-- A value of record or sum `b` with arguments `as`, typed except at its token fields: those
+are typed by the owner of the place that holds them. -/
+def TgtVal (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) (b : Nat) (as : List Lt)
+    (w : Val) : Prop :=
+  ∃ tag fs d vr, env.adts[b]? = some d ∧ d.variants[tag]? = some vr ∧
+    w = .con tag fs ∧ fs.length = vr.fields.length ∧
+    ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length),
+      (vr.fields[i].hasTok = true ∧ ∃ t, fs[i] = .tok t) ∨ LVOK env fr ext m S (vr.fields[i].subst as) fs[i]
+
 /-- What the references of a value point at, one level deep: the target of each active
-reference to a record or sum is a value of the pointee type in the value's own loan sets. -/
+reference to a record or sum is a value of the pointee type in the value's own loan sets,
+except at its token fields. -/
 def TgtOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) (ty : Ty) (v : Val) : Prop :=
   ∀ b as a l r, RefLeaf env.adts ty v (.adt b as) a l → m.loans l = some r → r.active = true →
-    r.addr = a → ∃ w, cellAt m a = some w ∧ ValOK env fr ext m S (.adt b as) w
+    r.addr = a → ∃ w, cellAt m a = some w ∧ TgtVal env fr ext m S b as w
 
 /-- The checker's state has a holder per local, with at least its declared slots. -/
 structure StWF (env : Env) (st : AState) : Prop where

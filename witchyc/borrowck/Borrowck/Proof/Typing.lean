@@ -51,11 +51,6 @@ theorem ValOK_mono {m S S'} (h : SetSub S S') {t v} (hv : ValOK env fr ext m S t
     obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := hv
     exact ⟨tag, fs, d, vr, h1, h2, h3, h4, fun i h1 h2 => LVOK_mono h (h5 i h1 h2)⟩
 
-theorem Wit.ptOK {L k a pt} (h : Wit env fr ext L k a pt) : ptOK env.adts pt = true := by
-  cases L with
-  | site n => obtain ⟨_, _, _, _, _, _, _, _, hok, _⟩ := h; exact hok
-  | sym i => exact h.2.2
-
 theorem field_some {adts : List AdtDecl} {a : Nat} {args : List Lt} {i : Nat} {f : Leaf}
     (h : (Ty.adt a args).field adts i = some f) :
     ∃ d vr g, adts[a]? = some d ∧ d.variants = [vr] ∧ vr.fields[i]? = some g ∧ f = g.subst args := by
@@ -74,37 +69,6 @@ theorem field_some {adts : List AdtDecl} {a : Nat} {args : List Lt} {i : Nat} {f
         exact ⟨_, vr, g, rfl, rfl, hg, h.symm⟩
     | [], h => simp [hd] at h
     | _ :: _ :: _, h => simp [hd] at h
-
-/-- A field of a pointee in the fragment is a number or a reference. -/
-theorem ptOK_field {adts : List AdtDecl} {pt : Pointee} (hok : ptOK adts pt = true) {j : Nat} {f : Leaf}
-    (hf : pt.toTy.field adts j = some f) : f = .base .int ∨ f.isRef = true := by
-  cases pt with
-  | base b => simp [Pointee.toTy, Ty.field] at hf
-  | adt a as =>
-    obtain ⟨d, vr, g, hd, hvr, hg, rfl⟩ := field_some hf
-    simp only [ptOK, hd, List.all_eq_true] at hok
-    have := hok vr (by simp [hvr]) g (List.mem_of_getElem? hg)
-    simp only [Bool.or_eq_true, beq_iff_eq] at this
-    rcases this with rfl | h
-    · exact Or.inl rfl
-    · right; cases g <;> simp_all [Leaf.isRef, Leaf.subst]
-
-/-- A borrowable field of a pointee in the fragment is a number. -/
-theorem ptOK_field_pt {adts : List AdtDecl} {pt q : Pointee} (hok : ptOK adts pt = true) {j : Nat} {f : Leaf}
-    (hf : pt.toTy.field adts j = some f) (hq : (Ty.leaf f).toPointee = some q) : q = .base .int := by
-  rcases ptOK_field hok hf with rfl | h
-  · simp [Ty.toPointee] at hq; exact hq.symm
-  · cases f <;> simp_all [Leaf.isRef, Ty.toPointee]
-
-theorem ptOK_of_erase {adts : List AdtDecl} {p q : Pointee} (he : q.erase = p.erase) :
-    ptOK adts q = ptOK adts p := by
-  cases p <;> cases q <;> simp_all [Pointee.erase, ptOK]
-
-theorem SubAt.ptOK {adts : List AdtDecl} {a' a : Addr} {pt' pt : Pointee} (h : SubAt adts a' pt' a pt)
-    (hok : ptOK adts pt' = true) : ptOK adts pt = true := by
-  rcases h with ⟨-, he⟩ | ⟨-, j, f, -, hf, hpt⟩
-  · rw [ptOK_of_erase he]; exact hok
-  · rw [ptOK_field_pt hok hf hpt]; rfl
 
 theorem SubAt.erase {adts : List AdtDecl} {a' a : Addr} {pt' pt q : Pointee} (h : SubAt adts a' pt' a pt)
     (he : q.erase = pt.erase) : SubAt adts a' pt' a q := by
@@ -128,17 +92,6 @@ theorem HeapTop.erase {m l a pt q} (h : HeapTop m l a pt) (he : q.erase = pt.era
   refine ⟨?_, h2, h3⟩
   cases q <;> simp_all [Pointee.erase]
 
-theorem TopWit.ptOK {W k a pt} (h : TopWit env fr ext W k a pt) : ptOK env.adts pt = true := by
-  obtain ⟨L, k', a', pt', hL, hw, hk, hsub⟩ := h
-  exact hsub.ptOK hw.ptOK
-
-theorem TopOr.ptOK {m W k a pt l} (h : TopWit env fr ext W k a pt ∨ HeapTop m l a pt) :
-    ptOK env.adts pt = true := by
-  rcases h with h | ⟨rfl, -⟩
-  · exact h.ptOK
-  · rfl
-
-/-- A chain whose records stay has no heap edge after the step only if it had none before. -/
 theorem Pure.of_spare {m m' : Mem} (ht : LoanTree m) {l : Nat} (hs : ∀ d ∈ chainOf m l, m'.loans d = m.loans d)
     (h : Pure m' l) : Pure m l := by
   intro e he re q rq hre hq hrq
@@ -284,6 +237,75 @@ theorem KeepFor.weaken {C C' m m'} (h : KeepFor env fr ext C m m') (hc : ∀ n, 
 theorem KeepFor.refl {C m} : KeepFor env fr ext C m m :=
   ⟨fun _ _ _ _ _ _ => rfl, fun _ _ _ h => h, fun _ h => h⟩
 
+/-! What a reference to a record points at, typed except at token fields. -/
+
+theorem Leaf.hasTok_subst (f : Leaf) (as : List Lt) : (f.subst as).hasTok = f.hasTok := by
+  cases f <;> rfl
+
+theorem TgtVal.imp {env' : Env} {fr' : Frame} {ext' : Ext} {m m' S S'} {b : Nat} {as as' : List Lt} {w : Val}
+    (hadts : env'.adts = env.adts)
+    (h : ∀ (f : Leaf) lv, (∀ a l, lv = .ref a l → l ∈ w.loans) →
+      LVOK env fr ext m S (f.subst as) lv → LVOK env' fr' ext' m' S' (f.subst as') lv)
+    (hv : TgtVal env fr ext m S b as w) : TgtVal env' fr' ext' m' S' b as' w := by
+  obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := hv
+  refine ⟨tag, fs, d, vr, by rw [hadts]; exact h1, h2, h3, h4, fun i hi1 hi2 => ?_⟩
+  exact (h5 i hi1 hi2).imp_right
+    (h _ _ (fun a l he => by subst h3; exact refOf_mem_loans hi2 he))
+
+theorem ValOK.tgt {m S} {b : Nat} {as : List Lt} {w : Val} (h : ValOK env fr ext m S (.adt b as) w) :
+    TgtVal env fr ext m S b as w := by
+  obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := h
+  exact ⟨tag, fs, d, vr, h1, h2, h3, h4, fun i hi1 hi2 => Or.inr (h5 i hi1 hi2)⟩
+
+theorem TgtVal.valOK {m S} {b : Nat} {as : List Lt} {w : Val} (h : TgtVal env fr ext m S b as w)
+    (hn : (Pointee.adt b as).toTy.hasTok env.adts = false) : ValOK env fr ext m S (.adt b as) w := by
+  obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := h
+  refine ⟨tag, fs, d, vr, h1, h2, h3, h4, fun i hi1 hi2 => (h5 i hi1 hi2).resolve_left ?_⟩
+  have hm := mem_adtFields h1 (List.mem_of_getElem? h2) (List.getElem_mem hi1)
+  simp only [Pointee.toTy, Ty.hasTok, List.any_eq_false] at hn
+  rintro ⟨e, -⟩; exact hn _ hm e
+
+/-- A field of a target that is not a token is typed. -/
+theorem TgtVal.field {m S} {b : Nat} {as : List Lt} {tag : Nat} {fs : List LV} {d : AdtDecl} {vr : Variant}
+    {j : Nat} {g : Leaf} {x : LV} (h : TgtVal env fr ext m S b as (.con tag fs))
+    (hd : env.adts[b]? = some d) (hvr : d.variants[tag]? = some vr) (hg : vr.fields[j]? = some g)
+    (hx : fs[j]? = some x) (hnt : ∀ t, x ≠ .tok t) : LVOK env fr ext m S (g.subst as) x := by
+  obtain ⟨tag', fs', d', vr', h1, h2, h3, h4, h5⟩ := h
+  simp only [Val.con.injEq] at h3; obtain ⟨rfl, rfl⟩ := h3
+  rw [hd] at h1; cases h1
+  rw [hvr] at h2; cases h2
+  obtain ⟨hj1, rfl⟩ := List.getElem?_eq_some_iff.mp hg
+  obtain ⟨hj2, rfl⟩ := List.getElem?_eq_some_iff.mp hx
+  exact (h5 j hj1 hj2).resolve_left fun ⟨_, t, e⟩ => hnt t e
+
+/-- A step that keeps the typing of every value holding only loans of `w` keeps `w`'s. -/
+theorem TgtVal.of_val {env' : Env} {fr' : Frame} {ext' : Ext} {m m' S S'} {b : Nat} {as : List Lt} {w : Val}
+    (hadts : env'.adts = env.adts)
+    (h : ∀ (t : Ty) (u : Val), (∀ l ∈ u.loans, l ∈ w.loans) → ValOK env fr ext m S t u →
+      ValOK env' fr' ext' m' S' t u)
+    (hv : TgtVal env fr ext m S b as w) : TgtVal env' fr' ext' m' S' b as w := by
+  refine TgtVal.imp hadts (fun f lv hl hf => ?_) hv
+  have := h (.leaf (f.subst as)) (.lf lv) (fun l hl' => by
+    cases lv with
+    | ref a l0 => rw [refOf_lf, List.mem_singleton] at hl'; subst hl'; exact hl a _ rfl
+    | _ => simp [Val.loans] at hl') ⟨lv, rfl, hf⟩
+  obtain ⟨lv', e, h'⟩ := this
+  cases e; exact h'
+
+theorem TgtVal_keep' {m m' S} (ht : LoanTree m) {b as w}
+    (hk : ∀ l ∈ w.loans, Keeps env fr ext S m m' l)
+    (hv : TgtVal env fr ext m S b as w) (htk : TokKeep m m') : TgtVal env fr ext m' S b as w :=
+  TgtVal.imp rfl (fun _ _ hl h => LVOK_keep' ht (fun a l he => hk l (hl a l he)) h htk) hv
+
+theorem TgtVal_keep {m m' S C} (ht : LoanTree m) (hk : KeepFor env fr ext C m m') (hS : SitesIn S C) {b as w}
+    (hv : TgtVal env fr ext m S b as w) (htk : TokKeep m m' := by exact TokKeep.of_eq (by first | rfl | simp)) :
+    TgtVal env fr ext m' S b as w :=
+  TgtVal_keep' ht (fun l _ => hk.keeps hS l) hv htk
+
+theorem TgtVal_mono {m S S'} (h : SetSub S S') {b as w} (hv : TgtVal env fr ext m S b as w) :
+    TgtVal env fr ext m S' b as w :=
+  TgtVal.imp rfl (fun _ _ _ h' => LVOK_mono h h') hv
+
 /-! Pointees. -/
 
 /-! Transfer of a value from one type to another equal up to lifetimes. -/
@@ -376,6 +398,32 @@ theorem ValOK_transfer {m S S'} (hS : ∀ L, L ∉ S .static) {td ts : Ty}
             · exact hmap _ _ (getD_mem_zip hlen hj) n hn
             · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)] at hn
               exact absurd hn (hS n)
+
+theorem TgtVal_transfer {m S S'} (hS : ∀ L, L ∉ S .static) {b : Nat} {dargs sargs : List Lt}
+    (hlen : dargs.length = sargs.length)
+    (hmap : ∀ dl sl, (dl, sl) ∈ dargs.zip sargs → ∀ L, L ∈ S sl → L ∈ S' dl)
+    {v} (hv : TgtVal env fr ext m S b sargs v) : TgtVal env fr ext m S' b dargs v := by
+  refine TgtVal.imp rfl (fun f lv _ hf => ?_) hv
+  refine LVOK_transfer hS ?_ ?_ hf
+  · cases f with
+    | base b => rfl
+    | ref k l p =>
+      cases p <;> simp [Leaf.subst, Leaf.erase, Pointee.subst, Pointee.erase]
+  · intro k ld pd ls ps hd hs n hn
+    cases f with
+    | base b => simp [Leaf.subst] at hd
+    | ref k0 l0 p0 =>
+      simp only [Leaf.subst, Leaf.ref.injEq] at hd hs
+      obtain ⟨-, rfl, -⟩ := hd
+      obtain ⟨-, rfl, -⟩ := hs
+      cases l0 with
+      | static => exact absurd hn (hS n)
+      | v j =>
+        simp only [Lt.subst] at hn ⊢
+        by_cases hj : j < sargs.length
+        · exact hmap _ _ (getD_mem_zip hlen hj) n hn
+        · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)] at hn
+          exact absurd hn (hS n)
 
 /-! Slots built from contributions. -/
 

@@ -9,7 +9,7 @@ open Sem
 
 variable {env : Env} {fr : Frame} {ext : Ext}
 
-/-- Every local's declared type is in the fragment. -/
+/-- Every local's declared type is well formed. -/
 def EnvOK (env : Env) : Prop :=
   ∀ x, x < env.N → tyOK env.adts (env.local x).nslots (env.local x).ty = true
 
@@ -29,13 +29,13 @@ theorem tyOK_lts {adts ns} {t : Ty} (h : tyOK adts ns t = true) : ∀ lt ∈ t.l
       simp only [tyOK, leafOK, Bool.and_eq_true, List.all_eq_true] at h
       simp only [Ty.lts, Leaf.lts, List.mem_cons]
       rintro lt (rfl | hlt)
-      · exact h.1.1
-      · exact h.1.2 lt hlt
+      · exact h.1
+      · exact h.2 lt hlt
   | adt a as =>
     simp only [tyOK, Bool.and_eq_true, List.all_eq_true] at h
     exact h.1
 
-theorem fieldTy_lts {adts ns np} {f : Leaf} {args : List Lt} (hf : leafOK adts np f = true)
+theorem fieldTy_lts {ns np} {f : Leaf} {args : List Lt} (hf : leafOK np f = true)
     (ha : ∀ lt ∈ args, ltOK ns lt = true) : ∀ lt ∈ (Ty.leaf (f.subst args)).lts, ltOK ns lt = true := by
   cases f with
   | base b => simp [Leaf.subst, Ty.lts, Leaf.lts]
@@ -636,7 +636,7 @@ theorem MemOK.newLoan {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr}
     (haid : a.aid < m.nextA)
     (htgt : ∀ z (hz : z < fr.la.length), a.aid = fr.la[z] → ∃ pi pt v, a.idx = 0 ∧
       placeInfo env.adts env.locals { root := z, pf := a.fld } = some pi ∧
-      pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧ cellAt m a = some v ∧ PtVal env.adts pt v) :
+      pi.ty.toPointee = some pt ∧ cellAt m a = some v ∧ PtVal env.adts pt v) :
     MemOK env fr (Sem.newLoan m k a none).1 where
   la_len := hm.la_len
   la_nodup := hm.la_nodup

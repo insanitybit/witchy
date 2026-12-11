@@ -103,7 +103,7 @@ theorem TgtOK.newLoan {m : Mem} {S : Lt → LSet} {ty : Ty} {v : Val} (h : TgtOK
   rw [newLoan_loans_lt (hlt l (RefLeaf_loans hleaf))] at hr
   obtain ⟨w, hw, hok⟩ := h b as a' l r hleaf hr hact hra
   exact ⟨w, by rw [newLoan_fst]; exact hw,
-    ValOK_keep (C := fun _ => True) hm.loans (keepFor_newLoan hm) (fun _ _ _ => trivial) hok⟩
+    TgtVal_keep (C := fun _ => True) hm.loans (keepFor_newLoan hm) (fun _ _ _ => trivial) hok⟩
 
 theorem lts_of_toPointee {t : Ty} {pt : Pointee} (h : t.toPointee = some pt) : t.lts = pt.lts := by
   cases t with
@@ -124,6 +124,15 @@ theorem ValOK_sets_lts {M : Mem} {S S' : Lt → LSet} {t : Ty} (hS : ∀ L, L �
     (h : ∀ lt ∈ t.lts, ∀ L, L ∈ S lt → L ∈ S' lt) {w : Val} (hw : ValOK env fr ext M S t w) :
     ValOK env fr ext M S' t w :=
   ValOK_transfer hS rfl (fun dl sl hds L hL => by
+    obtain ⟨i, hi, heq⟩ := List.mem_iff_getElem.mp hds
+    simp only [List.getElem_zip, Prod.mk.injEq] at heq
+    obtain ⟨rfl, rfl⟩ := heq
+    exact h _ (List.getElem_mem _) L hL) hw
+
+theorem TgtVal_sets_lts {M : Mem} {S S' : Lt → LSet} {b : Nat} {as : List Lt} (hS : ∀ L, L ∉ S .static)
+    (h : ∀ lt ∈ as, ∀ L, L ∈ S lt → L ∈ S' lt) {w : Val} (hw : TgtVal env fr ext M S b as w) :
+    TgtVal env fr ext M S' b as w :=
+  TgtVal_transfer hS rfl (fun dl sl hds L hL => by
     obtain ⟨i, hi, heq⟩ := List.mem_iff_getElem.mp hds
     simp only [List.getElem_zip, Prod.mk.injEq] at heq
     obtain ⟨rfl, rfl⟩ := heq
@@ -160,23 +169,6 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
   have hq := placeInfo_qf hpi hpd
   have hpi' : placeInfo env.adts env.locals { root := p.root, pf := p.pf } = some pi := by
     rw [← place_eq_local hpd hq]; exact hpi
-  -- the pointee is in the fragment
-  have hptok : ptOK env.adts pt = true := by
-    have he := buildSlots_erase hb _ _ (List.mem_singleton_self _)
-    have hty := henv x hx
-    simp only [borrowAV] at he
-    cases hlt : (env.local x).ty with
-    | adt a as => rw [hlt] at he; simp [Ty.erase] at he
-    | leaf t =>
-      rw [hlt] at he hty
-      cases t with
-      | base b => simp [Ty.erase, Leaf.erase] at he
-      | ref k' l' pt' =>
-        simp only [Ty.erase, Leaf.erase, Ty.leaf.injEq, Leaf.ref.injEq] at he
-        simp only [tyOK, leafOK, Bool.and_eq_true] at hty
-        have he2 : pt.erase = pt'.erase := by
-          obtain ⟨-, h2⟩ := he; simp at h2; exact h2.symm
-        rw [ptOK_of_erase he2]; exact hty.2
   have hlive : ∀ y ∈ lerase after x, y ∈ lunion (lerase after x) [p.root] := by
     intro y hy; simp at hy ⊢; exact Or.inl hy
   have hk := keep_owner (ext := ext) (w := k == .mut) hm hpd hp (by cases k <;> simp) hacc
@@ -206,8 +198,8 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
       rw [addr_aid hp'] at hza
       have hzr : z = p.root := ((List.Nodup.getElem_inj hm.la_nodup).mp hza).symm
       subst hzr
-      obtain ⟨w', hw', hpw⟩ := place_cell (pf := p.pf) hal hv1ok hpi' hpt hptok
-      exact ⟨pi, pt, w', rfl, hpi', hpt, hptok, by rw [cellAt_revoke]; exact hw', hpw⟩
+      obtain ⟨w', hw', hpw⟩ := place_cell (pf := p.pf) hal hv1ok hpi' hpt
+      exact ⟨pi, pt, w', rfl, hpi', hpt, by rw [cellAt_revoke]; exact hw', hpw⟩
   have hI2 : Inv env ext stk (lerase after x) st fr
       (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k (fr.addr p.root p.pf) none).1 :=
     hI1.lift ⟨hm2, hI1.wf, fun y hy hyl hyi => by
@@ -235,7 +227,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
         (.v (env.local p.root).nslots) := by
       simp [borrowAV, AV.set, List.getD_eq_getElem?_getD, List.getElem?_append_right]
     have hwit : Wit env fr ext (.site site) k (fr.addr p.root p.pf) pt :=
-      ⟨{ place := p, kind := k }, pi, hsite, rfl, hpd, hp, hpi, hpt, hptok, rfl⟩
+      ⟨{ place := p, kind := k }, pi, hsite, rfl, hpd, hp, hpi, hpt, rfl⟩
     refine ⟨_, rfl, fr.addr p.root p.pf, _, _, rfl, hnew, rfl, rfl, rfl, ?_,
       Or.inl ⟨.site site, k, _, pt, hmem, hwit, id, Or.inl ⟨rfl, rfl⟩⟩⟩
     intro d hd
@@ -327,7 +319,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
         · simp at hn) h0
       have h2 := ValOK_keep (C := fun _ => True) hI1.mem.loans
         (keepFor_newLoan (k := k) (a := fr.addr p.root p.pf) (par := none) hI1.mem) (fun _ _ _ => trivial) h1
-      refine ValOK_sets_lts (fun L h => by simp [S0, Holder.set] at h) (fun lt hlt L hL => ?_) h2
+      refine ValOK.tgt (ValOK_sets_lts (fun L h => by simp [S0, Holder.set] at h) (fun lt hlt L hL => ?_) h2)
       simp only [S0] at hL
       split at hL
       rotate_left
@@ -355,7 +347,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
 
 theorem adtOK_field {adts : List AdtDecl} {a : Nat} {d : AdtDecl} {vr : Variant} {f : Leaf}
     (h : adtOK adts a = true) (hd : adts[a]? = some d) (hv : vr ∈ d.variants) (hf : f ∈ vr.fields) :
-    leafOK adts d.nparams f = true := by
+    leafOK d.nparams f = true := by
   simp only [adtOK, hd, List.all_eq_true] at h
   exact h vr hv f hf
 

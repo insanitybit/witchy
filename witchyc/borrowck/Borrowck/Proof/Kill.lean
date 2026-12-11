@@ -39,11 +39,11 @@ theorem Wit_frame {x a L k b pt}
     (hb : b.aid ≠ a) (h : Wit env fr ext L k b pt) : Wit env (killFrame fr x a) ext L k b pt := by
   cases L with
   | site n =>
-    obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
-    exact ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, by rw [killFrame_addr (hS n si rfl hsi hd)]; exact haddr⟩
+    obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, haddr⟩ := h
+    exact ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, by rw [killFrame_addr (hS n si rfl hsi hd)]; exact haddr⟩
   | sym i =>
-    obtain ⟨he, hn', hok⟩ := h
-    refine ⟨he, fun hin => ?_, hok⟩
+    obtain ⟨he, hn'⟩ := h
+    refine ⟨he, fun hin => ?_⟩
     rcases List.mem_or_eq_of_mem_set hin with h | h
     · exact hn' h
     · exact hb h
@@ -91,22 +91,22 @@ theorem kill_same {x A : Nat} {L : Loan}
   cases L with
   | site n =>
     refine ⟨fun k a pt => ⟨fun h => ?_, fun h => ?_⟩, fun rp rd pos => ⟨fun h => ?_, fun h => ?_⟩⟩
-    · obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
-      exact ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, by rw [killFrame_addr (hNR n si rfl hsi)]; exact haddr⟩
-    · obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
-      exact ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, by rw [← killFrame_addr (hNR n si rfl hsi)]; exact haddr⟩
+    · obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, haddr⟩ := h
+      exact ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, by rw [killFrame_addr (hNR n si rfl hsi)]; exact haddr⟩
+    · obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, haddr⟩ := h
+      exact ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, by rw [← killFrame_addr (hNR n si rfl hsi)]; exact haddr⟩
     · obtain ⟨si, hsi, hd, hroot, hpos, hk, ht⟩ := h
       exact ⟨si, hsi, hd, hroot, by rw [killFrame_addr (hNR n si rfl hsi)]; exact hpos, hk, ht⟩
     · obtain ⟨si, hsi, hd, hroot, hpos, hk, ht⟩ := h
       exact ⟨si, hsi, hd, hroot, by rw [← killFrame_addr (hNR n si rfl hsi)]; exact hpos, hk, ht⟩
   | sym i =>
     refine ⟨fun k a pt => ⟨fun h => ?_, fun h => ?_⟩, fun rp rd pos => ⟨fun h => ?_, fun h => ?_⟩⟩
-    · obtain ⟨he, -, hok⟩ := h
-      refine ⟨he, fun hin => ?_, hok⟩
+    · obtain ⟨he, -⟩ := h
+      refine ⟨he, fun hin => ?_⟩
       rcases List.mem_or_eq_of_mem_set hin with h | h
       · exact (hW i k a pt he).1 h
       · exact (hW i k a pt he).2 h
-    · exact ⟨h.1, (hW i k a pt h.1).1, h.2.2⟩
+    · exact ⟨h.1, (hW i k a pt h.1).1⟩
     · obtain ⟨he, -⟩ := h
       refine ⟨he, fun hin => ?_⟩
       rcases List.mem_or_eq_of_mem_set hin with h | h
@@ -253,8 +253,8 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       by_cases hzx : z = x
       · subst hzx; rw [hgetx] at hza; omega
       · rw [hget z hz hzx] at hza
-        obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r h hact hroot z hz hza
-        refine ⟨pi, pt, v, h1, h2, h3, h4, ?_, h6⟩
+        obtain ⟨pi, pt, v, h1, h2, h3, h5, h6⟩ := hm.targets l r h hact hroot z hz hza
+        refine ⟨pi, pt, v, h1, h2, h3, ?_, h6⟩
         rw [hcell _ (by omega) (by rw [hza]; exact hne z hz hzx)]
         exact h5
   have hKlt : ∀ b ∈ keepLa stk, b < m.nextA := by
@@ -542,12 +542,11 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       · simp only [hax, ite_true]
         cases m.allocs fr.la[x] <;> rfl
       · simp only [hax, ite_false]
-    · have hw1 : ValOK env fr ext (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 (getH st y).set
-          (.adt b as) w2 :=
-        ValOK_tokmap (m := m) (m' := (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1) rfl (fun pos p _ h => (hRA pos p h).1) (fun x _ r h ha => ⟨r, h, ha, rfl⟩) hok
-      refine ValOK_mono_w (setSubW_killThrough _ _ _) (fun l _ => ?_) (ValOK_frame ?_
+    · have hw1 : TgtVal env fr ext (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 (getH st y).set b as w2 :=
+        TgtVal_tokmap (m := m) (m' := (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1) rfl (fun pos p _ h => (hRA pos p h).1) hok
+      refine TgtVal.of_val rfl (fun t u _ hu => ValOK_mono_w (setSubW_killThrough _ _ _) (fun l _ => ?_) (ValOK_frame ?_
         (fun l r h => by have := hm.aid_lt l r h; omega)
-        (fun pos p h => ⟨by rw [addr_aid hx']; exact (hRA pos p h).2.1, (hRA pos p h).2.2⟩) hw1)
+        (fun pos p h => ⟨by rw [addr_aid hx']; exact (hRA pos p h).2.1, (hRA pos p h).2.2⟩) hu)) hw1
       · intro lt e he re p rp hre hp hrp hk' pos L hr hL hpw
         refine Classical.byContradiction fun hL' => ?_
         obtain ⟨pf', rfl, -⟩ := pin_dead hL hL' hpw

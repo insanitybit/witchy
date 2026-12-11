@@ -31,7 +31,6 @@ theorem Ty.hasRef_erase {t t' : Ty} (he : t.erase = t'.erase) : t.hasRef env.adt
 
 /-- A value of a type equal up to lifetimes to a pointee type has the pointee's shape. -/
 theorem PtVal_of_erase {m S} (hS : ∀ L, L ∉ S .static) {t : Ty} {pt : Pointee}
-    (hok : ptOK env.adts pt = true)
     (he : pt.toTy.erase = t.erase) {v} (hv : ValOK env fr ext m S t v) : PtVal env.adts pt v := by
   cases pt with
   | base b =>
@@ -40,7 +39,7 @@ theorem PtVal_of_erase {m S} (hS : ∀ L, L ∉ S .static) {t : Ty} {pt : Pointe
       cases l with
       | base c =>
         simp only [Pointee.toTy, Ty.erase, Leaf.erase, Ty.leaf.injEq, Leaf.base.injEq] at he
-        subst he; exact PtVal_of_ValOK rfl hok hv
+        subst he; exact PtVal_of_ValOK rfl hv
       | ref k l p => simp [Pointee.toTy, Ty.erase, Leaf.erase] at he
     | adt a as => simp [Pointee.toTy, Ty.erase] at he
   | adt a as =>
@@ -49,7 +48,7 @@ theorem PtVal_of_erase {m S} (hS : ∀ L, L ∉ S .static) {t : Ty} {pt : Pointe
     | adt a' as' =>
       simp only [Pointee.toTy, Ty.erase, Ty.adt.injEq] at he
       obtain ⟨rfl, -⟩ := he
-      exact (PtVal_of_ValOK (pt := .adt a as') rfl (by rw [← hok]; rfl) hv :)
+      exact (PtVal_of_ValOK (pt := .adt a as') rfl hv :)
 
 /-- A number field of a pointee is one of every pointee equal to it up to lifetimes. -/
 theorem field_base_erase {adts : List AdtDecl} {p q : Pointee} {j : Nat} {b : Base} (he : q.erase = p.erase)
@@ -99,7 +98,7 @@ theorem deref_finish {L st M2 M3 ρ rρ z nv} {a t : Addr} (hI : FInv env ext L 
     (hpos : ∀ pos p, MutL M2 p → RefAt M3 pos p → RefAt M2 pos p)
     (hother : ∀ b, t.overlap b = false → cellAt M3 b = cellAt M2 b)
     (hnew : ∀ pi pt w, placeInfo env.adts env.locals { root := z, pf := rρ.addr.fld } = some pi →
-      pi.ty.toPointee = some pt → ptOK env.adts pt = true → cellAt M2 rρ.addr = some w →
+      pi.ty.toPointee = some pt → cellAt M2 rρ.addr = some w →
       PtVal env.adts pt w → ∃ w', cellAt M3 rρ.addr = some w' ∧ PtVal env.adts pt w')
     (hval : z ∈ L → (getH st z).init = .yes → ∀ vz, cellAt M2 (fr.addr z none) = some vz →
       ValOK env fr ext M2 (getH st z).set (env.local z).ty vz → ValOK env fr ext M2 (getH st z).set (env.local z).ty nv)
@@ -107,7 +106,7 @@ theorem deref_finish {L st M2 M3 ρ rρ z nv} {a t : Addr} (hI : FInv env ext L 
     (htc : ∀ y, y ≠ z → y < env.N → y ∈ L → (getH st y).init = .yes → ∀ v, cellAt M2 (fr.addr y none) = some v →
       ∀ b as a l r, RefLeaf env.adts (env.local y).ty v (.adt b as) a l → M2.loans l = some r →
       r.active = true → r.addr = a → a.aid = (fr.addr z none).aid →
-        ∃ w, cellAt M3 a = some w ∧ ValOK env fr ext M3 (getH st y).set (.adt b as) w) :
+        ∃ w, cellAt M3 a = some w ∧ TgtVal env fr ext M3 (getH st y).set b as w) :
     FInv env ext L st fr M3 := by
   have hm := hI.mem
   have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
@@ -132,27 +131,26 @@ theorem deref_finish {L st M2 M3 ρ rρ z nv} {a t : Addr} (hI : FInv env ext L 
       · exact htc y hyz hy hyl hyi v hv b as a' l r hrl hlr hact hra hza
       · have heq : cellAt M3 a' = cellAt M2 a' := by rw [hM3, cellAt_other hza]
         obtain ⟨w, hw, hok⟩ := hI.tgt y hy hyl hyi v hv b as a' l r hrl hlr hact hra
-        exact ⟨w, by rw [heq]; exact hw,
-          ValOK_tokmap hlo hpos (fun x _ r h ha => TokKeep.of_eq htk x r h ha) hok⟩
+        exact ⟨w, by rw [heq]; exact hw, TgtVal_tokmap hlo hpos hok⟩
   · rw [hM3]
     refine hm.update hz ?_
     intro l r hl hact hroot haid
     by_cases hll : l = ρ
     · subst hll
       rw [hρ] at hl; cases hl
-      obtain ⟨pi, pt, w, hidx, hpi, hpt, hok, hw, hpw⟩ :=
+      obtain ⟨pi, pt, w, hidx, hpi, hpt, hw, hpw⟩ :=
         hm.targets l rρ hρ hact hroot z hz' (by rw [haid, addr_aid hz'])
-      obtain ⟨w', hw', hpw'⟩ := hnew pi pt w hpi hpt hok hw hpw
-      exact ⟨pi, pt, w', hidx, hpi, hpt, hok, by rw [← hM3]; exact hw', hpw'⟩
+      obtain ⟨w', hw', hpw'⟩ := hnew pi pt w hpi hpt hw hpw
+      exact ⟨pi, pt, w', hidx, hpi, hpt, by rw [← hM3]; exact hw', hpw'⟩
     · have hov : t.overlap r.addr = false := by
         cases h : t.overlap r.addr
         · rfl
         · have h1 := hwi.overlap (ht _ h)
           have := (hm.disj_root ρ l rρ r (Ne.symm hll) hρ hl hpρ hroot haρ hact h1).1
           rw [hkρ] at this; cases this
-      obtain ⟨pi2, pt2, w2, hidx, hpi2, hpt2, hok2, hw2, hpw2⟩ :=
+      obtain ⟨pi2, pt2, w2, hidx, hpi2, hpt2, hw2, hpw2⟩ :=
         hm.targets l r hl hact hroot z hz' (by rw [haid, addr_aid hz'])
-      refine ⟨pi2, pt2, w2, hidx, hpi2, hpt2, hok2, ?_, hpw2⟩
+      refine ⟨pi2, pt2, w2, hidx, hpi2, hpt2, ?_, hpw2⟩
       rw [← hM3, hother _ hov]; exact hw2
   · intro y hy hyl hyi
     obtain ⟨w, hw, hwok⟩ := hI.held y hy hyl hyi
@@ -230,7 +228,7 @@ theorem FInv.untouched {L st m m'} (hF : FInv env ext L st fr m)
     (htc : ∀ x, x < env.N → x ∈ L → (getH st x).init = .yes → ∀ v, cellAt m (fr.addr x none) = some v →
       ∀ b as a l r, RefLeaf env.adts (env.local x).ty v (.adt b as) a l → m.loans l = some r →
       r.active = true → r.addr = a → cellAt m' a = cellAt m a ∨
-        ∃ w, cellAt m' a = some w ∧ ValOK env fr ext m' (getH st x).set (.adt b as) w) :
+        ∃ w, cellAt m' a = some w ∧ TgtVal env fr ext m' (getH st x).set b as w) :
     FInv env ext L st fr m' where
   mem := by
     have hm := hF.mem
@@ -239,8 +237,8 @@ theorem FInv.untouched {L st m m'} (hF : FInv env ext L st fr m)
       hm.loans.congr hlo (by rw [hA]; exact Nat.le_refl _), hm.haid.congr hlo, ?_⟩
     intro l r h hact hroot z hz hza
     rw [hlo] at h
-    obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r h hact hroot z hz hza
-    refine ⟨pi, pt, v, h1, h2, h3, h4, ?_, h6⟩
+    obtain ⟨pi, pt, v, h1, h2, h3, h5, h6⟩ := hm.targets l r h hact hroot z hz hza
+    refine ⟨pi, pt, v, h1, h2, h3, ?_, h6⟩
     rw [← h5]; simp only [cellAt, hza, ha z hz]
   wf := hF.wf
   held := by
@@ -260,7 +258,7 @@ theorem FInv.untouched {L st m m'} (hF : FInv env ext L st fr m)
     rw [hlo] at hlr
     rcases htc x hx hxl hy v hv b as a l r hrl hlr hact hra with heq | h
     · obtain ⟨w, hw, hok⟩ := hF.tgt x hx hxl hy v hv b as a l r hrl hlr hact hra
-      exact ⟨w, by rw [heq]; exact hw, ValOK_tokmap hlo hpos (fun x _ r h ha => TokKeep.of_eq htk x r h ha) hok⟩
+      exact ⟨w, by rw [heq]; exact hw, TgtVal_tokmap hlo hpos hok⟩
     · exact h
 
 theorem flatten_nodup_unique {α β} {f : α → List β} :
@@ -299,7 +297,7 @@ def TgtAt (Fs : List SFrame) (aid : Nat) (M2 M3 : Mem) : Prop :=
   ∀ F ∈ Fs, ∀ y, y < F.env.N → y ∈ F.live → (getH F.st y).init = .yes → ∀ v,
     cellAt M2 (F.fr.addr y none) = some v → ∀ b as a l r, RefLeaf F.env.adts (F.env.local y).ty v (.adt b as) a l →
     M2.loans l = some r → r.active = true → r.addr = a → a.aid = aid →
-    ∃ w, cellAt M3 a = some w ∧ ValOK F.env F.fr F.ext M3 (getH F.st y).set (.adt b as) w
+    ∃ w, cellAt M3 a = some w ∧ TgtVal F.env F.fr F.ext M3 (getH F.st y).set b as w
 
 /-- A whole heap cell holds a number or nothing. -/
 theorem HeapCells.cell {K : List Nat} {m : Mem} (h : HeapCells K m) {b : Addr} (hK : b.aid ∉ K)
@@ -338,7 +336,7 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
       ∀ v, cellAt M2 (F.fr.addr y none) = some v → ∀ b as a l r,
       RefLeaf F.env.adts (F.env.local y).ty v (.adt b as) a l → M2.loans l = some r → r.active = true →
       r.addr = a → cellAt M3 a = cellAt M2 a ∨
-        ∃ w, cellAt M3 a = some w ∧ ValOK F.env F.fr F.ext M3 (getH F.st y).set (.adt b as) w := by
+        ∃ w, cellAt M3 a = some w ∧ TgtVal F.env F.fr F.ext M3 (getH F.st y).set b as w := by
     intro F hF y hy hyl hyi v hv b as a l r hrl hlr hact hra
     by_cases h : a.aid = aid
     · by_cases hK : aid ∈ allLa fr stk
@@ -481,40 +479,10 @@ theorem target_frame {stk L st m} (hI : Inv env ext stk L st fr m) {a : Addr} {p
     subst this; exact hF3
 
 
-theorem PtVal_set_int {pt : Pointee} {t : Nat} {fs : List LV} {j : Nat} {k : Int} {b : Base}
-    (hf : pt.toTy.field env.adts j = some (.base b))
-    (h : PtVal env.adts pt (.con t fs)) : PtVal env.adts pt (.con t (fs.set j (.int k))) := by
-  cases pt with
-  | base b => rcases PtVal_base.mp h with ⟨-, n, hn⟩ | ⟨-, n, hn⟩ <;> cases hn
-  | adt a as =>
-    obtain ⟨d, vr, g, hd, hvr, hg, hfg⟩ := field_some hf
-    obtain ⟨tag, fs', d', vr', h1, h2, h3, h4, h5⟩ := h
-    simp only [Val.con.injEq] at h3
-    obtain ⟨rfl, rfl⟩ := h3
-    refine ⟨_, fs.set j (.int k), d', vr', h1, h2, rfl, by simp [h4], fun i hi1 hi2 => ?_⟩
-    have hi2' : i < fs.length := by simpa using hi2
-    by_cases hij : j = i
-    · subst hij
-      simp only [List.getElem_set_self]
-      rw [hd] at h1; cases h1
-      rw [hvr] at h2
-      have htag : t = 0 := by
-        cases t with
-        | zero => rfl
-        | succ n => simp at h2
-      subst htag
-      simp at h2; subst h2
-      obtain ⟨_, hgi⟩ := List.getElem?_eq_some_iff.mp hg
-      rw [hgi]
-      cases g with
-      | base c => exact ⟨k, rfl⟩
-      | ref k' l' q' => simp [Leaf.subst] at hfg
-    · simp only [List.getElem_set_ne hij]
-      exact h5 i hi1 hi2'
-
-theorem ValOK_set_int {m S} {ty : Ty} {i : Nat} {b : Base} {t : Nat} {fs : List LV} {k : Int}
-    (hb : b = .int) (hf : ty.field env.adts i = some (.base b)) (hv : ValOK env fr ext m S ty (.con t fs)) :
-    ValOK env fr ext m S ty (.con t (fs.set i (.int k))) := by
+theorem ValOK_set_base {m S} {ty : Ty} {i : Nat} {b : Base} {t : Nat} {fs : List LV} {x : LV}
+    (hb : b.isToken = false) (hx : BShape b x) (hf : ty.field env.adts i = some (.base b))
+    (hv : ValOK env fr ext m S ty (.con t fs)) :
+    ValOK env fr ext m S ty (.con t (fs.set i x)) := by
   cases ty with
   | leaf l => simp [Ty.field] at hf
   | adt a args =>
@@ -522,7 +490,7 @@ theorem ValOK_set_int {m S} {ty : Ty} {i : Nat} {b : Base} {t : Nat} {fs : List 
     obtain ⟨tag, fs', d', vr', h1, h2, h3, h4, h5⟩ := hv
     simp only [Val.con.injEq] at h3
     obtain ⟨rfl, rfl⟩ := h3
-    refine ⟨_, fs.set i (.int k), d', vr', h1, h2, rfl, by simp [h4], fun j hj1 hj2 => ?_⟩
+    refine ⟨_, fs.set i x, d', vr', h1, h2, rfl, by simp [h4], fun j hj1 hj2 => ?_⟩
     have hj2' : j < fs.length := by simpa using hj2
     by_cases hij : i = j
     · subst hij
@@ -536,8 +504,8 @@ theorem ValOK_set_int {m S} {ty : Ty} {i : Nat} {b : Base} {t : Nat} {fs : List 
       subst htag
       simp at h2; subst h2
       obtain ⟨_, hgi⟩ := List.getElem?_eq_some_iff.mp hg
-      rw [hgi, ← hfg, hb]
-      exact ⟨k, rfl⟩
+      rw [hgi, ← hfg]
+      exact BaseVal_of_shape hx hb
     · simp only [List.getElem_set_ne hij]
       exact h5 j hj1 hj2'
 
@@ -575,14 +543,13 @@ theorem cellAt_within_lf {m : Mem} {a b : Addr} {x : LV} {w : Val} (hwi : Within
 /-- A place holding a value of a pointee other than `PointsTo` lies inside no token's cell. -/
 theorem within_tok {m : Mem} {a b : Addr} {t : Nat} {w : Val} {pt : Pointee} (hwi : Within a b)
     (hb : cellAt m b = some (.lf (.tok t))) (ha : cellAt m a = some w) (hpw : PtVal env.adts pt w)
-    (hnpt : pt ≠ .base .pt) : False := by
+    (hnpt : ∀ c, pt = .base c → c.isToken = false) : False := by
   have := cellAt_within_lf hwi hb ha
   subst this
   cases pt with
-  | base b =>
-    rcases PtVal_base.mp hpw with ⟨rfl, -⟩ | ⟨-, n, hn⟩
-    · exact hnpt rfl
-    · cases hn
+  | base c =>
+    obtain ⟨lv, e, h⟩ := hpw; cases e
+    rcases BShape.noTok h (hnpt c rfl) with ⟨n, hn⟩ | ⟨n, hn⟩ <;> cases hn
   | adt _ _ => obtain ⟨_, _, _, _, _, _, h3, _⟩ := hpw; cases h3
 
 theorem Pointee.toTy_erase {p q : Pointee} (he : q.erase = p.erase) : q.toTy.erase = p.toTy.erase := by
@@ -593,14 +560,15 @@ theorem eq_base_of_erase {p : Pointee} {b : Base} (h : (Pointee.base b).erase = 
   | base c => simp only [Pointee.erase, Pointee.base.injEq] at h; rw [h]
   | adt c cs => simp [Pointee.erase] at h
 
-theorem ne_pt_erase {p q : Pointee} (he : q.erase = p.erase) (hn : p ≠ .base .pt) : q ≠ .base .pt := by
-  rintro rfl; cases p <;> simp_all [Pointee.erase]
+theorem noTok_erase {p q : Pointee} (he : q.erase = p.erase) :
+    q.toTy.hasTok env.adts = p.toTy.hasTok env.adts := by
+  cases p <;> cases q <;> simp_all [Pointee.erase, Pointee.toTy, Ty.hasTok]
 
 /-- The pointee of a whole local has a number field where a borrowable place of the field is. -/
 theorem field_of_places {adts : List AdtDecl} {locals : List Local} {z i : Nat} {pi' piz : PlaceInfo}
     {pt' q : Pointee} (hpi : placeInfo adts locals { root := z, pf := none } = some pi')
     (hpt' : pi'.ty.toPointee = some pt') (hpz : placeInfo adts locals { root := z, pf := some i } = some piz)
-    (hq : piz.ty.toPointee = some q) : ∃ b, pt'.toTy.field adts i = some (.base b) := by
+    (hq : piz.ty.toPointee = some q) : ∃ b, pt'.toTy.field adts i = some (.base b) ∧ q = .base b := by
   obtain ⟨loc, hloc, h1⟩ := placeInfo_local hpi
   obtain ⟨loc', hloc', h2⟩ := placeInfo_local hpz
   rw [hloc] at hloc'; cases hloc'
@@ -608,8 +576,8 @@ theorem field_of_places {adts : List AdtDecl} {locals : List Local} {z i : Nat} 
   obtain ⟨i', f, hi, hfi, hty'⟩ := h2.resolve_left (by rintro ⟨h0, _⟩; cases h0)
   cases hi
   rw [hty'] at hq
-  obtain ⟨b, rfl, -⟩ := toPointee_base hq
-  exact ⟨b, by rw [Ty.toPointee_toTy hpt', hty]; exact hfi⟩
+  obtain ⟨b, rfl, rfl⟩ := toPointee_base hq
+  exact ⟨b, by rw [Ty.toPointee_toTy hpt', hty]; exact hfi, rfl⟩
 
 /-! Writing references through a `&mut`: the written value holds only shared loans, typed in the
 holder's sets and moved into the target local's by the holder's `ValW`. -/
@@ -702,7 +670,7 @@ theorem PtVal_set {pt : Pointee} {t : Nat} {fs : List LV} {j : Nat} {x : LV} {f 
     (hf : pt.toTy.field env.adts j = some f) (hx : PtLV f x)
     (h : PtVal env.adts pt (.con t fs)) : PtVal env.adts pt (.con t (fs.set j x)) := by
   cases pt with
-  | base b => rcases PtVal_base.mp h with ⟨-, n, hn⟩ | ⟨-, n, hn⟩ <;> cases hn
+  | base b => obtain ⟨_, e, -⟩ := h; cases e
   | adt a as =>
     obtain ⟨d, vr, g, hd, hvr, hg, hfg⟩ := field_some hf
     obtain ⟨tag, fs', d', vr', h1, h2, h3, h4, h5⟩ := h
@@ -728,13 +696,9 @@ theorem PtVal_set {pt : Pointee} {t : Nat} {fs : List LV} {j : Nat} {x : LV} {f 
     · simp only [List.getElem_set_ne hij]
       exact h5 i hi1 hi2'
 
-theorem LVOK_ptlv {m S} {f : Leaf} {x : LV} (h : LVOK env fr ext m S f x) (hf : f = .base .int ∨ f.isRef = true) :
-    PtLV f x := by
+theorem LVOK_ptlv {m S} {f : Leaf} {x : LV} (h : LVOK env fr ext m S f x) : PtLV f x := by
   cases f with
-  | base b =>
-    rcases hf with hf | hf
-    · cases hf; exact h
-    · simp [Leaf.isRef] at hf
+  | base b => exact BaseVal.shape h
   | ref k lt p => obtain ⟨a, l, r, rfl, -⟩ := h; exact ⟨a, l, rfl⟩
 
 theorem ValOK_set_field {m S} {b : Nat} {as : List Lt} {t : Nat} {fs : List LV} {j : Nat} {x : LV}
@@ -885,8 +849,7 @@ theorem TgtOK.move {m m' S} {ty : Ty} {v : Val} (h : TgtOK env fr ext m S ty v) 
   intro b as a l r hrl hlr hact hra
   rw [hlo] at hlr
   obtain ⟨w, hw, hok⟩ := h b as a l r hrl hlr hact hra
-  exact ⟨w, by rw [hc b as a l r hrl hlr hact hra]; exact hw,
-    ValOK_tokmap hlo hpos (fun x _ r h ha => TokKeep.of_eq htk x r h ha) hok⟩
+  exact ⟨w, by rw [hc b as a l r hrl hlr hact hra]; exact hw, TgtVal_tokmap hlo hpos hok⟩
 
 theorem Lt.subst_subst (lt : Lt) (ps as : List Lt) : (lt.subst ps).subst as = lt.subst (ps.map (Lt.subst as)) := by
   cases lt with
@@ -909,13 +872,29 @@ theorem TgtOK_conv {env2 : Env} {fr2 : Frame} {ext2 : Ext} {m S1 S2} (hadts : en
     obtain ⟨rfl, rfl⟩ := hpt
     obtain ⟨w, hw, hok⟩ := h b (ps.map (Lt.subst as1)) a l r
       ⟨tag, fs, d, vr, i, k, lt, .adt b ps, by rw [hadts]; exact hd, hvr, hv, hfi, rfl, hfs⟩ hlr hact hra
-    refine ⟨w, hw, ValOK_conv hadts (fun μ => ?_) hok⟩
+    refine ⟨w, hw, TgtVal.imp hadts.symm (fun f lv _ h => LVOK_conv hadts (fun μ => ?_) h) hok⟩
     rw [← Lt.subst_subst, ← Lt.subst_subst]; exact hmap _
 
-/-- Setting a number field that held a number keeps a record's typing. -/
-theorem ValOK_set_int' {m S} {b : Nat} {as : List Lt} {t : Nat} {fs : List LV} {i : Nat} {n k : Int}
-    (hv : ValOK env fr ext m S (.adt b as) (.con t fs)) (hi : fs[i]? = some (.int n)) :
-    ValOK env fr ext m S (.adt b as) (.con t (fs.set i (.int k))) := by
+/-- Two leaves of one base type that is not a token: numbers alike or addresses alike. -/
+def NumLV (y x : LV) : Prop := (∃ n k, y = .int n ∧ x = .int k) ∨ (∃ a a', y = .raw a ∧ x = .raw a')
+
+theorem BShape.numLV {c : Base} {x y : LV} (hc : c.isToken = false) (hy : BShape c y) (hx : BShape c x) :
+    NumLV y x := by
+  cases c <;> simp [Base.isToken] at hc
+  · obtain ⟨n, rfl⟩ := hy; obtain ⟨k, rfl⟩ := hx; exact Or.inl ⟨n, k, rfl, rfl⟩
+  · obtain ⟨n, rfl⟩ := hy; obtain ⟨k, rfl⟩ := hx; exact Or.inr ⟨n, k, rfl, rfl⟩
+
+theorem LVOK_numLV {m S} {g : Leaf} {x y : LV} (h : LVOK env fr ext m S g y) (hn : NumLV y x) :
+    LVOK env fr ext m S g x := by
+  rcases hn with ⟨n, k, rfl, rfl⟩ | ⟨a, a', rfl, rfl⟩ <;>
+  cases g with
+  | base bb => cases bb <;> simp_all [LVOK, BaseVal, TokVal]
+  | ref => simp [LVOK] at h
+
+/-- Setting a number or address field that held one of its kind keeps a record's typing. -/
+theorem ValOK_set_num {m S} {b : Nat} {as : List Lt} {t : Nat} {fs : List LV} {i : Nat} {y x : LV}
+    (hv : ValOK env fr ext m S (.adt b as) (.con t fs)) (hi : fs[i]? = some y) (hn : NumLV y x) :
+    ValOK env fr ext m S (.adt b as) (.con t (fs.set i x)) := by
   refine ValOK_set_field hv fun d vr g hd hvr hg => ?_
   obtain ⟨tag, fs', d', vr', h1, h2, h3, h4, h5⟩ := hv
   simp only [Val.con.injEq] at h3
@@ -926,9 +905,41 @@ theorem ValOK_set_int' {m S} {b : Nat} {as : List Lt} {t : Nat} {fs : List LV} {
   obtain ⟨hi2, hfi⟩ := List.getElem?_eq_some_iff.mp hi
   have := h5 i hi1 hi2
   rw [hgi, hfi] at this
-  cases g with
-  | base bb => cases bb <;> simp_all [Leaf.subst, LVOK, BaseVal, TokVal]
-  | ref => simp [Leaf.subst, LVOK] at this
+  exact LVOK_numLV this hn
+
+theorem TgtVal_set_field {m S} {b : Nat} {as : List Lt} {t : Nat} {fs : List LV} {j : Nat} {x : LV}
+    (hv : TgtVal env fr ext m S b as (.con t fs))
+    (hx : ∀ d vr g, env.adts[b]? = some d → d.variants[t]? = some vr → vr.fields[j]? = some g →
+      (g.hasTok = true ∧ ∃ tk, x = .tok tk) ∨ LVOK env fr ext m S (g.subst as) x) :
+    TgtVal env fr ext m S b as (.con t (fs.set j x)) := by
+  obtain ⟨tag, fs', d, vr, h1, h2, h3, h4, h5⟩ := hv
+  simp only [Val.con.injEq] at h3
+  obtain ⟨rfl, rfl⟩ := h3
+  refine ⟨_, fs.set j x, d, vr, h1, h2, rfl, by simp [h4], fun i hi1 hi2 => ?_⟩
+  have hi2' : i < fs.length := by simpa using hi2
+  by_cases hij : j = i
+  · subst hij
+    simp only [List.getElem_set_self]
+    exact hx d vr _ h1 h2 (List.getElem?_eq_getElem hi1)
+  · simp only [List.getElem_set_ne hij]
+    exact h5 i hi1 hi2'
+
+theorem TgtVal_set_num {m S} {b : Nat} {as : List Lt} {t : Nat} {fs : List LV} {i : Nat} {y x : LV}
+    (hv : TgtVal env fr ext m S b as (.con t fs)) (hi : fs[i]? = some y) (hn : NumLV y x) :
+    TgtVal env fr ext m S b as (.con t (fs.set i x)) := by
+  refine TgtVal_set_field hv fun d vr g hd hvr hg => ?_
+  obtain ⟨tag, fs', d', vr', h1, h2, h3, h4, h5⟩ := hv
+  simp only [Val.con.injEq] at h3
+  obtain ⟨rfl, rfl⟩ := h3
+  rw [hd] at h1; cases h1
+  rw [hvr] at h2; cases h2
+  obtain ⟨hi1, hgi⟩ := List.getElem?_eq_some_iff.mp hg
+  obtain ⟨hi2, hfi⟩ := List.getElem?_eq_some_iff.mp hi
+  rcases h5 i hi1 hi2 with ⟨-, tk, e⟩ | this
+  · rw [hfi] at e; subst e
+    rcases hn with ⟨_, _, e, -⟩ | ⟨_, _, e, -⟩ <;> cases e
+  · rw [hgi, hfi] at this
+    exact Or.inr (LVOK_numLV this hn)
 
 /-- A reference leaf of a record with one field replaced: the new field or an old leaf. -/
 theorem RefLeaf_set {adts : List AdtDecl} {c : Nat} {as : List Lt} {t j : Nat} {fs : List LV} {x : LV}
@@ -1055,7 +1066,7 @@ theorem write_deref_sound {P n after st st' m p o}
       (by rw [hM1def]; exact deact_revoke _ _ _ _) hkh
       (by rw [hM1def]; exact frozen_owner hI1.las hm1 hp p.pf false) (by rw [hM1def]; rfl)
   have hlv1 := LVOK_keep hm1.loans hkh hSr hlv (TokKeep.of_eq (by rw [hM1def]; rfl))
-  obtain ⟨r0, w, h0, ha0, hk0, hadr, hch0, hw, hpw, hpok, hlive0, hloc⟩ := ref_target hI2 hlv1
+  obtain ⟨r0, w, h0, ha0, hk0, hadr, hch0, hw, hpw, hlive0, hloc⟩ := ref_target hI2 hlv1
   have hM1 := hI2.mem
   have hafter : ∀ y ∈ after, y ∈ lunion (lunion after [p.root]) o.uses := by
     intro y hy; simp [hy]
@@ -1076,8 +1087,8 @@ theorem write_deref_sound {P n after st st' m p o}
     · simp only [Addr.overlap, Bool.and_eq_true] at hb ⊢
       exact ⟨hb.1, by simp [ovlF, hf]⟩
   simp only [show (RK.mut == RK.shr) = false from rfl, Bool.false_eq_true, ite_false]
-  have hPv : ∀ pt', ptOK env.adts pt' = true → pt'.toTy.erase = pi.ty.erase → PtVal env.adts pt' v :=
-    fun pt' hok' he' => PtVal_of_erase (by simp [AV.set]) hok' (he'.trans hera) hv
+  have hPv : ∀ pt', pt'.toTy.erase = pi.ty.erase → PtVal env.adts pt' v :=
+    fun pt' he' => PtVal_of_erase (by simp [AV.set]) (he'.trans hera) hv
   -- the value written, typed in the holder's sets; its loans are shared
   have hvH : ValOK env fr ext m1 (getH st' p.root).set pi.ty v := by
     refine ValOK_transfer (by simp [AV.set]) hera ?_ hv
@@ -1152,8 +1163,8 @@ theorem write_deref_sound {P n after st st' m p o}
     | some M3 =>
       simp only [res_bind_ok]
       refine ⟨rfl, ?_⟩
-      have hPv' := hPv (.base .int) rfl (by rw [hpty])
-      obtain ⟨n, rfl⟩ := hPv'
+      have hPv' := hPv (.base .int) (by rw [hpty])
+      obtain ⟨_, rfl, n, rfl⟩ := hPv'
       have hlt : a.aid < (revoke M1 (some l0) a true).nextA :=
         Nat.lt_of_not_le fun h => by
           have := hM1.allocs_fresh _ h; simp [isLive, this] at hlive0
@@ -1198,10 +1209,11 @@ theorem write_deref_sound {P n after st st' m p o}
   rw [hρ] at hρ'; cases hρ'
   have hkρ := hkρ' hk0
   have hwi : Within a rρ.addr := by rw [← hadr]; exact hwiρ
-  have hnpt0 : pt ≠ .base .pt := by
+  have hnpt0 : ∀ c, pt = .base c → c.isToken = false := by
+    rintro c rfl
     rcases hqf with ⟨-, hpty⟩ | ⟨j, f, -, hf, -⟩
-    · exact ne_pt_of_noTok (hpty ▸ hnt)
-    · rintro rfl; simp [Pointee.toTy, Ty.field] at hf
+    · have := hpty ▸ hnt; simpa [Pointee.toTy, Ty.hasTok, Leaf.hasTok] using this
+    · simp [Pointee.toTy, Ty.field] at hf
   have hnotok : ∀ q ∈ chainOf M1 l0, ∀ rq, M1.loans q = some rq → ∀ tk,
       cellAt M1 rq.addr ≠ some (.lf (.tok tk)) := by
     intro q hq rq hrq tk hc
@@ -1209,7 +1221,6 @@ theorem write_deref_sound {P n after st st' m p o}
     exact within_tok hwq hc hw hpw hnpt0
   obtain ⟨env', ext', L', st'', fr', hT, hadts, hmemK, hZ, huniq, hproj, hinj⟩ := target_frame (hI2.anti hafter) hloc'
   obtain ⟨z, piz, ptz, hz, hza, hidx, hpiz, hptz, hptze⟩ := hT
-  have hpok' : ptOK env'.adts pt = true := by rw [hadts]; exact hpok
   have hFM1 := hproj M1 (hI2.anti hafter)
   obtain ⟨vz, halz⟩ := local_alloc hFM1.mem hz
   have halza : M1.allocs a.aid = some { live := true, cells := [vz] } := by rw [hza]; exact halz
@@ -1345,9 +1356,9 @@ theorem write_deref_sound {P n after st st' m p o}
     | some M3 =>
       simp only [res_bind_ok]
       refine ⟨rfl, ?_⟩
-      have hPv' := hPv pt hpok (by rw [hpty])
+      have hPv' := hPv pt (by rw [hpty])
       rw [← hadts] at hPv'
-      have hnpt : pt ≠ .base .pt := ne_pt_of_noTok (hpty ▸ hnt)
+      have hnpt : pt.toTy.hasTok env'.adts = false := by rw [hadts]; exact hpty ▸ hnt
       have hrtA : refTarget r0.addr p.qf = .ok a := by rw [hadr]; simp [refTarget, hq]
       have hposM : ∀ pos q, RefAt M3 pos q → RefAt (revoke M1 (some l0) a true) pos q ∨
           ShrL (revoke M1 (some l0) a true) q :=
@@ -1400,34 +1411,27 @@ theorem write_deref_sound {P n after st st' m p o}
           have hvl := hfld i hfi
           subst he; simp [Val.loans] at hvl
       have hint : ∀ i t2 fs2 x', a.fld = some i → vz = .con t2 fs2 → v = .lf x' →
-          ∃ kk n0 : Int, x' = .int kk ∧ fs2[i]? = some (.int n0) := by
+          ∃ y, fs2[i]? = some y ∧ NumLV y x' := by
         intro i t2 fs2 x' hfi hvzc hvx
         subst hvx
-        obtain ⟨kk, hkk⟩ : ∃ kk : Int, x' = .int kk := by
+        obtain ⟨c, rfl⟩ : ∃ c, pt = .base c := by
           cases pt with
-          | base b =>
-            rcases PtVal_base.mp hPv' with ⟨rfl, -⟩ | ⟨-, n, hn⟩
-            · exact absurd rfl hnpt
-            · cases hn; exact ⟨n, rfl⟩
+          | base c => exact ⟨c, rfl⟩
           | adt _ _ => obtain ⟨_, _, _, _, _, _, h3, _⟩ := hPv'; cases h3
-        obtain ⟨n0, hn0⟩ : ∃ n0 : Int, fs2[i]? = some (.int n0) := by
-          have hca : cellAt M1 a = (fs2[i]?).map Val.lf := by
-            obtain ⟨aid, idx, fld⟩ := a
-            simp only at hidx hfi halza
-            subst hidx hfi
-            simp [cellAt, halza, hvzc]
-          rw [hw] at hca
-          cases hfs : fs2[i]? with
-          | none => rw [hfs] at hca; cases hca
-          | some y =>
-            rw [hfs] at hca; cases hca
-            cases pt with
-            | base b =>
-              rcases PtVal_base.mp hpw with ⟨rfl, -⟩ | ⟨-, n, hn⟩
-              · exact absurd rfl hnpt
-              · cases hn; exact ⟨n, rfl⟩
-            | adt _ _ => obtain ⟨_, _, _, _, _, _, h3, _⟩ := hpw; cases h3
-        exact ⟨kk, n0, hkk, hn0⟩
+        have hc : c.isToken = false := by simpa [Pointee.toTy, Ty.hasTok, Leaf.hasTok] using hnpt
+        obtain ⟨_, e, hx'⟩ := hPv'; cases e
+        have hca : cellAt M1 a = (fs2[i]?).map Val.lf := by
+          obtain ⟨aid, idx, fld⟩ := a
+          simp only at hidx hfi halza
+          subst hidx hfi
+          simp [cellAt, halza, hvzc]
+        rw [hw] at hca
+        cases hfs : fs2[i]? with
+        | none => rw [hfs] at hca; cases hca
+        | some y =>
+          rw [hfs] at hca; cases hca
+          obtain ⟨_, e, hy⟩ := hpw; cases e
+          exact ⟨y, rfl, BShape.numLV hc hy hx'⟩
       -- what the written local's references point at, in its own sets
       have htz : z ∈ L' → (getH st'' z).init = .yes →
           TgtOK env' fr' ext' M3 (getH st'' z).set (env'.local z).ty nv := by
@@ -1460,7 +1464,7 @@ theorem write_deref_sound {P n after st st' m p o}
         · -- a number field of the local: the old references, whose targets keep their typing
           have hvl := hfld i hfi
           have hvzc : vz = .con t2 fs2 := hold0.symm.trans hold'
-          obtain ⟨kk, n0, rfl, hn0⟩ := hint i t2 fs2 x' hfi hvzc rfl
+          obtain ⟨y0, hy0, hn0⟩ := hint i t2 fs2 x' hfi hvzc rfl
           have hcz : cellAt (revoke M1 (some l0) a true) (fr'.addr z none) = some vz := by
             rw [cellAt_revoke]; exact cellAt_local halz
           intro b as a2 l r hrl hlr hact hra
@@ -1475,18 +1479,18 @@ theorem write_deref_sound {P n after st st' m p o}
           rw [hzt] at hrl
           rcases RefLeaf_set hrl with hrl0 | ⟨hx, -⟩
           rotate_left
-          · cases hx
+          · rcases hn0 with ⟨_, _, -, rfl⟩ | ⟨_, _, -, rfl⟩ <;> cases hx
           rw [← hvzc, ← hzt] at hrl0
           obtain ⟨w2, hw2, hok2⟩ := (hproj _ hI3).tgt z hz hzl hzi vz hcz b as a2 l r hrl0 hlr hact hra
-          have hok3 := ValOK_tokmap hlo3 hpos3 (fun x _ r h ha => TokKeep.of_eq htk3 x r h ha) hok2
+          have hok3 := TgtVal_tokmap hlo3 hpos3 hok2
           by_cases haz : a2.aid = a.aid
           · obtain ⟨tg, fsw, hwc⟩ : ∃ tg fsw, w2 = .con tg fsw := by
               obtain ⟨tg, fsw, _, _, _, _, h3, _⟩ := hok2; exact ⟨tg, fsw, h3⟩
             obtain ⟨ha2, rfl⟩ := cellAt_whole (by rw [revoke_allocs, haz]; exact halza) hw2 hwc
             have ha2' : a2 = fr'.addr z none := by rw [ha2, haz, ← haidz]; rfl
-            refine ⟨Val.con t2 (fs2.set i (.int kk)), by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp), ?_⟩
+            refine ⟨Val.con t2 (fs2.set i x'), by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp), ?_⟩
             rw [hvzc] at hok3
-            exact ValOK_set_int' hok3 hn0
+            exact TgtVal_set_num hok3 hy0 hn0
           · refine ⟨w2, ?_, hok3⟩
             rw [hM3', haidz, cellAt_other haz]; exact hw2
       -- what the holders' references into the written local point at
@@ -1507,7 +1511,7 @@ theorem write_deref_sound {P n after st st' m p o}
         have htk3 : M3.toks = (revoke M1 (some l0) a true).toks := by rw [hM3']
         have hpos3 := (OnlyAt.of_upd (haidz ▸ hM3') hposM).posM
         refine ⟨nv, by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp),
-          ValOK_tokmap hlo3 hpos3 (fun x _ r h ha => TokKeep.of_eq htk3 x r h ha) ?_⟩
+          TgtVal_tokmap hlo3 hpos3 ?_⟩
         rcases hnv with ⟨hfa, rfl⟩ | ⟨i, t2, fs2, x', hfi, hold', rfl, hil, rfl⟩
         · -- the whole record: the value written, in the holder's sets by (B)
           cases pt with
@@ -1520,19 +1524,19 @@ theorem write_deref_sound {P n after st st' m p o}
               simp [cellAt, halza]
             rw [hw, Option.some.injEq] at hca
             rw [hca, hwc] at hpw
-            rcases PtVal_base.mp hpw with ⟨-, _, h⟩ | ⟨-, _, h⟩ <;> cases h
+            obtain ⟨_, h, -⟩ := hpw; cases h
           | adt a' as' =>
             obtain ⟨hch, hl1⟩ := revoke_ovl_chain hlr hact hov
             obtain ⟨rfl, hwi'⟩ := hB a' as' rfl F hF y hy hyl hyi vy (by rw [← hvy, cellAt_revoke]) b as a2 l r
               hrl hl1 hact hra hch
             have hv2 := hvH2 a hrtA
             rw [hpty] at hv2
-            exact ValOK_conv (hFad F hF) hwi' hv2
+            exact (ValOK_conv (hFad F hF) hwi' hv2).tgt
         · -- a number field: the old record with a number for a number
           have hvzc : vz = .con t2 fs2 := hold0.symm.trans hold'
-          obtain ⟨kk, n0, rfl, hn0⟩ := hint i t2 fs2 x' hfi hvzc rfl
+          obtain ⟨y0, hy0, hn0⟩ := hint i t2 fs2 x' hfi hvzc rfl
           rw [hvzc] at hok2
-          exact ValOK_set_int' hok2 hn0
+          exact TgtVal_set_num hok2 hy0 hn0
       have hZmem : (⟨env', ext', L', st'', fr'⟩ : SFrame) ∈ (⟨env, ext, after, st', fr⟩ :: stk) := by
         rcases hZ with ⟨rfl, rfl, rfl, rfl, rfl⟩ | h
         · exact List.mem_cons_self
@@ -1544,7 +1548,7 @@ theorem write_deref_sound {P n after st st' m p o}
         (fun b hb => cellAt_setCell_other hs (overlap_false_ovlF hb)) ?_ ?_ htz
         (fun y _ hy hyl hyi v hv b as a2 l r hrl hlr hact hra haz =>
           hcont _ hZmem y hy hyl hyi v hv b as a2 l r hrl hlr hact hra (haz.trans haidz))
-      · intro pi' pt' w' hpi' hpt' hok' hw' hpw'
+      · intro pi' pt' w' hpi' hpt' hw' hpw'
         by_cases hfe : a.fld = rρ.addr.fld
         · have he := hwi.eq_of_fld hfe
           rw [← he] at hpi' ⊢
@@ -1555,21 +1559,15 @@ theorem write_deref_sound {P n after st st' m p o}
           rcases hnv with ⟨hfa', -⟩ | ⟨i', t2, fs2, x, hfa', hold', hvx, hil, rfl⟩
           · rw [hwi.whole_of_ne hfe] at hfe; exact absurd hfa' hfe
           subst hvx
-          have hx : ∃ kk : Int, x = .int kk := by
-            cases pt with
-            | base b =>
-              rcases PtVal_base.mp hPv' with ⟨rfl, -⟩ | ⟨-, n, hn⟩
-              · exact absurd rfl hnpt
-              · cases hn; exact ⟨n, rfl⟩
-            | adt _ _ => obtain ⟨_, _, _, _, _, _, h3, _⟩ := hPv'; cases h3
-          obtain ⟨kk, rfl⟩ := hx
           rw [cellAt_revoke, cellAt_local halz, Option.some.injEq] at hw'
           rw [← hw', ← hold0, hold'] at hpw'
           have hrf : rρ.addr.fld = none := hwi.whole_of_ne hfe
           rw [hrf] at hpi'
           rw [hfa'] at hpiz
-          obtain ⟨bb, hbb⟩ := field_of_places hpi' hpt' hpiz hptz
-          refine ⟨.con t2 (fs2.set i' (.int kk)), ?_, PtVal_set_int hbb hpw'⟩
+          obtain ⟨bb, hbb, rfl⟩ := field_of_places hpi' hpt' hpiz hptz
+          rw [eq_base_of_erase hptze] at hPv'
+          obtain ⟨_, e, hx⟩ := hPv'; cases e
+          refine ⟨.con t2 (fs2.set i' x), ?_, PtVal_set hbb hx hpw'⟩
           rw [hM3']; exact cellAt_local (live := true) (by simp)
       intro hzl hzi vz' hvz' hvzok
       obtain ⟨locz, hlocz, hcase⟩ := placeInfo_local hpiz
@@ -1580,7 +1578,7 @@ theorem write_deref_sound {P n after st st' m p o}
         · rw [hzT hfa]
           cases pt with
           | base b =>
-            refine ValOK_of_PtVal (by rw [ptOK_of_erase hptze]; exact hpok') (ne_pt_erase hptze hnpt) ?_
+            refine ValOK_of_PtVal (by rw [noTok_erase hptze]; exact hnpt) ?_
               (PtVal_erase hptze hPv')
             rw [Ty.hasRef_erase (Pointee.toTy_erase hptze)]; rfl
           | adt a' as' =>
@@ -1603,18 +1601,14 @@ theorem write_deref_sound {P n after st st' m p o}
         have hptb : pt = .base b := eq_base_of_erase hptze
         subst hptb
         subst hvx
-        obtain ⟨kk, hkk⟩ : ∃ n, Val.lf x = .lf (.int n) := by
-          rcases PtVal_base.mp hPv' with ⟨rfl, -⟩ | ⟨-, h⟩
-          · exact absurd rfl hnpt
-          · exact h
-        simp only [Val.lf.injEq] at hkk; subst hkk
+        obtain ⟨_, e, hx⟩ := hPv'; cases e
         have hvz2 : vz' = vz := by
           rw [cellAt_revoke, cellAt_local halz] at hvz'
           cases hvz'; rfl
         rw [hvz2, ← hold0, hold'] at hvzok
         rw [hlz] at hvzok ⊢
-        have hb : b = .int := (by simpa [ptOK] using hpok' : b = .int ∨ b = .pt).resolve_right fun e => hnpt (e ▸ rfl)
-        exact ValOK_set_int hb hfz hvzok
+        have hb : b.isToken = false := by simpa [Pointee.toTy, Ty.hasTok, Leaf.hasTok] using hnpt
+        exact ValOK_set_base hb hx hfz hvzok
   · -- a field of a whole target
     simp only [refTarget, hq]
     cases hfa : a.fld with
@@ -1640,22 +1634,15 @@ theorem write_deref_sound {P n after st st' m p o}
     subst htag
     simp at h2; subst h2
     -- the field is a number or a reference, and the value written is one of its kind
-    have hgk : g = .base .int ∨ g.isRef = true := by
-      have hpok2 := hpok
-      simp only [ptOK, hd', List.all_eq_true] at hpok2
-      have := hpok2 vr (by simp [hvr]) _ (List.mem_of_getElem? hg)
-      simpa using this
+    have hntf : f.hasTok = false := by rw [hpty] at hnt; exact hnt
+    have hgk : (∃ c, g = .base c ∧ c.isToken = false) ∨ g.isRef = true := by
+      subst hfg
+      cases g with
+      | base c => exact Or.inl ⟨c, rfl, hntf⟩
+      | ref => exact Or.inr rfl
     have hvf : ValOK env fr ext m1 (getH st' p.root).set (.leaf f) v := hpty ▸ hvH
     obtain ⟨x, rfl, hxl⟩ := hvf
-    have hfk : f = .base .int ∨ f.isRef = true := by
-      subst hfg
-      rcases hgk with rfl | h
-      · exact Or.inl rfl
-      · cases g with
-        | base _ => simp [Leaf.isRef] at h
-        | ref => exact Or.inr rfl
-    have hptlv : PtLV f x := LVOK_ptlv hxl hfk
-    have hntf : f.hasTok = false := by rw [hpty] at hnt; exact hnt
+    have hptlv : PtLV f x := LVOK_ptlv hxl
     have hvt : (Val.lf x).toks = [] := by rw [toks_lf, LVOK_notok hxl hntf]; rfl
     have hct := cellAt_field_of_whole (j := j) hfa hw
     cases hj : fs[j]? with
@@ -1756,17 +1743,15 @@ theorem write_deref_sound {P n after st st' m p o}
       have htk3 : M3.toks = (revoke M1 (some l0) { a with fld := some j } true).toks := by rw [hM3']
       have hpos3 := (OnlyAt.of_upd (haidz ▸ hM3') hposM).posM
       refine ⟨Val.con 0 (fs.set j x), by rw [ha2', hM3']; exact cellAt_local (live := true) (by simp),
-        ValOK_tokmap hlo3 hpos3 (fun x _ r h ha => TokKeep.of_eq htk3 x r h ha) ?_⟩
-      rcases hgk with hgi | hgr
-      · -- a number for a number
+        TgtVal_tokmap hlo3 hpos3 ?_⟩
+      rcases hgk with ⟨c, hgi, hc⟩ | hgr
+      · -- a number for a number, an address for an address
         have hj := (List.getElem?_eq_some_iff.mp hg)
         have h5j := h5 j hj.1 hil
         rw [hj.2, hgi] at h5j
-        obtain ⟨n0, hn0⟩ := h5j
         have hptlv' := hptlv
         rw [hfg, hgi] at hptlv'
-        obtain ⟨kk, rfl⟩ := hptlv'
-        exact ValOK_set_int' hok2 (by rw [List.getElem?_eq_getElem hil, hn0])
+        exact TgtVal_set_num hok2 (List.getElem?_eq_getElem hil) (BShape.numLV hc h5j hptlv')
       · -- a reference: in the holder's sets by (B)
         obtain ⟨hch, hl1⟩ := revoke_ovl_chain hlr hact hov
         obtain ⟨rfl, hwi'⟩ := hB a' as' rfl F hF y hy hyl hyi vy (by rw [← hvy, cellAt_revoke]) b as a2 l r
@@ -1776,7 +1761,7 @@ theorem write_deref_sound {P n after st st' m p o}
           have := hvH2 _ hrtJ
           rw [hpty, hfg] at this
           obtain ⟨x', hx', hl⟩ := this; cases hx'; exact hl
-        refine ValOK_set_field hok2 fun d0 vr0 g0 hd0 hvr0 hg0 => ?_
+        refine TgtVal_set_field hok2 fun d0 vr0 g0 hd0 hvr0 hg0 => Or.inr ?_
         rw [← hFad F hF, hd'] at hd0; cases hd0
         rw [hvr] at hvr0; simp at hvr0; subst hvr0
         rw [hg] at hg0; cases hg0
@@ -1806,7 +1791,7 @@ theorem write_deref_sound {P n after st st' m p o}
         by_cases haz : a2.aid = a.aid
         · -- a reference of the local to itself
           exact hcont _ hZmem z hz hzl hzi vz hcz b as a2 l r hrl0 hlr hact hra haz
-        · refine ⟨w2, ?_, htm hok2⟩
+        · refine ⟨w2, ?_, TgtVal_tokmap hlo3 hpos3 hok2⟩
           rw [hM3', haidz, cellAt_other haz]; exact hw2
       · -- the reference written: its target is off the place, typed in the writer's sets
         rw [hadts, hd'] at hd0; cases hd0
@@ -1820,7 +1805,8 @@ theorem write_deref_sound {P n after st st' m p o}
         have ht2 := htvH2 _ hrtJ
         rw [hpty, hfg] at ht2
         obtain ⟨w2, hw2, hok2⟩ := ht2 b (ps.map (Lt.subst as')) a2 l r ⟨rfl, rfl⟩ hlr hact hra
-        refine ⟨w2, ?_, htm (ValOK_conv hadts.symm (fun μ => ?_) hok2)⟩
+        refine ⟨w2, ?_, TgtVal_tokmap hlo3 hpos3
+          (TgtVal.imp hadts (fun f lv _ h => LVOK_conv hadts.symm (fun μ => ?_) h) hok2)⟩
         · rw [← hra, cellAt_setCell_other hs (overlap_false_ovlF (by
             rw [overlap_comm]; exact hoffv _ hrtJ l r (by simp [Val.loans]) hlr hact)), hra]; exact hw2
         · rw [← Lt.subst_subst, ← Lt.subst_subst]; exact hmapZ rfl hzty hlen hfa hzl hzi _
@@ -1831,7 +1817,7 @@ theorem write_deref_sound {P n after st st' m p o}
       (fun b hb => cellAt_setCell_other hs (overlap_false_ovlF hb)) ?_ ?_ htz
       (fun y _ hy hyl hyi v hv b as a2 l r hrl hlr hact hra haz =>
         hcont _ hZmem y hy hyl hyi v hv b as a2 l r hrl hlr hact hra (haz.trans haidz))
-    · intro pi' pt' w' hpi' hpt' hok' hw' hpw2
+    · intro pi' pt' w' hpi' hpt' hw' hpw2
       rw [hρa] at hpi' ⊢
       rw [hpiz] at hpi'; cases hpi'
       rw [hptz] at hpt'; cases hpt'

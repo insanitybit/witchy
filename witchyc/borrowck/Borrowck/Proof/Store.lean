@@ -883,11 +883,8 @@ theorem TgtOK_transfer {m S S'} (hS : ∀ L, L ∉ S .static) {td ts : Ty} (he :
   intro b as a l r hrl hr ha hra
   obtain ⟨as2, hrl2, hlen, hidx⟩ := RefLeaf_transfer hrl he
   obtain ⟨w, hw, hok⟩ := hv b as2 a l r hrl2 hr ha hra
-  refine ⟨w, hw, ValOK_transfer hS ?_ ?_ hok⟩
-  · simp only [Ty.erase, Ty.adt.injEq, true_and, List.map_const']
-    rw [hlen]
+  refine ⟨w, hw, TgtVal_transfer hS (by simpa using hlen) ?_ hok⟩
   · intro dl sl hds L hL
-    simp only [Ty.lts] at hds
     obtain ⟨i, hi, heq⟩ := List.mem_iff_getElem.mp hds
     simp only [List.getElem_zip, Prod.mk.injEq] at heq
     obtain ⟨h1, h2⟩ := heq
@@ -1371,10 +1368,10 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
         obtain ⟨w, hcw, hwok⟩ := hvt b as _ l0 r' hrl h0 ha' rfl
         refine ⟨w, hcm w hcw, ?_⟩
         rw [hSS] at hwok
-        refine hkp _ _ _ _ (fun lt n hn => ?_) (setSubW_killThrough _ y none)
+        refine TgtVal.of_val rfl (fun t u hu hu' => hkp _ _ _ _ (fun lt n hn => ?_) (setSubW_killThrough _ y none)
           (fun lt L hL hL' _ _ _ hpw => pin_dead hL hL' hpw)
           (fun l hl p hp hmp => (hUt p (mem_mutLoans_one.mpr ⟨hp, hmp⟩)).mono
-            fun l' hl' => by subst hl'; exact ⟨b, as, _, l0, r', w, hrl, h0, ha', rfl, hcw, hl⟩) hwok
+            fun l' hl' => by subst hl'; exact ⟨b, as, _, l0, r', w, hrl, h0, ha', rfl, hcw, hu _ hl⟩) hu') hwok
         rw [← hSS] at hn
         refine Or.inr (Or.inl ?_)
         cases lt with
@@ -1398,10 +1395,10 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
         obtain ⟨h0, hcm⟩ := hkc l0 r' hr' ha'
         obtain ⟨w2, hcw, hwok⟩ := hI.tgt y hy hyL hyi w hw b as _ l0 r' hrl h0 ha' rfl
         refine ⟨w2, hcm w2 hcw, ?_⟩
-        exact hkp _ _ _ _ (fun lt n hn => Or.inl (sitesIn_holder (by simp [hyl', hxy]) lt n hn))
+        exact TgtVal.of_val rfl (fun t u hu hu' => hkp _ _ _ _ (fun lt n hn => Or.inl (sitesIn_holder (by simp [hyl', hxy]) lt n hn))
           (setSubW_killThrough _ x none) (fun lt L hL hL' _ _ _ hpw => pin_dead hL hL' hpw)
           (fun l hl p hp hmp => (hU.held p (mem_mutLoans_one.mpr ⟨hp, hmp⟩)).mono
-            fun l' hl' => by subst hl'; exact ⟨y, hyL, hy, hyi, w, hw, Or.inr ⟨b, as, _, l0, r', w2, hrl, h0, ha', rfl, hcw, hl⟩⟩) hwok
+            fun l' hl' => by subst hl'; exact ⟨y, hyL, hy, hyi, w, hw, Or.inr ⟨b, as, _, l0, r', w2, hrl, h0, ha', rfl, hcw, hu _ hl⟩⟩) hu') hwok
     · intro F hF p hp
       simp only [false_or, or_false] at hp
       exact hU.outer F hF p (mem_mutLoans_one.mpr ⟨hp.1, hp.2.of_revoke⟩)

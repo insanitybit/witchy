@@ -109,7 +109,7 @@ theorem SPost.le {stk} {o1 o : Out} {after brk cnt r} (h : OutLE env after brk c
     exact ⟨t, ht, hI.weaker hw.1 hw.2 hwf⟩
   | ret v => exact hp
 
-/-- A statement in the fragment whose borrow sites the environment knows. -/
+/-- A well-formed statement whose borrow sites the environment knows. -/
 def Good (env : Env) (s : Stmt) : Prop :=
   stmtOK env.adts env.locals env.N s = true ∧ ∀ p ∈ collectSites s, env.site p.1 = some p.2
 
