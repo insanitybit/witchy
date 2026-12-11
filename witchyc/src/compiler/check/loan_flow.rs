@@ -47,6 +47,9 @@ impl Checker<'_> {
     /// loans only on the parameters its variant names. A value that is not built here (a local, a
     /// call) may be any variant, so it is held to every variant's sources at once.
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
+        // A sum used as the hidden representation still has just one public
+        // return position. Its tag cannot index the function's loan clauses.
+        let opaque = matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult");
         // `past p`: what is returned borrows from `p` only by having been read out of the
         // value `p` refers to (`THROUGH`): a copy of a reference that value holds, which
         // points where the caller's loans on that value's sources reach. Anything else that
@@ -62,7 +65,7 @@ impl Checker<'_> {
         // `return choose(x, y, flag)`: a call whose function says what each variant borrows, of
         // this function's own result type, is judged variant by variant against this one's clauses.
         if let (Value::Call(call), Some((at, definition, _, parts))) = (&value.kind, &self.split)
-            && *at == self.returned_at && call.definition == *definition && call.result == self.result && parts.len() == self.own_borrows.len() {
+            && *at == self.returned_at && call.definition == *definition && call.result == self.result && parts.len() == self.own_borrows.len() && !opaque {
             for (tag, part) in parts.iter().enumerate() {
                 let Some(allowed) = &self.own_borrows[tag] else { continue };
                 for root in part {
@@ -75,9 +78,9 @@ impl Checker<'_> {
             }
             return Ok(());
         }
-        let built = matches!(value.kind, Value::Sum { .. });
+        let built = !opaque && matches!(value.kind, Value::Sum { .. });
         let allowed: Vec<usize> = match &value.kind {
-            Value::Sum { arm, .. } => match &self.own_borrows[*arm as usize] { Some(from) => from.clone(), None => return Ok(()) },
+            Value::Sum { arm, .. } if !opaque => match &self.own_borrows[*arm as usize] { Some(from) => from.clone(), None => return Ok(()) },
             _ => {
                 let all = (0..self.parameters as usize).collect::<Vec<_>>();
                 // A variant that holds no reference (an empty list) carries no loan to judge.

@@ -528,7 +528,8 @@ impl Checker<'_> {
                     // points at (`return Decoded(&*scratch)`): its caller keeps that parameter's
                     // argument lent uniquely while the reference is in use.
                     let named_mut = match &value.kind {
-                        Value::Sum { arm, .. } => self.own_borrows.get(*arm as usize).cloned().flatten().unwrap_or_default().into_iter()
+                        Value::Sum { arm, .. }
+                            if !matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult") => self.own_borrows.get(*arm as usize).cloned().flatten().unwrap_or_default().into_iter()
                             .filter(|index| matches!(self.locals[*index].ty, Ty::Borrow { mutable: true, .. })).collect::<Vec<_>>(),
                         // Not built here, so any variant: the `&mut` parameters every clause
                         // that speaks of a reference names (`borrows from cursor` names one for all).

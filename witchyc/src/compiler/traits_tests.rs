@@ -452,3 +452,31 @@ fn main(allocator: Allocator) -> Result<(), U64>:
     let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
     super::instances::prepare(logical).unwrap();
 }
+
+#[test]
+fn hidden_sum_variants_share_the_opaque_returns_borrow_clause() {
+    let source = r#"
+trait Tell:
+    fn tell(self: Self) -> U64
+
+impl<T: Borrowed> Tell for T:
+    fn tell(self: T) -> U64:
+        return 7
+
+type Choice:
+    Empty
+    Present(&U64)
+
+fn view(input: &U64, other: &U64) -> impl Tell:
+    borrows from input
+    return Present(input)
+
+fn main():
+    return
+"#;
+    let diagnostic = super::check::program(&super::parse(source).unwrap()).err().unwrap();
+    assert!(diagnostic.message.contains("stored values cannot contain references"), "{}", diagnostic.message);
+    let wrong_origin = source.replace("return Present(input)", "return Present(other)");
+    let diagnostic = super::check::program(&super::parse(&wrong_origin).unwrap()).err().unwrap();
+    assert!(diagnostic.message.contains("borrows from `other`"), "{}", diagnostic.message);
+}
