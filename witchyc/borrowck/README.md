@@ -154,9 +154,13 @@ running frame and one for each suspended frame:
 - Every active loan on a local's place has an initialized target of the place's type.
 - The loan table is a forest (`LoanTree`). A loan's parent is older, exists, is `&mut`
   when the child is, and its target holds the child's. Two valid loans (all of their
-  chain active) that overlap, with one of them `&mut`, lie on one chain. The field
-  `roots` still says every loan is parentless. It goes with the reborrow step, and every
-  other fact about loans is already stated over the forest.
+  chain active) that overlap, with one of them `&mut`, lie on one chain. Deactivation and
+  a new loan keep the forest (`LoanTree.deact`, `LoanTree.newLoan`). The invariant no
+  longer says that every loan is a root. The facts about targets and about the loans an
+  access spares are stated for root loans, and a reference's typing records that its loan
+  is one. Reborrows will replace those with valid, pinned chains. Two facts for them are
+  proved already: an access by the owner that spares a valid chain's root spares the
+  chain, and an access through a valid loan ends only valid loans below it.
 - The frames' storage is disjoint, and a symbolic loan stands for a site of a frame below.
 - The token table (`TokInv`) is physical: it speaks of the cells of every frame's storage,
   not of the checker's states. A token in a cell is in the table, appears once in its
@@ -302,7 +306,7 @@ that reached a bad state. Each is now refused or fixed, with a corpus case:
 ```
 export PATH=<lean 4.36.0 toolchain>/bin:$PATH
 cd witchyc/borrowck
-lake build                      # checker, semantics and proof (about 16 s from clean)
+lake build                      # checker, semantics and proof (about 20 s from clean)
 ./run-tests.sh                  # corpus
 ./check-proof.sh                # no sorry, only the standard axioms
 ./.lake/build/bin/witchy-borrowck --run tests/tokens.core

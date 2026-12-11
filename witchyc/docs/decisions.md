@@ -5335,3 +5335,25 @@ cell that holds its parent reference. A function's meaning for its lifetime para
 reference. It is empty for now. No checker rule changed, and no statement of the two
 soundness theorems changed. 40 of the corpus's 60 function bodies are in the fragment, as
 before.
+
+## The loan forest without the roots field (2026-12-10)
+
+The field `roots` of the proof's `LoanTree` is deleted. Nothing in the memory invariant
+says any longer that a loan has no parent. The forest is now proved to survive every step
+on its own terms. Deactivation keeps it, because a chain whose loans are all active
+afterwards was the same chain before and was valid then (`chain_deact`). A new loan keeps
+it when the access before it revoked every valid conflicting loan off its parent's chain
+(`LoanTree.newLoan`, stated for any parent). The facts that still need a parentless loan
+now say so in their own statements. These are the target of an active loan
+(`MemOK.targets`), the loans an access spares (`KeepFor`, `Frozen`) and an access through
+a reference (`keep_target`). A reference's typing already records that its loan is a root,
+so every caller has the fact. This is the step's stopgap. Reborrows replace "root" in those
+statements with "valid chain, pinned where its parent is held", as `BRIEF-NEXT.md`
+describes. The step also proves the two facts about revocation that reborrows rest on.
+An access by the owner that spares every root on a valid chain leaves the chain valid,
+since it could end a child only by ending its parent (`validLoan_revoke_none`). An access
+through a valid loan ends only valid loans strictly below that loan
+(`revokes_some_desc`). So the checker has to protect a reborrow from two things only: the
+owner's accesses to its root, and accesses through one of its ancestors, which is what a
+pin records. No checker rule, semantics rule or theorem statement changed, and the
+fragment is unchanged at 40 of 60.

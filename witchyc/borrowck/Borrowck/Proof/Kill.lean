@@ -142,13 +142,13 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       exact hm.allocs_fresh aid (by have : m.nextA + 1 ≤ aid := h; omega)
     · exact hm.loans_fresh
     · exact hm.loans.congr rfl (by show m.nextA ≤ m.nextA + 1; omega)
-    · intro l r h hact z hz hza
+    · intro l r h hact hroot z hz hza
       rw [hlen] at hz
-      obtain ⟨-, hlt⟩ := hm.loans_wf l r h
+      have hlt := hm.aid_lt l r h
       by_cases hzx : z = x
       · subst hzx; rw [hgetx] at hza; omega
       · rw [hget z hz hzx] at hza
-        obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r h hact z hz hza
+        obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r h hact hroot z hz hza
         refine ⟨pi, pt, v, h1, h2, h3, h4, ?_, h6⟩
         rw [hcell _ (by omega) (by rw [hza]; exact hne z hz hzx)]
         exact h5
@@ -158,7 +158,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
     obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hbF
     exact (hI.outer F hF).mem.la_lt i hi
   have hz : Frozen (keepLa stk) m (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
-    refine ⟨by show m.nextA ≤ m.nextA + 1; omega, ?_, fun _ _ h _ _ => h, fun _ _ h _ _ => h,
+    refine ⟨by show m.nextA ≤ m.nextA + 1; omega, ?_, fun _ _ h _ _ _ => h, fun _ _ h _ _ _ => h,
       fun t r h ha => ⟨r, h, ha, rfl⟩⟩
     intro aid hK
     rw [hal]
@@ -225,7 +225,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       · rw [addr_aid hy']; have := hm.la_lt y hy'; omega
       · rw [addr_aid hy']; exact hne y hy' hyx
     · apply ValOK_mono_w (setSubW_killThrough _ _ _)
-      refine ValOK_frame ?_ (fun l r h => by have := (hm.loans_wf l r h).2; omega) hwok
+      refine ValOK_frame ?_ (fun l r h => by have := hm.aid_lt l r h; omega) hwok
       intro lt n si hn hsi hd
       have hka := List.all_eq_true.mp hk y hyl
       cases lt with

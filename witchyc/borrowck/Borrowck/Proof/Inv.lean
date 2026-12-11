@@ -88,13 +88,9 @@ def ParentOK (m : Mem) (l : Nat) (r : LoanR) : Prop :=
     Within r.addr rp.addr
 
 /-- The loan table is a forest of Tree-Borrows-style loans: every loan's parent chain is well
-formed, and two valid loans that overlap with one of them mutable are on one chain.
-
-`roots` keeps the current fragment's loans parentless; it goes when the fragment admits
-reborrows through a dereference. -/
+formed, and two valid loans that overlap with one of them mutable are on one chain. -/
 structure LoanTree (m : Mem) : Prop where
   wf : ∀ l r, m.loans l = some r → r.addr.aid < m.nextA ∧ ParentOK m l r
-  roots : ∀ l r, m.loans l = some r → r.parent = none
   tree : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → validLoan m i = true →
     validLoan m j = true → ri.addr.overlap rj.addr = true → (ri.kind = .mut ∨ rj.kind = .mut) →
     i ∈ chainOf m j ∨ j ∈ chainOf m i
@@ -108,8 +104,8 @@ structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
   allocs_fresh : ∀ aid, m.nextA ≤ aid → m.allocs aid = none
   loans_fresh : ∀ l, m.nextL ≤ l → m.loans l = none
   loans : LoanTree m
-  /-- An active loan on a place of a local has an initialized target of the place's type. -/
-  targets : ∀ l r, m.loans l = some r → r.active = true → ∀ z (hz : z < fr.la.length),
+  /-- An active root loan on a place of a local has an initialized target of the place's type. -/
+  targets : ∀ l r, m.loans l = some r → r.active = true → r.parent = none → ∀ z (hz : z < fr.la.length),
     r.addr.aid = fr.la[z] → ∃ pi pt v, r.addr.idx = 0 ∧
       placeInfo env.adts env.locals { root := z, pf := r.addr.fld } = some pi ∧
       pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧ cellAt m r.addr = some v ∧

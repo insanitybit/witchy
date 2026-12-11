@@ -22,7 +22,7 @@ theorem Frozen.setCell {stk : List SFrame} {m m2 : Mem} {t : Addr} {v : Val}
     (hlas : (allLa fr stk).Nodup) (ht : t.aid ∈ fr.la) (hs : setCell m t v = some m2) :
     Frozen (keepLa stk) m m2 := by
   obtain ⟨al, old, nv, hal, hold, rfl, -⟩ := setCell_some hs
-  refine Frozen.local hlas (Nat.le_refl _) ?_ (fun l r h _ _ => h) (fun l r h _ _ => h)
+  refine Frozen.local hlas (Nat.le_refl _) ?_ (fun l r h _ _ _ => h) (fun l r h _ _ _ => h)
     (fun t r h ha => ⟨r, h, ha, rfl⟩)
   intro aid hn
   have : aid ≠ t.aid := fun h => hn (h ▸ ht)
@@ -31,8 +31,8 @@ theorem Frozen.setCell {stk : List SFrame} {m m2 : Mem} {t : Addr} {v : Val}
 theorem Frozen.setHomes (K : List Nat) (m : Mem) (v : Val) (aid : Nat) : Frozen K m (setHomes m v aid) where
   nextA := Nat.le_refl _
   allocs := fun _ _ => rfl
-  loans := fun _ _ h _ _ => h
-  loansNew := fun _ _ h _ _ => h
+  loans := fun _ _ h _ _ _ => h
+  loansNew := fun _ _ h _ _ _ => h
   toks := by
     intro t r h ha
     simp only [Sem.setHomes, h]

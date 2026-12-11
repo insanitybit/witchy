@@ -130,7 +130,7 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
   | some m2 =>
     have hz : Frozen (keepLa stk) m (setHomes m2 v (fr.addr x none).aid) :=
       ((Frozen.of_deact (m := m) (m' := revoke m none (fr.addr x none) true) hI.las rfl rfl (deact_revoke _ _ _ _)
-        (fun l r h _ hn => keep_other (p := { root := x }) hm hx h hn) rfl).trans
+        (fun l r h _ _ hn => keep_other (p := { root := x }) hm hx h hn) rfl).trans
         (Frozen.setCell hI.las (local_mem hm hx none) hs)).trans (Frozen.setHomes _ _ _ _)
     have hKx : (fr.addr x none).aid ∈ allLa fr stk := List.mem_append_left _ (local_mem hm hx none)
     have htok : TokInv (allLa fr stk) (setHomes m2 v (fr.addr x none).aid) :=

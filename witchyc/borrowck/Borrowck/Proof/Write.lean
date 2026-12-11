@@ -14,10 +14,11 @@ theorem exec_write (P : Program) (n : Nat) (fr : Frame) (m : Mem) (p : Place) (o
       (do let (m1, v) ← Sem.evalOperand fr m o; let m2 ← writePlace fr m1 p v; .ok (fr, m2, .normal)) := by
   rw [exec]
 
-/-- Replacing a local's cell keeps the memory facts when every active loan on it still has
-a target of its type. -/
+/-- Replacing a local's cell keeps the memory facts when every active root loan on it still
+has a target of its type. -/
 theorem MemOK.update {m : Mem} (hm : MemOK env fr m) {z : Nat} (hz : z < env.N) {v : Val}
-    (htg : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid = (fr.addr z none).aid →
+    (htg : ∀ l r, m.loans l = some r → r.active = true → r.parent = none →
+      r.addr.aid = (fr.addr z none).aid →
       ∃ pi pt w, r.addr.idx = 0 ∧
         placeInfo env.adts env.locals { root := z, pf := r.addr.fld } = some pi ∧
         pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧
@@ -41,16 +42,16 @@ theorem MemOK.update {m : Mem} (hm : MemOK env fr m) {z : Nat} (hz : z < env.N) 
   loans_fresh := hm.loans_fresh
   loans := hm.loans.congr rfl (Nat.le_refl _)
   targets := by
-    intro l r h hact z' hz' hza
+    intro l r h hact hroot z' hz' hza
     have hz2 : z < fr.la.length := by rw [hm.la_len]; exact hz
     by_cases he : r.addr.aid = (fr.addr z none).aid
     · have hzz : z' = z := by
         rw [hza, addr_aid hz2] at he
         exact (List.Nodup.getElem_inj hm.la_nodup).mp he
       subst hzz
-      exact htg l r h hact he
+      exact htg l r h hact hroot he
     · rw [cellAt_other he]
-      exact hm.targets l r h hact z' hz' hza
+      exact hm.targets l r h hact hroot z' hz' hza
 
 /-- A write leaves the cells it does not overlap alone. -/
 theorem cellAt_setCell_other {m m' : Mem} {t b : Addr} {v : Val} (h : setCell m t v = some m')
@@ -282,14 +283,14 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
   have hzM : Frozen (keepLa stk) m1 M2 := by
     rw [hM2]
     exact Frozen.of_deact hI1.las rfl rfl (deact_revoke _ _ _ _)
-      (fun l r h _ hn => keep_other (p := p) hm1 hp h hn) rfl
+      (fun l r h _ _ hn => keep_other (p := p) hm1 hp h hn) rfl
   refine hI1.lift ⟨?_, ?_, ?_⟩ (hzM.trans (Frozen.setCell hI1.las (local_mem hm2 hp _) hs)) htok
   · rw [hM3']
     refine hm2.update hp ?_
-    intro l r hl hact haid
+    intro l r hl hact hroot haid
     have hz : p.root < fr.la.length := by rw [hm2.la_len]; exact hp
     obtain ⟨pi2, pt2, w2, hidx, hpi2, hpt2, hok2, hw2, hpw2⟩ :=
-      hm2.targets l r hl hact p.root hz (by rw [haid, addr_aid hz])
+      hm2.targets l r hl hact hroot p.root hz (by rw [haid, addr_aid hz])
     refine ⟨pi2, pt2, w2, hidx, hpi2, hpt2, hok2, ?_, hpw2⟩
     rw [← hM3', cellAt_setCell_other hs]
     · exact hw2

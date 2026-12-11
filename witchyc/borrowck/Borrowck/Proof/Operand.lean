@@ -144,11 +144,11 @@ theorem local_alloc {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) :
 
 theorem addr_aid_pf {x : Nat} {pf pf' : Option Nat} : (fr.addr x pf).aid = (fr.addr x pf').aid := rfl
 
-/-- After the owner overwrites a whole local, no active loan is on it. -/
+/-- After the owner overwrites a whole local, no active root loan is on it. -/
 theorem no_active_after_overwrite {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) :
     ∀ l r, (revoke m none (fr.addr x none) true).loans l = some r → r.active = true →
-      r.addr.aid ≠ (fr.addr x none).aid := by
-  intro l r h hact haid
+      r.parent = none → r.addr.aid ≠ (fr.addr x none).aid := by
+  intro l r h hact hroot haid
   have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
   rw [revoke_loans] at h
   cases h0 : m.loans l with
@@ -161,13 +161,14 @@ theorem no_active_after_overwrite {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx 
       subst h
       apply hrv
       rw [addr_aid hx'] at haid
-      obtain ⟨pi, pt, v, hidx, -⟩ := hm.targets l r0 h0 hact x hx' haid
+      obtain ⟨pi, pt, v, hidx, -⟩ := hm.targets l r0 h0 hact hroot x hx' haid
       simp [revokes, hact, Addr.overlap, Frame.addr, ovlF, haid, hidx, addr_aid hx',
         List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx']
 
-/-- Replacing a local's whole cell keeps the memory facts when no active loan is on it. -/
+/-- Replacing a local's whole cell keeps the memory facts when no active root loan is on it. -/
 theorem MemOK.store_whole {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) {v : Val}
-    (hno : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ≠ (fr.addr x none).aid) :
+    (hno : ∀ l r, m.loans l = some r → r.active = true → r.parent = none →
+      r.addr.aid ≠ (fr.addr x none).aid) :
     MemOK env fr { m with allocs := upd m.allocs (fr.addr x none).aid (some { live := true, cells := [v] }) } where
   la_len := hm.la_len
   la_nodup := hm.la_nodup
@@ -186,10 +187,10 @@ theorem MemOK.store_whole {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < en
   loans_fresh := hm.loans_fresh
   loans := hm.loans.congr rfl (Nat.le_refl _)
   targets := by
-    intro l r h hact z hz hza
-    have hne := hno l r h hact
+    intro l r h hact hroot z hz hza
+    have hne := hno l r h hact hroot
     rw [cellAt_other hne]
-    exact hm.targets l r h hact z hz hza
+    exact hm.targets l r h hact hroot z hz hza
 
 end Borrowck.Proof
 
@@ -361,12 +362,12 @@ theorem SiteWit.loc {n k a pt} (h : SiteWit env fr n k a pt) : TopLoc env fr a p
   refine ⟨si.place.root, pi, hroot, by rw [haddr]; rfl, by rw [haddr]; rfl, by rw [hplace]; exact hpi, hpt⟩
 
 theorem TopLoc.target {m : Mem} (hm : MemOK env fr m) {a pt l r} (h : TopLoc env fr a pt)
-    (hl : m.loans l = some r) (hact : r.active = true) (hadr : r.addr = a) :
+    (hl : m.loans l = some r) (hact : r.active = true) (hroot : r.parent = none) (hadr : r.addr = a) :
     ∃ w, cellAt m a = some w ∧ PtVal env.adts pt w ∧ isLive m a.aid = true := by
   obtain ⟨z, pi, hz, hza, hidx, hpi, hpt⟩ := h
   have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
   have hza' : r.addr.aid = fr.la[z] := by rw [hadr, hza, addr_aid hz']
-  obtain ⟨pi', pt', w, -, hpi', hpt', -, hw, hpw⟩ := hm.targets l r hl hact z hz' hza'
+  obtain ⟨pi', pt', w, -, hpi', hpt', -, hw, hpw⟩ := hm.targets l r hl hact hroot z hz' hza'
   rw [hadr] at hpi' hw
   rw [hpi] at hpi'; cases hpi'
   rw [hpt] at hpt'; cases hpt'
@@ -402,9 +403,9 @@ theorem ref_target {stk L st m} (hI : Inv env ext stk L st fr m) {S k l pt a l0}
   obtain ⟨rfl, rfl⟩ := he
   obtain ⟨hok, hloc⟩ := wit_loc hI hw
   rcases hloc with hloc | ⟨F, hF, hloc, hnot, hadts⟩
-  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.target hI.mem h1 h2 h4
+  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.target hI.mem h1 h2 h5 h4
     exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inl hloc⟩
-  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.target (hI.outer F hF).mem h1 h2 h4
+  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.target (hI.outer F hF).mem h1 h2 h5 h4
     rw [hadts] at hpw
     exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inr ⟨F, hF, hloc, hnot, hadts⟩⟩
 

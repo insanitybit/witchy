@@ -46,22 +46,77 @@ theorem accessOK_covd {st live p ak n} (h : accessOK env st live p ak = true)
   simp only [holderOK, List.all_eq_true] at this
   exact this s hs _ hn
 
-/-- The loan table only loses activity. -/
+/-- The loan table only loses activity: no loan is added or dropped, and a loan keeps its
+kind, address and parent. -/
 def Deact (lo lo' : Loans) : Prop :=
-  ∀ l r', lo' l = some r' → ∃ r, lo l = some r ∧ r'.kind = r.kind ∧ r'.addr = r.addr ∧
-    r'.parent = r.parent ∧ (r'.active = true → r.active = true)
+  (∀ l r', lo' l = some r' → ∃ r, lo l = some r ∧ r'.kind = r.kind ∧ r'.addr = r.addr ∧
+    r'.parent = r.parent ∧ (r'.active = true → r.active = true)) ∧
+  (∀ l r, lo l = some r → ∃ r', lo' l = some r')
 
-theorem Deact.refl (lo : Loans) : Deact lo lo := by
-  intro l r' h; exact ⟨r', h, rfl, rfl, rfl, id⟩
+theorem Deact.refl (lo : Loans) : Deact lo lo :=
+  ⟨fun l r' h => ⟨r', h, rfl, rfl, rfl, id⟩, fun l r h => ⟨r, h⟩⟩
 
 theorem Deact.trans {a b c : Loans} (h1 : Deact a b) (h2 : Deact b c) : Deact a c := by
-  intro l r'' h
-  obtain ⟨r', h', k1, a1, p1, act1⟩ := h2 l r'' h
-  obtain ⟨r, h, k2, a2, p2, act2⟩ := h1 l r' h'
-  exact ⟨r, h, k1.trans k2, a1.trans a2, p1.trans p2, fun x => act2 (act1 x)⟩
+  refine ⟨?_, ?_⟩
+  · intro l r'' h
+    obtain ⟨r', h', k1, a1, p1, act1⟩ := h2.1 l r'' h
+    obtain ⟨r, h, k2, a2, p2, act2⟩ := h1.1 l r' h'
+    exact ⟨r, h, k1.trans k2, a1.trans a2, p1.trans p2, fun x => act2 (act1 x)⟩
+  · intro l r h
+    obtain ⟨r', h'⟩ := h1.2 l r h
+    exact h2.2 l r' h'
 
-theorem deact_revoke (m : Mem) via a w : Deact m.loans (revoke m via a w).loans :=
-  fun _ _ h => revoke_loans_some h
+theorem deact_revoke (m : Mem) via a w : Deact m.loans (revoke m via a w).loans := by
+  refine ⟨fun _ _ h => revoke_loans_some h, fun l r h => ?_⟩
+  cases h' : (revoke m via a w).loans l with
+  | none => rw [revoke_loans_none.mp h'] at h; cases h
+  | some r' => exact ⟨r', rfl⟩
+
+/-- A chain all of whose loans are active after deactivation was the same chain before, and
+all of its loans were active then too. -/
+theorem chain_deact {m m' : Mem} (hd : Deact m.loans m'.loans) :
+    ∀ n l, (chain m' n l).all (loanActive m') = true →
+      chain m' n l = chain m n l ∧ (chain m n l).all (loanActive m) = true
+  | 0, l, _ => ⟨rfl, rfl⟩
+  | n + 1, l, h => by
+    cases h' : m'.loans l with
+    | none => simp [chain, h', loanActive] at h
+    | some r' =>
+      obtain ⟨r, hr, -, -, hp, ha⟩ := hd.1 l r' h'
+      simp only [chain, h', hr, List.all_cons, Bool.and_eq_true, loanActive] at h ⊢
+      rw [hp] at h ⊢
+      cases hq : r.parent with
+      | none => simp [ha h.1]
+      | some q =>
+        simp only [hq] at h ⊢
+        obtain ⟨e, a⟩ := chain_deact hd n q h.2
+        exact ⟨by rw [e], ha h.1, a⟩
+
+theorem validLoan_deact {m m' : Mem} (hd : Deact m.loans m'.loans) {l} (h : validLoan m' l = true) :
+    chainOf m' l = chainOf m l ∧ validLoan m l = true :=
+  chain_deact hd _ _ h
+
+theorem LoanTree.deact {m m' : Mem} (ht : LoanTree m) (hd : Deact m.loans m'.loans)
+    (hA : m.nextA ≤ m'.nextA) : LoanTree m' where
+  wf := by
+    intro l r' h
+    obtain ⟨r, hr, hk, ha', hp, -⟩ := hd.1 l r' h
+    obtain ⟨h1, h2⟩ := ht.wf l r hr
+    refine ⟨by rw [ha']; exact Nat.lt_of_lt_of_le h1 hA, fun p hpp => ?_⟩
+    obtain ⟨hlt, rp, hrp, hkk, hw⟩ := h2 p (hp ▸ hpp)
+    obtain ⟨rp', hrp'⟩ := hd.2 p rp hrp
+    obtain ⟨rp0, hrp0, hk', ha'', -, -⟩ := hd.1 p rp' hrp'
+    rw [hrp] at hrp0; cases hrp0
+    exact ⟨hlt, rp', hrp', fun hm => by rw [hk']; exact hkk (hk ▸ hm), by rw [ha', ha'']; exact hw⟩
+  tree := by
+    intro i j ri rj hij hi hj vi vj hov hk
+    obtain ⟨ri0, hi0, k1, a1, -, -⟩ := hd.1 i ri hi
+    obtain ⟨rj0, hj0, k2, a2, -, -⟩ := hd.1 j rj hj
+    obtain ⟨ci, vi'⟩ := validLoan_deact hd vi
+    obtain ⟨cj, vj'⟩ := validLoan_deact hd vj
+    rw [ci, cj]
+    exact ht.tree i j ri0 rj0 hij hi0 hj0 vi' vj' (by rw [← a1, ← a2]; exact hov)
+      (by rw [← k1, ← k2]; exact hk)
 
 theorem MemOK.deact {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs)
     (hA : m'.nextA = m.nextA) (hL : m'.nextL = m.nextL) (hd : Deact m.loans m'.loans) :
@@ -76,26 +131,16 @@ theorem MemOK.deact {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs)
     cases h : m'.loans l with
     | none => rfl
     | some r' =>
-      obtain ⟨r, hr, -⟩ := hd l r' h
+      obtain ⟨r, hr, -⟩ := hd.1 l r' h
       rw [hm.loans_fresh l (hL ▸ hl)] at hr; cases hr
-  loans := by
-    refine LoanTree.of_disj ?_ ?_
-    · intro l r' h
-      obtain ⟨r, hr, -, ha', hp, -⟩ := hd l r' h
-      obtain ⟨h1, h2⟩ := hm.loans_wf l r hr
-      exact ⟨hp.trans h1, by rw [ha', hA]; exact h2⟩
-    · intro i j ri rj hij hi hj hai haj hov
-      obtain ⟨ri0, hi0, k1, a1, -, act1⟩ := hd i ri hi
-      obtain ⟨rj0, hj0, k2, a2, -, act2⟩ := hd j rj hj
-      rw [k1, k2]
-      exact hm.disj i j ri0 rj0 hij hi0 hj0 (act1 hai) (act2 haj) (by rw [← a1, ← a2]; exact hov)
+  loans := hm.loans.deact hd (by rw [hA]; exact Nat.le_refl _)
   targets := by
-    intro l r' h hact z hz hza
-    obtain ⟨r, hr, -, ha', -, act⟩ := hd l r' h
+    intro l r' h hact hroot z hz hza
+    obtain ⟨r, hr, -, ha', hp, act⟩ := hd.1 l r' h
     rw [ha'] at hza ⊢
     have hc : ∀ b, cellAt m' b = cellAt m b := by
       intro b; simp [cellAt, ha]
-    obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hr (act hact) z hz hza
+    obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hr (act hact) (hp ▸ hroot) z hz hza
     exact ⟨pi, pt, v, h1, h2, h3, h4, by rw [hc]; exact h5, h6⟩
 
 /-! The memory facts that hold for every frame. -/
@@ -105,36 +150,33 @@ structure GMem (m : Mem) : Prop where
   loans_fresh : ∀ l, m.nextL ≤ l → m.loans l = none
   loans : LoanTree m
 
-theorem GMem.loans_wf {m : Mem} (h : GMem m) :
-    ∀ l r, m.loans l = some r → r.parent = none ∧ r.addr.aid < m.nextA := h.loans.loans_wf
-
-theorem GMem.disj {m : Mem} (h : GMem m) :
-    ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → ri.active = true →
-      rj.active = true → ri.addr.overlap rj.addr = true → ri.kind = .shr ∧ rj.kind = .shr :=
-  h.loans.disj
+theorem GMem.aid_lt {m : Mem} (h : GMem m) :
+    ∀ l r, m.loans l = some r → r.addr.aid < m.nextA := h.loans.aid_lt
 
 theorem MemOK.global {m : Mem} (hm : MemOK env fr m) : GMem m :=
   ⟨hm.allocs_fresh, hm.loans_fresh, hm.loans⟩
 
 /-- A step that leaves the storage `K` of the suspended frames alone: their cells, the active
-loans on them, and the tokens they hold. -/
+root loans on them, and the tokens they hold. -/
 structure Frozen (K : List Nat) (m m' : Mem) : Prop where
   nextA : m.nextA ≤ m'.nextA
   allocs : ∀ aid ∈ K, m'.allocs aid = m.allocs aid
-  loans : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ∈ K → m'.loans l = some r
-  loansNew : ∀ l r, m'.loans l = some r → r.active = true → r.addr.aid ∈ K → m.loans l = some r
+  loans : ∀ l r, m.loans l = some r → r.active = true → r.parent = none → r.addr.aid ∈ K →
+    m'.loans l = some r
+  loansNew : ∀ l r, m'.loans l = some r → r.active = true → r.parent = none → r.addr.aid ∈ K →
+    m.loans l = some r
   toks : ∀ t r, m.toks t = some r → r.alive = true →
     ∃ r', m'.toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind
 
 theorem Frozen.refl (K : List Nat) (m : Mem) : Frozen K m m :=
-  ⟨Nat.le_refl _, fun _ _ => rfl, fun _ _ h _ _ => h, fun _ _ h _ _ => h,
+  ⟨Nat.le_refl _, fun _ _ => rfl, fun _ _ h _ _ _ => h, fun _ _ h _ _ _ => h,
    fun t r h ha => ⟨r, h, ha, rfl⟩⟩
 
 theorem Frozen.trans {K : List Nat} {a b c : Mem} (h1 : Frozen K a b) (h2 : Frozen K b c) : Frozen K a c where
   nextA := Nat.le_trans h1.nextA h2.nextA
   allocs := fun aid h => (h2.allocs aid h).trans (h1.allocs aid h)
-  loans := fun l r h ha hk => h2.loans l r (h1.loans l r h ha hk) ha hk
-  loansNew := fun l r h ha hk => h1.loansNew l r (h2.loansNew l r h ha hk) ha hk
+  loans := fun l r h ha hp hk => h2.loans l r (h1.loans l r h ha hp hk) ha hp hk
+  loansNew := fun l r h ha hp hk => h1.loansNew l r (h2.loansNew l r h ha hp hk) ha hp hk
   toks := by
     intro t r h ha
     obtain ⟨r1, h1', a1, k1⟩ := h1.toks t r h ha
@@ -152,10 +194,10 @@ theorem FInv.frozen {L st m m'} {K : List Nat} (hF : FInv env ext L st fr m)
     refine ⟨hm.la_len, hm.la_nodup, ?_, ?_, hG.allocs_fresh, hG.loans_fresh, hG.loans, ?_⟩
     · intro x hx; rw [hz.allocs _ (hK x hx)]; exact hm.la_alloc x hx
     · intro x hx; exact Nat.lt_of_lt_of_le (hm.la_lt x hx) hz.nextA
-    · intro l r h hact z hz' hza
+    · intro l r h hact hroot z hz' hza
       have hKz : r.addr.aid ∈ K := by rw [hza]; exact hK z hz'
-      have hold := hz.loansNew l r h hact hKz
-      obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hold hact z hz' hza
+      have hold := hz.loansNew l r h hact hroot hKz
+      obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hold hact hroot z hz' hza
       refine ⟨pi, pt, v, h1, h2, h3, h4, ?_, h6⟩
       have : cellAt m' r.addr = cellAt m r.addr := by
         simp only [cellAt, hz.allocs _ hKz]
@@ -244,17 +286,18 @@ theorem nodup_append_disj {a b : List Nat} (h : (a ++ b).Nodup) {x : Nat} (ha : 
 /-- A step that only deactivates loans of this frame's storage, and changes no cell or token. -/
 theorem Frozen.of_deact {stk : List SFrame} {m m' : Mem} (hlas : (allLa fr stk).Nodup)
     (ha : m'.allocs = m.allocs) (hA : m'.nextA = m.nextA) (hd : Deact m.loans m'.loans)
-    (hk : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ∉ fr.la → m'.loans l = some r)
+    (hk : ∀ l r, m.loans l = some r → r.active = true → r.parent = none → r.addr.aid ∉ fr.la →
+      m'.loans l = some r)
     (htk : m'.toks = m.toks) : Frozen (keepLa stk) m m' where
   nextA := by rw [hA]; exact Nat.le_refl _
   allocs := by intro aid _; rw [ha]
   loans := by
-    intro l r h hact hK
-    exact hk l r h hact (fun hin => nodup_append_disj hlas hin hK)
+    intro l r h hact hp hK
+    exact hk l r h hact hp (fun hin => nodup_append_disj hlas hin hK)
   loansNew := by
-    intro l r' h hact hK
-    obtain ⟨r, hr, h1, h2, h3, h4⟩ := hd l r' h
-    have := hk l r hr (h4 hact) (by rw [← h2]; exact fun hin => nodup_append_disj hlas hin hK)
+    intro l r' h hact hp hK
+    obtain ⟨r, hr, h1, h2, h3, h4⟩ := hd.1 l r' h
+    have := hk l r hr (h4 hact) (h3 ▸ hp) (by rw [← h2]; exact fun hin => nodup_append_disj hlas hin hK)
     rw [this] at h; cases h; exact hr
   toks := by intro t r h ha; rw [htk]; exact ⟨r, h, ha, rfl⟩
 
@@ -278,15 +321,17 @@ theorem Inv.lift {stk L L' st st' m m'} (hI : Inv env ext stk L st fr m)
 /-- A step that changes only cells of this frame's storage and adds loans on it. -/
 theorem Frozen.local {stk : List SFrame} {m m' : Mem} (hlas : (allLa fr stk).Nodup)
     (hA : m.nextA ≤ m'.nextA) (ha : ∀ aid, aid ∉ fr.la → m'.allocs aid = m.allocs aid)
-    (hl : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ∉ fr.la → m'.loans l = some r)
-    (hl' : ∀ l r, m'.loans l = some r → r.active = true → r.addr.aid ∉ fr.la → m.loans l = some r)
+    (hl : ∀ l r, m.loans l = some r → r.active = true → r.parent = none → r.addr.aid ∉ fr.la →
+      m'.loans l = some r)
+    (hl' : ∀ l r, m'.loans l = some r → r.active = true → r.parent = none → r.addr.aid ∉ fr.la →
+      m.loans l = some r)
     (htk : ∀ t r, m.toks t = some r → r.alive = true →
       ∃ r', m'.toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind) :
     Frozen (keepLa stk) m m' where
   nextA := hA
   allocs := fun aid hK => ha aid (fun hin => nodup_append_disj hlas hin hK)
-  loans := fun l r h hact hK => hl l r h hact (fun hin => nodup_append_disj hlas hin hK)
-  loansNew := fun l r h hact hK => hl' l r h hact (fun hin => nodup_append_disj hlas hin hK)
+  loans := fun l r h hact hp hK => hl l r h hact hp (fun hin => nodup_append_disj hlas hin hK)
+  loansNew := fun l r h hact hp hK => hl' l r h hact hp (fun hin => nodup_append_disj hlas hin hK)
   toks := htk
 
 /-- After an access that spares the loans `live` protects, the invariant holds for `live`. -/
@@ -327,7 +372,7 @@ theorem keep_owner' {m : Mem} {C : Nat → Prop} {p ak w} (hm : MemOK env fr m) 
     (hp : p.root < env.N) (hw : ak = .read → w = false)
     (hC : ∀ n, C n → loanOK env p ak (.site n) = true) :
     KeepFor env fr C m.loans (revoke m none (fr.addr p.root p.pf) w).loans := by
-  refine ⟨?_, fun l r hl _ hn => keep_other hm hp hl hn⟩
+  refine ⟨?_, fun l r hl _ _ hn => keep_other hm hp hl hn⟩
   intro l r n pt hl hact hpar hc hwit
   apply revoke_keep hl
   obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := hwit
@@ -359,7 +404,7 @@ theorem keep_owner {m : Mem} {st live p ak w} (hm : MemOK env fr m) (hpd : p.der
 theorem keep_holder {m : Mem} {st live p ak} (hm : MemOK env fr m) (hpd : p.deref = true)
     (hp : p.root < env.N) (hacc : accessOK env st live p ak = true) :
     KeepFor env fr (Covd st live) m.loans (revoke m none (fr.addr p.root p.pf) false).loans := by
-  refine ⟨?_, fun l r hl _ hn => keep_other hm hp hl hn⟩
+  refine ⟨?_, fun l r hl _ _ hn => keep_other hm hp hl hn⟩
   intro l r n pt hl hact hpar hc hwit
   apply revoke_keep hl
   obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := hwit
@@ -381,12 +426,13 @@ theorem keep_holder {m : Mem} {st live p ak} (hm : MemOK env fr m) (hpd : p.dere
     exact hlo.1 (hk ▸ hwk)
 
 /-- An access through a valid root loan `l0` to a place `t` inside its target: no other
-active loan is revoked, since an overlapping one is shared, as `l0` is for reads. -/
+active root loan is revoked, since an overlapping one is shared, as `l0` is for reads. -/
 theorem keep_target {m : Mem} {l0 r0 t w} (hm : MemOK env fr m) (h0 : m.loans l0 = some r0)
     (ha0 : r0.active = true) (hp0 : r0.parent = none) (hw : w = true → r0.kind = .mut)
     (ht : ∀ b, t.overlap b = true → r0.addr.overlap b = true) :
-    ∀ l r, m.loans l = some r → r.active = true → (revoke m (some l0) t w).loans l = some r := by
-  intro l r hl hact
+    ∀ l r, m.loans l = some r → r.active = true → r.parent = none →
+      (revoke m (some l0) t w).loans l = some r := by
+  intro l r hl hact hpl
   apply revoke_keep hl
   cases hrv : revokes m (some l0) t w l r
   · rfl
@@ -396,13 +442,14 @@ theorem keep_target {m : Mem} {l0 r0 t w} (hm : MemOK env fr m) (h0 : m.loans l0
       beq_eq_false_iff_ne] at hrv
     obtain ⟨⟨⟨-, hov⟩, hwk⟩, hne⟩ := hrv
     have hov' : r0.addr.overlap r.addr = true := ht _ (by rw [overlap_comm]; exact hov)
-    obtain ⟨hk0, hk⟩ := hm.disj l0 l r0 r (Ne.symm hne) h0 hl ha0 hact hov'
+    obtain ⟨hk0, hk⟩ := hm.disj_root l0 l r0 r (Ne.symm hne) h0 hl hp0 hpl ha0 hact hov'
     rcases hwk with hwk | hwk
     · rw [hw hwk] at hk0; cases hk0
     · rw [hk] at hwk; cases hwk
 
 theorem keepFor_of_all {C : Nat → Prop} {lo lo' : Loans}
-    (h : ∀ l r, lo l = some r → r.active = true → lo' l = some r) : KeepFor env fr C lo lo' :=
-  ⟨fun l r n pt hl ha _ _ _ => h l r hl ha, fun l r hl ha _ => h l r hl ha⟩
+    (h : ∀ l r, lo l = some r → r.active = true → r.parent = none → lo' l = some r) :
+    KeepFor env fr C lo lo' :=
+  ⟨fun l r n pt hl ha hp _ _ => h l r hl ha hp, fun l r hl ha hp _ => h l r hl ha hp⟩
 
 end Borrowck.Proof

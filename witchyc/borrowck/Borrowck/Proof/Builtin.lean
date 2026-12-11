@@ -385,9 +385,9 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
       fun x hx => Nat.lt_of_lt_of_le (hm.la_lt x hx) h.nextA, h.fresh hm.allocs_fresh,
       fun l hl => by rw [h.loans]; exact hm.loans_fresh l (h.nextL ▸ hl),
       hm.loans.congr h.loans h.nextA, ?_⟩
-    intro l r hr hact z hz hza
+    intro l r hr hact hroot z hz hza
     rw [h.loans] at hr
-    obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hr hact z hz hza
+    obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hr hact hroot z hz hza
     refine ⟨pi, pt, v, h1, h2, h3, h4, ?_, h6⟩
     rw [← h5]; simp only [cellAt, hza, ha z hz]
   wf := hF.wf

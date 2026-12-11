@@ -34,11 +34,11 @@ theorem ValOK_mono {m S S'} (h : SetSub S S') {t v} (hv : ValOK env fr ext m S t
 /-! Loans that survive. -/
 
 /-- Every active root loan witnessed by a site satisfying `C` keeps its record, and so does
-every active loan on storage that is not this frame's. -/
+every active root loan on storage that is not this frame's. -/
 def KeepFor (env : Env) (fr : Frame) (C : Nat → Prop) (lo lo' : Loans) : Prop :=
   (∀ l r n pt, lo l = some r → r.active = true → r.parent = none → C n →
     SiteWit env fr n r.kind r.addr pt → lo' l = some r) ∧
-  (∀ l r, lo l = some r → r.active = true → r.addr.aid ∉ fr.la → lo' l = some r)
+  (∀ l r, lo l = some r → r.active = true → r.parent = none → r.addr.aid ∉ fr.la → lo' l = some r)
 
 def SitesIn (S : Lt → LSet) (C : Nat → Prop) : Prop := ∀ lt n, Loan.site n ∈ S lt → C n
 
@@ -76,7 +76,7 @@ theorem LVOK_keep {m m' S C} (hk : KeepFor env fr C m.loans m'.loans) (hS : Site
     refine ⟨a, l, r, h1, ?_, h3, h4, h5, h6, L, hn, hw⟩
     cases L with
     | site n => exact hk.1 l r n pt h2 h3 h6 (hS _ _ hn) (by subst h4 h5; exact hw)
-    | sym i => exact hk.2 l r h2 h3 (by rw [h5]; exact hw.2.1)
+    | sym i => exact hk.2 l r h2 h3 h6 (by rw [h5]; exact hw.2.1)
 
 theorem ValOK_keep {m m' S C} (hk : KeepFor env fr C m.loans m'.loans) (hS : SitesIn S C) {t v}
     (hv : ValOK env fr ext m S t v) (htk : TokKeep m m' := by exact TokKeep.of_eq (by first | rfl | simp)) :
@@ -92,14 +92,14 @@ theorem ValOK_keep {m m' S C} (hk : KeepFor env fr C m.loans m'.loans) (hS : Sit
 theorem KeepFor.trans {C lo lo' lo''} (h1 : KeepFor env fr C lo lo') (h2 : KeepFor env fr C lo' lo'') :
     KeepFor env fr C lo lo'' :=
   ⟨fun l r n pt hl ha hp hc hw => h2.1 l r n pt (h1.1 l r n pt hl ha hp hc hw) ha hp hc hw,
-   fun l r hl ha hn => h2.2 l r (h1.2 l r hl ha hn) ha hn⟩
+   fun l r hl ha hp hn => h2.2 l r (h1.2 l r hl ha hp hn) ha hp hn⟩
 
 theorem KeepFor.weaken {C C' lo lo'} (h : KeepFor env fr C lo lo') (hc : ∀ n, C' n → C n) :
     KeepFor env fr C' lo lo' :=
   ⟨fun l r n pt hl ha hp hc' hw => h.1 l r n pt hl ha hp (hc n hc') hw, h.2⟩
 
 theorem KeepFor.refl {C lo} : KeepFor env fr C lo lo :=
-  ⟨fun l r n pt hl _ _ _ _ => hl, fun l r hl _ _ => hl⟩
+  ⟨fun l r n pt hl _ _ _ _ => hl, fun l r hl _ _ _ => hl⟩
 
 /-! Pointees. -/
 
@@ -390,13 +390,15 @@ theorem ValOK_tokmap {m m' S} (hlo : m'.loans = m.loans) {t : Ty} {v : Val}
     simp only [Val.toks, List.mem_filterMap]
     exact ⟨fs[i], List.getElem_mem hi2, by rw [hx]⟩
 
-/-- Every active loan on storage in `K` survives, and every witness is on `K`. -/
+/-- The type of a value depends only on the loan and token tables. -/
 theorem ValOK_congr {m m' S} (hlo : m'.loans = m.loans) (htk : m'.toks = m.toks) {t : Ty} {v : Val}
     (hv : ValOK env fr ext m S t v) : ValOK env fr ext m' S t v :=
   ValOK_tokmap hlo (fun x _ r h ha => TokKeep.of_eq htk x r h ha) hv
 
+/-- Every active root loan on storage in `K` survives, and every witness is on `K`. -/
 theorem LVOK_keepK {m m' S} {K : List Nat}
-    (hlo : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ∈ K → m'.loans l = some r)
+    (hlo : ∀ l r, m.loans l = some r → r.active = true → r.parent = none → r.addr.aid ∈ K →
+      m'.loans l = some r)
     (htk : TokKeep m m')
     (hW : ∀ L k a pt, Wit env fr ext L k a pt → a.aid ∈ K) {t v}
     (hv : LVOK env fr ext m S t v) : LVOK env fr ext m' S t v := by
@@ -404,10 +406,11 @@ theorem LVOK_keepK {m m' S} {K : List Nat}
   | base b => exact BaseVal_keep htk hv
   | ref k lt pt =>
     obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, L, hn, hw⟩ := hv
-    exact ⟨a, l, r, h1, hlo l r h2 h3 (by rw [h5]; exact hW L k a pt hw), h3, h4, h5, h6, L, hn, hw⟩
+    exact ⟨a, l, r, h1, hlo l r h2 h3 h6 (by rw [h5]; exact hW L k a pt hw), h3, h4, h5, h6, L, hn, hw⟩
 
 theorem ValOK_keepK {m m' S} {K : List Nat}
-    (hlo : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ∈ K → m'.loans l = some r)
+    (hlo : ∀ l r, m.loans l = some r → r.active = true → r.parent = none → r.addr.aid ∈ K →
+      m'.loans l = some r)
     (htk : TokKeep m m')
     (hW : ∀ L k a pt, Wit env fr ext L k a pt → a.aid ∈ K) {t v}
     (hv : ValOK env fr ext m S t v) : ValOK env fr ext m' S t v := by

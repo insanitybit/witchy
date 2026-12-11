@@ -530,15 +530,15 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
       exact hG.allocs_fresh aid (by omega)
     · intro l hl; rw [h3]; exact hG.loans_fresh l (by rw [h4] at hl; exact hl)
     · exact hG.loans.congr h3 (by rw [h2]; omega)
-    · intro l r h hact z hz hza
+    · intro l r h hact _ z hz hza
       rw [h3] at h
-      have := (hG.loans_wf l r h).2
+      have := hG.aid_lt l r h
       have hin : r.addr.aid ∈ (allocLocals m vals).2 := by rw [hza]; exact List.getElem_mem hz
       have := hfresh _ hin
       omega
   have hz : Frozen (keepLa stk) m (allocLocals m vals).1 := by
     refine ⟨by rw [h2]; omega, fun aid hK => h6 aid (Or.inl (hpre.lt aid hK)),
-      fun l r h _ _ => by rw [h3]; exact h, fun l r h _ _ => by rw [h3] at h; exact h,
+      fun l r h _ _ _ => by rw [h3]; exact h, fun l r h _ _ _ => by rw [h3] at h; exact h,
       allocLocals_toks vals m⟩
   have hflat : vals.flatMap Val.toks = vs.flatMap Val.toks := by
     rw [← hvals, List.flatMap_append]
