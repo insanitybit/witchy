@@ -18,7 +18,7 @@ pub(super) fn declarations(
         }
     }
     let mut layouts = Types::new(program)?;
-    let shapes = super::lifetimes::Shapes::of(program)?;
+    let shapes = super::lifetimes::Shapes::of(program, &layouts.interior_names)?;
     layouts.positional = shapes.positional();
     // A brand that holds no authority would be a capability in name only.
     for name in &program.capabilities {
@@ -83,6 +83,9 @@ pub(super) fn declarations(
     let mut signatures = BTreeMap::new();
     let mut main = None;
     let mut secret_slots = Vec::new();
+    // Each file's function names and sum variants, read once for the type parameter names
+    // below (a scan of every declaration for each type parameter was the dearest part).
+    let mut named_in_file: Option<(BTreeSet<(u32, &str)>, BTreeSet<(u32, &str)>)> = None;
     // Scan every selected declaration before lowering any function. No proof,
     // contract, predicate or type declaration is silently eliminated.
     for declaration in &program.declarations {
@@ -114,7 +117,18 @@ pub(super) fn declarations(
         let mut type_names=BTreeSet::new();
         // A variant of another file's sum does not take a type parameter's name (review of a
         // program: `type Op: E` broke the library's `Result<T, E>`); one of this file's does.
-        let own_variant=|name:&str| program.declarations.iter().any(|d| matches!(d, a::Declaration::Sum{variants,module,..} if *module==f.module && variants.iter().any(|(v,_)| v==name)));
+        if !f.generics.is_empty() && named_in_file.is_none() {
+            let (mut functions, mut variants) = (BTreeSet::new(), BTreeSet::new());
+            for d in &program.declarations {
+                match d {
+                    a::Declaration::Function(other) => { functions.insert((other.module, other.name.as_str())); }
+                    a::Declaration::Sum { variants: each, module, .. } => variants.extend(each.iter().map(|(v, _)| (*module, v.as_str()))),
+                    _ => {}
+                }
+            }
+            named_in_file = Some((functions, variants));
+        }
+        let own_variant=|name:&str| named_in_file.as_ref().is_some_and(|(_, variants)| variants.contains(&(f.module, name)));
         for name in &f.generics {
             let available=layouts.parameter_name_free_of_types(name)&&(layouts.parameter_name_available(name)||!own_variant(name));
             // A derive's method takes its type parameters from the deriving file (they are the
@@ -122,7 +136,7 @@ pub(super) fn declarations(
             let home=program.derived.iter().find(|d| d.recipe.contains(&f.span.start) && d.recipe_module==f.module && f.name.split('.').next()==Some(d.target.as_str())).map_or(f.module,|d|d.module);
             if (!available&&!program.private.get(name).is_some_and(|file|*file!=home))||name==&f.name||!type_names.insert(name)||f.parameters.iter().any(|(n,_)|n==name)
                 // A function of the parameter's own file: another file's `fn T()` does not take the name.
-                ||program.declarations.iter().any(|d|matches!(d,a::Declaration::Function(other) if &other.name==name && other.module==f.module)) {
+                ||named_in_file.as_ref().is_some_and(|(functions, _)| functions.contains(&(f.module, name.as_str()))) {
                 return Err(error("duplicate or conflicting function type parameter"));
             }
         }

@@ -7847,3 +7847,31 @@ fixture or library caller passes one that borrows
 function writing one into the other is refused in its step: the generator's record has one
 lifetime for all it holds, so the step cannot tell that both are `'a` and holds the write to
 its caller's place. Telling them apart needs a lifetime per field in the record.
+
+## Compile time of the ownership work: reading declarations once (2026-12-11)
+
+Measured by instructions retired (`/usr/bin/time -l`, steady under load, which wall time on a
+shared machine was not), the ownership branch cost more outside function bodies than in
+them: the check before the bodies (`declarations`, the lifetimes of each signature, the
+types' variance) grew from about 5.7 ms on `examples/http/users.wy` before the ownership work
+to 10.6 ms. Three readings were done more than once and are now done once, with every
+verdict, diagnostic and output unchanged (the fixture corpus and the review probes compared
+byte for byte):
+
+- **The records changed through `&`** (`semantic_types::changed_through_shared`) were read
+  by `Types::new` and again by `Shapes::of` for variance. `Types` keeps them
+  (`interior_names`) and `Shapes::of` takes them.
+- **Variance** is a fixed point over every type; a type with no lifetime and no type
+  parameter has none to read, and each other type's parts are written out once, not on every
+  round.
+- **A type parameter's name** was checked against every declaration of the program for each
+  type parameter of each function (is it a function or a sum variant of the same file?). The
+  file's function and variant names are gathered once, at the first generic function.
+
+`lifetimes::read_once` no longer works out each bound's family of type parameters where no
+parameter names a type parameter: nothing reads the families then.
+
+Left as measured: the library's own growth (the scheduler's `Waiter`, disposed in place,
+and its new functions) is code the checker reads in every program that imports it, and the
+remaining cost is spread over the ownership checks themselves, none of them above a fraction
+of a percent in a profile.

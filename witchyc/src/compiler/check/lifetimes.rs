@@ -243,17 +243,18 @@ impl Drop for Remembered {
 }
 
 impl Shapes {
-    /// The program's types (`read_types`), once per check.
-    pub(super) fn of(program: &a::Program) -> Result<std::rc::Rc<Shapes>> {
+    /// The program's types (`read_types`), once per check. `interior`: the records changed
+    /// through `&` (`semantic_types::changed_through_shared`), as `Types` read them.
+    pub(super) fn of(program: &a::Program, interior: &BTreeSet<String>) -> Result<std::rc::Rc<Shapes>> {
         if let Some(shapes) = MEMO.with(|m| m.borrow().as_ref().and_then(|m| m.shapes.clone())) { return Ok(shapes); }
-        let shapes = std::rc::Rc::new(Shapes::read_types(program)?);
+        let shapes = std::rc::Rc::new(Shapes::read_types(program, interior)?);
         MEMO.with(|m| if let Some(m) = m.borrow_mut().as_mut() { m.shapes = Some(shapes.clone()); });
         Ok(shapes)
     }
     /// Reads the program's types, and holds each written one to Rust's rule: a type that holds
     /// a reference declares its lifetimes, names them on every reference and type that has
     /// them, and declares none it does not use.
-    fn read_types(program: &a::Program) -> Result<Shapes> {
+    fn read_types(program: &a::Program, interior: &BTreeSet<String>) -> Result<Shapes> {
         let mut types = BTreeMap::new();
         let mut spans = BTreeMap::new();
         for declaration in &program.declarations {
@@ -286,7 +287,7 @@ impl Shapes {
         }
         // Variance is read from the whole shape, `'self` fields included: a type parameter
         // named only there still has the variance its use there gives it.
-        shapes.read_variance(&crate::compiler::semantic_types::changed_through_shared(program));
+        shapes.read_variance(interior);
         // A field that borrows a sibling's heap contents (`words: Vec<&'self.text str>`) is the
         // record's own, held to the record (§8): a signature's lifetimes never reach it.
         let hidden: BTreeMap<String, Shape> = shapes.types.iter().filter_map(|(name, shape)| match &shape.body {
@@ -319,16 +320,21 @@ impl Shapes {
             let each = if interior.contains(name) { Var::Inv } else { Var::Bi };
             (name.clone(), vec![each; shape.lifetimes.len() + shape.generics.len()])
         }).collect();
+        // A type with no parameters has no variance to read; each other one's parts are
+        // written out once.
+        let read: Vec<(&String, &Shape, Vec<a::Type>)> = self.types.iter()
+            .filter(|(name, shape)| !interior.contains(*name) && shape.lifetimes.len() + shape.generics.len() > 0)
+            .map(|(name, shape)| (name, shape, shape.parts())).collect();
         for _ in 0..64 {
             let mut grown = false;
-            for (name, shape) in &self.types {
-                if interior.contains(name) { continue; }
-                let mut each = variance[name].clone();
-                for part in shape.parts() { self.vary(&part, Var::Co, shape, &variance, &mut each, false, 0); }
-                if each != variance[name] { variance.insert(name.clone(), each); grown = true; }
+            for (name, shape, parts) in &read {
+                let mut each = variance[*name].clone();
+                for part in parts { self.vary(part, Var::Co, shape, &variance, &mut each, false, 0); }
+                if each != variance[*name] { variance.insert((*name).clone(), each); grown = true; }
             }
             if !grown { break; }
         }
+        drop(read);
         self.variance = variance;
     }
     /// `read_variance`: what one part of `shape` makes of its parameters, at variance `v`.
@@ -1011,7 +1017,8 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     // Rust accepts; the caller of `g` is the one that joins what `g` was given into what `w` holds.
     let call_trait = f.required && f.name.split_once('.').is_some_and(|(owner, _)| crate::compiler::methods::call_bound(owner) || crate::compiler::methods::once_bound(owner));
     let function_bound = |b: &String| crate::compiler::methods::call_bound(crate::compiler::methods::bound_name(b)) || crate::compiler::methods::once_bound(crate::compiler::methods::bound_name(b));
-    let families: Vec<BTreeSet<&String>> = if call_trait { Vec::new() } else {
+    // Read only where a parameter names a type parameter: nothing below asks otherwise.
+    let families: Vec<BTreeSet<&String>> = if call_trait || named.iter().all(|out| out.parameters.is_empty()) { Vec::new() } else {
         f.generics.iter().zip(&f.bounds).flat_map(|(g, bounds)| bounds.iter().map(move |b| (g, b))).map(|(g, b)| {
             let mut named = BTreeSet::new();
             for argument in arguments_of(b) { if let Ok(t) = crate::parser::parse_type(&argument) { generics_in(&t, &f.generics, &mut named); } }

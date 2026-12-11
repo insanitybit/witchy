@@ -152,6 +152,9 @@ pub(super) struct Types {
     unmoved_params: BTreeSet<(u32,u32)>,
     /// Whether any record has a field naming `'self.field` (OWNERSHIP-DESIGN §8).
     pub any_standing: bool,
+    /// The records the library changes through `&` (`changed_through_shared`), read once here
+    /// for the lifetimes' variance too (check/lifetimes.rs `Shapes::of`).
+    pub interior_names: BTreeSet<String>,
     pub order: Vec<LayoutEntry>,
     instances: Vec<(usize, Vec<Ty>, Ty)>,
     sum_definitions: Vec<SumDefinition>, sum_names: BTreeMap<String, usize>,
@@ -340,7 +343,8 @@ impl Types {
         }
         // Borrowed UTF-8 exists in every program: a literal is one.
         types.str_borrow();
-        let interior = changed_through_shared(program);
+        types.interior_names = changed_through_shared(program);
+        let interior = types.interior_names.clone();
         for d in &program.declarations {
             if let a::Declaration::Record { name, generics, conditions, sealed, module, span, .. } = d {
                 *at = place(span);
