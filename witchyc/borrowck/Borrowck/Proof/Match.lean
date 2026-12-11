@@ -7,19 +7,19 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 /-- Binding the fields of a matched value, from field `k` on. The fields not yet bound are in
 flight: their loans are spared by each store. -/
 theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {src : List LSet}
     {live : List Nat} :
     ∀ (bs : List Nat) (k : Nat) {st st' m} (fs : List LV),
-      Inv env (live.filter fun y => !bs.contains y) st fr m → (∀ b ∈ bs, b < env.N) →
+      Inv env ext stk (live.filter fun y => !bs.contains y) st fr m → (∀ b ∈ bs, b < env.N) →
       bindFields env fields args src live st (bs.zip (List.range' k bs.length)) = .ok st' →
       bs.length ≤ fs.length →
       (∀ i (h : i < fs.length), ∃ f, fields[k + i]? = some f ∧
-        LVOK env fr m.loans (slotSet src) (f.subst args) fs[i]) →
-      Safe (bindAll fr m (bs.zip fs)) fun m' => Inv env live st' fr m'
+        LVOK env fr ext m.loans m.toks (slotSet src) (f.subst args) fs[i]) →
+      Safe (bindAll fr m (bs.zip fs)) fun m' => Inv env ext stk live st' fr m'
   | [], k, st, st', m, fs, hI, hbs, hb, hlen, hfs => by
     simp only [List.zip_nil_left, List.length_nil, List.range'_zero] at hb ⊢
     simp only [bindFields, ex_pure_ok] at hb; subst hb
@@ -45,13 +45,13 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
     rename_i st1 ha
     simp only [Bool.not_eq_true', Bool.not_eq_false'] at hsrc
     have hb0 : b < env.N := hbs b (by simp)
-    have hval : ValOK env fr m.loans (slotSet slots) (env.local b).ty (.lf v) :=
+    have hval : ValOK env fr ext m.loans m.toks (slotSet slots) (env.local b).ty (.lf v) :=
       buildSlots_part hsl (List.mem_singleton_self _) (tyOK_lts (henv b hb0))
         (by exact ⟨v, rfl, hlv⟩)
     simp only [bindAll]
     refine Safe.bind (storeLocal_sound (extra := src) hI hb0 (by rw [buildSlots_len hsl]; exact Nat.le_refl _) ha
       (by simpa using hsrc) hval) ?_
-    rintro m1 ⟨hI1, hk1⟩
+    rintro m1 ⟨hI1, hk1, htk1⟩
     refine bindAll_sound henv bs (k + 1) fs (hI1 _ ?_) (fun b' hb' => hbs b' (by simp [hb'])) hb
       (by simpa using hlen) ?_
     · intro y hy hyb
@@ -66,7 +66,7 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       obtain ⟨f', hf', hlv'⟩ := hfs (i + 1) (by simp; omega)
       refine ⟨f', by rw [show k + 1 + i = k + (i + 1) by omega]; exact hf', ?_⟩
       simp only [List.getElem_cons_succ] at hlv'
-      refine LVOK_keep hk1 ?_ hlv'
+      refine LVOK_keep hk1 ?_ (LVOK_tokmap (fun t _ r h ha => htk1 t r h ha) hlv')
       intro lt n hn
       refine Or.inr ?_
       cases lt with

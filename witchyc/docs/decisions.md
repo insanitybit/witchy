@@ -5276,6 +5276,23 @@ a borrow its own set did not record. A returned value's own locals count as live
 is moved, so a record holding a loan taken through its own reference cannot leave by
 return. And overwriting a whole local checks the loans on it, which the model's first
 version missed. The proof covers loops, branches, matches, records with several
-lifetimes, `&mut`, strong update and `end`. It does not yet cover calls, and so not token
-operations or lifetime instantiation, and it does not cover reborrows through a reference.
-Those are checked, and run in the corpus, but are not proven. Counterexamples and the proven fragment: [borrowck/README.md](../borrowck/README.md).
+lifetimes, `&mut`, strong update, `end`, and calls (next entry). It does not cover token
+operations or reborrows through a reference. Those are checked, and run in the corpus, but
+are not proven. Counterexamples and the proven fragment: [borrowck/README.md](../borrowck/README.md).
+
+## Calls in the loan checker's proof (2026-12-10)
+
+The soundness proof of `witchyc/borrowck/` now covers calls to functions with bodies,
+recursion included (by fuel), calls to functions known only by their signature, lifetime
+instantiation, the return check and `'a: 'b`. A run is a stack of frames. Each suspended
+frame keeps its own invariant for the locals live after its call. The frames' storage is
+disjoint. A callee's lifetime parameter `'i` means what the caller's loans in `'i`'s base
+set point at: the set of the place passed `&mut` at an invariant position, or else the
+union of the covariant arguments (`baseSet`). The checker's `instOK` makes every argument's
+loans part of that set, and makes the set part of the result's instantiation for every
+lifetime the result's lifetime allows. This is what the return check needs across frames.
+A started function may take any parameter types of the fragment, given a state in which
+its arguments are well typed against frames below it (`CallPre`). No rule changed: every
+call rule held in the fragment as written. Token operations stay outside the proof: they
+need a second invariant (one live owner token per allocation, a token in one local at a
+time), and reborrows need loan chains in the invariant.

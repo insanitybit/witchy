@@ -7,7 +7,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 theorem Weaker.refl (st : AState) : Weaker env st st := fun x _ => ⟨id, fun _ _ h => h⟩
 
@@ -16,14 +16,18 @@ theorem Weaker.trans {a b c : AState} (h1 : Weaker env a b) (h2 : Weaker env b c
     fun lt n h => (h2 x hx).2 lt n ((h1 x hx).2 lt n h)⟩
 
 /-- A weaker state keeps the invariant. -/
-theorem Inv.weaker {L st st' m} (hI : Inv env L st fr m) (hw : Weaker env st st')
-    (hwf : StWF env st') : Inv env L st' fr m where
+theorem FInv.weaker {L st st' m} (hI : FInv env ext L st fr m) (hw : Weaker env st st')
+    (hwf : StWF env st') : FInv env ext L st' fr m where
   mem := hI.mem
   wf := hwf
   held := by
     intro x hx hxl hy
     obtain ⟨v, h1, h2⟩ := hI.held x hx hxl ((hw x hx).1 hy)
     exact ⟨v, h1, ValOK_mono (fun lt n h => (hw x hx).2 lt n h) h2⟩
+
+theorem Inv.weaker {stk L st st' m} (hI : Inv env ext stk L st fr m) (hw : Weaker env st st')
+    (hwf : StWF env st') : Inv env ext stk L st' fr m :=
+  { hI with toFInv := hI.toFInv.weaker hw hwf }
 
 theorem getElem?_enumL_map {α β} (a : List α) (f : Nat × α → β) (x : Nat) :
     ((enumL a).map f)[x]? = if h : x < a.length then some (f (x, a[x])) else none := by
@@ -44,8 +48,8 @@ theorem Init.join_yes {i j : Init} (h : i.join j = .yes) : i = .yes ∧ j = .yes
   cases i <;> cases j <;> simp_all [Init.join]
 
 theorem slots_getD_joinHolder (a b : Holder) (j : Nat) :
-    ∀ n, (Loan.site n ∈ a.slots.getD j [] ∨ Loan.site n ∈ b.slots.getD j []) →
-      Loan.site n ∈ (joinHolder a b).slots.getD j [] := by
+    ∀ n, (n ∈ a.slots.getD j [] ∨ n ∈ b.slots.getD j []) →
+      n ∈ (joinHolder a b).slots.getD j [] := by
   intro n h
   simp only [joinHolder, List.getD_eq_getElem?_getD]
   by_cases hj : j < max a.slots.length b.slots.length
@@ -58,7 +62,7 @@ theorem slots_getD_joinHolder (a b : Holder) (j : Nat) :
 
 theorem weaker_joinHolder_left (a b : Holder) :
     ((joinHolder a b).init = .yes → a.init = .yes) ∧
-      ∀ lt n, Loan.site n ∈ a.set lt → Loan.site n ∈ (joinHolder a b).set lt := by
+      ∀ lt n, n ∈ a.set lt → n ∈ (joinHolder a b).set lt := by
   refine ⟨fun h => (Init.join_yes h).1, fun lt n h => ?_⟩
   cases lt with
   | static => simp [Holder.set] at h
@@ -66,7 +70,7 @@ theorem weaker_joinHolder_left (a b : Holder) :
 
 theorem weaker_joinHolder_right (a b : Holder) :
     ((joinHolder a b).init = .yes → b.init = .yes) ∧
-      ∀ lt n, Loan.site n ∈ b.set lt → Loan.site n ∈ (joinHolder a b).set lt := by
+      ∀ lt n, n ∈ b.set lt → n ∈ (joinHolder a b).set lt := by
   refine ⟨fun h => (Init.join_yes h).2, fun lt n h => ?_⟩
   cases lt with
   | static => simp [Holder.set] at h

@@ -7,24 +7,27 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 /-- Monotonicity in the sets, needing only the sites that can witness a loan. -/
 def SetSubW (env : Env) (S S' : Lt → LSet) : Prop :=
-  ∀ lt n si, Loan.site n ∈ S lt → env.site n = some si → si.place.deref = false →
-    Loan.site n ∈ S' lt
+  (∀ lt n si, Loan.site n ∈ S lt → env.site n = some si → si.place.deref = false →
+    Loan.site n ∈ S' lt) ∧ ∀ lt i, Loan.sym i ∈ S lt → Loan.sym i ∈ S' lt
 
-theorem LVOK_mono_w {lo S S'} (h : SetSubW env S S') {t v} (hv : LVOK env fr lo S t v) :
-    LVOK env fr lo S' t v := by
+theorem LVOK_mono_w {lo tk S S'} (h : SetSubW env S S') {t v} (hv : LVOK env fr ext lo tk S t v) :
+    LVOK env fr ext lo tk S' t v := by
   cases t with
   | base b => exact hv
   | ref k lt pt =>
-    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, n, hn, hw⟩ := hv
-    obtain ⟨si, pi, hsi, -, hd, -⟩ := id hw
-    exact ⟨a, l, r, h1, h2, h3, h4, h5, h6, n, h _ _ _ hn hsi hd, hw⟩
+    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, L, hn, hw⟩ := hv
+    cases L with
+    | site n =>
+      obtain ⟨si, pi, hsi, -, hd, -⟩ := id hw
+      exact ⟨a, l, r, h1, h2, h3, h4, h5, h6, _, h.1 _ _ _ hn hsi hd, hw⟩
+    | sym i => exact ⟨a, l, r, h1, h2, h3, h4, h5, h6, _, h.2 _ _ hn, hw⟩
 
-theorem ValOK_mono_w {lo S S'} (h : SetSubW env S S') {t v} (hv : ValOK env fr lo S t v) :
-    ValOK env fr lo S' t v := by
+theorem ValOK_mono_w {lo tk S S'} (h : SetSubW env S S') {t v} (hv : ValOK env fr ext lo tk S t v) :
+    ValOK env fr ext lo tk S' t v := by
   cases t with
   | leaf t =>
     obtain ⟨lv, h1, h2⟩ := hv
@@ -46,6 +49,19 @@ theorem getH_killThrough {st : AState} {x y : Nat} {pf : Option Nat} (hy : y < s
 
 theorem setSubW_killThrough (h : Holder) (x : Nat) (pf : Option Nat) :
     SetSubW env h.set ({ h with slots := h.slots.map fun s => s.filter fun l => !deadThrough env x pf l } : Holder).set := by
+  have hsym : ∀ lt i, Loan.sym i ∈ h.set lt → Loan.sym i ∈
+      ({ h with slots := h.slots.map fun s => s.filter fun l => !deadThrough env x pf l } : Holder).set lt := by
+    intro lt i hn
+    cases lt with
+    | static => simp [Holder.set] at hn
+    | v j =>
+      simp only [Holder.set, List.getD_eq_getElem?_getD, List.getElem?_map] at hn ⊢
+      cases hs : h.slots[j]? with
+      | none => simp [hs] at hn
+      | some s =>
+        simp only [hs, Option.getD_some, Option.map_some] at hn ⊢
+        simp [hn, deadThrough]
+  refine ⟨?_, hsym⟩
   intro lt n si hn hsi hd
   cases lt with
   | static => simp [Holder.set] at hn
@@ -70,15 +86,22 @@ theorem MemOK.congr {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs) (hA
 
 /-- Storing a whole local. `extra` are the loan sets of values still in flight, which the
 store must spare. -/
-theorem storeLocal_sound {L live st slots st' m v x} {extra : List LSet} (hI : Inv env L st fr m)
+theorem setHomes_toks (m : Mem) (v : Val) (aid : Nat) :
+    ∀ t r, m.toks t = some r → r.alive = true →
+      ∃ r', (setHomes m v aid).toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind :=
+  (Frozen.setHomes [] m v aid).toks
+
+theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI : Inv env ext stk L st fr m)
     (hx : x < env.N)
     (hslen : (env.local x).nslots ≤ slots.length)
     (ha : assignLocal env st live x slots = .ok st')
     (hex : (extra.all fun s => s.all (loanOK env { root := x } .shallow)) = true)
-    (hv : ValOK env fr m.loans (slotSet slots) (env.local x).ty v) :
+    (hv : ValOK env fr ext m.loans m.toks (slotSet slots) (env.local x).ty v) :
     Safe (storeLocal fr m x v) fun m' =>
-      (∀ L', (∀ y ∈ L', y ≠ x → y ∈ L ∧ y ∈ live) → Inv env L' st' fr m') ∧
-      KeepFor env fr (fun n => Covd st (lerase live x) n ∨ ∃ s ∈ extra, Loan.site n ∈ s) m.loans m'.loans := by
+      (∀ L', (∀ y ∈ L', y ≠ x → y ∈ L ∧ y ∈ live) → Inv env ext stk L' st' fr m') ∧
+      KeepFor env fr (fun n => Covd st (lerase live x) n ∨ ∃ s ∈ extra, Loan.site n ∈ s) m.loans m'.loans ∧
+      ∀ t r, m.toks t = some r → r.alive = true →
+        ∃ r', m'.toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind := by
   obtain ⟨hacc, hall, rfl⟩ := assignLocal_ok ha
   have hm := hI.mem
   have hlen := hI.wf.len
@@ -105,6 +128,10 @@ theorem storeLocal_sound {L live st slots st' m v x} {extra : List LSet} (hI : I
   cases hs : setCell (revoke m none (fr.addr x none) true) (fr.addr x none) v with
   | none => exact Safe.stuck
   | some m2 =>
+    have hz : Frozen (keepLa stk) m (setHomes m2 v (fr.addr x none).aid) :=
+      ((Frozen.of_deact (m := m) (m' := revoke m none (fr.addr x none) true) hI.las rfl rfl (deact_revoke _ _ _ _)
+        (fun l r h _ hn => keep_other (p := { root := x }) hm hx h hn) rfl).trans
+        (Frozen.setCell hI.las (local_mem hm hx none) hs)).trans (Frozen.setHomes _ _ _ _)
     obtain ⟨al, old, nv, hal', hold, rfl, hnv⟩ := setCell_some hs
     rw [revoke_allocs, hal] at hal'
     cases hal'
@@ -116,7 +143,7 @@ theorem storeLocal_sound {L live st slots st' m v x} {extra : List LSet} (hI : I
     have hfld : (fr.addr x none).idx = 0 := rfl
     simp only [hfld, List.set_cons_zero, List.set_nil]
     have hm2 := hm1.store_whole (v := nv) hx (no_active_after_overwrite hm hx)
-    refine ⟨fun L' hL' => ⟨hm2.congr rfl rfl rfl rfl, ?_, ?_⟩, hkE⟩
+    refine ⟨fun L' hL' => hI.lift ⟨hm2.congr rfl rfl rfl rfl, ?_, ?_⟩ hz, hkE, hz.toks⟩
     · -- the abstract state stays well formed
       refine ⟨by rw [killThrough_length]; simp [hlen], fun y hy => ?_⟩
       have hys : y < (setH st x { init := .yes, slots }).length := by simp; omega
@@ -143,7 +170,8 @@ theorem storeLocal_sound {L live st slots st' m v x} {extra : List LSet} (hI : I
               | none => simp [hj] at hn
               | some s => simp only [hj, Option.getD_some] at hn; exact ⟨s, List.mem_of_getElem? hj, hn⟩) hv
           have := setSubW_killThrough (env := env) { init := .yes, slots } y none
-          exact ValOK_mono_w (by simpa using this) hv1
+          exact ValOK_tokmap (fun t _ r h ha => setHomes_toks _ _ _ t r h ha)
+            (ValOK_mono_w (by simpa using this) hv1)
       · rw [getH_setH_other hxy] at hyi ⊢
         have hyl' : y ∈ live := (hL' y hyl hxy).2
         obtain ⟨w, hw, hwok⟩ := hI.held y hy (hL' y hyl hxy).1 hyi
@@ -158,6 +186,7 @@ theorem storeLocal_sound {L live st slots st' m v x} {extra : List LSet} (hI : I
           rw [cellAt_revoke] at this
           rw [← hw, ← this]; rfl
         · have hw1 := ValOK_keep hkC (sitesIn_holder (by simp [hyl', hxy])) hwok
-          exact ValOK_mono_w (setSubW_killThrough _ x none) hw1
+          exact ValOK_tokmap (fun t _ r h ha => setHomes_toks _ _ _ t r h ha)
+            (ValOK_mono_w (setSubW_killThrough _ x none) hw1)
 
 end Borrowck.Proof

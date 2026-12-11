@@ -7,7 +7,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 /-! Reading the checker back. -/
 
@@ -113,15 +113,17 @@ theorem PtVal_ne_uninit {adts pt v} (h : PtVal adts pt v) : v ≠ .uninit := by
   | base b => obtain ⟨n, rfl⟩ := h; simp
   | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
 
-theorem ValOK_ne_uninit {lo S t v} (h : ValOK env fr lo S t v) : v ≠ .uninit := by
+theorem ValOK_ne_uninit {lo tk S t v} (h : ValOK env fr ext lo tk S t v) : v ≠ .uninit := by
   cases t with
   | leaf l => obtain ⟨_, rfl, _⟩ := h; simp
   | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
 
-theorem ValOK_of_PtVal {lo S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt = true)
-    (h : PtVal env.adts pt v) : ValOK env fr lo S pt.toTy v := by
+theorem ValOK_of_PtVal {lo tk S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt = true)
+    (h : PtVal env.adts pt v) : ValOK env fr ext lo tk S pt.toTy v := by
   cases pt with
-  | base b => obtain ⟨n, rfl⟩ := h; exact ⟨.int n, rfl, n, rfl⟩
+  | base b =>
+    simp only [ptOK, beq_iff_eq] at hok; subst hok
+    obtain ⟨n, rfl⟩ := h; exact ⟨.int n, rfl, n, rfl⟩
   | adt a as =>
     obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
     refine ⟨tag, fs, d, vr, h1, h2, rfl, h4, fun i hi1 hi2 => ?_⟩
@@ -130,7 +132,8 @@ theorem ValOK_of_PtVal {lo S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt =
       have := hok.2 vr (List.mem_of_getElem? h2) _ (List.getElem_mem hi1)
       simpa using this
     rw [hfi]
-    exact h5 _ (List.getElem_mem hi2)
+    obtain ⟨n, hn⟩ := h5 _ (List.getElem_mem hi2)
+    exact ⟨n, hn⟩
 
 /-- The local's cell. -/
 theorem local_alloc {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) :
@@ -194,13 +197,17 @@ end Borrowck.Proof
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
-theorem Inv.anti {L live st m} (hI : Inv env L st fr m) (hl : ∀ x ∈ live, x ∈ L) :
-    Inv env live st fr m where
+theorem FInv.anti {L live st m} (hI : FInv env ext L st fr m) (hl : ∀ x ∈ live, x ∈ L) :
+    FInv env ext live st fr m where
   mem := hI.mem
   wf := hI.wf
   held := fun x hx hxl hy => hI.held x hx (hl x hxl) hy
+
+theorem Inv.anti {stk L live st m} (hI : Inv env ext stk L st fr m) (hl : ∀ x ∈ live, x ∈ L) :
+    Inv env ext stk live st fr m :=
+  { hI with toFInv := hI.toFInv.anti hl }
 
 theorem placeInfo_qf {adts locals} {p : Place} {pi} (h : placeInfo adts locals p = some pi)
     (hd : p.deref = false) : p.qf = none := by
@@ -271,11 +278,11 @@ theorem placeInfo_deref {adts locals} {p : Place} {pi} (h : placeInfo adts local
         · simp at h
 
 /-- The value at a place of a local holding a well-typed value. -/
-theorem place_value {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {lo S} {v : Val}
+theorem place_value {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {lo tk S} {v : Val}
     (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
-    (hv : ValOK env fr lo S (env.local x).ty v)
+    (hv : ValOK env fr ext lo tk S (env.local x).ty v)
     (hpi : placeInfo env.adts env.locals { root := x, pf } = some pi) :
-    ∃ w, cellAt m (fr.addr x pf) = some w ∧ ValOK env fr lo S pi.ty w := by
+    ∃ w, cellAt m (fr.addr x pf) = some w ∧ ValOK env fr ext lo tk S pi.ty w := by
   obtain ⟨loc, hloc, hcase⟩ := placeInfo_local hpi
   rw [local_eq hloc] at hv
   simp only [Frame.addr] at hal ⊢
@@ -305,13 +312,13 @@ theorem place_value {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {lo S
       simp [List.getElem?_eq_getElem (h4 ▸ hi : i < fs.length)]
 
 /-- The reference held at a place of a local. -/
-theorem holder_cell {m : Mem} {x : Nat} {pf : Option Nat} {k l pt} {lo S} {v : Val}
+theorem holder_cell {m : Mem} {x : Nat} {pf : Option Nat} {k l pt} {lo tk S} {v : Val}
     (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
-    (hv : ValOK env fr lo S (env.local x).ty v)
+    (hv : ValOK env fr ext lo tk S (env.local x).ty v)
     (hty : (pf = none ∧ (env.local x).ty = .leaf (.ref k l pt)) ∨
       (∃ i, pf = some i ∧ (env.local x).ty.field env.adts i = some (.ref k l pt))) :
     ∃ a l0, cellAt m (fr.addr x pf) = some (.lf (.ref a l0)) ∧
-      LVOK env fr lo S (.ref k l pt) (.ref a l0) := by
+      LVOK env fr ext lo tk S (.ref k l pt) (.ref a l0) := by
   simp only [Frame.addr] at hal ⊢
   rcases hty with ⟨rfl, hty⟩ | ⟨i, rfl, hf⟩
   · rw [hty] at hv
@@ -342,31 +349,65 @@ theorem holder_cell {m : Mem} {x : Nat} {pf : Option Nat} {k l pt} {lo S} {v : V
       rw [cellAt_one_con hal]
       simp [List.getElem?_eq_getElem (h4 ▸ hi : i < fs.length), hfs]
 
-/-- The target of a held reference: an initialized cell of its pointee type. -/
-theorem ref_target {m : Mem} (hm : MemOK env fr m) {S k l pt a l0}
-    (h : LVOK env fr m.loans S (.ref k l pt) (.ref a l0)) :
-    ∃ r0 w z, m.loans l0 = some r0 ∧ r0.active = true ∧ r0.kind = k ∧ r0.addr = a ∧
+/-- Where a reference's target is: a place of this frame's local `z`. -/
+def TopLoc (env : Env) (fr : Frame) (a : Addr) (pt : Pointee) : Prop :=
+  ∃ z pi, z < env.N ∧ a = fr.addr z a.fld ∧ a.idx = 0 ∧
+    placeInfo env.adts env.locals { root := z, pf := a.fld } = some pi ∧ pi.ty.toPointee = some pt
+
+theorem SiteWit.loc {n k a pt} (h : SiteWit env fr n k a pt) : TopLoc env fr a pt := by
+  obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
+  have hq := placeInfo_qf hpi hd
+  have hplace : ({ root := si.place.root, pf := a.fld } : Place) = si.place := by
+    rw [haddr]; exact (place_eq_local hd hq).symm
+  refine ⟨si.place.root, pi, hroot, by rw [haddr]; rfl, by rw [haddr]; rfl, by rw [hplace]; exact hpi, hpt⟩
+
+theorem TopLoc.target {m : Mem} (hm : MemOK env fr m) {a pt l r} (h : TopLoc env fr a pt)
+    (hl : m.loans l = some r) (hact : r.active = true) (hadr : r.addr = a) :
+    ∃ w, cellAt m a = some w ∧ PtVal env.adts pt w ∧ isLive m a.aid = true := by
+  obtain ⟨z, pi, hz, hza, hidx, hpi, hpt⟩ := h
+  have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
+  have hza' : r.addr.aid = fr.la[z] := by rw [hadr, hza, addr_aid hz']
+  obtain ⟨pi', pt', w, -, hpi', hpt', -, hw, hpw⟩ := hm.targets l r hl hact z hz' hza'
+  rw [hadr] at hpi' hw
+  rw [hpi] at hpi'; cases hpi'
+  rw [hpt] at hpt'; cases hpt'
+  refine ⟨w, hw, hpw, ?_⟩
+  obtain ⟨v, hv⟩ := hm.la_alloc _ hz'
+  rw [hza, addr_aid hz']; simp [isLive, hv]
+
+/-- The target of a reference held by the running frame: an initialized, live cell of its
+pointee type, in this frame or a suspended one. -/
+theorem wit_loc {stk L st m} (hI : Inv env ext stk L st fr m) {Lo k a pt}
+    (hw : Wit env fr ext Lo k a pt) :
+    ptOK env.adts pt = true ∧ (TopLoc env fr a pt ∨
+      ∃ F ∈ stk, TopLoc F.env F.fr a pt ∧ a.aid ∉ fr.la ∧ F.env.adts = env.adts) := by
+  cases Lo with
+  | site n =>
+    have hsw : SiteWit env fr n k a pt := hw
+    have hloc := SiteWit.loc hsw
+    obtain ⟨_, _, _, _, _, _, _, _, hok, _⟩ := hsw
+    exact ⟨hok, Or.inl hloc⟩
+  | sym i =>
+    obtain ⟨he, hn, hok⟩ := hw
+    obtain ⟨F, hF, n, hsw⟩ := hI.ground i k a pt he
+    exact ⟨hok, Or.inr ⟨F, hF, hsw.loc, hn, hI.adts F hF⟩⟩
+
+theorem ref_target {stk L st m} (hI : Inv env ext stk L st fr m) {S k l pt a l0}
+    (h : LVOK env fr ext m.loans m.toks S (.ref k l pt) (.ref a l0)) :
+    ∃ r0 w, m.loans l0 = some r0 ∧ r0.active = true ∧ r0.kind = k ∧ r0.addr = a ∧
       r0.parent = none ∧ cellAt m a = some w ∧ PtVal env.adts pt w ∧ ptOK env.adts pt = true ∧
-      z < env.N ∧ a = fr.addr z a.fld ∧ isLive m a.aid = true ∧ a.idx = 0 ∧
-      ∃ pi, placeInfo env.adts env.locals { root := z, pf := a.fld } = some pi ∧
-        pi.ty.toPointee = some pt := by
-  obtain ⟨a', l', r0, he, h1, h2, h3, h4, h5, n, hn, si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
+      isLive m a.aid = true ∧ (TopLoc env fr a pt ∨
+        ∃ F ∈ stk, TopLoc F.env F.fr a pt ∧ a.aid ∉ fr.la ∧ F.env.adts = env.adts) := by
+  obtain ⟨a', l', r0, he, h1, h2, h3, h4, h5, Lo, hn, hw⟩ := h
   simp only [LV.ref.injEq] at he
   obtain ⟨rfl, rfl⟩ := he
-  have hz : si.place.root < fr.la.length := by rw [hm.la_len]; exact hroot
-  have hza : r0.addr.aid = fr.la[si.place.root] := by rw [h4, haddr, addr_aid hz]
-  obtain ⟨pi', pt', w, hidx, hpi', hpt', -, hw, hpw⟩ := hm.targets _ r0 h1 h2 _ hz hza
-  have hq := placeInfo_qf hpi hd
-  have hplace : ({ root := si.place.root, pf := r0.addr.fld } : Place) = si.place := by
-    rw [h4, haddr]; exact (place_eq_local hd hq).symm
-  rw [hplace, hpi] at hpi'
-  cases hpi'
-  rw [hpt] at hpt'; cases hpt'
-  refine ⟨r0, w, si.place.root, h1, h2, h3, h4, h5, h4 ▸ hw, hpw, hok, hroot, ?_, ?_, h4 ▸ hidx,
-    pi, by rw [← h4, hplace]; exact hpi, hpt⟩
-  · rw [haddr]; rfl
-  · obtain ⟨v, hv⟩ := hm.la_alloc _ hz
-    simp [isLive, haddr, addr_aid hz, hv]
+  obtain ⟨hok, hloc⟩ := wit_loc hI hw
+  rcases hloc with hloc | ⟨F, hF, hloc, hnot, hadts⟩
+  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.target hI.mem h1 h2 h4
+    exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inl hloc⟩
+  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.target (hI.outer F hF).mem h1 h2 h4
+    rw [hadts] at hpw
+    exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inr ⟨F, hF, hloc, hnot, hadts⟩⟩
 
 theorem cellAt_field_of_whole {m : Mem} {a : Addr} {t : Nat} {fs : List LV} {j : Nat}
     (ha : a.fld = none) (h : cellAt m a = some (.con t fs)) :

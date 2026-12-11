@@ -10,7 +10,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 /-- Site `n` is in a slot of a local of `live`. -/
 def Covd (st : AState) (live : List Nat) (n : Nat) : Prop :=
@@ -98,17 +98,193 @@ theorem MemOK.deact {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs)
     obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hr (act hact) z hz hza
     exact ⟨pi, pt, v, h1, h2, h3, h4, by rw [hc]; exact h5, h6⟩
 
-/-- After an access that spares the loans `live` protects, the invariant holds for `live`. -/
-theorem Inv.access {L st m m' live} (hI : Inv env L st fr m) (hl : ∀ x ∈ live, x ∈ L)
+/-! The memory facts that hold for every frame. -/
+
+structure GMem (m : Mem) : Prop where
+  allocs_fresh : ∀ aid, m.nextA ≤ aid → m.allocs aid = none
+  loans_fresh : ∀ l, m.nextL ≤ l → m.loans l = none
+  loans_wf : ∀ l r, m.loans l = some r → r.parent = none ∧ r.addr.aid < m.nextA
+  disj : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → ri.active = true →
+    rj.active = true → ri.addr.overlap rj.addr = true → ri.kind = .shr ∧ rj.kind = .shr
+
+theorem MemOK.global {m : Mem} (hm : MemOK env fr m) : GMem m :=
+  ⟨hm.allocs_fresh, hm.loans_fresh, hm.loans_wf, hm.disj⟩
+
+/-- A step that leaves the storage `K` of the suspended frames alone: their cells, the active
+loans on them, and the tokens they hold. -/
+structure Frozen (K : List Nat) (m m' : Mem) : Prop where
+  nextA : m.nextA ≤ m'.nextA
+  allocs : ∀ aid ∈ K, m'.allocs aid = m.allocs aid
+  loans : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ∈ K → m'.loans l = some r
+  loansNew : ∀ l r, m'.loans l = some r → r.active = true → r.addr.aid ∈ K → m.loans l = some r
+  toks : ∀ t r, m.toks t = some r → r.alive = true →
+    ∃ r', m'.toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind
+
+theorem Frozen.refl (K : List Nat) (m : Mem) : Frozen K m m :=
+  ⟨Nat.le_refl _, fun _ _ => rfl, fun _ _ h _ _ => h, fun _ _ h _ _ => h,
+   fun t r h ha => ⟨r, h, ha, rfl⟩⟩
+
+theorem Frozen.trans {K : List Nat} {a b c : Mem} (h1 : Frozen K a b) (h2 : Frozen K b c) : Frozen K a c where
+  nextA := Nat.le_trans h1.nextA h2.nextA
+  allocs := fun aid h => (h2.allocs aid h).trans (h1.allocs aid h)
+  loans := fun l r h ha hk => h2.loans l r (h1.loans l r h ha hk) ha hk
+  loansNew := fun l r h ha hk => h1.loansNew l r (h2.loansNew l r h ha hk) ha hk
+  toks := by
+    intro t r h ha
+    obtain ⟨r1, h1', a1, k1⟩ := h1.toks t r h ha
+    obtain ⟨r2, h2', a2, k2⟩ := h2.toks t r1 h1' a1
+    exact ⟨r2, h2', a2, k2.trans k1⟩
+
+/-- A frame whose storage and witnesses are in `K` keeps its invariant across a step that
+leaves `K` alone. -/
+theorem FInv.frozen {L st m m'} {K : List Nat} (hF : FInv env ext L st fr m)
+    (hK : ∀ x (h : x < fr.la.length), fr.la[x] ∈ K)
+    (hW : ∀ L k a pt, Wit env fr ext L k a pt → a.aid ∈ K)
+    (hz : Frozen K m m') (hG : GMem m') : FInv env ext L st fr m' where
+  mem := by
+    have hm := hF.mem
+    refine ⟨hm.la_len, hm.la_nodup, ?_, ?_, hG.allocs_fresh, hG.loans_fresh, hG.loans_wf, hG.disj, ?_⟩
+    · intro x hx; rw [hz.allocs _ (hK x hx)]; exact hm.la_alloc x hx
+    · intro x hx; exact Nat.lt_of_lt_of_le (hm.la_lt x hx) hz.nextA
+    · intro l r h hact z hz' hza
+      have hKz : r.addr.aid ∈ K := by rw [hza]; exact hK z hz'
+      have hold := hz.loansNew l r h hact hKz
+      obtain ⟨pi, pt, v, h1, h2, h3, h4, h5, h6⟩ := hm.targets l r hold hact z hz' hza
+      refine ⟨pi, pt, v, h1, h2, h3, h4, ?_, h6⟩
+      have : cellAt m' r.addr = cellAt m r.addr := by
+        simp only [cellAt, hz.allocs _ hKz]
+      rw [this]; exact h5
+  wf := hF.wf
+  held := by
+    intro x hx hxl hy
+    obtain ⟨v, hv, hok⟩ := hF.held x hx hxl hy
+    have hx' : x < fr.la.length := by rw [hF.mem.la_len]; exact hx
+    have hK' : (fr.addr x none).aid ∈ K := by
+      simp only [Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx']; exact hK x hx'
+    refine ⟨v, ?_, ?_⟩
+    · rw [← hv]; simp only [cellAt, hz.allocs _ hK']
+    · exact ValOK_tokmap (fun t _ r hr ha => hz.toks t r hr ha) (ValOK_keepK hz.loans hW hok)
+
+/-- After an access that spares the loans `live` protects, the frame's invariant holds for `live`. -/
+theorem FInv.access {L st m m' live} (hI : FInv env ext L st fr m) (hl : ∀ x ∈ live, x ∈ L)
     (ha : m'.allocs = m.allocs) (hA : m'.nextA = m.nextA) (hL : m'.nextL = m.nextL)
-    (hd : Deact m.loans m'.loans) (hk : KeepFor env fr (Covd st live) m.loans m'.loans) :
-    Inv env live st fr m' where
+    (hd : Deact m.loans m'.loans) (hk : KeepFor env fr (Covd st live) m.loans m'.loans)
+    (htk : m'.toks = m.toks) :
+    FInv env ext live st fr m' where
   mem := hI.mem.deact ha hA hL hd
   wf := hI.wf
   held := by
     intro x hx hxl hy
     obtain ⟨v, hv, hok⟩ := hI.held x hx (hl x hxl) hy
-    refine ⟨v, by rw [← hv]; simp [cellAt, ha], ValOK_keep hk (sitesIn_holder hxl) hok⟩
+    refine ⟨v, by rw [← hv]; simp [cellAt, ha], ?_⟩
+    rw [htk]; exact ValOK_keep hk (sitesIn_holder hxl) hok
+
+/-! The suspended frames' storage. -/
+
+def keepLa (stk : List SFrame) : List Nat := (stk.map fun F => F.fr.la).flatten
+
+theorem mem_keepLa {stk : List SFrame} {a : Nat} : a ∈ keepLa stk ↔ ∃ F ∈ stk, a ∈ F.fr.la := by
+  simp only [keepLa, List.mem_flatten, List.mem_map]
+  constructor
+  · rintro ⟨l, ⟨F, hF, rfl⟩, ha⟩; exact ⟨F, hF, ha⟩
+  · rintro ⟨F, hF, ha⟩; exact ⟨_, ⟨F, hF, rfl⟩, ha⟩
+
+theorem allLa_eq (fr : Frame) (stk : List SFrame) : allLa fr stk = fr.la ++ keepLa stk := rfl
+
+theorem SiteWit.aid_mem {env : Env} {fr : Frame} {n k a pt} (hm : fr.la.length = env.N)
+    (h : SiteWit env fr n k a pt) : a.aid ∈ fr.la := by
+  obtain ⟨si, pi, -, -, -, hroot, -, -, -, rfl⟩ := h
+  have : si.place.root < fr.la.length := by rw [hm]; exact hroot
+  rw [addr_aid this]; exact List.getElem_mem this
+
+theorem Ground.aid_mem {ext : Ext} {stk : List SFrame}
+    (hg : Ground ext stk) (hm : ∀ F ∈ stk, F.fr.la.length = F.env.N) {i k a pt}
+    (h : ext i k a pt) : a.aid ∈ keepLa stk := by
+  obtain ⟨F, hF, n, hw⟩ := hg i k a pt h
+  exact mem_keepLa.mpr ⟨F, hF, hw.aid_mem (hm F hF)⟩
+
+/-- A suspended frame's witnesses are on the storage of the suspended frames. -/
+theorem stack_wit : ∀ {stk : List SFrame}, StackGround stk → (∀ F ∈ stk, F.fr.la.length = F.env.N) →
+    ∀ F ∈ stk, ∀ L k a pt, Wit F.env F.fr F.ext L k a pt → a.aid ∈ keepLa stk
+  | [], _, _, F, hF, _, _, _, _, _ => by simp at hF
+  | G :: stk, ⟨hg, hs⟩, hm, F, hF, L, k, a, pt, hw => by
+    have hm' : ∀ F ∈ stk, F.fr.la.length = F.env.N := fun F h => hm F (List.mem_cons_of_mem _ h)
+    have hsub : ∀ b, b ∈ keepLa stk → b ∈ keepLa (G :: stk) := by
+      intro b hb; obtain ⟨H, hH, hb⟩ := mem_keepLa.mp hb
+      exact mem_keepLa.mpr ⟨H, List.mem_cons_of_mem _ hH, hb⟩
+    rcases List.mem_cons.mp hF with rfl | hF
+    · cases L with
+      | site n =>
+        exact mem_keepLa.mpr ⟨F, List.mem_cons_self, SiteWit.aid_mem (hm F List.mem_cons_self) hw⟩
+      | sym i => exact hsub _ (hg.aid_mem hm' hw.1)
+    · exact hsub _ (stack_wit hs hm' F hF L k a pt hw)
+
+theorem keepLa_frame {stk : List SFrame} {F : SFrame} (hF : F ∈ stk) :
+    ∀ x (h : x < F.fr.la.length), F.fr.la[x] ∈ keepLa stk :=
+  fun x h => mem_keepLa.mpr ⟨F, hF, List.getElem_mem h⟩
+
+/-- The suspended frames keep their invariant across a step that leaves their storage alone. -/
+theorem outer_frozen {stk : List SFrame} {m m'} (ho : ∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m)
+    (hs : StackGround stk) (hz : Frozen (keepLa stk) m m') (hG : GMem m') :
+    ∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m' := by
+  intro F hF
+  exact (ho F hF).frozen (keepLa_frame hF)
+    (stack_wit hs (fun G hG => (ho G hG).mem.la_len) F hF) hz hG
+
+theorem nodup_append_disj {a b : List Nat} (h : (a ++ b).Nodup) {x : Nat} (ha : x ∈ a) : x ∉ b := by
+  intro hb
+  exact (List.nodup_append.mp h).2.2 x ha x hb rfl
+
+/-- A step that only deactivates loans of this frame's storage, and changes no cell or token. -/
+theorem Frozen.of_deact {stk : List SFrame} {m m' : Mem} (hlas : (allLa fr stk).Nodup)
+    (ha : m'.allocs = m.allocs) (hA : m'.nextA = m.nextA) (hd : Deact m.loans m'.loans)
+    (hk : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ∉ fr.la → m'.loans l = some r)
+    (htk : m'.toks = m.toks) : Frozen (keepLa stk) m m' where
+  nextA := by rw [hA]; exact Nat.le_refl _
+  allocs := by intro aid _; rw [ha]
+  loans := by
+    intro l r h hact hK
+    exact hk l r h hact (fun hin => nodup_append_disj hlas hin hK)
+  loansNew := by
+    intro l r' h hact hK
+    obtain ⟨r, hr, h1, h2, h3, h4⟩ := hd l r' h
+    have := hk l r hr (h4 hact) (by rw [← h2]; exact fun hin => nodup_append_disj hlas hin hK)
+    rw [this] at h; cases h; exact hr
+  toks := by intro t r h ha; rw [htk]; exact ⟨r, h, ha, rfl⟩
+
+/-- The running frame's invariant after a step that leaves the suspended frames' storage alone. -/
+theorem Inv.lift {stk L L' st st' m m'} (hI : Inv env ext stk L st fr m)
+    (hF : FInv env ext L' st' fr m') (hz : Frozen (keepLa stk) m m') :
+    Inv env ext stk L' st' fr m' :=
+  { hI with toFInv := hF, outer := outer_frozen hI.outer hI.sground hz hF.mem.global }
+
+/-- A step that changes only cells of this frame's storage and adds loans on it. -/
+theorem Frozen.local {stk : List SFrame} {m m' : Mem} (hlas : (allLa fr stk).Nodup)
+    (hA : m.nextA ≤ m'.nextA) (ha : ∀ aid, aid ∉ fr.la → m'.allocs aid = m.allocs aid)
+    (hl : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ∉ fr.la → m'.loans l = some r)
+    (hl' : ∀ l r, m'.loans l = some r → r.active = true → r.addr.aid ∉ fr.la → m.loans l = some r)
+    (htk : ∀ t r, m.toks t = some r → r.alive = true →
+      ∃ r', m'.toks t = some r' ∧ r'.alive = true ∧ r'.kind = r.kind) :
+    Frozen (keepLa stk) m m' where
+  nextA := hA
+  allocs := fun aid hK => ha aid (fun hin => nodup_append_disj hlas hin hK)
+  loans := fun l r h hact hK => hl l r h hact (fun hin => nodup_append_disj hlas hin hK)
+  loansNew := fun l r h hact hK => hl' l r h hact (fun hin => nodup_append_disj hlas hin hK)
+  toks := htk
+
+/-- After an access that spares the loans `live` protects, the invariant holds for `live`. -/
+theorem Inv.access {stk L st m m' live} (hI : Inv env ext stk L st fr m) (hl : ∀ x ∈ live, x ∈ L)
+    (ha : m'.allocs = m.allocs) (hA : m'.nextA = m.nextA) (hL : m'.nextL = m.nextL)
+    (hd : Deact m.loans m'.loans) (hk : KeepFor env fr (Covd st live) m.loans m'.loans)
+    (htk : m'.toks = m.toks) :
+    Inv env ext stk live st fr m' where
+  toFInv := hI.toFInv.access hl ha hA hL hd hk htk
+  outer := outer_frozen hI.outer hI.sground (Frozen.of_deact hI.las ha hA hd hk.2 htk)
+    (hI.mem.deact ha hA hL hd).global
+  las := hI.las
+  ground := hI.ground
+  sground := hI.sground
+  adts := hI.adts
 
 /-! The revocations. -/
 
@@ -117,12 +293,23 @@ theorem conflicts_nonderef {p q : Place} {ak : Acc} {kq : RK} (hp : p.deref = fa
     conflicts p ak q kq = (ovlF p.pf q.pf && (ak != .read || kq == .mut)) := by
   simp [conflicts, hp, hq, hr, ovl_eq_ovlF]
 
+/-- An access by the owner to a place of a local spares every loan on other storage. -/
+theorem keep_other {m : Mem} {p : Place} {w : Bool} (hm : MemOK env fr m) (hp : p.root < env.N)
+    {l r} (hl : m.loans l = some r) (hn : r.addr.aid ∉ fr.la) :
+    (revoke m none (fr.addr p.root p.pf) w).loans l = some r := by
+  apply revoke_keep hl
+  have hp' : p.root < fr.la.length := by rw [hm.la_len]; exact hp
+  have hne : r.addr.aid ≠ (fr.addr p.root p.pf).aid := by
+    rw [addr_aid hp']; intro h; exact hn (h ▸ List.getElem_mem hp')
+  simp [revokes, Addr.overlap, hne]
+
 /-- An access by the owner to a place of a local spares every loan whose site the access
 does not conflict with. -/
 theorem keep_owner' {m : Mem} {C : Nat → Prop} {p ak w} (hm : MemOK env fr m) (hpd : p.deref = false)
     (hp : p.root < env.N) (hw : ak = .read → w = false)
     (hC : ∀ n, C n → loanOK env p ak (.site n) = true) :
     KeepFor env fr C m.loans (revoke m none (fr.addr p.root p.pf) w).loans := by
+  refine ⟨?_, fun l r hl _ hn => keep_other hm hp hl hn⟩
   intro l r n pt hl hact hpar hc hwit
   apply revoke_keep hl
   obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := hwit
@@ -154,6 +341,7 @@ theorem keep_owner {m : Mem} {st live p ak w} (hm : MemOK env fr m) (hpd : p.der
 theorem keep_holder {m : Mem} {st live p ak} (hm : MemOK env fr m) (hpd : p.deref = true)
     (hp : p.root < env.N) (hacc : accessOK env st live p ak = true) :
     KeepFor env fr (Covd st live) m.loans (revoke m none (fr.addr p.root p.pf) false).loans := by
+  refine ⟨?_, fun l r hl _ hn => keep_other hm hp hl hn⟩
   intro l r n pt hl hact hpar hc hwit
   apply revoke_keep hl
   obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := hwit
@@ -196,7 +384,7 @@ theorem keep_target {m : Mem} {l0 r0 t w} (hm : MemOK env fr m) (h0 : m.loans l0
     · rw [hk] at hwk; cases hwk
 
 theorem keepFor_of_all {C : Nat → Prop} {lo lo' : Loans}
-    (h : ∀ l r, lo l = some r → r.active = true → lo' l = some r) : KeepFor env fr C lo lo' := by
-  intro l r n pt hl ha _ _ _; exact h l r hl ha
+    (h : ∀ l r, lo l = some r → r.active = true → lo' l = some r) : KeepFor env fr C lo lo' :=
+  ⟨fun l r n pt hl ha _ _ _ => h l r hl ha, fun l r hl ha _ => h l r hl ha⟩
 
 end Borrowck.Proof

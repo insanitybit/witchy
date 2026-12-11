@@ -7,15 +7,43 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 /-- What evaluating an operand gives: the invariant for the live set, a value of the
 abstract value whose loans are protected by the live set, and the loans the live set
 protects kept. -/
-def OpPost (env : Env) (fr : Frame) (st : AState) (live : List Nat) (m : Mem) (av : AV)
-    (st1 : AState) (m1 : Mem) (v : Val) : Prop :=
-  Inv env live st1 fr m1 ∧ ValOK env fr m1.loans av.set av.ty v ∧ SitesIn av.set (Covd st live) ∧
-    SameSlots st st1 ∧ KeepFor env fr (Covd st live) m.loans m1.loans
+def OpPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (st : AState) (live : List Nat)
+    (m : Mem) (av : AV) (st1 : AState) (m1 : Mem) (v : Val) : Prop :=
+  Inv env ext stk live st1 fr m1 ∧ ValOK env fr ext m1.loans m1.toks av.set av.ty v ∧
+    SitesIn av.set (Covd st live) ∧ SameSlots st st1 ∧ KeepFor env fr (Covd st live) m.loans m1.loans ∧
+    m1.toks = m.toks
+
+theorem Frozen.setCell {stk : List SFrame} {m m2 : Mem} {t : Addr} {v : Val}
+    (hlas : (allLa fr stk).Nodup) (ht : t.aid ∈ fr.la) (hs : setCell m t v = some m2) :
+    Frozen (keepLa stk) m m2 := by
+  obtain ⟨al, old, nv, hal, hold, rfl, -⟩ := setCell_some hs
+  refine Frozen.local hlas (Nat.le_refl _) ?_ (fun l r h _ _ => h) (fun l r h _ _ => h)
+    (fun t r h ha => ⟨r, h, ha, rfl⟩)
+  intro aid hn
+  have : aid ≠ t.aid := fun h => hn (h ▸ ht)
+  simp [upd, this]
+
+theorem Frozen.setHomes (K : List Nat) (m : Mem) (v : Val) (aid : Nat) : Frozen K m (setHomes m v aid) where
+  nextA := Nat.le_refl _
+  allocs := fun _ _ => rfl
+  loans := fun _ _ h _ _ => h
+  loansNew := fun _ _ h _ _ => h
+  toks := by
+    intro t r h ha
+    simp only [Sem.setHomes, h]
+    split
+    · exact ⟨_, rfl, ha, rfl⟩
+    · exact ⟨r, rfl, ha, rfl⟩
+
+theorem local_mem {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) (pf : Option Nat) :
+    (fr.addr x pf).aid ∈ fr.la := by
+  have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
+  rw [addr_aid hx']; exact List.getElem_mem hx'
 
 theorem cellAt_local {m : Mem} {x : Nat} {live : Bool} {v : Val}
     (hal : m.allocs (fr.addr x none).aid = some { live, cells := [v] }) :
@@ -25,14 +53,14 @@ theorem useRef_ok {m : Mem} {a : Addr} {l : Nat} (hv : validLoan m l = true) (hl
     useRef m a l = .ok () := by
   simp [useRef, Res.ofBool, hv, hl]
 
-theorem evalOperand_sound {L st live o av st1 m} (hI : Inv env L st fr m)
+theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st fr m)
     (hlive : ∀ y ∈ live, y ∈ L) (huses : ∀ y ∈ o.uses, y ∈ live) (hok : opOK env.N o = true)
     (hc : Borrowck.evalOperand env st live o = .ok (av, st1)) :
-    Safe (Sem.evalOperand fr m o) fun r => OpPost env fr st live m av st1 r.1 r.2 := by
+    Safe (Sem.evalOperand fr m o) fun r => OpPost env ext stk fr st live m av st1 r.1 r.2 := by
   cases o with
   | const n =>
     obtain ⟨rfl, rfl⟩ := evalOperand_const hc
-    refine ⟨hI.anti hlive, ⟨.int n, rfl, n, rfl⟩, ?_, SameSlots.refl _, KeepFor.refl⟩
+    refine ⟨hI.anti hlive, ⟨.int n, rfl, n, rfl⟩, ?_, SameSlots.refl _, KeepFor.refl, rfl⟩
     intro lt n h; cases lt <;> simp [AV.set] at h
   | move x =>
     obtain ⟨hinit, hacc, rfl, rfl⟩ := evalOperand_move hc
@@ -43,7 +71,7 @@ theorem evalOperand_sound {L st live o av st1 m} (hI : Inv env L st fr m)
     have hk : KeepFor env fr (Covd st live) m.loans (revoke m none (fr.addr x none) true).loans :=
       keep_owner (p := { root := x }) hm rfl hx (by simp) hacc
     have hI1 := hI.access (m' := revoke m none (fr.addr x none) true) hlive rfl rfl rfl
-      (deact_revoke _ _ _ _) hk
+      (deact_revoke _ _ _ _) hk rfl
     obtain ⟨v0, hal⟩ := local_alloc hm hx
     rw [cellAt_local hal, Option.some.injEq] at hv
     rw [← hv] at hvok
@@ -65,7 +93,8 @@ theorem evalOperand_sound {L st live o av st1 m} (hI : Inv env L st fr m)
       simp only [hfld, List.set_cons_zero, List.set_nil]
       have hM1 := hI1.mem
       have hno := no_active_after_overwrite hm hx
-      refine ⟨⟨hM1.store_whole hx hno, hI.wf.same (by simp) sameSlots_setInit, ?_⟩, ?_, ?_, sameSlots_setInit, hk⟩
+      refine ⟨hI1.lift ⟨hM1.store_whole hx hno, hI.wf.same (by simp) sameSlots_setInit, ?_⟩
+        (Frozen.setCell hI.las (local_mem hm hx none) hs), ?_, ?_, sameSlots_setInit, hk, rfl⟩
       · intro y hy hyl hyi
         have hxy : y ≠ x := by
           intro h; subst h
@@ -98,14 +127,14 @@ theorem evalOperand_sound {L st live o av st1 m} (hI : Inv env L st fr m)
       have hq := placeInfo_qf hpi hd
       have hk := keep_owner (w := false) hm hd hroot (by simp) hacc
       have hI1 := hI.access (m' := revoke m none (fr.addr p.root p.pf) false) hlive rfl rfl rfl
-        (deact_revoke _ _ _ _) hk
+        (deact_revoke _ _ _ _) hk rfl
       have hpi' : placeInfo env.adts env.locals { root := p.root, pf := p.pf } = some pi := by
         rw [← place_eq_local hd hq]; exact hpi
       obtain ⟨w, hw, hwok⟩ := place_value hal hvok hpi'
       have hread : readCell (revoke m none (fr.addr p.root p.pf) false) (fr.addr p.root p.pf) = .ok w :=
         readCell_ok (by rw [cellAt_revoke]; exact hw) (ValOK_ne_uninit hwok)
       simp only [Bool.false_eq_true, ite_false, hread, res_bind_ok]
-      exact ⟨hI1, ValOK_keep hk hS (by simpa using hwok), by simpa using hS, SameSlots.refl _, hk⟩
+      exact ⟨hI1, ValOK_keep hk hS (by simpa using hwok), by simpa using hS, SameSlots.refl _, hk, rfl⟩
     | true =>
       obtain ⟨loc, k, l, pt, hloc, hty, hdk, hdl, hqf⟩ := placeInfo_deref hpi hd
       rw [← local_eq hloc] at hty
@@ -113,12 +142,12 @@ theorem evalOperand_sound {L st live o av st1 m} (hI : Inv env L st fr m)
       have hk := keep_holder hm hd hroot hacc
       obtain ⟨M1, hM1def⟩ : ∃ M1, M1 = revoke m none (fr.addr p.root p.pf) false := ⟨_, rfl⟩
       rw [← hM1def] at hk
-      have hI1 : Inv env live st fr M1 :=
+      have hI1 : Inv env ext stk live st fr M1 :=
         hI.access hlive (by rw [hM1def]; rfl) (by rw [hM1def]; rfl) (by rw [hM1def]; rfl)
-          (by rw [hM1def]; exact deact_revoke _ _ _ _) hk
+          (by rw [hM1def]; exact deact_revoke _ _ _ _) hk (by rw [hM1def]; rfl)
       have hlv1 := LVOK_keep hk hS hlv
-      obtain ⟨r0, w, z, h0, ha0, hk0, hadr, hp0, hw, hpw, hpok, hz, hza, hlive0, -⟩ :=
-        ref_target hI1.mem hlv1
+      obtain ⟨r0, w, h0, ha0, hk0, hadr, hp0, hw, hpw, hpok, hlive0, -⟩ :=
+        ref_target hI1 hlv1
       have hread1 : readCell M1 (fr.addr p.root p.pf) = .ok (.lf (.ref a l0)) :=
         readCell_ok (by rw [hM1def, cellAt_revoke]; exact hcell) (by simp)
       have hhold : holderRef fr m p = .ok (M1, a, l0) := by
@@ -142,8 +171,8 @@ theorem evalOperand_sound {L st live o av st1 m} (hI : Inv env L st fr m)
         simp only [hread2, res_bind_ok]
         have hk2' : KeepFor env fr (Covd st live) M1.loans (revoke M1 (some l0) a false).loans :=
           keepFor_of_all hk2
-        refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2', ?_, by simpa using hS,
-          SameSlots.refl _, hk.trans hk2'⟩
+        refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' rfl, ?_, by simpa using hS,
+          SameSlots.refl _, hk.trans hk2', by rw [hM1def]; rfl⟩
         rw [hpty]
         exact ValOK_of_PtVal hpok hpw
       · simp only [refTarget, hq]
@@ -178,8 +207,8 @@ theorem evalOperand_sound {L st live o av st1 m} (hI : Inv env L st fr m)
               have hread2 : readCell (revoke M1 (some l0) { a with fld := some j } false) { a with fld := some j } = .ok (.lf (.int n)) :=
                 readCell_ok (by rw [cellAt_revoke]; simp [hct, hj]) (by simp)
               simp only [hread2, res_bind_ok]
-              refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2', ?_,
-                by simpa using hS, SameSlots.refl _, hk.trans hk2'⟩
+              refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' rfl, ?_,
+                by simpa using hS, SameSlots.refl _, hk.trans hk2', by rw [hM1def]; rfl⟩
               rw [hpty]
               -- the field is a number
               simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff, hd', List.all_eq_true] at hpok

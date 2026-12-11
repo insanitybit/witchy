@@ -7,7 +7,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 theorem exec_write (P : Program) (n : Nat) (fr : Frame) (m : Mem) (p : Place) (o : Operand) :
     exec P (n + 1) fr m (.write p o) =
@@ -136,7 +136,7 @@ theorem contribs_mem {dty : Ty} {av : AV} {cs : List Contrib} (h : contribs dty 
 theorem written_ok {inv : Nat → Bool} {slots : List LSet} {cs : List Contrib} {dty : Ty} {av : AV}
     (hcs : contribs dty av = some cs) (hf : fieldWriteOK inv slots cs = true)
     (hlts : ∀ lt ∈ dty.lts, ∀ j, lt = .v j → j < slots.length) {lo v}
-    (hv : ValOK env fr lo av.set av.ty v) : ValOK env fr lo (slotSet (writeSlots inv slots cs)) dty v := by
+    (hv : ValOK env fr ext lo tk av.set av.ty v) : ValOK env fr ext lo tk (slotSet (writeSlots inv slots cs)) dty v := by
   obtain ⟨he, hmem⟩ := contribs_mem hcs
   refine ValOK_transfer (fun n h => by simp [AV.set] at h) he ?_ hv
   intro dl sl hds n hn
@@ -181,16 +181,16 @@ theorem StWF.setSlots {st : AState} (hw : StWF env st) {x : Nat} {h : Holder}
 
 /-- A field write. -/
 theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
-    (hI : Inv env (lunion (lunion after [p.root]) o.uses) st fr m) (hp : p.root < env.N)
+    (hI : Inv env ext stk (lunion (lunion after [p.root]) o.uses) st fr m) (hp : p.root < env.N)
     (hok : opOK env.N o = true) (hd : p.deref = false)
     (hc : checkWrite env st after p o = .ok st') :
-    Safe (exec P (n + 1) fr m (.write p o)) fun r => r.2.2 = .normal ∧ Inv env after st' r.1 r.2.1 := by
+    Safe (exec P (n + 1) fr m (.write p o)) fun r => r.2.2 = .normal ∧ Inv env ext stk after st' r.1 r.2.1 := by
   obtain ⟨hinit, pi, hpi, av, st1, cs, he, hcs, hinit1, hpf, hacc, hfw, rfl⟩ := checkWrite_field hc hd
   clear hc
   generalize (env.local p.root).ty.slotInv env.adts = inv at hfw ⊢
   rw [exec_write]
   refine Safe.bind (evalOperand_sound hI (fun y hy => hy) (fun y hy => by simp [hy]) hok he) ?_
-  rintro ⟨m1, v⟩ ⟨hI1, hv, hS, hsame, hk1⟩
+  rintro ⟨m1, v⟩ ⟨hI1, hv, hS, hsame, hk1, htk1⟩
   simp only at hI1 hv hk1 ⊢
   have hq := placeInfo_qf hpi hd
   obtain ⟨i, hi⟩ : ∃ i, p.pf = some i := by
@@ -269,7 +269,12 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
   -- the invariant after the write
   have hwf1 := hI1.wf
   have hslen : (env.local p.root).nslots ≤ (getH st1 p.root).slots.length := hwf1.slen _ hp
-  refine ⟨?_, ?_, ?_⟩
+  have htM2 : M2.toks = m1.toks := by rw [hM2]; rfl
+  have hzM : Frozen (keepLa stk) m1 M2 := by
+    rw [hM2]
+    exact Frozen.of_deact hI1.las rfl rfl (deact_revoke _ _ _ _)
+      (fun l r h _ hn => keep_other (p := p) hm1 hp h hn) rfl
+  refine hI1.lift ⟨?_, ?_, ?_⟩ (hzM.trans (Frozen.setCell hI1.las (local_mem hm2 hp _) hs))
   · rw [hM3']
     refine hm2.update hp ?_
     intro l r hl hact haid
@@ -311,6 +316,7 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
             obtain ⟨lv, hlv, hlvok⟩ := hw
             simp at hlv; subst hlv
             rw [hM3']
+            rw [← htM2] at hlvok
             exact hlvok
           · have htyok := henv _ hp
             rw [hrt] at htyok
@@ -329,6 +335,7 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
           have h5k := LVOK_keep hk2 (sitesIn_holder hrl) h5j
           rw [hM3']
           simp only [holder_set] at h5k
+          rw [← htM2] at h5k
           exact LVOK_mono (setSub_writeSlots _ _ _) h5k
     · rw [getH_setH_other hxy] at hyi ⊢
       obtain ⟨w, hw, hwok⟩ := hI1.held y hy hyl' hyi
@@ -341,6 +348,7 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
       · rw [hM3', cellAt_other hne, hM2, cellAt_revoke]; exact hw
       · apply ValOK_mono_w (setSubW_killThrough _ _ _)
         rw [hM3']
+        rw [← htM2] at hwok
         exact ValOK_keep hk2 (sitesIn_holder hyl') hwok
 
 end Borrowck.Proof

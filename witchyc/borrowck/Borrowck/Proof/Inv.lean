@@ -2,13 +2,17 @@ import Borrowck.Proof.Basic
 import Borrowck.Proof.Fragment
 
 /-!
-The invariant relating an abstract state of the checker to a memory of the semantics.
+The invariant relating the checker's abstract states to a memory of the semantics.
 
-A reference held by a local that is live and initialized (in the checker's view) points
-at the place of a borrow site in its loan set, through a loan of the same kind that is
-still active. Every active loan on a local's place has an initialized target of the
-place's type. Two active loans on overlapping places are both shared (the semantics keeps
-this by itself: taking a loan revokes what it conflicts with).
+A run is a stack of frames. The running frame's invariant is `FInv`: a reference held by a
+local that is live and initialized (in the checker's view) points at the place of a borrow
+site in its loan set, or, through a symbolic loan, at a place of a caller's frame, through a
+loan of the same kind that is still active. Every active loan on a local's place has an
+initialized target of the place's type. A token held by such a local is alive.
+
+`Inv` adds the suspended frames: each keeps its own `FInv` for the locals live after its
+call, the frames' storage is disjoint, and a symbolic loan's meaning (`Ext`) is a site of a
+frame below.
 -/
 set_option linter.unusedSimpArgs false
 set_option linter.unusedVariables false
@@ -31,20 +35,43 @@ def SiteWit (env : Env) (fr : Frame) (n : Nat) (k : RK) (a : Addr) (pt : Pointee
     si.place.root < env.N ∧ placeInfo env.adts env.locals si.place = some pi ∧
     pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧ a = fr.addr si.place.root si.place.pf
 
+/-- The meaning of a function's symbolic loans: what each lifetime parameter may point at. -/
+abbrev Ext := Nat → RK → Addr → Pointee → Prop
+
+/-- What a member of a loan set witnesses: a site of this frame, or a place of a caller. -/
+def Wit (env : Env) (fr : Frame) (ext : Ext) : Loan → RK → Addr → Pointee → Prop
+  | .site n, k, a, pt => SiteWit env fr n k a pt
+  | .sym i, k, a, pt => ext i k a pt ∧ a.aid ∉ fr.la ∧ ptOK env.adts pt = true
+
 abbrev Loans := Nat → Option LoanR
+abbrev Toks := Nat → Option TokR
+
+def TokVal (tk : Toks) (k : TK) (v : LV) : Prop :=
+  ∃ t r, v = .tok t ∧ tk t = some r ∧ r.alive = true ∧ r.kind = k
+
+/-- A leaf value of a base type. A token is alive. -/
+def BaseVal (tk : Toks) : Base → LV → Prop
+  | .int, v => ∃ n, v = .int n
+  | .raw, v => ∃ a, v = .raw a
+  | .pt, v => TokVal tk .pt v
+  | .range, v => TokVal tk .range v
+  | .atok, v => TokVal tk .atok v
+  | .alloc, v => TokVal tk .owner v
 
 /-- A leaf value of a leaf type, whose lifetimes have loan sets `S`. -/
-def LVOK (env : Env) (fr : Frame) (lo : Loans) (S : Lt → LSet) : Leaf → LV → Prop
-  | .base _, v => ∃ n, v = .int n
+def LVOK (env : Env) (fr : Frame) (ext : Ext) (lo : Loans) (tk : Toks) (S : Lt → LSet) :
+    Leaf → LV → Prop
+  | .base b, v => BaseVal tk b v
   | .ref k lt pt, v => ∃ a l r, v = .ref a l ∧ lo l = some r ∧ r.active = true ∧ r.kind = k ∧
-      r.addr = a ∧ r.parent = none ∧ ∃ n, Loan.site n ∈ S lt ∧ SiteWit env fr n k a pt
+      r.addr = a ∧ r.parent = none ∧ ∃ L ∈ S lt, Wit env fr ext L k a pt
 
-def ValOK (env : Env) (fr : Frame) (lo : Loans) (S : Lt → LSet) : Ty → Val → Prop
-  | .leaf t, v => ∃ lv, v = .lf lv ∧ LVOK env fr lo S t lv
+def ValOK (env : Env) (fr : Frame) (ext : Ext) (lo : Loans) (tk : Toks) (S : Lt → LSet) :
+    Ty → Val → Prop
+  | .leaf t, v => ∃ lv, v = .lf lv ∧ LVOK env fr ext lo tk S t lv
   | .adt a args, v => ∃ tag fs d vr, env.adts[a]? = some d ∧ d.variants[tag]? = some vr ∧
       v = .con tag fs ∧ fs.length = vr.fields.length ∧
       ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length),
-        LVOK env fr lo S (vr.fields[i].subst args) fs[i]
+        LVOK env fr ext lo tk S (vr.fields[i].subst args) fs[i]
 
 /-- Memory facts that do not mention the checker's state. -/
 structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
@@ -69,17 +96,48 @@ structure StWF (env : Env) (st : AState) : Prop where
   len : st.length = env.N
   slen : ∀ x, x < env.N → (env.local x).nslots ≤ (getH st x).slots.length
 
-/-- The invariant at a program point with live set `L` and abstract state `st`. -/
-structure Inv (env : Env) (L : List Nat) (st : AState) (fr : Frame) (m : Mem) : Prop where
+/-- One frame's invariant at a program point with live set `L` and abstract state `st`. -/
+structure FInv (env : Env) (ext : Ext) (L : List Nat) (st : AState) (fr : Frame) (m : Mem) :
+    Prop where
   mem : MemOK env fr m
   wf : StWF env st
   held : ∀ x, x < env.N → x ∈ L → (getH st x).init = .yes →
-    ∃ v, cellAt m (fr.addr x none) = some v ∧ ValOK env fr m.loans (getH st x).set (env.local x).ty v
+    ∃ v, cellAt m (fr.addr x none) = some v ∧
+      ValOK env fr ext m.loans m.toks (getH st x).set (env.local x).ty v
+
+/-- A suspended frame: its function, the meaning of its symbolic loans, the locals live
+after the call it is waiting on, its abstract state there, and its storage. -/
+structure SFrame where
+  env : Env
+  ext : Ext
+  live : List Nat
+  st : AState
+  fr : Frame
+
+/-- Each symbolic loan stands for sites of frames below. -/
+def Ground (ext : Ext) (stk : List SFrame) : Prop :=
+  ∀ i k a pt, ext i k a pt → ∃ F ∈ stk, ∃ n, SiteWit F.env F.fr n k a pt
+
+def StackGround : List SFrame → Prop
+  | [] => True
+  | F :: stk => Ground F.ext stk ∧ StackGround stk
+
+/-- The storage of every frame. -/
+def allLa (fr : Frame) (stk : List SFrame) : List Nat := fr.la ++ (stk.map fun F => F.fr.la).flatten
+
+/-- The invariant of a running frame with the suspended frames `stk` below it. -/
+structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : AState)
+    (fr : Frame) (m : Mem) : Prop extends FInv env ext L st fr m where
+  outer : ∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m
+  las : (allLa fr stk).Nodup
+  ground : Ground ext stk
+  sground : StackGround stk
+  adts : ∀ F ∈ stk, F.env.adts = env.adts
 
 /-! The abstract order: a weaker state promises less. -/
 
 def Weaker (env : Env) (st st' : AState) : Prop :=
   ∀ x, x < env.N → ((getH st' x).init = .yes → (getH st x).init = .yes) ∧
-    ∀ lt n, Loan.site n ∈ (getH st x).set lt → Loan.site n ∈ (getH st' x).set lt
+    ∀ lt L, L ∈ (getH st x).set lt → L ∈ (getH st' x).set lt
 
 end Borrowck.Proof

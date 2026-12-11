@@ -8,7 +8,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 def OptLE (env : Env) (a c : Option AState) : Prop :=
   ∀ s, a = some s → ∃ t, c = some t ∧ Weaker env s t ∧ StWF env t
@@ -47,16 +47,30 @@ theorem join_le {after brk cnt : List Nat} {o1 o2 : Out} {f bk ct}
   ⟨⟨(joinOpt_le hf w1.1 w2.1).1, (joinOpt_le hbk w1.2.1 w2.2.1).1, (joinOpt_le hct w1.2.2 w2.2.2).1⟩,
    ⟨(joinOpt_le hf w1.1 w2.1).2, (joinOpt_le hbk w1.2.1 w2.2.1).2, (joinOpt_le hct w1.2.2 w2.2.2).2⟩⟩
 
-/-- What a statement's run promises: the invariant for the outcome's continuation. -/
-def SPost (env : Env) (o : Out) (after brk cnt : List Nat) (r : Frame × Mem × Outcome) : Prop :=
-  match r.2.2 with
-  | .normal => ∃ st, o.fall = some st ∧ Inv env after st r.1 r.2.1
-  | .brk => ∃ st, o.brk = some st ∧ Inv env brk st r.1 r.2.1
-  | .cont => ∃ st, o.cont = some st ∧ Inv env cnt st r.1 r.2.1
-  | .ret _ => True
+/-- The loan sets a returned value may use: for the result's lifetime `'a`, the parameters
+`'a` allows. -/
+def retSets (sig : Sig) : Lt → LSet
+  | .v a => if a < sig.nlts then (upClosure sig a).map Loan.sym else []
+  | .static => []
 
-theorem SPost.le {o1 o : Out} {after brk cnt r} (h : OutLE env o1 o) (hp : SPost env o1 after brk cnt r) :
-    SPost env o after brk cnt r := by
+/-- What a return promises its caller: the suspended frames' invariants, and a value of the
+result type that borrows only what the parameters allowed. -/
+def RetPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (m : Mem) (v : Val) : Prop :=
+  (∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m) ∧ GMem m ∧ (allLa fr stk).Nodup ∧
+    (∀ x (h : x < fr.la.length), fr.la[x] < m.nextA) ∧
+    ValOK env fr ext m.loans m.toks (retSets env.fn.sig) env.fn.sig.result v
+
+/-- What a statement's run promises: the invariant for the outcome's continuation. -/
+def SPost (env : Env) (ext : Ext) (stk : List SFrame) (o : Out) (after brk cnt : List Nat)
+    (r : Frame × Mem × Outcome) : Prop :=
+  match r.2.2 with
+  | .normal => ∃ st, o.fall = some st ∧ Inv env ext stk after st r.1 r.2.1
+  | .brk => ∃ st, o.brk = some st ∧ Inv env ext stk brk st r.1 r.2.1
+  | .cont => ∃ st, o.cont = some st ∧ Inv env ext stk cnt st r.1 r.2.1
+  | .ret v => RetPost env ext stk r.1 r.2.1 v
+
+theorem SPost.le {stk} {o1 o : Out} {after brk cnt r} (h : OutLE env o1 o) (hp : SPost env ext stk o1 after brk cnt r) :
+    SPost env ext stk o after brk cnt r := by
   obtain ⟨fr', m', out⟩ := r
   cases out with
   | normal =>
@@ -71,7 +85,7 @@ theorem SPost.le {o1 o : Out} {after brk cnt r} (h : OutLE env o1 o) (hp : SPost
     obtain ⟨st, hs, hI⟩ := hp
     obtain ⟨t, ht, hw, hwf⟩ := h.2.2 st hs
     exact ⟨t, ht, hI.weaker hw hwf⟩
-  | ret v => trivial
+  | ret v => exact hp
 
 /-- A statement in the fragment whose borrow sites the environment knows. -/
 def Good (env : Env) (s : Stmt) : Prop :=

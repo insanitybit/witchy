@@ -119,43 +119,77 @@ compiler, Lean proves those clauses, so they are outside the checker's job.
 
 ```lean
 theorem soundness (P : Program) (hfrag : inFragment P = true)
+    (hcheck : ∀ f ∈ P.fns, checkFn P f = .ok ()) :
+    ∀ fuel f fd stk ext m vs, P.fns[f]? = some fd → CallPre P fd stk ext m vs →
+      ∀ b, callFn P fuel f m vs ≠ .bad b
+
+theorem soundness_run (P : Program) (hfrag : inFragment P = true)
     (hcheck : ∀ f ∈ P.fns, checkFn P f = .ok ())
     (main : Nat) (f : FnDecl) (hmain : P.fns[main]? = some f)
-    (hparams : ∀ i < f.sig.params.length, ∃ loc, f.locals[i]? = some loc ∧ loc.ty = tInt) :
+    (hparams : ∀ t ∈ f.sig.params, t = tInt) :
     ∀ fuel args b, Sem.runFn P fuel main args ≠ .bad b
 ```
 
-`#print axioms Borrowck.Proof.soundness` gives `[propext, Classical.choice, Quot.sound]`.
-The proof uses no `sorry`, `native_decide` or `implemented_by`, and `./check-proof.sh`
-enforces this. It is a joint induction on fuel over statements and loops. The loop case
-uses the fixpoint that `checkLoop` certifies, and the liveness post-fixpoint that
-`checkStmt` checks.
+`CallPre` (`Borrowck/Proof/Call.lean`) is a well-formed start for a call: a stack of
+suspended frames, each keeping the invariant of its own locals, with disjoint storage; a
+meaning for each lifetime parameter (`ext`), which must be places of those frames; and
+arguments of the parameter types, whose references are witnessed by those meanings. An
+empty stack and number arguments are such a start, which gives `soundness_run`.
+
+`#print axioms` gives `[propext, Classical.choice, Quot.sound]` for both. The proof uses no
+`sorry`, `native_decide` or `implemented_by`, and `./check-proof.sh` enforces this.
+
+**How it is proved.** A joint induction on fuel: statements and loops of every function
+at fuel `n` give calls at fuel `n + 1`, and calls at `n` give statements at `n + 1`. The
+loop case uses the fixpoint that `checkLoop` certifies and the liveness post-fixpoint
+that `checkStmt` checks. The invariant (`Borrowck/Proof/Inv.lean`) has a part for the
+running frame and one for each suspended frame:
+
+- A live, initialized local holds a value of its type. A reference in it has an active
+  root loan of its kind, witnessed by a member of its loan set: a borrow site of this
+  frame on the reference's place, or a symbolic loan `'i` whose meaning holds the place.
+  A token in it is alive.
+- Every active loan on a local's place has an initialized target of the place's type.
+- The frames' storage is disjoint, and a symbolic loan stands for a site of a frame below.
+
+A callee's `'i` means what the caller's loans in `'i`'s base set (`baseSet`) witness. The
+checker's `instOK` puts every argument's loans for `'i` in that set, and puts the set into
+the result's instantiation for each lifetime the result's lifetime allows (`upClosure`).
+A return hands back a value whose references are witnessed only by such symbolic loans
+(`retSets`), so freeing the callee's storage leaves them valid.
 
 **The proven fragment** (`inFragment`, a computable test):
 
-- **Types.** Every local is a number, a reference, or a record or sum. A reference points
-  at a number or at a record without lifetime arguments whose fields are numbers, so no
-  reference is reached through another. Fields are numbers or such references, and
-  records may have several lifetime parameters.
-- **Statements.** All of them except calls: assignment of an operand, a borrow or a
-  constructor; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
+- **Types.** Numbers, addresses, permission tokens, references, and records or sums of
+  these. A reference points at a number or at a record or sum without lifetime arguments
+  whose fields are numbers, so no reference is reached through another. Records may have
+  several lifetime parameters.
+- **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
+  call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
   `continue`; `return`; `end`.
+- **Calls** reach functions with bodies (recursion included) and functions known only by
+  their signature. A function's parameters are its first locals, with the signature's
+  types.
 - **Borrows** name a place of a local, not a place behind a reference (no reborrow).
-- **The started function** takes only `int` parameters.
+- **The started function** takes any parameter types of the fragment, given `CallPre`.
 
-Covered: loops, branches, matches, records with two lifetimes, `&mut` written and read
+Covered: calls and recursion, lifetime instantiation at covariant positions, the return
+check across frames, `'a: 'b`, references passed down several frames and written through
+there, loops, branches, matches, records with two lifetimes, `&mut` written and read
 through, references stored in record fields, strong update, `end`.
 
 **Not covered yet:**
 
-- Calls, both between functions and to builtins. Lifetime instantiation, the return
-  check across frames, and every token rule are therefore checked by the checker and the
-  corpus runs only, not by the proof.
-- Reborrows through a dereference, and references to references (so invariance is
-  vacuous in the fragment).
+- **Token operations** (every builtin call). The rules against a dead token and a double
+  free need a second invariant: one live owner token per allocation, and each token held
+  by one local at a time. The ghost `home` field of a token is there for it.
+- **Reborrows through a dereference, and references to references.** A pointee with
+  lifetime arguments is outside the fragment, so no lifetime is in an invariant position.
+  The proof of instantiation handles invariant positions (the base set is then the set of
+  the place passed `&mut`), but no run in the fragment uses that case. A reborrow's loan
+  has a parent, and the invariant would have to follow loan chains across frames.
 
-24 of the corpus's functions are in the fragment.
-
+34 of the corpus's 60 function bodies are in the fragment.
 
 ## Corpus
 
@@ -248,7 +282,7 @@ that reached a bad state. Each is now refused or fixed, with a corpus case:
 ```
 export PATH=<lean 4.36.0 toolchain>/bin:$PATH
 cd witchyc/borrowck
-lake build                      # checker, semantics and proof (about 18 s from clean)
+lake build                      # checker, semantics and proof (about 16 s from clean)
 ./run-tests.sh                  # corpus
 ./check-proof.sh                # no sorry, only the standard axioms
 ./.lake/build/bin/witchy-borrowck --run tests/tokens.core

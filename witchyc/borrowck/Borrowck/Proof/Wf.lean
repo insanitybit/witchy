@@ -7,7 +7,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 def OptWF (env : Env) (o : Option AState) : Prop := ∀ t, o = some t → StWF env t
 
@@ -61,7 +61,10 @@ theorem checkAssign_wf {st live x rv st'} (hw : StWF env st) (hrv : rvOK env.N r
   | con tag os =>
     obtain ⟨a, args, d, vr, -, -, -, -, avs, st1, slots, he, hb, ha⟩ := checkAssign_con h
     exact assignLocal_wf (evalOperands_wf hw he) (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha
-  | call f os => simp [rvOK] at hrv
+  | call f os =>
+    obtain ⟨fname, sig, avs, st1, inst, slots, -, he, -, hb, ha⟩ := checkAssign_call h
+    clear h
+    exact assignLocal_wf (evalOperands_wf hw he) (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha
 
 theorem checkWrite_wf {st live p o st'} (hw : StWF env st) (h : checkWrite env st live p o = .ok st') :
     StWF env st' := by

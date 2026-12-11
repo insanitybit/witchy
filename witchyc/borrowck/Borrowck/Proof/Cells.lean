@@ -7,7 +7,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 theorem setCell_some {m : Mem} {a : Addr} {v : Val} {m' : Mem} (h : setCell m a v = some m') :
     ∃ al old nv, m.allocs a.aid = some al ∧ al.cells[a.idx]? = some old ∧
@@ -111,13 +111,14 @@ theorem field_some {adts : List AdtDecl} {a : Nat} {args : List Lt} {i : Nat} {f
     | [], h => simp [hd] at h
     | _ :: _ :: _, h => simp [hd] at h
 
-theorem PtVal_of_ValOK {lo S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee = some pt)
-    (hok : ptOK env.adts pt = true) (hv : ValOK env fr lo S t v) : PtVal env.adts pt v := by
+theorem PtVal_of_ValOK {lo tk S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee = some pt)
+    (hok : ptOK env.adts pt = true) (hv : ValOK env fr ext lo tk S t v) : PtVal env.adts pt v := by
   cases t with
   | leaf l =>
     cases l with
     | base b =>
       simp [Ty.toPointee] at ht; subst ht
+      simp only [ptOK, beq_iff_eq] at hok; subst hok
       obtain ⟨lv, rfl, n, rfl⟩ := hv
       exact ⟨n, rfl⟩
     | ref k l p => simp [Ty.toPointee] at ht
@@ -133,13 +134,14 @@ theorem PtVal_of_ValOK {lo S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointe
       have := hok.2 vr (List.mem_of_getElem? h2) _ (List.getElem_mem (h4 ▸ hi : i < vr.fields.length))
       simpa using this
     rw [hfi] at hf
-    exact hf
+    obtain ⟨n, hn⟩ := hf
+    exact ⟨n, hn⟩
 
 /-- The cell of a borrowable place of a local holding a well-typed value has the place's
 pointee type. -/
-theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : Pointee} {lo S}
+theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : Pointee} {lo tk S}
     {live : Bool} {v : Val} (hal : m.allocs (fr.addr x pf).aid = some { live, cells := [v] })
-    (hv : ValOK env fr lo S (env.local x).ty v)
+    (hv : ValOK env fr ext lo tk S (env.local x).ty v)
     (hpi : placeInfo env.adts env.locals { root := x, pf } = some pi)
     (hpt : pi.ty.toPointee = some pt) (hok : ptOK env.adts pt = true) :
     ∃ w, cellAt m (fr.addr x pf) = some w ∧ PtVal env.adts pt w := by
@@ -154,6 +156,7 @@ theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : 
     | ref k l p => simp [Ty.toPointee] at hpt
     | base b =>
       simp [Ty.toPointee] at hpt; subst hpt
+      simp only [ptOK, beq_iff_eq] at hok; subst hok
       cases hlt : loc.ty with
       | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
       | adt a args =>
@@ -171,7 +174,7 @@ theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : 
         obtain ⟨hi, rfl⟩ := List.getElem?_eq_some_iff.mp hg
         have hf' := h5 i hi (h4 ▸ hi)
         rw [← hfg] at hf'
-        obtain ⟨n, hn⟩ := hf'
+        obtain ⟨n, hn⟩ : ∃ n, fs[i] = .int n := hf'
         refine ⟨.lf (.int n), ?_, n, rfl⟩
         rw [h3] at hal
         rw [cellAt_one_con hal]

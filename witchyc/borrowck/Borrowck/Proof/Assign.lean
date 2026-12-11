@@ -7,7 +7,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 /-- Every local's declared type is in the fragment. -/
 def EnvOK (env : Env) : Prop :=
@@ -81,31 +81,31 @@ theorem buildSlots_len {what dst nslots parts slots}
 
 /-! Several operands. -/
 
-theorem evalOperands_sound {live} :
-    ∀ {os : List Operand} {L st avs st1 m}, Inv env L st fr m → (∀ y ∈ live, y ∈ L) →
+theorem evalOperands_sound {stk live} :
+    ∀ {os : List Operand} {L st avs st1 m}, Inv env ext stk L st fr m → (∀ y ∈ live, y ∈ L) →
     (∀ o ∈ os, ∀ y ∈ o.uses, y ∈ live) → (∀ o ∈ os, opOK env.N o = true) →
     evalOperands env live st os = .ok (avs, st1) →
     Safe (Sem.evalOperands fr m os) fun r =>
-      Inv env live st1 fr r.1 ∧
-      All2 (fun (av : AV) v => ValOK env fr r.1.loans av.set av.ty v) avs r.2 ∧
+      Inv env ext stk live st1 fr r.1 ∧
+      All2 (fun (av : AV) v => ValOK env fr ext r.1.loans r.1.toks av.set av.ty v) avs r.2 ∧
       (∀ av ∈ avs, SitesIn av.set (Covd st live)) ∧ SameSlots st st1 ∧
-      KeepFor env fr (Covd st live) m.loans r.1.loans
+      KeepFor env fr (Covd st live) m.loans r.1.loans ∧ r.1.toks = m.toks
   | [], L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands, ex_pure_ok, Prod.mk.injEq] at hc
     obtain ⟨rfl, rfl⟩ := hc
-    exact ⟨hI.anti hl, .nil, by simp, SameSlots.refl _, KeepFor.refl⟩
+    exact ⟨hI.anti hl, .nil, by simp, SameSlots.refl _, KeepFor.refl, rfl⟩
   | o :: os, L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands] at hc
     exsimp at hc
     obtain ⟨⟨av, st2⟩, h1, ⟨avs', st3⟩, h2, rfl, rfl⟩ := hc
     simp only [Sem.evalOperands]
     refine Safe.bind (evalOperand_sound hI hl (hu o (by simp)) (hok o (by simp)) h1) ?_
-    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1⟩
+    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1⟩
     refine Safe.bind (evalOperands_sound hI1 (fun y hy => hy) (fun o' ho' => hu o' (by simp [ho']))
       (fun o' ho' => hok o' (by simp [ho'])) h2) ?_
-    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2⟩
-    refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2, ?_⟩
-    · exact ValOK_keep hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1
+    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2⟩
+    refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2, ?_, ht2.trans ht1⟩
+    · simp only at ht2 ⊢; rw [ht2]; exact ValOK_keep hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1
     · intro av' hav'
       rcases List.mem_cons.mp hav' with rfl | hav'
       · exact hs1
@@ -113,8 +113,8 @@ theorem evalOperands_sound {live} :
         have := hs2 av' hav' lt n hn
         obtain ⟨y, hy, s, hsl, hn'⟩ := this
         exact ⟨y, hy, s, by rw [← hsame1]; exact hsl, hn'⟩
-    · intro l r n pt hl0 ha hp hc hw
-      exact hk2 l r n pt (hk1 l r n pt hl0 ha hp hc hw) ha hp (hc.same hsame1) hw
+    · refine ⟨fun l r n pt hl0 ha hp hc hw => hk2.1 l r n pt (hk1.1 l r n pt hl0 ha hp hc hw) ha hp (hc.same hsame1) hw,
+        fun l r hl0 ha hn => hk2.2 l r (hk1.2 l r hl0 ha hn) ha hn⟩
 
 
 theorem All2_iff {α β} {R : α → β → Prop} :
@@ -234,12 +234,25 @@ theorem MemOK.newLoan {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr}
     · rw [upd_other _ _ hl] at h
       exact hm.targets l r h hact z hz hza
 
-theorem keepFor_newLoan {C : Nat → Prop} {m : Mem} (hm : MemOK env fr m) {k a} :
-    KeepFor env fr C m.loans (Sem.newLoan m k a none).1.loans := by
-  intro l r n pt hl _ _ _ _
+theorem newLoan_keep {m : Mem} (hm : MemOK env fr m) {k a l r} (hl : m.loans l = some r) :
+    (Sem.newLoan m k a none).1.loans l = some r := by
   simp only [newLoan_fst]
   have : l ≠ m.nextL := by
     intro h; subst h; rw [hm.loans_fresh _ (Nat.le_refl _)] at hl; cases hl
   rw [upd_other _ _ this]; exact hl
+
+theorem Frozen.newLoan {stk : List SFrame} {m : Mem} (hlas : (allLa fr stk).Nodup) (hm : MemOK env fr m)
+    {k a} (ha : a.aid ∈ fr.la) : Frozen (keepLa stk) m (Sem.newLoan m k a none).1 := by
+  refine Frozen.local hlas (Nat.le_refl _) (fun _ _ => rfl) (fun l r h _ _ => newLoan_keep hm h) ?_
+    (fun t r h ha => ⟨r, h, ha, rfl⟩)
+  intro l r h hact hn
+  simp only [newLoan_fst] at h
+  by_cases hl : l = m.nextL
+  · subst hl; simp at h; subst h; exact absurd ha hn
+  · rw [upd_other _ _ hl] at h; exact h
+
+theorem keepFor_newLoan {C : Nat → Prop} {m : Mem} (hm : MemOK env fr m) {k a} :
+    KeepFor env fr C m.loans (Sem.newLoan m k a none).1.loans :=
+  ⟨fun l r n pt hl _ _ _ _ => newLoan_keep hm hl, fun l r hl _ _ => newLoan_keep hm hl⟩
 
 end Borrowck.Proof

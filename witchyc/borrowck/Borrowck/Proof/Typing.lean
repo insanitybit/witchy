@@ -7,22 +7,22 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 /-! Monotonicity in the loan sets. -/
 
-def SetSub (S S' : Lt → LSet) : Prop := ∀ lt n, Loan.site n ∈ S lt → Loan.site n ∈ S' lt
+def SetSub (S S' : Lt → LSet) : Prop := ∀ lt L, L ∈ S lt → L ∈ S' lt
 
-theorem LVOK_mono {lo S S'} (h : SetSub S S') {t v} (hv : LVOK env fr lo S t v) :
-    LVOK env fr lo S' t v := by
+theorem LVOK_mono {lo tk S S'} (h : SetSub S S') {t v} (hv : LVOK env fr ext lo tk S t v) :
+    LVOK env fr ext lo tk S' t v := by
   cases t with
   | base b => exact hv
   | ref k lt pt =>
-    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, n, hn, hw⟩ := hv
-    exact ⟨a, l, r, h1, h2, h3, h4, h5, h6, n, h _ _ hn, hw⟩
+    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, L, hn, hw⟩ := hv
+    exact ⟨a, l, r, h1, h2, h3, h4, h5, h6, L, h _ _ hn, hw⟩
 
-theorem ValOK_mono {lo S S'} (h : SetSub S S') {t v} (hv : ValOK env fr lo S t v) :
-    ValOK env fr lo S' t v := by
+theorem ValOK_mono {lo tk S S'} (h : SetSub S S') {t v} (hv : ValOK env fr ext lo tk S t v) :
+    ValOK env fr ext lo tk S' t v := by
   cases t with
   | leaf t =>
     obtain ⟨lv, h1, h2⟩ := hv
@@ -33,24 +33,28 @@ theorem ValOK_mono {lo S S'} (h : SetSub S S') {t v} (hv : ValOK env fr lo S t v
 
 /-! Loans that survive. -/
 
-/-- Every active root loan witnessed by a site satisfying `C` keeps its record. -/
+/-- Every active root loan witnessed by a site satisfying `C` keeps its record, and so does
+every active loan on storage that is not this frame's. -/
 def KeepFor (env : Env) (fr : Frame) (C : Nat → Prop) (lo lo' : Loans) : Prop :=
-  ∀ l r n pt, lo l = some r → r.active = true → r.parent = none → C n →
-    SiteWit env fr n r.kind r.addr pt → lo' l = some r
+  (∀ l r n pt, lo l = some r → r.active = true → r.parent = none → C n →
+    SiteWit env fr n r.kind r.addr pt → lo' l = some r) ∧
+  (∀ l r, lo l = some r → r.active = true → r.addr.aid ∉ fr.la → lo' l = some r)
 
 def SitesIn (S : Lt → LSet) (C : Nat → Prop) : Prop := ∀ lt n, Loan.site n ∈ S lt → C n
 
-theorem LVOK_keep {lo lo' S C} (hk : KeepFor env fr C lo lo') (hS : SitesIn S C) {t v}
-    (hv : LVOK env fr lo S t v) : LVOK env fr lo' S t v := by
+theorem LVOK_keep {lo lo' tk S C} (hk : KeepFor env fr C lo lo') (hS : SitesIn S C) {t v}
+    (hv : LVOK env fr ext lo tk S t v) : LVOK env fr ext lo' tk S t v := by
   cases t with
   | base b => exact hv
   | ref k lt pt =>
-    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, n, hn, hw⟩ := hv
-    refine ⟨a, l, r, h1, hk l r n pt h2 h3 h6 (hS _ _ hn) (by subst h4 h5; exact hw), h3, h4, h5,
-      h6, n, hn, hw⟩
+    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, L, hn, hw⟩ := hv
+    refine ⟨a, l, r, h1, ?_, h3, h4, h5, h6, L, hn, hw⟩
+    cases L with
+    | site n => exact hk.1 l r n pt h2 h3 h6 (hS _ _ hn) (by subst h4 h5; exact hw)
+    | sym i => exact hk.2 l r h2 h3 (by rw [h5]; exact hw.2.1)
 
-theorem ValOK_keep {lo lo' S C} (hk : KeepFor env fr C lo lo') (hS : SitesIn S C) {t v}
-    (hv : ValOK env fr lo S t v) : ValOK env fr lo' S t v := by
+theorem ValOK_keep {lo lo' tk S C} (hk : KeepFor env fr C lo lo') (hS : SitesIn S C) {t v}
+    (hv : ValOK env fr ext lo tk S t v) : ValOK env fr ext lo' tk S t v := by
   cases t with
   | leaf t =>
     obtain ⟨lv, h1, h2⟩ := hv
@@ -60,17 +64,16 @@ theorem ValOK_keep {lo lo' S C} (hk : KeepFor env fr C lo lo') (hS : SitesIn S C
     exact ⟨tag, fs, d, vr, h1, h2, h3, h4, fun i h1 h2 => LVOK_keep hk hS (h5 i h1 h2)⟩
 
 theorem KeepFor.trans {C lo lo' lo''} (h1 : KeepFor env fr C lo lo') (h2 : KeepFor env fr C lo' lo'') :
-    KeepFor env fr C lo lo'' := by
-  intro l r n pt hl ha hp hc hw
-  exact h2 l r n pt (h1 l r n pt hl ha hp hc hw) ha hp hc hw
+    KeepFor env fr C lo lo'' :=
+  ⟨fun l r n pt hl ha hp hc hw => h2.1 l r n pt (h1.1 l r n pt hl ha hp hc hw) ha hp hc hw,
+   fun l r hl ha hn => h2.2 l r (h1.2 l r hl ha hn) ha hn⟩
 
 theorem KeepFor.weaken {C C' lo lo'} (h : KeepFor env fr C lo lo') (hc : ∀ n, C' n → C n) :
-    KeepFor env fr C' lo lo' := by
-  intro l r n pt hl ha hp hc' hw
-  exact h l r n pt hl ha hp (hc n hc') hw
+    KeepFor env fr C' lo lo' :=
+  ⟨fun l r n pt hl ha hp hc' hw => h.1 l r n pt hl ha hp (hc n hc') hw, h.2⟩
 
-theorem KeepFor.refl {C lo} : KeepFor env fr C lo lo := by
-  intro l r n pt hl _ _ _ _; exact hl
+theorem KeepFor.refl {C lo} : KeepFor env fr C lo lo :=
+  ⟨fun l r n pt hl _ _ _ _ => hl, fun l r hl _ _ => hl⟩
 
 /-! Pointees. -/
 
@@ -119,18 +122,18 @@ def slotSet (slots : List LSet) : Lt → LSet
 @[simp] theorem av_set (av : AV) : av.set = slotSet av.env := by
   funext lt; cases lt <;> rfl
 
-theorem slotSet_static (slots : List LSet) (n : Nat) : Loan.site n ∉ slotSet slots .static := by
+theorem slotSet_static (slots : List LSet) (L : Loan) : L ∉ slotSet slots .static := by
   simp [slotSet]
 
-theorem LVOK_transfer {lo S S'} (hS : ∀ n, Loan.site n ∉ S .static) {td ts : Leaf}
+theorem LVOK_transfer {lo tk S S'} (hS : ∀ L, L ∉ S .static) {td ts : Leaf}
     (he : td.erase = ts.erase)
     (hmap : ∀ k ld pd ls ps, td = .ref k ld pd → ts = .ref k ls ps →
-      ∀ n, Loan.site n ∈ S ls → Loan.site n ∈ S' ld)
-    {v} (hv : LVOK env fr lo S ts v) : LVOK env fr lo S' td v := by
+      ∀ L, L ∈ S ls → L ∈ S' ld)
+    {v} (hv : LVOK env fr ext lo tk S ts v) : LVOK env fr ext lo tk S' td v := by
   cases ts with
   | base b =>
     cases td with
-    | base c => exact hv
+    | base c => simp only [Leaf.erase, Leaf.base.injEq] at he; subst he; exact hv
     | ref k l p => simp [Leaf.erase] at he
   | ref k l p =>
     cases td with
@@ -140,7 +143,10 @@ theorem LVOK_transfer {lo S S'} (hS : ∀ n, Loan.site n ∉ S .static) {td ts :
       obtain ⟨rfl, he⟩ := he
       obtain ⟨a, ln, r, h1, h2, h3, h4, h5, h6, n, hn, hw⟩ := hv
       have hp : p' = p := by
-        obtain ⟨_, _, _, _, _, _, _, _, hok, _⟩ := hw
+        have hok : ptOK env.adts p = true := by
+          cases n with
+          | site n => obtain ⟨_, _, _, _, _, _, _, _, hok, _⟩ := hw; exact hok
+          | sym i => exact hw.2.2
         exact ptOK_erase hok he
       subst hp
       exact ⟨a, ln, r, h1, h2, h3, h4, h5, h6, n, hmap _ l' p' l p' rfl rfl n hn, hw⟩
@@ -153,10 +159,10 @@ theorem getD_mem_zip {α β} {l1 : List α} {l2 : List β} {j : Nat} {d1 : α} {
   simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj,
     List.getElem?_eq_getElem (hl ▸ hj : j < l1.length)]
 
-theorem ValOK_transfer {lo S S'} (hS : ∀ n, Loan.site n ∉ S .static) {td ts : Ty}
+theorem ValOK_transfer {lo tk S S'} (hS : ∀ L, L ∉ S .static) {td ts : Ty}
     (he : td.erase = ts.erase)
-    (hmap : ∀ dl sl, (dl, sl) ∈ td.lts.zip ts.lts → ∀ n, Loan.site n ∈ S sl → Loan.site n ∈ S' dl)
-    {v} (hv : ValOK env fr lo S ts v) : ValOK env fr lo S' td v := by
+    (hmap : ∀ dl sl, (dl, sl) ∈ td.lts.zip ts.lts → ∀ L, L ∈ S sl → L ∈ S' dl)
+    {v} (hv : ValOK env fr ext lo tk S ts v) : ValOK env fr ext lo tk S' td v := by
   cases ts with
   | leaf t =>
     cases td with
@@ -254,8 +260,8 @@ theorem slotsOf_length (nslots : Nat) (cs : List Contrib) : (slotsOf nslots cs).
 /-- A value at one part of a built destination has the built slots. -/
 theorem buildSlots_part {what dst nslots parts slots}
     (hb : buildSlots env what dst nslots parts = .ok slots) {dty av}
-    (hp : (dty, av) ∈ parts) (hlts : ∀ lt ∈ dty.lts, ltOK nslots lt = true) {lo v}
-    (hv : ValOK env fr lo av.set av.ty v) : ValOK env fr lo (slotSet slots) dty v := by
+    (hp : (dty, av) ∈ parts) (hlts : ∀ lt ∈ dty.lts, ltOK nslots lt = true) {lo tk v}
+    (hv : ValOK env fr ext lo tk av.set av.ty v) : ValOK env fr ext lo tk (slotSet slots) dty v := by
   unfold buildSlots at hb
   split at hb
   · simp at hb
@@ -293,3 +299,92 @@ theorem buildSlots_part {what dst nslots parts slots}
             exact mem_slotsOf.mpr ⟨hj, _, hc, rfl, by simpa using hn⟩
         · simp at ht
     · split at hb <;> simp at hb
+
+/-! Tokens in typed values. -/
+
+theorem LVOK_tok {lo tk S} {t : Leaf} {x : Nat} (h : LVOK env fr ext lo tk S t (.tok x)) :
+    ∃ r, tk x = some r ∧ r.alive = true := by
+  cases t with
+  | ref k lt pt => obtain ⟨a, l, r, h1, -⟩ := h; cases h1
+  | base b =>
+    cases b <;> simp only [LVOK, BaseVal, TokVal] at h
+    all_goals first
+      | (obtain ⟨t, r, ht, h1, h2, -⟩ := h; cases ht; exact ⟨r, h1, h2⟩)
+      | (obtain ⟨n, hn⟩ := h; cases hn; done)
+
+theorem ValOK_toks_alive {lo tk S} {t : Ty} {v : Val} (h : ValOK env fr ext lo tk S t v) :
+    ∀ x ∈ v.toks, ∃ r, tk x = some r ∧ r.alive = true := by
+  intro x hx
+  cases t with
+  | leaf l =>
+    obtain ⟨lv, rfl, hlv⟩ := h
+    cases lv with
+    | tok y => simp [Val.toks] at hx; subst hx; exact LVOK_tok hlv
+    | _ => simp [Val.toks] at hx
+  | adt a args =>
+    obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
+    simp only [Val.toks, List.mem_filterMap] at hx
+    obtain ⟨lv, hlv, hlx⟩ := hx
+    obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hlv
+    cases hfi : fs[i] with
+    | tok y =>
+      rw [hfi] at hlx; simp at hlx; subst hlx
+      have := h5 i (h4 ▸ hi) hi
+      rw [hfi] at this
+      exact LVOK_tok this
+    | _ => rw [hfi] at hlx; simp at hlx
+
+theorem LVOK_tokmap {lo tk tk' S} {t : Leaf} {lv : LV}
+    (h : ∀ x, lv = .tok x → ∀ r, tk x = some r → r.alive = true →
+      ∃ r', tk' x = some r' ∧ r'.alive = true ∧ r'.kind = r.kind)
+    (hv : LVOK env fr ext lo tk S t lv) : LVOK env fr ext lo tk' S t lv := by
+  cases t with
+  | ref k lt pt => exact hv
+  | base b =>
+    cases b <;> simp only [LVOK, BaseVal, TokVal] at hv ⊢
+    all_goals first
+      | exact hv
+      | (obtain ⟨x, r, rfl, h1, h2, h3⟩ := hv
+         obtain ⟨r', h1', h2', h3'⟩ := h x rfl r h1 h2
+         exact ⟨x, r', rfl, h1', h2', h3'.trans h3⟩)
+
+theorem ValOK_tokmap {lo tk tk' S} {t : Ty} {v : Val}
+    (h : ∀ x ∈ v.toks, ∀ r, tk x = some r → r.alive = true →
+      ∃ r', tk' x = some r' ∧ r'.alive = true ∧ r'.kind = r.kind)
+    (hv : ValOK env fr ext lo tk S t v) : ValOK env fr ext lo tk' S t v := by
+  cases t with
+  | leaf l =>
+    obtain ⟨lv, rfl, hlv⟩ := hv
+    refine ⟨lv, rfl, LVOK_tokmap (fun x hx => h x (by subst hx; simp [Val.toks])) hlv⟩
+  | adt a args =>
+    obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := hv
+    refine ⟨tag, fs, d, vr, h1, h2, rfl, h4, fun i hi1 hi2 => LVOK_tokmap ?_ (h5 i hi1 hi2)⟩
+    intro x hx
+    apply h x
+    simp only [Val.toks, List.mem_filterMap]
+    exact ⟨fs[i], List.getElem_mem hi2, by rw [hx]⟩
+
+/-- Every active loan on storage in `K` survives, and every witness is on `K`. -/
+theorem LVOK_keepK {lo lo' tk S} {K : List Nat}
+    (hlo : ∀ l r, lo l = some r → r.active = true → r.addr.aid ∈ K → lo' l = some r)
+    (hW : ∀ L k a pt, Wit env fr ext L k a pt → a.aid ∈ K) {t v}
+    (hv : LVOK env fr ext lo tk S t v) : LVOK env fr ext lo' tk S t v := by
+  cases t with
+  | base b => exact hv
+  | ref k lt pt =>
+    obtain ⟨a, l, r, h1, h2, h3, h4, h5, h6, L, hn, hw⟩ := hv
+    exact ⟨a, l, r, h1, hlo l r h2 h3 (by rw [h5]; exact hW L k a pt hw), h3, h4, h5, h6, L, hn, hw⟩
+
+theorem ValOK_keepK {lo lo' tk S} {K : List Nat}
+    (hlo : ∀ l r, lo l = some r → r.active = true → r.addr.aid ∈ K → lo' l = some r)
+    (hW : ∀ L k a pt, Wit env fr ext L k a pt → a.aid ∈ K) {t v}
+    (hv : ValOK env fr ext lo tk S t v) : ValOK env fr ext lo' tk S t v := by
+  cases t with
+  | leaf t =>
+    obtain ⟨lv, h1, h2⟩ := hv
+    exact ⟨lv, h1, LVOK_keepK hlo hW h2⟩
+  | adt a args =>
+    obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := hv
+    exact ⟨tag, fs, d, vr, h1, h2, h3, h4, fun i h1 h2 => LVOK_keepK hlo hW (h5 i h1 h2)⟩
+
+end Borrowck.Proof

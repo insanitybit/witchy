@@ -7,7 +7,7 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-variable {env : Env} {fr : Frame}
+variable {env : Env} {fr : Frame} {ext : Ext}
 
 theorem assignLocal_ok {st live x slots st'} (h : assignLocal env st live x slots = .ok st') :
     accessOK env st (lerase live x) { root := x } .shallow = true ∧
@@ -68,6 +68,18 @@ theorem checkAssign_con {st live x tag os st'} (h : checkAssign env st live x (.
       · simp at h
     · simp at h
   · simp at h
+
+theorem checkAssign_call {st live x f os st'} (h : checkAssign env st live x (.call f os) = .ok st') :
+    ∃ fname sig avs st1 inst slots, calleeSig env f = .ok (fname, sig) ∧
+      evalOperands env (lunion (lerase live x) (opsUses os)) st os = .ok (avs, st1) ∧
+      instantiate env fname sig avs = .ok inst ∧
+      buildSlots env (env.local x).name (env.local x).ty (env.local x).nslots
+        [((env.local x).ty, { ty := sig.result, env := inst })] = .ok slots ∧
+      assignLocal env st1 (lunion (lerase live x) (opsUses os)) x slots = .ok st' := by
+  simp only [checkAssign, Rv.uses] at h
+  exsimp at h
+  obtain ⟨⟨fname, sig⟩, h0, ⟨avs, st1⟩, h1, inst, h2, slots, h3, h4⟩ := h
+  exact ⟨fname, sig, avs, st1, inst, slots, h0, h1, h2, h3, h4⟩
 
 theorem checkWrite_deref {st live p o st'} (h : checkWrite env st live p o = .ok st')
     (hd : p.deref = true) :

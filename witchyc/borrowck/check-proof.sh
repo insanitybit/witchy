@@ -8,7 +8,7 @@ if grep -rnwE 'sorry|admit|axiom|native_decide|implemented_by|extern' Borrowck/P
   exit 1
 fi
 lake build >/dev/null
-out=$(printf 'import Borrowck\n#print axioms Borrowck.Proof.soundness\n' > .lake/axioms.lean && lake env lean .lake/axioms.lean)
+out=$(printf 'import Borrowck\n#print axioms Borrowck.Proof.soundness\n#print axioms Borrowck.Proof.soundness_run\n' > .lake/axioms.lean && lake env lean .lake/axioms.lean)
 echo "$out"
 extra=$(echo "$out" | tr ',[]' '\n\n\n' | sed 's/^ *//; s/ *$//' | grep -vE "^$|depends on axioms|^(propext|Classical.choice|Quot.sound)$" || true)
 if [ -n "$extra" ] || echo "$out" | grep -q sorryAx; then
