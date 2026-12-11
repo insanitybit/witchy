@@ -289,6 +289,23 @@ impl Checker<'_> {
                 }
                 // What is settled gives its associated types (`I` gives `I.Item`), never the
                 // other way round.
+                if sig.generics.first().is_some_and(|name| name == "Self")
+                    && let Some(Some(receiver)) = solved.first().copied()
+                    && self.layouts.opaque_return_parts(receiver).is_some()
+                    && let Some([bound]) = sig.bounds.first().map(Vec::as_slice)
+                {
+                    let name = crate::compiler::methods::bound_name(bound);
+                    let candidates = self.layouts.opaque_trait_bounds(receiver, name)?;
+                    let mut matching = candidates.iter().filter(|bound| {
+                        bound.inputs.len() < solved.len() && bound.inputs.iter()
+                            .zip(&solved[1..]).all(|(ty, known)| known.is_none_or(|known| known == *ty))
+                    });
+                    if let (Some(bound), None) = (matching.next(), matching.next()) {
+                        for (slot, ty) in solved[1..].iter_mut().zip(&bound.inputs) {
+                            *slot = Some(*ty);
+                        }
+                    }
+                }
                 self.project_into(sig,&mut solved)?;
                 if solved==before{return Ok(());}
             }})();

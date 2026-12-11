@@ -35,6 +35,9 @@ impl Checker<'_> {
         if steers(self, &written) || (!sig.public && !self.may_reach(sig.module, owner) && !test_import) {
             return Err(Diagnostic::new("W0401", name_span.clone(), format!("`{name}` is private to the module that declares it; that module marks what it offers with `pub`")));
         }
+        if !sig.opaque_bounds.is_empty() && sig.result == Ty::Unit {
+            return Err(Diagnostic::new("W0401", name_span.clone(), OPAQUE_RETURN_PENDING));
+        }
         if args.len() != sig.params.len() {
             return Err(Diagnostic::new("W0401", call_span.clone(), format!("call argument count mismatch: `{name}` takes {}, and {} {} given", sig.params.len(), args.len(), if args.len() == 1 { "is" } else { "are" })));
         }

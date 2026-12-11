@@ -1,0 +1,29 @@
+import console
+
+type Countdown:
+    storage: Box<U64>
+    current: U64
+
+impl Iterator for Countdown:
+    type Item = U64
+
+    fn next(self: &mut Countdown) -> Option<U64>:
+        if self.current == 0:
+            return None
+        self.current -= 1
+        return Some(self.current)
+
+impl Discard for Countdown:
+    fn discard(self: Countdown):
+        let Countdown(storage, current) = self
+        let _ = memory.unbox(storage)
+
+fn make(storage: Box<U64>) -> impl Iterator<Item = U64> + Discard:
+    return Countdown(storage, 3)
+
+fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let storage: Box<U64> = memory.try_box(&allocator, 42)?
+    for item in make(storage):
+        console.print_int(item)
+        break
+    return Ok(())

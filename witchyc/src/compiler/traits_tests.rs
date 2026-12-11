@@ -257,3 +257,140 @@ fn generic_code_names_an_associated_type_and_a_bound_binds_it(){
     // An adapter gives its inner type's item.
     with("type Skip<I>:\n    inner: I\n\nimpl<I: Seq> Seq for Skip<I>:\n    type Item = I.Item\n    fn first(self: &Skip<I>) -> I.Item:\n        return self.inner.first()\n\nfn run(square: Square) -> U64:\n    let twice: Skip<Skip<Square>> = Skip(Skip(square))\n    return head(&twice)\n").unwrap();
 }
+
+#[test]
+fn opaque_return_preserves_trait_arguments_and_associated_equalities() {
+    let program = super::parse(
+        "fn items<T>() -> impl Iterator<Item = T> + Discard:\n    unreachable\n",
+    ).unwrap();
+    let declaration = program.declarations.iter().find_map(|declaration| {
+        match declaration {
+            crate::ast::Declaration::Function(function) if function.name == "items" => Some(function),
+            _ => None,
+        }
+    }).unwrap();
+    assert_eq!(declaration.result.render(), "impl Iterator<Item = T> + Discard");
+}
+
+#[test]
+fn opaque_returns_check_the_hidden_type_and_its_declared_bound() {
+    let missing_bound = refused("fn make() -> impl Area:\n    return Plain(3)\n");
+    assert!(missing_bound.contains("`Plain` does not implement `Area`"), "{missing_bound}");
+    let different_returns = refused(
+        "fn make(flag: Bool) -> impl Area:\n    if flag:\n        return Square(3)\n    return Plain(3)\n",
+    );
+    assert!(different_returns.contains("type mismatch"), "{different_returns}");
+}
+
+#[test]
+fn opaque_returns_have_declaration_identity() {
+    checked("fn make() -> impl Area:\n    return Square(3)\n\nfn use_result():\n    let _ = make()\n").unwrap();
+    let distinct = refused(
+        "fn make() -> impl Area:\n    return Square(3)\n\nfn other() -> impl Area:\n    return Square(3)\n\nfn use_result(flag: Bool):\n    let _ = if flag: make() else: other()\n",
+    );
+    assert!(distinct.contains("mismatch"), "{distinct}");
+}
+
+#[test]
+fn opaque_results_expose_only_their_declared_trait_methods() {
+    checked(
+        "fn make() -> impl Area:\n    return Square(3)\n\nfn use_result() -> U64:\n    let value = make()\n    return value.area()\n",
+    ).unwrap();
+    let hidden = refused(
+        "impl Square:\n    fn extra(self: &Square) -> U64:\n        return 99\n\nfn make() -> impl Area:\n    return Square(3)\n\nfn use_result() -> U64:\n    let value = make()\n    return value.extra()\n",
+    );
+    assert!(hidden.contains("no declared bound"), "{hidden}");
+}
+
+#[test]
+fn opaque_return_can_be_used_before_its_declaration() {
+    checked(
+        "fn use_result() -> U64:\n    let value = make()\n    return value.area()\n\nfn make() -> impl Area:\n    return Square(3)\n",
+    ).unwrap();
+}
+
+#[test]
+fn opaque_returns_resolve_forwarded_types_in_dependency_order() {
+    checked(
+        "fn outer() -> impl Area:\n    return middle()\n\nfn middle() -> impl Area:\n    return inner()\n\nfn inner() -> impl Area:\n    return Square(3)\n\nfn use_result() -> U64:\n    let value = outer()\n    return value.area()\n",
+    ).unwrap();
+    let cycle = refused(
+        "fn outer() -> impl Area:\n    return inner()\n\nfn inner() -> impl Area:\n    return outer()\n",
+    );
+    assert!(cycle.contains("hidden type depends on an unresolved opaque return"), "{cycle}");
+}
+
+#[test]
+fn opaque_return_dispatches_through_a_generic_consumer() {
+    let source = format!("{TYPES}fn make() -> impl Area:\n    return Square(3)\n\nfn main():\n    let value = make()\n    let _ = twice(&value)\n");
+    let logical = super::check::program(&super::parse(&source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+}
+
+#[test]
+fn opaque_iterator_exposes_and_checks_its_item_type() {
+    let iterator = "type Count:\n    current: U64\n\nimpl Iterator for Count:\n    type Item = U64\n    fn next(self: &mut Count) -> Option<U64>:\n        if self.current == 0:\n            return None\n        self.current -= 1\n        return Some(self.current)\n";
+    let source = format!("{iterator}\nfn count() -> impl Iterator<Item = U64>:\n    return Count(3)\n\nfn main():\n    for item in count():\n        let copy: U64 = item\n");
+    let logical = super::check::program(&super::parse(&source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+    let generic = format!("{iterator}\nfn count() -> impl Iterator<Item = U64>:\n    return Count(3)\n\nfn first<I: Iterator<Item = U64>>(sequence: I) -> U64:\n    for item in sequence:\n        return item\n    return 0\n\nfn main():\n    let _ = first(count())\n");
+    let logical = super::check::program(&super::parse(&generic).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+    let wrong = source.replace("Iterator<Item = U64>", "Iterator<Item = Bool>");
+    let diagnostic = super::check::program(&super::parse(&wrong).unwrap()).err().unwrap();
+    assert!(diagnostic.message.contains("gives `U64` as its `Item`"), "{}", diagnostic.message);
+}
+
+#[test]
+fn owning_opaque_iterator_requires_and_uses_its_discard_bound() {
+    let source = "type Count:\n    storage: Box<U64>\n    current: U64\n\nimpl Iterator for Count:\n    type Item = U64\n    fn next(self: &mut Count) -> Option<U64>:\n        if self.current == 0:\n            return None\n        self.current -= 1\n        return Some(self.current)\n\nimpl Discard for Count:\n    fn discard(self: Count):\n        let Count(storage, current) = self\n        let _ = memory.unbox(storage)\n\nfn count(storage: Box<U64>) -> impl Iterator<Item = U64> + Discard:\n    return Count(storage, 3)\n\nfn first(storage: Box<U64>) -> U64:\n    for item in count(storage):\n        return item\n    return 0\n\nfn main():\n    return\n";
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+    let no_discard = source.replace("Item = U64> + Discard", "Item = U64>");
+    let diagnostic = super::check::program(&super::parse(&no_discard).unwrap()).err().unwrap();
+    assert!(diagnostic.message.contains("must expose its cleanup"), "{}", diagnostic.message);
+}
+
+#[test]
+fn opaque_result_retains_only_its_declared_input_loan() {
+    let source = "trait Read:\n    fn read(self: &Self) -> U64\n\ntype View:\n    number: &U64\n\nimpl Read for View:\n    fn read(self: &View) -> U64:\n        let number = self.number\n        return *number\n\nfn make(input: &U64, scratch: &U64) -> impl Read:\n    borrows from input\n    return View(input)\n\nfn main():\n    let mut input: U64 = 3\n    let mut scratch: U64 = 4\n    let view = make(&input, &scratch)\n    scratch = 5\n    let _ = view.read()\n";
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+    let wrong_origin = source.replace("return View(input)", "return View(scratch)");
+    let diagnostic = super::check::program(&super::parse(&wrong_origin).unwrap()).err().unwrap();
+    assert!(diagnostic.message.contains("borrows from `scratch`"), "{}", diagnostic.message);
+    let live_loan = source.replace("scratch = 5", "input = 5");
+    assert!(super::check::program(&super::parse(&live_loan).unwrap()).is_err());
+    let dangling = source.replace("return View(input)", "let local: U64 = 7\n    return View(&local)");
+    assert!(super::check::program(&super::parse(&dangling).unwrap()).is_err());
+}
+
+#[test]
+fn trait_methods_returning_self_preserve_the_opaque_identity() {
+    let source = "trait Advance:\n    fn advance(self: Self) -> Self\n    fn get(self: &Self) -> U64\n\ntype Counter:\n    value: U64\n\nimpl Advance for Counter:\n    fn advance(self: Counter) -> Counter:\n        return Counter(self.value + 1)\n    fn get(self: &Counter) -> U64:\n        return self.value\n\nfn make() -> impl Advance:\n    return Counter(41)\n\nfn main():\n    let start = make()\n    let end = start.advance()\n    let answer: U64 = end.get()\n";
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+}
+
+#[test]
+fn trait_methods_preserve_self_inside_sum_results() {
+    let source = "trait Step:\n    fn step(self: Self) -> Option<Self>\n    fn get(self: &Self) -> U64\n\ntype Counter:\n    value: U64\n\nimpl Step for Counter:\n    fn step(self: Counter) -> Option<Counter>:\n        return Some(Counter(self.value + 1))\n    fn get(self: &Counter) -> U64:\n        return self.value\n\nfn make() -> impl Step:\n    return Counter(41)\n\nfn main():\n    let start = make()\n    match start.step():\n        Some(next):\n            let answer: U64 = next.get()\n        None:\n            return\n";
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+}
+
+#[test]
+fn opaque_trait_inputs_are_inferred_from_the_public_bound() {
+    let source = "trait ReadAs<T>:\n    fn read(self: &Self) -> T\n\ntype Number:\n    value: U64\n\nimpl ReadAs<U64> for Number:\n    fn read(self: &Number) -> U64:\n        return self.value\n\nfn make() -> impl ReadAs<U64>:\n    return Number(3)\n\nfn main():\n    let value = make()\n    let answer = value.read()\n";
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+}
+
+#[test]
+fn each_generic_opaque_instantiation_keeps_its_public_associated_type() {
+    let source = "trait Read:\n    type Item\n    fn read(self: &Self) -> Self.Item\n\ntype Stored<T>:\n    item: T\n\nimpl<T> Read for Stored<T>:\n    type Item = T\n    fn read(self: &Stored<T>) -> T:\n        return self.item\n\nfn store<T>(value: T) -> impl Read<Item = T>:\n    return Stored(value)\n\nfn main():\n    let numeric = store(42)\n    let boolean = store(true)\n    let n: U64 = numeric.read()\n    let b: Bool = boolean.read()\n";
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+    let swapped = source.replace("let b: Bool = boolean.read()", "let b: Bool = numeric.read()");
+    assert!(super::check::program(&super::parse(&swapped).unwrap()).is_err());
+}

@@ -442,8 +442,21 @@ Fixtures: `tests/fixtures/traits/contract*.wy`.
 with type parameters no source can name, one for each such parameter, so two `impl Before`
 parameters may be different types (`traits/impl-parameter.wy`). Like a type parameter without
 `Any`, it takes copied values, not owners (`impl-owner.refused.wy`); a function that takes an
-owner writes `<T: Any + Trait>`. It is written only as a parameter's type
-(`impl-elsewhere.refused.wy`); `-> impl Trait`, a result whose type is hidden, is not taken.
+owner writes `<T: Any + Trait>`. Local type annotations use a concrete type or a named
+type parameter.
+
+## `impl Trait` returns
+
+An opaque return exposes the traits in the signature. For example, callers of
+`fn countdown(start: U64) -> impl Iterator<Item = U64>` can use `for` or pass
+the result to a generic iterator consumer. The function body chooses one concrete
+type that implements the declared traits, with the specified associated types.
+Different declarations give distinct opaque types, even when both return the same
+concrete representation. A signature can declare several bounds with `+`.
+
+The compiler selects the trait implementation at compile time. An owning return
+declares `Discard` when the hidden value requires cleanup. A borrowing return
+declares its input origins with `borrows from`.
 
 ## Operators
 

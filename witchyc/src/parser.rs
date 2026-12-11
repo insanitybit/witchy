@@ -1654,6 +1654,25 @@ impl Parser {
         self.generic_scope.truncate(outer);
         function
     }
+    fn opaque_result(&mut self) -> Result<Type, Diagnostic> {
+        let mut bounds = Vec::new();
+        loop {
+            let at = self.token().span.clone();
+            let trait_name = self.name()?;
+            self.type_use(&trait_name, at);
+            let arguments = if self.symbol("<") {
+                self.parameters(">", Self::bound_argument)?
+            } else {
+                Vec::new()
+            };
+            bounds.push(Type::Named(trait_name, arguments));
+            if !self.symbol("+") {
+                break;
+            }
+        }
+        Ok(Type::Named("#OpaqueResult".into(), bounds))
+    }
+
     fn function_inner(&mut self) -> Result<Function, Diagnostic> {
         let start = self.token().span.clone();
         let module = self.module();
@@ -1716,7 +1735,11 @@ impl Parser {
         self.scope_types = parameters.iter().map(|(n, t)| (n.clone(), Some(t.clone()), level)).collect();
         // A function may return a closure: `-> fn(U64) -> U64` (closure.rs `returned`).
         self.fn_types = true;
-        let result = if self.symbol("->") { self.ty() } else { Ok(Type::Unit) };
+        let result = if self.symbol("->") {
+            if self.keyword("impl") { self.opaque_result() } else { self.ty() }
+        } else {
+            Ok(Type::Unit)
+        };
         self.fn_types = false;
         let result = result?;
         // `-> T suspends`: this function may pause its task (docs/design-async.md).

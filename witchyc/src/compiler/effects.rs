@@ -97,6 +97,7 @@ impl Analysis<'_> {
             let g = *self.by_name.get(&found.method(method)).ok_or_else(none)?;
             return Ok(vec![(g, given)]);
         }
+        let this = program.types.opaque_trait_representation(this, trait_name).ok_or_else(none)?;
         let owner = program.types.impl_owner(this).map(std::borrow::Cow::into_owned).unwrap_or_default();
         let (own, blankets) = (program.impls.own(trait_name, &owner), program.impls.blankets(trait_name));
         let mut out = Vec::new();

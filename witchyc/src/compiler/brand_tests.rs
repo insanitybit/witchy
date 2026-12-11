@@ -26,3 +26,9 @@ fn opening_requires_the_brand_keyword_and_as_binder() {
     assert!(crate::compiler::parse(&source.replace("brand", "with")).is_err());
     assert!(crate::compiler::parse(&source.replace(" as row", "")).is_err());
 }
+
+#[test]
+fn a_brand_in_an_opaque_return_shares_codegen_without_losing_its_trait() {
+    let source = "trait Read:\n    fn read(self: &Self) -> U64\n\ntype Number:\n    value: U64\n\nimpl Read for Number:\n    fn read(self: &Number) -> U64:\n        return self.value\n\nfn issue<G: Fresh>() -> impl Read:\n    return Number(3)\n\nfn get<T: Read>(value: &T) -> U64:\n    return value.read()\n\nfn main():\n    brand issue() as a:\n        let _ = get(&a)\n    brand issue() as b:\n        let _ = get(&b)\n";
+    assert_eq!(instances(source, "get"), 1);
+}

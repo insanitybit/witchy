@@ -19,6 +19,9 @@ pub(super) fn distance(a: &str, b: &str) -> usize {
 
 /// A field the record does not have: the nearest it does, or all of a small record's.
 pub(super) fn unknown_field(fields: &[Field], written: &str) -> Diagnostic {
+    if matches!(fields, [field] if field.name == "#value") {
+        return error("an opaque return exposes trait methods, but has no public fields");
+    }
     let mut near: Vec<(usize, &str)> = fields.iter().map(|f| (distance(&f.name, written), f.name.as_str()))
         .filter(|(d, _)| *d <= 2.max(written.len() / 4)).collect();
     near.sort();

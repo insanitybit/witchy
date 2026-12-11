@@ -485,7 +485,25 @@ impl Checker<'_> {
                     let leaving_at = written_at.clone().or_else(|| Some(keyword.clone()).filter(|span| *span != (0..0)));
                     let value = match value {
                         Some(value) => { self.split = None; self.returned_at = value.span.clone();
-                            self.returned_payload_at = match &value.kind { a::Expression::Call(callee, args) if matches!(&callee.kind, a::Expression::Name(n) if n == "Ok") && args.len() == 1 => Some(args[0].span.clone()), _ => None }; self.returning = true; let value = self.expect(value, self.result); self.returning = false; value? }
+                            self.returned_payload_at = match &value.kind { a::Expression::Call(callee, args) if matches!(&callee.kind, a::Expression::Name(n) if n == "Ok") && args.len() == 1 => Some(args[0].span.clone()), _ => None }; self.returning = true;
+                            let first_opaque_return = self.inferred_opaque_result.is_none()
+                                && matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult");
+                            let checked = if first_opaque_return {
+                                self.expr_expected(value, None)
+                            } else {
+                                self.expect(value, self.result)
+                            };
+                            self.returning = false;
+                            let checked = checked?;
+                            if first_opaque_return {
+                                self.inferred_opaque_result = Some(checked.ty);
+                                self.result = checked.ty;
+                            }
+                            checked
+                        }
+                        None if matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult") => {
+                            return Err(error("an opaque return requires a value"));
+                        }
                         None if self.result == Ty::Unit => Expr {
                             ty: Ty::Unit,
                             kind: Value::Unit,

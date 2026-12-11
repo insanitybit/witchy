@@ -74,6 +74,7 @@ pub(super) struct Signature {
     requires: bool,
     pub(super) params: Vec<Ty>,
     pub(super) result: Ty,
+    opaque_bounds: Vec<String>,
     /// The file it was written in, and whether other files may call it.
     pub(super) module: u32,
     pub(super) public: bool,
@@ -414,6 +415,7 @@ struct Checker<'a> {
     result: Ty,
     /// The result type as written, for names a rewrite binds to a value about to be returned.
     written_result: a::Type,
+    inferred_opaque_result: Option<Ty>,
     nodes: usize,
     nesting: usize,
     addressed: BTreeSet<u32>,
@@ -552,7 +554,9 @@ fn variant_sources(f: &a::Function, params: &[Ty], result: Ty, layouts: &Types) 
     // `borrows from x`: every reference the result holds, whatever its type and variant.
     if let Some(whole) = clauses.iter().copied().find(|clause| clause.variant == crate::parser::WHOLE) {
         if clauses.len() > 1 { return Err(refuse(&whole.span, "`borrows from` speaks of the whole result: it is the function's one `borrows` clause".into())); }
-        if !layouts.lends(result) {
+        let unresolved_opaque = matches!(&f.result, a::Type::Named(name, _) if name == "#OpaqueResult")
+            && result == Ty::Unit;
+        if !unresolved_opaque && !layouts.lends(result) {
             if whole.implied { return Ok((Vec::new(), Vec::new())); }
             return Err(refuse(&whole.span, "the result holds no reference: it borrows from nothing".into()));
         }
@@ -667,6 +671,8 @@ const HINT_WORK: u32 = 1 << 21;
 /// whole: two expressions the checker wrote may share a span) with this expected type, the
 /// type, the steps it added to its counter and how far below its own `depth` it went.
 struct Hinted { expr: a::Expr, expected: Option<Ty>, result: Option<Ty>, steps: usize, reach: usize }
+const OPAQUE_RETURN_PENDING: &str = "this opaque return has not been resolved for callers";
+
 const HINT_WORK_MESSAGE: &str = "type inference work limit: this function's expressions take too many steps to type; give the parts of a long chain of operators names with `let`";
 /// Whether `statement` could change `counter`: assigns it (or through it), lends it uniquely,
 /// calls a method on it (unless `methods` is false: a slice's `len` changes nothing), or binds

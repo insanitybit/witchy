@@ -1,0 +1,25 @@
+import console
+
+trait Read:
+    fn read(self: &Self) -> U64
+
+type View:
+    number: &U64
+
+impl Read for View:
+    fn read(self: &View) -> U64:
+        let number = self.number
+        return *number
+
+fn view(input: &U64, scratch: &U64) -> impl Read:
+    borrows from input
+    return View(input)
+
+fn main(console: Console<Write>):
+    let mut input: U64 = 41
+    let mut scratch: U64 = 0
+    let borrowed = view(&input, &scratch)
+    scratch = 1
+    console.print_int(borrowed.read() + scratch)
+    input = 3
+    console.print_int(input)

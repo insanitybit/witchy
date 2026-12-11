@@ -1,0 +1,14 @@
+type HiddenCountdown:
+    current: U64
+
+impl Iterator for HiddenCountdown:
+    type Item = U64
+
+    fn next(self: &mut HiddenCountdown) -> Option<U64>:
+        if self.current == 0:
+            return None
+        self.current -= 1
+        return Some(self.current)
+
+pub fn countdown(start: U64) -> impl Iterator<Item = U64>:
+    return HiddenCountdown(start)

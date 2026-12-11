@@ -104,6 +104,13 @@ impl Checker<'_> {
             let hint = if once { ": it takes over a value it names, so it is run once; pass it where `once fn` is asked for (`F: Borrowed + Any + once fn(...) -> R` when it holds a reference)".to_string() } else { hint };
             error(format!("`{written}` does not implement `{wanted}`{whose}{hint}"))
         };
+        if self.layouts.opaque_return_parts(ty).is_some() {
+            return if self.layouts.opaque_bound(ty, name, arguments)?.is_some() {
+                Ok(())
+            } else {
+                Err(refuse(self))
+            };
+        }
         // A brand is one an opening made, or this function's own parameter bounded `Brand` or
         // `Fresh`. Nothing else is one, and no `impl` makes it one. A `Fresh` parameter is given
         // only by an opening (infer_call), never by satisfying a bound.

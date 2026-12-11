@@ -90,6 +90,13 @@ enum SliceType {
     Elements(Ty),
     Utf8,
 }
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct OpaqueBound {
+    pub name: String,
+    pub inputs: Vec<Ty>,
+    pub outputs: Vec<(String, Ty)>,
+}
+
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(super) struct Types {
     pointer_width: a::PointerWidth,
@@ -120,6 +127,8 @@ pub(super) struct Types {
     /// Each brand an opening made (`brand roads.nodes() as nodes:`), with the name of what was
     /// opened, for messages (docs/design-brands.md).
     brands: Vec<(Ty, String)>,
+    opaque_returns: BTreeMap<u32, (FunctionId, Vec<Ty>)>,
+    opaque_traits: BTreeMap<u32, Vec<OpaqueBound>>,
     brand_sites: BTreeMap<(u32, usize), Ty>,
     /// How many element layouts, records and sums `made_at` has read.
     validated: [usize; 3],
@@ -603,13 +612,138 @@ impl Types {
             return Err(error("a reference points at a storable value, not at a value that holds a reference: a record field cannot hold a reference to a view"));
         }
         for (_,t) in &fields { if !(matches!(t,Ty::Borrow{mutable:false,..}) || self.view(*t)) { self.storable(*t)?; } }
-        let same=|a:&Aggregate| a.origin.is_none() && matches!(a.kind,Kind::Record(_)) && a.fields.len()==fields.len() && a.fields.iter().zip(&fields).all(|(f,(n,t))| f.name==*n && f.ty==*t);
+        let same=|a:&Aggregate| a.origin.is_none() && matches!(&a.kind,Kind::Record(name) if name.is_empty()) && a.fields.len()==fields.len() && a.fields.iter().zip(&fields).all(|(f,(n,t))| f.name==*n && f.ty==*t);
         if let Some(id)=self.aggregates.iter().position(same) { return Ok(Ty::Aggregate(id as u32)); }
         let properties=self.combine(fields.iter().map(|(_,t)|*t)); let concrete=fields.iter().all(|(_,t)|self.concrete(*t));
         let fields=fields.into_iter().map(|(name,ty)| Field { name, ty }).collect();
         let ty=Ty::Aggregate(self.aggregates.len() as u32); self.aggregates.push(Aggregate { kind:Kind::Record(String::new()), fields, origin:None, concrete, properties, building:false, recursive:false });
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
+    /// A nominal wrapper around a hidden representation, specific to a function and
+    /// its complete type arguments, including arguments unused by the representation.
+    pub fn opaque_return(&mut self, owner: FunctionId, arguments: Vec<Ty>, hidden: Ty) -> Ty {
+        if let Some((&id, _)) = self.opaque_returns.iter().find(|(_, key)| key.0 == owner && key.1 == arguments) {
+            debug_assert_eq!(self.aggregates[id as usize].fields[0].ty, hidden);
+            return Ty::Aggregate(id);
+        }
+        let id = self.aggregates.len() as u32;
+        let concrete = self.concrete(hidden) && arguments.iter().all(|ty| self.concrete(*ty));
+        let properties = self.properties(hidden);
+        self.aggregates.push(Aggregate {
+            kind: Kind::Record(format!("OpaqueReturn#{}", owner.0)),
+            fields: vec![Field { name: "#value".into(), ty: hidden }],
+            origin: None,
+            concrete,
+            properties,
+            building: false,
+            recursive: false,
+        });
+        self.opaque_returns.insert(id, (owner, arguments));
+        let ty = Ty::Aggregate(id);
+        self.order.push(LayoutEntry::Value(ty));
+        ty
+    }
+
+    pub fn declare_opaque_traits(&mut self, declaration: FunctionId, bounds: Vec<OpaqueBound>) {
+        self.opaque_traits.insert(declaration.0, bounds);
+    }
+
+    pub fn opaque_trait_bounds(&mut self, ty: Ty, name: &str) -> Result<Vec<OpaqueBound>> {
+        let Some((declaration, substitutions, _)) = self.opaque_return_parts(ty) else {
+            return Ok(Vec::new());
+        };
+        let substitutions = substitutions.to_vec();
+        let bounds = self.opaque_traits.get(&declaration.0).cloned().unwrap_or_default();
+        bounds.into_iter().filter(|bound| bound.name == name).map(|mut bound| {
+            for input in &mut bound.inputs {
+                *input = self.substitute(*input, declaration, &substitutions)?;
+            }
+            for (_, output) in &mut bound.outputs {
+                *output = self.substitute(*output, declaration, &substitutions)?;
+            }
+            Ok(bound)
+        }).collect()
+    }
+
+    pub fn opaque_bound(&mut self, ty: Ty, name: &str, inputs: &[Ty]) -> Result<Option<OpaqueBound>> {
+        Ok(self.opaque_trait_bounds(ty, name)?.into_iter().find(|bound| bound.inputs == inputs))
+    }
+
+    pub fn opaque_trait_representation(&self, mut ty: Ty, name: &str) -> Option<Ty> {
+        while let Some((declaration, _, hidden)) = self.opaque_return_parts(ty) {
+            if !self.opaque_traits.get(&declaration.0).is_some_and(|bounds| bounds.iter().any(|bound| bound.name == name)) {
+                return None;
+            }
+            ty = hidden;
+        }
+        Some(ty)
+    }
+
+    pub fn opaque_return_parts(&self, ty: Ty) -> Option<(FunctionId, &[Ty], Ty)> {
+        let Ty::Aggregate(id) = ty else { return None };
+        let (declaration, arguments) = self.opaque_returns.get(&id)?;
+        Some((*declaration, arguments, self.aggregates[id as usize].fields[0].ty))
+    }
+
+    /// A trait method's public signature substitutes the opaque Self, while the
+    /// selected implementation substitutes its representation. Verify that the
+    /// difference consists only of transparent single-field wrappers around Self.
+    pub fn same_opaque_representation(&self, public: Ty, concrete: Ty, receiver: Ty) -> bool {
+        let mut wrappers = Vec::new();
+        let mut current = receiver;
+        while let Some((_, _, hidden)) = self.opaque_return_parts(current) {
+            wrappers.push((current, hidden));
+            current = hidden;
+        }
+        let mut pending = vec![(public, concrete)];
+        let mut seen = std::collections::HashSet::new();
+        while let Some((public, concrete)) = pending.pop() {
+            if public == concrete || !seen.insert((public, concrete)) {
+                continue;
+            }
+            if let Some((_, inner)) = wrappers.iter().find(|(outer, _)| *outer == public) {
+                pending.push((*inner, concrete));
+                continue;
+            }
+            match (public, concrete) {
+                (Ty::Borrow { mutable: left, pointee: a }, Ty::Borrow { mutable: right, pointee: b })
+                    if left == right => pending.push((a.ty(), b.ty())),
+                (Ty::Pointer(left, a), Ty::Pointer(right, b)) if left == right =>
+                    pending.push((self.element_layouts[a as usize].element, self.element_layouts[b as usize].element)),
+                (Ty::OwnedBox(a), Ty::OwnedBox(b)) | (Ty::Allocation(a), Ty::Allocation(b)) => {
+                    let (a, b) = (&self.element_layouts[a as usize], &self.element_layouts[b as usize]);
+                    if a.direct != b.direct { return false; }
+                    pending.push((a.element, b.element));
+                }
+                (Ty::Slice(a), Ty::Slice(b)) if !self.is_str(a) && !self.is_str(b) =>
+                    pending.push((self.slice_element(a), self.slice_element(b))),
+                (Ty::Aggregate(a), Ty::Aggregate(b)) => {
+                    let (a, b) = (&self.aggregates[a as usize], &self.aggregates[b as usize]);
+                    match (&a.kind, &b.kind) {
+                        (Kind::Record(a), Kind::Record(b)) if a == b => {}
+                        (Kind::Array(_, a), Kind::Array(_, b)) if a == b => {}
+                        _ => return false,
+                    }
+                    if a.fields.len() != b.fields.len() { return false; }
+                    for (a, b) in a.fields.iter().zip(&b.fields) {
+                        if a.name != b.name { return false; }
+                        pending.push((a.ty, b.ty));
+                    }
+                }
+                (Ty::Sum(a), Ty::Sum(b)) => {
+                    let (a, b) = (&self.sums[a as usize], &self.sums[b as usize]);
+                    if a.anonymous != b.anonymous || a.names != b.names
+                        || a.origin.as_ref().map(|(id, _)| id) != b.origin.as_ref().map(|(id, _)| id) {
+                        return false;
+                    }
+                    pending.extend(a.arms.iter().copied().zip(b.arms.iter().copied()));
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// A brand new at one opening: a record of no fields that no source can name, Copy and of no
     /// size. Equal only to itself.
     pub fn brand(&mut self, origin: String) -> Ty {
@@ -641,6 +775,11 @@ impl Types {
             Ty::Borrow{pointee,..}=>self.mentions_brand(pointee.ty(),depth+1),
             Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Allocation(i)=>self.mentions_brand(self.element_layouts[i as usize].element,depth+1),
             Ty::Slice(i)=>self.mentions_brand(self.slice_element(i),depth+1),
+            Ty::Aggregate(i) if self.opaque_returns.contains_key(&i) => {
+                let (_, arguments, hidden) = self.opaque_return_parts(t).expect("opaque aggregate");
+                arguments.iter().copied().chain(std::iter::once(hidden))
+                    .any(|ty| self.mentions_brand(ty, depth + 1))
+            }
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize]; match (&a.origin,&a.kind) {
                 (Some((_,args)),_)=>args.iter().any(|t|self.mentions_brand(*t,depth+1)),
                 (None,Kind::Array(e,_))=>self.mentions_brand(*e,depth+1),
@@ -670,6 +809,15 @@ impl Types {
             }
             Ty::Slice(i) if self.is_str(i) => t,
             Ty::Slice(i)=>{let e=self.erase_inner(self.slice_element(i),depth+1)?; self.slice_of(e)?},
+            Ty::Aggregate(i) if self.opaque_returns.contains_key(&i) => {
+                let (_, arguments) = &self.opaque_returns[&i];
+                let arguments = arguments.clone();
+                let arguments = arguments.into_iter().map(|ty| self.erase_inner(ty, depth + 1))
+                    .collect::<Result<Vec<_>>>()?;
+                let hidden = self.erase_inner(self.aggregates[i as usize].fields[0].ty, depth + 1)?;
+                let declaration = self.opaque_returns[&i].0;
+                self.opaque_return(declaration, arguments, hidden)
+            }
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];let (origin,kind)=(a.origin.clone(),a.kind.clone());
                 if let Some((id,args))=origin {let args=args.into_iter().map(|t|self.erase_inner(t,depth+1)).collect::<Result<Vec<_>>>()?;self.record(id,&args)?}
                 else if let Kind::Array(e,n)=kind {let e=self.erase_inner(e,depth+1)?;self.array(e,n as u64)?}
@@ -684,7 +832,7 @@ impl Types {
             _=>t,
         })
     }
-    pub fn is_anonymous(&self,t:Ty)->bool { self.get(t).is_some_and(|a| a.origin.is_none() && matches!(a.kind,Kind::Record(_))) }
+    pub fn is_anonymous(&self,t:Ty)->bool { self.opaque_return_parts(t).is_none() && self.get(t).is_some_and(|a| a.origin.is_none() && matches!(a.kind,Kind::Record(_))) }
     pub fn ty(&mut self, source:&a::Type)->Result<Ty> { self.ty_in(source,FunctionId(u32::MAX),&[]) }
     pub fn ty_in(&mut self, source:&a::Type, owner:FunctionId, names:&[String])->Result<Ty> {
         let params=names.iter().cloned().enumerate().map(|(i,n)|(n,i)).collect();
@@ -708,6 +856,12 @@ impl Types {
             (Ty::Pointer(left, i), Ty::Pointer(right, j)) => left == right && self.same_inside(self.element_layouts[i as usize].element, self.element_layouts[j as usize].element, depth + 1),
              (Ty::OwnedBox(i), Ty::OwnedBox(j)) | (Ty::Allocation(i), Ty::Allocation(j)) => self.element_layouts[i as usize].direct == self.element_layouts[j as usize].direct && self.same_inside(self.element_layouts[i as usize].element, self.element_layouts[j as usize].element, depth + 1),
             (Ty::Aggregate(i), Ty::Aggregate(j)) => {
+                match (self.opaque_returns.get(&i), self.opaque_returns.get(&j)) {
+                    (Some((left, left_args)), Some((right, right_args))) =>
+                        return left == right && all(self, left_args.clone(), right_args.clone()),
+                    (Some(_), None) | (None, Some(_)) => return false,
+                    (None, None) => {}
+                }
                 let (x, y) = (&self.aggregates[i as usize], &self.aggregates[j as usize]);
                 match (&x.origin, &y.origin) {
                     (Some((left, xs)), Some((right, ys))) => left == right && all(self, xs.clone(), ys.clone()),
@@ -737,7 +891,12 @@ impl Types {
             match t {
                 Ty::Param { .. } => out.push(t),
                 Ty::Sum(i) => { let sum = &self.sums[i as usize]; pending.extend(sum.arms.iter().copied()); if let Some((_, args)) = &sum.origin { pending.extend(args.iter().copied()); } }
-                Ty::Aggregate(i) => { let record = &self.aggregates[i as usize]; pending.extend(record.fields.iter().map(|f| f.ty)); if let Some((_, args)) = &record.origin { pending.extend(args.iter().copied()); } }
+                Ty::Aggregate(i) => {
+                    let record = &self.aggregates[i as usize];
+                    pending.extend(record.fields.iter().map(|f| f.ty));
+                    if let Some((_, args)) = &record.origin { pending.extend(args.iter().copied()); }
+                    if let Some((_, args)) = self.opaque_returns.get(&i) { pending.extend(args.iter().copied()); }
+                }
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
                 _ => {}
@@ -1409,7 +1568,7 @@ impl Types {
     /// The declared name of a record or sum type: where its methods are looked up.
     /// The type arguments of a declared generic type.
     pub fn arguments(&self,t:Ty)->Vec<Ty> { match t {
-        Ty::Aggregate(_)=>self.get(t).and_then(|a|a.origin.as_ref()).map(|(_,args)|args.clone()).unwrap_or_default(),
+        Ty::Aggregate(i)=>self.opaque_returns.get(&i).map(|(_,args)|args.clone()).or_else(||self.get(t).and_then(|a|a.origin.as_ref()).map(|(_,args)|args.clone())).unwrap_or_default(),
         // The built-in `Result<T, E>` has no declaration to name its arguments: they are its arms.
         Ty::Sum(_)=>self.sum(t).and_then(|s|s.origin.as_ref()).map(|(_,args)|args.clone()).or_else(||self.result_sum(t).map(|r|r.arms.to_vec())).unwrap_or_default(),_=>Vec::new() } }
     /// Renames a record for a report: `wasm-caps` names a closure's record by where it is written,
@@ -1598,6 +1757,16 @@ impl Types {
                 // A brand: its own name, unique, then what it was opened from.
                 let Kind::Record(name)=&a.kind else{unreachable!()};
                 Self::name_append(out,name)?;Self::name_append(out,"(")?;Self::name_append(out,&origin)?;Self::name_append(out,")")?;
+            }else if let Some((owner, arguments)) = self.opaque_returns.get(&i) {
+                Self::name_append(out, &format!("opaque result of function #{}", owner.0))?;
+                if !arguments.is_empty() {
+                    Self::name_append(out, "<")?;
+                    for (index, argument) in arguments.iter().enumerate() {
+                        if index != 0 { Self::name_append(out, ", ")?; }
+                        self.name_inner(*argument, out, depth + 1, visits)?;
+                    }
+                    Self::name_append(out, ">")?;
+                }
             }else if matches!(a.kind,Kind::Record(_)){Self::name_append(out,".{")?;
                 for(i,f)in a.fields.iter().enumerate(){if i!=0{Self::name_append(out,", ")?;}Self::name_append(out,&f.name)?;Self::name_append(out,": ")?;self.name_inner(f.ty,out,depth+1,visits)?;}Self::name_append(out,"}")?;
             }else if let Kind::Array(t,n)=a.kind{Self::name_append(out,"[")?;self.name_inner(t,out,depth+1,visits)?;Self::name_append(out,"; ")?;Self::name_append(out,&n.to_string())?;Self::name_append(out,"]")?;}},
@@ -1653,7 +1822,12 @@ impl Types {
             Ty::Slice(i) if self.is_str(i) => t,
             Ty::Slice(i)=>{let e=self.sub_inner(self.slice_element(i),owner,args,depth+1,visits)?; self.slice_of(e)?},
             Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];let origin=a.origin.clone();let kind=a.kind.clone();
-                if let Some((id,params))=origin {let params=params.into_iter().map(|t|self.sub_inner(t,owner,args,depth+1,visits)).collect::<Result<Vec<_>>>()?;self.record(id,&params)?}
+                if let Some((declaration, arguments)) = self.opaque_returns.get(&i).cloned() {
+                    let hidden = self.sub_inner(self.aggregates[i as usize].fields[0].ty, owner, args, depth + 1, visits)?;
+                    let arguments = arguments.into_iter().map(|t| self.sub_inner(t, owner, args, depth + 1, visits)).collect::<Result<Vec<_>>>()?;
+                    self.opaque_return(declaration, arguments, hidden)
+                }
+                else if let Some((id,params))=origin {let params=params.into_iter().map(|t|self.sub_inner(t,owner,args,depth+1,visits)).collect::<Result<Vec<_>>>()?;self.record(id,&params)?}
                 else if let Kind::Array(e,n)=kind {let e=self.sub_inner(e,owner,args,depth+1,visits)?;self.array(e,n as u64)?}
                 else{let fields=self.aggregates[i as usize].fields.clone();let fields=fields.into_iter().map(|f|Ok((f.name,self.sub_inner(f.ty,owner,args,depth+1,visits)?))).collect::<Result<Vec<_>>>()?;self.anonymous(fields)?}},
             Ty::Sum(i) if self.sums[i as usize].anonymous=>{let names=self.sums[i as usize].names.clone();let arms=self.sums[i as usize].arms.clone();
@@ -1690,7 +1864,7 @@ impl Types {
             Ty::Param{owner:o,index} if o==owner=>out[index as usize]=true,
             Ty::Pointer(_, i) | Ty::OwnedBox(i) | Ty::Allocation(i)=>pending.push(self.element_layouts[i as usize].element),
             Ty::Slice(i)=>pending.push(self.slice_element(i)),
-            Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];if let Some((_,args))=&a.origin{pending.extend(args)}else if let Kind::Array(t,_)=a.kind{pending.push(t)}else{pending.extend(a.fields.iter().map(|f|f.ty))}},
+            Ty::Aggregate(i)=>{let a=&self.aggregates[i as usize];if let Some((_,args))=self.opaque_returns.get(&i){pending.extend(args);} if let Some((_,args))=&a.origin{pending.extend(args)}else if let Kind::Array(t,_)=a.kind{pending.push(t)}else{pending.extend(a.fields.iter().map(|f|f.ty))}},
             Ty::Sum(i)=>{let s=&self.sums[i as usize];pending.extend(s.arms.iter().copied());if let Some((_,args))=&s.origin{pending.extend(args.iter().copied());}},Ty::Borrow{pointee,..}=>pending.push(pointee.ty()),_=>{} }
         }
     }
@@ -1732,6 +1906,14 @@ impl Types {
                 (Ty::Pointer(left, a),Ty::Pointer(right, b)) if left == right => pending.push((self.element_layouts[a as usize].element, self.element_layouts[b as usize].element)),
                  (Ty::OwnedBox(a),Ty::OwnedBox(b)) | (Ty::Allocation(a),Ty::Allocation(b))=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
                 (Ty::Slice(a),Ty::Slice(b)) if !self.is_str(a) && !self.is_str(b) => pending.push((self.slice_element(a),self.slice_element(b))),
+                (Ty::Aggregate(left), Ty::Aggregate(right))
+                    if self.opaque_returns.contains_key(&left) || self.opaque_returns.contains_key(&right) => {
+                    match (self.opaque_returns.get(&left), self.opaque_returns.get(&right)) {
+                        (Some((left, left_args)), Some((right, right_args))) if left == right =>
+                            pending.extend(left_args.iter().copied().zip(right_args.iter().copied())),
+                        _ => return Err(self.conflict(p, a)),
+                    }
+                },
                 (Ty::Aggregate(a),Ty::Aggregate(b))=>{let a=&self.aggregates[a as usize];let b=&self.aggregates[b as usize];match(&a.origin,&b.origin){
                     (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),
                     (None,None)=>if let(Kind::Array(a,n),Kind::Array(b,m))=(&a.kind,&b.kind){if n==m{pending.push((*a,*b));}else{return Err(Diagnostic::new("W0402",0..0,"generic array shape conflict"));}}
@@ -1778,6 +1960,14 @@ impl Types {
                 (Ty::OwnedBox(a),Ty::OwnedBox(b))=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
                 (Ty::Allocation(a),Ty::Allocation(b)) if self.element_layouts[a as usize].direct==self.element_layouts[b as usize].direct=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
                 (Ty::Slice(a),Ty::Slice(b)) if !self.is_str(a)&&!self.is_str(b)=>pending.push((self.slice_element(a),self.slice_element(b))),
+                (Ty::Aggregate(left), Ty::Aggregate(right))
+                    if self.opaque_returns.contains_key(&left) || self.opaque_returns.contains_key(&right) => {
+                    match (self.opaque_returns.get(&left), self.opaque_returns.get(&right)) {
+                        (Some((left, left_args)), Some((right, right_args))) if left == right =>
+                            pending.extend(left_args.iter().copied().zip(right_args.iter().copied())),
+                        _ => return false,
+                    }
+                },
                 (Ty::Aggregate(a),Ty::Aggregate(b))=>{let a=&self.aggregates[a as usize];let b=&self.aggregates[b as usize];match(&a.origin,&b.origin){
                     (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),
                     (None,None)=>if let(Kind::Array(a,n),Kind::Array(b,m))=(&a.kind,&b.kind){if n==m{pending.push((*a,*b));}else{return false;}}
