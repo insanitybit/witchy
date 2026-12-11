@@ -1,0 +1,9 @@
+round_trip_zero: accepted
+round_trip_four: accepted
+double_restore_at_zero: refused: use of moved or uninitialized value `whole`
+release_missing_cell: refused: `c` holds a permission token that is never consumed
+consume_while_borrowed: refused: cannot borrow `c` as mutable, or write it, because it is also borrowed as mutable: `c` is borrowed (line 89) and the loan is held by `r`, which is used later
+copy_token: refused: cannot copy `a`: its type is not `Copy`; move the whole local instead
+overwrite_token: refused: assigning to `a` would discard the permission token it holds; consume it first
+leak_token: refused: `a` holds a permission token that is never consumed
+shared_twice: accepted

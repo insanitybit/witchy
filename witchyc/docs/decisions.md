@@ -6336,3 +6336,516 @@ so a cell could be moved, or returned from the frame that owned it, while writte
 fields `Option<&'a GhostCell<G, Node<'a, G>>>`: a sum holding a reference, to a value holding
 references. Records hold neither yet (docs/design-references-to-views.md); that is the lifetimes
 work's, not D2's. Records holding `&'a GhostCell<G, U64>` work (`ghost/aliases.wy`).
+## The loan checker in Lean (2026-12-10)
+
+OWNERSHIP-DESIGN §9, P3 and P4: `witchyc/borrowck/` is a Lake project with the core
+language, an executable checker (`witchy-borrowck`), an operational semantics over heap
+cells with loans read the Tree Borrows way, and a soundness proof against it. The concrete
+form is s-expressions, because the model needs a parser that cannot be wrong, not a
+syntax. A token operation whose `requires` fails ends in `contract`, not a bad state: the
+compiler proves those clauses, so the checker is not asked to. Three rules changed while
+writing it, each refusing more. At a join, a live `&mut` holder's invariant slots must
+carry equal loan sets; a union let a write through the joined reference give one referent
+a borrow its own set did not record. A returned value's own locals count as live while it
+is moved, so a record holding a loan taken through its own reference cannot leave by
+return. And overwriting a whole local checks the loans on it, which the model's first
+version missed. The proof covers loops, branches, matches, records with several
+lifetimes, `&mut`, strong update, `end`, and calls (next entry). It does not cover token
+operations or reborrows through a reference. Those are checked, and run in the corpus, but
+are not proven. Counterexamples and the proven fragment: [borrowck/README.md](../borrowck/README.md).
+
+## Calls in the loan checker's proof (2026-12-10)
+
+The soundness proof of `witchyc/borrowck/` now covers calls to functions with bodies,
+recursion included (by fuel), calls to functions known only by their signature, lifetime
+instantiation, the return check and `'a: 'b`. A run is a stack of frames. Each suspended
+frame keeps its own invariant for the locals live after its call. The frames' storage is
+disjoint. A callee's lifetime parameter `'i` means what the caller's loans in `'i`'s base
+set point at: the set of the place passed `&mut` at an invariant position, or else the
+union of the covariant arguments (`baseSet`). The checker's `instOK` makes every argument's
+loans part of that set, and makes the set part of the result's instantiation for every
+lifetime the result's lifetime allows. This is what the return check needs across frames.
+A started function may take any parameter types of the fragment, given a state in which
+its arguments are well typed against frames below it (`CallPre`). No rule changed: every
+call rule held in the fragment as written. Token operations stay outside the proof: they
+need a second invariant (one live owner token per allocation, a token in one local at a
+time), and reborrows need loan chains in the invariant.
+
+## Token operations in the loan checker's proof (2026-12-10)
+
+The soundness proof of `witchyc/borrowck/` now covers the token operations that create no
+loan: `alloc`, `free`, `into_parts`, `from_parts`, `release`, `split`, `join`, `cell` and
+`unsplit`. A checked program in the fragment never uses a dead token and never frees
+twice. The second invariant is physical, not a property of the checker's states. It
+speaks of the cells of every frame's storage and of the token table (`TokInv`). A token
+in a cell is in the table, appears once in its cell, and has that cell's allocation as
+its ghost `home`. A live token never names frame storage. A live owner or
+`AllocationToken` names a live allocation, and no other live owner or `AllocationToken`
+names the same one. A value on the move (an operand, the arguments, a result, a returned
+value) is in flight: its tokens are distinct and in no cell. So the tokens an operation
+consumes are held by no local, and every local's tokens stay alive. `free` and `release`
+find their allocation live because the token they consume is the only whole token on it.
+We kept the checker's states out of the invariant because a held token's liveness follows
+from where it sits in memory, whatever the checker thinks of the local. No checker rule
+changed. `borrow`, `borrow_mut`, `init` and `take` stay outside: their reference's loan
+has the token's loan as parent, which needs the loan chains that reborrows need. 40 of the
+corpus's 60 function bodies are now in the fragment, up from 34.
+
+## Loan chains in the loan checker's proof (2026-12-10)
+
+The proof's memory invariant now describes the loan table as a forest, not as a set of
+root loans (`LoanTree` in `witchyc/borrowck/Borrowck/Proof/Inv.lean`). A loan's parent is
+older, exists, is `&mut` if the child is, and holds the child's target. Two valid loans
+that overlap, with one of them `&mut`, are on one chain. A loan is valid when every loan on
+its chain is active. That is what the semantics' `validLoan` already checks, and what
+Tree Borrows requires. The old fact, that two active overlapping loans are both shared, is
+now a lemma (`LoanTree.disj`). It is proved from the forest and from the field `roots`,
+which still says every loan is parentless. `roots` is the one fact that keeps reborrows and
+the four token operations that create a child loan out of the fragment. It is deleted, not
+weakened, when they come in. Two other changes prepare for that step. A value's typing
+(`LVOK`, `ValOK`) now reads the whole memory, because a reborrow's validity depends on the
+cell that holds its parent reference. A function's meaning for its lifetime parameters
+(`Ext`) now carries a second relation, `pin`, for the reborrows a caller pins through a
+reference. It is empty for now. No checker rule changed, and no statement of the two
+soundness theorems changed. 40 of the corpus's 60 function bodies are in the fragment, as
+before.
+
+## The loan forest without the roots field (2026-12-10)
+
+The field `roots` of the proof's `LoanTree` is deleted. Nothing in the memory invariant
+says any longer that a loan has no parent. The forest is now proved to survive every step
+on its own terms. Deactivation keeps it, because a chain whose loans are all active
+afterwards was the same chain before and was valid then (`chain_deact`). A new loan keeps
+it when the access before it revoked every valid conflicting loan off its parent's chain
+(`LoanTree.newLoan`, stated for any parent). The facts that still need a parentless loan
+now say so in their own statements. These are the target of an active loan
+(`MemOK.targets`), the loans an access spares (`KeepFor`, `Frozen`) and an access through
+a reference (`keep_target`). A reference's typing already records that its loan is a root,
+so every caller has the fact. This is the step's stopgap. Reborrows replace "root" in those
+statements with "valid chain, pinned where its parent is held", as `BRIEF-NEXT.md`
+describes. The step also proves the two facts about revocation that reborrows rest on.
+An access by the owner that spares every root on a valid chain leaves the chain valid,
+since it could end a child only by ending its parent (`validLoan_revoke_none`). An access
+through a valid loan ends only valid loans strictly below that loan
+(`revokes_some_desc`). So the checker has to protect a reborrow from two things only: the
+owner's accesses to its root, and accesses through one of its ancestors, which is what a
+pin records. No checker rule, semantics rule or theorem statement changed, and the
+fragment is unchanged at 40 of 60.
+
+## The reborrow invariant: chains, pins and in-flight references (2026-12-10)
+
+The proof's typing of a reference moves from "its loan is a root" to "its loan's chain is
+in force". The design is fixed and its lemmas are proved; the switch itself is not yet made,
+so the fragment is unchanged at 40 of 60. A reference's loan has a chain of ancestors.
+Each element is active, is covered by a member of the reference's loan set that witnesses a
+place containing the element's target with a kind no weaker, and is pinned wherever its
+`&mut` parent is held in a cell. A pin is a deref site of the running frame whose holder is
+that cell, or for a caller's loan, the caller's own pin (`Ext.pin`). The reference's top
+loan keeps a witness for its own place and pointee, possibly a field of the witnessed place
+(`SubAt`). Deref sites never act as witnesses, only as pins. That keeps `SiteWit` as it is
+and lets a moved or overwritten holder end its sites' pins without touching anyone's
+witnesses. Two consequences follow for the invariant. The memory records which cell holds
+each `&mut` loan, and only one does (`RefInv`). A value in flight that carries `&mut` loans
+must not be the parent of an edge in a chain some local or caller holds (`Unpinned`), so
+storing it cannot leave a chain element unpinned. The checker already gives both: moving
+a holder conflicts with its deref sites, and the kill rule drops deref sites when the
+holder is overwritten. The analysis found no checker rule to change.
+
+## The loan checker's proof typed by loan chains (2026-12-11)
+
+The proof now types a reference by its loan chain, as the reborrow invariant entry above
+describes, and the whole proof builds again with no `sorry` and only Lean's three standard
+axioms. The fragment is unchanged at 40 of 60 function bodies: no checker rule,
+`Semantics.lean`, `Fragment.lean` or theorem statement changed. `Inv` gains `RefInv`, and
+the call boundary carries `Unpinned` both ways. `CallPre.unp` holds for the arguments, with
+the caller's live locals folded into the stack. `CallPost` (and the callee's `RetPost`)
+holds for the result after the callee's storage is freed. Freeing storage keeps a value
+unpinned because it changes no loan and no cell's contents, only liveness. A builtin
+result holds no loan at all, so it is trivially unpinned. A token step now records that no
+cell gains a reference (`TokStep.refs`). That needed `TokStep.newAlloc` to take the number
+of uninitialized cells instead of arbitrary cells, which is the only way it is used.
+Reborrows through a dereference are the next step and are what move the fragment.
+
+## Reborrows through a dereference in the loan checker's proof (2026-12-11)
+
+The proven fragment now admits a borrow of a place behind a reference a local holds
+(`x := &*r`, `x := &mut *r.f`): `rvOK` no longer requires `!p.deref`. That brings the
+fragment from 40 to 47 of the corpus's 60 function bodies. No checker rule and no
+semantics changed. The proof builds with no `sorry` and only Lean's three standard axioms.
+
+- **The new loan is a child.** `borrowPlace` takes the loan with the holder's loan `l0` as
+  parent. The access through `l0` has ended every valid loan that overlaps the target and
+  conflicts with the new one, unless it is on `l0`'s chain (`revoke_conf`). That is what
+  `LoanTree.newLoan` needs, so the memory facts hold with no "every overlapping loan is
+  shared" premise (`MemOK.newLoan_child`). The new loan is not a root, so `targets` and the
+  suspended frames' `loansNew` say nothing about it (`Frozen.newLoan_child`).
+  `newLoan_keep`, `keepFor_newLoan`, `noEdge_newLoan` and `unpinned_newLoan` now take any
+  parent older than the new loan.
+- **The new reference's chain** is the new loan over `l0`'s chain. `l0`'s chain is in force
+  for the holder's set for the reference's lifetime, and the checker puts that set into
+  the new reference's set. The new loan is covered by the holder's top witness: the target
+  is the holder's target or a field of it (`SubAt.deref`), and a `&mut` reborrow goes
+  through a `&mut` holder, which the checker's existing refusal of `&mut *r` for a shared
+  `r` gives (now part of `checkAssign_borrow`). When `l0` is `&mut`, the only cell holding
+  it is the holder (`RefInv`), and the reborrow site is the pin there.
+- **The holder read spares every chain.** The checker checks the access against the
+  locals live after the assignment, which need not include the holder (`r = &mut *r`, or a
+  holder that dies here). The proof no longer needs it to: the owner's read of the cell
+  holding a reference cannot end a loan of any chain (`keep_holder_self`), because a
+  borrow site's place has a pointee type, whose fields are numbers, while the holder's
+  place has a reference type (`site_not_holder`). A symbolic witness is on a caller's
+  storage, off this frame's cells.
+- **Returning a reborrow** needed nothing new. The return check already lets a loan of a
+  holder site leave (`retLoanOK`), and `RetPost` types the result with the callee's sites
+  filtered to witnesses (`canWit`): a reborrow site witnesses nothing and its pins are on
+  freed storage.
+
+Still outside: references to references (pointees with lifetime arguments) and the token
+operations that create a loan (`borrow`, `borrow_mut`, `init`, `take`).
+
+## Token intervals and heap cells in the loan checker's proof (2026-12-11)
+
+The token invariant of the loan checker's proof (`witchyc/borrowck`) now says what the
+token operations that create a loan (`borrow`, `borrow_mut`, `init`, `take`) will need.
+No checker rule, semantics or fragment changed: still 47 of 60 corpus bodies. The proof
+builds with no `sorry` and only Lean's three standard axioms.
+
+- **`TokInv` is `TokBase` plus two fields.** The old five fields are `TokBase`, which the
+  single-token steps (`killTok`, `newTok`, `freeAlloc`, `newAlloc`) still preserve one at a
+  time. The new fields do not hold between those steps (killing the `AllocationToken`
+  before the range in `from_parts` breaks them), so each token operation proves them for
+  its result as a whole.
+- **`Ivl`: the parts' intervals.** Every live `PointsTo` or `PointsToRange` has
+  `lo ≤ hi`; two on one allocation are disjoint or one is empty; a nonempty one has the
+  allocation's live `AllocationToken` with `hi` at or above its own. Empty ranges are
+  allowed to overlap anything, because splitting at zero gives two that both start at
+  zero. Each operation is proved through `Room tk aid lo hi` (cells free of every live part
+  and inside the `AllocationToken` when nonempty): a consumed part leaves room for its
+  cells (`TokInv.room`), room is closed under sub-intervals and under joining adjacent
+  room, and a new part in room keeps `Ivl` (`Ivl.newPart'`). `from_parts` and `release`
+  use `only_whole_range` (with the `AllocationToken` and a range covering it all, no other
+  part is nonempty), and `free` and `into_parts` use `noPart_owner`.
+- **`HeapCells`: the heap holds numbers.** A live allocation that is not frame storage
+  holds only numbers and uninitialized cells. `take` returns such a cell as an `int`, and
+  `borrow` reads one, so this is what types them. Frame storage that is freed stops
+  being live, so the field survives returns and `end`.
+- **The loan side is designed, not built.** The loan that `borrow` takes is on the heap
+  cell with the token cell's loan as parent: the first edge whose child is not inside its
+  parent. The plan (in the session notes) generalises "root" to "anchor" (a root or such a
+  heap edge), keeps every parent of a heap edge on a chain of ordinary edges, so a chain
+  has at most one heap edge, and types a heap anchor from the token in its parent's cell.
+
+## Heap edges in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) takes the first two steps towards `borrow`,
+`borrow_mut`, `init` and `take`. No checker rule or semantics changed and no rule was
+found unsound; the fragment still covers 47 of 60 corpus bodies, because those four
+operations are still outside it. The proof builds with no `sorry` and only Lean's three
+standard axioms.
+
+- **`PointsTo` is a pointee.** `ptOK` admits `.base .pt`, so `&pt` and `&mut pt` (the
+  argument the four operations take) are in the fragment. A place of that type holds a
+  token (`PtVal` of `.base .pt` is a token). The checker already refuses copying a token
+  (`isCopy`) and writing a place whose type holds one (`hasTok`), and the proof now uses
+  both: `checkWrite_deref` returns the `hasTok` refusal, and the copy and write cases
+  conclude that their pointee is not `pt` (`ne_pt_of_copy`, `ne_pt_of_noTok`), so the
+  value moved is still a number.
+- **A heap edge in the loan forest.** `ParentOK` lets a child sit on another allocation
+  than its parent when the parent's chain has only edges that stay inside their parents
+  (`Pure`). So a chain crosses at most one heap edge. `chain_within'` gives, for a loan
+  on a chain, either containment or the heap edge between them; `chain_within` keeps the
+  old statement for a pure chain; `chain_anchor` finds the lowest anchor (a root or a
+  heap edge's child). `revokes_via_edge` keeps its statement: an access inside the
+  parent's target cannot reach a loan below a heap edge, because the two are on
+  different allocations. The owner's access spares a valid chain when it spares every
+  anchor (`spared_of_root` over `Anchor`).
+- **Scaffolding, on purpose.** `LoanTree.inside` says that no edge is a heap edge yet;
+  `LoanTree.pure` derives `Pure` from it for the two places that still locate a target
+  through the root (`ref_target`, the write through a reference). The next step deletes
+  the field and types a heap anchor: the build then fails exactly where a heap edge must
+  be handled.
+
+## Typing heap references in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) takes the third step towards `borrow`,
+`borrow_mut`, `init` and `take`. No checker rule or semantics changed and no rule was
+found unsound; the fragment still covers 47 of 60 corpus bodies. The proof builds with
+no `sorry` and only Lean's three standard axioms.
+
+- **The scaffolding is gone.** `LoanTree.inside` and `LoanTree.pure` are deleted; every
+  place that located a target through a root now also handles an anchor that is a heap
+  edge's child.
+- **A loan below a heap edge needs no borrow site.** `ElOK`'s cover is `CovW ∨ ¬ Pure`.
+  The planned separate predicate for heap edges was dropped: a reborrow below a heap
+  edge is also below it, and `¬ Pure` says exactly that.
+- **A heap top.** A reference's top is `TopWit ∨ HeapTop`: a number on the heap, at a
+  whole cell, reached through an impure chain. `ref_target` gains that case, and the
+  write through a reference splits on it (`TokInv.setCell_heap`, `HeapInv.write_int`).
+- **Two invariants.** `HeapAid` (in `MemOK`): a heap edge's child is not on the frames'
+  allocations, so frame accesses spare it. `HeapInv` (in `Inv`): a valid heap edge's
+  parent, while live, holds a live `PointsTo` whose interval's first cell is the child's
+  address, and that cell holds a number. `Ivl.pt` (a `PointsTo` is nonempty) supports
+  it. Every step, call and return keeps both.
+
+## The heap operations in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) now covers `borrow`, `borrow_mut`, `init`
+and `take`, so every token operation is in the fragment. No checker rule or semantics
+changed and no rule was found unsound; the fragment covers 52 of 60 corpus bodies (the
+eight left take references to references). The proof builds with no `sorry` and only
+Lean's three standard axioms.
+
+- **Why the invariant grew.** The second access of each operation (to the heap cell,
+  through the reference's loan `l0`) could, as far as the loan forest alone says, end a
+  valid loan on that cell whose heap edge leaves a `&mut` loan strictly above `l0` on the
+  token's cell: a shared `borrow` through a reborrow of the token after a `borrow_mut`
+  took its edge. Nothing physical excluded it, so two facts now do. `LoanTree.heap`: a
+  `&mut` loan with a valid heap edge below it (`HeapKid`) has no other valid descendant
+  on its own target; `borrow_mut`'s first access ended them. `RefInv.heap`: a held `&mut`
+  loan has no heap edge below it, because `borrow_mut` consumes the reference it takes
+  its edge through (values in flight carry the same fact in `Unpinned.heap`).
+- **Tokens in frames are alive.** `HomeOK` now says that a token in a frame's cell is
+  alive, so an operation reading the token through a reference never meets a dead token.
+  Killing a token requires that no frame cell holds it, which the operations that kill
+  tokens already had (the token is in flight).
+- **One access lemma for all four.** `Inv.heapop` keeps the invariant across both
+  accesses; `heap_access` adds the use of the reference (`permCell`). `init` and `take`
+  then write a heap cell that no valid heap edge names: the second access ended every one
+  off `l0`'s chain, and `l0`'s chain is pure and on the token's frame cell
+  (`heap_cell_free`). `borrow` and `borrow_mut` take a heap edge from `l0`; the result's
+  chain is the new loan, covered by being impure, over `l0`'s chain, whose cover moves
+  from the argument's loan set into the result's instantiation (`contrib_sub_baseSet`,
+  `baseSet_sub_inst`).
+- **`builtinOK` is gone.** With every operation covered, the fragment test no longer
+  names token operations. The proof splits the operations that do not reach a heap cell
+  (`tokOp`) from the four that do.
+
+## References to references in the loan checker: two rules and a plan (2026-12-11)
+
+Starting the last step of the loan checker's proof (`witchyc/borrowck`), pointees that hold
+references, two checker rules changed. The proof itself is unchanged and still covers the
+fragment without references to references (52 of the corpus's 62 bodies); it builds with no
+`sorry` and only Lean's three standard axioms.
+
+- **A borrow may not reach a loan on its own place.** `s.f = &s.g` followed by
+  `r = &mut s`, with `s` not used again, was accepted: the only live holder of the loan on
+  `s.g` was `r`, through its pointee's set, and the access check skips the local being
+  assigned. A write to `(*r).g` then ended the loan and `*(*r).f` used it (a run reached
+  `revoked`). A borrow now refuses when a loan in the borrowed place's sets for the
+  pointee's lifetimes conflicts with the borrow itself. Rust refuses the same program,
+  since the loan's lifetime appears in `r`'s type. Corpus case `reach_self`; the shared
+  version, `reach_self_shared`, stays accepted.
+- **Equal sets at invariant positions of a write through `&mut`.** A write through `&mut`
+  checked only that the value's sets are subsets of the place's. At a position invariant
+  in the written place's type (a stored `&mut`'s pointee) it now needs equal sets, as a
+  field write already did and as Rust's subtyping does. No program was found that the
+  old rule accepted and this one refuses: the sets the checker keeps at invariant slots
+  are exact, and a stored `&mut`'s own site must already be in the place's set, which
+  blocks re-taking it. The proof needs the equality all the same: after storing `w`
+  through `h` into `z`, `z`'s set for `w`'s pointee must be no larger than what `w`'s
+  target records, and only equality carries that through `h`.
+- **The plan for the proof** (recorded in the session notes): compare pointees up to
+  erasure in witnesses; type the targets of a live holder's references deeply (everything
+  reachable through them, under the holder's own sets, since a pointee's lifetimes are
+  already in the holder's lifetime space); and keep, for each live holder's `&mut` to a
+  live local, the holder's pointee sets included in the local's (equal at the local's
+  invariant slots), across frames through the callers' meanings of symbolic loans. The
+  join rule, the field-write rule and the call rule are exactly what keeps that equality.
+
+## Records holding references behind references in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) now covers references to records and sums
+whose fields are references, with any lifetime arguments: borrowing such a place, reborrowing
+through a reference to it, and copying or writing its number fields through the reference.
+58 of the corpus's 63 bodies are in the fragment, up from 52 of 62. It builds with no `sorry`
+and only Lean's three standard axioms.
+
+- **Contents behind a reference are typed by their owner only.** A target's value is
+  described by its shape (`PtVal`: numbers where the fields are numbers, references where
+  they are references), and a holder's witness compares pointees up to lifetimes
+  (`SubAt`, `TopLoc`): a site's pointee is in its root's lifetimes, a reference's in its
+  holder's. So the fragment still keeps out a copy or a write, through a reference, of a
+  place whose type holds a reference (`flatOK`). Those need the deep typing and the
+  inclusion of a holder's pointee sets in the owner's from the plan of the previous entry;
+  the five corpus bodies left out (`put`, `put_other`, `join_two`, `reach_self`,
+  `reach_self_shared`) are exactly those.
+- **A reborrow checks its holder's own loans.** `&*s.f` reads `s.f`. The access check covers
+  the locals live afterwards; the proof needs the read to spare `s`'s own chains as well,
+  which before followed from no loan ever lying on a cell that holds a reference. A
+  reborrow now also refuses when a loan in `s`'s own sets on a place of a local (not behind
+  a reference) conflicts with a read of `s.f`. No program was found that it refuses: such
+  a loan would have to be stored into `s` past the write check, which counts the stored
+  value's holders as live. Loans behind the reference are left out of the check, so a
+  record that stores a reborrow through one of its fields and reborrows through that field
+  again stays accepted (`reborrow_own`).
+
+## Invariant result positions in the loan checker (2026-12-11)
+
+The loan checker's model (`witchyc/borrowck`) let a returned value carry, at each result
+position, any lifetime the position's lifetime allowed: the lifetime itself or one that
+outlives it. At a position behind `&mut` (invariant) that is unsound. With
+`widen<'r, 'c: 'b, 'b>(x: &'r mut Slot<'c>, y: &'b i32) -> &'r mut Slot<'b>` returning `x`, a
+caller can write a borrow of `b` through the result into a slot whose own set records only
+the caller's `'c` loans, then overwrite `b` while the slot still reads it. Rust refuses
+`widen`, since `&mut T` is invariant in `T`.
+
+- **Decision:** at an invariant result position with lifetime `'a`, a return requires the
+  returned set to contain `'a` and to hold nothing else but loans taken through a reference
+  a local held. The proof needs the first half as well: what the caller instantiates `'a`
+  with must equal, not only include, what the returned position borrows.
+- **Also:** after a match binder is written, the matched value's remaining sets drop the
+  loans taken through the binder's old value, as every holder's sets already did.
+- **Evidence:** `return-widen.core` (the probe refused at `widen`, and the same caller
+  refused at the call when the signature has one lifetime). No other corpus verdict changed.
+- **Proof:** `CallPre` now carries the suspended frames' `InvW` and each argument's `ValW` at
+  the callee's own loans, and `CallPost` and a return hand them back for the result. The
+  proven fragment also requires a lifetime behind `&mut` in a result to be behind `&mut` in
+  some parameter (`sigOK`): the caller then instantiates it with exactly the `&mut`
+  argument's set, which is what a returned `&mut` may be written through. No accepted corpus
+  body is left out by it; `widen` is. 59 of the corpus's 66 bodies are in the fragment.
+
+## Writing references through `&mut` in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) left out every write, through a
+reference, of a place whose type holds a reference (`flatOK`). `put` in `invariance.core`,
+which stores a shared reference into a `Slot` through a `&mut Slot`, was outside it.
+
+- **Decision:** the proof covers a write through a `&mut` of a value whose loans are all
+  shared: a place of a copyable type, or of a type without references. The value is typed
+  in the holder's sets by the write check's inclusion rule, and moved into the target
+  local's sets by the holder's `ValW` (the `&mut` inclusion invariant). Writing a `&mut`
+  through a `&mut` stays outside the fragment (`wrOK`): the moved loan would gain a holder
+  in another frame's storage.
+- **Evidence:** `put`, `put_other`, `join_two` (`invariance.core`) and `attack`
+  (`return-widen.core`) are now in the fragment: 63 of the corpus's 66 bodies. No checker
+  rule changed and no verdict changed.
+- **Proof:** a write may now add a holder of a shared loan (`OnlyAt` admits new `RefAt`s of
+  shared loans; a value's typing depends only on the holders of `&mut` loans). The
+  remaining fragment conditions are `flatOK` for copies, `wrOK`, and `sigOK`.
+
+## Results behind `&mut` in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) required a lifetime behind `&mut`
+in a result to be behind `&mut` in some parameter (`sigOK`), so that the caller instantiated
+it with exactly the `&mut` argument's set. `widen` (`return-widen.core`), whose body the
+checker refuses, was outside the fragment because of its signature.
+
+- **Decision:** the proof drops the condition instead of turning it into a checker rule. The
+  Witchy compiler accepts signatures it would refuse (`mutual` in the ownership fixture
+  `lifetimes/invariant-result-equal.wy`, which the compiler builds, returns `&'r mut Slot1<&'b U64>` from a parameter
+  `&'r mut Slot1<&'c U64>` with `'b: 'c, 'c: 'b`), and Rust accepts such signatures too, so
+  it is not a language restriction. A callee's loan `'i` now stands for everything the caller
+  instantiates `'i` with, not only its own arguments' contributions, so a returned `&mut`
+  position is typed by the caller's set for it whatever the parameters hold.
+- **Also:** the fragment now requires every outlives bound to name a lifetime parameter. It
+  is well-formedness of the same kind as the types' (the parser already refuses an unknown
+  lifetime), and it makes `'a: 'b` transitive as the checker computes it (`upClosure`
+  iterates a fixed number of rounds).
+- **Evidence:** `widen` is now in the fragment: 64 of the corpus's 66 bodies. No checker rule
+  changed and no verdict changed. The remaining fragment conditions are `flatOK` for copies
+  and `wrOK`.
+
+## References read through references in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) refused, as a fragment condition,
+any copy through a reference of a place whose type holds a reference (`flatOK`): what lies
+behind a reference was typed only by its owner. `reach_self` and `reach_self_shared`
+(`self-borrow.core`), which copy a `&int` through a reference, were outside the fragment.
+
+- **Decision:** the invariant now types what a holder's references point at in the holder's
+  own sets, one level deep ((A), `TgtOK`), and relates each `&mut` to a record or sum with
+  the live `&mut` holders above it on its loan chain ((B), `InvB`), so a write through the
+  lower one keeps the upper one's (A). `flatOK` becomes: a place copied through a reference
+  holds only references to places holding no reference (`Ty.refsFlat`). One level suffices
+  for the corpus; (A) at every depth would need reachability through targets for recursive
+  records and is not attempted.
+- **Rejected:** tying (A) to the target local's abstract sets. A join can grow a target's
+  covariant slot on one path while the holder's invariant slot stays put (accepted
+  `join_cov`), so the target-centric form is not preserved at joins. The holder-centric form
+  only needs the holder's sets, which joins only grow. Tightening `wrOK` to "no reference is
+  written through a reference" instead of building (B) would have dropped four bodies
+  (`put`, `put_other`, `join_two`, `attack`).
+- **Evidence:** all 66 of the corpus's bodies are in the fragment. No checker rule changed
+  and no verdict changed. `CallPre` gains the suspended frames' `InvB` and each argument's
+  `ValB` (`b`, `vb`); `soundness_run` discharges them for number arguments. The remaining
+  fragment conditions are `flatOK` for deep copies and `wrOK`.
+
+## The loan checker's proof assumes only the checker's verdict and the pointee kinds (2026-12-11)
+
+The soundness theorem of the loan checker's model (`witchyc/borrowck`) took a fragment
+condition (`inFragment`) beside the checker's verdict. Most of it was well-formedness a
+lowering always produces; two parts (`flatOK`, `wrOK`) were shapes outside the proof.
+
+- **Decision:** the checker checks well-formedness before the forward pass (`fnWF`,
+  `checkProgram`): declared records, lifetime variables of the declaration, outlives bounds
+  on parameters, parameters as the first locals, existing locals, distinct borrow sites, and
+  the token operations' records first. It refuses a copy through a reference of a place
+  holding a reference to a value that holds a reference (`flatOK`), and a write through a
+  reference of a place whose type holds a `&mut` (`wrOK`). The theorem's hypothesis is
+  `checkProgram P = .ok ()` and `inFragment P`, which now only restricts pointee kinds: a
+  reference points at a number, a `PointsTo`, or a record or sum of numbers and references.
+- **Evidence for the two refusals:** the Witchy compiler refuses every program that has
+  them. A copy that breaks `flatOK` needs a record field holding a reference to a value
+  that holds a reference; `witchyc` refuses `Slot1<&'b Holder<'b>>` and
+  `type Outer<'a>: h: &'a Holder<'a>` with W0403 (`a reference points at a storable value,
+  not at a value that holds a reference: a record field cannot hold a reference to a
+  view`). A write that breaks `wrOK` writes a value holding a `&mut` through a reference to
+  a value that holds it; `witchyc` refuses `(*s).r = y` and `*s = MH(y)` with
+  `type MH<'z>: r: &'z mut U64` (W0401, `through a \`&mut\` to a value that holds a
+  reference, only its fields that hold none are changed`), and a `&mut` in a generic
+  container with W0403. Rust accepts both shapes; the compiler is stricter, so the model
+  follows it.
+- **Rejected:** proving `flatOK` and `wrOK` away. (A) at every depth needs reachability
+  through targets for recursive records, and a `&mut` stored through a `&mut` gains a holder
+  in another frame's local; neither is needed for a program the compiler accepts.
+  Refusing the pointee kinds outside `ptOK` was rejected too: the compiler forms
+  `&Vec<U64>`, so that stays a fragment condition until the proof types addresses and
+  whole-allocation tokens behind references.
+- **Corpus:** no verdict changed; `tests/well-formed.core` adds one refusal of each.
+
+## Equal lifetimes at invariant result positions in the loan checker (2026-12-11)
+
+The return rule required a position behind `&mut` in the result with lifetime `'a` to
+borrow exactly `'a`. `mutual` returns `&'r mut Slot1<&'c U64>` as `&'r mut Slot1<&'b U64>`
+with `'b: 'c` and `'c: 'b`; Rust and `witchyc` accept it, the model refused it.
+
+- **Decision:** at such a position the returned set may hold, instead of `'a`, any lifetime
+  equal to it (each outlives the other, by `upClosure`), and nothing else of the caller's
+  (`sameLt`, `retInvOK`). The proof gives the meanings of the lifetime parameters the
+  outlives bounds (`ExtOutl`, in `CallPre` and the running invariant): a call's meanings
+  satisfy them because `instOK` puts every outliving lifetime's set inside the outlived
+  one's (`inst_sub_inst`). Equal lifetimes then have equal meanings, so the returned
+  `&mut` leaves witness exactly the result lifetime's own loan (`ret_W`, `ret_B`).
+- **Evidence:** `mutual.core` (accepted, with a caller that writes through the result and
+  one that writes another loan through it, refused at the write); `witchyc` builds and runs
+  the Witchy translation. `one_way`, with only `'c: 'b`, stays refused, as `widen` in
+  `return-widen.core`.
+
+## The loan checker's proof assumes only the checker's verdict (2026-12-11)
+
+The soundness theorem of the loan checker's model (`witchyc/borrowck`) still took
+`inFragment P`, which kept references to addresses, `PointsToRange`, `AllocationToken` and
+`Allocation`, and to records holding them, outside the proof. The compiler forms such
+references (`&Vec<U64>`).
+
+- **Decision:** the fragment condition and `Fragment.lean` are deleted. The theorem is
+  `soundness (P) (hcheck : checkProgram P = .ok ())`. The shape of a value behind a
+  reference (`PtVal`, `BShape`) covers every base type: a number, an address, or some token.
+  The witnesses (`Wit`, `SiteWit`) and the memory invariant no longer carry `ptOK`.
+- **Decision:** a record behind a reference is typed by `TgtVal`, not by the full value
+  typing: every field is typed for its type, except that a field holding a token is only
+  some token, of no known kind and not known to be alive. Reason: the checker never copies
+  a token out through a reference nor writes one through it (`isCopy`, `hasTok`), so a
+  token's kind is never read there; a token reborrowed through a reference is checked by
+  the token operation that uses it, and a mismatch only makes a run stuck, never bad.
+  Tracking the kinds would need the token table inside (A) and every token step to keep it.
+- **Decision:** a copy or write through a reference is typed by `hasTok`, not by the field
+  being a number. A number or an address written through a `&mut` replaces a value of the
+  same kind (`NumLV`).
+- **Rejected:** keeping `inFragment` until the token kinds behind references are tracked.
+  No checker rule depends on them, so nothing would be gained.
+- **Corpus:** no verdict changed. `tests/vec-ref.core` adds a `Vec` record (an address, a
+  `PointsToRange`, an `AllocationToken`, a length) used through shared and `&mut`
+  references: read, written, reborrowed and passed to calls, and refusals for copying a
+  token out, writing a token in, writing through a shared reference, giving the tokens back
+  while a reference is used, and using the vector while a `&mut` from it is used.

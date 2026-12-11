@@ -1,0 +1,9 @@
+; The written value is evaluated before the write goes through `r`: reading the target
+; first ends r's loan. Refused.
+(fn write_reads_target (params) (result int)
+  (locals (x int) (r (&mut a int)))
+  (body
+    (let x 1)
+    (let r (&mut x))
+    (<- (* r) (copy x))
+    (return (copy x))))

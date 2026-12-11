@@ -1,0 +1,64 @@
+; Overwriting a local with a value that borrows one of its fields ends that loan. Refused.
+(struct W2 (lt a) (f (& a int)) (g int))
+(fn self_loan (params) (result int)
+  (locals (y int) (x (W2 b)) (r (& c int)) (s (& d int)) (v int))
+  (body
+    (let y 0)
+    (let r (& y))
+    (let x (con W2 (copy r) 1))
+    (let r (& (. x g)))
+    (<- (. x f) (copy r))
+    (let x (con W2 (copy (. x f)) 5))
+    (let s (copy (. x f)))
+    (let v (copy (* s)))
+    (return (copy v))))
+
+; A `&mut` to a record that holds a loan on one of its own fields: a write through the
+; reference ends that loan, and a read through it then follows it. Refused at the borrow.
+(fn reach_self (params) (result int)
+  (locals (a int) (ra (& l int)) (s (W2 m)) (t (& p int)) (r (&mut q (W2 o))) (y (& u int)) (z int))
+  (body
+    (let a 1)
+    (let ra (& a))
+    (let s (con W2 (copy ra) 5))
+    (let t (& (. s g)))
+    (<- (. s f) (copy t))
+    (let r (&mut s))
+    (<- (. (* r) g) 7)
+    (let y (copy (. (* r) f)))
+    (let z (copy (* y)))
+    (return (copy z))))
+
+; The same through a shared reference: reading is allowed.
+(fn reach_self_shared (params) (result int)
+  (locals (a int) (ra (& l int)) (s (W2 m)) (t (& p int)) (r (& q (W2 o))) (y (& u int)) (z int))
+  (body
+    (let a 1)
+    (let ra (& a))
+    (let s (con W2 (copy ra) 5))
+    (let t (& (. s g)))
+    (<- (. s f) (copy t))
+    (let r (& s))
+    (let y (copy (. (* r) f)))
+    (let z (copy (* y)))
+    (return (copy z))))
+
+; A record whose field holds a reborrow through its other field. Reborrowing through that
+; other field reads it; the record's own loan lies behind the reference, not on the field,
+; so the read ends nothing the record holds. Accepted.
+(struct W3 (lt a) (f (&mut a int)) (h (&mut a int)))
+
+(fn reborrow_own (params) (result int)
+  (locals (a int) (b int) (ra (&mut l int)) (rb (&mut k int)) (s (W3 m)) (t (&mut p int))
+          (y (&mut u int)) (z int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (&mut a))
+    (let rb (&mut b))
+    (let s (con W3 (move ra) (move rb)))
+    (let t (&mut (* (. s f))))
+    (<- (. s h) (move t))
+    (let y (&mut (* (. s f))))
+    (let z (copy (* y)))
+    (return (copy z))))

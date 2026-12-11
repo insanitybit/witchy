@@ -1,0 +1,73 @@
+; Flatten-shaped borrowing (LIFETIMES-DESIGN §5): an item of an iterator over a borrowed
+; container carries the container's lifetime, not the iterator's, so two items are held
+; at once and collected.
+(struct Vec (a0 int) (a1 int))
+(struct Iter (lt a) (v (& a Vec)) (at int))
+(type Item (lt a) (Some (& a int)) (None))
+(struct Two (lt a) (first (& a int)) (second (& a int)))
+
+; Rust's `Iterator::next`: the item's lifetime is the container's.
+(extern next (lt i a) (params (it (&mut i (Iter a)))) (result (Item a)))
+; A lending `next` (LIFETIMES-DESIGN 5.1): the item borrows the iterator.
+(extern lend (lt i a) (params (it (&mut i (Iter a)))) (result (Item i)))
+
+(fn two_items (lt a) (params (v (& a Vec))) (result (Two a))
+  (locals (it (Iter b)) (t1 (&mut c (Iter d))) (r1 (Item e)) (x (& f int))
+          (t2 (&mut g (Iter h))) (r2 (Item k)) (y (& l int)) (out (Two m)) (z (& n int)))
+  (body
+    (let it (con Iter (copy v) 0))
+    (let t1 (&mut it))
+    (let r1 (call next (move t1)))
+    (match r1
+      (Some (x)
+        (let t2 (&mut it))
+        (let r2 (call next (move t2)))
+        (match r2
+          (Some (y) (let out (con Two (copy x) (copy y))) (return (move out)))
+          (None () (let out (con Two (copy x) (copy x))) (return (move out)))))
+      (None ()
+        (let z (& (. (* v) a0)))
+        (let out (con Two (copy z) (copy z)))
+        (return (move out))))))
+
+; With the lending protocol the first item keeps the iterator lent: refused.
+(fn two_lent (params (v (& a Vec))) (lt a) (result int)
+  (locals (it (Iter b)) (t1 (&mut c (Iter d))) (r1 (Item e)) (x (& f int))
+          (t2 (&mut g (Iter h))) (r2 (Item k)) (y (& l int)) (s int))
+  (body
+    (let it (con Iter (copy v) 0))
+    (let t1 (&mut it))
+    (let r1 (call lend (move t1)))
+    (match r1
+      (Some (x)
+        (let t2 (&mut it))
+        (let r2 (call lend (move t2)))
+        (match r2
+          (Some (y) (let s (copy (* x))) (return (copy s)))
+          (None () (return 0))))
+      (None () (return 0)))))
+
+; Flatten: walk outer items (references to vectors) and inner items (references into
+; them); every inner item carries the outer item's lifetime.
+(type Outer (lt a) (More (& a Vec)) (Done))
+(extern next_vec (lt i a) (params (it (&mut i (Iter a)))) (result (Outer a)))
+(extern get (lt a) (params (v (& a Vec)) (i int)) (result (& a int)))
+
+(fn flatten_first_two (lt a) (params (v (& a Vec))) (result (Two a))
+  (locals (it (Iter b)) (t (&mut c (Iter d))) (o (Outer e)) (inner (& f Vec))
+          (x (& g int)) (y (& h int)) (out (Two k)))
+  (body
+    (let it (con Iter (copy v) 0))
+    (loop
+      (let t (&mut it))
+      (let o (call next_vec (move t)))
+      (match o
+        (More (inner)
+          (let x (call get (copy inner) 0))
+          (let y (call get (copy inner) 1))
+          (let out (con Two (copy x) (copy y)))
+          (return (move out)))
+        (Done () (break))))
+    (let x (& (. (* v) a0)))
+    (let out (con Two (copy x) (copy x)))
+    (return (move out))))

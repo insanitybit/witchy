@@ -1,0 +1,36 @@
+; NLL problem case #3 (OWNERSHIP-DESIGN §4): a borrow returned on one path, the place
+; changed on the other. Rust's NLL refuses it; backward liveness accepts it.
+(type Res (lt a) (Ok (&mut a int)) (Err int))
+(struct Vec (len int) (first int))
+(extern at_mut (lt a) (params (v (&mut a Vec)) (i int)) (result (Res a)))
+(extern push (lt a) (params (v (&mut a Vec)) (x int)) (result int))
+
+(fn first_or_fill (lt a) (params (v (&mut a Vec))) (result (Res a))
+  (locals (t1 (&mut b Vec)) (r (Res b)) (x (&mut c int)) (e int)
+          (t2 (&mut d Vec)) (u int) (t3 (&mut f Vec)) (out (Res g)))
+  (body
+    (let t1 (&mut (* v)))
+    (let r (call at_mut (move t1) 0))
+    (match r
+      (Ok (x) (let out (con Ok (move x))) (return (move out)))
+      (Err (e) (skip)))
+    (let t2 (&mut (* v)))
+    (let u (call push (move t2) 7))
+    (let t3 (&mut (* v)))
+    (let out (call at_mut (move t3) 0))
+    (return (move out))))
+
+; The same, but the borrow is still used after the place changes: refused.
+(fn first_then_fill (lt a) (params (v (&mut a Vec))) (result int)
+  (locals (t1 (&mut b Vec)) (r (Res b)) (x (&mut c int)) (e int)
+          (t2 (&mut d Vec)) (u int))
+  (body
+    (let t1 (&mut (* v)))
+    (let r (call at_mut (move t1) 0))
+    (match r
+      (Ok (x)
+        (let t2 (&mut (* v)))
+        (let u (call push (move t2) 7))
+        (<- (* x) 1)
+        (return 0))
+      (Err (e) (return 0)))))

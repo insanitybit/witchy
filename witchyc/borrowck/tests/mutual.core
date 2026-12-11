@@ -1,0 +1,46 @@
+; Lifetimes that outlive each other are one lifetime. `mutual` returns `x : &mut (Slot c)` as
+; `&mut (Slot b)` with `b: c` and `c: b`, which Rust and the Witchy compiler accept: a value the
+; caller writes through the result borrows `b`, which is `c`, so the place's set records it.
+; `one_way` has only `c: b` and is refused, as `widen` in return-widen.core. `use` calls
+; `mutual`, writes through the result and reads the place back. `attack` writes, through the
+; result, a borrow of `b`, which `s` does not record, then overwrites `b`: refused at the write.
+(struct Slot (lt a) (item (& a int)))
+
+(fn mutual (lt r b c) (outlives (b c) (c b)) (params (x (&mut r (Slot c)))) (result (&mut r (Slot b)))
+  (body
+    (return (move x))))
+
+(fn one_way (lt r b c) (outlives (c b)) (params (x (&mut r (Slot c)))) (result (&mut r (Slot b)))
+  (body
+    (return (move x))))
+
+(fn use (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o)))
+          (r (&mut q (Slot t))) (w int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let rb (& b))
+    (let s (con Slot (copy ra)))
+    (let rs (&mut s))
+    (let r (call mutual (move rs)))
+    (<- (. (* r) item) (copy ra))
+    (let w (copy (* (. s item))))
+    (return (copy w))))
+
+(fn attack (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o)))
+          (r (&mut q (Slot t))) (w int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let rb (& b))
+    (let s (con Slot (copy ra)))
+    (let rs (&mut s))
+    (let r (call mutual (move rs)))
+    (<- (. (* r) item) (copy rb))
+    (let b 5)
+    (let w (copy (* (. s item))))
+    (return (copy w))))

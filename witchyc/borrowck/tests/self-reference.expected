@@ -1,0 +1,2 @@
+mk: refused: cannot move out of `r` because it is borrowed: `*r.p` is borrowed (line 11) and the loan is held by `r`, which is used later
+mk2: refused: cannot borrow `*r.p` as mutable, or write it, because it is also borrowed as mutable: `*r.p` is borrowed (line 22) and the loan is held by `r`, which is used later

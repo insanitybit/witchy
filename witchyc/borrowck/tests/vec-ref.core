@@ -1,0 +1,141 @@
+; References to a record holding an address and whole-allocation tokens, the shape of
+; `&Vec<U64>`: `Vec` holds the allocation's address, its `PointsToRange` and its
+; `AllocationToken`. Shared and `&mut` references to it are formed, passed down, read through
+; (the length, the address) and written through (the length, the address); a field is
+; reborrowed through the reference, including the token field. Copying a token out through
+; the reference, writing one through it, writing through a shared reference, and giving the
+; tokens up while a reference is live are refused.
+(struct Vec (ptr raw) (buf range) (whole atok) (len int))
+
+(fn vec_len (lt a) (params (v (& a Vec))) (result int)
+  (body
+    (return (copy (. (* v) len)))))
+
+(fn vec_ptr (lt a) (params (v (& a Vec))) (result raw)
+  (locals (p raw))
+  (body
+    (let p (copy (. (* v) ptr)))
+    (return (copy p))))
+
+(fn set_len (lt a) (params (v (&mut a Vec)) (n int)) (result int)
+  (body
+    (<- (. (* v) len) (copy n))
+    (return 0)))
+
+(fn set_ptr (lt a) (params (v (&mut a Vec)) (p raw)) (result int)
+  (body
+    (<- (. (* v) ptr) (copy p))
+    (return 0)))
+
+(fn len_ref (lt a) (params (v (& a Vec))) (result (& a int))
+  (locals (r (& q int)))
+  (body
+    (let r (& (. (* v) len)))
+    (return (move r))))
+
+(fn buf_ref (lt a) (params (v (& a Vec))) (result (& a range))
+  (locals (r (& q range)))
+  (body
+    (let r (& (. (* v) buf)))
+    (return (move r))))
+
+(fn len_mut (lt a) (params (v (&mut a Vec))) (result (&mut a int))
+  (locals (r (&mut q int)))
+  (body
+    (let r (&mut (. (* v) len)))
+    (return (move r))))
+
+; Build a vector of capacity four, read and write it through shared and `&mut` references
+; and references to its fields, then give its tokens back.
+(fn use_vec (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (v Vec)
+          (s (& q Vec)) (m (&mut w Vec)) (l (& e int)) (lm (&mut f int)) (b (& g range))
+          (n int) (k int) (p raw) (u int)
+          (ptr2 raw) (buf2 range) (whole2 atok) (len2 int) (back alloc))
+  (body
+    (let a (call alloc 4))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let v (con Vec (copy raw) (move range) (move whole) 0))
+        (let m (&mut v))
+        (let u (call set_len (move m) 3))
+        (let m (&mut v))
+        (let u (call set_ptr (move m) (copy raw)))
+        (let m (&mut v))
+        (let lm (call len_mut (move m)))
+        (<- (* lm) 4)
+        (let s (& v))
+        (let n (call vec_len (copy s)))
+        (let p (call vec_ptr (copy s)))
+        (let l (call len_ref (copy s)))
+        (let b (call buf_ref (copy s)))
+        (let k (copy (* l)))
+        (let n (copy (. (* s) len)))
+        (match v
+          (Vec (ptr2 buf2 whole2 len2)
+            (let back (call from_parts (copy ptr2) (move whole2) (move buf2)))
+            (let u (call free (move back)))))))
+    (return (copy n))))
+
+; Copying the `AllocationToken` out through a shared reference: refused.
+(fn copy_token_out (lt a) (params (v (& a Vec))) (result atok)
+  (locals (t atok))
+  (body
+    (let t (copy (. (* v) whole)))
+    (return (move t))))
+
+; Writing a `PointsToRange` through a `&mut`: refused.
+(fn write_token_in (lt a) (params (v (&mut a Vec)) (r range)) (result int)
+  (body
+    (<- (. (* v) buf) (move r))
+    (return 0)))
+
+; Writing the length through a shared reference: refused.
+(fn write_through_shared (lt a) (params (v (& a Vec))) (result int)
+  (body
+    (<- (. (* v) len) 1)
+    (return 0)))
+
+; Giving the tokens back while a reference to a field of the vector is still used: refused.
+(fn free_while_borrowed (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (v Vec)
+          (s (& q Vec)) (l (& e int)) (n int) (u int)
+          (ptr2 raw) (buf2 range) (whole2 atok) (len2 int) (back alloc))
+  (body
+    (let a (call alloc 4))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let v (con Vec (copy raw) (move range) (move whole) 2))
+        (let s (& v))
+        (let l (call len_ref (copy s)))
+        (match v
+          (Vec (ptr2 buf2 whole2 len2)
+            (let back (call from_parts (copy ptr2) (move whole2) (move buf2)))
+            (let u (call free (move back)))))
+        (let n (copy (* l)))))
+    (return (copy n))))
+
+; Writing through the `&mut` a callee returned while a shared reference to the vector is
+; used: refused.
+(fn write_while_shared (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (v Vec)
+          (s (& q Vec)) (m (&mut w Vec)) (lm (&mut f int)) (n int) (u int)
+          (ptr2 raw) (buf2 range) (whole2 atok) (len2 int) (back alloc))
+  (body
+    (let a (call alloc 4))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let v (con Vec (copy raw) (move range) (move whole) 2))
+        (let m (&mut v))
+        (let lm (call len_mut (move m)))
+        (let s (& v))
+        (<- (* lm) 5)
+        (let n (call vec_len (copy s)))
+        (match v
+          (Vec (ptr2 buf2 whole2 len2)
+            (let back (call from_parts (copy ptr2) (move whole2) (move buf2)))
+            (let u (call free (move back)))))))
+    (return (copy n))))
