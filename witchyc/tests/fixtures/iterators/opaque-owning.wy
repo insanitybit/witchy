@@ -1,29 +1,37 @@
 import console
 
-type Countdown:
+type Resource:
     storage: Box<U64>
+
+impl Discard for Resource:
+    fn discard(self: Resource):
+        let Resource(storage) = self
+        let _ = memory.unbox(storage)
+
+type Countdown<T>:
+    owner: T
     current: U64
 
-impl Iterator for Countdown:
+impl<T: Any> Iterator for Countdown<T>:
     type Item = U64
 
-    fn next(self: &mut Countdown) -> Option<U64>:
+    fn next(self: &mut Countdown<T>) -> Option<U64>:
         if self.current == 0:
             return None
         self.current -= 1
         return Some(self.current)
 
-impl Discard for Countdown:
-    fn discard(self: Countdown):
-        let Countdown(storage, current) = self
-        let _ = memory.unbox(storage)
+impl<T: Any + Discard> Discard for Countdown<T>:
+    fn discard(self: Countdown<T>):
+        let Countdown(owner, current) = self
+        owner.discard()
 
-fn make(storage: Box<U64>) -> impl Iterator<Item = U64> + Discard:
-    return Countdown(storage, 3)
+fn make<T: Any + Discard>(owner: T) -> impl Iterator<Item = U64> + Discard:
+    return Countdown(owner, 3)
 
 fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:
     let storage: Box<U64> = memory.try_box(&allocator, 42)?
-    for item in make(storage):
+    for item in make(Resource(storage)):
         console.print_int(item)
         break
     return Ok(())

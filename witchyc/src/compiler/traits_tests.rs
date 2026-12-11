@@ -407,3 +407,48 @@ fn recursive_opaque_return_uses_the_hidden_type_of_its_base_case() {
     let logical = super::check::program(&super::parse(&reordered).unwrap()).unwrap();
     super::instances::prepare(logical).unwrap();
 }
+
+#[test]
+fn a_generic_owning_opaque_adapter_forwards_discard() {
+    let source = r#"
+type Resource:
+    data: Box<U64>
+
+impl Discard for Resource:
+    fn discard(self: Resource):
+        let Resource(data) = self
+        let _ = memory.unbox(data)
+
+type Adapter<T>:
+    owner: T
+    remaining: U64
+
+impl<T: Any> Iterator for Adapter<T>:
+    type Item = U64
+    fn next(self: &mut Adapter<T>) -> Option<U64>:
+        if self.remaining == 0:
+            return None
+        self.remaining -= 1
+        return Some(self.remaining)
+
+impl<T: Any + Discard> Discard for Adapter<T>:
+    fn discard(self: Adapter<T>):
+        let Adapter(owner, remaining) = self
+        owner.discard()
+
+fn adapt<T: Any + Discard>(owner: T) -> impl Iterator<Item = U64> + Discard:
+    return Adapter(owner, 3)
+
+fn first(resource: Resource) -> U64:
+    for item in adapt(resource):
+        return item
+    return 0
+
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let data: Box<U64> = memory.try_box(&allocator, 42)?
+    let _ = first(Resource(data))
+    return Ok(())
+"#;
+    let logical = super::check::program(&super::parse(source).unwrap()).unwrap();
+    super::instances::prepare(logical).unwrap();
+}
