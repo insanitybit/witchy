@@ -6849,3 +6849,54 @@ references (`&Vec<U64>`).
   references: read, written, reborrowed and passed to calls, and refusals for copying a
   token out, writing a token in, writing through a shared reference, giving the tokens back
   while a reference is used, and using the vector while a `&mut` from it is used.
+
+## The compiler's loan verdicts compared with the reference model (2026-12-11)
+
+OWNERSHIP-DESIGN §9 and §11 ask that the Lean model (`witchyc/borrowck`) and the compiler
+agree on every fixture and review probe from stage P3 on. Until now the model had its own
+corpus only.
+
+- **Decision:** `witchyc emit-core FILE` writes each function of the program's own files
+  (not the standard library's) in the model's core language, with the compiler's verdict,
+  or says why it is outside the model by one of a fixed list of reasons; it never writes an
+  approximate translation. It reads each body as the checker read it: `check_bodies`
+  records the body and the verdict only while `emit-core` runs (one thread-local test per
+  function otherwise), and with it on every function is checked, past the twenty a build
+  reports. `tools/core-compare.py` runs it and the model's checker on every program and
+  sorts each function into agreement, disagreement, outside (by reason) or not checked.
+  `t/test borrowck`, and `t/test` when Lean is installed, runs the model's tests and proof
+  check and the comparison on every fixture, failing on a disagreement that
+  `borrowck/compare-allowlist.txt` does not justify.
+- **Decision:** a type parameter in a generic body is a shared reference with a lifetime of
+  its own (`(& g0_0 int)`), as the compiler reads it; `&T`, a bound that ties lifetimes
+  (a function type, a trait with type arguments or a lifetime, a brand) and a container
+  whose type argument no field holds (`Vec<T>`) stay outside.
+- **Decision:** a compiler refusal that is not about loans (types, visibility, proofs,
+  sealed types, the disposal rules for a value with no name) is matched by its message and
+  counted outside, not as a disagreement; any other refusal is a loan refusal, so a new
+  kind shows up as a disagreement.
+- **Rejected:** translating constructs the core lacks (a record inside a record, a
+  reference to a reference, arrays, `for` loops, compiler memory operations) by a nearby
+  core form. A wrong translation would make agreement mean nothing; such functions are
+  counted outside instead.
+- **Findings:** on the fixtures, 6337 of 14492 functions are inside the model (43.7%); all
+  of them agree but nine, which the allowlist justifies. The model is stricter in two ways:
+  it keeps two places passed `&mut` at one invariant lifetime apart where the compiler joins
+  them (stage 5), and a reborrow `&(*p).x` through a shared parameter carries a loan on its
+  own site, so it cannot be written through `&mut` where Rust and the compiler take it at
+  `p`'s lifetime. The compiler is stricter by five rules each pinned by its own fixture. On
+  the review probes (60% inside) one more kind appears: a shared result covariant in a
+  lifetime the callee does not relate (`widen`, earlier entry), which the model refuses as
+  Rust does; the compiler's callers keep the argument's loans, and no probe or new witness
+  (a value read through the result, stored through `&mut`, or passed on) was accepted. No
+  compiler soundness hole was found. The other probe disagreements are the compiler being
+  stricter, by the rules above or by checking at a call what a callee may do with a type
+  argument (a `Task` made from a borrowing `K` by a trait method), which a per-function
+  model with the callee's signature does not see. Four emitter mistranslations were found
+  and fixed by the comparison: a slice of references (`&mut [&'c U64]`) was read as a slice
+  of numbers, since `carries` does not look into a slice; a `match`'s temporaries live until the `match` ends, but those of the
+  `match` a `?` or `let ... else` became end with its `let`; `let x = *call(..)`'s
+  temporaries end after the read; a call trait's `call` takes its result's elided lifetime
+  from its arguments without `self`.
+- **Cost:** none for a build: the hooks are a thread-local test per function. The
+  comparison takes about 40 s on the fixtures.

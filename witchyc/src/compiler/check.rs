@@ -12,6 +12,7 @@ mod loans;
 mod traits;
 mod loan_flow;
 mod lifetimes;
+pub(super) mod core_emit;
 use lifetimes::{Held, Lifetime, Nest, Reading};
 mod inference;
 mod contracts;

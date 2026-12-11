@@ -629,6 +629,13 @@ fn checked_bundle(source: &str, parts: &[files::Part]) -> Result<(logical_body::
     Ok((logical, main_parameters))
 }
 
+/// `witchyc emit-core FILE`: each function of the program's own files in the core language of
+/// the Lean reference model, with the compiler's loan verdict (check/core_emit.rs).
+pub fn emit_core_file(input: &std::path::Path) -> Result<String, String> {
+    let (source, parts) = files::read_bundle(input)?;
+    Ok(check::core_emit::emit(&source, &files::starts(&parts), &files::standard_files(&parts)))
+}
+
 pub fn inspect_file(input: &std::path::Path) -> Result<String, String> {
     let (source, parts) = files::read_bundle(input)?;
     wasm::inspect_modules(&source, &files::starts(&parts)).map_err(|e| files::render(&source, &parts, &e))

@@ -549,6 +549,8 @@ fn check_bodies(
             source_body = crate::compiler::using::mutable_patterns(source_body);
             source_body = crate::compiler::using::parameters(source_body, &taken, &f.result)?;
             checker.note_disposers(&source_body);
+            // `witchyc emit-core`: the body as the checker reads it (core_emit.rs).
+            if super::core_emit::recording() { super::core_emit::record_body(&f.name, &source_body); }
             let checked = checker.block(&source_body);
             // Fail closed: a caller that asked for a hint and went on without one must not decide
             // what the program means, or which refusal is shown, once the work has run out.
@@ -603,6 +605,7 @@ fn check_bodies(
             let (now, counted) = crate::compiler::loan_time::spent();
             crate::compiler::loan_time::function(&f.name, (now - loans, counted - spans), started.elapsed().as_nanos() as u64);
         }
+        if super::core_emit::recording() { super::core_emit::record_outcome(&f.name, &outcome); }
         if needs_contract.get() && f.name!="main" && f.ensures.is_empty() {
             required.insert(f.name.clone());
         }
@@ -616,7 +619,8 @@ fn check_bodies(
             if said {}
             else if first.is_none() { first = Some(e); }
             else { LATER.with(|later| later.borrow_mut().push(e)); }
-            if LATER.with(|later| later.borrow().len()) >= 20 { break; }
+            // `emit-core` takes every function's verdict, past the twenty a build reports.
+            if LATER.with(|later| later.borrow().len()) >= 20 && !super::core_emit::recording() { break; }
         }
     }
     *at = None;

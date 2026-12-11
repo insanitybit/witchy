@@ -8,7 +8,9 @@ language in an operational semantics over heap cells. The proof shows that a pro
 checker accepts never reaches a bad state of that semantics.
 
 The compiler does not use this project. It is the model that the compiler's checker is
-measured against.
+measured against: `witchyc emit-core` writes a program's functions in the core language,
+and `tools/core-compare.py` checks that both give each one the same verdict ("Comparing
+with the compiler" below).
 
 ## Layout
 
@@ -24,6 +26,7 @@ measured against.
 | `tests/*.core`, `tests/*.expected` | The corpus and the verdicts it should get |
 | `run-tests.sh` | Checks the corpus and runs it in the semantics |
 | `check-proof.sh` | Fails if the proof uses `sorry` or an axiom beyond Lean's standard three |
+| `compare-allowlist.txt` | The justified disagreements of `tools/core-compare.py` on the fixtures |
 
 ## The core
 
@@ -486,6 +489,97 @@ holds. A reborrow now also checks `s`'s own loans on places of locals against a 
 `s.f`, would have to be stored into `s` past the write check. Loans behind the reference
 are not checked, so `reborrow_own` (`self-borrow.core`), which stores a reborrow through
 `s.f` in `s.h` and reborrows through `s.f` again, stays accepted.
+
+## Comparing with the compiler
+
+`witchyc emit-core FILE` checks the program as a build does and writes, for each function
+of the program's own files (not the standard library's), one line with the compiler's
+verdict and either the core name of the function or why it is outside the model, then the
+core text of every function inside it:
+
+```
+;; function main core=main compiler=refused W0401 this value is lent: ...
+;; function put outside=function-type-bound (put) compiler=accepted
+(struct Slot (lt d0) (item (& d0 int)))
+(extern Vec.close<U64> (params (x0 Vec<U64>)) (result int))
+(fn main (params (console int)) (result int) (locals ...) (body ...))
+```
+
+The emitter (`src/compiler/check/core_emit.rs`) reads each body as the checker read it (the
+checker records it when `emit-core` runs, so a build pays nothing) and lowers it as far as
+the core can say it. Where it cannot, it writes nothing for that function and gives a fixed
+reason (`record field holding a record`, `reference to a reference`, `compiler operation`,
+`for loop`, ...): never an approximate translation. What it maps:
+
+- numbers, `Bool`, and a value holding no reference that the core does not see into (a
+  `Vec<U64>`, a console, an allocator) are `int`; a record or sum whose fields are numbers
+  or references is a `struct` or `type`, with one lifetime per declared lifetime and per
+  reference slot of each type argument;
+- a type parameter is a lifetime of its own (wasm-references.md, "Lifetimes"): in a generic
+  body its value is `(& gI_0 int)`, which the body moves, copies when it is `Copy`, stores
+  and passes on; a function with a bound that ties lifetimes (`F: fn(..)`, `U: From<T>`,
+  `Peek<Item = Holder<'z>>`, a brand) is outside;
+- every callee whose body is not emitted, and every instance of a generic one, is an
+  `extern` with the signature the compiler reads, elided lifetimes resolved by the same
+  rules; arithmetic, text literals, `print_int` and a slice's `len`, `s[i]`, `cell`, `part`
+  and `as_bytes` are externs that take numbers or lend from the slice;
+- each value with no name is a local of its own, ended where the checker ends it: at the
+  end of its statement, of the `match` it is matched by, or of the `let` a `?` or `let ...
+  else` became; `let x = *call(..)` ends its temporaries after the read;
+- a `&mut` local passed on is lent on (`(&mut (* r))`), as the compiler reborrows it.
+
+`tools/core-compare.py PATH...` runs `emit-core` on every `.wy` file under the paths, checks
+the core with `witchy-borrowck`, and puts each function in one category: `agree-accept`,
+`agree-refuse`, `compiler-accepts-model-refuses`, `compiler-refuses-model-accepts`,
+`outside: REASON`, `not-checked` (the compiler stopped before the body) or `emit-error` (the
+model could not read the core: an emitter bug). A refusal by the compiler that is not about
+loans (a type mismatch, a private item, a proof, a sealed type, the disposal rules for a
+value with no name) is `outside: compiler refusal not about loans (KIND)`, by its message;
+any other refusal counts as a loan refusal, so a new kind shows up as a disagreement.
+Disagreements and emit errors fail the run unless `compare-allowlist.txt` lists them with
+a reason; an entry that no longer happens fails it too.
+
+On the fixtures (2026-12-11): 3260 programs and 14492 functions of their own (the standard
+library's, which most import by path, are left out), of which 6337 are inside the model
+(43.7%): 6151 agree-accept, 177 agree-refuse, 9 allowed disagreements, no emit errors, and
+654 the compiler never reached (it stopped at an earlier refusal). The largest reasons
+outside are a record field holding a record (1736), a method the emitter does not resolve
+(922, mostly trait methods on a type parameter), a destructuring `let` of fields the core
+does not copy (627), callees without a signature (331), compiler operations (`memory.*`,
+324), brands (318), generic callees whose instance cannot be written (315), function type
+bounds (302) and arrays with their indexing (555). On the review probes of stages B1 to S2
+(2281 programs, 15736 functions) 9478 are inside (60.2%).
+
+The nine allowed disagreements on the fixtures are of three kinds:
+
+- The model is stricter where the compiler joins loans at one invariant lifetime: two
+  places passed `&mut` to one `'a` each take what the other borrows in the compiler
+  (`invariant-arguments-joined.wy` and its generic forms), and the model keeps each local's
+  loans apart and requires equal sets.
+- The model is stricter about a reborrow through a shared reference: every borrow carries a
+  loan on its own site, so `&(*p).x` is not "only what the place already borrows" when it
+  is written through `&mut` (`while-condition-loan-unnamed.refused.wy`'s `addp`, which the
+  compiler accepts and refuses `main` for). Passing `p` itself is accepted.
+- The compiler is stricter, by rules each pinned by its own fixture: no per-branch
+  liveness, a `&mut` local lending its view and the view's loans as one, the stage 3 join
+  rule for writes through `&mut`, a returned sum held to every variant, and no reassigned
+  references.
+
+The probes add one more kind, model stricter: a shared result position is covariant in the
+compiler and not checked in the callee (`fn widen<'r, 'b, 'c>(x: &'r Slot1<&'c U64>, y: &'b
+U64) -> &'r Slot1<&'b U64>` returning `x`, decisions.md 2026-12-11); the model refuses it as
+Rust does. The compiler's callers hold `x`'s loans, and no caller was found that the compiler
+accepts and that reads freed memory.
+
+### In CI
+
+`t/test borrowck` builds the compiler and this project, runs `run-tests.sh` and
+`check-proof.sh`, and compares every fixture with the allowlist; `t/test` with no suite runs
+it after the Rust suite when Lean is installed and says it skipped it otherwise. Lean
+4.36.0 comes from `WITCHY_LEAN_BIN` or from `witchyc/.tools/lean-4.36.0-PLATFORM/bin`, which
+`t/bootstrap --proofs` fills (`scripts/bootstrap-lean.sh`, checksums pinned). `t/test`
+itself never downloads anything. `lean-toolchain` names the same version for elan users.
+The comparison takes about 40 s on the fixtures.
 
 ## Build and run
 

@@ -14,6 +14,9 @@ thread_local! {
 pub(super) fn forget_guards() { GUARDS.with(|g| g.borrow_mut().clear()); }
 /// Whether the `match` of the value at this span is one a refutable `let` or a `?` became.
 pub(super) fn guarded(span: &std::ops::Range<usize>) -> bool { GUARDS.with(|g| g.borrow().contains(&(span.start, span.end))) }
+/// The spans `guarded` knows, for `witchyc emit-core`, which reads a function after the next
+/// one's check has forgotten them.
+pub(super) fn guards() -> Vec<(usize, usize)> { GUARDS.with(|g| g.borrow().iter().copied().collect()) }
 fn guard(value: &a::Expr) { GUARDS.with(|g| g.borrow_mut().insert((value.span.start, value.span.end))); }
 
 fn refuse(at: &a::Expr, message: &'static str) -> Diagnostic { Diagnostic::new("W0401", at.span.clone(), message) }
