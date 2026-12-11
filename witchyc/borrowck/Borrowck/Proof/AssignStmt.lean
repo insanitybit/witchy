@@ -14,6 +14,41 @@ theorem exec_assign (P : Program) (n : Nat) (fr : Frame) (m : Mem) (x : Nat) (rv
       (do let (m1, v) ← evalRv P n fr m rv; let m2 ← storeLocal fr m1 x v; .ok (fr, m2, .normal)) := by
   rw [exec]
 
+theorem loans_con_leaves (tag : Nat) (lvs : List LV) :
+    (Val.con tag lvs).loans = (lvs.map Val.lf).flatMap Val.loans := by
+  rw [loans_con]
+  induction lvs with
+  | nil => rfl
+  | cons lv lvs ih => simp only [List.filterMap_cons, List.map_cons, List.flatMap_cons, loans_lf, ih]; cases refOf lv <;> rfl
+
+theorem Unpinned.congr {stk live st m} {vs ws : List Val} (h : ws.flatMap Val.loans = vs.flatMap Val.loans)
+    (hu : Unpinned env stk fr live st m vs) : Unpinned env stk fr live st m ws := by
+  have hm : mutLoans m ws = mutLoans m vs := by simp only [mutLoans, h]
+  exact ⟨hm ▸ hu.nodup, hm ▸ hu.free, by rw [hm, h]; exact hu.self, hm ▸ hu.held, by rw [hm]; exact hu.outer⟩
+
+theorem noEdge_newLoan {m : Mem} (hm : MemOK env fr m) {k a} (C : Nat → Prop) :
+    NoEdge (Sem.newLoan m k a none).1 C m.nextL := by
+  intro l hl e he re hre hpe
+  simp only [newLoan_fst] at hre
+  by_cases he' : e = m.nextL
+  · subst he'; simp at hre; subst hre; simp at hpe
+  · rw [upd_other _ _ he'] at hre
+    obtain ⟨-, hpo⟩ := hm.loans.wf e re hre
+    obtain ⟨-, rp, hrp, -⟩ := hpo _ hpe
+    rw [hm.loans_fresh _ (Nat.le_refl _)] at hrp; cases hrp
+
+/-- A fresh loan is held nowhere and no chain goes through it. -/
+theorem unpinned_newLoan {stk live st m} (hm : MemOK env fr m) (hr : RefInv m) {k a} :
+    Unpinned env stk fr live st (Sem.newLoan m k a none).1 [.lf (.ref a m.nextL)] := by
+  have hsub : ∀ p ∈ mutLoans (Sem.newLoan m k a none).1 [.lf (.ref a m.nextL)], p = m.nextL := by
+    intro p hp; simp [mutLoans, Val.loans] at hp; exact hp.1
+  refine ⟨?_, fun p hp pos hra => ?_, fun p hp => by rw [hsub p hp]; exact noEdge_newLoan hm _,
+    fun p hp => by rw [hsub p hp]; exact noEdge_newLoan hm _,
+    fun F _ p hp => by rw [hsub p hp]; exact noEdge_newLoan hm _⟩
+  · exact List.Nodup.sublist List.filter_sublist (by simp [Val.loans])
+  · obtain ⟨r, h⟩ := hr.ex pos p hra
+    rw [hsub p hp, hm.loans_fresh _ (Nat.le_refl _)] at h; cases h
+
 theorem assign_use_sound {P n after st st' m x o} (henv : EnvOK env)
     (hI : Inv env ext stk (lunion (lerase after x) o.uses) st fr m) (hx : x < env.N) (hok : opOK env.N o = true)
     (hc : checkAssign env st after x (.use o) = .ok st') :
@@ -23,10 +58,10 @@ theorem assign_use_sound {P n after st st' m x o} (henv : EnvOK env)
   rw [exec_assign]
   simp only [evalRv]
   refine Safe.bind (evalOperand_sound hI (fun y hy => hy) (fun y hy => by simp [hy]) hok he) ?_
-  rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv⟩
+  rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -⟩
   have hv' := buildSlots_part hb (by simp) (tyOK_lts (henv x hx)) hv
   refine Safe.bind (storeLocal_sound hI1 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    hmv.2.1) ?_
+    hmv.2.1 hun) ?_
   rintro m2 ⟨hI2, -⟩
   exact ⟨rfl, rfl, hI2 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -62,9 +97,9 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
         rw [ptOK_erase hty.2 he2]; exact hty.2
   have hlive : ∀ y ∈ lerase after x, y ∈ lunion (lerase after x) [p.root] := by
     intro y hy; simp at hy ⊢; exact Or.inl hy
-  have hk := keep_owner (w := k == .mut) hm hpd hp (by cases k <;> simp) hacc
+  have hk := keep_owner (ext := ext) (w := k == .mut) hm hpd hp (by cases k <;> simp) hacc
   have hI1 := hI.access (m' := revoke m none (fr.addr p.root p.pf) (k == .mut)) hlive rfl rfl rfl
-    (deact_revoke _ _ _ _) hk rfl
+    (deact_revoke _ _ _ _) hk (frozen_owner hI.las hm hp p.pf _) rfl
   obtain ⟨v0, hal⟩ := local_alloc hm hp
   obtain ⟨v1, hv1, hv1ok⟩ := hI.held p.root hp (by simp) hinit
   rw [cellAt_local hal, Option.some.injEq] at hv1
@@ -95,8 +130,9 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
       (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k (fr.addr p.root p.pf) none).1 :=
     hI1.lift ⟨hm2, hI1.wf, fun y hy hyl hyi => by
       obtain ⟨u, hu, huok⟩ := hI1.held y hy hyl hyi
-      exact ⟨u, hu, ValOK_keep (keepFor_newLoan hI1.mem) (sitesIn_holder hyl) huok⟩⟩
-      (Frozen.newLoan hI1.las hI1.mem (local_mem hm hp p.pf)) (hI1.tok.congr rfl rfl rfl rfl)
+      exact ⟨u, hu, ValOK_keep hI1.mem.loans (keepFor_newLoan hI1.mem) (sitesIn_holder hyl) huok⟩⟩
+      (Frozen.newLoan hI1.las hI1.mem (local_mem hm hp p.pf)) (OuterFree.none _ _)
+      (hI1.tok.congr rfl rfl rfl rfl) (hI1.refs.congr (fun _ _ h => h) fun l r h => ⟨r, newLoan_keep hI1.mem h, rfl⟩)
   -- the value
   have hval : ValOK env fr ext (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k
       (fr.addr p.root p.pf) none).1
@@ -104,13 +140,24 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
       (borrowAV st (env.local p.root).nslots site k pt [] p.root).ty
       (.lf (.ref (fr.addr p.root p.pf)
         (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k (fr.addr p.root p.pf) none).2)) := by
-    refine ⟨_, rfl, fr.addr p.root p.pf, _, { kind := k, addr := fr.addr p.root p.pf, parent := none, active := true },
-      rfl, by simp [newLoan_fst, newLoan_snd], rfl, rfl, rfl, rfl, .site site, ?_, ?_⟩
-    · simp [borrowAV, AV.set, List.getD_eq_getElem?_getD, List.getElem?_append_right]
-    · exact ⟨{ place := p, kind := k }, pi, hsite, rfl, hpd, hp, hpi, hpt, hptok, rfl⟩
+    have hnew : (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k (fr.addr p.root p.pf) none).1.loans
+        (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k (fr.addr p.root p.pf) none).2 =
+        some { kind := k, addr := fr.addr p.root p.pf, parent := none, active := true } := by
+      simp [newLoan_fst, newLoan_snd]
+    have hmem : Loan.site site ∈ (borrowAV st (env.local p.root).nslots site k pt [] p.root).set
+        (.v (env.local p.root).nslots) := by
+      simp [borrowAV, AV.set, List.getD_eq_getElem?_getD, List.getElem?_append_right]
+    have hwit : Wit env fr ext (.site site) k (fr.addr p.root p.pf) pt :=
+      ⟨{ place := p, kind := k }, pi, hsite, rfl, hpd, hp, hpi, hpt, hptok, rfl⟩
+    refine ⟨_, rfl, fr.addr p.root p.pf, _, _, rfl, hnew, rfl, rfl, rfl, ?_,
+      .site site, k, _, pt, hmem, hwit, id, Or.inl ⟨rfl, rfl⟩⟩
+    intro d hd
+    rw [chainOf_root hnew rfl, List.mem_singleton] at hd; subst hd
+    exact ⟨_, hnew, rfl, ⟨.site site, k, _, pt, hmem, hwit, Within.refl _, id⟩,
+      fun p' _ h => by cases h⟩
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hval
   refine Safe.bind (storeLocal_sound hI2 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    Flight.nil) ?_
+    Flight.nil (by rw [newLoan_snd]; exact unpinned_newLoan hI1.mem hI1.refs)) ?_
   rintro m3 ⟨hI3, -⟩
   exact ⟨rfl, rfl, hI3 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -137,7 +184,7 @@ theorem assign_con_sound {P n after st st' m x tag os} (henv : EnvOK env)
   simp only [evalRv, bind_assoc]
   refine Safe.bind (evalOperands_sound hI (fun y hy => hy)
     (fun o ho y hy => by simp only [mem_lunion, mem_opsUses]; exact Or.inr ⟨o, ho, hy⟩) hok he) ?_
-  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv⟩
+  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, hun, -⟩
   obtain ⟨hvl, hvall⟩ := All2_iff.mp hvs
   have hvr' : vr ∈ d.variants := List.mem_of_getElem? hvr
   -- every field value is a leaf of the field's type
@@ -164,7 +211,7 @@ theorem assign_con_sound {P n after st st' m x tag os} (henv : EnvOK env)
   have hfl : Flight (allLa fr stk) m1 (Val.con tag lvs).toks := by
     rw [toks_con_leaves, ← mapM_asLeaf_eq hmap]; exact hmv.2.1
   refine Safe.bind (storeLocal_sound hI1 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hval
-    hfl) ?_
+    hfl (hun.congr (by simp [loans_con_leaves, ← mapM_asLeaf_eq hmap]))) ?_
   rintro m2 ⟨hI2, -⟩
   exact ⟨rfl, rfl, hI2 after (fun y hy hxy => by simp [hy, hxy])⟩
 

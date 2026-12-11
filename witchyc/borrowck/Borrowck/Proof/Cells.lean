@@ -92,24 +92,6 @@ theorem local_eq {env : Env} {x : Nat} {loc : Local} (h : env.locals[x]? = some 
   simp [Env.local, Env.locals] at h ⊢
   simp [h]
 
-theorem field_some {adts : List AdtDecl} {a : Nat} {args : List Lt} {i : Nat} {f : Leaf}
-    (h : (Ty.adt a args).field adts i = some f) :
-    ∃ d vr g, adts[a]? = some d ∧ d.variants = [vr] ∧ vr.fields[i]? = some g ∧ f = g.subst args := by
-  simp only [Ty.field, fieldLeaf, recordFields] at h
-  cases hd : adts[a]? with
-  | none => simp [hd] at h
-  | some d =>
-    obtain ⟨name, np, vs⟩ := d
-    match vs, h with
-    | [vr], h =>
-      simp only [hd] at h
-      cases hg : vr.fields[i]? with
-      | none => simp [hg] at h
-      | some g =>
-        simp [hg] at h
-        exact ⟨_, vr, g, rfl, rfl, hg, h.symm⟩
-    | [], h => simp [hd] at h
-    | _ :: _ :: _, h => simp [hd] at h
 
 theorem PtVal_of_ValOK {m S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee = some pt)
     (hok : ptOK env.adts pt = true) (hv : ValOK env fr ext m S t v) : PtVal env.adts pt v := by

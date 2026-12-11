@@ -115,20 +115,6 @@ theorem RefInv.setCell {m m' : Mem} {t : Addr} {v : Val} (h : RefInv m) (hs : se
       exact ⟨ea1.trans ea2.symm, ei1.trans ei2.symm, this⟩
 
 /-- A step that adds no holder and keeps every loan with its kind. -/
-theorem RefInv.congr {m m' : Mem} (h : RefInv m) (hc : ∀ pos l, RefAt m' pos l → RefAt m pos l)
-    (hl : ∀ l r, m.loans l = some r → ∃ r', m'.loans l = some r' ∧ r'.kind = r.kind) : RefInv m' where
-  ex := fun pos l hr => by
-    obtain ⟨r, hr0⟩ := h.ex pos l (hc pos l hr)
-    obtain ⟨r', h', -⟩ := hl l r hr0
-    exact ⟨r', h'⟩
-  uniq := by
-    intro pos pos' l h1 h2 hm
-    obtain ⟨r', hr', hk⟩ := hm
-    obtain ⟨r, hr0⟩ := h.ex pos l (hc pos l h1)
-    obtain ⟨r'', h'', hk'⟩ := hl l r hr0
-    rw [hr'] at h''; cases h''
-    exact h.uniq pos pos' l (hc _ _ h1) (hc _ _ h2) ⟨r, hr0, hk'.symm.trans hk⟩
-
 theorem RefAt_freeAlloc {m : Mem} {aid pos p} (h : RefAt (freeAlloc m aid) pos p) : RefAt m pos p := by
   obtain ⟨hl, a, hc⟩ := h
   by_cases he : pos.aid = aid

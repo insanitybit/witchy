@@ -5376,3 +5376,18 @@ must not be the parent of an edge in a chain some local or caller holds (`Unpinn
 storing it cannot leave a chain element unpinned. The checker already gives both: moving
 a holder conflicts with its deref sites, and the kill rule drops deref sites when the
 holder is overwritten. The analysis found no checker rule to change.
+
+## The loan checker's proof typed by loan chains (2026-12-11)
+
+The proof now types a reference by its loan chain, as the reborrow invariant entry above
+describes, and the whole proof builds again with no `sorry` and only Lean's three standard
+axioms. The fragment is unchanged at 40 of 60 function bodies: no checker rule,
+`Semantics.lean`, `Fragment.lean` or theorem statement changed. `Inv` gains `RefInv`, and
+the call boundary carries `Unpinned` both ways. `CallPre.unp` holds for the arguments, with
+the caller's live locals folded into the stack. `CallPost` (and the callee's `RetPost`)
+holds for the result after the callee's storage is freed. Freeing storage keeps a value
+unpinned because it changes no loan and no cell's contents, only liveness. A builtin
+result holds no loan at all, so it is trivially unpinned. A token step now records that no
+cell gains a reference (`TokStep.refs`). That needed `TokStep.newAlloc` to take the number
+of uninitialized cells instead of arbitrary cells, which is the only way it is used.
+Reborrows through a dereference are the next step and are what move the fragment.

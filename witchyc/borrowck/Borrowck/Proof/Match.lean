@@ -9,6 +9,81 @@ open Sem
 
 variable {env : Env} {fr : Frame} {ext : Ext}
 
+theorem Unpinned.anti {stk L L' st m vs} (h : Unpinned env stk fr L st m vs) (hl : ∀ y ∈ L', y ∈ L) :
+    Unpinned env stk fr L' st m vs :=
+  ⟨h.nodup, h.free, h.self, fun p hp => (h.held p hp).mono fun _ ⟨y, hy, r⟩ => ⟨y, hl y hy, r⟩, h.outer⟩
+
+theorem Unpinned.head {stk L st m v vs} (h : Unpinned env stk fr L st m (v :: vs)) :
+    Unpinned env stk fr L st m [v] := by
+  have hsub : ∀ p, p ∈ mutLoans m [v] → p ∈ mutLoans m (v :: vs) :=
+    fun p hp => mem_mutLoans_cons.mpr (Or.inl hp)
+  refine ⟨?_, fun p hp => h.free p (hsub p hp), fun p hp => (h.self p (hsub p hp)).mono ?_,
+    fun p hp => h.held p (hsub p hp), fun F hF p hp => h.outer F hF p (hsub p hp)⟩
+  · have hnd := h.nodup
+    simp only [mutLoans, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.filter_append] at hnd ⊢
+    exact (List.nodup_append.mp hnd).1
+  · intro l hl; simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_append] at hl ⊢
+    exact Or.inl hl
+
+/-- After a store of `v` into local `x`, the values still in flight beside it stay unpinned. -/
+theorem Unpinned.store {stk L L' st st' m m' x v vs} (hI : Inv env ext stk L st fr m)
+    (h : Unpinned env stk fr L st m (v :: vs)) (hsm : StoreMem fr x v m m') (hx : x < env.N)
+    (hL : ∀ y ∈ L', y < env.N → (getH st' y).init = .yes → y ≠ x → y ∈ L ∧ (getH st y).init = .yes) :
+    Unpinned env stk fr L' st' m' vs := by
+  obtain ⟨hd, hRA, hcell, hxc⟩ := hsm
+  have hm := hI.mem
+  have hml : mutLoans m' vs = mutLoans m vs := mutLoans_deact hd vs
+  have hsub : ∀ p, p ∈ mutLoans m vs → p ∈ mutLoans m (v :: vs) :=
+    fun p hp => mem_mutLoans_cons.mpr (Or.inr hp)
+  have hsubl : ∀ l ∈ vs.flatMap Val.loans, l ∈ (v :: vs).flatMap Val.loans := by
+    intro l hl; simp only [List.flatMap_cons, List.mem_append]; exact Or.inr hl
+  have hvl : ∀ l ∈ v.loans, l ∈ (v :: vs).flatMap Val.loans := by
+    intro l hl; simp only [List.flatMap_cons, List.mem_append]; exact Or.inl hl
+  have hnd := h.nodup
+  simp only [mutLoans, List.flatMap_cons, List.filter_append] at hnd
+  have hnv : ∀ p ∈ mutLoans m vs, p ∉ v.loans := by
+    intro p hp hpv
+    have hp1 : p ∈ v.loans.filter (isMutB m) := List.mem_filter.mpr ⟨hpv, (List.mem_filter.mp hp).2⟩
+    exact (List.nodup_append.mp hnd).2.2 p hp1 p hp rfl
+  have hxm := local_mem hm hx none
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [hml]; exact (List.nodup_append.mp hnd).2.1
+  · intro p hp pos hr
+    rw [hml] at hp
+    rcases hRA pos p hr with h1 | h1
+    · exact h.free p (hsub p hp) pos h1
+    · exact hnv p hp h1
+  · intro p hp
+    rw [hml] at hp
+    exact ((h.self p (hsub p hp)).mono fun l hl => hsubl l hl).deact hd
+  · intro p hp
+    rw [hml] at hp
+    refine NoEdge.deact (fun l hl => ?_) hd
+    obtain ⟨y, hyL, hy, hyi, w, hw, hlw⟩ := hl
+    by_cases hyx : y = x
+    · subst hyx
+      rw [hxc] at hw; cases hw
+      exact h.self p (hsub p hp) l (hvl l hlw)
+    · obtain ⟨hyL0, hyi0⟩ := hL y hyL hy hyi hyx
+      have hne : (fr.addr y none).aid ≠ (fr.addr x none).aid := by
+        have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
+        have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
+        rw [addr_aid hy', addr_aid hx']
+        intro h; exact hyx ((List.Nodup.getElem_inj hm.la_nodup).mp h)
+      rw [hcell _ hne] at hw
+      exact h.held p (hsub p hp) l ⟨y, hyL0, hy, hyi0, w, hw, hlw⟩
+  · intro F hF p hp
+    have hp' : p ∈ mutLoans m vs := by rw [← hml]; exact hp
+    refine NoEdge.deact (fun l hl => ?_) hd
+    obtain ⟨y, hyL, hy, hyi, w, hw, hlw⟩ := hl
+    have hne : (F.fr.addr y none).aid ≠ (fr.addr x none).aid := by
+      have hy' : y < F.fr.la.length := by rw [(hI.outer F hF).mem.la_len]; exact hy
+      rw [addr_aid hy']
+      intro he
+      exact nodup_append_disj hI.las hxm (mem_keepLa.mpr ⟨F, hF, he ▸ List.getElem_mem hy'⟩)
+    rw [hcell _ hne] at hw
+    exact h.outer F hF p (hsub p hp') l ⟨y, hyL, hy, hyi, w, hw, hlw⟩
+
 /-- Binding the fields of a matched value, from field `k` on. The fields not yet bound are in
 flight: their loans are spared by each store. -/
 theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {src : List LSet}
@@ -20,13 +95,14 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       (∀ i (h : i < fs.length), ∃ f, fields[k + i]? = some f ∧
         LVOK env fr ext m (slotSet src) (f.subst args) fs[i]) →
       Flight (allLa fr stk) m (fs.filterMap tokOf) →
+      Unpinned env stk fr (live.filter fun y => !bs.contains y) st m (fs.map .lf) →
       Safe (bindAll fr m (bs.zip fs)) fun m' => Inv env ext stk live st' fr m'
-  | [], k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl => by
+  | [], k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl, hU => by
     simp only [List.zip_nil_left, List.length_nil, List.range'_zero] at hb ⊢
     simp only [bindFields, ex_pure_ok] at hb; subst hb
     simp only [bindAll]
     exact hI.anti (fun y hy => by simp [hy])
-  | b :: bs, k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl => by
+  | b :: bs, k, st, st', m, fs, hI, hbs, hb, hlen, hfs, hfl, hU => by
     cases fs with
     | nil => simp at hlen
     | cons v fs =>
@@ -51,10 +127,25 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
         (by exact ⟨v, rfl, hlv⟩)
     simp only [bindAll]
     refine Safe.bind (storeLocal_sound (extra := src) hI hb0 (by rw [buildSlots_len hsl]; exact Nat.le_refl _) ha
-      (by simpa using hsrc) hval (by rw [filterMap_tokOf_cons] at hfl; exact hfl.head)) ?_
-    rintro m1 ⟨hI1, hk1, htk1, hback⟩
+      (by simpa using hsrc) hval (by rw [filterMap_tokOf_cons] at hfl; exact hfl.head) hU.head) ?_
+    rintro m1 ⟨hI1, hk1, htk1, hback, hsm⟩
+    have hLL : ∀ y ∈ live.filter (fun y => !bs.contains y), y ≠ b →
+        y ∈ live.filter (fun y => !(b :: bs).contains y) := by
+      intro y hy hyb
+      simp only [List.mem_filter, Bool.not_eq_eq_eq_not, Bool.not_true, List.contains_eq_any_beq,
+        List.any_eq_false, beq_iff_eq, List.contains_cons] at hy ⊢
+      refine ⟨hy.1, ?_⟩
+      intro z hz
+      rcases List.mem_cons.mp hz with rfl | hz
+      · exact hyb
+      · exact hy.2 z hz
+    obtain ⟨-, -, hst1⟩ := assignLocal_ok ha
     refine bindAll_sound henv bs (k + 1) fs (hI1 _ ?_) (fun b' hb' => hbs b' (by simp [hb'])) hb
       (by simpa using hlen) ?_ (by rw [filterMap_tokOf_cons] at hfl; exact hfl.tail hback)
+      (hU.store hI hsm hb0 fun y hy hyN hyi hyb => by
+        have hys : y < (setH st b { init := .yes, slots }).length := by simp [hI.wf.len]; exact hyN
+        rw [hst1, getH_killThrough hys, getH_setH_other hyb] at hyi
+        exact ⟨hLL y hy hyb, hyi⟩)
     · intro y hy hyb
       simp only [List.mem_filter, Bool.not_eq_eq_eq_not, Bool.not_true, List.contains_eq_any_beq,
         List.any_eq_false, beq_iff_eq, List.contains_cons] at hy ⊢
@@ -67,7 +158,12 @@ theorem bindAll_sound (henv : EnvOK env) {fields : List Leaf} {args : List Lt} {
       obtain ⟨f', hf', hlv'⟩ := hfs (i + 1) (by simp; omega)
       refine ⟨f', by rw [show k + 1 + i = k + (i + 1) by omega]; exact hf', ?_⟩
       simp only [List.getElem_cons_succ] at hlv'
-      refine LVOK_keep hk1 ?_ hlv' htk1
+      refine LVOK_keep' hI.mem.loans (fun a l he => hk1.keeps ?_ fun p hp => ?_) hlv' htk1
+      rotate_left
+      · refine (hU.self p (mem_mutLoans_one.mpr hp |> fun h => mem_mutLoans_cons.mpr (Or.inl h))).mono ?_
+        intro l' hl'; subst hl'
+        simp only [List.map_cons, List.flatMap_cons, List.mem_append, List.mem_flatMap, List.mem_map]
+        refine Or.inr ⟨.lf fs[i], ⟨fs[i], List.getElem_mem _, rfl⟩, by simp [he, Val.loans]⟩
       intro lt n hn
       refine Or.inr ?_
       cases lt with

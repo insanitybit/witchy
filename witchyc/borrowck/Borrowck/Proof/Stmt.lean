@@ -102,14 +102,14 @@ theorem assign_call_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.
   simp only [evalRv, bind_assoc]
   refine Safe.bind (evalOperands_sound hI (fun y hy => hy)
     (fun o ho y hy => by simp only [mem_lunion, mem_opsUses]; exact Or.inr ⟨o, ho, hy⟩) hok he) ?_
-  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv⟩
-  have hpre := call_pre hI1 henvP.1 (hsigs fd (List.mem_of_getElem? hfd)) hl hcs hokc hvs hmv.2.1
+  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, hU, -⟩
+  have hpre := call_pre hI1 henvP.1 (hsigs fd (List.mem_of_getElem? hfd)) hl hcs hokc hvs hmv.2.1 hU
   refine Safe.bind (hC i fd _ _ m1 vs hfd hpre) ?_
   rintro ⟨m3, v⟩ hpost
-  obtain ⟨hI3, hv, hfl⟩ := call_post hI1 henvP.1 hokc hpost
+  obtain ⟨hI3, hv, hfl, hun⟩ := call_post hI1 henvP.1 hokc hpost
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hv
   refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    hfl) ?_
+    hfl hun) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -151,7 +151,7 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
   simp only [evalRv, bind_assoc]
   refine Safe.bind (evalOperands_sound hI (fun y hy => hy)
     (fun o ho y hy => by simp only [mem_lunion, mem_opsUses]; exact Or.inr ⟨o, ho, hy⟩) hok he) ?_
-  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv⟩
+  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, -, -⟩
   have hargs : All2 (ArgOK m1.toks) (builtinSig b).params vs := by
     obtain ⟨hvl, hvall⟩ := All2_iff.mp hvs
     refine All2_iff.mpr ⟨by rw [← hl, hvl], fun i hi => ?_⟩
@@ -167,8 +167,14 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
   have hv := hres env fr ext m3
     ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV).set rfl (henvP.1 ▸ hbA)
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hv
+  have hnol : ∀ p ∈ v.loans, ¬ MutL m3 p := by
+    intro p hp _
+    have h0 := hres env fr ext { m3 with loans := fun _ => none } (fun _ => []) rfl (henvP.1 ▸ hbA)
+    obtain ⟨lt, hc⟩ := ValOK.chain h0 hp
+    obtain ⟨rd, hrd, -⟩ := hc p (mem_chainOf_self _ p)
+    simp at hrd
   refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    hfl) ?_
+    hfl (Unpinned.nil (mutLoans_nil hnol))) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -299,8 +305,8 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
       rw [exec]
       refine Safe.bind (evalOperand_sound hI (fun y hy => by rw [mem_lunion] at hy ⊢; exact hy.symm) (by simp [Operand.uses])
         (by simpa [opOK] using hs.1) heval) ?_
-      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv⟩
-      simp only at hv hI1 hmv
+      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -⟩
+      simp only at hv hI1 hmv hun
       rw [hty] at hv
       obtain ⟨tag, fs, d', vr, hd', hvr, rfl, hlenfs, hfs⟩ := hv
       rw [hd] at hd'; cases hd'
@@ -317,12 +323,16 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
       have hbl' : bs.length = fs.length := by rw [hbl, hlenfs]
       simp only [hbl', bne_self_eq_false, Bool.false_eq_true, ite_false]
       rw [List.range_eq_range'] at hbf
-      refine Safe.bind (bindAll_sound henv bs 0 fs (hI1.anti ?_) hbs hbf (by omega) ?_ ?_) ?_
-      · intro y hy
+      have hsub : ∀ y ∈ (liveBefore env.N body after brk cnt).filter (fun y => !bs.contains y),
+          y ∈ lunion (liveArms env.N arms after brk cnt) [x] := by
+        intro y hy
         simp only [List.mem_filter, Bool.not_eq_eq_eq_not, Bool.not_true, List.contains_eq_any_beq,
           List.any_eq_false, beq_iff_eq] at hy
         have := liveArms_get hget y hy.1 (fun h => hy.2 y h rfl)
         simp [this]
+      refine Safe.bind (bindAll_sound henv bs 0 fs (hI1.anti hsub) hbs hbf (by omega) ?_ ?_
+        ((hun.congr (by simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil,
+          loans_con_leaves])).anti hsub)) ?_
       · intro i hi
         refine ⟨vr.fields[i], by simp [List.getElem?_eq_getElem (by omega : i < vr.fields.length)], ?_⟩
         have := hfs i (by omega) hi

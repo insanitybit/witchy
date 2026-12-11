@@ -54,12 +54,14 @@ def retSets (sig : Sig) : Lt → LSet
   | .static => []
 
 /-- What a return promises its caller: the suspended frames' invariants, and a value of the
-result type that borrows only what the parameters allowed. -/
+result type that borrows only what the parameters allowed, once the frame's storage is freed
+(so that no reborrow is pinned by a cell of the frame). -/
 def RetPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (m : Mem) (v : Val) : Prop :=
   (∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m) ∧ GMem m ∧ (allLa fr stk).Nodup ∧
     (∀ x (h : x < fr.la.length), fr.la[x] < m.nextA) ∧
-    ValOK env fr ext m (retSets env.fn.sig) env.fn.sig.result v ∧
-    TokInv (allLa fr stk) m ∧ Flight (allLa fr stk) m v.toks
+    ValOK env fr ext (freeAll m fr.la) (retSets env.fn.sig) env.fn.sig.result v ∧
+    TokInv (allLa fr stk) m ∧ Flight (allLa fr stk) m v.toks ∧ RefInv m ∧
+    Unpinned env stk fr [] [] (freeAll m fr.la) [v]
 
 /-- What a statement's run promises: the invariant for the outcome's continuation. -/
 def SPost (env : Env) (ext : Ext) (stk : List SFrame) (o : Out) (after brk cnt : List Nat)

@@ -81,6 +81,97 @@ theorem buildSlots_len {what dst nslots parts slots}
 
 /-! Several operands. -/
 
+theorem MutL.deact {m m' : Mem} (hd : Deact m.loans m'.loans) {p} (h : MutL m p) : MutL m' p := by
+  obtain ⟨r, h1, h2⟩ := h
+  obtain ⟨r', h', hk⟩ := hd.kind h1
+  exact ⟨r', h', hk.trans h2⟩
+
+theorem mutLoans_deact {m m' : Mem} (hd : Deact m.loans m'.loans) (vs : List Val) :
+    mutLoans m' vs = mutLoans m vs := by
+  have : isMutB m' = isMutB m := by
+    funext q; apply Bool.eq_iff_iff.mpr; rw [isMutB_iff, isMutB_iff]
+    exact ⟨MutL.of_deact hd, MutL.deact hd⟩
+  simp only [mutLoans, this]
+
+theorem mem_mutLoans_cons {m : Mem} {v : Val} {vs : List Val} {p : Nat} :
+    p ∈ mutLoans m (v :: vs) ↔ p ∈ mutLoans m [v] ∨ p ∈ mutLoans m vs := by
+  simp [mutLoans, List.mem_filter, or_and_right]
+
+theorem NoEdge.undeact {m m' : Mem} {C : Nat → Prop} {p} (h : NoEdge m' C p) (hd : Deact m.loans m'.loans) :
+    NoEdge m C p := by
+  intro l hl e he re hre
+  rw [← chainOf_deact hd] at he
+  obtain ⟨re', h'⟩ := hd.2 e re hre
+  obtain ⟨r0, h0, -, -, hp, -⟩ := hd.1 e re' h'
+  rw [hre] at h0; cases h0
+  rw [← hp]; exact h l hl e he re' h'
+
+/-- Sequencing two evaluations: the first value stays unpinned across the second. -/
+theorem Unpinned.cons {stk live st2 st3 m1 m2 v1 vs}
+    (U1 : Unpinned env stk fr live st2 m1 [v1]) (U2 : Unpinned env stk fr live st3 m2 vs)
+    (M2 : OpMore env ext stk fr st2 live m1 st3 m2 vs)
+    (hk2 : ∀ pos p, MutL m1 p → RefAt m2 pos p → RefAt m1 pos p)
+    (hc1 : ∀ l ∈ v1.loans, ∃ W : Loan → Prop, (∀ n, W (.site n) → Covd st2 live n) ∧ ChainOK env fr ext m1 W l) :
+    Unpinned env stk fr live st3 m2 (v1 :: vs) := by
+  have ht := mutLoans_deact M2.deact [v1]
+  have h1 : ∀ p, p ∈ mutLoans m2 [v1] → p ∈ mutLoans m1 [v1] := fun p hp => by rwa [ht] at hp
+  have hcons : ∀ l, l ∈ (v1 :: vs).flatMap Val.loans ↔ l ∈ v1.loans ∨ l ∈ vs.flatMap Val.loans := by
+    intro l; simp
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · have : mutLoans m2 (v1 :: vs) = mutLoans m2 [v1] ++ mutLoans m2 vs := by
+      simp [mutLoans, List.filter_append]
+    rw [this, List.nodup_append]
+    refine ⟨by rw [ht]; exact U1.nodup, U2.nodup, fun p hp q hq hpq => ?_⟩
+    subst hpq
+    obtain ⟨pos, hr⟩ := M2.src p hq
+    exact U1.free p (h1 p hp) pos hr
+  · intro p hp pos hr
+    rcases mem_mutLoans_cons.mp hp with hp | hp
+    · have hp1 := h1 p hp
+      have hm : MutL m1 p := isMutB_iff.mp (List.mem_filter.mp hp1).2
+      exact U1.free p hp1 pos (hk2 pos p hm hr)
+    · exact U2.free p hp pos hr
+  · intro p hp l hl
+    rcases mem_mutLoans_cons.mp hp with hp | hp
+    · rcases (hcons l).mp hl with hl | hl
+      · exact (U1.self p (h1 p hp)).deact M2.deact l (by simpa using hl)
+      · exact (U1.held p (h1 p hp)).deact M2.deact l (M2.orig l hl)
+    · rcases (hcons l).mp hl with hl | hl
+      · obtain ⟨W, hW, hc⟩ := hc1 l hl
+        exact (M2.pins p hp W l hW hc).deact M2.deact l rfl
+      · exact U2.self p hp l hl
+  · intro p hp l hl
+    rcases mem_mutLoans_cons.mp hp with hp | hp
+    · exact (U1.held p (h1 p hp)).deact M2.deact l (M2.back l hl)
+    · exact U2.held p hp l hl
+  · intro F hF p hp l hl
+    rcases mem_mutLoans_cons.mp hp with hp | hp
+    · exact (U1.outer F hF p (h1 p hp)).deact M2.deact l (M2.oback F hF l hl)
+    · exact U2.outer F hF p hp l hl
+
+theorem OpMore.cons {stk live st st2 st3 m m1 m2 v1 vs}
+    (M1 : OpMore env ext stk fr st live m st2 m1 [v1]) (M2 : OpMore env ext stk fr st2 live m1 st3 m2 vs)
+    (hm : LoanTree m) (hk1 : KeepFor env fr ext (Covd st live) m m1) (hsame : SameSlots st st2) :
+    OpMore env ext stk fr st live m st3 m2 (v1 :: vs) := by
+  have ht := mutLoans_deact M2.deact [v1]
+  refine ⟨M1.deact.trans M2.deact, fun l hl => ?_, fun l h => M1.back l (M2.back l h),
+    fun F hF l h => M1.oback F hF l (M2.oback F hF l h), fun p hp => ?_, fun p hp W l hW hc => ?_⟩
+  · simp only [List.flatMap_cons, List.mem_append] at hl
+    rcases hl with hl | hl
+    · exact M1.orig l (by simpa using hl)
+    · exact M1.back l (M2.orig l hl)
+  · rcases mem_mutLoans_cons.mp hp with hp | hp
+    · exact M1.src p (by rwa [ht] at hp)
+    · obtain ⟨pos, hr⟩ := M2.src p hp
+      have hm1 : MutL m1 p := MutL.of_deact M2.deact (isMutB_iff.mp (List.mem_filter.mp hp).2)
+      have hm0 : MutL m p := MutL.of_deact M1.deact hm1
+      exact ⟨pos, hk1.2.1 pos p hm0 hr⟩
+  · rcases mem_mutLoans_cons.mp hp with hp | hp
+    · exact M1.pins p (by rwa [ht] at hp) W l hW hc
+    · have hc1 : ChainOK env fr ext m1 W l :=
+        hc.keep hm (hk1.1 W hW l hc) fun _ _ _ p _ _ hmp pos hr => hk1.2.1 pos p hmp hr
+      exact (M2.pins p hp W l (fun n hn => (hW n hn).same hsame) hc1).undeact M1.deact
+
 theorem evalOperands_sound {stk live} :
     ∀ {os : List Operand} {L st avs st1 m}, Inv env ext stk L st fr m → (∀ y ∈ live, y ∈ L) →
     (∀ o ∈ os, ∀ y ∈ o.uses, y ∈ live) → (∀ o ∈ os, opOK env.N o = true) →
@@ -89,24 +180,29 @@ theorem evalOperands_sound {stk live} :
       Inv env ext stk live st1 fr r.1 ∧
       All2 (fun (av : AV) v => ValOK env fr ext r.1 av.set av.ty v) avs r.2 ∧
       (∀ av ∈ avs, SitesIn av.set (Covd st live)) ∧ SameSlots st st1 ∧
-      KeepFor env fr (Covd st live) m.loans r.1.loans ∧ r.1.toks = m.toks ∧
-      TokMove (allLa fr stk) m r.1 (r.2.flatMap Val.toks)
+      KeepFor env fr ext (Covd st live) m r.1 ∧ r.1.toks = m.toks ∧
+      TokMove (allLa fr stk) m r.1 (r.2.flatMap Val.toks) ∧ Unpinned env stk fr live st1 r.1 r.2 ∧
+      OpMore env ext stk fr st live m st1 r.1 r.2
   | [], L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands, ex_pure_ok, Prod.mk.injEq] at hc
     obtain ⟨rfl, rfl⟩ := hc
-    exact ⟨hI.anti hl, .nil, by simp, SameSlots.refl _, KeepFor.refl, rfl, TokMove.nil⟩
+    exact ⟨hI.anti hl, .nil, by simp, SameSlots.refl _, KeepFor.refl, rfl, TokMove.nil,
+      Unpinned.nil (by simp [mutLoans]), OpMore.none (Deact.refl _) (by simp) (fun _ h => h)
+        (fun _ _ _ h => h)⟩
   | o :: os, L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands] at hc
     exsimp at hc
     obtain ⟨⟨av, st2⟩, h1, ⟨avs', st3⟩, h2, rfl, rfl⟩ := hc
     simp only [Sem.evalOperands]
     refine Safe.bind (evalOperand_sound hI hl (hu o (by simp)) (hok o (by simp)) h1) ?_
-    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1, hmv1⟩
+    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1, hmv1, hun1, hmo1⟩
     refine Safe.bind (evalOperands_sound hI1 (fun y hy => hy) (fun o' ho' => hu o' (by simp [ho']))
       (fun o' ho' => hok o' (by simp [ho'])) h2) ?_
-    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2, hmv2⟩
-    refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2, ?_, ht2.trans ht1, ?_⟩
-    · exact ValOK_keep hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1 (TokKeep.of_eq ht2)
+    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2, hmv2, hun2, hmo2⟩
+    refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2,
+      hk1.trans hI.mem.loans (hk2.weaken fun n h => h.same hsame1), ht2.trans ht1, ?_,
+      hun1.cons hun2 hmo2 hk2.2.1 (fun l hl => ?_), hmo1.cons hmo2 hI.mem.loans hk1 hsame1⟩
+    · exact ValOK_keep hI1.mem.loans hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1 (TokKeep.of_eq ht2)
     · intro av' hav'
       rcases List.mem_cons.mp hav' with rfl | hav'
       · exact hs1
@@ -114,9 +210,9 @@ theorem evalOperands_sound {stk live} :
         have := hs2 av' hav' lt n hn
         obtain ⟨y, hy, s, hsl, hn'⟩ := this
         exact ⟨y, hy, s, by rw [← hsame1]; exact hsl, hn'⟩
-    · refine ⟨fun l r n pt hl0 ha hp hc hw => hk2.1 l r n pt (hk1.1 l r n pt hl0 ha hp hc hw) ha hp (hc.same hsame1) hw,
-        fun l r hl0 ha hp hn => hk2.2 l r (hk1.2 l r hl0 ha hp hn) ha hp hn⟩
     · simp only [List.flatMap_cons]; exact hmv1.append hmv2
+    · obtain ⟨lt, hc⟩ := hv1.chain hl
+      exact ⟨_, fun n hn => (hs1 lt n hn).same hsame1, hc⟩
 
 
 theorem All2_iff {α β} {R : α → β → Prop} :
@@ -348,17 +444,23 @@ theorem newLoan_keep {m : Mem} (hm : MemOK env fr m) {k a l r} (hl : m.loans l =
   rw [upd_other _ _ this]; exact hl
 
 theorem Frozen.newLoan {stk : List SFrame} {m : Mem} (hlas : (allLa fr stk).Nodup) (hm : MemOK env fr m)
-    {k a} (ha : a.aid ∈ fr.la) : Frozen (keepLa stk) m (Sem.newLoan m k a none).1 := by
-  refine Frozen.local hlas (Nat.le_refl _) (fun _ _ => rfl) (fun l r h _ _ _ => newLoan_keep hm h) ?_
-    (fun t r h ha => ⟨r, h, ha, rfl⟩)
-  intro l r h hact _ hn
-  simp only [newLoan_fst] at h
-  by_cases hl : l = m.nextL
-  · subst hl; simp at h; subst h; exact absurd ha hn
-  · rw [upd_other _ _ hl] at h; exact h
+    {k a} (ha : a.aid ∈ fr.la) : Frozen (keepLa stk) (fun _ => False) m (Sem.newLoan m k a none).1 where
+  nextA := Nat.le_refl _
+  allocs := fun _ _ => rfl
+  loansNew := by
+    intro l r h hact _ hn
+    simp only [newLoan_fst] at h
+    by_cases hl : l = m.nextL
+    · subst hl; simp at h; subst h; exact absurd ha (nodup_append_disj hlas · |>.elim hn)
+    · rw [upd_other _ _ hl] at h; exact h
+  chains := fun l hK _ d hd => by obtain ⟨rd, hrd, -⟩ := hK d hd; rw [newLoan_keep hm hrd, hrd]
+  pos := fun _ _ _ h => Or.inl h
+  kinds := fun _ ⟨r, h1, h2⟩ => ⟨r, newLoan_keep hm h1, h2⟩
+  toks := fun t r h ha => ⟨r, h, ha, rfl⟩
 
 theorem keepFor_newLoan {C : Nat → Prop} {m : Mem} (hm : MemOK env fr m) {k a} :
-    KeepFor env fr C m.loans (Sem.newLoan m k a none).1.loans :=
-  ⟨fun l r n pt hl _ _ _ _ => newLoan_keep hm hl, fun l r hl _ _ _ => newLoan_keep hm hl⟩
+    KeepFor env fr ext C m (Sem.newLoan m k a none).1 :=
+  ⟨fun _ _ l hc d hd => by obtain ⟨rd, hrd, -⟩ := hc d hd; rw [newLoan_keep hm hrd, hrd],
+    fun _ _ _ h => h, fun _ ⟨r, h1, h2⟩ => ⟨r, newLoan_keep hm h1, h2⟩⟩
 
 end Borrowck.Proof

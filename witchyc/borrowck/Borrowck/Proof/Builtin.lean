@@ -210,9 +210,11 @@ structure TokStep (K : List Nat) (m m' : Mem) : Prop where
   toks : ∀ t, InCells K m t → m'.toks t = m.toks t
   nextT : m.nextT ≤ m'.nextT
   some : ∀ t r, m'.toks t = some r → t < m.nextT → ∃ r0, m.toks t = some r0
+  /-- No cell gains a reference. -/
+  refs : ∀ pos p, RefAt m' pos p → RefAt m pos p
 
 theorem TokStep.refl (K : List Nat) (m : Mem) : TokStep K m m :=
-  ⟨rfl, rfl, Nat.le_refl _, fun _ _ => rfl, id, fun _ _ => rfl, Nat.le_refl _, fun _ r h _ => ⟨r, h⟩⟩
+  ⟨rfl, rfl, Nat.le_refl _, fun _ _ => rfl, id, fun _ _ => rfl, Nat.le_refl _, fun _ r h _ => ⟨r, h⟩, fun _ _ h => h⟩
 
 theorem TokStep.incells {K : List Nat} {m m' : Mem} (h : TokStep K m m') {t : Nat} :
     InCells K m' t ↔ InCells K m t := by
@@ -231,11 +233,13 @@ theorem TokStep.trans {K : List Nat} {a b c : Mem} (h1 : TokStep K a b) (h2 : To
   some := fun t r h ht => by
     obtain ⟨r1, h1'⟩ := h2.some t r h (Nat.lt_of_lt_of_le ht h1.nextT)
     exact h1.some t r1 h1' ht
+  refs := fun pos p h => h1.refs pos p (h2.refs pos p h)
 
 theorem TokStep.killTok {K : List Nat} {m : Mem} {t : Nat} (ht : ¬ InCells K m t) : TokStep K m (Sem.killTok m t) :=
   ⟨rfl, rfl, Nat.le_refl _, fun _ _ => rfl, id,
    fun i hi => killTok_other (fun he => ht (he ▸ hi)), Nat.le_refl _,
-   fun i r h _ => by obtain ⟨r0, h0, -⟩ := killTok_some h; exact ⟨r0, h0⟩⟩
+   fun i r h _ => by obtain ⟨r0, h0, -⟩ := killTok_some h; exact ⟨r0, h0⟩,
+   fun _ _ h => (RefAt.loans_congr rfl).mp h⟩
 
 theorem TokStep.newTok {K : List Nat} {m : Mem} (h : TokInv K m) (k : TK) (aid lo hi : Nat) :
     TokStep K m (Sem.newTok m k aid lo hi).1 :=
@@ -244,21 +248,39 @@ theorem TokStep.newTok {K : List Nat} {m : Mem} (h : TokInv K m) (k : TK) (aid l
      obtain ⟨r, hr, -⟩ := (h.homes a hK al hal w hw).2 i hi
      have : i ≠ m.nextT := fun he => by rw [h.fresh i (by omega)] at hr; cases hr
      exact newTok_old this,
-   by simp, fun i r h' hi => ⟨r, by rw [newTok_old (by omega)] at h'; exact h'⟩⟩
+   by simp, fun i r h' hi => ⟨r, by rw [newTok_old (by omega)] at h'; exact h'⟩,
+   fun _ _ h => (RefAt.loans_congr rfl).mp h⟩
 
 theorem TokStep.freeAlloc {K : List Nat} {m : Mem} {aid : Nat} (hK : aid ∉ K) : TokStep K m (Sem.freeAlloc m aid) :=
   ⟨rfl, rfl, Nat.le_refl _,
    fun a ha => by rw [freeAlloc_allocs]; simp [show a ≠ aid from fun he => hK (he ▸ ha)],
    fun hf b hb => by rw [freeAlloc_allocs]; split <;> simp [hf b hb],
-   fun _ _ => rfl, Nat.le_refl _, fun _ r h _ => ⟨r, h⟩⟩
+   fun _ _ => rfl, Nat.le_refl _, fun _ r h _ => ⟨r, h⟩, fun _ _ h => RefAt_freeAlloc h⟩
 
-theorem TokStep.newAlloc {K : List Nat} {m : Mem} (hlt : ∀ b ∈ K, b < m.nextA) (cells : List Val) :
-    TokStep K m (Sem.newAlloc m cells).1 :=
+theorem RefAt_newAlloc_uninits {m : Mem} {n : Nat} {pos p}
+    (h : RefAt (Sem.newAlloc m (List.replicate n .uninit)).1 pos p) : RefAt m pos p := by
+  obtain ⟨hl, a, hc⟩ := h
+  by_cases he : pos.aid = m.nextA
+  · exfalso
+    simp only [cellAt, Sem.newAlloc, he, upd_same, Option.bind_eq_bind, Option.bind_some] at hc
+    cases hi : (List.replicate n Val.uninit)[pos.idx]? with
+    | none => rw [hi] at hc; simp at hc
+    | some w =>
+      have hw : w = .uninit := List.eq_of_mem_replicate (List.mem_of_getElem? hi)
+      subst hw
+      rw [hi] at hc
+      cases hf : pos.fld <;> simp [hf] at hc
+  · refine ⟨?_, a, ?_⟩
+    · simpa [isLive, Sem.newAlloc, upd_other _ _ he] using hl
+    · simpa [cellAt, Sem.newAlloc, upd_other _ _ he] using hc
+
+theorem TokStep.newAlloc {K : List Nat} {m : Mem} (hlt : ∀ b ∈ K, b < m.nextA) (n : Nat) :
+    TokStep K m (Sem.newAlloc m (List.replicate n .uninit)).1 :=
   ⟨rfl, rfl, by simp, fun a ha => by rw [newAlloc_allocs]; simp [show a ≠ m.nextA by have := hlt a ha; omega],
    fun hf b hb => by
      simp only [newAlloc_nextA] at hb
      rw [newAlloc_allocs]; simp [show b ≠ m.nextA by omega, hf b (by omega)],
-   fun _ _ => rfl, Nat.le_refl _, fun _ r h _ => ⟨r, h⟩⟩
+   fun _ _ => rfl, Nat.le_refl _, fun _ r h _ => ⟨r, h⟩, fun _ _ h => RefAt_newAlloc_uninits h⟩
 
 /-! The operations. -/
 
@@ -352,29 +374,6 @@ theorem isLive_newTok (m : Mem) k aid lo hi a : isLive (Sem.newTok m k aid lo hi
 
 /-! The frames across a token step. -/
 
-theorem LVOK_toks {env fr ext m m' S} (hlo : m'.loans = m.loans) {t : Leaf} {lv : LV}
-    (h : ∀ i, tokOf lv = some i → m'.toks i = m.toks i) (hv : LVOK env fr ext m S t lv) :
-    LVOK env fr ext m' S t lv := by
-  cases t with
-  | ref k lt pt => simp only [LVOK, hlo]; exact hv
-  | base b =>
-    cases b <;> simp only [LVOK, BaseVal, TokVal] at hv ⊢ <;> first
-      | exact hv
-      | (obtain ⟨i, r, rfl, h1, h2⟩ := hv; exact ⟨i, r, rfl, by rw [h i rfl]; exact h1, h2⟩)
-
-theorem ValOK_toks {env fr ext m m' S} (hlo : m'.loans = m.loans) {t : Ty} {v : Val}
-    (h : ∀ i ∈ v.toks, m'.toks i = m.toks i) (hv : ValOK env fr ext m S t v) :
-    ValOK env fr ext m' S t v := by
-  cases t with
-  | leaf l =>
-    obtain ⟨lv, rfl, hl⟩ := hv
-    refine ⟨lv, rfl, LVOK_toks hlo (fun i hi => h i ?_) hl⟩
-    rw [toks_lf, hi]; simp
-  | adt a args =>
-    obtain ⟨tag, fs, d, vr, h1, h2, rfl, h3, h4⟩ := hv
-    refine ⟨tag, fs, d, vr, h1, h2, rfl, h3, fun i hi1 hi2 => LVOK_toks hlo (fun j hj => h j ?_) (h4 i hi1 hi2)⟩
-    rw [toks_con, List.mem_filterMap]; exact ⟨fs[i], List.getElem_mem hi2, hj⟩
-
 theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv env ext L st fr m)
     (h : TokStep K m m') (hK : ∀ a ∈ fr.la, a ∈ K) : FInv env ext L st fr m' where
   mem := by
@@ -399,20 +398,28 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
       simp only [cellAt, Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx',
         Option.getD_some, h.allocs _ (hK _ (List.getElem_mem hx'))]
     refine ⟨v, by rw [hc]; exact hv, ?_⟩
-    refine ValOK_toks h.loans (fun i hi => h.toks i ?_) hok
-    obtain ⟨w, hw⟩ := hF.mem.la_alloc x hx'
-    refine ⟨fr.la[x], hK _ (List.getElem_mem hx'), _, hw, v, ?_, hi⟩
-    have : cellAt m (fr.addr x none) = some w := by
-      simp only [cellAt, Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx',
-        Option.getD_some, hw]; rfl
-    rw [hv] at this; cases this; simp
+    have hin : ∀ i ∈ v.toks, InCells K m i := by
+      intro i hi
+      obtain ⟨w, hw⟩ := hF.mem.la_alloc x hx'
+      refine ⟨fr.la[x], hK _ (List.getElem_mem hx'), _, hw, v, ?_, hi⟩
+      have : cellAt m (fr.addr x none) = some w := by
+        simp only [cellAt, Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx',
+          Option.getD_some, hw]; rfl
+      rw [hv] at this; cases this; simp
+    exact ValOK_tokmap h.loans h.refs
+      (fun i hi r hr ha => ⟨r, by rw [h.toks i (hin i hi)]; exact hr, ha, rfl⟩) hok
+
+theorem RefInv.tokStep {K : List Nat} {m m' : Mem} (hr : RefInv m) (h : TokStep K m m') : RefInv m' where
+  ex := fun pos l hp => by rw [h.loans]; exact hr.ex pos l (h.refs pos l hp)
+  uniq := fun pos pos' l h1 h2 hm => hr.uniq pos pos' l (h.refs pos l h1) (h.refs pos' l h2)
+    (by unfold MutL at hm ⊢; rw [h.loans] at hm; exact hm)
 
 theorem Inv.tokStep {env ext stk L st fr} {m m' : Mem} (hI : Inv env ext stk L st fr m)
     (h : TokStep (allLa fr stk) m m') (ht : TokInv (allLa fr stk) m') : Inv env ext stk L st fr m' :=
   Inv.mk (hI.toFInv.tokStep h fun a ha => List.mem_append_left _ ha)
     (fun F hF => (hI.outer F hF).tokStep h fun a ha =>
       List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, ha⟩))
-    hI.las hI.ground hI.sground hI.adts ht
+    hI.las hI.ground hI.sground hI.adts ht (hI.refs.tokStep h)
 
 /-! The operations, one at a time. -/
 
@@ -473,7 +480,7 @@ theorem step_alloc (hargs : All2 (ArgOK m.toks) (builtinSig .alloc).params vs) :
   split
   · exact Safe.contract
   · have h1 := h.newAlloc hlt (List.replicate n.toNat .uninit)
-    have hs := (TokStep.newAlloc hlt (List.replicate n.toNat .uninit)).trans
+    have hs := (TokStep.newAlloc hlt n.toNat).trans
       (TokStep.newTok h1 .owner m.nextA 0 n.toNat)
     have hK : m.nextA ∉ K := fun hin => by have := hlt _ hin; omega
     refine ⟨hs, h1.newTok (by simp) hK fun _ => ⟨by simp [isLive, newAlloc_allocs], ?_⟩,

@@ -98,8 +98,8 @@ theorem Covd.same {st st' live n} (hs : SameSlots st st') (h : Covd st live n) :
   obtain ⟨y, hy, s, hsl, hn⟩ := h
   exact ⟨y, hy, s, by rw [hs]; exact hsl, hn⟩
 
-theorem KeepFor.same {C C' : Nat → Prop} {lo lo'} (hk : KeepFor env fr C lo lo')
-    (hc : ∀ n, C' n → C n) : KeepFor env fr C' lo lo' := hk.weaken hc
+theorem KeepFor.same {C C' : Nat → Prop} {m m'} (hk : KeepFor env fr ext C m m')
+    (hc : ∀ n, C' n → C n) : KeepFor env fr ext C' m m' := hk.weaken hc
 
 /-! Reading cells. -/
 
@@ -375,6 +375,96 @@ theorem TopLoc.target {m : Mem} (hm : MemOK env fr m) {a pt l r} (h : TopLoc env
   obtain ⟨v, hv⟩ := hm.la_alloc _ hz'
   rw [hza, addr_aid hz']; simp [isLive, hv]
 
+theorem cellAt_field_of_whole {m : Mem} {a : Addr} {t : Nat} {fs : List LV} {j : Nat}
+    (ha : a.fld = none) (h : cellAt m a = some (.con t fs)) :
+    cellAt m { a with fld := some j } = (fs[j]?).map Val.lf := by
+  simp only [cellAt, ha, Option.bind_eq_bind] at h ⊢
+  cases hal : m.allocs a.aid with
+  | none => simp [hal] at h
+  | some al =>
+    cases hc : al.cells[a.idx]? with
+    | none => simp [hal, hc] at h
+    | some c => simp [hal, hc] at h ⊢; subst h; rfl
+
+
+theorem Ty.toPointee_toTy {t : Ty} {pt : Pointee} (h : t.toPointee = some pt) : pt.toTy = t := by
+  cases t with
+  | leaf l => cases l <;> simp [Ty.toPointee] at h; subst h; rfl
+  | adt a as => simp [Ty.toPointee] at h; subst h; rfl
+
+/-- A field of a place of a local whose pointee is `pt'`. -/
+theorem TopLoc.sub {a' a : Addr} {pt' pt : Pointee} (h : TopLoc env fr a' pt')
+    (hs : SubAt env.adts a' pt' a pt) : TopLoc env fr a pt := by
+  rcases hs with ⟨rfl, rfl⟩ | ⟨hn, j, f, rfl, hf, hpt⟩
+  · exact h
+  obtain ⟨z, pi, hz, hza, hidx, hpi, hpt'⟩ := h
+  rw [hn] at hpi
+  obtain ⟨loc, hloc, ⟨-, hty⟩ | ⟨i, g, hi, -⟩⟩ := placeInfo_local hpi
+  · refine ⟨z, { ty := .leaf f }, hz, ?_, hidx, ?_, hpt⟩
+    · simp only [Frame.addr] at hza ⊢
+      cases a'; simp_all
+    · have hlf : loc.ty.field env.adts j = some f := by
+        rw [← hty, ← Ty.toPointee_toTy hpt']; exact hf
+      simp [placeInfo, hloc, hlf]
+  · cases hi
+
+/-- A place inside the target of an active root loan has the type the place's local gives it. -/
+theorem TopLoc.within_target {m : Mem} (hm : MemOK env fr m) {a pt l r} (h : TopLoc env fr a pt)
+    (hl : m.loans l = some r) (hact : r.active = true) (hroot : r.parent = none)
+    (hwi : Within a r.addr) (hok : ptOK env.adts pt = true) :
+    ∃ w, cellAt m a = some w ∧ PtVal env.adts pt w ∧ isLive m a.aid = true := by
+  obtain ⟨z, pi, hz, hza, hidx, hpi, hpt⟩ := h
+  have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
+  have hza' : r.addr.aid = fr.la[z] := by rw [← hwi.1, hza, addr_aid hz']
+  obtain ⟨pi', pt', w, hidx', hpi', hpt', hok', hw, hpw⟩ := hm.targets l r hl hact hroot z hz' hza'
+  have hlive : isLive m a.aid = true := by
+    obtain ⟨v, hv⟩ := hm.la_alloc _ hz'
+    rw [hza, addr_aid hz']; simp [isLive, hv]
+  have haeq : ∀ {b c : Addr}, b.aid = c.aid → b.idx = c.idx → b.fld = c.fld → b = c := by
+    intro b c h1 h2 h3; cases b; cases c; simp only at h1 h2 h3; subst h1 h2 h3; rfl
+  obtain ⟨haid, hix, hf⟩ := hwi
+  by_cases hfe : a.fld = r.addr.fld
+  · have : a = r.addr := haeq haid hix hfe
+    subst this
+    rw [hpi] at hpi'; cases hpi'; rw [hpt] at hpt'; cases hpt'
+    exact ⟨w, hw, hpw, hlive⟩
+  have hf : r.addr.fld = none := hf.resolve_right hfe
+  rcases hfa : a.fld with _ | j
+  · exact absurd (by rw [hfa, hf]) hfe
+  rw [hf] at hpi'
+  rw [hfa] at hpi
+  obtain ⟨loc, hloc, hl1⟩ := placeInfo_local hpi'
+  obtain ⟨loc', hloc', hl2⟩ := placeInfo_local hpi
+  obtain ⟨-, hty⟩ := hl1.resolve_right (by rintro ⟨_, _, h0, _⟩; cases h0)
+  obtain ⟨i, f, hi, hfi, hty'⟩ := hl2.resolve_left (by rintro ⟨h0, _⟩; cases h0)
+  cases hi
+  rw [hloc] at hloc'; cases hloc'
+  rw [← hty, ← Ty.toPointee_toTy hpt'] at hfi
+  have hint := ptOK_field hok' hfi
+  subst hint
+  rw [hty'] at hpt; simp [Ty.toPointee] at hpt; subst hpt
+  have hae : a = { r.addr with fld := some j } := haeq haid hix (by rw [hfa])
+  cases pt' with
+  | base b => simp [Pointee.toTy, Ty.field] at hfi
+  | adt c as =>
+    obtain ⟨d, vr, g, hd, hvr, hg, -⟩ := field_some hfi
+    obtain ⟨tag, fs, d', vr', hd', hvr', hv, hlen, hall⟩ := hpw
+    subst hv
+    have hw' := cellAt_field_of_whole (j := j) hf hw
+    rw [hd] at hd'; cases hd'
+    rw [hvr] at hvr'
+    have htag : tag = 0 := by
+      cases tag with
+      | zero => rfl
+      | succ n => simp at hvr'
+    subst htag
+    simp at hvr'; subst hvr'
+    have hj : j < fs.length := by
+      rw [hlen]; exact (List.getElem?_eq_some_iff.mp hg).1
+    obtain ⟨n, hn⟩ := hall fs[j] (List.getElem_mem hj)
+    refine ⟨.lf fs[j], ?_, ⟨n, by rw [hn]⟩, hlive⟩
+    rw [hae, hw', List.getElem?_eq_getElem hj]; rfl
+
 /-- The target of a reference held by the running frame: an initialized, live cell of its
 pointee type, in this frame or a suspended one. -/
 theorem wit_loc {stk L st m} (hI : Inv env ext stk L st fr m) {Lo k a pt}
@@ -389,35 +479,47 @@ theorem wit_loc {stk L st m} (hI : Inv env ext stk L st fr m) {Lo k a pt}
     exact ⟨hok, Or.inl hloc⟩
   | sym i =>
     obtain ⟨he, hn, hok⟩ := hw
-    obtain ⟨F, hF, n, hsw⟩ := hI.ground i k a pt he
+    obtain ⟨F, hF, n, hsw⟩ := hI.ground.1 i k a pt he
     exact ⟨hok, Or.inr ⟨F, hF, hsw.loc, hn, hI.adts F hF⟩⟩
+
+/-- Where the top of a chain points. -/
+theorem topwit_loc {stk L st m} (hI : Inv env ext stk L st fr m) {W k a pt}
+    (hw : TopWit env fr ext W k a pt) :
+    ptOK env.adts pt = true ∧ (TopLoc env fr a pt ∨
+      ∃ F ∈ stk, TopLoc F.env F.fr a pt ∧ a.aid ∉ fr.la ∧ F.env.adts = env.adts) := by
+  obtain ⟨Lo, k', a', pt', -, hw', -, hs⟩ := hw
+  obtain ⟨hok, hloc⟩ := wit_loc hI hw'
+  refine ⟨hs.ptOK hok, ?_⟩
+  rcases hloc with hloc | ⟨F, hF, hloc, hnot, hadts⟩
+  · exact Or.inl (hloc.sub hs)
+  · have hs' : SubAt F.env.adts a' pt' a pt := by rw [hadts]; exact hs
+    have hn : a.aid ∉ fr.la := by
+      rcases hs with ⟨rfl, -⟩ | ⟨-, j, f, rfl, -⟩
+      · exact hnot
+      · exact hnot
+    exact Or.inr ⟨F, hF, hloc.sub hs', hn, hadts⟩
 
 theorem ref_target {stk L st m} (hI : Inv env ext stk L st fr m) {S k l pt a l0}
     (h : LVOK env fr ext m S (.ref k l pt) (.ref a l0)) :
     ∃ r0 w, m.loans l0 = some r0 ∧ r0.active = true ∧ r0.kind = k ∧ r0.addr = a ∧
-      r0.parent = none ∧ cellAt m a = some w ∧ PtVal env.adts pt w ∧ ptOK env.adts pt = true ∧
+      ChainOK env fr ext m (· ∈ S l) l0 ∧ cellAt m a = some w ∧ PtVal env.adts pt w ∧
+      ptOK env.adts pt = true ∧
       isLive m a.aid = true ∧ (TopLoc env fr a pt ∨
         ∃ F ∈ stk, TopLoc F.env F.fr a pt ∧ a.aid ∉ fr.la ∧ F.env.adts = env.adts) := by
-  obtain ⟨a', l', r0, he, h1, h2, h3, h4, h5, Lo, hn, hw⟩ := h
+  obtain ⟨a', l', r0, he, h1, h2, h3, h4, h5, hw⟩ := h
   simp only [LV.ref.injEq] at he
   obtain ⟨rfl, rfl⟩ := he
-  obtain ⟨hok, hloc⟩ := wit_loc hI hw
+  obtain ⟨hok, hloc⟩ := topwit_loc hI hw
+  obtain ⟨ρ, hρ, rρ, hrρ, hpρ⟩ := chain_root hI.mem.loans l0 r0 h1
+  obtain ⟨rρ', hrρ', haρ, -⟩ := h5 ρ hρ
+  rw [hrρ] at hrρ'; cases hrρ'
+  have hwi : Within a rρ.addr := by rw [← h4]; exact (chain_within hI.mem.loans l0 r0 ρ rρ h1 hρ hrρ).1
   rcases hloc with hloc | ⟨F, hF, hloc, hnot, hadts⟩
-  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.target hI.mem h1 h2 h5 h4
+  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.within_target hI.mem hrρ haρ hpρ hwi hok
     exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inl hloc⟩
-  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.target (hI.outer F hF).mem h1 h2 h5 h4
+  · obtain ⟨w, hw, hpw, hlive⟩ := hloc.within_target (hI.outer F hF).mem hrρ haρ hpρ hwi
+      (by rw [hadts]; exact hok)
     rw [hadts] at hpw
     exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inr ⟨F, hF, hloc, hnot, hadts⟩⟩
-
-theorem cellAt_field_of_whole {m : Mem} {a : Addr} {t : Nat} {fs : List LV} {j : Nat}
-    (ha : a.fld = none) (h : cellAt m a = some (.con t fs)) :
-    cellAt m { a with fld := some j } = (fs[j]?).map Val.lf := by
-  simp only [cellAt, ha, Option.bind_eq_bind] at h ⊢
-  cases hal : m.allocs a.aid with
-  | none => simp [hal] at h
-  | some al =>
-    cases hc : al.cells[a.idx]? with
-    | none => simp [hal, hc] at h
-    | some c => simp [hal, hc] at h ⊢; subst h; rfl
 
 end Borrowck.Proof

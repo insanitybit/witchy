@@ -344,4 +344,18 @@ theorem KChain.keep {K : List Nat} {m m' : Mem} (ht : LoanTree m) {l : Nat} (h :
   rw [hs p hpc] at hrp
   exact hp p rp hpp hrp hk pos (hpos d hd rd p rp hrd hpp hrp hk pos hr)
 
+theorem RefInv.congr {m m' : Mem} (h : RefInv m) (hc : ∀ pos l, RefAt m' pos l → RefAt m pos l)
+    (hl : ∀ l r, m.loans l = some r → ∃ r', m'.loans l = some r' ∧ r'.kind = r.kind) : RefInv m' where
+  ex := fun pos l hr => by
+    obtain ⟨r, hr0⟩ := h.ex pos l (hc pos l hr)
+    obtain ⟨r', h', -⟩ := hl l r hr0
+    exact ⟨r', h'⟩
+  uniq := by
+    intro pos pos' l h1 h2 hm
+    obtain ⟨r', hr', hk⟩ := hm
+    obtain ⟨r, hr0⟩ := h.ex pos l (hc pos l h1)
+    obtain ⟨r'', h'', hk'⟩ := hl l r hr0
+    rw [hr'] at h''; cases h''
+    exact h.uniq pos pos' l (hc _ _ h1) (hc _ _ h2) ⟨r, hr0, hk'.symm.trans hk⟩
+
 end Borrowck.Proof

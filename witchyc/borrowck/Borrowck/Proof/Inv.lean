@@ -62,38 +62,9 @@ def BaseVal (tk : Toks) : Base → LV → Prop
   | .atok, v => TokVal tk .atok v
   | .alloc, v => TokVal tk .owner v
 
-/-- A leaf value of a leaf type, whose lifetimes have loan sets `S`. -/
-def LVOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
-    Leaf → LV → Prop
-  | .base b, v => BaseVal m.toks b v
-  | .ref k lt pt, v => ∃ a l r, v = .ref a l ∧ m.loans l = some r ∧ r.active = true ∧ r.kind = k ∧
-      r.addr = a ∧ r.parent = none ∧ ∃ L ∈ S lt, Wit env fr ext L k a pt
-
-def ValOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
-    Ty → Val → Prop
-  | .leaf t, v => ∃ lv, v = .lf lv ∧ LVOK env fr ext m S t lv
-  | .adt a args, v => ∃ tag fs d vr, env.adts[a]? = some d ∧ d.variants[tag]? = some vr ∧
-      v = .con tag fs ∧ fs.length = vr.fields.length ∧
-      ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length),
-        LVOK env fr ext m S (vr.fields[i].subst args) fs[i]
-
 /-- Address `a` lies inside address `b`: the same cell, and the whole cell or the same field. -/
 def Within (a b : Addr) : Prop :=
   a.aid = b.aid ∧ a.idx = b.idx ∧ (b.fld = none ∨ a.fld = b.fld)
-
-/-- A loan taken through a parent loan: the parent is older, exists, is mutable if the child
-is, and its target holds the child's. -/
-def ParentOK (m : Mem) (l : Nat) (r : LoanR) : Prop :=
-  ∀ p, r.parent = some p → p < l ∧ ∃ rp, m.loans p = some rp ∧ (r.kind = .mut → rp.kind = .mut) ∧
-    Within r.addr rp.addr
-
-/-- The loan table is a forest of Tree-Borrows-style loans: every loan's parent chain is well
-formed, and two valid loans that overlap with one of them mutable are on one chain. -/
-structure LoanTree (m : Mem) : Prop where
-  wf : ∀ l r, m.loans l = some r → r.addr.aid < m.nextA ∧ ParentOK m l r
-  tree : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → validLoan m i = true →
-    validLoan m j = true → ri.addr.overlap rj.addr = true → (ri.kind = .mut ∨ rj.kind = .mut) →
-    i ∈ chainOf m j ∨ j ∈ chainOf m i
 
 /-! Reborrows: loans taken through a reference, and what keeps them in force. -/
 
@@ -154,6 +125,41 @@ structure RefInv (m : Mem) : Prop where
 def NoEdge (m : Mem) (C : Nat → Prop) (p : Nat) : Prop :=
   ∀ l, C l → ∀ e ∈ chainOf m l, ∀ re, m.loans e = some re → re.parent ≠ some p
 
+/-- The top loan of a reference to `a` of pointee `pt`: a member of `W` witnesses `a` or the
+place `a` is a field of, with a kind no weaker. -/
+def TopWit (env : Env) (fr : Frame) (ext : Ext) (W : Loan → Prop) (k : RK) (a : Addr) (pt : Pointee) :
+    Prop :=
+  ∃ L k' a' pt', W L ∧ Wit env fr ext L k' a' pt' ∧ (k = .mut → k' = .mut) ∧ SubAt env.adts a' pt' a pt
+
+/-- A leaf value of a leaf type, whose lifetimes have loan sets `S`. -/
+def LVOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
+    Leaf → LV → Prop
+  | .base b, v => BaseVal m.toks b v
+  | .ref k lt pt, v => ∃ a l r, v = .ref a l ∧ m.loans l = some r ∧ r.active = true ∧ r.kind = k ∧
+      r.addr = a ∧ ChainOK env fr ext m (· ∈ S lt) l ∧ TopWit env fr ext (· ∈ S lt) k a pt
+
+def ValOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
+    Ty → Val → Prop
+  | .leaf t, v => ∃ lv, v = .lf lv ∧ LVOK env fr ext m S t lv
+  | .adt a args, v => ∃ tag fs d vr, env.adts[a]? = some d ∧ d.variants[tag]? = some vr ∧
+      v = .con tag fs ∧ fs.length = vr.fields.length ∧
+      ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length),
+        LVOK env fr ext m S (vr.fields[i].subst args) fs[i]
+
+/-- A loan taken through a parent loan: the parent is older, exists, is mutable if the child
+is, and its target holds the child's. -/
+def ParentOK (m : Mem) (l : Nat) (r : LoanR) : Prop :=
+  ∀ p, r.parent = some p → p < l ∧ ∃ rp, m.loans p = some rp ∧ (r.kind = .mut → rp.kind = .mut) ∧
+    Within r.addr rp.addr
+
+/-- The loan table is a forest of Tree-Borrows-style loans: every loan's parent chain is well
+formed, and two valid loans that overlap with one of them mutable are on one chain. -/
+structure LoanTree (m : Mem) : Prop where
+  wf : ∀ l r, m.loans l = some r → r.addr.aid < m.nextA ∧ ParentOK m l r
+  tree : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → validLoan m i = true →
+    validLoan m j = true → ri.addr.overlap rj.addr = true → (ri.kind = .mut ∨ rj.kind = .mut) →
+    i ∈ chainOf m j ∨ j ∈ chainOf m i
+
 /-- Memory facts that do not mention the checker's state. -/
 structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
   la_len : fr.la.length = env.N
@@ -184,6 +190,10 @@ structure FInv (env : Env) (ext : Ext) (L : List Nat) (st : AState) (fr : Frame)
     ∃ v, cellAt m (fr.addr x none) = some v ∧
       ValOK env fr ext m (getH st x).set (env.local x).ty v
 
+/-- Loan `l` is held by a local of `L` that is initialized in `st`. -/
+def HeldIn (env : Env) (L : List Nat) (st : AState) (fr : Frame) (m : Mem) (l : Nat) : Prop :=
+  ∃ x ∈ L, x < env.N ∧ (getH st x).init = .yes ∧ ∃ v, cellAt m (fr.addr x none) = some v ∧ l ∈ v.loans
+
 /-- A suspended frame: its function, the meaning of its symbolic loans, the locals live
 after the call it is waiting on, its abstract state there, and its storage. -/
 structure SFrame where
@@ -195,7 +205,8 @@ structure SFrame where
 
 /-- Each symbolic loan stands for sites of frames below. -/
 def Ground (ext : Ext) (stk : List SFrame) : Prop :=
-  ∀ i k a pt, ext.wit i k a pt → ∃ F ∈ stk, ∃ n, SiteWit F.env F.fr n k a pt
+  (∀ i k a pt, ext.wit i k a pt → ∃ F ∈ stk, ∃ n, SiteWit F.env F.fr n k a pt) ∧
+  ∀ i rp rd pos, ext.pin i rp rd pos → ∃ F ∈ stk, ∃ n, PinSite F.env F.fr n rp rd pos
 
 def StackGround : List SFrame → Prop
   | [] => True
@@ -242,6 +253,7 @@ structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : A
   sground : StackGround stk
   adts : ∀ F ∈ stk, F.env.adts = env.adts
   tok : TokInv (allLa fr stk) m
+  refs : RefInv m
 
 /-! The abstract order: a weaker state promises less. -/
 

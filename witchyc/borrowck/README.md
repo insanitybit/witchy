@@ -148,20 +148,21 @@ that `checkStmt` checks. The invariant (`Borrowck/Proof/Inv.lean`) has a part fo
 running frame and one for each suspended frame:
 
 - A live, initialized local holds a value of its type. A reference in it has an active
-  root loan of its kind, witnessed by a member of its loan set: a borrow site of this
-  frame on the reference's place, or a symbolic loan `'i` whose meaning holds the place.
+  loan of its kind whose chain is in force for its loan set (`ChainOK`): every element is
+  active, covered by a member of the set that witnesses a place containing the element's
+  target with a kind no weaker, and pinned wherever its `&mut` parent is held. The top
+  loan is witnessed for the reference's own place, or a place it is a field of (`TopWit`):
+  by a borrow site of this frame, or a symbolic loan `'i` whose meaning holds the place.
   A token in it is alive.
 - Every active loan on a local's place has an initialized target of the place's type.
 - The loan table is a forest (`LoanTree`). A loan's parent is older, exists, is `&mut`
   when the child is, and its target holds the child's. Two valid loans (all of their
   chain active) that overlap, with one of them `&mut`, lie on one chain. Deactivation and
   a new loan keep the forest (`LoanTree.deact`, `LoanTree.newLoan`). The invariant no
-  longer says that every loan is a root. The facts about targets and about the loans an
-  access spares are stated for root loans, and a reference's typing records that its loan
-  is one. Reborrows will replace those with valid, pinned chains. Two facts for them are
-  proved already: an access by the owner that spares a valid chain's root spares the
-  chain, and an access through a valid loan ends only valid loans below it. The pieces of
-  the chain invariant are proved too, ahead of the switch to it. `Inv.lean` defines a cell
+  longer says that every loan is a root. The facts about targets are stated for root
+  loans; a reference's typing speaks of its chain. An access by the owner that spares a
+  valid chain's root spares the chain, and an access through a valid loan ends only valid
+  loans below it. `Inv.lean` defines a cell
   holding a reference (`RefAt`), a pin (`PinSite`, `PinW`), a chain element in force
   (`ElOK`: active, covered by a witness of no weaker kind, pinned wherever its `&mut`
   parent is held) and the uniqueness of the cell holding a `&mut` loan (`RefInv`).
@@ -171,6 +172,12 @@ running frame and one for each suspended frame:
   spares every chain its loan sets cover: by the owner (`spare_owner`, `spare_holder`), and
   through a reference, where the element it would end is pinned by a reborrow site whose
   holder the access conflicts with (`spare_deref`).
+- Only one cell holds a given `&mut` loan (`RefInv`, part of `Inv`). A value in flight (an
+  operand, the arguments of a call, a result) carries `&mut` loans that no cell holds, each
+  once, and none of them is the parent of an edge in a chain the value itself, a live
+  local or a suspended frame holds (`Unpinned`). A call hands the arguments' facts to the
+  callee (`CallPre.unp`), and a return hands the result's back (`CallPost`), so storing
+  either leaves every chain element pinned.
 - The frames' storage is disjoint, and a symbolic loan stands for a site of a frame below.
 - The token table (`TokInv`) is physical: it speaks of the cells of every frame's storage,
   not of the checker's states. A token in a cell is in the table, appears once in its
@@ -181,8 +188,8 @@ running frame and one for each suspended frame:
   and in no cell, so consuming them leaves every local's tokens alive.
 
 A callee's `'i` means what the caller's loans in `'i`'s base set (`baseSet`) witness
-(`Ext.wit`). `Ext.pin` is reserved for the reborrows a caller pins through a reference and
-is empty for now. The
+(`Ext.wit`), and its pins are what those loans pin (`Ext.pin`), on cells outside the
+callee's storage. The
 checker's `instOK` puts every argument's loans for `'i` in that set, and puts the set into
 the result's instantiation for each lifetime the result's lifetime allows (`upClosure`).
 A return hands back a value whose references are witnessed only by such symbolic loans
