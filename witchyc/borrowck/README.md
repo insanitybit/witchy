@@ -203,8 +203,26 @@ running frame and one for each suspended frame:
   one cell has at most one live `PointsTo` (`Ivl.unique_at`), and a nonempty part names a
   live allocation (`part_live`). A live allocation off the frames' storage (the heap)
   holds only numbers and uninitialized cells (`HeapCells`). Both are part of `TokInv`
-  and hold across every token operation; the token operations that create a loan will
-  rest on them.
+  and hold across every token operation.
+- A token in a frame's cell is alive (`HomeOK`), so `borrow`, `borrow_mut`, `init` and
+  `take` find the token their reference names. A loan may have a child on another
+  allocation (a heap edge, which `borrow` and `borrow_mut` take through the token's loan)
+  when its own chain stays inside its parents (`Pure`), so a chain crosses at most one
+  heap edge. A valid heap edge's parent holds a live `PointsTo` naming the child's cell,
+  which holds a number (`HeapInv`), and the child is on no frame's storage (`HeapAid`).
+  A `&mut` loan with a valid heap edge below it has no other valid descendant on its own
+  target (`LoanTree.heap`), and a held `&mut` loan has no heap edge below it
+  (`RefInv.heap`): `borrow_mut` consumes the reference it takes its edge through.
+  `HeapOps.lean` proves that the operations' two accesses through the reference's loan
+  `l0` (to the token's cell, then to the heap cell) keep the invariant (`Inv.heapop`): a
+  valid loan on the heap cell sits below a heap edge whose parent overlaps `l0`'s target,
+  and the loan forest and `LoanTree.heap` put it on `l0`'s chain. `HeapCall.lean` runs the
+  four operations: `init` and `take` write a heap cell no valid heap edge names after the
+  second access (`heap_cell_free`, `HeapInv.write_off`); `borrow` and `borrow_mut` take a
+  heap edge from `l0` (`MemOK.newLoan_heap`, `HeapInv.newLoan_heap`,
+  `RefInv.newLoan_heap`), and the result's chain is the new loan, covered by `¬ Pure`,
+  over `l0`'s chain, which the argument's set covers and the result's instantiation
+  contains.
 
 A callee's `'i` means what the caller's loans in `'i`'s base set (`baseSet`) witness
 (`Ext.wit`), and its pins are what those loans pin (`Ext.pin`), on cells outside the
@@ -227,8 +245,9 @@ A return hands back a value whose references are witnessed only by such symbolic
   call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
   `continue`; `return`; `end`.
 - **Calls** reach functions with bodies (recursion included), functions known only by
-  their signature, and the token operations that create no loan: `alloc`, `free`,
-  `into_parts`, `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`. A function's
+  their signature, and every token operation: `alloc`, `free`, `into_parts`,
+  `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`, `borrow`, `borrow_mut`,
+  `init` and `take`. A function's
   parameters are its first locals, with the signature's types. The program's first three
   declarations are the records those operations build (`builtinAdtsOK`).
 - **Borrows** name a place of a local or a place behind a reference a local holds (a
@@ -241,32 +260,18 @@ there, loops, branches, matches, records with two lifetimes, `&mut` written and 
 through, reborrows through a dereference (`&*r`, `&mut *r`, of the whole target or a
 field, kept, overwritten into the holder, or returned), references stored in record
 fields, strong update, `end`, and tokens moved
-through locals, records, matches, calls and returns into and out of the loan-free token
-operations.
+through locals, records, matches, calls and returns into and out of the token
+operations, including references to heap cells from `borrow` and `borrow_mut`, read and
+written through, and `init` and `take` through a `&mut pt`.
 
 **Not covered yet:**
 
-- **The token operations that create a loan**: `borrow`, `borrow_mut`, `init`, `take`.
-  Their reference carries a loan on a heap cell whose parent is the loan on the token's
-  cell. That edge does not keep the address inside the parent's, which the loan forest
-  assumes of every edge, and a reference to a heap cell has no borrow site to witness
-  it. The token facts they need (one live `PointsTo` per cell, a live allocation behind
-  it, numbers in the heap) are proven; the loan side is started. The loan forest admits
-  such a heap edge (`ParentOK`: inside the parent's target, or on another allocation with
-  a parent chain of ordinary edges, `Pure`), so a chain has at most one heap edge, and the
-  chain lemmas handle it (`chain_within'`, `chain_anchor`, `revokes_via_edge`, the
-  owner's access through `Anchor`s in `spared_of_root`). The invariant types a heap
-  reference: a loan below a heap edge needs no borrow site (`ElOK`'s cover is a witness
-  or `¬ Pure`), a reference whose target is a heap number may stand on `HeapTop` instead
-  of `TopWit`, a heap edge's child is on no frame's allocation (`HeapAid`), and a valid
-  heap edge's parent holds a live `PointsTo` whose cell the child names, a number
-  (`HeapInv`). Every step keeps these; only the four steps remain.
 - **References to references.** A pointee with lifetime arguments is outside the
   fragment, so no lifetime is in an invariant position. The proof of instantiation handles
   invariant positions (the base set is then the set of the place passed `&mut`), but no run
   in the fragment uses that case.
 
-47 of the corpus's 60 function bodies are in the fragment.
+52 of the corpus's 60 function bodies are in the fragment.
 
 ## Corpus
 

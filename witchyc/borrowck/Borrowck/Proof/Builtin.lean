@@ -1,8 +1,8 @@
 import Borrowck.Proof.Call
 
 /-!
-The token operations that create no loan: `alloc`, `free`, `into_parts`, `from_parts`,
-`release`, `split`, `join`, `cell` and `unsplit`. Their arguments are in flight, so the
+The token operations that do not reach a heap cell (`tokOp`): `alloc`, `free`, `into_parts`,
+`from_parts`, `release`, `split`, `join`, `cell` and `unsplit`. Their arguments are in flight, so the
 tokens they consume are held by no local; a live owner or `AllocationToken` names a live
 allocation, and it is the only live one that does.
 -/
@@ -1041,9 +1041,14 @@ theorem step_unsplit (hargs : All2 (ArgOK m.toks) (builtinSig .unsplit).params v
     exact ⟨hs, ⟨h1.newPart not_whole_range' hA hK _ _, hv, h.heap.toks_eq rfl⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]),
       ResOK.tok (tokVal_new _ _ _ _ _)⟩
 
-/-- A token operation that creates no loan, on arguments in flight, runs without a dead
-token or a double free. -/
-theorem builtin_sound {b : Builtin} (hb : builtinOK b = true)
+/-- The token operations that do not reach a heap cell. -/
+def tokOp : Builtin → Bool
+  | .borrow | .borrowMut | .init | .take => false
+  | _ => true
+
+/-- A token operation that does not reach a heap cell, on arguments in flight, runs without a
+dead token or a double free. -/
+theorem builtin_sound {b : Builtin} (hb : tokOp b = true)
     (hargs : All2 (ArgOK m.toks) (builtinSig b).params vs) :
     Safe (builtinStep m b vs) (BPost K m (builtinSig b).result) := by
   cases b with
@@ -1056,7 +1061,7 @@ theorem builtin_sound {b : Builtin} (hb : builtinOK b = true)
   | join => exact step_join h hlt hfl hargs
   | cell => exact step_cell h hlt hfl hargs
   | unsplit => exact step_unsplit h hlt hfl hargs
-  | borrow | borrowMut | init | take => simp [builtinOK] at hb
+  | borrow | borrowMut | init | take => simp [tokOp] at hb
 
 end
 

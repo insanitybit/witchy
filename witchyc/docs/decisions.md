@@ -5512,3 +5512,36 @@ no `sorry` and only Lean's three standard axioms.
   parent, while live, holds a live `PointsTo` whose interval's first cell is the child's
   address, and that cell holds a number. `Ivl.pt` (a `PointsTo` is nonempty) supports
   it. Every step, call and return keeps both.
+
+## The heap operations in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) now covers `borrow`, `borrow_mut`, `init`
+and `take`, so every token operation is in the fragment. No checker rule or semantics
+changed and no rule was found unsound; the fragment covers 52 of 60 corpus bodies (the
+eight left take references to references). The proof builds with no `sorry` and only
+Lean's three standard axioms.
+
+- **Why the invariant grew.** The second access of each operation (to the heap cell,
+  through the reference's loan `l0`) could, as far as the loan forest alone says, end a
+  valid loan on that cell whose heap edge leaves a `&mut` loan strictly above `l0` on the
+  token's cell: a shared `borrow` through a reborrow of the token after a `borrow_mut`
+  took its edge. Nothing physical excluded it, so two facts now do. `LoanTree.heap`: a
+  `&mut` loan with a valid heap edge below it (`HeapKid`) has no other valid descendant
+  on its own target; `borrow_mut`'s first access ended them. `RefInv.heap`: a held `&mut`
+  loan has no heap edge below it, because `borrow_mut` consumes the reference it takes
+  its edge through (values in flight carry the same fact in `Unpinned.heap`).
+- **Tokens in frames are alive.** `HomeOK` now says that a token in a frame's cell is
+  alive, so an operation reading the token through a reference never meets a dead token.
+  Killing a token requires that no frame cell holds it, which the operations that kill
+  tokens already had (the token is in flight).
+- **One access lemma for all four.** `Inv.heapop` keeps the invariant across both
+  accesses; `heap_access` adds the use of the reference (`permCell`). `init` and `take`
+  then write a heap cell that no valid heap edge names: the second access ended every one
+  off `l0`'s chain, and `l0`'s chain is pure and on the token's frame cell
+  (`heap_cell_free`). `borrow` and `borrow_mut` take a heap edge from `l0`; the result's
+  chain is the new loan, covered by being impure, over `l0`'s chain, whose cover moves
+  from the argument's loan set into the result's instantiation (`contrib_sub_baseSet`,
+  `baseSet_sub_inst`).
+- **`builtinOK` is gone.** With every operation covered, the fragment test no longer
+  names token operations. The proof splits the operations that do not reach a heap cell
+  (`tokOp`) from the four that do.

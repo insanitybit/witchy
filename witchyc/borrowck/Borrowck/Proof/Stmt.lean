@@ -1,4 +1,4 @@
-import Borrowck.Proof.HeapOps
+import Borrowck.Proof.HeapCall
 
 /-! Every statement the checker accepts runs safely: induction on fuel. -/
 set_option linter.unusedSimpArgs false
@@ -113,31 +113,13 @@ theorem assign_call_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
-/-- A value of a base type, whatever lifetimes its type was written with. -/
-theorem ValOK_base {m S} {t : Ty} {b : Base} {v : Val} (ht : t.erase = tBase b)
-    (hv : ValOK env fr ext m S t v) : ArgOK m.toks (tBase b) v := by
-  cases t with
-  | adt a as => simp [Ty.erase, tBase] at ht
-  | leaf l =>
-    cases l with
-    | base b' =>
-      simp only [Ty.erase, Leaf.erase, tBase, Ty.leaf.injEq, Leaf.base.injEq] at ht
-      subst ht
-      exact hv
-    | ref k l p => simp [Ty.erase, Leaf.erase, tBase] at ht
-
-theorem builtin_params_base {b : Builtin} (hb : builtinOK b = true) :
+theorem builtin_params_base {b : Builtin} (hb : tokOp b = true) :
     ∀ p ∈ (builtinSig b).params, ∃ bb, p = tBase bb := by
-  cases b <;> simp [builtinOK, builtinSig, tInt] at hb ⊢ <;>
+  cases b <;> simp [tokOp, builtinSig, tInt] at hb ⊢ <;>
     first | exact ⟨_, rfl⟩ | exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩ | exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
 
-theorem calleeSig_builtin {b : Builtin} {fname : String} {sig : Sig}
-    (h : calleeSig env (.builtin b) = .ok (fname, sig)) : sig = builtinSig b := by
-  simp only [calleeSig, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-  exact h.2.symm
-
 theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns = P.fns)
-    (hbA : builtinAdtsOK P.adts = true) {x : Nat} {b : Builtin} (hbok : builtinOK b = true)
+    (hbA : builtinAdtsOK P.adts = true) {x : Nat} {b : Builtin} (hbok : tokOp b = true)
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
     (hok : ∀ o ∈ os, opOK env.N o = true)
@@ -381,7 +363,13 @@ theorem sound_assign (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns =
     cases f with
     | builtin b =>
       simp only [rvOK, Bool.and_eq_true, List.all_eq_true] at hs
-      exact Safe.mono (assign_builtin_sound henv henvP hbA hs.2.1 hI hs.1 hs.2.2 hca) hpost
+      cases ht : tokOp b
+      · cases b <;> simp [tokOp] at ht
+        · exact Safe.mono (assign_heapborrow_sound henv (Or.inl rfl) hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_heapborrow_sound henv (Or.inr rfl) hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_heapwrite_sound henv (Or.inl rfl) hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_heapwrite_sound henv (Or.inr rfl) hI hs.1 hs.2 hca) hpost
+      · exact Safe.mono (assign_builtin_sound henv henvP hbA ht hI hs.1 hs.2 hca) hpost
     | fn i =>
       simp only [rvOK, List.all_eq_true] at hs
       exact Safe.mono (assign_call_sound henv henvP hsigs hC hI hs.1 hs.2 hca) hpost
