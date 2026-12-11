@@ -218,6 +218,7 @@ impl Checker<'_> {
         let mut going: Vec<BTreeMap<u32, Held>> = Vec::new();
         let joins_before = self.joins;
         let killed_before = self.killed.len();
+        let jumped_mark = self.jump_released.len();
         for (tag, arm) in selected.into_iter().enumerate() {
             self.flow = starting.clone();
             self.loans = loans.clone();
@@ -244,6 +245,7 @@ impl Checker<'_> {
             let checked = self.match_arm(arm.expect("checked above"), payloads[tag], own, covered[tag]);
             self.try_exit = outer_try;
             let (arm, arm_returns) = checked?;
+            self.restore_jumped(jumped_mark, arm_returns);
             cleanups.push(if arm_returns { Vec::new() } else { self.cleanup_candidates(&starting, None) });
             let change = self.loan_change(&loans);
             // An arm that leaves the function shapes nothing after the match: its loans

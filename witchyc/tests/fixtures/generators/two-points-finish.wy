@@ -1,0 +1,77 @@
+// OWNERSHIP-DESIGN §8 case 2: a generator with two places to stop, holding different owners at
+// each. At the first, a `String` and a `Reader` that borrows its heap contents (an owner too: it
+// has a `discard`, which reads those bytes); at the second, only the `String`. `finish()` early
+// at each place disposes of exactly the owners held there, the `Reader` before the `String` it
+// reads, nothing twice: stopped after each number of steps, over and over, in a heap that holds
+// only a few of the texts, the heap is whole each time, and no `Reader` finds its bytes gone.
+// (A generator takes no capability, so nothing here prints as it is disposed of.)
+import console
+import span
+import string
+import vec
+
+type Reader<'a>:
+    seen: &'a str
+
+impl<'a> Discard for Reader<'a>:
+    fn discard(self: Reader<'a>):
+        let Reader(seen) = self
+        // Disposed of before the text it reads: the text still begins with "words".
+        if seen.as_bytes()[0] != 119:
+            unreachable
+
+type Lines:
+    rows: Vec<String>
+
+impl Iterator for Lines:
+    type Item = String
+    fn next(self: &mut Lines) -> Option<String>:
+        match self.rows.take_last_mut():
+            Ok(row):
+                return Some(row)
+            Err(_):
+                return None
+
+impl Discard for Lines:
+    fn discard(self: Lines):
+        let Lines(rows) = self
+        rows.discard()
+
+gen fn stages<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let reader: Reader<'_> = Reader(text.deref())
+        yield reader.seen.len()
+        reader.discard()
+        yield text.byte_len() + 1000
+
+fn lines(allocator: &Allocator, size: U64) -> Result<Lines, U64>:
+    let mut rows: Vec<String> = Vec.new()
+    for round in 0..2:
+        let Ok(made): String = String.new(allocator) else Err(code):
+            rows.discard()
+            return Err(code)
+        let mut text = made
+        let _ = text.push_text(allocator, "words")
+        for i in 0..size:
+            let _ = text.push_text(allocator, "x")
+        let _ = rows.push_mut(allocator, text)
+    return Ok(Lines(rows))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(small) = lines(&allocator, 3) else Err(code):
+        return
+    for n in stages(small):
+        console.print_int(n)
+    for stop in 0..5:
+        let mut rounds: U64 = 0
+        for round in 0..40:
+            let Ok(rows) = lines(&allocator, 20000) else Err(code):
+                break
+            let mut steps = stages(rows)
+            for step in 0..stop:
+                let _ = steps.next()
+            let rest = steps.finish()
+            rest.discard()
+            rounds += 1
+        console.print_int(rounds)

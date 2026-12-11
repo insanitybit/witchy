@@ -377,6 +377,7 @@ fn check_bodies(
                 adopt: Vec::new(),
                 opened_views: Vec::new(),
                 standing_copies: Vec::new(),
+                jump_released: Vec::new(),
                 bound: None,
                 bounds: sig.bounds.clone(),
                 projections: sig.projections.clone(),

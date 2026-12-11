@@ -1268,7 +1268,7 @@ impl Parser {
             // the source's (`Program::inline_generators`, under `name#adapter`).
             if crate::compiler::inline_generator::adapter(&function).is_some() { self.inline_generators.entry(format!("{}{}", function.name, crate::compiler::inline_generator::ADAPTER)).or_default().push(function.clone()); }
             let written = function.clone();
-            let generator::Desugared { record, constructor, impls: methods, deferred } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
+            let generator::Desugared { record, constructor, impls: methods, deferred, .. } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
             if deferred { self.deferred.push(DeferredGenerator { function: written, at: at.clone(), record: made.clone(), results: self.results.clone(), method: None, first_mark: 0 }); }
             self.generators.push((made.clone(), at.clone()));
             self.declared.insert(made, (home, at, false));
@@ -1433,7 +1433,7 @@ impl Parser {
                     function.bounds = bounds.iter().cloned().chain(own.2.iter().cloned()).collect();
                     if own.0.is_empty() && generics.is_empty() && generator::inlinable(&function) { self.inline_generators.entry(format!("{owner}.{}", function.name)).or_default().push(function.clone()); }
                     let written = function.clone();
-                    let generator::Desugared { record, mut constructor, impls: state_methods, deferred } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
+                    let generator::Desugared { record, mut constructor, impls: state_methods, deferred, .. } = generator::desugar(function, at.clone(), made.clone(), &self.results, generator::Lowering::Plan)?;
                     if deferred { self.deferred.push(DeferredGenerator { function: written, at: at.clone(), record: made.clone(), results: self.results.clone(), method: Some(own.clone()), first_mark: 0 }); }
                     (constructor.generics, constructor.any, constructor.bounds) = own;
                     for (name, _) in constructor.parameters.iter_mut() { if name == HELD { *name = "self".into(); } }

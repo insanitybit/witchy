@@ -533,6 +533,10 @@ struct Checker<'a> {
     /// Copied values that gave their loans on a local's heap contents to a record literal in
     /// the statement being checked (`standing_literal`): none is used after it.
     standing_copies: Vec<u32>,
+    /// What a copy's scope's end released on a way out of a branch (`break`, `continue`): the
+    /// holder and what it held. The path past the branch never ran that end, so the branch ends
+    /// holding it again for the join (statements.rs `restore_jumped`).
+    jump_released: Vec<(u32, Held)>,
 }
 
 /// `keeps a, b`: the parameters whose loans the first parameter keeps. The first is a `&mut`,

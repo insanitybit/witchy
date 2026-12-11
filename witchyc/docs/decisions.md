@@ -6418,3 +6418,67 @@ the existing loan rules, because the dependent binding borrows it.
 **Not built, and refused:** type or lifetime parameters on such a record (what a caller's
 lifetime would mean beside `'self` is not settled); `&'self.F mut`; a field naming two owners
 or `'self` beside another lifetime; an owner field that is itself a dependent.
+
+## Generators keep references into an owner local's heap contents (stage S2, 2026-12-11)
+
+**A reference kept past a `yield` may point into what an owner local of a `StableDeref` type
+keeps on the heap.** OWNERSHIP-DESIGN §8 case 2, the part where the generator still moves.
+The checked body as written (the two-pass lowering above) records, for each place a step
+may begin, which kept locals borrow which owner's heap contents: a holder whose every loan of a
+body local is on that local's `DEREF` path (`x.deref()`, stage S1). The generator's record does
+not borrow itself; what it keeps of such an owner is a sealed record the lowering writes,
+`Record#kept#owner#n`, with the owner and each dependent as fields, each lifetime of a
+dependent's type replaced by `'self.owner`, and one `Option` of it in the generator's record
+for each set of dependents a step begins with. A step takes the record out and apart; every
+way out of a step to one that begins with it builds it again by a record literal. S1's
+literal rule then checks, at every way out, that each loan on the owner is on its heap and
+that each holder of one goes into a dependent field. Nothing new is trusted: a wrong lowering
+is refused by the checker, not run.
+
+**Dependents are disposed of before their owner.** The lowering writes an `impl Discard` for
+each kept record that takes it apart; the end of that scope disposes of the last bound first,
+the dependents, then the owner. Putting the owner first is refused by the existing rules
+(tried while building it). Where a step leaves for one that does not begin with a dependent
+(a `break`, the end of a loop's body), the lowering ends the dependents explicitly before
+it puts the owner back alone; it writes those disposals only for a generator that keeps such
+a record, so every other generator's lowering is unchanged.
+
+**A copy's loans end at its scope's end, on that path (weakened refusal; statements.rs).** The
+checker ended a copied holder's loans (a `&str`, a `Words<'_>`) only at its last use. A step
+that leaves through a branch, with a dependent in scope and read later on the other path,
+then left the owner lent where the lowering puts it back alone. Now a scope's end
+(`using::DROP`) of a local copy that holds loans ends them there. This is sound: the walk
+(using.rs) writes the disposal where the name goes out of scope, so nothing on that path
+reads it again. The first form of it was not: a scope's end before a `break` or `continue`
+in one branch released the loans on the path past the branch too, where the copy is still in
+use (`let r = text.deref(); if c: continue; text.push_text(...); use(r)` was accepted). A
+branch that leaves for the loop now holds again, at its end, what its scope's ends released
+of holders still in scope (`restore_jumped`), so the join is as before
+(`borrow-order/continue-keeps-loan*.refused.wy`: an `if`, an `else`, a `match` arm).
+
+**The literal's copy rule does not hold for the lowering's own record (standing.rs).** S1
+requires a record literal to be the last use of a copied holder it takes in. A kept record is
+built only where a step leaves, and the next step takes it apart into names of its own, so
+nothing reads the old copy; its literal (named with `#kept#`, which no source spells) is
+exempt.
+
+**A `yield` of a value that borrows an owner's heap contents is refused**: a later step may
+dispose of the owner while the caller holds the item (`kept-heap-yielded.refused.wy`). An
+item that holds no reference is not checked for it, whatever reading it took.
+
+**Verdict changes.** Accepted now: a reference, a view, a slice, an inner generator, a record or
+anonymous record, kept past a `yield`, that borrows an owner local's heap contents through
+`deref` (`generators/kept-heap-*.wy`, `two-points-finish.wy`, moved from `tests/pending`).
+The refusal of a reference into the generator's state says what is kept and how to borrow the
+heap instead. Refused now that ran before: none among the fixtures; the soundness hole above
+existed only during this stage.
+
+**Not built, and refused:** a reference into the generator's own state (S3); what an owned
+parameter keeps on the heap (the generator lends the parameter to each step, so the parameter
+is not a local the record can take); an owner whose type or a dependent's names a type
+parameter of the generator (a record with `'self` fields has none); a `Box` owner (the end of
+a scope cannot dispose of a `Box` yet, so no generator keeps one); a dependent that is an
+`Option` or other sum holding the reference (a record field cannot hold one); a value that
+borrows two owners' heap contents, or one owner's and what a `&` parameter points at; an
+owner that itself borrows another's heap contents (no program reaches this yet: making one
+takes an allocator, which a generator does not take).

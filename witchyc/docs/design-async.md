@@ -59,8 +59,10 @@ record, and everything else is library code the ordinary checker sees.
    costs: no `TCP_NODELAY`, and a flush (one `write`) before every byte received.
 4. Generators holding owners across a `yield`. **Built**: any number of owned parameters,
    handed back by `finish`, and owner locals, lowered once the body is checked (step 7 and
-   docs/wasm-generators.md, "Locals kept between steps"). A reference into what the
-   generator holds itself, kept past a `yield`, is still refused (OWNERSHIP-DESIGN §8).
+   docs/wasm-generators.md, "Locals kept between steps"). A reference kept past a `yield`
+   into what an owner local of a `StableDeref` type keeps on the heap is built too: the
+   owner and what borrows it are kept in one record that borrows its own field (stage S2).
+   A reference into the generator's own state is still refused (OWNERSHIP-DESIGN §8, S3).
 5. The `suspend` effect. **Built** (`src/compiler/effects.rs`, `tests/fixtures/effects/`):
    `-> T suspends` on functions and trait methods, `R: Read nosuspend`, `nosuspend:` blocks.
    Each function gets a summary, "pauses" plus `(type parameter, trait method)` pairs it

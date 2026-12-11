@@ -570,6 +570,10 @@ pub struct DeferredGenerator {
 /// number: each local of the body in scope there, and whether it is held there (a number is
 /// a copy).
 pub type GeneratorFacts = std::collections::BTreeMap<u32, Vec<(String, Kept)>>;
+/// At each such place, by number: each local of the body that borrows what an owner local of a
+/// `StableDeref` type keeps on the heap (`text.deref()`), and that owner (OWNERSHIP-DESIGN §8,
+/// case 2). The lowering keeps the two together in a record whose field names `'self.owner`.
+pub type GeneratorDependents = std::collections::BTreeMap<u32, Vec<(String, String)>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
     /// A copied value (a reference, a view): in scope, so it has a value.

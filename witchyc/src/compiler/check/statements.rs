@@ -608,6 +608,16 @@ impl Checker<'_> {
                 a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() => {
                     // A scope's end: `discard` where the value has one and is still held on
                     // every path here. Anything else is left to the rules for owners.
+                    // A local copy that holds loans (a reference, a view) ends here on this path,
+                    // and with it what it borrows: the walk that wrote this disposal disposes of
+                    // names in the order bound, the last first, so an owner it borrows is
+                    // disposed of after it (stage S2: a generator's step that leaves through a
+                    // branch, with a reference into an owner's heap contents still in scope).
+                    if Self::scope_end(call) == Some(crate::compiler::using::DROP) && let Some(local) = self.scope.get(name).copied() && local.id >= self.parameters
+                        && (self.layouts.properties(local.ty).copy || matches!(local.ty, Ty::Borrow { .. })) && let Some(held) = self.holds.get(&local.id) {
+                        self.jump_released.push((local.id, held.clone()));
+                        self.drop_holder(local.id);
+                    }
                     if self.to_drop(name) {
                         let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone());
                         let local = self.scope[name];
@@ -761,7 +771,9 @@ impl Checker<'_> {
                     let holds = self.holds.clone(); let joins_before = self.joins; let killed_before = self.killed.len();
                     let (yes_leaves, no_leaves) = (leaves_function(yes), leaves_function(no));
                     if yes_leaves { for local in self.unread_holders(yes) { self.drop_holder(local); } self.adopt_read_holders(yes); }
+                    let jumped_mark = self.jump_released.len();
                     let (mut yes, yes_returns) = self.block(yes)?;
+                    self.restore_jumped(jumped_mark, yes_returns);
                     // Conditional cleanup: a `using` owner this branch still holds is disposed of
                     // here if the other branch turns out to have handed it on. The disposal is
                     // checked now, where this branch ends, and kept only if it is needed.
@@ -774,6 +786,7 @@ impl Checker<'_> {
                     self.flow = starting.clone();
                     if no_leaves { for local in self.unread_holders(no) { self.drop_holder(local); } self.adopt_read_holders(no); }
                     let (mut no, no_returns) = self.block(no)?;
+                    self.restore_jumped(jumped_mark, no_returns);
                     if !yes_returns && !no_returns {
                         // What the first branch handed on and this one holds is disposed of here.
                         for (slot, name, call) in self.cleanup_names(&starting) {

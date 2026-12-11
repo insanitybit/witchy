@@ -572,6 +572,19 @@ impl Checker<'_> {
         for local in locals { if matches!(local.ty, Ty::Borrow { .. }) { self.kill_through(local.id); } }
         self.outlived_by_holder(locals)
     }
+    /// After a branch: what a scope's end in it released of a holder in scope after the branch
+    /// (statements.rs, `Dispose`), where the branch then left for the loop around it (`break`,
+    /// `continue`, `returns`), is held again. The branch's loop edge was taken with it ended;
+    /// the join after the branch is of paths that did not run that end, and goes on with the
+    /// holder to its last use there.
+    pub(super) fn restore_jumped(&mut self, mark: usize, returns: bool) {
+        let _loan_time = crate::compiler::loan_time::span();
+        for (holder, held) in self.jump_released.drain(mark..).collect::<Vec<_>>() {
+            if !returns || !self.scope.values().any(|local| local.id == holder) || self.holds.contains_key(&holder) { continue; }
+            self.lend_again(&held.loans);
+            self.holds.insert(holder, held);
+        }
+    }
     pub(super) fn drop_holder(&mut self, local: u32) {
         let _loan_time = crate::compiler::loan_time::span();
         if let Some(held) = self.holds.remove(&local) { self.release(&held.loans); }

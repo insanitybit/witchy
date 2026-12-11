@@ -128,13 +128,47 @@ passes (OWNERSHIP-DESIGN §8, case 2; src/compiler/mod.rs, `lower_generators`):
 A reference kept past a `yield` may point where the generator's `&` parameters point, or
 into an item a source gave that borrows from its caller: the caller's value stays lent while
 the generator is in use (`generators/kept-reference-parameter.wy`; `flatten` in `import iter`,
-`iterators/flatten.wy`). One that points into what the generator holds itself, an owner local
-or an owned parameter, is refused: the generator moves between steps, and the reference
-would not move with it (`kept-self-reference.refused.wy`,
-`kept-owned-parameter-reference.refused.wy`; OWNERSHIP-DESIGN §8 case 2 lifts this). Not yet:
-an owner that holds a reference too (`Tagged<'a>` with a `Vec` and a `&str`), kept past a
-`yield` (`kept-owner-reference.refused.wy`): keep the owner and the reference in two locals;
-an owner moved away on some paths to a `yield` and kept on others, which the checker's own
+`iterators/flatten.wy`). It may also point into what an owner local of a `StableDeref` type
+(`String`, `Vec`) keeps on the heap, borrowed through `deref` (OWNERSHIP-DESIGN §8, case 2):
+
+```
+gen fn word_lengths<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let mut words: Words<'_> = Span.of(text.deref().as_bytes()).words()
+        while let Some(word) = words.next():
+            yield word.len()
+        yield text.byte_len() + 1000
+```
+
+The generator moves between steps; `text`'s bytes do not, and the checker keeps `text`
+unchanged while `words` borrows them. Where a step begins with an owner and what borrows
+its heap contents, the lowering keeps them together in one record that borrows its own
+field (`'self.text`, stage S1), with a field of type `Option` of it in the generator's
+record. A step takes the record apart into its names and every way out of the step builds it
+again, so the checker verifies each time that what the record holds borrows only the
+owner's heap. Wherever the generator stops, the record's disposal takes the dependents
+first, then the owner (`generators/kept-heap-words.wy`, `kept-heap-slice.wy`,
+`kept-heap-shapes.wy`, `kept-heap-leave.wy`, `two-points-finish.wy`: stopped after each
+number of steps in a heap that holds only a few texts, the heap is whole each time). A
+dependent's type writes where it borrows: a reference, or a type with its lifetime written
+(`Words<'_>`, `kept-heap-unnamed-lifetime.refused.wy`).
+
+Refused: a reference into the generator's own state, an owner local borrowed whole or an
+owned parameter (`kept-self-reference.refused.wy`, `kept-owned-parameter-reference.refused.wy`,
+`kept-heap-owner-itself.refused.wy`, `kept-heap-parameter.refused.wy`, and a type that is not
+`StableDeref`, `kept-heap-not-stable.refused.wy`); a `yield` of what borrows an owner's heap
+contents, which a later step may dispose of (`kept-heap-yielded.refused.wy`); changing or
+moving the owner while what borrows it is in use (`kept-heap-changed.refused.wy`,
+`kept-heap-moved.refused.wy`). Not yet: what an owned parameter keeps on the heap; a value
+that borrows the heap contents of two owners (`kept-heap-two-owners.refused.wy`), or of one
+and what a `&` parameter points at (`kept-heap-mixed.refused.wy`); an `Option` or other sum
+holding such a reference (`kept-heap-option.refused.wy`); owners and dependents whose types
+name the generator's type parameters (`kept-heap-generic.refused.wy`); a `Box` owner, which
+the end of a scope cannot dispose of yet. Also not yet: an owner that holds a reference too
+(`Tagged<'a>` with a `Vec` and a `&str`), kept past a `yield`
+(`kept-owner-reference.refused.wy`): keep the owner and the reference in two locals; an
+owner moved away on some paths to a `yield` and kept on others, which the checker's own
 disposal at the join leaves no way to write. A generator that keeps no such local is lowered
 as before, in one pass, and a library's that nothing names, in the program or in the body of
 another generator that is lowered so, keeps a stand-in that is never called, so a program

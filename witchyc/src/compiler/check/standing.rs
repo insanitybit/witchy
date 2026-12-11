@@ -65,7 +65,7 @@ impl Checker<'_> {
         Ok(Some(value))
     }
     /// Whether a loan is on what `local` keeps on the heap, and nothing else of it.
-    fn on_heap(&self, loan: u32, local: u32) -> bool { loan & UNIQUE == 0 && self.decode(loan) == (local, &[DEREF][..]) }
+    pub(super) fn on_heap(&self, loan: u32, local: u32) -> bool { loan & UNIQUE == 0 && self.decode(loan) == (local, &[DEREF][..]) }
     /// Before the values of a literal of a record with `'self` fields are checked: each owner
     /// field given a local that values borrow takes it only where every loan on it is on its
     /// heap contents and every holder of one is moved into a field that names `'self` of that
@@ -112,7 +112,12 @@ impl Checker<'_> {
                 self.release(&ended);
                 // A copied holder (a `&str`) is still there after the literal: it may not be used
                 // again (`standing_settled`).
-                if self.layouts.properties(self.locals[holder as usize].ty).copy { self.standing_copies.push(holder); }
+                // A generator's lowering builds its kept record (`Record#kept#owner#n`, which no
+                // source names) where a step leaves: nothing of the step runs after it, and the
+                // next step takes the record apart into names of its own (parser/generator.rs
+                // `Flattener::slot`).
+                let lowered = record.contains(crate::parser::generator::KEPT_RECORD);
+                if self.layouts.properties(self.locals[holder as usize].ty).copy && !lowered { self.standing_copies.push(holder); }
             }
         }
         Ok(())

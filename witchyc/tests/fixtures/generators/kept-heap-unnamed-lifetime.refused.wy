@@ -1,0 +1,16 @@
+// Refused: a value kept past a `yield` borrows what an owner local keeps on the heap, and its
+// type as written shows no lifetime the generator could name for it: write `Words<'_>`.
+import console
+import span
+import string
+import vec
+
+gen fn word_lengths<I: Any + Iterator<Item = String>>(source: I) -> U64:
+    for line in source:
+        let text: String = line
+        let mut words: Words = Span.of(text.deref().as_bytes()).words()
+        while let Some(word) = words.next():
+            yield word.len()
+
+fn main(console: Console<Write>):
+    console.line("ran")

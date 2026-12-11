@@ -389,6 +389,10 @@ fn moves(e: &a::Expr, name: &str) -> bool {
 mod tests {
     use crate::ast as a;
 
+    /// The generator lowering writes a scope's end by this name (parser/generator.rs).
+    #[test]
+    fn generator_lowering_writes_this_scope_end() { assert_eq!(super::DROP, crate::parser::generator::SCOPE_END); }
+
     /// The body of `work` after expansion, written as one line per statement kind, nested blocks indented.
     fn shape(source: &str) -> String {
         let program = crate::parser::parse(source).expect("parses");

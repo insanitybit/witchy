@@ -296,13 +296,13 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
                 d.results.insert(format!("{}{name}", generator::RECORD), Some(Type::Record(fields.clone())));
             }
         }
-        let lowered = generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&collected.facts, d.first_mark))?;
+        let lowered = generator::desugar(d.function.clone(), d.at.clone(), d.record.clone(), &d.results, generator::Lowering::Checked(&collected.facts, &collected.dependents, d.first_mark))?;
         let ours = |target: &Type, span: &std::ops::Range<usize>| matches!(target, Type::Named(n, _) if *n == d.record) && *span == d.at;
         let mut impls = Some(lowered.impls);
         let mut out = Vec::with_capacity(parsed.declarations.len());
         for declaration in std::mem::take(&mut parsed.declarations) {
             match declaration {
-                Declaration::Record { ref name, .. } if *name == d.record => out.push(lowered.record.clone()),
+                Declaration::Record { ref name, .. } if *name == d.record => { out.push(lowered.record.clone()); out.extend(lowered.kept.iter().cloned()); }
                 Declaration::Impl { ref target, ref span, .. } if ours(target, span) => if let Some(impls) = impls.take() { out.extend(impls); },
                 Declaration::Function(mut f) if d.method.is_none() && f.name == d.function.name && f.span == d.function.span && f.module == d.function.module => {
                     f.body = lowered.constructor.body.clone();

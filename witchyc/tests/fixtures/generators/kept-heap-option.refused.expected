@@ -1,0 +1,1 @@
+`first` is kept past a `yield` and borrows the heap contents of `text`, and its type `Option<&str>` is a sum that holds a reference
