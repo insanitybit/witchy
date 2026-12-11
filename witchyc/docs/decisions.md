@@ -6545,3 +6545,88 @@ extended before it covers what the compiler now accepts:
 Programs that use none of these give the same obligations byte for byte: the fixture
 snapshots against the D3 compiler differ only in the fixtures that use them (and two port
 numbers in net fixtures' logs).
+
+## A place inside a parameter given by value (review of the previous entry, 2026-12-11)
+
+**The hole.** The previous entry let a record, a sum, a tuple or a `Vec` hold a `&mut`, or a
+`&` to a `GhostCell` or an `Arena`, and pass it by value. A parameter was an invariant place
+only where its type was itself a reference (`Reading::invariant` was read for `&mut T` and
+`&T` of an `INTERIOR` type), so a call given `Some(&mut w)`, `H(&mut w)`, `(&mut w, 1)`,
+`Ok(&mut w)`, `CellRef(&cell)`, a `Vec<&GhostCell<..>>`, by-value `self`, or a value of a type
+parameter given a `CellRef`, joined nothing: `fn set<'a>(h: Option<&'a mut W<'a>>, u: &'a
+V<'a>)` wrote `u` into `w`, the caller closed what `u` borrowed and read `w.f` (901 on Wasm,
+garbage natively). The callee was fine by its signature (`places_all` of `h` holds `'a`); the
+caller never learned the write happened. Seventeen witnesses in the review, and an `Arena` one
+that was accepted but not observed.
+
+**The rule.** A parameter given by value is an invariant place (`Reading::instanced`) where
+its type holds, at any depth (record fields, sum variants, type arguments, by the declared
+types' bodies: `writes_through`), a `&mut` or a `&` to an `INTERIOR` type; or names a type
+parameter the function can act on, one that has a bound or is named by a bound's arguments
+(`c: R` of `R: Poke<X, G>`, `x: X` beside it). Its others are the parameters that share a
+lifetime with it, name a type parameter of its bounds' families, or are tied to one; all of
+them where a family has a function-type bound (a function value's arguments are each call's,
+so any parameter may reach what it writes); and itself, for what it carries besides the place
+(`H(&mut w, &u)` writes `u` into `w`). Beside such a place, a `&` to a value of a type
+parameter of its family (`value: &T` beside `work: F` of `F: once fn(&T, ..)`) is one too: `T`
+may be given an `Arena`.
+
+At the call (`named_call`), such a place is read on the types given: one that reaches no
+`&mut` and no `&` to a value changed through `&` (`Types::lends_writable`) is skipped, so
+`set(None, ..)` of a `U64` or a closure that captures only `&` costs nothing. Otherwise what it
+writes into is the roots of the argument's unique loans, of its loans on a `GhostCell` or a
+value holding a pool or an arena's chunks, and of a parameter of this function handed on that
+holds such a place; with each other argument of a writable type, the same. Every value those
+reach (`write_targets`) and every holder of one (`write_readers`) joins what the others and
+the place itself carry, as a `&mut` place behind a reference already did. A parameter of the
+caller reached so is held to its `places_all`, unless the caller's own signature reads it as
+such a place with the written value's parameter among its others: then its own callers join.
+That is how a function that hands such a parameter on with a value of its own is refused
+(`by-value-forwarded.refused.wy`: "`u` borrows `v1`, and `h` reaches what `h` points at").
+
+A function type's own `call` and `call_once` (`WitchyFn1.call`, `WitchyOnce1.call_once`) are
+not read so: their arguments' lifetimes are each call's, and an implementation that writes one
+into another, or into what it holds, is refused where it is chosen ("implementation is not
+general enough"). Reading them so refused `fn g<R, W: once fn(&Vec<U64>) -> R>(w: W)` calling
+`w(&v)` of a local `v`, which Rust accepts; the caller of `g` is the one that joins what `g`
+was given into what `w` holds.
+
+**A function value's `&` argument.** A generic body may hold a value of `T` itself (moved
+in by value), lend it `&` to a function value of its own (`F: once fn(&T, &Allocator)`), which
+puts what it holds into it (`T` given an `Arena`), and hand it back. Found while probing the
+rule above: the result carried only what the `T` parameter did. `bound_ties` already let a
+function type's `&mut` arguments take on what the function value holds (review of stage 5,
+`j4`); a `&` argument to an `INTERIOR` type, or to one that names a type parameter, does so
+now too, so a `T` there may carry what an `F` does (`by-value-generic-arena.refused.wy`).
+
+**The result.** `tied` (a returned `&mut` keeps the lifetimes of what it points at) looked into
+the result's references and type arguments, not into a declared type's fields or variants:
+`fn widen<'r, 'b, 'c>(x: &'r mut Slot<&'c U64>, y: &'b U64) -> R<'r, 'b>: return Has(x)`, with
+`R`'s variant `Has(&'r mut Slot<&'b U64>)`, was accepted. It now walks those bodies too, where
+they hold a `&mut` (`by-value-returned-sum.refused.wy`).
+
+**Fixtures.** `references/by-value-*.refused.wy`, one per witness class: record, option (given
+whole, a named `&mut`, in a loop), result, tuple, a record in an option, a record moved in, by-
+value `self`, a record carrying its own value, a forwarding function, `&mut Vec`, `Option<&mut
+T>` with `replace`, `&GhostCell` in a record, an option, a `Vec`, and behind a trait-bounded
+type parameter, `&Arena` in a record, given beside a function value and handed back through
+one, and the returned sum. Each printed 901, or was accepted unobserved, before. Two
+accepted companions run on Wasm, native and native-checked: `by-value-written.wy` and `by-value-ghost-written.wy` (the same
+writes, read while what they borrow is still there). No existing fixture changed verdict;
+the review probe sets flip only the witnesses and `t3` (some probe files whose shared header
+holds `widenm` are now refused there first). Programs that use none of this give the same
+obligations byte for byte (the snapshot differs only in the new fixtures and net fixtures'
+port numbers); compile time is within noise.
+
+**Kept, recorded.**
+- *Two lifetimes in a wrapper* (`H2<'x, 'a>` with `m: &'x mut W<'a>`, writing a `&'a V<'a>`)
+  is still refused in the callee: `places_all` is the intersection over every lifetime in the
+  parameter's type, so `'x` takes part though only `'a` is under the `&mut`. Rust accepts it.
+  Not fixed here: it needs `places_all` per position under each `&mut`, and the refusal is
+  sound.
+- *Others are over-approximated.* Every lifetime of a by-value place is read as invariant,
+  including a `&mut`'s own (`'x` above, covariant in Rust), and a family with a function-type
+  bound makes every parameter another. Each makes a caller join more than Rust would, never
+  less.
+- *A type parameter given behind `&` in a generic caller* is not looked into at the call (it
+  is a place of that caller's own signature, which its callers read).

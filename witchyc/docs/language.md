@@ -288,7 +288,9 @@ an `Option` or an alias too. A bound's lifetimes are written (`I: Iterator<Item 
 and a value made through a bound (`T: Conv<R>` giving an `R` of a `T`) carries what it is
 made of. A type parameter may be given a reference unless it is bounded `'static`; a `&mut`
 argument and another whose type names the same lifetime or type parameter must borrow the
-same things (invariance), except that a local written so joins what is written. A record may
+same things (invariance), except that a local written so joins what is written; a `&mut`
+inside an argument given by value (`Some(&mut w)`, a record holding one, by-value `self`) is
+held so too, and what is written through it joins what it points at. A record may
 hold a `&'a mut` field (a cursor), and a `Vec`, `Box` or `HashMap` may hold references and
 views (`Vec<&'a U64>`, `Vec<Span>`): the container keeps what they borrow lent until its last
 use. A returned view keeps its backing storage lent.

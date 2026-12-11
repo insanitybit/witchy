@@ -657,6 +657,21 @@ it already borrows or what the signature lets it hold: a holder chosen from two 
 carry both sets, and a write through it reach only one ("lifetime may not live long enough (an
 invariant position)", `invariant-holder-*.refused.wy`).
 
+A `&mut`, or a `&` to a value changed through `&` (`GhostCell`, `Arena`), inside a parameter
+given by value is such a place too, at any depth: in an `Option`, a `Result`, a tuple, a
+record's field (`h: H<'a>` with `m: &'a mut W<'a>`), a `Vec`'s elements, by-value `self`. So is
+a value of a type parameter the function can act on (one with a bound, or named by a bound's
+arguments: `c: R` of `R: Poke<X, G>`), and, beside one, a `&` to a value of a type parameter
+of its bound (`value: &T` beside `work: F` of `F: once fn(&T) -> U64`), where the type given
+at the call reaches such a place. At the call, what the other arguments carry, and what the
+value given by value carries itself, joins every value its `&mut`s and those `&`s reach, and
+every holder of one: `set(Some(&mut w), &u)` keeps what `u` borrows lent while `w` is in use
+(`references/by-value-*.refused.wy`, `by-value-written.wy`). A function that hands such a
+parameter on is held as one given the place: what it writes there must be what the
+signature lets the place hold (`by-value-forwarded.refused.wy`). A function type's own
+`call` is not read so: its arguments' lifetimes are each call's, and an implementation that
+would write one into another is refused where it is chosen.
+
 A `&mut` the function returns is invariant in what it points at too. Returned into what a
 parameter points at (`return x`, `&mut (*x).field`, a call given `x`), the lifetimes in the
 type there must be the result's, not ones that outlive them: `x: &'r mut Slot<&'c U64>` is
@@ -665,7 +680,9 @@ returned as `&'r mut Slot<&'c U64>`, or as `&'r mut Slot<&'b U64>` only where `'
 `&'c` ones ("lifetime may not live long enough (an invariant position): this returns a `&mut`
 that points into what `x` points at", `lifetimes/invariant-result-*.refused.wy`,
 `invariant-result-equal.wy`). From a place the body's loans do not name (a call's result), every
-lifetime inside the parameter's type must be the one under the result's `&mut`.
+lifetime inside the parameter's type must be the one under the result's `&mut`. A `&mut`
+inside a returned sum, record or tuple, at any depth, is held so too (`-> R<'r, 'b>` with a
+variant `Has(&'r mut Slot<&'b U64>)`, `references/by-value-returned-sum.refused.wy`).
 
 A function that returns a `&` may take a `&mut` parameter. Where the result names its
 lifetime, the caller keeps that argument lent, uniquely, while the result is in use

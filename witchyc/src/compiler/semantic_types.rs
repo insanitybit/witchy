@@ -1057,6 +1057,42 @@ impl Types {
         self.remember(t, Walk::Unique, answer, settled);
         answer
     }
+    /// Whether a value of this type is changed through a `&` to it: a `GhostCell` (through its
+    /// brand's token), or one that holds a pool or an arena's chunks.
+    pub fn changes_through_ref(&self, t: Ty) -> bool {
+        (self.unique(t) && self.record_name(t) == Some("GhostCell")) || self.holds_pool(t)
+    }
+    /// Whether a value of this type, given by value, reaches a place a callee may write through
+    /// it: a `&mut` at any depth, a `&` to a value changed through `&` (a `GhostCell`, an
+    /// arena's chunks, a pool), or, where `generic`, a type parameter's value, which may be
+    /// either.
+    pub fn lends_writable(&self, t: Ty, generic: bool) -> bool {
+        if self.lends_unique(t) { return true; }
+        let _loan_time = super::loan_time::span();
+        let mut pending = vec![(t, false)];
+        let mut seen = Vec::new();
+        while let Some((t, behind)) = pending.pop() {
+            if seen.contains(&(t, behind)) { continue; }
+            seen.push((t, behind));
+            match t {
+                Ty::Param { .. } => if generic { return true; },
+                Ty::Borrow { mutable: true, .. } => return true,
+                Ty::Borrow { pointee, .. } => pending.push((pointee.ty(), true)),
+                Ty::Aggregate(i) => {
+                    if behind && self.changes_through_ref(t) { return true; }
+                    pending.extend(self.aggregates[i as usize].fields.iter().map(|f| (f.ty, behind)));
+                }
+                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().map(|a| (*a, behind))),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push((self.element_layouts[i as usize].element, behind)),
+                Ty::Token(_, i) => {
+                    if behind && self.holds_pool(t) { return true; }
+                    pending.extend(self.token_holds(i).into_iter().map(|t| (t, behind)));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
     /// Whether a buffer inside this type holds elements that own something (a `Vec<String>`):
     /// such a value cannot be closed as it is, only discarded element by element.
     pub fn holds_owning_buffer(&self, t: Ty) -> bool {

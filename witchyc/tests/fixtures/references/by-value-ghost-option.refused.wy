@@ -1,0 +1,52 @@
+// Refused: a `&GhostCell` in an `Option`, given by value and handed on.
+// (review of 2026-12-11)
+import console
+import vec
+import ghost
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type O<'a> derive(Discard):
+    o: Option<&'a V<'a>>
+
+fn poke<'a, G: Brand>(c: &'a GhostCell<G, O<'a>>, t: &mut GhostToken<G>, x: O<'a>):
+    let m = c.borrow_mut(t)
+    *m = x
+
+fn via<'a, G: Brand>(o: Option<&'a GhostCell<G, O<'a>>>, t: &mut GhostToken<G>, x: O<'a>):
+    match o:
+        Some(c):
+            poke(c, t, x)
+        None:
+            return
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand GhostToken.new() as mut token:
+        let x: U64 = 3
+        let v = V(&x)
+        let cell = GhostCell.new(&token, O(Some(&v)))
+        if true:
+            let v1 = fill(&allocator, 50)
+            let u = V(&v1[1])
+            via(Some(&cell), &mut token, O(Some(&u)))
+            v1.close()
+        junk(&allocator)
+        let p = cell.borrow(&token)
+        match p.o:
+            Some(w):
+                let r = w.r
+                console.print_int(*r)
+            None:
+                return

@@ -1,0 +1,43 @@
+// Refused: a `&mut` in a record given by value: what `set` writes through it, a
+// reference that borrows `v1`, lands in `w`, which is read after `v1` is closed.
+// (review of 2026-12-11)
+import console
+import vec
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type H<'a>:
+    m: &'a mut W<'a>
+
+fn set<'a>(h: H<'a>, u: &'a V<'a>):
+    let m = h.m
+    (*m).f = u
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let x: U64 = 7
+    let v = V(&x)
+    let mut w = W(&v)
+    if true:
+        let v1 = fill(&allocator, 50)
+        let u = V(&v1[1])
+        set(H(&mut w), &u)
+        v1.close()
+    junk(&allocator)
+    let inner = w.f
+    let r = inner.r
+    console.print_int(*r)

@@ -70,6 +70,12 @@ pub(super) struct Reading {
     /// (`slot: &mut Holder<T>`): the body's own parameters there carry what its caller gave,
     /// which that caller held to this rule, so only what the body made is held to it.
     pub(super) generic_only: Vec<usize>,
+    /// Of the places, the parameters given by value (`h: Option<&'a mut W<'a>>`, `c: R` of `R:
+    /// Poke<X, G>`), and those behind `&` to a value of a type parameter one of them may write
+    /// (`value: &T` beside `work: F` of `F: once fn(&T) -> U64`): a place only where the type
+    /// given there reaches a `&mut`, or a `&` to what changes through `&` (`lends_writable`).
+    /// Each is among its own others, for what it carries itself.
+    pub(super) instanced: Vec<usize>,
     /// Of `statics`, those a type parameter's `T: 'static` asks for. An impl's own
     /// `impl<R: 'static>` says which types implement the trait, so a generic caller's type
     /// argument met it where the impl was chosen (`satisfies`): no stricter requirement.
@@ -572,7 +578,9 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     let ties = bound_ties(f, shapes);
     // The written tests come first: the walk of the result's type is the dearest.
     if !f.required && ties.is_empty() && f.lifetimes.types.is_empty() && f.lifetimes.outlives.is_empty()
-        && !f.parameters.iter().any(|(_, t)| t.names_lifetime() || matches!(t, a::Type::Borrow { mutable: true, inner, .. } if shapes.borrows(inner) || names_generic(inner, &f.generics)))
+        && !f.parameters.iter().any(|(_, t)| t.names_lifetime() || matches!(t, a::Type::Borrow { mutable: true, inner, .. } if shapes.borrows(inner) || names_generic(inner, &f.generics))
+            || (!f.bounds.iter().all(Vec::is_empty) && names_generic(t, &f.generics))
+            || (!matches!(t, a::Type::Borrow { .. }) && writes_through(t, shapes, &mut Vec::new(), 0)))
         && !layouts.lends(result) && !layouts.mentions_lending_parameter(result) {
         for t in f.parameters.iter().map(|(_, t)| t).chain(std::iter::once(&f.result)) { arities(shapes, t, &at)?; }
         let n = params.len();
@@ -817,8 +825,61 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         }
         (out, writers)
     };
-    let (mut invariant, mut generic_only) = (Vec::new(), Vec::new());
+    // A parameter given by value that holds such a place (`h: Option<&'a mut W<'a>>`, a record
+    // with a `&mut` field, `c: CellRef<'a, G>` holding a `&GhostCell`, by-value `self`) is one
+    // too: what is written through it lands in what its caller lent it. So is one of a type
+    // parameter the function can do something with (a bound, or one named by a bound's
+    // arguments): its type may be given such a type (`c: R` of `R: Poke<X, G>`), which the
+    // caller reads (calls/named.rs). It writes there what it holds itself as well, so it is
+    // among its own others.
+    // Each bound's family: the type parameter it bounds and those its arguments name, whose
+    // values its methods are given together (`R: Poke<X, G>`: a value of `R` may write into one
+    // of `X`).
+    let families: Vec<BTreeSet<&String>> = f.generics.iter().zip(&f.bounds).flat_map(|(g, bounds)| bounds.iter().map(move |b| (g, b))).map(|(g, b)| {
+        let mut named = BTreeSet::new();
+        for argument in arguments_of(b) { if let Ok(t) = crate::parser::parse_type(&argument) { generics_in(&t, &f.generics, &mut named); } }
+        f.generics.iter().filter(|h| (*h == g || named.contains(*h)) && !branded(f, h)).collect()
+    }).collect();
+    let acted: BTreeSet<&String> = families.iter().flatten().copied().collect();
+    // A function type's own `call` (`WitchyFn1.call`, `WitchyOnce1.call_once`) has none: its
+    // arguments' lifetimes are each call's, so a function value given for a bound writes none
+    // of them into another or into what it holds (an impl that would is refused where it is
+    // chosen, "implementation is not general enough"); what its caller gave it is held where
+    // it was given (`called`, below).
+    let call_trait = f.required && f.name.split_once('.').is_some_and(|(owner, _)| crate::compiler::methods::call_bound(owner) || crate::compiler::methods::once_bound(owner));
+    let by_value: Vec<bool> = named.iter().zip(&f.parameters).map(|(out, (_, t))| !call_trait && !matches!(t, a::Type::Borrow { .. })
+        && (writes_through(t, shapes, &mut Vec::new(), 0) || out.parameters.iter().any(|g| acted.contains(g)))).collect();
+    // The type parameters a place's type names, with the families of their bounds.
+    fn generic_of<'n>(f: &'n a::Function, families: &[BTreeSet<&'n String>], out: &'n Named) -> BTreeSet<&'n String> {
+        let mut generic: BTreeSet<&String> = out.parameters.iter().filter(|t| !branded(f, t)).collect();
+        let joined: Vec<&String> = families.iter().filter(|family| family.iter().any(|g| generic.contains(g))).flatten().copied().collect();
+        generic.extend(joined);
+        generic
+    }
+    // Behind `&`, a value of a type parameter of such a place's family (`value: &T` beside
+    // `work: F` of `F: once fn(&T) -> U64`) may be one changed through `&` (a `&GhostCell` given
+    // for `T`), which the place's value may write: a place where the type given is one.
+    let beside: BTreeSet<&String> = named.iter().zip(&by_value).filter(|(_, v)| **v).flat_map(|(out, _)| generic_of(f, &families, out)).collect();
+    let (mut invariant, mut generic_only, mut instanced) = (Vec::new(), Vec::new(), Vec::new());
     for (p, out) in named.iter().enumerate() {
+        let shared_generic = !by_value[p] && !beside.is_empty() && matches!(f.parameters[p].1, a::Type::Borrow { mutable: false, .. })
+            && !interior_in(&f.parameters[p].1, shapes, 0) && !out.parameters.iter().any(|t| written_through.contains(t)) && out.parameters.iter().any(|t| beside.contains(t));
+        if by_value[p] || shared_generic {
+            let inside: BTreeSet<&String> = out.lifetimes.iter().filter(|(_, top)| !*top).map(|(l, _)| l).collect();
+            let generic = generic_of(f, &families, out);
+            // A function value (`F: fn(&U64) -> U64`) is given its arguments at lifetimes its
+            // bound leaves to each call, which may be any one its type holds: what is written
+            // through it may come from any parameter.
+            let called = f.generics.iter().zip(&f.bounds).any(|(g, bounds)| generic.contains(g) && bounds.iter().any(|b| crate::compiler::methods::call_bound(crate::compiler::methods::bound_name(b)) || crate::compiler::methods::once_bound(crate::compiler::methods::bound_name(b))));
+            let tied: BTreeSet<String> = generic.iter().map(|g| format!("#{g}")).collect();
+            let others: Vec<usize> = named.iter().enumerate().filter(|(q, other)| called || *q == p || other.lifetimes.iter().any(|(l, _)| inside.contains(l))
+                || inside.iter().any(|i| sets.get(*i).is_some_and(|s| s.iter().any(|l| !matches!(l, Lifetime::Own(_)) && l.parameter() == *q)))
+                || other.parameters.iter().any(|t| generic.contains(t))
+                || tied.iter().any(|g| sets.get(g).is_some_and(|s| s.contains(&Lifetime::Inner(*q))))).map(|(q, _)| q).collect();
+            invariant.push((p, others));
+            instanced.push(p);
+            continue;
+        }
         let unique = matches!(f.parameters[p].1, a::Type::Borrow { mutable: true, .. });
         // Behind `&`, a value changed through `&` (`GhostCell`, `Arena`: `INTERIOR`) is a place
         // as the referent of a `&mut` is: every lifetime and type parameter named below the
@@ -917,18 +978,27 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         each.iter().skip(1).fold(first, |all, one| all.intersection(one).copied().collect()).into_iter().collect()
     }).collect();
     let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
-    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, places_all, referent, tied })
+    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, instanced, bounded, body, through, made, kinds, nest, places, places_all, referent, tied })
 }
 
 /// The result's invariance (`Tied`): `None` where no `&mut` of the result points at a value that
 /// names a lifetime. `same`: whether two lifetimes are one, named alike or each outliving the other.
 fn tied(f: &a::Function, shapes: &Shapes, named: &[Named], given: &[String], same: &dyn Fn(&String, &String) -> bool) -> Option<std::rc::Rc<Tied>> {
-    // The result's `&mut`s, each the type it points at, an elided lifetime the one elision gives.
+    // The result's `&mut`s, each the type it points at, an elided lifetime the one elision gives;
+    // at any depth, in the fields and variants of a declared type too (`R<'r, 'b>`'s `Has(&'r
+    // mut Slot<&'b U64>)`, review of 2026-12-11).
     fn unique(t: &a::Type, shapes: &Shapes, out: &mut Vec<a::Type>, depth: usize) {
         if depth > 16 { return; }
         match t {
             a::Type::Borrow { mutable, inner, .. } => { if *mutable && shapes.borrows(inner) { out.push((**inner).clone()); } unique(inner, shapes, out, depth + 1); }
-            a::Type::Named(_, arguments) => for argument in arguments { unique(argument, shapes, out, depth + 1); },
+            a::Type::Named(name, arguments) => {
+                for argument in arguments { unique(argument, shapes, out, depth + 1); }
+                if shapes.types.get(name).is_some_and(|shape| !shape.made) && writes_through(t, shapes, &mut Vec::new(), 0)
+                    && let Some((body, _)) = shapes.applied(name, arguments, &mut || ELIDED.to_string()) {
+                    let parts = match body { Body::Fields(fields) => fields.into_iter().map(|(_, t)| t).collect(), Body::Variants(variants) => variants.into_iter().filter_map(|(_, t)| t).collect(), Body::Alias(t) => vec![t] };
+                    for part in &parts { unique(part, shapes, out, depth + 1); }
+                }
+            }
             a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => unique(inner, shapes, out, depth + 1),
             a::Type::Record(fields) => for (_, t) in fields { unique(t, shapes, out, depth + 1); },
             a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { unique(t, shapes, out, depth + 1); },
@@ -1056,6 +1126,22 @@ fn interior_in(t: &a::Type, shapes: &Shapes, depth: usize) -> bool {
         a::Type::Unit | a::Type::Lifetime(_) => false,
     }
 }
+/// Whether a value of this type, held by value, reaches a place written through it: a `&mut`
+/// at any depth (through fields, variants and type arguments), or a `&` to a value changed
+/// through `&` (`INTERIOR`). `seen`: the declared types looked into already.
+fn writes_through(t: &a::Type, shapes: &Shapes, seen: &mut Vec<String>, depth: usize) -> bool {
+    if depth > 32 { return true; }
+    match t {
+        a::Type::Borrow { mutable: true, .. } => true,
+        a::Type::Borrow { inner, .. } => interior_in(inner, shapes, 0) || writes_through(inner, shapes, seen, depth + 1),
+        a::Type::Named(name, arguments) => arguments.iter().any(|t| writes_through(t, shapes, seen, depth + 1))
+            || (!seen.contains(name) && { seen.push(name.clone()); shapes.types.get(name).is_some_and(|shape| shape.parts().iter().any(|t| writes_through(t, shapes, seen, depth + 1))) }),
+        a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => writes_through(inner, shapes, seen, depth + 1),
+        a::Type::Record(fields) => fields.iter().any(|(_, t)| writes_through(t, shapes, seen, depth + 1)),
+        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(|t| writes_through(t, shapes, seen, depth + 1)),
+        a::Type::Unit | a::Type::Lifetime(_) => false,
+    }
+}
 fn generics_in(t: &a::Type, generics: &[String], out: &mut BTreeSet<String>) {
     match t {
         a::Type::Named(name, arguments) => {
@@ -1175,8 +1261,13 @@ fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
             // stage 5, `j4`: a written call impl putting what it holds into its argument).
             if crate::compiler::methods::call_bound(name) || crate::compiler::methods::once_bound(name) {
                 let arguments = arguments_of(bound);
+                // So may one that takes `&` to a value changed through `&` (`GhostCell`,
+                // `Arena`), or to a value of a type parameter, which may be given one: `F: once
+                // fn(&T, &Allocator)` may put what it holds into an arena given for `T`, which
+                // the body may hand back as a `T` (review of 2026-12-11).
                 for argument in arguments.iter().take(arguments.len().saturating_sub(1)) {
-                    let Ok(a::Type::Borrow { mutable: true, inner, .. }) = crate::parser::parse_type(argument) else { continue };
+                    let Ok(a::Type::Borrow { mutable, inner, .. }) = crate::parser::parse_type(argument) else { continue };
+                    if !mutable && !interior_in(&inner, shapes, 0) && !names_generic(&inner, &f.generics) { continue; }
                     let mut named = BTreeSet::new();
                     tied_in(f, &inner.render(), &mut named);
                     for b in named { if b != format!("#{g}") { edges.push((format!("#{g}"), b)); } }

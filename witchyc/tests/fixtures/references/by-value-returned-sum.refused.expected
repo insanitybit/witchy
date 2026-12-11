@@ -1,0 +1,1 @@
+a `&mut` makes the type it points at invariant

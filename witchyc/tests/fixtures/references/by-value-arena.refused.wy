@@ -1,0 +1,42 @@
+// Refused: a record holding a `&Arena`, given by value: `alloc` puts a value that
+// borrows `v1` into the arena.
+// (review of 2026-12-11)
+import console
+import vec
+import arena
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+type V<'a>:
+    r: &'a U64
+
+type N<'a> derive(Discard):
+    n: U64
+    data: Option<&'a V<'a>>
+
+type AR<'a>:
+    a: &'a Arena<N<'a>>
+
+fn put<'a>(h: AR<'a>, allocator: &Allocator, u: &'a V<'a>) -> U64:
+    let ar = h.a
+    let Ok(made) = ar.alloc(allocator, N(5, Some(u))) else Err(_):
+        return 0
+    return 1
+
+fn main(console: Console<Write>, allocator: Allocator):
+    using arena: Arena<N> = Arena.new():
+        if true:
+            let v1 = fill(&allocator, 50)
+            let u = V(&v1[1])
+            let _ = put(AR(&arena), &allocator, &u)
+            v1.close()
+        console.print_int(7)
