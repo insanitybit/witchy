@@ -1,4 +1,5 @@
-// A Span variable is given only Spans of the String it already borrows.
+// A Span variable given a Span of another String holds that String's loan in place of the
+// first's (strong update, stage B1): `text` is free again once `span` is assigned.
 import "../../../library/wasm-span.wy"
 import "../../../library/wasm-string.wy"
 

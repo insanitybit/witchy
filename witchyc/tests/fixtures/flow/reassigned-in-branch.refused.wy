@@ -1,0 +1,12 @@
+// Refused: `r` is given a new value on one path only, so after the `if` it may still point at
+// `a` (stage B1: a holder assigned in a nested block keeps its old loans as well).
+import console
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let b: U64 = 2
+    let mut r = &a
+    if b == 2:
+        r = &b
+    a = 5
+    console.print_int(*r)

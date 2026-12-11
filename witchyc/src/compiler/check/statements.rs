@@ -4,6 +4,9 @@ mod matches;
 use super::diagnostics::shadowed;
 use super::*;
 
+/// The most passes a loop's body is checked in before its loans must be stable (OWNERSHIP-DESIGN §4).
+const LOOP_PASSES: u32 = 8;
+
 /// How a scope's end disposes of a value: nothing to do, its `Discard`, its fields in turn,
 /// or not at all (the rules for owners then say what the program owes).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -480,6 +483,11 @@ impl Checker<'_> {
                     self.open(&mut out, value, names, span, mutable)?;
                 }
                 a::Statement::Assign { target, operation, value } => {
+                    // A local this block holds is given new loans in place of its old ones.
+                    self.rebind_here = match &target.kind {
+                        a::Expression::Name(name) => self.scope.get(name).is_some_and(|local| watch.iter().any(|(_, held)| *held == local.id) || !saved.contains_key(name)),
+                        _ => false,
+                    };
                     self.assign(&mut out, target, operation, value)?;
                 }
                 a::Statement::Return(value, keyword) => {
@@ -732,7 +740,7 @@ impl Checker<'_> {
                     // A branch that leaves the function ends the loans of holders it never names
                     // and shapes nothing after the `if` (as for a `match` arm).
                     let loans = self.loans.clone();
-                    let holds = self.holds.clone(); let joins_before = self.joins;
+                    let holds = self.holds.clone(); let joins_before = self.joins; let killed_before = self.killed.len();
                     let (yes_leaves, no_leaves) = (leaves_function(yes), leaves_function(no));
                     if yes_leaves { for local in self.unread_holders(yes) { self.drop_holder(local); } self.adopt_read_holders(yes); }
                     let (mut yes, yes_returns) = self.block(yes)?;
@@ -774,6 +782,7 @@ impl Checker<'_> {
                         self.holds = if !no_leaves { no_holds.clone() } else if !yes_leaves { yes_holds.clone() } else { holds.clone() };
                         let going: Vec<&BTreeMap<u32, Held>> = [(!yes_leaves).then_some(&yes_holds), (!no_leaves).then_some(&no_holds)].into_iter().flatten().collect();
                         self.join_branch_holds(&holds, &going);
+                        if self.killed.len() > killed_before && !going.is_empty() { self.rejoin_killed(killed_before, &going); }
                     }
                     self.flow = Flow::join(&starting, &[(&yes_flow, yes_returns), (&self.flow, no_returns)]);
                     returns |= yes_returns && no_returns;
@@ -1037,21 +1046,50 @@ impl Checker<'_> {
                         changed |= crate::compiler::iteration::counted(&mut prefix[..until], &slice, &counter);
                     }
                     let body = marked_body.as_deref().filter(|_| changed).unwrap_or(body);
-                    let before = self.flow.clone();
-                    let unnamed = self.temporaries.len();
-                    let condition_span = condition.span.clone();
-                    let condition = self.expect(condition, Ty::Bool)?;
-                    // The condition runs each time round, and what a statement makes with no
-                    // name is disposed of once, where the statement ends.
-                    if self.temporaries.len() > unnamed {
-                        return Err(Diagnostic::new("W0401", condition_span, "the condition of a `while` runs each time round, and this makes a value with no name that owns something: write `while true:`, bind the value with `let` inside, and `break` when the test fails"));
-                    }
-                    let ended = std::mem::take(&mut self.carried); self.release(&ended);
-                    let exit = self.flow.clone(); // includes condition effects even at zero iterations
-                    self.loops.push((before.clone(), exit.clone(), self.scope.values().map(|local| local.id).collect()));
-                    let checked = self.block(body);
-                    self.loops.pop();
-                    let (body, body_returns) = checked?;
+                    // Loops to a fixpoint (OWNERSHIP-DESIGN §4): where the body gave a holder from
+                    // before the loop loans it did not hold at the head (a value written into it
+                    // through `&mut`, or assigned to it), the loop is checked again from a head
+                    // where each holder also holds those, until the body adds nothing. Loans only
+                    // grow, so this ends; a loop not stable after `LOOP_PASSES` is refused.
+                    let entry = self.snapshot();
+                    let joins_at_entry = self.joins;
+                    let outer = self.locals.len() as u32;
+                    let mut passes = 0u32;
+                    let (condition, body, body_returns, before, exit, head) = loop {
+                        passes += 1;
+                        let head = (self.loans.clone(), self.holds.clone());
+                        let before = self.flow.clone();
+                        let unnamed = self.temporaries.len();
+                        let condition_span = condition.span.clone();
+                        let condition = self.expect(condition, Ty::Bool)?;
+                        // The condition runs each time round, and what a statement makes with no
+                        // name is disposed of once, where the statement ends.
+                        if self.temporaries.len() > unnamed {
+                            return Err(Diagnostic::new("W0401", condition_span, "the condition of a `while` runs each time round, and this makes a value with no name that owns something: write `while true:`, bind the value with `let` inside, and `break` when the test fails"));
+                        }
+                        let ended = std::mem::take(&mut self.carried); self.release(&ended);
+                        let exit = self.flow.clone(); // includes condition effects even at zero iterations
+                        self.loops.push((before.clone(), exit.clone(), self.scope.values().map(|local| local.id).collect()));
+                        let checked = self.block(body);
+                        self.loops.pop();
+                        let (body, body_returns) = checked?;
+                        let grown = if self.joins == joins_at_entry || body_returns { Vec::new() } else { self.grown(&head.1, outer) };
+                        if grown.is_empty() { break (condition, body, body_returns, before, exit, head); }
+                        if passes == LOOP_PASSES {
+                            let (local, _, _) = &grown[0];
+                            let name = self.local_name(*local).map_or_else(|| "a value".to_string(), |n| format!("`{n}`"));
+                            return Err(Diagnostic::new("W0401", condition_span, format!("this loop's loans are not stable after {LOOP_PASSES} passes: each time round, {name} holds loans it did not hold before; bind what it is given inside the loop, or give it its value before the loop")));
+                        }
+                        // Field paths named by the loans carried round are kept: a loan id names one.
+                        let paths = std::mem::take(&mut self.paths);
+                        self.restore(entry.clone());
+                        self.paths = paths;
+                        self.widen(&grown);
+                    };
+                    crate::compiler::loan_time::loop_passes(passes);
+                    // Leaving, the loop is at its head: what any pass round it gave a holder is
+                    // held after it, as on the way in.
+                    if self.joins != joins_at_entry && !body_returns { (self.loans, self.holds) = head; }
                     // A value the body made and no name holds (a record it opened, whole) is
                     // gone by here: the next time round finds the owners this one found.
                     if !body_returns && !self.flow.as_before(&before) {
@@ -1112,7 +1150,7 @@ impl Checker<'_> {
         if !body.is_empty() { self.settle(&mut watch, body.len() - 1, body); }
         for (_, local) in watch { self.drop_holder(local); }
         let fresh = self.scope.values().filter(|local| !saved.values().any(|outer| outer.id == local.id)).copied().collect::<Vec<_>>();
-        self.outlived_by_holder(&fresh)?;
+        self.ending(&fresh)?;
         let expired = self.expire_locals(&fresh)?;
         if !expired.is_empty() { out.push(Stmt::Expire(expired)); }
         for local in fresh { self.flow.remove(local.id); }

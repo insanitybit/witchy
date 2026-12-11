@@ -338,7 +338,10 @@ impl Layouts {
             // `&[T]`: a reference to the first element, then how many there are.
             Ty::Borrow { mutable, pointee: super::borrow::Pointee::Slice(i) } => {
                 let element = self.slices[i as usize].0;
-                let first = super::borrow::Pointee::from_ty(element).expect("a slice's element is storable");
+                // A reference element (`&[&U64]`) has no pointee of its own (no type is `&&T`):
+                // the first element's address is a word that points at words, which is all
+                // the lowering reads of it (elements are loaded at their own type).
+                let first = super::borrow::Pointee::from_ty(element).unwrap_or(super::borrow::Pointee::Unsigned(crate::compiler::scalar::Scalar::U32));
                 vec![Ty::Borrow { mutable, pointee: first }, Ty::Unsigned(crate::compiler::scalar::Scalar::U32)]
             }
             _ => vec![ty],

@@ -119,7 +119,7 @@ the line.
 - **`I64` is its own kind of value in the compiler, not `U64` with a flag** (2026-11-15). Witchy 1 has a signed `Int`, and real programs need negative numbers. The operations are a separate `Signed` form in the checked program, so every proof model that reads numbers as naturals meets a form it does not know and treats the result as unknown, rather than a familiar form with a different meaning. Proving over signed values needs an integer reading in the models and is a later step. Only the 64-bit width for now; overflow traps, as for unsigned.
 - **No implicit conversion between signed and unsigned** (2026-11-15). `I64.from` and `to_u64` in the library check and return a `Result`; `from_bits` and `bits` reinterpret and say so in their names.
 - **A record may hold `&` references; it is then a value that lives in locals** (2026-11-15). Slices, spans and cursors need it, and without it every text operation copied. The earlier refusal dated from when the reference test was shallow; the deep test that replaced it already covered records, and all loan paths use it. Keeping views out of memory entirely (no stored form, nothing points at one) is what lets the existing rules carry over: there is no place where a reference could sit without the checker knowing which local holds it.
-- **A view variable is assigned only what borrows from what it already borrows** (2026-11-15). A cursor loop needs `rest = rest.tail()`. Letting an assignment add loans would need the loop body checked again with the loans from its end, and the checker is one pass. With the subset rule the variable's loans are fixed at its `let`, so one pass is enough. The cost is a new `let` for a view of something else.
+- **A view variable is assigned only what borrows from what it already borrows** (2026-11-15). A cursor loop needs `rest = rest.tail()`. Letting an assignment add loans would need the loop body checked again with the loans from its end, and the checker is one pass. With the subset rule the variable's loans are fixed at its `let`, so one pass is enough. The cost is a new `let` for a view of something else. Replaced on 2026-12-11: loops are checked to a fixpoint and an assignment gives a local new loans in place of its old ones ("Flow-sensitive loans", below); the subset rule is left only for a value whose disposal reads what it borrows and in a function with a contract.
 - **Opening a view is refused rather than made to work** (2026-11-15). Each name would need its own copy of the loans. That is a small extension of the single bound name the checker tracks per statement, but it also reaches patterns with several names, and I preferred a refusal I could test today.
 - **An I64 is an integer in a scalar proof, and its arithmetic must be shown not to trap** (2026-11-15). The first version left I64 results unknown, which was sound for the claims but meant a function with a contract could trap on signed overflow while its unsigned arithmetic was shown safe. Reading I64 as `Int` restores one rule for both kinds. Division is left unknown rather than mapped to the proof language's `/`, which rounds differently; getting that wrong would make false claims provable.
 - **A clause reads `result.field` and Bool fields; nothing new is written to state them** (2026-11-15). A function that returns a record could not say anything about it, so a caller knew nothing of a pair it was handed. The returned record is followed by the code that follows a record written to a local, under a root no local has, and a caller reads the clause through the rule that already carried per-variant values. A Bool field is a proposition, as a Bool name is, and is never a number.
@@ -5322,7 +5322,8 @@ Polonius accepts them. All rest on a branch that leaves the function ending the 
 not read. Refused: a `&mut` cursor reassigned in a loop over a Box list
 (`cursor-reassign.refused.wy`), because a local holding a reference is never assigned again
 ("reference/Unit bindings are not addressable places"). Its intended verdict is
-`tests/pending/flow/cursor-last.wy`.
+`tests/pending/flow/cursor-last.wy`. Since 2026-12-11 that verdict is today's: `cursor-last.wy` runs
+from `tests/fixtures/flow/`, and `cursor-reassign.refused.wy` is deleted.
 
 ## `import pool`: storable ids on brands alone (2026-12-10)
 
@@ -5952,7 +5953,7 @@ the model's second rule, its own locals live while it moves.
 **Cursor reassignment** (`cur = memory.box_mut(next)` in a loop, `tests/pending/flow/cursor-
 last.wy`) is left for strong updates. Killing the old loan at the assignment is sound only
 when the new loan is a child of the old one and the loop is checked to a fixpoint; this stage
-does neither, and `cursor-reassign.refused.wy` stays.
+does neither, and `cursor-reassign.refused.wy` stays. Stage B1 does both ("Flow-sensitive loans", below).
 
 **Verdicts.** Turned to run fixtures, each holding its loans by the join: `borrowed/stored-vec`,
 `stored-record`, `stored-box`, `stored-any`, `stored-anonymous`, `closure-stores`,
@@ -5968,3 +5969,74 @@ probes from refused to accepted: `pm/o7`, `o15`, `o21`, `p1` (a raw pointer to a
 carries no loan, and recovering a reference needs the owner's), `pm/q8` (a `Vec` of closures
 that capture a reference), `pm/round6/a5` (a `Vec<&U64>` of filtered items), each holding its
 source until the last use; `pm/v1`, `v8`, `v11`, `v16`, `v17` stay refused.
+
+## Flow-sensitive loans (2026-12-11)
+
+Stage B1 of the ownership design (OWNERSHIP-DESIGN.md §4). Four changes to the loan check, and
+the use-after-free classes the review of stage 5 found, each pinned as a refusal.
+
+**Liveness, not the last mention.** A local that holds loans keeps them until its last live
+use: a later `x = value` that does not read `x` ends the old value's life there, so a use
+after it is of the new value (`lending::last_live`). Before, any later mention of the name kept
+the old loans.
+
+**Strong update.** `x = value` of a `let mut` local that holds references, in the block that
+declares it, gives `x` the value's loans in place of its old ones: `r = &b` frees `a` from
+`r` (`flow/reassigned-reference.wy`, `reassigned-option.wy`, `reassigned-pair.wy`). A `let`
+binding is never changed ("declare it with `let mut`"). A reference local reassigned has
+every loan reborrowed through it killed: a reborrow's holder keeps what the reference itself
+held (the reborrow inherits it), so a loan rooted at the old reference reaches nothing the
+holder did not already hold. That is the cursor: `cursor = &mut (*cursor).next` makes a loan
+that is a child of the old one, and the old one ends with the assignment
+(`flow/cursor-last.wy`, from `tests/pending/flow/`; `cursor-reassign.refused.wy` is deleted).
+In a block inside the one that declares it, the assignment is a weak update: the local keeps
+its old loans as well, since another path may not run it, and at the join a local whose
+loans moved between positions holds them at every position (`reassigned-in-branch.refused.wy`,
+`reassigned-in-branch-positions.refused.wy`). Rust accepts a reassignment in a branch or loop
+body whose old value is dead; this checker refuses it while the local is still read after the
+branch (`view_tests`, the loop over `bump(&mut b)`). The old subset rule ("assigned only a value
+that borrows from what it already borrows") is deleted for these locals; it stays for a value
+whose disposal reads what it borrows, and in a function with a contract.
+
+**Loops to a fixpoint.** A loop body is checked again with each holder from outside the loop
+also holding what the previous pass gave it, until no holder gains a loan or moves one between
+positions, at most 8 passes; past that the loop is refused naming the holder ("this loop's
+loans are not stable after 8 passes"). Field paths named by loans carried round are kept
+across passes. The loop's exit state is its head's. Across the fixture corpus and every review
+probe set the most passes any loop takes is 2. The joins at `if`, `match` and loop heads keep
+the Lean model's rule: a holder's invariant slots carry equal sets at a join, and a killed loan
+is put back at a join from any branch that still held it. The review's loop witnesses printed
+901: a reference pushed into `all` on one pass into a `v` a later pass closed and replaced
+(`loop-reassigned-lender*.refused.wy`), grew (`loop-grown-lender*.refused.wy`) or changed
+(`loop-changed-lender.refused.wy`), and a field written through `&mut` the next pass while
+another field kept a reference to it (`loop-field-written-lent.refused.wy`).
+
+**A pattern's bindings end with their block.** A name bound by an arm's pattern (`Ok(n):`,
+`if let`, `while let`) is a local of the arm's block; a holder outside it that keeps a
+reference to it is refused where the block ends, as for a `let` there
+(`*-pattern-binding*.refused.wy`).
+
+**Function types that take `&mut`.** A call through `F: fn(&mut T) -> R` may write what the
+function value holds into what the argument points at, so `f`'s loans flow into that place,
+invariantly, as if `f` were an argument beside it: `app(&mut s, W(&v[1]))` keeps `v` lent while
+`s` is (`function-bound-writes-held*.refused.wy`). `Shared.update` is the same rule: its
+function is given the cell's state, so what the function value holds outlives the cell's
+contents (`shared-update-writes-held.refused.wy`). A function value whose `call` ties its
+arguments (`impl<'a> fn(&mut Slot1<&'a U64>, &'a U64) -> U64`) is not given for a bound that
+leaves them apart (`F: fn(&mut Slot1<&U64>, &U64) -> U64`): a caller through the bound has the
+second argument free when the call returns while the first still holds it ("implementation is
+not general enough", `function-bound-not-general.refused.wy`). Its own type parameter bounded
+by a function type is held to the same comparison. Named alike in both places, it is given
+(`function-bound-tied.wy`).
+
+**Smaller.** A `Vec<&U64>` read by index (`all[0]`, `all.index(0)`, a counted walk) stopped the
+compiler lowering its slice `&[&U64]`; it runs (`views/vec-of-references-index.wy`). `for r in
+&all` over one is refused with a reason: the element would be a `&&U64`, which no type is
+(`for-over-vec-of-references*.refused.wy`). A `&mut` local that reborrows a local container
+whole (`let r = &mut all`) is that container for what is written through it
+(`flow/reborrow-whole-container.wy`).
+
+Not done: a `Vec<&U64>` given to a generic function that moves out of a place behind `&mut`
+(`swap1<T>`) is refused because plain `T` is copied there; the review's self-referential move
+(`let P(a, b) = p` while `p.refs` borrows `p.nums`) stays refused, as in Rust.
+

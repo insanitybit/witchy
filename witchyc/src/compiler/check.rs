@@ -454,9 +454,16 @@ struct Checker<'a> {
     /// position of its type. A later `match` on a whole local bound by `let` to a call split
     /// by variant gives each arm its variant's (reference locals are never assigned again).
     holds: BTreeMap<u32, Held>,
-    /// How many values written through `&mut` have joined a holder (`join_held`): while none
-    /// has, branches and blocks have nothing of that kind to merge or check.
+    /// How many values written through `&mut` have joined a holder (`join_held`), or been
+    /// assigned to a local holder (`rebind`): while none has, branches and blocks have nothing
+    /// of that kind to merge or check.
     joins: u32,
+    /// The assignment being checked writes a local the block being checked holds (`rebind`).
+    rebind_here: bool,
+    /// Loans ended because the reference they were taken through was assigned or went out of
+    /// scope (`kill_through`), in order: a branch that ended one is merged with the others by
+    /// what each still holds (`rejoin_killed`).
+    killed: Vec<u32>,
     /// Inside the failure arm a `?` was rewritten into: a value left holding an owner at its
     /// `return` is named with the `?` that leaves, and `using` is suggested.
     try_exit: Option<std::ops::Range<usize>>,

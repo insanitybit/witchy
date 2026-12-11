@@ -167,7 +167,7 @@ impl Checker<'_> {
                 // function's own bound is (review of stage 4, `t1`, `t3`: `impl<F: fn(&Vec<U64>)
                 // -> R, R> Runs<R> for Runner<F, R>` given a closure that gives back its argument).
                 if crate::compiler::methods::call_bound(bound) || crate::compiler::methods::once_bound(bound) {
-                    self.function_type_given(argument, bound)?;
+                    self.function_type_given(argument, bound, &found.parameters)?;
                 }
             }
         }

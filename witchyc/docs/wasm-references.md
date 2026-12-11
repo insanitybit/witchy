@@ -354,9 +354,47 @@ element (generic code could copy it, and two holders would break the one loan); 
 `Option<&mut T>` or any sum that holds a reference inside a record or container (a sum that
 holds one lives in a local, where `match` keeps its loans); a reference to a view in a record
 field (`&'a Span<'b>`, `&'a mut Vec<&'b T>`, `&'a [Span]`); a reference in an array or tuple;
-`memory.exchange` of values that hold references; a `&mut` field reassigned (a reference is
-bound once). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) waits for
-strong updates (`tests/pending/flow/cursor-last.wy`).
+`memory.exchange` of values that hold references; a `&mut` field reassigned (a reference
+field is bound once); `for r in &all` over a `Vec<&T>`, whose element would be a `&&T` (read it
+by index instead). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
+strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
+
+## Flow-sensitive loans
+
+A local that holds loans keeps them until its last live use. `x = value` with a value that
+does not read `x` ends the old value's life: a use after it is of the new value.
+
+Assigned in the block that declares it, a `let mut` local that holds references is given the
+value's loans in place of its old ones (a strong update): after `r = &b`, `a` is free to change.
+A reference local reassigned ends every reborrow made through it, so a cursor walks a list:
+
+```witchy
+fn last(list: &mut List) -> &mut List:
+    let mut cur = list
+    while let Cons(_, next) = cur:
+        cur = memory.box_mut(next)
+    return cur
+```
+
+Assigned in a block inside the one that declares it (a branch, a loop body), the local keeps
+its old loans as well (a weak update): another path may not assign it. Where the branches meet,
+a local that holds its loans at several positions (`Pair<'a, 'b>`) and was given them at other
+positions on some path holds them at every position.
+
+A loop is checked again, with each holder from outside it also holding what the previous pass
+gave it, until no holder gains a loan, at most 8 passes ("this loop's loans are not stable
+after 8 passes", naming the holder). A reference pushed into a `Vec` on one pass is then still
+held when a later pass closes, grows or changes what it points into
+(`tests/fixtures/flow/loop-*.refused.wy`).
+
+A name a pattern binds (`Ok(n):`, `if let`, `while let`) lives in its arm's block: a value
+outside it may not keep a reference to it past that block.
+
+Calling a function value through a function type that takes `&mut` (`F: fn(&mut T) -> R`,
+`Shared.update`) may write what the value holds into what the argument points at, so what it
+borrows stays lent while that place is in use. A function value whose `call` ties two of its
+arguments' lifetimes is not given for a function type that leaves them apart ("implementation
+is not general enough"); name one lifetime in both places of the bound.
 
 ## Not yet
 

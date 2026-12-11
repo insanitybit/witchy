@@ -28,6 +28,8 @@ static SPANS: AtomicU64 = AtomicU64::new(0);
 /// Per function checked: its name, nanoseconds of loan work, spans counted in it, and
 /// nanoseconds of checking in all.
 static FUNCTIONS: Mutex<Vec<(String, u64, u64, u64)>> = Mutex::new(Vec::new());
+/// Loops checked, by how many passes each took to reach its fixpoint (index 0: one pass).
+static LOOP_PASSES: Mutex<[u64; 8]> = Mutex::new([0; 8]);
 /// Whole-program checks (`check::program`): how many, and their nanoseconds in all.
 static CHECKS: Mutex<(u32, u64)> = Mutex::new((0, 0));
 
@@ -83,6 +85,12 @@ pub(crate) fn spent() -> (u64, u64) { (SPENT.load(Ordering::Relaxed), SPANS.load
 pub(crate) fn function(name: &str, (loan, spans): (u64, u64), all: u64) {
     FUNCTIONS.lock().unwrap().push((name.to_string(), loan, spans, all));
 }
+/// One loop's body reached its fixpoint in `passes` passes (OWNERSHIP-DESIGN §4).
+pub(crate) fn loop_passes(passes: u32) {
+    if !on() { return; }
+    let mut counts = LOOP_PASSES.lock().unwrap();
+    counts[(passes.clamp(1, 8) - 1) as usize] += 1;
+}
 /// One whole-program check took `all`.
 pub(crate) fn check(all: Duration) {
     let mut checks = CHECKS.lock().unwrap();
@@ -122,5 +130,8 @@ pub fn report(compile: Duration) {
         "loan-time total functions={} spans={} span_clock_ns={:.1} loan_us={:.1} loan_adjusted_us={:.1} outside_bodies_loan_us={:.1} bodies_us={:.1} check_us={:.1} checks={} compile_us={:.1} loan_of_check={:.2}% adjusted_of_check={:.2}% loan_of_compile={:.2}%\n",
         functions.len(), spans, per_span, us(loan), us(adjusted), us(outside), us(bodies), us(check_ns), checks, compile.as_nanos() as f64 / 1000.0,
         share(loan, check_ns), share(adjusted, check_ns), share(loan, compile.as_nanos() as u64)));
+    let passes = *LOOP_PASSES.lock().unwrap();
+    let most = passes.iter().rposition(|n| *n > 0).map_or(0, |at| at + 1);
+    out.push_str(&format!("loan-time loops passes={} max_passes={most}\n", passes.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")));
     eprint!("{out}");
 }

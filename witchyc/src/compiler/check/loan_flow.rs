@@ -447,10 +447,23 @@ impl Checker<'_> {
             names.next().is_some_and(|name| crate::compiler::lending::last(body, index + 1, name).is_none()) && names.next().is_none()
         }
     }
+    /// Whether `name = value` gives the local a new value whose loans replace the old ones
+    /// (strong update, OWNERSHIP-DESIGN §4): a local that holds a reference, or a record or sum
+    /// that holds references and whose scope's end reads nothing of them. An owner that borrows
+    /// keeps the rule that what it is given borrows only what it already borrows.
+    pub(super) fn rebinds(&self, local: &Local) -> bool {
+        if self.modelled() { return false; }
+        match local.ty {
+            Ty::Borrow { .. } => true,
+            Ty::Aggregate(_) | Ty::Sum(_) => self.layouts.lends(local.ty) && !self.disposal_reads(local.id) && !self.layouts.borrowed_parameter(local.ty),
+            _ => false,
+        }
+    }
     /// The last statement of `body` at or after `from` that uses the local `name` is: a
     /// written use, or the disposal its scope's end makes where that reads what it borrows.
     pub(super) fn last_use(&self, body: &[a::Statement], from: usize, name: &str, local: u32) -> Option<usize> {
         let _loan_time = crate::compiler::loan_time::span();
+        if self.locals.get(local as usize).is_some_and(|held| self.rebinds(held)) { return crate::compiler::lending::last_live(body, from, name, false); }
         crate::compiler::lending::last_held(body, from, name, self.disposal_reads(local))
     }
     /// A value written through `&mut` into a place this local holds itself (`all.push_mut(&a)`
@@ -475,6 +488,10 @@ impl Checker<'_> {
         for branch in branches {
             for (local, held) in branch.iter() {
                 let Some(before) = base.get(local) else { continue };
+                // A holder a branch gave its loans at other positions (`r = Pair(&b, &a)` in
+                // place of `Pair(&a, &b)`, a weak update) holds them at every position after the
+                // join (review of stage B1, `o4`).
+                if blurs(before, held) && let Some(now) = self.holds.get_mut(local) { now.positions = None; now.variants = None; }
                 for loan in &held.loans { if !before.loans.contains(loan) { *added.entry((*local, *loan)).or_default() += 1; } }
             }
         }
@@ -493,8 +510,8 @@ impl Checker<'_> {
     /// block. Only a value written into a container of an outer local (`join_held`) can make
     /// one, as `all.push_mut(&x)` of an `x` declared inside a loop does.
     pub(super) fn outlived_by_holder(&self, ending: &[Local]) -> Result<()> {
-        let _loan_time = crate::compiler::loan_time::span();
         if ending.is_empty() || self.joins == 0 { return Ok(()); }
+        let _loan_time = crate::compiler::loan_time::span();
         for (holder, held) in &self.holds {
             if ending.iter().any(|local| local.id == *holder) { continue; }
             for loan in &held.loans {
@@ -502,10 +519,18 @@ impl Checker<'_> {
                 let Some(local) = ending.iter().find(|local| local.id == lent) else { continue };
                 let name = |id: u32| self.local_name(id).map_or_else(|| "a value".to_string(), |n| format!("`{n}`"));
                 let span = local.span.map_or(self.at.clone(), |(start, end)| start..end);
-                return Err(Diagnostic::new("W0401", span, format!("borrowed value does not live long enough: {} is declared in a block that ends here, and {}, declared outside it, still holds a reference into it (a value put into it through `&mut`): declare {} before {}, or put in a value that lives as long", name(lent), name(*holder), name(lent), name(*holder))));
+                return Err(Diagnostic::new("W0401", span, format!("borrowed value does not live long enough: {} is declared in a block that ends here, and {}, declared outside it, still holds a reference into it (a value put into it through `&mut`, or assigned to it): declare {} before {}, or give it a value that lives as long", name(lent), name(*holder), name(lent), name(*holder))));
             }
         }
         Ok(())
+    }
+    /// Locals whose scope ends here: what was reborrowed through a reference among them ends
+    /// with it (the reborrow's holder keeps what the reference itself held), and no holder from
+    /// outside may still borrow one of them (`outlived_by_holder`).
+    pub(super) fn ending(&mut self, locals: &[Local]) -> Result<()> {
+        if locals.is_empty() || self.joins == 0 { return Ok(()); }
+        for local in locals { if matches!(local.ty, Ty::Borrow { .. }) { self.kill_through(local.id); } }
+        self.outlived_by_holder(locals)
     }
     pub(super) fn drop_holder(&mut self, local: u32) {
         let _loan_time = crate::compiler::loan_time::span();
@@ -554,4 +579,96 @@ impl Checker<'_> {
         watch.retain(|(_, local)| !finished.contains(local));
         for local in finished { self.drop_holder(local); }
     }
+    /// Assigning a local that holds a reference: every loan taken through it (on the local, or
+    /// a path of it) is about the referent it held, and ends, in the counts, in every holder and
+    /// in what the statement carries.
+    pub(super) fn kill_through(&mut self, local: u32) {
+        let through = |this: &Self, root: u32| this.decode(root & !UNIQUE).0 == local;
+        let mut killed: Vec<u32> = self.loans.keys().copied().filter(|root| through(self, *root)).collect();
+        for held in self.holds.values() { for loan in &held.loans { let root = loan & !UNIQUE; if through(self, root) && !killed.contains(&root) { killed.push(root); } } }
+        for root in &killed { self.loans.remove(root); }
+        self.killed.extend(killed);
+        let carried = std::mem::take(&mut self.carried);
+        self.carried = carried.into_iter().filter(|root| !through(self, *root)).collect();
+        let mut holds = std::mem::take(&mut self.holds);
+        for held in holds.values_mut() {
+            held.loans.retain(|loan| !through(self, *loan));
+            for position in held.positions.iter_mut().flatten() { position.retain(|loan| !through(self, *loan)); }
+            for variant in held.variants.iter_mut().flatten() { variant.retain(|loan| !through(self, *loan)); }
+        }
+        self.holds = holds;
+    }
+    /// After branches that go on, where one of them ended loans through a reference it assigned
+    /// (`kill_through` since `from` in the log): a holder keeps each such loan if it still holds it
+    /// at the end of any of the branches (`branches`, every one that goes on), the union, and the
+    /// count of each is what the holders hold.
+    pub(super) fn rejoin_killed(&mut self, from: usize, branches: &[&BTreeMap<u32, Held>]) {
+        let _loan_time = crate::compiler::loan_time::span();
+        let mut roots: Vec<u32> = self.killed[from..].to_vec();
+        roots.sort_unstable();
+        roots.dedup();
+        for root in roots {
+            let mut count = (0usize, 0usize);
+            for (local, held) in self.holds.iter_mut() {
+                let mut kept: Vec<u32> = Vec::new();
+                for branch in branches {
+                    let Some(there) = branch.get(local) else { continue };
+                    let occurring: Vec<u32> = there.loans.iter().copied().filter(|loan| loan & !UNIQUE == root).collect();
+                    if occurring.len() > kept.len() { kept = occurring; }
+                }
+                held.loans.retain(|loan| loan & !UNIQUE != root);
+                for position in held.positions.iter_mut().flatten() { position.retain(|loan| loan & !UNIQUE != root); }
+                for variant in held.variants.iter_mut().flatten() { variant.retain(|loan| loan & !UNIQUE != root); }
+                for loan in &kept {
+                    held.loans.push(*loan);
+                    if loan & UNIQUE != 0 { count.1 += 1; } else { count.0 += 1; }
+                }
+                if let Some(first) = kept.first() {
+                    for position in held.positions.iter_mut().flatten() { position.push(*first); }
+                    for variant in held.variants.iter_mut().flatten() { variant.push(*first); }
+                }
+            }
+            if count == (0, 0) { self.loans.remove(&root); } else { self.loans.insert(root, count); }
+        }
+    }
+    /// What a loop's body added to the holders the loop began with: each holder's loans at the
+    /// end of the body that it did not hold at the head, and holders of locals from before the
+    /// loop (`outer`) that the body gave loans to afresh.
+    pub(super) fn grown(&self, head: &BTreeMap<u32, Held>, outer: u32) -> Vec<(u32, Vec<u32>, bool)> {
+        let _loan_time = crate::compiler::loan_time::span();
+        self.holds.iter().filter_map(|(local, held)| {
+            let (added, blurred): (Vec<u32>, bool) = match head.get(local) {
+                Some(before) => (held.loans.iter().copied().filter(|loan| !before.loans.contains(loan)).collect(), blurs(before, held)),
+                None if *local < outer => (held.loans.clone(), false),
+                None => (Vec::new(), false),
+            };
+            (!added.is_empty() || blurred).then_some((*local, added, blurred))
+        }).collect()
+    }
+    /// The loop's head for another pass: each holder also holds what the body added to it, and
+    /// one the body gave loans at other positions than it had holds them at every position.
+    pub(super) fn widen(&mut self, grown: &[(u32, Vec<u32>, bool)]) {
+        let _loan_time = crate::compiler::loan_time::span();
+        for (local, added, blurred) in grown {
+            let held = self.holds.entry(*local).or_default();
+            if *blurred { held.positions = None; held.variants = None; }
+            for loan in added {
+                held.loans.push(*loan);
+                for position in held.positions.iter_mut().flatten() { position.push(*loan); }
+                for variant in held.variants.iter_mut().flatten() { variant.push(*loan); }
+            }
+            self.lend_again(added);
+        }
+    }
+}
+
+/// Whether `after` holds a loan at a position or variant where `before` did not, or holds it
+/// whole where `before` held it part by part.
+fn blurs(before: &Held, after: &Held) -> bool {
+    let apart = |b: &Option<Vec<Vec<u32>>>, a: &Option<Vec<Vec<u32>>>| match (b, a) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(b), Some(a)) => a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.iter().any(|loan| !b.contains(loan))),
+    };
+    apart(&before.positions, &after.positions) || apart(&before.variants, &after.variants)
 }

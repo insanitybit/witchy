@@ -134,23 +134,25 @@ fn a_reference_in_a_view_is_used_by_name_and_no_proof_reads_a_view() {
     refused("sealed type Span<'a>:\n    point: &'a Point\n    from: U64\n    invariant from <= 4\n\nfn run() -> U64:\n    return 0\n", "states no invariant");
 }
 #[test]
-fn a_view_variable_is_assigned_only_what_borrows_from_what_it_already_borrows() {
-    const SAME: &str = "borrows from what it already borrows";
+fn a_view_variable_is_given_new_loans_in_place_of_its_old_ones() {
     checked("fn more(seen: Seen) -> Seen:\n    return Seen(seen.point, seen.n + 1)\n\nfn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 0)\n    while seen.n < 5:\n        seen = more(seen)\n    seen = Seen(point, 9)\n    seen = Seen(seen.point, 8)\n    return sum(seen)\n").unwrap();
     checked("fn run() -> U64:\n    let mut point = Point(3, 4)\n    let mut seen = Seen(&point, 0)\n    seen = Seen(&point, 2)\n    let total = sum(seen)\n    bump(&mut point)\n    return total\n").unwrap();
     // A by-value parameter, and a view held in a sum.
     checked("fn run(given: Seen) -> U64:\n    let mut seen = given\n    seen = Seen(seen.point, 2)\n    return sum(seen)\n").unwrap();
     checked("fn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 0)\n    match find(seen.point, 3):\n        Ok(found):\n            seen = found\n        Err(code):\n            return code\n    return sum(seen)\n").unwrap();
-    // Another source would have to be lent from before the assignment, on every pass of a loop.
-    refused("fn run(a: &Point, b: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    seen = Seen(b, 2)\n    return sum(seen)\n", SAME);
-    refused("fn run() -> U64:\n    let a = Point(1, 2)\n    let mut b = Point(3, 4)\n    let mut seen = Seen(&a, 1)\n    let mut total: U64 = 0\n    for round in 0..3:\n        total += sum(seen)\n        bump(&mut b)\n        seen = Seen(&b, 2)\n    return total\n", SAME);
-    refused("fn run(a: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    let local = Point(3, 4)\n    seen = Seen(&local, 2)\n    return sum(seen)\n", SAME);
+    // Given new loans in place of its old ones (stage B1): another source, and a local declared
+    // after it, which lives as long.
+    checked("fn run(a: &Point, b: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    seen = Seen(b, 2)\n    return sum(seen)\n").unwrap();
+    checked("fn run(a: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    let local = Point(3, 4)\n    seen = Seen(&local, 2)\n    return sum(seen)\n").unwrap();
+    // Assigned in a block inside its own, it keeps its old loans as well: `b` is still lent
+    // when it is changed on the next pass.
+    refused("fn run() -> U64:\n    let a = Point(1, 2)\n    let mut b = Point(3, 4)\n    let mut seen = Seen(&a, 1)\n    let mut total: U64 = 0\n    for round in 0..3:\n        total += sum(seen)\n        bump(&mut b)\n        seen = Seen(&b, 2)\n    return total\n", LENT);
     // The loans it holds do not end at the assignment.
     refused("fn run() -> U64:\n    let mut point = Point(3, 4)\n    let mut seen = Seen(&point, 0)\n    seen = Seen(seen.point, 2)\n    bump(&mut point)\n    return sum(seen)\n", LENT);
-    // Only a whole variable: a reference field, a view inside a record and a sum stay bound once.
+    // Only a whole variable: a reference field and a view inside a record stay bound once.
     refused("fn run(a: &Point, b: &Point) -> U64:\n    let mut seen = Seen(a, 1)\n    seen.point = a\n    return sum(seen)\n", "bound once");
     refused("type Holder<'a>:\n    seen: Seen<'a>\n    count: U64\n\nfn run(a: &Point) -> U64:\n    let mut holder = Holder(Seen(a, 1), 2)\n    holder.seen = Seen(a, 3)\n    return holder.count\n", "bound once");
-    refused("fn run(a: &Point) -> U64:\n    let mut found = find(a, 1)\n    found = find(a, 2)\n    return 0\n", "bound once");
+    checked("fn run(a: &Point) -> U64:\n    let mut found = find(a, 1)\n    found = find(a, 2)\n    return 0\n").unwrap();
 }
 #[test]
 fn views_through_try_and_over_values_with_no_name() {
@@ -162,7 +164,9 @@ fn views_through_try_and_over_values_with_no_name() {
     assert!(checked("fn run() -> Seen<'static>:\n    return Seen(&Point(1, 2), 3)\n").is_err());
     // Where a call makes the place, the view still cannot leave or be kept past it.
     refused("fn run() -> Seen<'static>:\n    return make(&Point(1, 2))\n", "must borrow from a reference parameter");
-    refused("fn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 3)\n    for round in 0..3:\n        seen = make(&Point(round, 2))\n    return sum(seen)\n", "borrows from what it already borrows");
+    // A copy with no name has a place of its own in the function's frame for the whole call
+    // (`wasm/frame.rs`), so a view of it outlives the loop's pass: what the last pass made.
+    checked("fn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 3)\n    for round in 0..3:\n        seen = make(&Point(round, 2))\n    return sum(seen)\n").unwrap();
 }
 /// Any type parameter may be given a view, as in Rust (LIFETIMES-DESIGN.md §3.2): the generic
 /// body is checked once, reading a value of it as one that borrows what its caller lent, and the

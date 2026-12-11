@@ -233,7 +233,7 @@ impl Checker<'_> {
                     ("at", [index]) => {
                         let index = self.expect(index, Ty::U64)?;
                         let element = self.layouts.slice_element(id);
-                        let pointee = Pointee::from_ty(element).ok_or_else(|| error("a slice's element is storable"))?;
+                        let pointee = Pointee::from_ty(element).ok_or_else(|| error(REFERENCE_ELEMENT))?;
                         let result = self.layouts.result([Ty::Borrow { mutable, pointee }, Ty::U64])?;
                         (result, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Result))
                     }
@@ -243,17 +243,17 @@ impl Checker<'_> {
                     // counter below the length read once: no test.
                     (crate::compiler::iteration::WALK_MUT, [index]) if mutable => {
                         let index = self.expect(index, Ty::U64)?;
-                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error("a slice's element is storable"))?;
+                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error(REFERENCE_ELEMENT))?;
                         (Ty::Borrow { mutable: true, pointee }, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Walk))
                     }
                     (crate::compiler::iteration::WALK, [index]) if !mutable => {
                         let index = self.expect(index, Ty::U64)?;
-                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error("a slice's element is storable"))?;
+                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error(REFERENCE_ELEMENT))?;
                         (Ty::Borrow { mutable: false, pointee }, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Walk))
                     }
                     ("cell", [index]) => {
                         let index = self.expect(index, Ty::U64)?;
-                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error("a slice's element is storable"))?;
+                        let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error(REFERENCE_ELEMENT))?;
                         (Ty::Borrow { mutable, pointee }, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Trap))
                     }
                     ("part", [from, to]) => {
@@ -689,3 +689,7 @@ impl Checker<'_> {
         self.finish_expression(t, kind)
     }
 }
+
+/// A reference into a slice whose elements are references (`&[&U64]`, a `Vec<&U64>`'s): it
+/// would be a `&&U64`, which no type is.
+const REFERENCE_ELEMENT: &str = "this slice's elements are references, and a reference to one would be a reference to a reference, which no type is: read each element by index (`items[i]`, `items.get(i)`), which gives the reference itself, or walk `0..items.len()`";

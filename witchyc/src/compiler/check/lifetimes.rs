@@ -747,15 +747,33 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         body = (each != positions).then_some(each);
     }
     // Invariance: a `&mut` parameter's referent and another parameter at one lifetime.
+    // Behind `&`, a value of a type parameter that a function-type bound takes `&mut`
+    // (`update<F: fn(&mut T) -> R>(self: &Shared<T>, f: F)`) is a place too: the function is
+    // given that state to change (review of stage 5, `j1`).
+    // The type parameters bounded so (`F`), whose values write what they hold there.
+    let (written_through, writers): (BTreeSet<String>, BTreeSet<&String>) = {
+        let (mut out, mut writers) = (BTreeSet::new(), BTreeSet::new());
+        for (g, bounds) in f.generics.iter().zip(&f.bounds) {
+            for bound in bounds.iter().filter(|b| crate::compiler::methods::call_bound(crate::compiler::methods::bound_name(b)) || crate::compiler::methods::once_bound(crate::compiler::methods::bound_name(b))) {
+                let arguments = arguments_of(bound);
+                for argument in arguments.iter().take(arguments.len().saturating_sub(1)) {
+                    if let Ok(a::Type::Borrow { mutable: true, inner, .. }) = crate::parser::parse_type(argument) { generics_in(&inner, &f.generics, &mut out); writers.insert(g); }
+                }
+            }
+        }
+        (out, writers)
+    };
     let (mut invariant, mut generic_only) = (Vec::new(), Vec::new());
     for (p, out) in named.iter().enumerate() {
-        if !matches!(f.parameters[p].1, a::Type::Borrow { mutable: true, .. }) { continue; }
-        let inside: BTreeSet<&String> = out.lifetimes.iter().filter(|(_, top)| !*top).map(|(l, _)| l).collect();
+        let unique = matches!(f.parameters[p].1, a::Type::Borrow { mutable: true, .. });
+        let interior = !unique && !written_through.is_empty() && matches!(f.parameters[p].1, a::Type::Borrow { .. }) && out.parameters.iter().any(|t| written_through.contains(t));
+        if !unique && !interior { continue; }
+        let inside: BTreeSet<&String> = if unique { out.lifetimes.iter().filter(|(_, top)| !*top).map(|(l, _)| l).collect() } else { BTreeSet::new() };
         // A type parameter behind the `&mut` (`slot: &mut Holder<T>`) is an invariant position
         // too: a value of `T` given beside it may be written there, so it may carry only what
         // the place's `T` already does (any `T` may be given a reference, LIFETIMES-DESIGN.md
         // §3.2; this is Rust's invariance of `&mut T` in `T`).
-        let generic: BTreeSet<&String> = out.parameters.iter().collect();
+        let generic: BTreeSet<&String> = out.parameters.iter().filter(|t| unique || written_through.contains(*t)).collect();
         if inside.is_empty() && generic.is_empty() { continue; }
         // A parameter tied to one of them through a bound (`u: U` with `U: Conv<T>` beside
         // `slot: &mut Slot<T>`) is one too: `u.conv()` may be written there (review of stage
@@ -764,6 +782,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         let others: Vec<usize> = named.iter().enumerate().filter(|(q, other)| *q != p && (other.lifetimes.iter().any(|(l, _)| inside.contains(l)
             || inside.iter().any(|i| sets.get(*i).is_some_and(|s| s.iter().any(|l| !matches!(l, Lifetime::Own(_)) && l.parameter() == *q))))
             || other.parameters.iter().any(|t| generic.contains(t))
+            || (other.parameters.iter().any(|t| writers.contains(t)) && inside.iter().any(|i| sets.get(*i).is_some_and(|s| s.contains(&Lifetime::Inner(*q)))))
             || tied.iter().any(|g| sets.get(g).is_some_and(|s| s.contains(&Lifetime::Inner(*q)))))).map(|(q, _)| q).collect();
         if !others.is_empty() {
             if inside.is_empty() { generic_only.push(p); }
@@ -971,6 +990,19 @@ fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
             let name = crate::compiler::methods::bound_name(bound);
             let projections: Vec<&a::Projection> = f.projections.iter().filter(|p| p.parameter as usize == index && p.trait_name == name).collect();
             if !bound.contains('<') && projections.is_empty() { continue; }
+            // A function type that takes `&mut` (`F: fn(&mut T) -> R`): a call through it may
+            // write what the function value holds into what that argument points at, so the
+            // value's loans flow into every type parameter and lifetime named there (review of
+            // stage 5, `j4`: a written call impl putting what it holds into its argument).
+            if crate::compiler::methods::call_bound(name) || crate::compiler::methods::once_bound(name) {
+                let arguments = arguments_of(bound);
+                for argument in arguments.iter().take(arguments.len().saturating_sub(1)) {
+                    let Ok(a::Type::Borrow { mutable: true, inner, .. }) = crate::parser::parse_type(argument) else { continue };
+                    let mut named = BTreeSet::new();
+                    tied_in(f, &inner.render(), &mut named);
+                    for b in named { if b != format!("#{g}") { edges.push((format!("#{g}"), b)); } }
+                }
+            }
             let Some(ties) = shapes.ties.get(name) else {
                 let mut named = BTreeSet::from([format!("#{g}")]);
                 tied_in(f, bound.split_once('<').map_or("", |(_, rest)| rest), &mut named);

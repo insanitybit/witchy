@@ -1,1 +1,1 @@
-a record with several lifetime parameters is assigned only a value that borrows, at each of them, from what it already borrows there
+this value is lent: a reference into it is still in use

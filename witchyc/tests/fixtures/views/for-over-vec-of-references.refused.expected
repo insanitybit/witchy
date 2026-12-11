@@ -1,0 +1,1 @@
+this slice's elements are references, and a reference to one would be a reference to a reference, which no type is: read each element by index (`items[i]`, `items.get(i)`), which gives the reference itself, or walk `0..items.len()`

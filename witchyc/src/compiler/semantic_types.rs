@@ -150,7 +150,29 @@ pub(super) struct Types {
     validated: [usize; 3],
     /// The counts before and after each `made_at` that was given a place, with the place, in order.
     sites: Vec<([usize; 3], [usize; 3], (usize, usize))>,
+    /// What `lends`, `carries`, `lends_unique` and `lends_shared` answered of each record and sum.
+    walked: Walked,
 }
+/// What the loan-shape walks (`Types::lends_by`, `lends_unique`, `lends_shared`) answered of each
+/// record and sum, by number: two bits per question, whether it is known and the answer. A
+/// record's fields and a sum's variants do not change once built, so an answer stays true. One
+/// that read a record or sum still being built is not kept unless it is yes (fields are only
+/// added), and every answer is forgotten when the kinds of type parameters change
+/// (`declare_borrowed`, `declare_static`), which a type parameter's answer reads.
+#[derive(Default)]
+struct Walked { aggregates: Vec<std::sync::atomic::AtomicU8>, sums: Vec<std::sync::atomic::AtomicU8> }
+impl Clone for Walked {
+    fn clone(&self) -> Self {
+        let copy = |all: &Vec<std::sync::atomic::AtomicU8>| all.iter().map(|a| std::sync::atomic::AtomicU8::new(a.load(std::sync::atomic::Ordering::Relaxed))).collect();
+        Walked { aggregates: copy(&self.aggregates), sums: copy(&self.sums) }
+    }
+}
+/// Remembered answers say nothing of the types themselves.
+impl PartialEq for Walked { fn eq(&self, _: &Self) -> bool { true } }
+impl std::fmt::Debug for Walked { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Walked") } }
+/// The questions `Walked` keeps answers to.
+#[derive(Clone, Copy)]
+enum Walk { Lends = 0, Carries = 1, Unique = 2, Shared = 3 }
 fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Sqlite" | "LocalService" | "Stderr" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
 pub(super) fn reserved_intrinsic_name(name: &str) -> bool {
     matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator")
@@ -662,7 +684,7 @@ impl Types {
         if let Some(id)=self.aggregates.iter().position(same) { return Ok(Ty::Aggregate(id as u32)); }
         let properties=self.combine(fields.iter().map(|(_,t)|*t)); let concrete=fields.iter().all(|(_,t)|self.concrete(*t));
         let fields=fields.into_iter().map(|(name,ty)| Field { name, ty }).collect();
-        let ty=Ty::Aggregate(self.aggregates.len() as u32); self.aggregates.push(Aggregate { kind:Kind::Record(String::new()), fields, origin:None, concrete, properties, building:false, recursive:false });
+        let ty=Ty::Aggregate(self.aggregates.len() as u32); self.aggregates.push(Aggregate { kind:Kind::Record(String::new()), fields, origin:None, concrete, properties, building:false, recursive:false }); self.walked_grow();
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     /// A brand new at one opening: a record of no fields that no source can name, Copy and of no
@@ -670,7 +692,7 @@ impl Types {
     pub fn brand(&mut self, origin: String) -> Ty {
         let ty=Ty::Aggregate(self.aggregates.len() as u32);
         let name=format!("Brand#{}",self.brands.len());
-        self.aggregates.push(Aggregate { kind:Kind::Record(name), fields:Vec::new(), origin:None, concrete:true, properties:self.combine(std::iter::empty()), building:false, recursive:false });
+        self.aggregates.push(Aggregate { kind:Kind::Record(name), fields:Vec::new(), origin:None, concrete:true, properties:self.combine(std::iter::empty()), building:false, recursive:false }); self.walked_grow();
         // Not in `order`: a brand is a type argument only, never a value laid out in memory.
         self.brands.push((ty, origin)); ty
     }
@@ -900,24 +922,31 @@ impl Types {
     pub fn lends_shared(&self, t: Ty) -> bool {
         // Most types asked about are numbers: answered without the walk's two allocations.
         match t { Ty::Borrow { mutable: false, .. } => return true, Ty::Param { .. } => return self.borrowed_parameter(t), Ty::Borrow { .. } | Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        if let Some(answer) = self.recalled(t, Walk::Shared) { return answer; }
         let _loan_time = super::loan_time::span();
         let mut pending = vec![t];
         let mut seen = Vec::new();
-        while let Some(t) = pending.pop() {
-            if seen.contains(&t) { continue; }
-            seen.push(t);
-            match t {
-                Ty::Borrow { mutable: false, .. } => return true,
-                Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
-                // A type parameter held as a view holds `&` references, never `&mut`.
-                Ty::Param { .. } => if self.borrowed_parameter(t) { return true; },
-                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
-                _ => {}
+        let mut settled = true;
+        let answer = 'walk: {
+            while let Some(t) = pending.pop() {
+                if seen.contains(&t) { continue; }
+                seen.push(t);
+                if self.building(t) { settled = false; }
+                match t {
+                    Ty::Borrow { mutable: false, .. } => break 'walk true,
+                    Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
+                    // A type parameter held as a view holds `&` references, never `&mut`.
+                    Ty::Param { .. } => if self.borrowed_parameter(t) { break 'walk true; },
+                    Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
+                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                    _ => {}
+                }
             }
-        }
-        false
+            false
+        };
+        self.remember(t, Walk::Shared, answer, settled);
+        answer
     }
     /// Whether every loan a value of this type carries is of a reference it holds itself,
     /// none behind a reference to a value that holds one (`Vec<&T>` and `Slot<Span>` do;
@@ -943,21 +972,28 @@ impl Types {
     }
     pub fn lends_unique(&self, t: Ty) -> bool {
         match t { Ty::Borrow { mutable, .. } => return mutable, Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        if let Some(answer) = self.recalled(t, Walk::Unique) { return answer; }
         let _loan_time = super::loan_time::span();
         let mut pending = vec![t];
         let mut seen = Vec::new();
-        while let Some(t) = pending.pop() {
-            if seen.contains(&t) { continue; }
-            seen.push(t);
-            match t {
-                Ty::Borrow { mutable: true, .. } => return true,
-                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
-                _ => {}
+        let mut settled = true;
+        let answer = 'walk: {
+            while let Some(t) = pending.pop() {
+                if seen.contains(&t) { continue; }
+                seen.push(t);
+                if self.building(t) { settled = false; }
+                match t {
+                    Ty::Borrow { mutable: true, .. } => break 'walk true,
+                    Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
+                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                    _ => {}
+                }
             }
-        }
-        false
+            false
+        };
+        self.remember(t, Walk::Unique, answer, settled);
+        answer
     }
     /// Whether a buffer inside this type holds elements that own something (a `Vec<String>`):
     /// such a value cannot be closed as it is, only discarded element by element.
@@ -1013,28 +1049,41 @@ impl Types {
         let parameter = |t: Ty| if generic { self.lending_parameter(t) } else { self.borrowed_parameter(t) };
         // Most types asked about are numbers: answered without the walk's two allocations.
         match t { Ty::Borrow { .. } => return true, Ty::Param { .. } => return parameter(t), Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
+        let question = if generic { Walk::Carries } else { Walk::Lends };
+        if let Some(answer) = self.recalled(t, question) { return answer; }
         let _loan_time = super::loan_time::span();
         // Walk identities, not expanded type names. Recursive owners and shared
         // subgraphs must terminate, and a reference at any depth must be seen.
         let mut pending = vec![t];
         let mut seen = Vec::new();
-        while let Some(t) = pending.pop() {
-            if seen.contains(&t) { continue; }
-            seen.push(t);
-            match t {
-                Ty::Borrow { .. } => return true,
-                Ty::Param { .. } => if parameter(t) { return true; },
-                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                // What an allocation holds is a stored value. Of a type parameter, it is a value
-                // the generic body was given (it makes a `T` of nothing else, §4.6), whose loans the
-                // caller holds to the signature: the body need not follow them into its own
-                // containers. A concrete element that holds a reference is followed.
-                Ty::OwnedBox(i) | Ty::Allocation(i) => { let element = self.element_layouts[i as usize].element; if !generic || self.lends(element) { pending.push(element); } }
-                _ => {}
+        let mut settled = true;
+        let answer = 'walk: {
+            while let Some(t) = pending.pop() {
+                if seen.contains(&t) { continue; }
+                seen.push(t);
+                if self.building(t) { settled = false; }
+                match t {
+                    Ty::Borrow { .. } => break 'walk true,
+                    Ty::Param { .. } => if parameter(t) { break 'walk true; },
+                    Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
+                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    // What an allocation holds is a stored value. Of a type parameter, it is a value
+                    // the generic body was given (it makes a `T` of nothing else, §4.6), whose loans the
+                    // caller holds to the signature: the body need not follow them into its own
+                    // containers. A concrete element that holds a reference is followed.
+                    Ty::OwnedBox(i) | Ty::Allocation(i) => {
+                        let element = self.element_layouts[i as usize].element;
+                        if !generic || self.lends(element) { pending.push(element); }
+                        // A no is kept only where the element's own no was (`Walked`).
+                        else if !match element { Ty::Aggregate(_) | Ty::Sum(_) => self.recalled(element, Walk::Lends) == Some(false), Ty::OwnedBox(_) | Ty::Allocation(_) => false, _ => true } { settled = false; }
+                    }
+                    _ => {}
+                }
             }
-        }
-        false
+            false
+        };
+        self.remember(t, question, answer, settled);
+        answer
     }
     /// Storage does not carry loan origins. In particular, recursive placeholders
     /// can have been accepted before their fields/variants were materialized;
@@ -1149,8 +1198,33 @@ impl Types {
     pub fn invariants(&self,t:Ty)->Option<(u32,&[a::Expr])> { let (id,_)=self.get(t)?.origin.as_ref()?;let d=&self.definitions[*id];
         if d.invariants.is_empty(){None}else{Some((d.sealed?,&d.invariants))} }
     pub fn declare_any(&mut self,owner:FunctionId,index:u32) { self.any.insert((owner.0,index)); }
-    pub fn declare_borrowed(&mut self,owner:FunctionId,index:u32) { self.borrowed.insert((owner.0,index)); }
-    pub fn declare_static(&mut self,owner:FunctionId,index:u32) { self.statics.insert((owner.0,index)); }
+    pub fn declare_borrowed(&mut self,owner:FunctionId,index:u32) { if self.borrowed.insert((owner.0,index)) { self.walked_forget(); } }
+    pub fn declare_static(&mut self,owner:FunctionId,index:u32) { if self.statics.insert((owner.0,index)) { self.walked_forget(); } }
+    fn walked_grow(&mut self) {
+        self.walked.aggregates.resize_with(self.aggregates.len(), Default::default);
+        self.walked.sums.resize_with(self.sums.len(), Default::default);
+    }
+    fn walked_forget(&mut self) {
+        for answer in self.walked.aggregates.iter_mut().chain(self.walked.sums.iter_mut()) { *answer.get_mut() = 0; }
+    }
+    fn walked_slot(&self, t: Ty) -> Option<&std::sync::atomic::AtomicU8> {
+        match t { Ty::Aggregate(i) => self.walked.aggregates.get(i as usize), Ty::Sum(i) => self.walked.sums.get(i as usize), _ => None }
+    }
+    /// A remembered answer to `question` of a record or sum (`Walked`).
+    #[inline]
+    fn recalled(&self, t: Ty, question: Walk) -> Option<bool> {
+        let bits = self.walked_slot(t)?.load(std::sync::atomic::Ordering::Relaxed) >> (2 * question as u8);
+        (bits & 1 != 0).then_some(bits & 2 != 0)
+    }
+    /// Keeps an answer: a yes always, a no only if no record or sum read was still being built.
+    fn remember(&self, t: Ty, question: Walk, answer: bool, settled: bool) {
+        if !answer && !settled { return; }
+        if let Some(slot) = self.walked_slot(t) { slot.fetch_or((1 | if answer { 2 } else { 0 }) << (2 * question as u8), std::sync::atomic::Ordering::Relaxed); }
+    }
+    /// Whether a record or sum a walk reaches is still being built.
+    fn building(&self, t: Ty) -> bool {
+        match t { Ty::Aggregate(i) => self.aggregates[i as usize].building, Ty::Sum(i) => self.sums[i as usize].building, _ => false }
+    }
     /// Whether a type parameter may be given a reference or a value that holds one: any not
     /// bounded `'static` (LIFETIMES-DESIGN.md §3.2). A function type's result (`R` of `F: fn(T)
     /// -> R`) may: it carries what the function value and its arguments do (the call trait's
@@ -1352,7 +1426,7 @@ impl Types {
         let concrete=args.iter().all(|t|self.concrete(*t));
         let found=self.aggregates.len(); let ty=Ty::Aggregate(found as u32);
         self.aggregates.push(Aggregate { kind:Kind::Record(name), fields:vec![], origin:Some((id,args.to_vec())), concrete,
-            properties:Properties{copy:false,implicit_discard:false}, building:true, recursive:false });
+            properties:Properties{copy:false,implicit_discard:false}, building:true, recursive:false }); self.walked_grow();
         self.instances.push((id,args.to_vec(),ty));
         let fields=self.definitions[id].fields.clone().into_iter().map(|(name,t)| Ok(Field { name, ty:self.materialize(&t,args)? })).collect::<Result<Vec<_>>>()?;
         // A record holds references to values that hold none: a reference to a view (`&'a
@@ -1434,7 +1508,7 @@ impl Types {
         if let Some(id)=self.aggregates.iter().position(|a| a.kind==kind) { return Ok(Ty::Aggregate(id as u32)); }
         let fields=(0..n).map(|i| Field { name:i.to_string(),ty:element }).collect();
         let properties=self.properties(element);let concrete=self.concrete(element);
-        let id=self.aggregates.len(); self.aggregates.push(Aggregate { kind, fields, origin:None, concrete, properties, building:false, recursive:false }); let ty=Ty::Aggregate(id as u32); self.order.push(LayoutEntry::Value(ty)); Ok(ty)
+        let id=self.aggregates.len(); self.aggregates.push(Aggregate { kind, fields, origin:None, concrete, properties, building:false, recursive:false }); self.walked_grow(); let ty=Ty::Aggregate(id as u32); self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     pub fn result(&mut self,arms:[Ty;2])->Result<Ty> {
         if let Some(id)=self.sums.iter().position(|s| s.origin.is_none() && !s.anonymous && s.arms==arms) { return Ok(Ty::Sum(id as u32)); }
@@ -1461,7 +1535,7 @@ impl Types {
     fn intern_sum(&mut self,arms:Vec<Ty>,names:Vec<String>,origin:Option<(usize,Vec<Ty>)>)->Result<Ty> {
         let properties=self.combine(arms.iter().copied());
         let concrete=arms.iter().all(|t|self.concrete(*t))&&origin.iter().all(|(_,args)|args.iter().all(|t|self.concrete(*t)));
-        let id=self.sums.len(); self.sums.push(Sum { arms, names, origin, concrete, properties, anonymous: false, building: false, recursive: false }); let ty=Ty::Sum(id as u32); self.order.push(LayoutEntry::Value(ty)); Ok(ty)
+        let id=self.sums.len(); self.sums.push(Sum { arms, names, origin, concrete, properties, anonymous: false, building: false, recursive: false }); self.walked_grow(); let ty=Ty::Sum(id as u32); self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
     /// The declared sum `id` at these type arguments.
     fn declared_sum(&mut self,id:usize,args:&[Ty])->Result<Ty> {
@@ -1477,7 +1551,7 @@ impl Types {
         let found=self.sums.len(); let ty=Ty::Sum(found as u32);
         let concrete=args.iter().all(|t|self.concrete(*t));
         self.sums.push(Sum { arms: vec![], names: variants.iter().map(|(n,_)|n.clone()).collect(), origin: Some((id,args.to_vec())), concrete,
-            properties: Properties{copy:false,implicit_discard:false}, anonymous: false, building: true, recursive: false });
+            properties: Properties{copy:false,implicit_discard:false}, anonymous: false, building: true, recursive: false }); self.walked_grow();
         let arms=variants.iter().map(|(_,t)| self.materialize(t,args)).collect::<Result<Vec<_>>>()?;
         let recursive=self.sums[found].recursive;
         // Naming itself is fine behind an allocation, whose handle has a fixed size; held directly, the value would have none.

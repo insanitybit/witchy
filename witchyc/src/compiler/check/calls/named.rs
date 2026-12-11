@@ -181,12 +181,17 @@ impl Checker<'_> {
             // does not stand for (the Lean model's join counterexample: a holder chosen from
             // two places carries both sets, and a write through it reaches only one).
             // Walked once, and only for a place that is not behind a reference.
-            let itself = matches!(&args[*place].kind, Value::Address(at) if !at.pointer) && pointee.is_some_and(|t| self.layouts.holds_loans_itself(t));
+            // A local reference that reborrows such a local whole (`let r = &mut all`) is
+            // that place (review of stage 5, `b1`).
+            let through = match &args[*place].kind { Value::Address(at) | Value::ReadPlace(at) if at.projections.is_empty() => self.reborrowed_local(at.root), _ => None };
+            let itself = (through.is_some() || matches!(&args[*place].kind, Value::Address(at) if !at.pointer)) && pointee.is_some_and(|t| self.layouts.holds_loans_itself(t));
             let joins = match &args[*place].kind {
+                _ if itself && through.is_some() => through.filter(|q| self.holds.contains_key(q)),
                 Value::Address(at) if itself && at.root >= self.parameters && self.holds.contains_key(&at.root) => Some(at.root),
                 _ => None,
             };
             let (already, allowed): (Vec<u32>, Vec<Lifetime>) = match &args[*place].kind {
+                _ if itself && let Some(q) = through => (self.holds.get(&q).map(|held| held.loans.clone()).unwrap_or_default(), own_kinds(self)),
                 Value::Address(at) if itself && at.projections.is_empty() => (self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(), own_kinds(self)),
                 Value::Address(at) if !at.pointer => (Vec::new(), own_kinds(self)),
                 Value::Address(at) | Value::ReadPlace(at) if at.root < self.parameters => (Vec::new(), self.own.places.get(at.root as usize).cloned().unwrap_or_default()),
@@ -476,6 +481,23 @@ impl Checker<'_> {
             found = Some(id);
         }
         found.map(|q| q as usize)
+    }
+    /// The local of this function a `&mut` local reborrows whole, unique and alone
+    /// (`let r = &mut all`): what is written through `r` is written into `all`.
+    fn reborrowed_local(&self, local: u32) -> Option<u32> {
+        if local < self.parameters { return None; }
+        let Some(Ty::Borrow { mutable: true, pointee }) = self.locals.get(local as usize).map(|l| l.ty) else { return None };
+        let held = self.holds.get(&local)?;
+        let mut found = None;
+        for loan in &held.loans {
+            if *loan & UNIQUE == 0 { return None; }
+            let (id, path) = self.decode(*loan & !UNIQUE);
+            // A view's own storage (`VIEW_ITSELF`) is the whole of it too.
+            if id < self.parameters || !(path.is_empty() || path == [VIEW_ITSELF]) || self.locals[id as usize].ty != pointee.ty() { return None; }
+            if found.is_some_and(|q| q != id) { return None; }
+            found = Some(id);
+        }
+        found
     }
     /// The name a local is in scope under, for a refusal: none for one no source named.
     pub(in super::super) fn local_name(&self, id: u32) -> Option<String> {

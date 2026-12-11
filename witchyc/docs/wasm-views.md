@@ -48,13 +48,16 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
    returned reference: every loan the returned value carries must come from a
    parameter whose lifetime the result names (`fn make<'a>(point: &'a Point) ->
    Seen<'a>`, or `Seen` with the lifetime elided).
-3. **A view variable is assigned only a value that borrows from what it
-   already borrows.** `rest = halves.tail` is accepted when `halves` came from
-   `rest`. The variable's loans therefore never change. That is what makes a
-   loop sound without a second pass over its body: what the variable keeps lent
-   on the first pass is what it keeps lent on every pass. A view of another
-   value needs a new `let`. A reference field is never assigned, and neither is
-   a view inside a record or sum.
+3. **A `let mut` view variable is given new loans when it is assigned.** In
+   the block that declares it, `seen = Seen(&b, 2)` replaces what `seen`
+   borrowed, so what it borrowed before is free again once nothing reads the
+   old value. In a block inside that one (a branch, a loop body) it keeps its
+   old loans as well, and a loop is checked again with what each pass gave it
+   until nothing changes ([flow-sensitive loans](wasm-references.md#flow-sensitive-loans)).
+   A view whose disposal reads what it borrows, or one in a function with a
+   contract, is still assigned only a value that borrows from what it already
+   borrows. A reference field is never assigned, and neither is a view inside a
+   record.
 4. **Opened, each name keeps every loan.** `let Two(a, b) = pair` gives each
    name that holds a reference every loan the opened value carries, kept to that
    name's own last use, as a field read does: longer than needed, never shorter

@@ -1,7 +1,6 @@
-// Pending (OWNERSHIP-DESIGN §4, stage B1): a `&mut` cursor reassigned in a loop over a
-// recursive Box list. Strong update replaces the cursor's loans on each assignment, and the loop
-// is checked to a fixpoint. Today it is refused (tests/fixtures/flow/cursor-reassign.refused.wy,
-// the same program); that fixture is deleted when this one moves in.
+// A `&mut` cursor reassigned in a loop over a recursive Box list (OWNERSHIP-DESIGN §4, stage
+// B1). Strong update replaces the cursor's loans on each assignment, the reborrow through the old
+// cursor ends with it, and the loop is checked to a fixpoint.
 import console
 
 type List:

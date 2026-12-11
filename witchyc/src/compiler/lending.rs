@@ -12,6 +12,20 @@ pub(super) fn last_held(body: &[a::Statement], from: usize, name: &str, disposed
     let _loan_time = super::loan_time::span();
     (from..body.len()).rev().find(|index| statement(&body[*index], name, disposed))
 }
+/// As `last_held`, for a local that an assignment gives new loans (strong update, OWNERSHIP-
+/// DESIGN §4): its value is live only up to its last read before an assignment of this block,
+/// `name = value` with a `value` that does not read it. What comes after that statement reads
+/// the new value, which holds loans of its own from there.
+pub(super) fn last_live(body: &[a::Statement], from: usize, name: &str, disposed: bool) -> Option<usize> {
+    let _loan_time = super::loan_time::span();
+    let mut last = None;
+    for (index, s) in body.iter().enumerate().skip(from) {
+        if let a::Statement::Assign { target, operation: "=", value } = s
+            && matches!(&target.kind, a::Expression::Name(n) if n == name) && !expr(value, name) { break; }
+        if statement(s, name, disposed) { last = Some(index); }
+    }
+    last
+}
 /// Whether a function's body or clauses use `name` anywhere.
 pub(super) fn function_names(f: &a::Function, name: &str) -> bool {
     fn clause(p: &a::Postcondition, name: &str) -> bool {

@@ -1,1 +1,1 @@
-borrowed value does not live long enough: `a` is declared in a block that ends here, and `all`, declared outside it, still holds a reference into it (a value put into it through `&mut`): declare `a` before `all`, or put in a value that lives as long
+borrowed value does not live long enough: `a` is declared in a block that ends here, and `all`, declared outside it, still holds a reference into it (a value put into it through `&mut`, or assigned to it): declare `a` before `all`, or give it a value that lives as long

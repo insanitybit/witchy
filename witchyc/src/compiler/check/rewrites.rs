@@ -242,6 +242,7 @@ impl Checker<'_> {
 }
 
 /// `Checker::snapshot`.
+#[derive(Clone)]
 pub(super) struct Snapshot {
     flow: Flow,
     loans: BTreeMap<u32, (usize, usize)>,

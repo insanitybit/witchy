@@ -484,7 +484,7 @@ impl Checker<'_> {
                     let family = crate::compiler::methods::bound_name(bound);
                     if !(crate::compiler::methods::call_bound(bound) || crate::compiler::methods::once_bound(bound)) { continue; }
                     let _ = family;
-                    self.function_type_given(*t, bound)?;
+                    self.function_type_given(*t, bound, &sig.generics)?;
                 }
             }
             // Work to run once (`W: WitchyOnce0<()>`, a task's): it takes over what it holds,
@@ -724,9 +724,71 @@ impl Checker<'_> {
     /// general enough"), and the caller's own type parameter is bounded the same way.
     /// `t`, given where a function type is a bound (a function's own type parameter, or an
     /// impl's): held to that function type's lifetimes.
-    pub(super) fn function_type_given(&self, t: Ty, bound: &str) -> Result<()> {
+    pub(super) fn function_type_given(&self, t: Ty, bound: &str, generics: &[String]) -> Result<()> {
         let family = crate::compiler::methods::bound_name(bound);
+        self.ties_given(t, family, bound, generics)?;
         if super::lifetimes::result_names_call_lifetime(bound) { self.call_lifetime_given(t, family) } else { self.per_call_given(t, family, bound) }
+    }
+    /// `t`, given for a function-type bound that takes a `&mut` (`F: fn(&mut Slot<&U64>, &U64)
+    /// -> U64`): its `call` writes into what that argument points at nothing the bound does not
+    /// tie to it. Each lifetime the bound leaves elided is its own at every call, so a `call`
+    /// that writes another argument there, or what the function value holds, is less general
+    /// than the bound, and a caller through the bound has the argument free when the call
+    /// returns while the place still holds it (Rust: "implementation is not general enough";
+    /// review of stage 5, `c16`). What the bound ties (a lifetime or type parameter named in
+    /// both, `fn(&mut Slot<&'a U64>, &'a U64)`) the caller holds to the place.
+    fn ties_given(&self, t: Ty, family: &str, bound: &str, generics: &[String]) -> Result<()> {
+        let Ok(a::Type::Named(_, arguments)) = crate::parser::parse_type(bound) else { return Ok(()) };
+        let count = arguments.len().saturating_sub(1);
+        if !arguments[..count].iter().any(|a| matches!(a, a::Type::Borrow { mutable: true, .. })) { return Ok(()); }
+        // What a written type names that a call cannot choose: lifetimes and type parameters.
+        let names_in = |t: &a::Type, generics: &[String]| -> BTreeSet<String> {
+            t.render().split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\'' || c == '.')).filter(|w| !w.is_empty())
+                .filter(|w| (w.starts_with('\'') && *w != "'_") || generics.iter().any(|g| g == w || w.split('.').next() == Some(g.as_str())))
+                .map(str::to_string).collect()
+        };
+        let named = |t: &a::Type| names_in(t, generics);
+        let inside = |t: &a::Type| match t { a::Type::Borrow { inner, .. } => named(inner), other => named(other) };
+        let tied = |i: usize, j: usize| { let (a, b) = (inside(&arguments[i]), named(&arguments[j])); a.iter().any(|n| b.contains(n)) };
+        let refuse = |written: usize, from: Option<usize>| {
+            let what = match from { Some(j) => format!("its argument {}", j + 1), None => "what the function value itself holds".to_string() };
+            let fix = if from.is_some() { "name one lifetime in both places of the function type (`fn(&mut Slot<&'a T>, &'a T)`)" } else { "name the value's lifetime where the function type's argument holds it (`F: fn(&mut Slot<&'a T>)`)" };
+            error(format!("implementation is not general enough: this function value's `call` may write {what} into what its argument {} points at, and the function type it is given for (`{}`) leaves their lifetimes apart, so a caller through it has that free again when the call returns while the place still holds it: {fix}, or give a function value that does not write it there", written + 1, shown_function_type(&arguments)))
+        };
+        let t = match t { Ty::Borrow { pointee, .. } => pointee.ty(), t => t };
+        if let Ty::Param { owner, index } = t && owner == self.definition {
+            // The caller's own type parameter: the function type it is bounded by ties no more.
+            for own in self.bounds.get(index as usize).into_iter().flatten().filter(|b| crate::compiler::methods::bound_name(b) == family) {
+                let Ok(a::Type::Named(_, theirs)) = crate::parser::parse_type(own) else { continue };
+                if theirs.len() != arguments.len() { continue; }
+                let mine = |t: &a::Type| names_in(t, &self.generics);
+                let their_named = |t: &a::Type| match t { a::Type::Borrow { inner, .. } => mine(inner), other => mine(other) };
+                for i in (0..count).filter(|i| matches!(theirs[*i], a::Type::Borrow { mutable: true, .. })) {
+                    let place = their_named(&theirs[i]);
+                    for j in (0..count).filter(|j| *j != i) {
+                        if place.iter().any(|n| mine(&theirs[j]).contains(n)) && !tied(i, j) { return Err(refuse(i, Some(j))); }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let Some(owner) = self.layouts.nominal(t) else { return Ok(()) };
+        // A closure's `call` is the compiler's, checked as it is written (its body is held to
+        // its own elided lifetimes).
+        if owner.contains('#') { return Ok(()); }
+        let method = if family.starts_with("WitchyOnce") { "call_once" } else { "call" };
+        for (_, s) in crate::compiler::methods::implementations(self.signatures, owner, method) {
+            for i in (0..count).filter(|i| matches!(arguments[*i], a::Type::Borrow { mutable: true, .. })) {
+                let Some(place) = s.reading.places.get(i + 1) else { continue };
+                for l in place {
+                    let q = l.parameter();
+                    if q == i + 1 || s.reading.statics.contains(l) { continue; }
+                    if q == 0 { if inside(&arguments[i]).is_empty() { return Err(refuse(i, None)); } continue; }
+                    if q - 1 < count && !tied(i, q - 1) { return Err(refuse(i, Some(q - 1))); }
+                }
+            }
+        }
+        Ok(())
     }
     fn per_call_given(&self, t: Ty, family: &str, bound: &str) -> Result<()> {
         // The arguments the bound writes as references: those a call through it has free again.
@@ -776,4 +838,9 @@ impl Checker<'_> {
         }
         Ok(())
     }
+}
+/// `fn(A, B) -> R` of a function-type bound's arguments, result last.
+fn shown_function_type(arguments: &[a::Type]) -> String {
+    let (result, taken) = arguments.split_last().map_or((String::from("()"), &arguments[..0]), |(r, t)| (r.render(), t));
+    format!("fn({}) -> {result}", taken.iter().map(|t| t.render()).collect::<Vec<_>>().join(", "))
 }

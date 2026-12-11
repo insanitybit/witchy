@@ -1,0 +1,13 @@
+// Accepted: `r = &b` gives `r` new loans in place of its old ones, so `a` is free to change
+// once `r` no longer points at it (stage B1, strong update of a local).
+import console
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 1
+    let b: U64 = 2
+    let mut r = &a
+    console.print_int(*r)
+    r = &b
+    a = 5
+    console.print_int(*r)
+    console.print_int(a)

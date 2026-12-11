@@ -40,7 +40,10 @@ fn a_copy_of_a_reference_keeps_the_loan(){
 fn a_reference_does_not_outlive_what_it_borrows(){
     assert!(refused("fn run(shelf: Shelf) -> &'static U64:\n    return first(&shelf)\n").contains("must borrow from a reference parameter"));
     assert!(refused("fn run(shelf: Shelf) -> &'static U64:\n    let item = first(&shelf)\n    return item\n").contains("must borrow from a reference parameter"));
-    assert!(refused("fn run(shelf: &Shelf, other: &Shelf) -> U64:\n    let mut item = at(shelf, 0)\n    item = at(other, 0)\n    return 0\n").contains("bound once"));
+    // A `let mut` reference is given new loans in place of its old ones (stage B1); a `let`
+    // one is never changed.
+    checked("fn run(shelf: &Shelf, other: &Shelf) -> U64:\n    let mut item = at(shelf, 0)\n    item = at(other, 0)\n    return 0\n").unwrap();
+    assert!(refused("fn run(shelf: &Shelf, other: &Shelf) -> U64:\n    let item = at(shelf, 0)\n    item = at(other, 0)\n    return 0\n").contains("declare it with `let mut`"));
     // Under elision the result has `shelf`'s lifetime, so a `&` into what it points at may be
     // returned, and a caller keeps `shelf`'s argument lent while the result is in use.
     checked("fn run(shelf: &mut Shelf) -> &U64:\n    return memory.box_ref(&(*shelf).items)\n").unwrap();

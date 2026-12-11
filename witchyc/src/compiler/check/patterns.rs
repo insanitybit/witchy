@@ -60,6 +60,8 @@ impl Checker<'_> {
         let result = self.block(&arm.body);
         self.scope = saved;
         let (mut body, returns) = result?;
+        // The binder's scope ends with the arm: nothing outside may still borrow it.
+        if let Some(local) = binder { self.ending(&[local])?; }
         if named.is_some() {
             // Scope was restored above, but binder identity must expire without
             // restoring or forgetting any OUTER move effects.
