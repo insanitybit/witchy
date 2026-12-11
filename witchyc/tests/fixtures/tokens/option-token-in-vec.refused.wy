@@ -1,0 +1,13 @@
+// A sum that holds a token is never stored in memory: not a `Vec`'s element.
+import vec
+fn go(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 1)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let o: Option<PointsToRange<U64>> = Some(cells)
+    let mut v: Vec<Option<PointsToRange<U64>>> = Vec.new()
+    return 0
+fn main(allocator: Allocator):
+    let v = go(&allocator)

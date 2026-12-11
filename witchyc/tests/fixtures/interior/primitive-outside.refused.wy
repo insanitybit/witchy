@@ -1,0 +1,8 @@
+// `memory.cell_set` is `Cell<T>`'s own: it is refused on a plain reference.
+import console
+import interior
+fn main(console: Console<Write>):
+    let x: U64 = 4
+    let r = &x
+    memory.cell_set(r, 5)
+    console.print_int(x)

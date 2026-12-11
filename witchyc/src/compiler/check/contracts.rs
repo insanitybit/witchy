@@ -127,8 +127,8 @@ impl Checker<'_> {
                     ("#token_value", Ty::Token(crate::compiler::logical_body::Ghost::PointsTo, id)) => (TOKEN_VALUE, self.layouts.element_layouts()[id as usize].element),
                     ("#token_capacity", Ty::Token(crate::compiler::logical_body::Ghost::Allocation, _)) => (TOKEN_CAP, Ty::U64),
                     ("#token_id", Ty::Token(..)) => (TOKEN_ID, Ty::U64),
-                    ("#token_start" | "#token_full", Ty::Token(crate::compiler::logical_body::Ghost::PointsTo | crate::compiler::logical_body::Ghost::Range, _)) => (if *name == "#token_start" { TOKEN_START } else { TOKEN_FULL }, Ty::U64),
-                    ("#token_len", Ty::Token(crate::compiler::logical_body::Ghost::Range, _)) => (TOKEN_LEN, Ty::U64),
+                    ("#token_start" | "#token_full", Ty::Token(crate::compiler::logical_body::Ghost::PointsTo | crate::compiler::logical_body::Ghost::Range | crate::compiler::logical_body::Ghost::Pool, _)) => (if *name == "#token_start" { TOKEN_START } else { TOKEN_FULL }, Ty::U64),
+                    ("#token_len", Ty::Token(crate::compiler::logical_body::Ghost::Range | crate::compiler::logical_body::Ghost::Pool, _)) => (TOKEN_LEN, Ty::U64),
                     _ => return None,
                 };
                 path.push(step);

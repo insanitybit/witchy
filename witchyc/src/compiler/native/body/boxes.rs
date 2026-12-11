@@ -21,10 +21,23 @@ impl Body<'_, '_> {
             return Ok(vec![self.fb.ins().isub(given, bit)]);
         }
         if op.token() {
-            return Err(error("permission tokens are lowered for the Wasm target only: build for Wasm"));
+            return self.token_operation(op, id, args);
         }
         let element = self.buffer_element(id)?;
         match op {
+            // `Cell<T>`'s value through a shared reference to the cell, whose one field is at
+            // offset 0. A write clears the reads kept of shared parameters.
+            CellGet => {
+                let address = self.one(&args[0])?;
+                self.load_typed(address, element)
+            }
+            CellSet => {
+                let address = self.one(&args[0])?;
+                let payload = self.abi_lanes(&args[1])?;
+                self.reads.clear();
+                self.store_typed(address, element, &payload)?;
+                Ok(Vec::new())
+            }
             FreshPosition => unreachable!("handled before reading the element layout"),
             AllocateOwned => {
                 let grant = self.handle(&args[0])?;
@@ -76,8 +89,78 @@ impl Body<'_, '_> {
                 let pointer = self.one(&args[2])?;
                 Ok(vec![pointer])
             }
-            IntoParts | FromParts | Release | Split | Join | Cell | Unsplit | TokenInit | TokenTake | TokenBorrow | TokenBorrowMut =>
-                unreachable!("refused above"),
+            IntoParts | FromParts | Release | Split | Join | Cell | Unsplit | TokenInit | TokenTake | TokenBorrow | TokenBorrowMut
+            | TokenSlice | TokenSliceMut | PoolNew | PoolAdd | PoolClaim | PoolParts => unreachable!("lowered by token_operation"),
+        }
+    }
+
+    /// A permission token operation (docs/pointer-memory.md, "Permission tokens"). Tokens have
+    /// no lanes, and each token operand is a place (check/calls/memory.rs `token_operand`), so
+    /// only the run-time operands are evaluated, in source order, as on Wasm (wasm/concrete.rs
+    /// `token`). An allocation in token mode is still its base address.
+    fn token_operation(&mut self, op: BoxOp, id: u32, args: &[Expr]) -> Result<Vec<Value>> {
+        use BoxOp::*;
+        let element = self.buffer_element(id)?;
+        let stride = self.layout.storage(element)?.size;
+        // Checked builds keep each cell's state, as for an owner's cells (heap_checked.rs).
+        let cells = |this: &mut Self, pointer: Value, count: Value, mode: u64| -> Result<Value> {
+            if !this.check_allocations { return Ok(pointer); }
+            let mode = this.constant(mode);
+            let found = this.runtime_value(super::storage::Runtime::CheckedCell, &[pointer, count, mode])?;
+            let different = this.fb.ins().icmp(super::IntCC::NotEqual, pointer, found);
+            this.fb.ins().trapnz(different, super::TRAP);
+            Ok(pointer)
+        };
+        let cell = |this: &mut Self, pointer: Value, mode: u64| -> Result<Value> {
+            let one = this.constant(1);
+            cells(this, pointer, one, mode)
+        };
+        match op {
+            IntoParts | FromParts => Ok(vec![self.one(&args[0])?]),
+            Release => {
+                let base = self.one(&args[0])?;
+                let count = self.one(&args[3])?;
+                if self.check_allocations {
+                    let stride = self.constant(u64::from(stride));
+                    self.runtime(super::storage::Runtime::CheckedReleaseArray, &[base, count, stride])?;
+                } else {
+                    let bytes = self.fb.ins().imul_imm_s(count, i64::from(stride));
+                    self.runtime(super::storage::Runtime::ReleaseBytes, &[base, bytes])?;
+                }
+                Ok(Vec::new())
+            }
+            Split | Cell => { self.one(&args[1])?; Ok(Vec::new()) }
+            Join | Unsplit | PoolNew | PoolAdd | PoolParts => Ok(Vec::new()),
+            PoolClaim => {
+                let pointer = self.one(&args[1])?;
+                let payload = self.abi_lanes(&args[2])?;
+                let pointer = cell(self, pointer, 0)?;
+                self.store_typed(pointer, element, &payload)?;
+                Ok(vec![pointer])
+            }
+            TokenInit => {
+                let pointer = self.one(&args[0])?;
+                let payload = self.abi_lanes(&args[2])?;
+                let pointer = cell(self, pointer, 0)?;
+                self.store_typed(pointer, element, &payload)?;
+                Ok(Vec::new())
+            }
+            TokenTake => {
+                let pointer = self.one(&args[0])?;
+                let pointer = cell(self, pointer, 1)?;
+                self.load_typed(pointer, element)
+            }
+            TokenBorrow | TokenBorrowMut => {
+                let pointer = self.one(&args[0])?;
+                Ok(vec![cell(self, pointer, 2)?])
+            }
+            // A slice is the first cell's address and the count.
+            TokenSlice | TokenSliceMut => {
+                let pointer = self.one(&args[0])?;
+                let length = self.one(&args[2])?;
+                Ok(vec![cells(self, pointer, length, 2)?, length])
+            }
+            _ => unreachable!("a token operation"),
         }
     }
 

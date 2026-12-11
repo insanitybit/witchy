@@ -1,0 +1,8 @@
+// While the parts `split_at_mut` gives are in use, the slice they came from is lent.
+import console
+fn main(console: Console<Write>):
+    let mut a: [U64; 4] = [1, 2, 3, 4]
+    let s = a.slice_mut()
+    let (l, r) = s.split_at_mut(2)
+    console.print_int(a[0])
+    l[0] = 9

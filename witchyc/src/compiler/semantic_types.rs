@@ -575,8 +575,10 @@ impl Types {
             T::Param(id) => Ok(params[*id]),
             T::Pointer(_, _) => Ok(Role { leaves: 1, owners: 0 }),
             T::Allocation(element) | T::OwnedBox(element) => { self.role(element,params,stack,depth+1,visits)?; Ok(Role { leaves: 1, owners: 1 }) },
-            // A record field that holds a token is a ghost field, which is not built yet.
-            T::Token(..) => Err(error("a record field does not hold a permission token: tokens live in locals and tuples")),
+            // A field that holds a token is a ghost field (OWNERSHIP-DESIGN §5): erased, no
+            // slot, and linear like an owner, so the record is moved and taken apart, never
+            // copied or dropped, and an array does not hold one.
+            T::Token(_, element) => { self.role(element,params,stack,depth+1,visits)?; Ok(Role { leaves: 0, owners: 1 }) },
             T::Record(id,args) => { let args = args.iter().map(|t| self.role(t,params,stack,depth+1,visits)).collect::<Result<Vec<_>>>()?;
                 self.roles(*id,&args,stack,depth+1,visits) },
             T::Array(element,n) if (1..=256).contains(n) => { let element=self.role(element,params,stack,depth+1,visits)?;
@@ -693,7 +695,9 @@ impl Types {
             return Err(error("a reference points at a storable value, not at a value that holds a reference: a record field cannot hold a reference to a view"));
         }
         // A tuple may hold a token itself (what `memory.into_parts` gives): it lives in locals.
-        for (_,t) in &fields { if !(matches!(t,Ty::Borrow{mutable:false,..}) || self.view(*t) || matches!(t,Ty::Token(..))) { self.storable(*t)?; } }
+        // A tuple may hold a `&mut` as a record field does, as the one holder of its loan: the
+        // two parts `split_at_mut` gives are in one.
+        for (_,t) in &fields { if !(matches!(t,Ty::Borrow{..}) || self.view(*t) || matches!(t,Ty::Token(..))) { self.storable(*t)?; } }
         let same=|a:&Aggregate| a.origin.is_none() && matches!(a.kind,Kind::Record(_)) && a.fields.len()==fields.len() && a.fields.iter().zip(&fields).all(|(f,(n,t))| f.name==*n && f.ty==*t);
         if let Some(id)=self.aggregates.iter().position(same) { return Ok(Ty::Aggregate(id as u32)); }
         let properties=self.combine(fields.iter().map(|(_,t)|*t)); let concrete=fields.iter().all(|(_,t)|self.concrete(*t));
@@ -1398,11 +1402,12 @@ impl Types {
         Ok(Ty::Slice(self.intern_slice(SliceType::Elements(element))))
     }
     pub fn storable(&self, ty: Ty) -> Result<()> {
-        // A permission token lives in locals and tuples only (OWNERSHIP-DESIGN §5): no
-        // container, record or type parameter holds one, so generic code never copies or
-        // drops one, and none is reached through storage it could be written in.
+        // A permission token is never stored (OWNERSHIP-DESIGN §5): no container or generic
+        // function's type parameter holds one, so generic code never copies or drops one, and
+        // none is reached through storage it could be written in. Locals, tuples, sums and
+        // record fields hold tokens; `role` keeps record fields ghost.
         if self.holds_token(ty) {
-            return Err(error("a permission token (`PointsTo<T>`, `PointsToRange<T>`, `AllocationToken<T>`) is not a type argument or a stored value: it lives in locals and tuples")); }
+            return Err(error("a permission token (`PointsTo<T>`, `PointsToRange<T>`, `AllocationToken<T>`, `GhostPool<T>`) is never stored in memory or a generic function's type: it lives in locals, tuples, sums such as `Option` and record fields")); }
         if matches!(ty,Ty::Slice(_)) {
             return Err(error("a slice `[T]` has no size of its own: it is stored behind `&`")); }
         // A sum that holds a reference: also what generic code given one would keep in a record.
@@ -1726,6 +1731,8 @@ impl Types {
     pub fn result_sum(&self,t:Ty)->Option<ResultSum> { self.sum(t).filter(|s| s.origin.is_none() && !s.anonymous).map(|s| ResultSum { arms: [s.arms[0], s.arms[1]] }) }
     /// A permission token for cells of `element`: cells of a direct allocation, as
     /// `Allocation<T>`'s are (docs/pointer-memory.md, "Permission tokens").
+    /// The element layout of a `Cell<T>`'s value, for `memory.cell_get` and `memory.cell_set`.
+    pub fn cell_element(&mut self, element: Ty) -> Result<u32> { self.element_layout_id(element, true) }
     pub fn token(&mut self, kind: super::logical_body::Ghost, element: Ty) -> Result<Ty> {
         Ok(Ty::Token(kind, self.element_layout_id(element, true)?))
     }
@@ -1742,6 +1749,15 @@ impl Types {
     /// Whether a value of this type holds a permission token: is one, points at one, or is a
     /// tuple or sum with one in it (OWNERSHIP-DESIGN §5).
     pub fn holds_token(&self,t:Ty)->bool { self.holds_token_within(t,0) }
+    /// Whether a value of this type holds a `GhostPool<T>`, which `memory.claim` and
+    /// `memory.pool_add` change through a shared reference (OWNERSHIP-DESIGN §5).
+    pub fn holds_pool(&self,t:Ty)->bool { self.holds_pool_within(t,0) }
+    fn holds_pool_within(&self,t:Ty,depth:usize)->bool {
+        if depth>32 { return false; }
+        match t { Ty::Token(super::logical_body::Ghost::Pool,_)=>true, Ty::Borrow{pointee,..}=>self.holds_pool_within(pointee.ty(),depth+1),
+            Ty::Aggregate(i)=>self.aggregates[i as usize].fields.iter().any(|f| self.holds_pool_within(f.ty,depth+1)),
+            Ty::Sum(i)=>self.sums[i as usize].arms.iter().any(|a| self.holds_pool_within(*a,depth+1)), _=>false }
+    }
     fn holds_token_within(&self,t:Ty,depth:usize)->bool {
         if depth>32 { return false; }
         match t { Ty::Token(..)=>true, Ty::Borrow{pointee,..}=>self.holds_token_within(pointee.ty(),depth+1),

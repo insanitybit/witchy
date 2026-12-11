@@ -173,7 +173,9 @@ impl Layout<'_> {
 
     pub fn lanes(&self, ty: Ty) -> Result<u32> {
         let count = match ty {
-            Ty::Unit => 0,
+            // A permission token, and a reference to one, are erased: no lanes and no bytes
+            // (docs/pointer-memory.md, "Permission tokens").
+            Ty::Unit | Ty::Token(..) | Ty::Borrow { pointee: Pointee::Token(..), .. } => 0,
             Ty::Input | Ty::Borrow { pointee: Pointee::Input, .. } if super::BROKERED => 1,
             Ty::Unsigned(_)
             | Ty::I64

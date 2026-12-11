@@ -475,6 +475,12 @@ impl Body<'_, '_> {
                         Stmt::StorePlace(_, op, _) => *op,
                         _ => None,
                     };
+                    // A token written to a token place: erased, so only the value's own effects
+                    // remain (docs/pointer-memory.md, "Permission tokens").
+                    if self.layout.lanes(place.ty)? == 0 && self.layout.types.holds_token(place.ty) {
+                        self.expr(value)?;
+                        continue;
+                    }
                     let location = self.locate(place)?;
                     if op.is_none() && let Location::FloatPair(var, None) = location {
                         let vector = self.float_pair_expr(value)?;

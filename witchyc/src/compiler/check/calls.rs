@@ -196,7 +196,7 @@ impl Checker<'_> {
                 let Ty::Slice(id) = self.layouts.slice_of(element)? else { unreachable!() };
                 (Ty::Borrow { mutable, pointee: Pointee::Slice(id) }, Value::SliceOf(place, length))
             }
-            a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") && matches!(self.hint(receiver).or_else(|| self.call_hint(receiver)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) => {
+            a::Expression::Field(receiver, method) if matches!(method.as_str(), "len" | "at" | "part" | "part_proved" | "split_at" | "split_at_mut" | "index" | "cell" | "copy_from" | "as_bytes" | "read_le64" | "#walk" | "#walk_mut" | "#counted") && matches!(self.hint(receiver).or_else(|| self.call_hint(receiver)), Some(Ty::Borrow { pointee: Pointee::Slice(_), .. })) => {
                 // As for a call: a result that holds no reference (`len`, `s[i]`) ends the loan
                 // reading the slice took, so `s[0] + s[1]` reads a unique slice twice.
                 let (saved, mark) = (self.lent(), self.carried.len());
@@ -264,6 +264,25 @@ impl Checker<'_> {
                         let to = self.expect(to, Ty::U64)?;
                         (slice.ty, Value::SlicePart(Box::new(slice), Box::new(from), Box::new(to)))
                     }
+                    // `s.split_at(at)` and `s.split_at_mut(at)`: the elements before `at` and from
+                    // it, as two slices that both hold the slice's loan; `at > len` traps. The
+                    // parts never overlap, so two unique parts are in use together, as two ranges
+                    // split from one are (docs/pointer-memory.md, "Permission tokens").
+                    ("split_at" | "split_at_mut", [at]) => {
+                        if method == "split_at_mut" && !mutable { return Err(error("`split_at_mut` splits a unique slice (`&mut [T]`); a shared one is split with `split_at`")); }
+                        if method == "split_at" && mutable { return Err(error("a unique slice (`&mut [T]`) is split with `split_at_mut`")); }
+                        let named = |e: &Expr| matches!(&e.kind, Value::ReadPlace(p) | Value::Move { place: p, .. }
+                            if !p.pointer && p.projections.iter().all(|step| matches!(step, crate::compiler::logical_place::Projection::Field { .. })));
+                        if !named(&slice) { return Err(error(format!("`{method}` splits a slice that has a name: bind it with `let` first"))); }
+                        let at = self.expect(at, Ty::U64)?;
+                        if !(matches!(at.kind, Value::U64(_)) || named(&at)) { return Err(error(format!("`{method}` takes a position that is a name or a number: bind it with `let` first"))); }
+                        let length = Expr { ty: Ty::U64, kind: Value::SliceLen(Box::new(slice.clone())) };
+                        let zero = Expr { ty: Ty::U64, kind: Value::U64(0) };
+                        let before = Expr { ty: slice.ty, kind: Value::SlicePart(Box::new(slice.clone()), Box::new(zero), Box::new(at.clone())) };
+                        let after = Expr { ty: slice.ty, kind: Value::SlicePart(Box::new(slice.clone()), Box::new(at), Box::new(length)) };
+                        let pair = self.layouts.anonymous(vec![("0".into(), slice.ty), ("1".into(), slice.ty)])?;
+                        (pair, Value::Aggregate(vec![before, after]))
+                    }
                     ("part_proved", [from, to]) => {
                         let from = self.expect(from, Ty::U64)?;
                         let to = self.expect(to, Ty::U64)?;
@@ -282,7 +301,7 @@ impl Checker<'_> {
                         let source = self.expect(source, Ty::Borrow { mutable: false, pointee: Pointee::Slice(id) })?;
                         (Ty::Unit, Value::SliceCopy(Box::new(slice), Box::new(source)))
                     }
-                    _ => return Err(error("a slice has `len()`, `at(index)`, `cell(index)`, `s[index]`, `part(from, to)` and, a unique one, `copy_from(source)`")),
+                    _ => return Err(error("a slice has `len()`, `at(index)`, `cell(index)`, `s[index]`, `part(from, to)`, `split_at(at)` and, a unique one, `split_at_mut(at)` and `copy_from(source)`")),
                 };
                 self.keep(saved, mark, ty);
                 (ty, value)

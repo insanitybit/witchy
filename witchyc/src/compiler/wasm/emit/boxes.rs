@@ -160,19 +160,42 @@ impl Emitter<'_> {
             self.expr(out, &args[1]); out.push(0xa7);
             return;
         }
+        // `Cell<T>`'s value, copied out of or into the cell a shared reference designates: the
+        // reference is the cell's address, and its one field is at offset 0.
+        if matches!(op, BoxOp::CellGet | BoxOp::CellSet) {
+            self.expr(out, &args[0]);
+            out.push(0xad);
+            let address = self.temporary(Ty::U64);
+            indexed(out, 0x21, address);
+            let cells = self.layouts.cells(element).expect("cell value cells");
+            let guards = self.layouts.guards(element);
+            if op == BoxOp::CellSet {
+                let given = self.capture(out, &args[1]);
+                Self::store_cells(out, &cells, &guards, address, given);
+            } else {
+                Self::load_cells(out, &cells, &guards, address, None);
+            }
+            return;
+        }
         // Permission tokens (concrete.rs `token`): only the pointer and a stored value remain.
         if matches!(op, BoxOp::TokenBorrow | BoxOp::TokenBorrowMut) {
             self.expr(out, &args[0]);
             out.push(0xa7);
             return;
         }
-        if matches!(op, BoxOp::TokenInit | BoxOp::TokenTake) {
+        if matches!(op, BoxOp::TokenInit | BoxOp::TokenTake | BoxOp::PoolClaim) {
             self.expr(out, &args[0]);
             let address = self.temporary(Ty::U64);
             indexed(out, 0x21, address);
             let cells = self.layouts.cells(element).expect("token cells");
             let guards = self.layouts.guards(element);
-            if op == BoxOp::TokenInit {
+            if op == BoxOp::PoolClaim {
+                // The claimed cell is given its value, then lent: the reference is its address.
+                let given = self.capture(out, &args[1]);
+                Self::store_cells(out, &cells, &guards, address, given);
+                get(out, address);
+                out.push(0xa7);
+            } else if op == BoxOp::TokenInit {
                 let given = self.capture(out, &args[1]);
                 Self::store_cells(out, &cells, &guards, address, given);
             } else {

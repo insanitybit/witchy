@@ -422,6 +422,11 @@ impl Checker<'_> {
                 if !self.sealed_reach(place.ty) && self.layouts.holds_capability(field.ty) {
                     return Err(error("a capability inside a sealed type is reached only in the type's own file"));
                 }
+                // Nor a `Cell<T>`'s value, which changes through `&`: a read of it here could be
+                // taken for one that a shared loan keeps (library/wasm-interior.wy).
+                if !self.sealed_reach(place.ty) && self.layouts.record_name(place.ty) == Some("Cell") && self.layouts.sealed_in(place.ty).is_some_and(|home| self.reach.standard(home)) {
+                    return Err(error("a `Cell<T>`'s value is read with `cell.get()` and written with `cell.set(value)`: its field is reached only in its own file"));
+                }
                 place.projections.push(Projection::Field { ordinal: ordinal as u32 });
                 place.ty = field.ty;
                 Ok(place)

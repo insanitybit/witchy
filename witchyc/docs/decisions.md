@@ -6181,3 +6181,66 @@ needs zero-lane layouts for the token types. Nothing in the gates exercises toke
 than `main` without `ensures` is given one, as for `memory.raw_ref`, and `main` is not.
 The pending fixtures that ran the round trip in `main` moved to `tests/fixtures/tokens/` with
 the round trip in a helper.
+
+## Permission tokens: slices, ghost fields, pools, `Cell<T>` and native (stage P1b, 2026-12-11)
+
+**A range is lent as a slice only when every cell is full; there is no per-cell model.** The
+proof follows a range's full cells as a count. `borrow_slice` and `borrow_slice_mut` require
+the count to equal the length, so a slice never reaches an empty cell. A per-cell model would
+let one range mix full and empty cells, at the cost of a quantified fact per range in every
+token function's obligations. Code that fills cells keeps a full part and an empty part, which
+the loop fixtures show is enough. `split_at_mut` on a slice is built on the slice, not on
+tokens: two `SlicePart`s of one named slice, disjoint by construction, with the slice lent
+while either is in use. A tuple may now hold a `&mut`, as a record field may, so that the
+parts come back as a pair. Probes of two `&mut` to one place in a tuple, a tuple moved twice
+and a tuple of `&mut` returned from a local are all refused. `Vec<T>` gains no `split_at_mut` of its own:
+adding a library method changes the listing of every program and the Wasm of some, so a
+`Vec` is split through `as_mut_slice()`.
+
+**A ghost field is any field of a token type; there is no `ghost` keyword.** The type already
+says the field is erased, and a keyword would have needed a parser change for no information.
+`role` gives a token field no leaves and one owner, so the record is linear and an array of it
+is refused. The fixture `tokens/record-field.refused.wy`, which refused any token field, is
+deleted: that refusal is replaced by the ghost-field rules, whose refusals are
+`ghost-field-leaked`, `ghost-field-moved-out` and `ghost-field-through-shared`.
+
+**Tokens in sums are a feature, not a refusal.** P1a's docs said a token was never a type
+argument, but `Option<PointsTo<T>>`, `Result<..>` and a declared sum of tokens were accepted
+(review of P1a, probes `h05`, `op3`, `op5`, `q02`, `le3`, `le4`). They are sound: a sum that
+holds a token is linear, `storable` still refuses any container or generic function's type that
+holds one, and the payload's parts are followed through `match` and contracts. The docs now say
+so, and `tokens/option-token.wy`, `tokens/result-token.wy` and the refusals
+`option-token-leaked` and `option-token-in-vec` pin it. A `&mut` parameter of a tuple that
+holds tokens (probes `dr05`, `al4`) is allowed and documented.
+
+**A reassigned token local keeps the assigned token's parts.** `r = memory.join(a, b)` was a
+`Replace` statement, which forgot every fact about `r`, so a loop that split and rejoined a range
+could not be proved (review probes `ra1`, `ra2`, `sl3`, `lc5`). A whole-local assignment of a
+value that holds a token is now followed as a `let` is. `ra2` (`r = a`, half the cells) stays
+refused, now by the proof: `tokens/reassigned-half.refused.wy`.
+
+**A pool is claimed by one fused operation that inits and lends.** OWNERSHIP-DESIGN §5 describes
+claim-and-park: take a cell's token out of the pool, init it, and park it back while a `&mut`
+is out. Here `memory.claim(&pool, pointer, value)` does all of it at once and keeps no
+separate token in the caller's hands, so a parked cell cannot be taken or released while its
+reference lives. The pool is followed as a range whose first `TOKEN_FULL` cells are claimed,
+so claims come in order and `pool_parts` gives the claimed prefix (full) and the rest (empty).
+A pool lent `&` changes: the proof forgets a pool's parts after any call given a reference that
+reaches it and after a shared reference to it is kept, and a loop's head knows a pool only
+through invariants. These rules are added only where `Context::tokens` holds, so other programs'
+obligations are unchanged.
+
+**`Cell<T>` is a library type over two primitives.** `library/wasm-interior.wy` declares a
+sealed `Cell<T>` with `get`, `set`, `replace` and `into_inner`. `memory.cell_get` and
+`memory.cell_set` copy the value through a `&Cell<T>`, and the checker allows them only on the
+standard library's `Cell` in its own file. Sealing alone let another file read the field
+(`places.rs` refused only capabilities), and a read of a field the proof thinks a shared loan
+freezes is unsound once `set` changes it through `&`, so naming `Cell`'s field outside its file
+is refused. `T: 'static` keeps references out, and `get` is unknown to the proof. The file is not
+loaded unless imported, so programs that do not use it are unchanged.
+
+**Native lowers tokens with zero lanes.** A token, and a reference to one, has no lanes; token
+places are skipped where they are read and written; the operations lower to their pointer
+loads and stores. Checked native builds call `witchy_checked_cell` for `init`, `take` and
+`borrow`, which finds the live allocation that holds the cell and checks its state as the
+owner's paths do, so Wasm and native run the token fixtures to the same output.

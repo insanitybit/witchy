@@ -1,0 +1,43 @@
+// Records with ghost fields (OWNERSHIP-DESIGN §5): a field of a token type is erased and
+// linear. A helper fills the cell through `&mut Slot`, its contract naming the field's parts;
+// the records are taken apart to give the tokens back.
+import console
+
+type Slot:
+    at: *mut U64
+    cell: PointsTo<U64>
+
+type Buffer:
+    raw: *mut U64
+    whole: AllocationToken<U64>
+    cells: PointsToRange<U64>
+
+fn fill(slot: &mut Slot, value: U64):
+    requires memory.box_id(slot.at) == memory.token_id(slot.cell) && memory.raw_index(slot.at) == memory.token_start(slot.cell)
+    requires memory.token_full(slot.cell) == 0
+    ensures memory.token_full(slot.cell) == 1 && memory.token_value(slot.cell) == value
+    ensures memory.token_id(slot.cell) == old(memory.token_id(slot.cell)) && memory.token_start(slot.cell) == old(memory.token_start(slot.cell))
+    ensures memory.box_id(slot.at) == old(memory.box_id(slot.at)) && memory.raw_index(slot.at) == old(memory.raw_index(slot.at))
+    memory.init((*slot).at, &mut (*slot).cell, value)
+
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 1)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let (before, cell, after) = memory.cell(cells, 0)
+    let mut slot = Slot(raw, cell)
+    fill(&mut slot, 41)
+    let r: &U64 = memory.borrow(slot.at, &slot.cell)
+    let seen = *r
+    let Slot(at, mut back) = slot
+    let v = memory.take(at, &mut back)
+    let range = memory.unsplit(before, back, after)
+    let buffer = Buffer(raw, whole, range)
+    let Buffer(raw2, whole2, range2) = buffer
+    memory.release(raw2, whole2, range2, 1)
+    return seen + 1
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

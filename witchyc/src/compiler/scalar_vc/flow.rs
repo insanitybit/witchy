@@ -60,6 +60,12 @@ impl Context<'_> {
             // A call that never returns ends the way here, as the `unreachable` it is.
             Stmt::Eval(e) if elements::diverges(self.functions, e) => { self.effects(e)?; return Ok(Flow::Ends); }
             Stmt::Eval(e) => self.effects(e)?,
+            // A token local given a new token (`done = memory.join(done, cell)`, as a loop that
+            // grows a range does): what is known of the new token is its parts (tokens.rs). Only
+            // a token is followed this way, so other functions' goals are unchanged.
+            Stmt::Replace(local, place, e) if place.projections.is_empty() && !place.pointer && self.types.holds_token(e.ty) => {
+                self.store(*local, Vec::new(), e)?;
+            }
             Stmt::Replace(local, place, e) => { self.place(place)?; self.effects(e)?; self.forget(*local, &[]); self.forget(place.root, &prefix(place)); }
             Stmt::Expire(_) => {}
             // A call's result waits in a local only along straight-line code.
@@ -245,7 +251,12 @@ impl Context<'_> {
     /// with the condition false. Locals the body assigns are unknown at the head. A loop that
     /// `break` can leave is left with the invariants alone: the condition may still be true.
     fn repeat(&mut self, condition: &Expr, body: &[Stmt], invariants: &Invariants) -> Result<()> {
-        let (assigned, jumps) = scan::loop_effects(condition, body);
+        let (mut assigned, jumps) = scan::loop_effects(condition, body);
+        // A pool lent `&` changes when a cell is claimed or a range added (tokens.rs): any
+        // loop may change one, so a local that holds or reaches one is unknown at the head.
+        if self.tokens {
+            for local in &self.function.locals { if self.types.holds_pool(local.ty) { assigned.insert(local.id); } }
+        }
         let noted = self.diagnosis.is_some().then(|| invariants.at.map(|at| LoopNote { at, invariants: !invariants.scalar.is_empty(),
             names: assigned.iter().filter_map(|id| self.function.local_names.get(id).cloned()).collect() })).flatten();
         if let (Some(d), Some(note)) = (self.diagnosis.as_mut(), &noted) { d.enclosing.push(note.clone()); }

@@ -44,7 +44,8 @@ impl Context<'_> {
                 arguments.push(Argument::Scalar(value));
                 continue;
             }
-            let changed = matches!(argument.ty, Ty::Borrow { mutable: true, .. });
+            // A pool lent `&` may be claimed from or added to: it changes as through `&mut`.
+            let changed = matches!(argument.ty, Ty::Borrow { mutable: true, .. }) || (self.tokens && self.types.holds_pool(argument.ty));
             match &argument.kind {
                 Value::Address(place) | Value::ReadPlace(place) | Value::Move { place, .. } => {
                     self.place(place)?;

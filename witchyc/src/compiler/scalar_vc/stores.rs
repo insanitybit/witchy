@@ -172,7 +172,7 @@ impl Context<'_> {
                 for ((arm, rest), value) in &outcome.values { if arm.is_none() { writes.push(((root, join(path, rest)), value.clone())); } }
                 if path.is_empty() && !self.lent.contains(&root) { *pending = Some(outcome); }
             }
-            Value::Move { place, .. } | Value::Extract { place, .. } | Value::ReadPlace(place) | Value::Address(place) if !matches!(e.ty, Ty::Borrow { mutable: true, .. }) && fields(place).is_some() && !self.lent.contains(&place.root) => {
+            Value::Move { place, .. } | Value::Extract { place, .. } | Value::ReadPlace(place) | Value::Address(place) if !matches!(e.ty, Ty::Borrow { mutable: true, .. }) && !self.kept_pool(e) && fields(place).is_some() && !self.lent.contains(&place.root) => {
                 let source = fields(place).expect("guarded");
                 let known = self.state.iter().filter(|((local, fields), _)| *local == place.root && fields.starts_with(&source))
                     .map(|((_, fields), value)| (fields[source.len()..].to_vec(), value.clone())).collect::<Vec<_>>();

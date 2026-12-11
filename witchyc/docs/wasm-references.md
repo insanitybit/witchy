@@ -360,7 +360,8 @@ Not yet: a `&mut` reference, or a value that holds one, as a type argument or co
 element (generic code could copy it, and two holders would break the one loan); a field
 `Option<&mut T>` or any sum that holds a reference inside a record or container (a sum that
 holds one lives in a local, where `match` keeps its loans); a reference to a view in a record
-field (`&'a Span<'b>`, `&'a mut Vec<&'b T>`, `&'a [Span]`); a reference in an array or tuple;
+field (`&'a Span<'b>`, `&'a mut Vec<&'b T>`, `&'a [Span]`); a reference in an array (a tuple holds
+references as a record does, which is how `split_at_mut` gives two unique slices);
 `memory.exchange` of values that hold references; a `&mut` field reassigned (a reference
 field is bound once); `for r in &all` over a `Vec<&T>`, whose element would be a `&&T` (read it
 by index instead). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a

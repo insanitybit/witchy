@@ -281,9 +281,11 @@ impl Context<'_> {
             Value::StaticStr(_) | Value::Unit | Value::U64(_) | Value::Bool(_) | Value::EntryConsole | Value::EntryInput | Value::EntryAllocator | Value::EmptyAlloc { .. } | Value::TaskWord | Value::InTask | Value::EntryHost(..) | Value::HostArgument(_) => {}
             // A `&mut` reference that is kept, not handed straight to one operation: a store through it
             // may come at any later point.
-            Value::ReadPlace(place) | Value::Move { place, .. } if matches!(e.ty, Ty::Borrow { mutable: true, .. }) => { self.place(place)?; self.lend_under(place.root, Vec::new()); }
+            Value::ReadPlace(place) | Value::Move { place, .. } if matches!(e.ty, Ty::Borrow { mutable: true, .. }) || self.kept_pool(e) => { self.place(place)?; self.lend_under(place.root, Vec::new()); }
             Value::ReadPlace(place) | Value::Move { place, .. } | Value::Extract { place, .. } => self.place(place)?,
-            Value::Address(place) => { self.place(place)?; if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.lend_under(place.root, prefix(place)); } }
+            // A pool lent `&` to a reference that is kept is changed through it as through `&mut`
+            // (tokens.rs): it is not followed again.
+            Value::Address(place) => { self.place(place)?; if matches!(e.ty, Ty::Borrow { mutable: true, .. }) || self.kept_pool(e) { self.lend_under(place.root, prefix(place)); } }
             Value::Stored(place, inner) => { self.effects(inner)?; self.place(place)?; self.forget(place.root, &prefix(place)); }
             Value::BoxOp(op, _, _) if op.token() => { self.token_op(e, None, &mut Vec::new())?; }
             Value::BoxOp(crate::compiler::operations::BoxOp::Enclosing, _, args) => {
@@ -420,6 +422,11 @@ impl Context<'_> {
         self.state.iter().filter(|((local, fields), _)| *local == place.root && fields.starts_with(&source))
             .map(|((_, fields), value)| (fields[source.len()..].to_vec(), value.clone()))
             .filter(|(rest, _)| rest.first() != Some(&MEMBER_STAMP)).collect()
+    }
+    /// A shared reference through which a `GhostPool` may change (only where the function
+    /// holds a token, so other functions' goals are unchanged).
+    pub(super) fn kept_pool(&self, e: &Expr) -> bool {
+        self.tokens && matches!(e.ty, Ty::Borrow { mutable: false, .. }) && self.types.holds_pool(e.ty)
     }
     /// A reference handed to one operation. What it may change is unknown afterwards; the loan ends with the operation.
     pub(super) fn lend(&mut self, e: &Expr) -> Result<()> {

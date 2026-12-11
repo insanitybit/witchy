@@ -6,6 +6,13 @@ impl Body<'_, '_> {
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Vec<Value>> {
         let lanes = self.layout.lanes(expr.ty)?;
         use crate::compiler::host::HostOp;
+        // A permission token, a reference to one, or a tuple of tokens, read or lent from a
+        // place: erased, so nothing is read (docs/pointer-memory.md, "Permission tokens").
+        if lanes == 0 && self.layout.types.holds_token(expr.ty)
+            && matches!(&expr.kind, Logical::ReadPlace(p) | Logical::Move { place: p, .. } | Logical::Address(p)
+                if p.projections.iter().all(|step| matches!(step, crate::compiler::logical_place::Projection::Field { .. }))) {
+            return Ok(vec![]);
+        }
         let value = match &expr.kind {
             Logical::Unit => return Ok(vec![]),
             Logical::HostArgument(_) => return Err(error("implicit host argument outside its native call")),

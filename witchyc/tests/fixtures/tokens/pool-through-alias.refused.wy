@@ -1,0 +1,20 @@
+// A pool lent `&` to a reference that is kept may change through it: its parts are unknown after.
+import console
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let pool = memory.pool(cells)
+    let r = &pool
+    let a = memory.claim(r, raw, 1)
+    let b = memory.claim(&pool, raw, 2)
+    let (claimed, rest) = memory.pool_parts(pool)
+    let all = memory.join(claimed, rest)
+    let back = memory.from_parts(raw, whole, all)
+    let (r2, w2, c2) = memory.into_parts(back)
+    memory.release(r2, w2, c2, 2)
+    return 1
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

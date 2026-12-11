@@ -183,6 +183,68 @@ impl Context<'_> {
                 }
                 return Ok(value);
             }
+            BoxOp::TokenSlice | BoxOp::TokenSliceMut => {
+                // Every cell of the range, lent as a slice: the pointer is its first cell, every
+                // cell holds a value, and the length given is the range's. Writing through the
+                // slice keeps every cell full.
+                let (identity, index) = self.pointer_cell(&args[0])?;
+                let (of, start, length, full) = self.range_parts(&keys[1]);
+                let given = self.number(&args[2])?;
+                self.body("the raw pointer must designate the range's allocation", equal(identity, of))?;
+                self.body("the raw pointer must designate the range's first cell", equal(index, start))?;
+                self.body("every cell of a range lent as a slice must hold a value", equal(full, length.clone()))?;
+                self.body("the slice's length must be the range's", equal(given.clone(), length))?;
+                put(writes, &[SLICE_LENGTH], given);
+            }
+            // A pool is followed as a range whose full cells are its first ones: `TOKEN_FULL`
+            // counts the claimed cells, each parked and full; the rest are empty.
+            BoxOp::PoolNew => {
+                let (identity, start, length, full) = self.range_parts(&keys[0]);
+                self.body("a pool is made from empty cells", equal(full, Math::Literal(0)))?;
+                put(writes, &[TOKEN_ID], identity);
+                put(writes, &[TOKEN_START], start);
+                put(writes, &[TOKEN_LEN], length);
+                put(writes, &[TOKEN_FULL], Math::Literal(0));
+            }
+            BoxOp::PoolAdd => {
+                let (identity, start, length, claimed) = self.range_parts(&keys[0]);
+                let (of, from, size, full) = self.range_parts(&keys[1]);
+                self.body("the range added must be of the pool's allocation", equal(of, identity))?;
+                self.body("the range added must start where the pool's cells end", equal(from, Self::sum(start, length.clone())))?;
+                self.body("the range added must be empty", equal(full, Math::Literal(0)))?;
+                if let Some((root, path)) = &keys[0] {
+                    let grown = self.bind(Self::sum(length, size));
+                    self.remember((*root, join(path, &[TOKEN_LEN])), grown);
+                    self.remember((*root, join(path, &[TOKEN_FULL])), claimed);
+                }
+            }
+            BoxOp::PoolClaim => {
+                let (identity, start, length, claimed) = self.range_parts(&keys[0]);
+                let (pointer, index) = self.pointer_cell(&args[1])?;
+                self.body("the raw pointer must designate the pool's allocation", equal(pointer, identity))?;
+                self.body("the raw pointer must designate the pool's next unclaimed cell", equal(index, Self::sum(start, claimed.clone())))?;
+                self.body("the pool must have an unclaimed cell", Prop::Compare("<", claimed.clone(), length.clone()))?;
+                self.effects(&args[2])?;
+                if let Some((root, path)) = &keys[0] {
+                    let next = self.bind(Self::sum(claimed, Math::Literal(1)));
+                    self.remember((*root, join(path, &[TOKEN_LEN])), length);
+                    self.remember((*root, join(path, &[TOKEN_FULL])), next);
+                }
+            }
+            BoxOp::PoolParts => {
+                let (identity, start, length, claimed) = self.range_parts(&keys[0]);
+                self.at_most(&claimed, length.clone());
+                put(writes, &[0, TOKEN_ID], identity.clone());
+                put(writes, &[0, TOKEN_START], start.clone());
+                put(writes, &[0, TOKEN_LEN], claimed.clone());
+                put(writes, &[0, TOKEN_FULL], claimed.clone());
+                put(writes, &[1, TOKEN_ID], identity);
+                let rest_start = self.bind(Self::sum(start, claimed.clone()));
+                put(writes, &[1, TOKEN_START], rest_start);
+                let rest = self.bind(Self::difference(length, claimed));
+                put(writes, &[1, TOKEN_LEN], rest);
+                put(writes, &[1, TOKEN_FULL], Math::Literal(0));
+            }
             _ => unreachable!("a token operation"),
         }
         Ok(None)

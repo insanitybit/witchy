@@ -1,0 +1,31 @@
+// Tokens inside a `Result` (OWNERSHIP-DESIGN §5): the callee's `ensures` says what each
+// variant's token is, and the caller rejoins it either way.
+import console
+fn checked(c: PointsTo<U64>, ok: Bool) -> Result<PointsTo<U64>, PointsTo<U64>>:
+    ensures match result:
+        Ok(t):
+            memory.token_full(t) == 0 && memory.token_id(t) == old(memory.token_id(c)) && memory.token_start(t) == old(memory.token_start(c))
+        Err(t):
+            memory.token_full(t) == 0 && memory.token_id(t) == old(memory.token_id(c)) && memory.token_start(t) == old(memory.token_start(c))
+    requires memory.token_full(c) == 0
+    if ok:
+        return Ok(c)
+    return Err(c)
+fn go(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 1)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let (before, cell, after) = memory.cell(cells, 0)
+    match checked(cell, true):
+        Ok(c):
+            let range = memory.unsplit(before, c, after)
+            memory.release(raw, whole, range, 1)
+            return 1
+        Err(c):
+            let range = memory.unsplit(before, c, after)
+            memory.release(raw, whole, range, 1)
+            return 2
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&allocator))

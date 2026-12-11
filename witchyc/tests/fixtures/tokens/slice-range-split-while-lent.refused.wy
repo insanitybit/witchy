@@ -1,0 +1,24 @@
+// A slice lent from a range borrows the range: it is not split while the slice is in use.
+fn store(pointer: *mut U64, cell: &mut PointsTo<U64>, value: U64):
+    requires memory.box_id(pointer) == memory.token_id(cell) && memory.raw_index(pointer) == memory.token_start(cell)
+    requires memory.token_full(cell) == 0
+    ensures memory.token_full(cell) == 1
+    ensures memory.token_id(cell) == old(memory.token_id(cell)) && memory.token_start(cell) == old(memory.token_start(cell))
+    memory.init(pointer, cell, value)
+
+fn go(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, first, after) = memory.cell(cells, 0)
+    store(raw, &mut first, 5)
+    let mut both = memory.unsplit(before, first, after)
+    let s: &mut [U64] = memory.borrow_slice_mut(raw, &mut both, 2)
+    let (low, high) = memory.split(both, 1)
+    s[0] = 1
+    return 0
+
+fn main(allocator: Allocator):
+    let v = go(&allocator)

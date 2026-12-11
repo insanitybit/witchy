@@ -1,0 +1,36 @@
+// `Cell<T>`: one copied value that is read and changed through a shared reference, with Rust's
+// meaning (`std::cell::Cell`; `import interior`, docs/language.md "Cell", OWNERSHIP-DESIGN §5).
+//
+//     let next = Cell.new(0)
+//     next.set(next.get() + 1)
+//
+// `T` is copied, and `get`, `set` and `replace` move values in and out: no reference into a
+// cell is ever handed out, so changing it through `&` breaks no loan. `T` holds no reference
+// (`T: 'static`), so a cell is never given a reference that outlives what it borrows. A proof
+// knows nothing of a cell's value: `get` gives a number it has no facts about.
+pub sealed type Cell<T>:
+    value: T
+
+impl<T: 'static> Cell<T>:
+    // A cell holding `value`.
+    pub fn new(value: T) -> Cell<T>:
+        return Cell(value)
+
+    // A copy of the value.
+    pub fn get(self: &Cell<T>) -> T:
+        return memory.cell_get(self)
+
+    // The value becomes `value`.
+    pub fn set(self: &Cell<T>, value: T):
+        memory.cell_set(self, value)
+
+    // The value becomes `value`; the one it was is given back.
+    pub fn replace(self: &Cell<T>, value: T) -> T:
+        let was = memory.cell_get(self)
+        memory.cell_set(self, value)
+        return was
+
+    // The value, the cell given up.
+    pub fn into_inner(self: Cell<T>) -> T:
+        let Cell(value) = self
+        return value

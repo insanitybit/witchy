@@ -1,0 +1,10 @@
+// A record with a ghost field owns its token: dropping the record would lose it.
+import console
+type Slot:
+    at: *mut U64
+    cell: PointsTo<U64>
+fn f(slot: Slot) -> U64:
+    ensures true
+    return 1
+fn main(console: Console<Write>):
+    return

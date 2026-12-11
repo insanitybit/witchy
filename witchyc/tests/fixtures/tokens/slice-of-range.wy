@@ -1,0 +1,56 @@
+// A full range lent as a slice (OWNERSHIP-DESIGN §5): `borrow_slice_mut` and `borrow_slice` lend
+// every cell of a range whose cells all hold values, for as long as the range is lent. Splitting
+// the range and lending each part gives two unique slices in use together, which is what a
+// slice's `split_at_mut` does without tokens.
+import console
+
+fn store(pointer: *mut U64, cell: &mut PointsTo<U64>, value: U64):
+    requires memory.box_id(pointer) == memory.token_id(cell) && memory.raw_index(pointer) == memory.token_start(cell)
+    requires memory.token_full(cell) == 0
+    ensures memory.token_full(cell) == 1
+    ensures memory.token_id(cell) == old(memory.token_id(cell)) && memory.token_start(cell) == old(memory.token_start(cell))
+    memory.init(pointer, cell, value)
+
+fn double_into_tail(s: &mut [U64]):
+    let (a, b) = s.split_at_mut(1)
+    let twice = a[0] % 1000 * 2
+    b[0] = twice
+
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, first, after) = memory.cell(cells, 0)
+    let mut (gap, second, rest) = memory.cell(after, 0)
+    let next = memory.wrapping_add(raw, 1)
+    store(raw, &mut first, 5)
+    store(next, &mut second, 7)
+    let tail = memory.unsplit(gap, second, rest)
+    let mut both = memory.unsplit(before, first, tail)
+    let s: &mut [U64] = memory.borrow_slice_mut(raw, &mut both, 2)
+    let sum = s[0] % 100 + s[1] % 100
+    s[0] = sum
+    double_into_tail(s)
+    let r: &[U64] = memory.borrow_slice(raw, &both, 2)
+    console.print_int(r[0] % 1000 + r[1] % 1000)
+    let mut (low, high) = memory.split(both, 1)
+    let x: &mut [U64] = memory.borrow_slice_mut(raw, &mut low, 1)
+    let y: &mut [U64] = memory.borrow_slice_mut(next, &mut high, 1)
+    let x0 = x[0] % 1000 + 1
+    let y0 = y[0] % 1000 + 1
+    x[0] = x0
+    y[0] = y0
+    let mut (none, one, empty) = memory.cell(low, 0)
+    let mut (nothing, other, end) = memory.cell(high, 0)
+    let u = memory.take(raw, &mut one)
+    let v = memory.take(next, &mut other)
+    let low_back = memory.unsplit(none, one, empty)
+    let high_back = memory.unsplit(nothing, other, end)
+    let all = memory.join(low_back, high_back)
+    memory.release(raw, whole, all, 2)
+    return (u % 1000) * 1000 + v % 1000
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

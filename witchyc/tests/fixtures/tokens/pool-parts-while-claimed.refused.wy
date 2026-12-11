@@ -1,0 +1,15 @@
+// A pool is taken apart only when no claim's reference is in use.
+import console
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let pool = memory.pool(cells)
+    let a = memory.claim(&pool, raw, 1)
+    let (claimed, rest) = memory.pool_parts(pool)
+    *a = 3
+    return 0
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

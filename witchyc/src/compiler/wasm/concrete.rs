@@ -89,7 +89,7 @@ impl Lower<'_> {
     /// A permission token operation: tokens are erased, so only its run-time operands are
     /// evaluated (each token operand is a place, check/calls/memory.rs `token_operand`, and is
     /// dropped here). An allocation's owner and the raw pointer `into_parts` gives are one word.
-    fn token(&mut self, op: crate::compiler::operations::BoxOp, id: u32, vs: Vec<s::Expr>, locals: &[u32]) -> Result<c::Value> {
+    fn token(&mut self, op: crate::compiler::operations::BoxOp, id: u32, vs: Vec<s::Expr>, locals: &[u32], ty: c::Ty) -> Result<c::Value> {
         use crate::compiler::operations::BoxOp;
         let element = self.element_layout(id)?;
         let unit = || c::Expr { ty: c::Ty::Unit, kind: c::Value::Unit };
@@ -99,8 +99,9 @@ impl Lower<'_> {
         let runtime: &[usize] = match op {
             BoxOp::IntoParts | BoxOp::FromParts | BoxOp::TokenTake | BoxOp::TokenBorrow | BoxOp::TokenBorrowMut => &[0],
             BoxOp::Release => &[0, 3],
-            BoxOp::TokenInit => &[0, 2],
+            BoxOp::TokenInit | BoxOp::TokenSlice | BoxOp::TokenSliceMut => &[0, 2],
             BoxOp::Split | BoxOp::Cell => &[1],
+            BoxOp::PoolClaim => &[1, 2],
             _ => &[],
         };
         let mut lowered = Vec::new();
@@ -120,8 +121,18 @@ impl Lower<'_> {
                 if op == BoxOp::Cell { parts.push(unit()); }
                 c::Value::Aggregate(parts)
             }
-            BoxOp::Join | BoxOp::Unsplit => c::Value::Unit,
+            BoxOp::Join | BoxOp::Unsplit | BoxOp::PoolNew | BoxOp::PoolAdd => c::Value::Unit,
+            BoxOp::PoolParts => c::Value::Aggregate(vec![unit(), unit()]),
+            BoxOp::PoolClaim => { let (pointer, value) = (next(), next()); c::Value::BoxOp(op, element, vec![pointer, value]) }
             BoxOp::TokenInit => { let (pointer, value) = (next(), next()); c::Value::BoxOp(op, element, vec![pointer, value]) }
+            // `&[T]` is two words: a reference to the first cell, as `borrow` gives one, then
+            // the count (as `SliceOf` above).
+            BoxOp::TokenSlice | BoxOp::TokenSliceMut => {
+                let (pointer, length) = (next(), next());
+                let first = self.layouts.flat(ty)[0];
+                let lend = if op == BoxOp::TokenSlice { BoxOp::TokenBorrow } else { BoxOp::TokenBorrowMut };
+                c::Value::Aggregate(vec![c::Expr { ty: first, kind: c::Value::BoxOp(lend, element, vec![pointer]) }, length])
+            }
             _ => c::Value::BoxOp(op, element, vec![next()]),
         })
     }
@@ -197,7 +208,7 @@ impl Lower<'_> {
             },
             s::Value::Widen(v) | s::Value::ProofUtf8(v) => c::Value::Widen(Box::new(self.expr(*v, locals)?)),
             s::Value::Float(op,vs)=>c::Value::Float(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
-            s::Value::BoxOp(op, id, vs) if op.token() => self.token(op, id, vs, locals)?,
+            s::Value::BoxOp(op, id, vs) if op.token() => self.token(op, id, vs, locals, ty)?,
             s::Value::BoxOp(op, id, vs) => {
                 use crate::compiler::operations::BoxOp;
                 self.layouts.allocation_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::IntoInner);

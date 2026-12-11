@@ -231,10 +231,27 @@ pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMu
     TokenTake,
     /// `borrow(pointer, &cell)` and `borrow_mut(pointer, &mut cell)`: the full cell, lent for
     /// as long as the token is.
-    TokenBorrow, TokenBorrowMut }
+    TokenBorrow, TokenBorrowMut,
+    /// `borrow_slice(pointer, &range, length)` and `borrow_slice_mut(pointer, &mut range,
+    /// length)`: every cell of a full range, lent as a slice for as long as the range is.
+    TokenSlice, TokenSliceMut,
+    /// `pool(range)`: a `GhostPool<T>` of the range's cells, every one empty and unclaimed.
+    PoolNew,
+    /// `pool_add(&pool, range)`: an empty range just after the pool's cells joins them.
+    PoolAdd,
+    /// `claim(&pool, pointer, value)`: the next unclaimed cell is given `value` and lent `&mut`
+    /// for as long as the pool is; its token stays in the pool, parked and full.
+    PoolClaim,
+    /// `pool_parts(pool)`: the claimed cells, every one full, and the unclaimed ones, empty.
+    PoolParts,
+    /// `memory.cell_get(cell)` and `memory.cell_set(cell, value)`: the one value of a `Cell<T>`
+    /// (`import interior`), copied out of or into it through a shared reference. Only that
+    /// type's own file names them (check/calls/memory.rs); the `id` is its element layout.
+    CellGet, CellSet }
 impl BoxOp {
     pub fn proved(self) -> bool { matches!(self, Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) || self.token() }
     /// An operation on permission tokens.
     pub fn token(self) -> bool { matches!(self, Self::IntoParts | Self::FromParts | Self::Release | Self::Split | Self::Join | Self::Cell | Self::Unsplit
-        | Self::TokenInit | Self::TokenTake | Self::TokenBorrow | Self::TokenBorrowMut) }
+        | Self::TokenInit | Self::TokenTake | Self::TokenBorrow | Self::TokenBorrowMut | Self::TokenSlice | Self::TokenSliceMut
+        | Self::PoolNew | Self::PoolAdd | Self::PoolClaim | Self::PoolParts) }
 }

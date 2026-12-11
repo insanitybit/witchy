@@ -1,0 +1,20 @@
+// `split_at_mut` (docs/design-slices.md): two unique parts of one slice in use together.
+import console
+
+fn swap_halves(s: &mut [U64]):
+    let (left, right) = s.split_at_mut(2)
+    let a = left.cell(0)
+    let b = right.cell(0)
+    let t = *a
+    *a = *b
+    *b = t
+    right[1] = left[1] + 100
+
+fn main(console: Console<Write>):
+    let mut a: [U64; 4] = [1, 2, 3, 4]
+    let s = a.slice_mut()
+    swap_halves(s)
+    console.print_int(a[0])
+    console.print_int(a[1])
+    console.print_int(a[2])
+    console.print_int(a[3])

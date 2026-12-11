@@ -1,0 +1,24 @@
+// A token local reassigned in a loop (OWNERSHIP-DESIGN §5): each pass splits the range and joins
+// the parts back into the same local, `r = memory.join(a, b)`. The proof follows the joined
+// range's parts into the local, so the invariant holds again and the range is released after.
+import console
+
+fn go(allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 4)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut r = cells
+    let mut i: U64 = 0
+    while i < 4:
+        invariant i <= 4
+        invariant memory.token_id(r) == memory.token_id(whole) && memory.token_start(r) == 0 && memory.token_len(r) == 4 && memory.token_full(r) == 0
+        let (a, b) = memory.split(r, i)
+        r = memory.join(a, b)
+        i += 1
+    memory.release(raw, whole, r, 4)
+    return i
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&allocator))

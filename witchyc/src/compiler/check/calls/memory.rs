@@ -44,7 +44,8 @@ impl Checker<'_> {
         let token = match checked.ty { Ty::Borrow { pointee: Pointee::Token(k, id), .. } if lent.is_some() => Some((k, id)), Ty::Token(k, id) if lent.is_none() => Some((k, id)), _ => None };
         let Some((found, id)) = token else { return Err(error(match kind {
             Some(Ghost::PointsTo) => "a token operation takes a `PointsTo<T>` here", Some(Ghost::Range) => "a token operation takes a `PointsToRange<T>` here",
-            Some(Ghost::Allocation) => "a token operation takes the `AllocationToken<T>` here", _ => "a token operation takes a permission token here" })); };
+            Some(Ghost::Allocation) => "a token operation takes the `AllocationToken<T>` here", Some(Ghost::Pool) => "a token operation takes a `GhostPool<T>` here",
+            None => "a token operation takes a permission token here" })); };
         if kind.is_some_and(|kind| kind != found) || element.is_some_and(|element| element != id) {
             let wanted = kind.map_or("permission token", Ghost::name);
             return Err(error(format!("a token operation takes a `{wanted}` for the same element type here; this is a `{}`", self.layouts.type_name(checked.ty).unwrap_or_default())));
@@ -70,7 +71,8 @@ impl Checker<'_> {
     fn token_call(&mut self, method: &str, args: &[a::Expr]) -> Result<(Ty, Value)> {
         use crate::compiler::operations::BoxOp;
         if !self.scalar_proof { return Err(self.proof_required("a permission token operation is proved: it is allowed only in a function with a scalar contract (`requires`/`ensures`)")); }
-        let arity = match method { "into_parts" => 1, "split" | "join" | "cell" | "take" | "borrow" | "borrow_mut" => 2, "from_parts" | "unsplit" | "init" => 3, _ => 4 };
+        let arity = match method { "into_parts" | "pool" | "pool_parts" => 1, "split" | "join" | "cell" | "take" | "borrow" | "borrow_mut" | "pool_add" => 2,
+            "from_parts" | "unsplit" | "init" | "borrow_slice" | "borrow_slice_mut" | "claim" => 3, _ => 4 };
         if args.len() != arity { return Err(error(format!("memory.{method} takes {arity} operand{}", if arity == 1 { "" } else { "s" }))); }
         let pair = |this: &mut Self, fields: Vec<Ty>| -> Result<Ty> {
             this.layouts.anonymous(fields.into_iter().enumerate().map(|(at, ty)| (at.to_string(), ty)).collect())
@@ -121,6 +123,79 @@ impl Checker<'_> {
                 let cell = self.token_operand(&args[1], Some(Ghost::PointsTo), None, Some(token))?;
                 let after = self.token_operand(&args[2], Some(Ghost::Range), None, Some(token))?;
                 (before.ty, Value::BoxOp(BoxOp::Unsplit, token, vec![before, cell, after]))
+            }
+            // A pool of cells kept for claiming through a shared reference (OWNERSHIP-DESIGN
+            // §5): made from an empty range, grown by an empty range after its end, and taken
+            // apart, once no claim's reference is in use, into the claimed cells and the rest.
+            "pool" => {
+                let range = self.token_operand(&args[0], Some(Ghost::Range), None, None)?;
+                let Ty::Token(_, token) = range.ty else { unreachable!("a token") };
+                (Ty::Token(Ghost::Pool, token), Value::BoxOp(BoxOp::PoolNew, token, vec![range]))
+            }
+            "pool_add" => {
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let checked: Result<_> = (|| {
+                    let pool = self.token_operand(&args[0], Some(Ghost::Pool), Some(false), None)?;
+                    let Ty::Borrow { pointee: Pointee::Token(_, token), .. } = pool.ty else { unreachable!("a pool") };
+                    let range = self.token_operand(&args[1], Some(Ghost::Range), None, Some(token))?;
+                    Ok((pool, range, token))
+                })();
+                if checked.is_err() { self.loans = saved.loans.clone(); }
+                let (pool, range, token) = checked?;
+                self.unlend((saved, mark));
+                (Ty::Unit, Value::BoxOp(BoxOp::PoolAdd, token, vec![pool, range]))
+            }
+            // The pool's next unclaimed cell, given its value and lent `&mut` for as long as the
+            // pool is lent: its token stays parked in the pool, full, until the pool is taken
+            // apart, which no live claim allows.
+            "claim" => {
+                let (found, token) = self.token_hint(&args[0]).ok_or_else(|| error("memory.claim takes a pool lent `&`, a pointer to its next unclaimed cell and the value: `memory.claim(&pool, pointer, value)`"))?;
+                if found != Ghost::Pool { return Err(error("memory.claim takes a `GhostPool<T>` lent `&`")); }
+                let element = self.layouts.element_layouts()[token as usize].element;
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let checked: Result<_> = (|| {
+                    let pool = self.token_operand(&args[0], Some(Ghost::Pool), Some(false), Some(token))?;
+                    let pointer = self.token_pointer(&args[1], token, true)?;
+                    self.element_limits.push(element);
+                    let value = self.expect(&args[2], element)?;
+                    Ok((pool, pointer, value))
+                })();
+                if checked.is_err() { self.loans = saved.loans.clone(); }
+                let (pool, pointer, value) = checked?;
+                let pointee = Pointee::from_ty(element).ok_or_else(|| error("a cell is lent only when its element is a storable value"))?;
+                let ty = Ty::Borrow { mutable: true, pointee };
+                // The reference is the pool's loan: it lives while the pool is lent.
+                self.keep(saved, mark, ty);
+                (ty, Value::BoxOp(BoxOp::PoolClaim, token, vec![pool, pointer, value]))
+            }
+            "pool_parts" => {
+                let pool = self.token_operand(&args[0], Some(Ghost::Pool), None, None)?;
+                let Ty::Token(_, token) = pool.ty else { unreachable!("a token") };
+                let element = self.layouts.element_layouts()[token as usize].element;
+                let range = self.layouts.token(Ghost::Range, element)?;
+                (pair(self, vec![range, range])?, Value::BoxOp(BoxOp::PoolParts, token, vec![pool]))
+            }
+            "borrow_slice" | "borrow_slice_mut" => {
+                // A whole range lent as a slice: the pointer to its first cell, the range lent,
+                // and the slice's length, which code needs and the proof shows is the range's.
+                let mutable = method == "borrow_slice_mut";
+                let (kind, token) = self.token_hint(&args[1]).ok_or_else(|| error(format!("memory.{method} lends a range as a slice: `memory.{method}(pointer, {}range, length)`", if mutable { "&mut " } else { "&" })))?;
+                if kind != Ghost::Range { return Err(error("a slice is lent from a `PointsToRange<T>`; one cell is lent with `memory.borrow` or `memory.borrow_mut`")); }
+                let element = self.layouts.element_layouts()[token as usize].element;
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let checked: Result<_> = (|| {
+                    let pointer = self.token_pointer(&args[0], token, mutable)?;
+                    let range = self.token_operand(&args[1], Some(Ghost::Range), Some(mutable), Some(token))?;
+                    let length = self.expect(&args[2], Ty::U64)?;
+                    Ok((pointer, range, length))
+                })();
+                if checked.is_err() { self.loans = saved.loans.clone(); }
+                let (pointer, range, length) = checked?;
+                let Ty::Slice(id) = self.layouts.slice_of(element)? else { unreachable!("a slice type") };
+                let ty = Ty::Borrow { mutable, pointee: Pointee::Slice(id) };
+                // The slice is the range's loan: it lives while the range is lent.
+                self.keep(saved, mark, ty);
+                (ty, Value::BoxOp(if mutable { BoxOp::TokenSliceMut } else { BoxOp::TokenSlice }, token, vec![pointer, range, length]))
             }
             _ => {
                 // `init`, `take`, `borrow`, `borrow_mut`: the pointer, then the token lent.
@@ -452,8 +527,29 @@ impl Checker<'_> {
                 checked?;
                 (ty, value)
             }
-            "into_parts" | "from_parts" | "release" | "split" | "join" | "cell" | "unsplit" | "init" | "take" | "borrow" | "borrow_mut" =>
-                return self.token_call(method, args),
+            "into_parts" | "from_parts" | "release" | "split" | "join" | "cell" | "unsplit" | "init" | "take" | "borrow" | "borrow_mut"
+                | "borrow_slice" | "borrow_slice_mut" | "pool" | "pool_add" | "claim" | "pool_parts" => return self.token_call(method, args),
+            // `Cell<T>` (library/wasm-interior.wy): its value copied out of, or into, a shared
+            // reference to it. Only that type's own file in the standard library names these,
+            // so nothing else is written through `&` (docs/language.md, "Cell").
+            "cell_get" | "cell_set" => {
+                let arity = if method == "cell_get" { 1 } else { 2 };
+                if args.len() != arity { return Err(error(format!("memory.{method} takes {arity} operand{}", if arity == 1 { "" } else { "s" }))); }
+                let cell = self.expr(&args[0])?;
+                let Ty::Borrow { mutable: false, pointee: Pointee::Aggregate(record) } = cell.ty else { return Err(error(format!("memory.{method} takes a `&Cell<T>`"))); };
+                let record = Ty::Aggregate(record);
+                let own = self.layouts.record_name(record) == Some("Cell") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
+                if !own { return Err(error(format!("memory.{method} is `Cell<T>`'s own: use `cell.get()` and `cell.set(value)` (`import interior`)"))); }
+                let element = self.layouts.get(record).and_then(|r| r.fields.first().map(|f| f.ty)).ok_or_else(|| error("a `Cell<T>` holds one value"))?;
+                let id = self.layouts.cell_element(element)?;
+                if method == "cell_get" {
+                    (element, Value::BoxOp(crate::compiler::operations::BoxOp::CellGet, id, vec![cell]))
+                } else {
+                    self.element_limits.push(element);
+                    let value = self.expect(&args[1], element)?;
+                    (Ty::Unit, Value::BoxOp(crate::compiler::operations::BoxOp::CellSet, id, vec![cell, value]))
+                }
+            }
             "release_allocation" => {
                 let [owner, capacity] = args else { return Err(error("release_allocation takes an owned Allocation and its capacity")); };
                 let owner = self.expr(owner)?;
