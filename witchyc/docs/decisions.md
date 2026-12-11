@@ -7876,6 +7876,41 @@ and its new functions) is code the checker reads in every program that imports i
 remaining cost is spread over the ownership checks themselves, none of them above a fraction
 of a percent in a profile.
 
+**The rewrites before checking move statements instead of copying them** (2026-12-11, later
+the same day). The walk that places scope-end disposals and expands `using` blocks
+(`using::parameters`) took each block by reference and copied every statement it passed on,
+at every depth; the `?` and refutable-`let` rewrite (`early_exit::rewrite`) copied the rest of
+the block at each exit it took out, and was run again on each success arm, so a function with
+many `?`s had its tail copied once per `?`; the counting-`for` rewrite copied the loop body.
+Each now has a form that takes the block by value (`Walk::block`, `usings`, `within`,
+`early_exit::rewrite_owned`, `iteration::rewrite_owned`) and moves what it does not change; the
+forms that take a reference, for blocks the checker reads in place, copy only when there is
+something to rewrite. The rewritten bodies are the same.
+- **`lifetimes::read`**, measured by reading every signature again a hundred times: about
+  1.8% of the instructions of a build (`examples/echo/tasks.wy`, `users.wy`, `compose.wy`).
+  A signature the quick test passes (two in three) costs about 6,000 instructions; the others
+  about 55,000, spread over many small collections, none of them a fifth of it. Taken out
+  without changing a reading: a reference's referent is walked onto the end of its holder's
+  lists, not into lists of its own; a type parameter's set is looked up without formatting
+  its `#T` key; the fixed point over outlives edges and `reaches` copy no sets or names; a
+  result's nesting is not copied at each level; the quick reading asks once which parameter names
+  which type parameter. The slow reading is 13% cheaper. Interning its lifetimes was not done:
+  the rest of the cost is not in comparing or copying names.
+- **Checked:** every fixture's verdict and output, every review probe's verdict, and every
+  reading of every signature in the 3607 corpus programs and 3441 review probes (each
+  `Reading` printed and compared) are unchanged, byte for byte.
+- **Measured** (instructions retired, the fixture and example corpus of 2873 programs that
+  exist in both trees): against the first ownership stage (L0) the branch was +3.19% (built
+  +2.49%, refused +4.29%) and is +1.12% (built +0.59%, refused +1.95%); against the commit
+  before this change, -2.05% over 3607 programs. Against L0: `users.wy` -2.17%, `library-2`
+  -5.76%, `compose.wy` +1.09%, `shapes.wy` +2.07% (a small program: most of it is reading the
+  library's declarations).
+- **Refused programs** cost relatively more because the check is a larger part of a build that
+  stops there, not because a refusal does work again. The eight refused fixtures that cost
+  55-120% more than at L0 are ones whose source (seven) or refusal (one) changed since, and
+  are refused later in the build than L0 refused them (in a body, after the library's bodies
+  are checked, or after parsing).
+
 ## `!Move` inside sums and arrays; `'self` fields at invariant positions; holders bound by patterns (review of the integration, 2026-12-11)
 
 **A `!Move` value is never a sum's payload or an array's element.** `immovable_type`

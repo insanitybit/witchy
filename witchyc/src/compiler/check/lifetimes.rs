@@ -615,21 +615,17 @@ impl Walk<'_> {
             a::Type::Borrow { mutable, inner, lifetime } => {
                 let name = match lifetime { Some(l) if l != "'_" => l.clone(), _ => self.fresh() };
                 out.push(name.clone(), top, None, self.v);
-                let mut within = Named::default();
+                // What `T` names is walked onto the end of `out`: from these lengths on.
+                let (lifetimes, parameters, implied) = (out.lifetimes.len(), out.parameters.len(), out.implied.len());
                 let around = self.v;
                 if *mutable { self.v = around.then(Var::Inv); }
-                self.walk(inner, false, &mut within, depth + 1);
+                self.walk(inner, false, out, depth + 1);
                 self.v = around;
-                // `&'b T`: everything `T` names outlives `'b`.
-                for (l, _) in &within.lifetimes { if *l != name { out.implied.push((l.clone(), name.clone())); } }
-                for p in &within.parameters { out.implied.push((format!("#{p}"), name.clone())); }
-                out.lifetimes.extend(within.lifetimes);
-                out.parts.extend(within.parts);
-                out.vars.extend(within.vars);
-                out.parameters.extend(within.parameters);
-                out.parameter_vars.extend(within.parameter_vars);
-                out.spelled.extend(within.spelled);
-                out.implied.extend(within.implied);
+                // `&'b T`: everything `T` names outlives `'b`, said before what `T` implies itself.
+                let within = out.implied.split_off(implied);
+                for k in lifetimes..out.lifetimes.len() { if out.lifetimes[k].0 != name { let l = out.lifetimes[k].0.clone(); out.implied.push((l, name.clone())); } }
+                for k in parameters..out.parameters.len() { let p = format!("#{}", out.parameters[k]); out.implied.push((p, name.clone())); }
+                out.implied.extend(within);
             }
             a::Type::Named(name, _) if name == "#Fn" || name == "#Once" => {}
             a::Type::Named(name, arguments) => {
@@ -644,8 +640,8 @@ impl Walk<'_> {
                     }
                     return;
                 }
-                if let Some(shape) = self.shapes.types.get(name) {
-                    let given: Vec<String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) => Some(l.clone()), _ => None }).collect();
+                let found = self.shapes.types.get(name);
+                if let Some(shape) = found {
                     if let Body::Alias(_) = shape.body {
                         let result = self.result;
                         let mut fresh = || if result { ELIDED.to_string() } else { "'#alias".to_string() };
@@ -660,13 +656,14 @@ impl Walk<'_> {
                     if shape.made && !shape.lifetimes.is_empty() {
                         let l = if self.result { CAPTURED.to_string() } else { self.fresh() };
                         out.push(l, false, None, self.v.then(self.shapes.var(name, 0)));
-                    } else if given.len() == shape.lifetimes.len() {
-                        for (k, l) in given.into_iter().enumerate() { let l = if l == "'_" { self.fresh() } else { l }; out.push(l, false, part(k), self.v.then(self.shapes.var(name, k))); }
+                    } else if arguments.iter().filter(|a| matches!(a, a::Type::Lifetime(_))).count() == shape.lifetimes.len() {
+                        let given = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) => Some(l), _ => None });
+                        for (k, l) in given.enumerate() { let l = if l == "'_" { self.fresh() } else { l.clone() }; out.push(l, false, part(k), self.v.then(self.shapes.var(name, k))); }
                     } else {
                         for k in 0..shape.lifetimes.len() { let l = self.fresh(); out.push(l, false, part(k), self.v.then(self.shapes.var(name, k))); }
                     }
                 }
-                let count = self.shapes.types.get(name).map_or(0, |s| s.lifetimes.len());
+                let count = found.map_or(0, |s| s.lifetimes.len());
                 let around = self.v;
                 for (j, argument) in arguments.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).enumerate() {
                     self.v = around.then(self.shapes.var(name, count + j));
@@ -731,6 +728,11 @@ pub(super) fn read(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, 
     MEMO.with(|m| if let Some(m) = m.borrow_mut().as_mut() { m.readings.insert(f.name.clone(), (f.span.clone(), reading.clone())); });
     Ok(reading)
 }
+/// The entry of `map` for the type parameter `t`, which is kept under `#t`.
+fn hashed<'m, V>(map: &'m BTreeMap<String, V>, t: &str) -> Option<&'m V> { HASHED.with(|key| { let mut key = key.borrow_mut(); key.clear(); key.push('#'); key.push_str(t); map.get(key.as_str()) }) }
+/// Whether `set` holds the type parameter `t`, kept as `#t`.
+fn hashed_in(set: &BTreeSet<String>, t: &str) -> bool { HASHED.with(|key| { let mut key = key.borrow_mut(); key.clear(); key.push('#'); key.push_str(t); set.contains(key.as_str()) }) }
+thread_local! { static HASHED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
 /// Whether a written type names one of these type parameters.
 fn names_generic(t: &a::Type, generics: &[String]) -> bool {
     match t {
@@ -789,8 +791,11 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         for t in f.parameters.iter().map(|(_, t)| t).chain(std::iter::once(&f.result)) { arities(shapes, t, &at)?; }
         let n = params.len();
         // A value of a type parameter may carry what the parameters whose types name it do.
-        let kinds = f.generics.iter().map(|g| f.parameters.iter().enumerate().filter(|(_, (_, t))| names_generic(t, std::slice::from_ref(g))).map(|(p, _)| Lifetime::Inner(p)).collect()).collect();
-        let places: Vec<Vec<Lifetime>> = f.parameters.iter().map(|(_, t)| f.generics.iter().filter(|g| names_generic(t, std::slice::from_ref(*g))).flat_map(|g| f.parameters.iter().enumerate().filter(move |(_, (_, u))| names_generic(u, std::slice::from_ref(g))).map(|(p, _)| Lifetime::Inner(p))).collect::<BTreeSet<_>>().into_iter().collect()).collect();
+        // Whether parameter `p`'s type names type parameter `g`: `names[p][g]`.
+        let names: Vec<Vec<bool>> = f.parameters.iter().map(|(_, t)| f.generics.iter().map(|g| names_generic(t, std::slice::from_ref(g))).collect()).collect();
+        let kinds = (0..f.generics.len()).map(|g| (0..names.len()).filter(|p| names[*p][g]).map(Lifetime::Inner).collect()).collect();
+        // A parameter may be given what every parameter naming one of its type parameters carries.
+        let places: Vec<Vec<Lifetime>> = names.iter().map(|named| (0..names.len()).filter(|q| named.iter().zip(&names[*q]).any(|(a, b)| *a && *b)).map(Lifetime::Inner).collect()).collect();
         return Ok(Reading { positions: vec![Vec::new()], own_names: vec![None; n], inner_names: vec![Vec::new(); n], spoken: vec![Vec::new()], kinds, places_all: places.clone(), places, ..Reading::default() });
     }
     let mut walk = Walk { shapes, generics: &f.generics, counter: 0, result: false, v: Var::Co };
@@ -841,13 +846,16 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     edges.retain(|(a, b)| a != b);
     // `'a: 'static`, `T: 'static`: carries nothing.
     let static_names: BTreeSet<String> = std::iter::once("'static".to_string()).chain(edges.iter().filter(|(_, b)| b == "'static").map(|(a, _)| a.clone())).collect();
+    let mut carried: Vec<Lifetime> = Vec::new();
     for _ in 0..64 {
         let mut grown = false;
         for (longer, shorter) in &edges {
             if shorter == "'static" || static_names.contains(shorter) { continue; }
-            let from = sets.get(longer).cloned().unwrap_or_default();
-            let to = sets.entry(shorter.clone()).or_default();
-            for l in from { grown |= to.insert(l); }
+            if !sets.contains_key(shorter) { sets.insert(shorter.clone(), BTreeSet::new()); }
+            carried.clear();
+            if let Some(from) = sets.get(longer) { carried.extend(from.iter().copied()); }
+            let to = sets.get_mut(shorter).expect("made above");
+            for l in &carried { grown |= to.insert(*l); }
         }
         if !grown { break; }
     }
@@ -859,7 +867,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         for ((l, top), part) in out.lifetimes.iter().zip(&out.parts) {
             if static_names.contains(l) { statics.push(match (top, part) { (true, _) => Lifetime::Own(p), (false, Some(k)) => Lifetime::Part(p, *k), (false, None) => Lifetime::Inner(p) }); }
         }
-        for t in &out.parameters { if static_names.contains(&format!("#{t}")) { statics.push(Lifetime::Inner(p)); bounded.push(Lifetime::Inner(p)); } }
+        for t in &out.parameters { if hashed_in(&static_names, t) { statics.push(Lifetime::Inner(p)); bounded.push(Lifetime::Inner(p)); } }
     }
     statics.sort(); statics.dedup();
     // The result's positions, as written.
@@ -897,7 +905,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
                 if !words.contains(l) { words.push(l.clone()); }
             }
         }
-        for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } } for t in out.spelled.iter().filter(|t| t.contains('.')) { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
+        for t in &out.parameters { if let Some(found) = hashed(&sets, t) { set.extend(found.iter().copied()); } } for t in out.spelled.iter().filter(|t| t.contains('.')) { if let Some(found) = hashed(&sets, t) { set.extend(found.iter().copied()); } }
         positions.push(set.into_iter().collect());
         spoken.push(words);
     }
@@ -921,7 +929,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
             let mut out = Named::default();
             walk.walk(argument, false, &mut out, 0);
             for (l, _) in &out.lifetimes { resolve(l, &mut shared, &mut shared_words); }
-            for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { shared.extend(found.iter().copied()); } } for t in out.spelled.iter().filter(|t| t.contains('.')) { if let Some(found) = sets.get(&format!("#{t}")) { shared.extend(found.iter().copied()); } }
+            for t in &out.parameters { if let Some(found) = hashed(&sets, t) { shared.extend(found.iter().copied()); } } for t in out.spelled.iter().filter(|t| t.contains('.')) { if let Some(found) = hashed(&sets, t) { shared.extend(found.iter().copied()); } }
         }
         let mut each = Vec::new();
         let mut said = Vec::new();
@@ -953,7 +961,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
                 }
             }
             for t in out.parameters.iter().chain(out.spelled.iter().filter(|t| t.contains('.'))) {
-                match sets.get(&format!("#{t}")) { Some(found) => set.extend(found.iter().copied()), None => unknown = true }
+                match hashed(&sets, t) { Some(found) => set.extend(found.iter().copied()), None => unknown = true }
             }
             (!unknown).then(|| set.into_iter().collect())
         }
@@ -971,14 +979,15 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     // 'b>` behind a reference) carries one loan set for all of them in the body, so returning
     // from it at `'y` is allowed only where every one of them outlives `'y` (review of stage 2,
     // `al8`). A caller still reads the result as carrying what it does.
-    let reaches = |from: &String, to: &String| {
-        let (mut seen, mut pending) = (BTreeSet::from([from.clone()]), vec![from.clone()]);
+    fn reaches_by<'e>(edges: &'e [(String, String)], from: &'e str, to: &str) -> bool {
+        let (mut seen, mut pending) = (BTreeSet::from([from]), vec![from]);
         while let Some(l) = pending.pop() {
-            if &l == to { return true; }
-            for (longer, shorter) in &edges { if *longer == l && seen.insert(shorter.clone()) { pending.push(shorter.clone()); } }
+            if l == to { return true; }
+            for (longer, shorter) in edges { if longer == l && seen.insert(shorter.as_str()) { pending.push(shorter); } }
         }
         false
-    };
+    }
+    let reaches = |from: &String, to: &String| reaches_by(&edges, from, to);
     // Per parameter, the lifetimes it holds as one set: a position can lose it only where there
     // are two or more, and where none has, `body` is `positions` and nothing is read through.
     let unsplit: Vec<Vec<&String>> = named.iter().map(|out| {
@@ -1052,18 +1061,19 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         let mut generic: BTreeSet<&String> = out.parameters.iter().zip(&out.parameter_vars).filter(|(g, v)| !branded(f, g) && (**v == Var::Inv || (**v != Var::Bi && acted.contains(*g)))).map(|(g, _)| g).collect();
         let family: Vec<&String> = families.iter().filter(|family| family.iter().any(|g| generic.contains(g))).flatten().copied().collect();
         generic.extend(family);
-        invariant_names.push((lifetimes.clone(), generic.clone()));
+        invariant_names.push((lifetimes, generic));
+        let (lifetimes, generic) = invariant_names.last().expect("just pushed");
         if lifetimes.is_empty() && generic.is_empty() { continue; }
         let called = generic.iter().any(|g| callable.contains(g));
         // A parameter tied to one of them through a bound (`u: U` with `U: Conv<T>` beside
         // `slot: &mut Slot<T>`) is one too: `u.conv()` may be written there (review of stage 3,
         // `f2`).
-        let tied: BTreeSet<String> = generic.iter().map(|g| format!("#{g}")).collect();
+        let tied: Vec<&BTreeSet<Lifetime>> = generic.iter().filter_map(|g| hashed(&sets, g)).collect();
         let others: Vec<usize> = named.iter().enumerate().filter(|(q, other)| called || *q == p
             || other.lifetimes.iter().any(|(l, _)| lifetimes.contains(l))
             || lifetimes.iter().any(|i| sets.get(*i).is_some_and(|s| s.iter().any(|l| !matches!(l, Lifetime::Own(_)) && l.parameter() == *q)))
             || other.parameters.iter().any(|t| generic.contains(t))
-            || tied.iter().any(|g| sets.get(g).is_some_and(|s| s.contains(&Lifetime::Inner(*q))))).map(|(q, _)| q).collect();
+            || tied.iter().any(|s| s.contains(&Lifetime::Inner(*q)))).map(|(q, _)| q).collect();
         if lifetimes.is_empty() { generic_only.push(p); }
         invariant.push((p, others));
     }
@@ -1083,7 +1093,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
                     if !l.starts_with("'#") && !words.contains(&l) { words.push(l); }
                 }
             }
-            for t in out.parameters.iter().map(|t| t.as_str()).chain(out.spelled.iter().filter(|t| t.contains('.')).map(|t| t.as_str())) { if let Some(found) = sets.get(&format!("#{t}")) { each.push(found.clone()); } }
+            for t in out.parameters.iter().map(|t| t.as_str()).chain(out.spelled.iter().filter(|t| t.contains('.')).map(|t| t.as_str())) { if let Some(found) = hashed(&sets, t) { each.push(found.clone()); } }
             // A part that names no lifetime and no type parameter holds no reference: what was
             // read to make it (`slice.from + 1`) is not held to anything.
             if out.lifetimes.is_empty() && out.parameters.is_empty() { return None; }
@@ -1104,7 +1114,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         return Err(refuse(&at, format!("lifetime may not live long enough: this `call` gives a result that may borrow `self` itself, and a function value's result borrows only its arguments and what the value holds (its captures): give the result {}", if named[0].lifetimes.iter().any(|(_, top)| !*top) { "a lifetime of what `self` holds (`impl<'a> fn(..) -> &'a T for Holder<'a>`)" } else { "a lifetime of an argument, or return an owned value" })));
     }
     // What each type parameter may carry, and the parameters made into the result's.
-    let kinds: Vec<Vec<Lifetime>> = f.generics.iter().map(|g| sets.get(&format!("#{g}")).map(|s| s.iter().copied().collect()).unwrap_or_default()).collect();
+    let kinds: Vec<Vec<Lifetime>> = f.generics.iter().map(|g| hashed(&sets, g).map(|s| s.iter().copied().collect()).unwrap_or_default()).collect();
     // An associated type is told from its parameter here (`Self.In` from `Self`): a value of
     // one is made from the other by the bound's methods.
     let result_named: BTreeSet<&String> = by_payload.iter().flat_map(|out| out.spelled.iter()).collect();
@@ -1125,7 +1135,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
     let places = named.iter().map(|out| {
         let mut set: BTreeSet<Lifetime> = BTreeSet::new();
         for (l, top) in &out.lifetimes { if !*top && let Some(found) = sets.get(l) { set.extend(found.iter().copied()); } }
-        for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
+        for t in &out.parameters { if let Some(found) = hashed(&sets, t) { set.extend(found.iter().copied()); } }
         set.into_iter().collect()
     }).collect();
     // A value written through a reference read out of the parameter lands at one of its
@@ -1135,7 +1145,7 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         let mut each: Vec<BTreeSet<Lifetime>> = Vec::new();
         let some = !lifetimes.is_empty() || !generic.is_empty();
         for (l, top) in out.lifetimes.iter().filter(|(l, _)| !some || lifetimes.contains(l)) { if !*top || some { each.push(if static_names.contains(l) { BTreeSet::new() } else { sets.get(l).cloned().unwrap_or_default() }); } }
-        for t in out.parameters.iter().filter(|t| !branded(f, t) && (!some || generic.contains(t))) { each.push(sets.get(&format!("#{t}")).cloned().unwrap_or_default()); }
+        for t in out.parameters.iter().filter(|t| !branded(f, t) && (!some || generic.contains(t))) { each.push(hashed(&sets, t).cloned().unwrap_or_default()); }
         let first = each.first().cloned().unwrap_or_default();
         each.iter().skip(1).fold(first, |all, one| all.intersection(one).copied().collect()).into_iter().collect()
     }).collect();
@@ -1436,10 +1446,11 @@ fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
 fn nest_of(t: &a::Type, shapes: &Shapes, walk: &mut Walk, resolve: &dyn Fn(&a::Type, &mut Walk, bool) -> Option<(Vec<Lifetime>, Vec<String>)>, depth: usize) -> Nest {
     let leaf = |walk: &mut Walk| Nest::Leaf(resolve(t, walk, false));
     if depth > 8 { return Nest::Leaf(resolve(t, walk, true)); }
-    let collapse = |parts: Vec<&Nest>, whole: Nest| -> Nest {
+    // Whether the parts are all leaves holding the same: one leaf may then stand for them.
+    let collapses = |parts: &[&Nest]| -> bool {
         let leaves: Vec<Option<&Vec<Lifetime>>> = parts.iter().filter_map(|n| match n { Nest::Leaf(held) => Some(held.as_ref().map(|(set, _)| set)), _ => None }).collect();
         let holding: Vec<&Vec<Lifetime>> = leaves.iter().flatten().copied().collect();
-        if leaves.len() == parts.len() && holding.windows(2).all(|w| w[0] == w[1]) { Nest::Leaf(None) } else { whole }
+        leaves.len() == parts.len() && holding.windows(2).all(|w| w[0] == w[1])
     };
     let shaped = match t {
         a::Type::Named(name, arguments) if name == "Result" => {
@@ -1470,11 +1481,9 @@ fn nest_of(t: &a::Type, shapes: &Shapes, walk: &mut Walk, resolve: &dyn Fn(&a::T
     // One leaf for the whole only where it allows no more than each part does (a part read
     // narrowly, below the depth, allows less than the whole's union).
     let common: Option<Vec<Lifetime>> = parts.iter().find_map(|n| match n { Nest::Leaf(Some((set, _))) => Some(set.clone()), _ => None });
-    match collapse(parts, shaped.clone()) {
-        Nest::Leaf(..) => match leaf(walk) {
-            Nest::Leaf(Some((set, words))) if common.as_ref().is_some_and(|c| *c != set) => { let _ = words; shaped }
-            whole => whole,
-        },
+    if !collapses(&parts) { return shaped; }
+    match leaf(walk) {
+        Nest::Leaf(Some((set, words))) if common.as_ref().is_some_and(|c| *c != set) => { let _ = words; shaped }
         whole => whole,
     }
 }
