@@ -423,8 +423,8 @@ impl Checker<'_> {
                     self.local_names.insert(local.id, name.clone()); if self.at.start > 0 { self.bound_at.insert(name.clone(), self.at.start); } self.scope.insert(name.clone(), local);
                     if self.layouts.lends(value.ty) { self.bound = Some((name.clone(), local.id)); }
                     // `let got = choose(&a, &b, flag)`: what each variant borrows, for a later `match got`.
-                    if let (false, Value::Call(call), Some((at, definition, kept, parts))) = (*mutable, &value.kind, self.split.take())
-                        && at == written && call.definition == definition { self.pending_parts = Some((local.id, kept, parts)); }
+                    if let (false, Value::Call(call), Some((at, definition, held))) = (*mutable, &value.kind, self.split.take())
+                        && at == written && call.definition == definition { self.pending_parts = Some((local.id, held)); }
                     out.push(Stmt::Set(local.id, value));
                     }
                 }
@@ -496,13 +496,13 @@ impl Checker<'_> {
                     // points at (`return Decoded(&*scratch)`): its caller keeps that parameter's
                     // argument lent uniquely while the reference is in use.
                     let named_mut = match &value.kind {
-                        Value::Sum { arm, .. } => self.own_borrows.get(*arm as usize).cloned().flatten().unwrap_or_default().into_iter()
+                        Value::Sum { arm, .. } => self.own.clauses.get(*arm as usize).cloned().flatten().unwrap_or_default().into_iter()
                             .filter(|index| matches!(self.locals[*index].ty, Ty::Borrow { mutable: true, .. })).collect::<Vec<_>>(),
                         // Not built here, so any variant: the `&mut` parameters every clause
                         // that speaks of a reference names (`borrows from cursor` names one for all).
-                        _ if !self.own_borrows.is_empty() => (0..self.parameters as usize)
+                        _ if !self.own.clauses.is_empty() => (0..self.parameters as usize)
                             .filter(|index| matches!(self.locals[*index].ty, Ty::Borrow { mutable: true, .. })
-                                && self.own_borrows.iter().all(|from| from.as_ref().is_some_and(|from| from.is_empty() || from.contains(index)))).collect(),
+                                && self.own.clauses.iter().all(|from| from.as_ref().is_some_and(|from| from.is_empty() || from.contains(index)))).collect(),
                         _ => Vec::new(),
                     };
                     let through_named = |this: &Self, root: u32| named_mut.contains(&(this.decode(root).0 as usize));
@@ -522,11 +522,6 @@ impl Checker<'_> {
                             return Err(error(format!("this returns a value that borrows from what the `&mut` parameter `{name}` gave: say so with a clause, {clause} (`from past {name}` when it only reads references the value holds), and a caller keeps its argument lent while the result is in use")));
                         }
                         return Err(error("a returned reference must borrow from a reference parameter or a reference carried by a value parameter, not from a value this function owns"));
-                    }
-                    // A caller has these parameters' arguments free when the call returns.
-                    if let Some(root) = self.carried.iter().copied().find(|root| self.own_freed.contains(&(self.decode(*root).0 as usize))) {
-                        let name = self.parameter_names.get(self.decode(root).0 as usize).cloned().unwrap_or_default();
-                        return Err(error(format!("this returns a value that borrows from `{name}`, which no reference in the result's type can point into: a caller has `{name}` free again when the call returns")));
                     }
                     self.returned_sources(&value)?;
                     returns = true;
@@ -1082,7 +1077,7 @@ impl Checker<'_> {
                 let (on_temporary, kept): (Vec<u32>, Vec<u32>) = std::mem::take(&mut self.carried).into_iter().partition(|root| self.decode(*root).0 == held);
                 let names_it = |this: &Self, loans: &[u32]| loans.iter().any(|root| this.decode(*root).0 == held);
                 let bound_later = self.bound.is_some() || !self.opened_views.is_empty();
-                if (!on_temporary.is_empty() && bound_later) || self.holds.values().any(|loans| names_it(self, loans)) || self.scope_kept.iter().any(|(holder, loan)| *holder != held && !disposed.contains(holder) && self.decode(*loan).0 == held) {
+                if (!on_temporary.is_empty() && bound_later) || self.holds.values().any(|held| names_it(self, &held.loans)) || self.scope_kept.iter().any(|(holder, loan)| *holder != held && !disposed.contains(holder) && self.decode(*loan).0 == held) {
                     self.carried = kept;
                     return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
                 }

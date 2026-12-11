@@ -5277,8 +5277,9 @@ work, each timed from entry to exit, and only the outermost when they nest: `che
 (except the move checks `available`, `discardable` and `expire_*`), all of
 `check/loan_flow.rs`, the last-use scans of `lending.rs` (`last`, `last_held`, `held`), the
 loan-shape walks of `semantic_types.rs` (`lends`, `lends_shared`, `lends_unique`,
-`holds_borrowed_parameter`, `can_hold`, `may_lend_to`, past their answers for types that
-cannot hold a reference), `Signature::freed`, and in a named call the part after the
+`holds_borrowed_parameter`, `can_hold`, past their answers for types that
+cannot hold a reference), each signature's lifetime reading (`check/lifetimes.rs`, once per
+signature, outside bodies), and in a named call the part after the
 arguments are checked that decides which loans the result keeps. Not counted: loan
 bookkeeping written inline in the type checker (an argument's loan taken as the argument is
 checked, a `let` recording what it holds), and move checking (`flow.rs`). So it is a floor on
@@ -5346,3 +5347,58 @@ and `remove` needs no allocator. No invariant clauses: the agreement of the thre
 bookkeeping, not memory safety; the two arms only broken bookkeeping could reach end in
 `unreachable`. A pool of values whose `discard` prints cannot be written (a capability is not
 a type argument), so `pool/disposal.wy` shows disposal by the heap being whole again.
+
+## Loan sets per lifetime position (2026-12-10)
+
+LIFETIMES-DESIGN.md stage 1: the checker reads lifetimes out of today's signatures and
+carries loans per position, with nothing new written and, by its gate, no verdict changed.
+A lifetime is a set of loans. Each parameter has at most two: `Own(p)`, the loan a caller's
+`&place` or `&mut place` takes on the place itself, and `Inner(p)`, what the value given
+already borrows (the references a referent holds, or every loan of a value given whole). A
+signature's result has one position per variant when its clauses speak of variants, else
+one, and each position lists the lifetimes a value there may carry (`Signature::reading`,
+`check/lifetimes.rs`, read once per signature after all are declared). Today's signatures
+are read as if annotated: with no clause, every parameter's lifetimes except those the
+types alone rule out; `borrows [V] from p` is `Own(p)` and `Inner(p)` at `V`; `from past p` is
+`Inner(p)` alone; `keeps` is unchanged.
+
+A call instantiates each position to the loans its arguments took at the lifetimes written
+there and ends the rest (`check/calls/named.rs`); a holder keeps one set per position of its
+type (`Held`: the whole, and a variant's own set for a sum a call split, which replaces the
+separate `local_parts` table); a `return` is held to the positions (`returned_sources`,
+which now also makes the "no reference in the result's type can point into" check). A loan
+in a body names its lifetime by its id: a parameter's own id or field path is `Own`, a
+`THROUGH` loan or any loan of a parameter given whole is `Inner`.
+
+Deleted: `Signature::freed`, `Signature::borrows`, `Signature::past` and `Signature::way_in`
+(one `Reading` replaces them), `ways_in`, `named_by_borrows`, the call-time "as given"
+judgement (an argument freed by the types given at a call when they named no type
+parameter), the reading at every call of whether the result holds a `Borrowed` type
+parameter or a type parameter given a reference (`held`), the call-time view-storage
+walk (`owns_storage_of` over the instantiated result at every call), and the separate
+`past` block, now one routine (`free_own`) used for both `past` and a view whose storage the
+result cannot reach. In place of the "as given" judgement, a function with a way in reads its
+type parameters as any type at all, so a parameter whose type and result type are both
+fixed is still ruled out (`references/points-trait.wy`, `borrowed/release-as-given.wy`);
+before, that took concrete types at the call.
+
+Kept, as the reading of an unannotated result until Rust's elision replaces it in stage 2:
+the shape comparison (`can_hold`, `references`, `owns_storage_of`) and whether a function
+has a way into a value of a type parameter. Both run once per signature now, not at every
+call. Kept also, as the one place a call still judges types given there: at a position of a
+`Borrowed` type parameter, an argument the types rule out stays lent where its referent
+could hold what the given type points at, or where that type is not known
+(`borrowed/mut-beside-result-held.refused.wy`; `Types::may_lend_to` is now asked only
+there). Read purely by positions (§4.6), `count<T:
+Borrowed>(x: T, seen: &mut U64) -> T` lets `seen` go, soundly, since the body cannot make a
+`T` of it; that fixture would then compile. Its verdict is pinned, so the conservative word
+stays until a stage that may change verdicts decides it.
+
+Two readings differ from before without changing any fixture's or probe's verdict, both in
+the conservative direction or held by the body: a call that gives a type parameter not
+declared `Borrowed` a type that holds a reference (`Self` given a view) now keeps every
+argument lent and splits no variants; and a function with a way in has its fixed-type
+parameters ruled out in every caller, and its body held to that. A view's storage is no
+longer freed where the result mentions a type parameter, which could be the view itself.
+Gates: every fixture's verdict and full compile output unchanged, its obligations (each
+statement's SHA-256) unchanged; the 2,187 review probes' verdicts unchanged.

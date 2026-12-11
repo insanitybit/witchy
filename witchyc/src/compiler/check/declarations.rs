@@ -275,14 +275,12 @@ pub(super) fn declarations(
                     names: f.parameters.iter().map(|(n, _)| n.clone()).collect(),
                     defaults: f.defaults.clone(),
                     view: f.parameters.iter().map_while(|(n, t)| n.strip_prefix("self#").map(|field| (field.to_string(), matches!(t, a::Type::Borrow { mutable: true, .. })))).collect(),
-                    borrows,
-                    past,
+                    reading: Reading { clauses: borrows, past, ..Reading::default() },
                     keeps,
                     pure: f.pure,
                     shape: super::Shape::of(f),
                     projections,
                     required: f.required,
-                    way_in: false,
                 },
             )
             .is_some()
@@ -292,6 +290,6 @@ pub(super) fn declarations(
     }
     *at = None;
     layouts.validate_reference_storage()?;
-    ways_in(&mut signatures, &layouts);
+    super::lifetimes::read_lifetimes(&mut signatures, &layouts);
     Ok(CheckedDeclarations { layouts, signatures, main, secret_slots })
 }

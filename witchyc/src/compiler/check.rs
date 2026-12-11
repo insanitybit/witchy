@@ -11,6 +11,8 @@ mod arguments;
 mod loans;
 mod traits;
 mod loan_flow;
+mod lifetimes;
+use lifetimes::{Held, Lifetime, Reading};
 mod inference;
 mod contracts;
 mod invariants;
@@ -88,13 +90,9 @@ pub(super) struct Signature {
     /// A view receiver's fields, in order, with whether each is lent mutably
     /// (`self: Self { &mut count }`, docs/wasm-references.md).
     view: Vec<(String, bool)>,
-    /// Per variant of the result: the parameters what it holds may borrow from (`borrows Ok
-    /// from left`), or None for any of them. Empty when the function says nothing.
-    borrows: Vec<Option<Vec<usize>>>,
-    /// The parameters its clauses name `past`: references to a value that holds references,
-    /// of which the result borrows only what that value borrows. A caller has the value
-    /// itself free when the call returns; the body returns nothing that points into it.
-    past: Vec<usize>,
+    /// Its lifetimes, as stage 1 reads them (lifetimes.rs): per position of the result, the
+    /// parameters' lifetimes a value there may carry, with the clauses that said so.
+    reading: Reading,
     /// `keeps lent`: the parameters whose loans the first parameter, a `&mut`, keeps until
     /// the value it points at is consumed (docs/wasm-borrowed-tasks.md).
     keeps: Vec<usize>,
@@ -108,42 +106,6 @@ pub(super) struct Signature {
     /// A trait's method as the trait declares it: a signature, whose `Self` is whatever
     /// implements the trait.
     required: bool,
-    /// Whether the function has a way into a value of one of its type parameters, or a way to
-    /// make one: it is a trait's method, or a bound in it is of a trait with a method that
-    /// gives back a reference or a value of a type the trait does not fix (`way_in`). Such a
-    /// method takes and gives whatever its impl says, so a reference in the result may come
-    /// from any reference the function was lent.
-    way_in: bool,
-}
-impl Signature {
-    /// The reference parameters no reference in the result can point into, by the signature
-    /// as written, its type parameters unlike every other type. So for a function with no way
-    /// into a value of one, none of whose result's type parameters is declared `Borrowed`. A
-    /// caller has their arguments free when the call returns (check/calls/named.rs), and the
-    /// body is held to it at each `return`.
-    pub(super) fn freed(&self, layouts: &Types) -> Vec<usize> {
-        let _loan_time = crate::compiler::loan_time::span();
-        if self.way_in || !layouts.lends(self.result) || layouts.holds_borrowed_parameter(self.result) { return Vec::new(); }
-        self.params.iter().enumerate().filter(|(_, parameter)| matches!(parameter, Ty::Borrow { .. }) && !layouts.may_lend_to(**parameter, self.result)).map(|(index, _)| index).collect()
-    }
-}
-/// Per signature, whether its type parameters are more than names to it (`Signature::way_in`).
-/// A trait is closed when each of its methods gives back a value of a fixed type that holds
-/// no reference (`Hash.hash`, `Eq.eq`, `Discard.discard`): calling one tells the function
-/// nothing it can return a reference to. A bound of any other trait, a call trait
-/// (`F: fn(&K) -> &V`) and a name that is no trait here are a way in. The kinds are not bounds.
-fn ways_in(signatures: &mut BTreeMap<String, Signature>, layouts: &Types) {
-    let mut closed: BTreeMap<String, bool> = BTreeMap::new();
-    for (name, sig) in signatures.iter() {
-        if !sig.required { continue; }
-        let Some((owner, _)) = name.split_once('.') else { continue };
-        let gives = !layouts.parameters_of(sig.result).is_empty() || layouts.lends(sig.result);
-        *closed.entry(owner.to_string()).or_insert(true) &= !gives;
-    }
-    for sig in signatures.values_mut() {
-        sig.way_in = sig.required || sig.bounds.iter().flatten().any(|bound| !matches!(bound.as_str(), "Any" | "Borrowed" | "Brand" | "Fresh")
-            && closed.get(crate::compiler::methods::bound_name(bound)).copied() != Some(true));
-    }
 }
 /// Whether a type parameter with these bounds is declared `Borrowed`: it may be given a
 /// reference or a value that holds one, and the function is checked knowing that.
@@ -428,27 +390,20 @@ struct Checker<'a> {
     parameters: u32,
     /// Loans the value being checked still depends on, one entry per loan; `UNIQUE` marks a `&mut` one.
     carried: Vec<u32>,
-    /// After a call whose function says what each variant borrows: the function, the loans its
-    /// result carries, and those of each variant. A `match` on that call reads it.
-    split: Option<(std::ops::Range<usize>, FunctionId, Vec<u32>, Vec<Vec<u32>>)>,
-    /// A `let` bound to such a call, before the statement ends: the local, the loans, each variant's.
-    pending_parts: Option<(u32, Vec<u32>, Vec<Vec<u32>>)>,
+    /// After a call whose signature reads its result's variants apart: where it is written,
+    /// the function, and the loans of its result, position by position. A `match` on that
+    /// call reads it.
+    split: Option<(std::ops::Range<usize>, FunctionId, Held)>,
+    /// A `let` bound to such a call, before the statement ends: the local, and what it holds.
+    pending_parts: Option<(u32, Held)>,
     /// Where the value a `return` gives is written: a call there with `borrows` clauses is
     /// forwarded variant by variant.
     returned_at: std::ops::Range<usize>,
     /// The value inside `return Ok(value)`: a type with an invariant may be built there when the
     /// result is `Result<T, E>` (the synthesised `ensures` covers the `Ok` arm).
     returned_payload_at: Option<std::ops::Range<usize>>,
-    /// Locals bound by `let` to such a call: the loans they hold and each variant's share. A later
-    /// `match` on the whole local gives each arm its variant's (reference locals are never assigned again).
-    local_parts: BTreeMap<u32, (Vec<u32>, Vec<Vec<u32>>)>,
-    /// This function's own `borrows` clauses, per variant of its result.
-    own_borrows: Vec<Option<Vec<usize>>>,
-    /// The reference parameters a caller has free again when a call of this function returns,
-    /// by its signature as written (`Signature::freed`): what is returned borrows from none.
-    own_freed: Vec<usize>,
-    /// The parameters this function's clauses name `past` (`Signature::past`).
-    own_past: Vec<usize>,
+    /// This function's own lifetimes (`Signature::reading`): what each `return` is held to.
+    own: Reading,
     /// This function's own `keeps` clause.
     own_keeps: Vec<usize>,
     /// Loans a local owner keeps for work it was given (`keeps`): the owner's local and the
@@ -472,8 +427,10 @@ struct Checker<'a> {
     loop_starts: Vec<u32>,
     /// Its parameters' names, for refusals.
     parameter_names: Vec<String>,
-    /// The loans each reference-holding local keeps until its last use.
-    holds: BTreeMap<u32, Vec<u32>>,
+    /// The loans each reference-holding local keeps until its last use, one set per lifetime
+    /// position of its type. A later `match` on a whole local bound by `let` to a call split
+    /// by variant gives each arm its variant's (reference locals are never assigned again).
+    holds: BTreeMap<u32, Held>,
     /// Inside the failure arm a `?` was rewritten into: a value left holding an owner at its
     /// `return` is named with the `?` that leaves, and `using` is suggested.
     try_exit: Option<std::ops::Range<usize>>,
@@ -590,11 +547,6 @@ fn same_loans(a: &[u32], b: &[u32]) -> bool {
     a.sort();
     b.sort();
     a == b
-}
-/// Whether the result may borrow from parameter `index`: always, unless `borrows` clauses
-/// cover every variant that holds a reference and none names it.
-fn named_by_borrows(borrows: &[Option<Vec<usize>>], index: usize) -> bool {
-    borrows.is_empty() || borrows.iter().any(|from| from.as_ref().is_none_or(|from| from.contains(&index)))
 }
 thread_local! {
     /// The refusals found in functions after the first one refused, in order (`later_refusals`).

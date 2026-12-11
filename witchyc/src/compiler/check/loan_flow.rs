@@ -41,69 +41,72 @@ impl Checker<'_> {
     /// A value read from a reference-holding local depends on the same loans.
     pub(super) fn inherit(&mut self, local: u32) {
         let _loan_time = crate::compiler::loan_time::span();
-        if let Some(held) = self.holds.get(&local).cloned() {
+        if let Some(held) = self.holds.get(&local).map(|held| held.loans.clone()) {
             self.lend_again(&held);
             self.carried.extend(held);
         }
     }
-    /// A parameter origin denotes a caller's referent, never this frame's
-    /// carrier slots. By-value sums can supply such origins too.
-    /// A `return` of a function that says what each variant borrows: what is returned carries
-    /// loans only on the parameters its variant names. A value that is not built here (a local, a
-    /// call) may be any variant, so it is held to every variant's sources at once.
+    /// The lifetime of this function's a loan on a parameter stands for: what the argument
+    /// itself is (`Own`), or what the value given borrows (`Inner`): a reference read out of
+    /// the referent (`THROUGH`), or any loan of a parameter given whole. None for a loan on
+    /// anything else.
+    pub(super) fn lifetime_of(&self, root: u32) -> Option<Lifetime> {
+        let (id, path) = self.decode(root);
+        if id >= self.parameters { return None; }
+        let p = id as usize;
+        let by_value = !matches!(self.locals[p].ty, Ty::Borrow { .. });
+        Some(if by_value || (path == [THROUGH] && root & UNIQUE == 0) { Lifetime::Inner(p) } else { Lifetime::Own(p) })
+    }
+    /// A `return`: what is returned is held to this function's lifetimes (`Checker::own`).
+    /// Each loan it carries on a parameter must be a lifetime the position it is returned at
+    /// may carry. A value built here (`return Ok(r)`) is at its variant's position; a call
+    /// whose result is split by variant, of this function's own result type, forwarded
+    /// (`return choose(x, y, flag)`), is judged part by part; any other value may be at any
+    /// position, and is held to all of them.
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
         let _loan_time = crate::compiler::loan_time::span();
-        // `past p`: what is returned borrows from `p` only by having been read out of the
-        // value `p` refers to (`THROUGH`): a copy of a reference that value holds, which
-        // points where the caller's loans on that value's sources reach. Anything else that
-        // depends on `p` could point into the value itself, which the caller has free.
-        for root in &self.carried {
-            let (id, path) = self.decode(*root);
-            if self.own_past.contains(&(id as usize)) && (path != [THROUGH] || root & UNIQUE != 0) {
-                let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
-                return Err(error(format!("this returns a value that may point into what `{name}` refers to, which `past {name}` rules out: return what is read out of it (a field that is a reference or holds one), or name `{name}` without `past`, and a caller keeps it lent while the result is in use")));
-            }
+        let name = |p: usize| self.parameter_names.get(p).cloned().unwrap_or_default();
+        let lifetimes = self.carried.iter().filter_map(|root| self.lifetime_of(*root)).collect::<Vec<_>>();
+        // A caller has these parameters' arguments free when the call returns: no position
+        // carries them, by the types alone.
+        if let Some(lifetime) = lifetimes.iter().find(|lifetime| self.own.unreachable.contains(&lifetime.parameter())) {
+            let name = name(lifetime.parameter());
+            return Err(error(format!("this returns a value that borrows from `{name}`, which no reference in the result's type can point into: a caller has `{name}` free again when the call returns")));
         }
-        if self.own_borrows.is_empty() { return Ok(()); }
-        // `return choose(x, y, flag)`: a call whose function says what each variant borrows, of
-        // this function's own result type, is judged variant by variant against this one's clauses.
-        if let (Value::Call(call), Some((at, definition, _, parts))) = (&value.kind, &self.split)
-            && *at == self.returned_at && call.definition == *definition && call.result == self.result && parts.len() == self.own_borrows.len() {
+        // `past p`: what is returned carries `p`'s `Inner` lifetime only: a copy of a reference
+        // read out of the value `p` refers to, which points where the caller's loans on that
+        // value's sources reach. Anything else that depends on `p` could point into the value
+        // itself, which the caller has free.
+        if let Some(Lifetime::Own(p)) = lifetimes.iter().find(|lifetime| matches!(lifetime, Lifetime::Own(p) if self.own.past.contains(p))) {
+            let name = name(*p);
+            return Err(error(format!("this returns a value that may point into what `{name}` refers to, which `past {name}` rules out: return what is read out of it (a field that is a reference or holds one), or name `{name}` without `past`, and a caller keeps it lent while the result is in use")));
+        }
+        if !self.own.by_variant { return Ok(()); }
+        let positions = &self.own.positions;
+        if let (Value::Call(call), Some((at, definition, Held { variants: Some(parts), .. }))) = (&value.kind, &self.split)
+            && *at == self.returned_at && call.definition == *definition && call.result == self.result && parts.len() == positions.len() {
             for (tag, part) in parts.iter().enumerate() {
-                let Some(allowed) = &self.own_borrows[tag] else { continue };
-                for root in part {
-                    let id = self.decode(*root).0;
-                    if id < self.parameters && !allowed.contains(&(id as usize)) {
-                        let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
-                        return Err(error(format!("this returns a call whose variant may borrow from `{name}`, which this function's `borrows` clause for that variant does not name")));
-                    }
+                if self.own.clauses[tag].is_none() { continue; }
+                if let Some(lifetime) = part.iter().filter_map(|root| self.lifetime_of(*root)).find(|lifetime| !Reading::names(&positions[tag], lifetime.parameter())) {
+                    return Err(error(format!("this returns a call whose variant may borrow from `{}`, which this function's `borrows` clause for that variant does not name", name(lifetime.parameter()))));
                 }
             }
             return Ok(());
         }
-        let built = matches!(value.kind, Value::Sum { .. });
-        let allowed: Vec<usize> = match &value.kind {
-            Value::Sum { arm, .. } => match &self.own_borrows[*arm as usize] { Some(from) => from.clone(), None => return Ok(()) },
-            _ => {
-                let all = (0..self.parameters as usize).collect::<Vec<_>>();
-                // A variant that holds no reference (an empty list) carries no loan to judge.
-                all.into_iter().filter(|index| self.own_borrows.iter().all(|from| from.as_ref().is_none_or(|from| from.is_empty() || from.contains(index)))).collect()
-            }
+        // A variant that holds no reference (a clause naming none) carries no loan to judge.
+        let held_to: Vec<usize> = match &value.kind {
+            Value::Sum { arm, .. } if self.own.clauses[*arm as usize].is_none() => return Ok(()),
+            Value::Sum { arm, .. } => vec![*arm as usize],
+            _ => (0..positions.len()).filter(|tag| self.own.clauses[*tag].as_ref().is_none_or(|from| !from.is_empty())).collect(),
         };
-        for root in &self.carried {
-            let id = self.decode(*root).0;
-            if id < self.parameters && !allowed.contains(&(id as usize)) {
-                let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
-                // One list for every variant that holds a reference: `borrows from x`, or the same said of each.
-                let mut lists = self.own_borrows.iter().flatten().filter(|from| !from.is_empty());
-                let uniform = lists.next().is_some_and(|first| lists.all(|other| other == first)) && self.own_borrows.iter().all(Option::is_some);
-                let message = if built { format!("this returns a reference that borrows from `{name}`, which the function's `borrows` clause for this variant does not name") }
-                    else if uniform { format!("this returns a value that borrows from `{name}`, which the function's `borrows` clause does not name") }
-                    else { format!("this returns a value that borrows from `{name}` and is not built here, so it could be any variant: write the variant at the `return` (`return Ok(...)`), or name `{name}` in every `borrows` clause") };
-                return Err(error(message));
-            }
-        }
-        Ok(())
+        let Some(lifetime) = lifetimes.iter().find(|lifetime| held_to.iter().any(|tag| !Reading::names(&positions[*tag], lifetime.parameter()))) else { return Ok(()) };
+        let name = name(lifetime.parameter());
+        // One list for every variant that holds a reference: `borrows from x`, or the same said of each.
+        let mut lists = self.own.clauses.iter().flatten().filter(|from| !from.is_empty());
+        let uniform = lists.next().is_some_and(|first| lists.all(|other| other == first)) && self.own.clauses.iter().all(Option::is_some);
+        Err(error(if matches!(value.kind, Value::Sum { .. }) { format!("this returns a reference that borrows from `{name}`, which the function's `borrows` clause for this variant does not name") }
+            else if uniform { format!("this returns a value that borrows from `{name}`, which the function's `borrows` clause does not name") }
+            else { format!("this returns a value that borrows from `{name}` and is not built here, so it could be any variant: write the variant at the `return` (`return Ok(...)`), or name `{name}` in every `borrows` clause") }))
     }
     pub(super) fn external_origin(&self, root: u32) -> bool {
         let _loan_time = crate::compiler::loan_time::span();
@@ -202,7 +205,7 @@ impl Checker<'_> {
     /// reading what it borrows, keeps `root` lent: which, and what to write.
     pub(super) fn lent_to_disposal(&self, root: u32) -> String {
         let _loan_time = crate::compiler::loan_time::span();
-        let holder = self.holds.iter().find(|(local, held)| self.disposal_reads(**local) && held.iter().any(|loan| self.overlaps(*loan & !UNIQUE, root)));
+        let holder = self.holds.iter().find(|(local, held)| self.disposal_reads(**local) && held.loans.iter().any(|loan| self.overlaps(*loan & !UNIQUE, root)));
         let Some(name) = holder.and_then(|(local, _)| self.scope.iter().find(|(name, held)| held.id == *local && !name.contains(['?', '#']) && !name.starts_with("_unnamed"))).map(|(name, _)| name) else { return String::new() };
         format!(": `{name}` holds a reference into it, and its scope's end discards it, which reads what it borrows; end `{name}` before this (`{name}.discard()`), or hand it on")
     }
@@ -234,7 +237,7 @@ impl Checker<'_> {
     }
     pub(super) fn drop_holder(&mut self, local: u32) {
         let _loan_time = crate::compiler::loan_time::span();
-        if let Some(held) = self.holds.remove(&local) { self.release(&held); }
+        if let Some(held) = self.holds.remove(&local) { self.release(&held.loans); }
     }
     /// End of a statement: a `let` takes over its value's loans until the name's last use
     /// in this block; every other loan the statement took ends here.
@@ -242,10 +245,11 @@ impl Checker<'_> {
         let _loan_time = crate::compiler::loan_time::span();
         let rest = std::mem::take(&mut self.carried);
         if let Some((name, local)) = self.bound.take() {
-            if let Some((bound, kept, parts)) = self.pending_parts.take() && bound == local && same_loans(&kept, &rest) {
-                self.local_parts.insert(local, (kept, parts));
-            }
-            self.holds.insert(local, rest);
+            let held = match self.pending_parts.take() {
+                Some((bound, held)) if bound == local && same_loans(&held.loans, &rest) => Held { loans: rest, variants: held.variants },
+                _ => Held::whole(rest),
+            };
+            self.holds.insert(local, held);
             match self.last_use(body, index + 1, &name, local) {
                 Some(last) => watch.push((last, local)),
                 None => self.drop_holder(local),

@@ -270,7 +270,6 @@ fn check_bodies(
         let mut one = || -> Result<()> {
             let sig = &signatures[&f.name];
             let assertion_result = program.test_members.contains(&f.module).then_some(required_result).flatten();
-            let own_freed = sig.freed(&layouts);
             let mut checker = Checker {
                 test_edges: &program.test_edges, assertion_result,
                 signatures: &signatures,
@@ -342,10 +341,7 @@ fn check_bodies(
                 pending_parts: None,
                 returned_at: 0..0,
                 returned_payload_at: None,
-                local_parts: BTreeMap::new(),
-                own_borrows: sig.borrows.clone(),
-                own_freed,
-                own_past: sig.past.clone(),
+                own: sig.reading.clone(),
                 own_keeps: sig.keeps.clone(),
                 scope_kept: Vec::new(),
                 kept_sink: false,
@@ -430,7 +426,7 @@ fn check_bodies(
                     // A by-value sum can carry references supplied by the caller.
                     // Its parameter identity stands for those external origins, not
                     // for the address of the parameter's own local carrier slots.
-                    checker.holds.insert(local.id, vec![local.id]);
+                    checker.holds.insert(local.id, Held::whole(vec![local.id]));
                 }
                 if { checker.local_names.insert(local.id, name.clone()); checker.scope.insert(name.clone(), local).is_some() } {
                     return Err(error("duplicate parameter"));

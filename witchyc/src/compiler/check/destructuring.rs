@@ -30,7 +30,7 @@ impl Checker<'_> {
             if name != "_" { self.local_names.insert(local.id, name.clone()); }
             if lends && name != "_" && self.layouts.lends(field.ty) {
                 self.lend_again(&carried);
-                self.holds.insert(local.id, carried.clone());
+                self.holds.insert(local.id, Held::whole(carried.clone()));
                 self.opened_views.push((name.clone(), local.id));
             }
             self.scope.insert(if name == "_" { format!("_#{}", local.id) } else { name }, local);

@@ -89,7 +89,7 @@ impl Checker<'_> {
         let mark = self.carried.len();
         let value = self.expect(value, place.ty)?;
         if rebound {
-            let held = self.holds.get(&place.root).cloned().unwrap_or_default();
+            let held = self.holds.get(&place.root).map(|held| held.loans.clone()).unwrap_or_default();
             if self.carried[mark..].iter().any(|root| root & UNIQUE != 0 || !held.iter().any(|kept| kept & !UNIQUE == *root)) {
                 return Err(error("a record that holds a reference is assigned only a value that borrows from what it already borrows: bind the new value with `let`"));
             }

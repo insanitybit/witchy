@@ -48,7 +48,7 @@ impl Checker<'_> {
             if self.layouts.lends(payload) && !lent.is_empty() {
                 // The binder is the reference now: it keeps what the matched value borrowed.
                 self.lend_again(lent);
-                self.holds.insert(local.id, lent.to_vec());
+                self.holds.insert(local.id, Held::whole(lent.to_vec()));
                 self.adopt.push((name.clone(), local.id));
             }
             Some(local.id)

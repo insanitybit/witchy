@@ -747,8 +747,9 @@ impl Types {
     }
     /// Whether a reference to a `part` can point into a value of type `whole`. It can when
     /// `whole` is a `part` or has one as a field, a variant's value, or an array or buffer
-    /// element, at any depth. A type parameter is itself and nothing else: asked only where
-    /// the function has no way into a value of one (check/calls/named.rs).
+    /// element, at any depth. A type parameter is itself and nothing else. Stage 1 of
+    /// lifetimes reads an unannotated result by it (check/lifetimes.rs, `carries`), once per
+    /// signature, as today's default; Rust's elision replaces it in stage 2.
     pub fn can_hold(&self, whole: Ty, part: Ty) -> bool {
         let _loan_time = super::loan_time::span();
         let mut pending = vec![whole];
@@ -841,9 +842,9 @@ impl Types {
     }
     /// Whether a reference in `result` can point into what the reference `parameter` borrows,
     /// by the shape of the two types alone. A `&mut` comes only from a `&mut`; a reference to
-    /// an `A` points only into a value that can hold an `A`. A type parameter is a type
-    /// unlike every other: the caller says when that is so (check/calls/named.rs). A
-    /// parameter that is not a reference is not judged here.
+    /// an `A` points only into a value that can hold an `A`. Asked at a call only of a
+    /// position of a `Borrowed` type parameter, with the types given there
+    /// (check/calls/named.rs). A parameter that is not a reference is not judged here.
     pub fn may_lend_to(&self, parameter: Ty, result: Ty) -> bool {
         let _loan_time = super::loan_time::span();
         let Ty::Borrow { mutable, pointee } = parameter else { return true };

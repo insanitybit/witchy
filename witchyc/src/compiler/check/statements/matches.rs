@@ -71,10 +71,10 @@ impl Checker<'_> {
         let split = self.split.take();
         let lent = std::mem::take(&mut self.carried);
         let parts = match (&value.kind, split) {
-            (Value::Call(call), Some((at, definition, kept, parts))) if at == matched_at && call.definition == definition && same_loans(&kept, &lent) => Some(parts),
+            (Value::Call(call), Some((at, definition, held))) if at == matched_at && call.definition == definition && same_loans(&held.loans, &lent) => held.variants,
             // A local bound to such a call, matched whole.
-            (Value::ReadPlace(place) | Value::Move { place, .. }, _) if place.projections.is_empty() && !place.pointer
-                && self.local_parts.get(&place.root).is_some_and(|(kept, _)| same_loans(kept, &lent)) => self.local_parts.get(&place.root).map(|(_, parts)| parts.clone()),
+            (Value::ReadPlace(place) | Value::Move { place, .. }, _) if place.projections.is_empty() && !place.pointer =>
+                self.holds.get(&place.root).filter(|held| same_loans(&held.loans, &lent)).and_then(|held| held.variants.clone()),
             _ => None,
         };
         self.release(&lent);
@@ -192,7 +192,7 @@ impl Checker<'_> {
         let loans = self.loans.clone();
         let mut changes = Vec::new();
         let holds = self.holds.clone();
-        let mut falling: Option<BTreeMap<u32, Vec<u32>>> = None;
+        let mut falling: Option<BTreeMap<u32, Held>> = None;
         for (tag, arm) in selected.into_iter().enumerate() {
             self.flow = starting.clone();
             self.loans = loans.clone();
