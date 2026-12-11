@@ -1,0 +1,3 @@
+deep: refused: cannot copy `(*o).h` through a reference: it holds a reference to a value that holds a reference, and a record field cannot hold a reference to a view
+put: refused: cannot write `(*s).r` through a reference: it holds a `&mut`, and through a `&mut` to a value that holds a reference only its fields that hold none are changed
+count: accepted

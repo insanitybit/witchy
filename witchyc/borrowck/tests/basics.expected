@@ -1,0 +1,13 @@
+shared_then_write: accepted
+write_while_shared: refused: cannot assign to `x` because it is borrowed: `x` is borrowed (line 17) and the loan is held by `r`, which is used later
+two_mut: refused: cannot borrow `x` as mutable, or write it, because it is also borrowed as mutable: `x` is borrowed (line 26) and the loan is held by `r`, which is used later
+disjoint_fields: accepted
+whole_and_field: refused: cannot use `p` because it was mutably borrowed: `p.a` is borrowed (line 46) and the loan is held by `ra`, which is used later
+reassign_holder: accepted
+use_after_move: refused: use of moved or uninitialized value `r`
+write_through_shared: refused: cannot assign to `*r`, which is behind a `&` reference
+loop_late_loan: accepted
+loop_reassigned_loan: accepted
+return_in_branch: accepted
+maybe_moved: refused: use of possibly moved or uninitialized value `r`
+loop_carried_loan: refused: cannot assign to `x` because it is borrowed: `x` is borrowed (line 134) and the loan is held by `r`, which is used later

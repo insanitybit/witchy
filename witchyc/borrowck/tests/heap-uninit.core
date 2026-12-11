@@ -1,0 +1,20 @@
+; Reading an uninitialized heap cell through a PointsTo token breaks the operation's
+; requires (a contract violation), not a reference rule.
+(fn take_uninit (params) (result int)
+  (locals (a alloc) (parts Parts) (raw raw) (whole atok) (range range) (cs CellSplit)
+          (lo range) (c pt) (hi range) (p (&mut q pt)) (v int)
+          (back range) (b alloc) (u int))
+  (body
+    (let a (call alloc 4))
+    (let parts (call into_parts (move a)))
+    (match parts
+      (Parts (raw whole range)
+        (let cs (call cell (move range) 2))
+        (match cs
+          (CellSplit (lo c hi)
+            (let p (&mut c))
+            (let v (call take (copy raw) (move p)))
+            (let back (call unsplit (move lo) (move c) (move hi)))
+            (let b (call from_parts (copy raw) (move whole) (move back)))
+            (let u (call free (move b)))))))
+    (return (copy v))))

@@ -1,0 +1,5 @@
+put: accepted
+put_other: refused: lifetime may not live long enough: the value written to `(*v).item` borrows a loan that the place does not already borrow; a value written through `&mut` must borrow only what is already there
+same_loan: accepted
+other_loan: refused: lifetime may not live long enough: an argument of `put` borrows a loan that the place passed as `&mut` does not already borrow; a value written through `&mut` must borrow only what is already there
+join_two: refused: lifetime may not live long enough: `r` points through `&mut` at places that borrow different loans on the paths that meet here; a value written through it could outlive what one of them borrows. Give each path its own binding.

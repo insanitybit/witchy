@@ -1,0 +1,7 @@
+split: accepted
+left_only: accepted
+left_then_write: refused: cannot assign to `x` because it is borrowed: `x` is borrowed (line 27) and the loan is held by `l`, which is used later
+wrong_side: refused: lifetime may not live long enough: this returns a value borrowed for '1 where the signature promises '0. Write `'1: '0`, or give the argument the lifetime '0
+right_side: accepted
+choose: accepted
+dangling: refused: cannot return value referencing local data: it borrows `x` (line 55), which this function owns

@@ -1,0 +1,61 @@
+; Invariance through `&mut` (LIFETIMES-DESIGN 4.2): a value written through `&mut` may
+; borrow only what the place already borrows.
+(struct Slot (lt a) (item (& a int)))
+
+(fn put (lt a b) (params (v (&mut b (Slot a))) (x (& a int))) (result int)
+  (body
+    (<- (. (* v) item) (copy x))
+    (return 0)))
+
+; The callee may not store a value of another lifetime.
+(fn put_other (lt a b c) (params (v (&mut b (Slot a))) (x (& c int))) (result int)
+  (body
+    (<- (. (* v) item) (copy x))
+    (return 0)))
+
+; The caller passes the reference the slot already holds: accepted.
+(fn same_loan (params) (result int)
+  (locals (a int) (ra (& l int)) (s (Slot m)) (rs (&mut n (Slot o))) (u int) (w int))
+  (body
+    (let a 1)
+    (let ra (& a))
+    (let s (con Slot (copy ra)))
+    (let rs (&mut s))
+    (let u (call put (move rs) (copy ra)))
+    (let w (copy (* (. s item))))
+    (return (copy w))))
+
+; Writing a borrow of `b` into a slot that borrows `a`: refused at the call.
+(fn other_loan (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o))) (u int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let rb (& b))
+    (let s (con Slot (copy ra)))
+    (let rs (&mut s))
+    (let u (call put (move rs) (copy rb)))
+    (return 0)))
+
+; Two `&mut` slots joined at an `if`. With a plain union at the join, `r` would claim
+; both slots' loans, the write would pass the subset rule, and `sa` would then hold a
+; borrow of `b` it does not record: `b` could be written while `sa.item` still reads it.
+; Refused at the join (a conservative reading of invariance; see README).
+(fn join_two (params (flag int)) (result int)
+  (locals (a int) (b int) (ra (& q int)) (rb0 (& t int)) (sa (Slot l)) (sb (Slot m))
+          (r (&mut n (Slot o))) (w int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let rb0 (& b))
+    (let sa (con Slot (copy ra)))
+    (let sb (con Slot (copy rb0)))
+    (if (copy flag)
+      (then (let r (&mut sa)))
+      (else (let r (&mut sb))))
+    (<- (. (* r) item) (copy rb0))
+    (let b 5)
+    (let w (copy (* (. sa item))))
+    (return (copy w))))

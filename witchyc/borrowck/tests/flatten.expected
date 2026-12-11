@@ -1,0 +1,3 @@
+two_items: accepted
+two_lent: refused: cannot borrow `it` as mutable, or write it, because it is also borrowed as mutable: `it` is borrowed (line 39) and the loan is held by `x`, which is used later
+flatten_first_two: accepted

@@ -1,0 +1,32 @@
+; A position behind `&mut` in a result must borrow exactly its own lifetime. `widen` returns
+; `x : &mut (Slot c)` as `&mut (Slot b)` using `c: b`. Accepted, a caller could write a borrow
+; of `b` through the result into `s`, whose set records only `a`, then overwrite `b` while
+; `s.item` still reads it (revoked). Rust refuses `widen` too: `&mut T` is invariant in `T`.
+; `keep` is the same function with one lifetime; the caller `attack` is then refused at the
+; call, because the argument for `'b` borrows `b`, which `s` does not already borrow.
+(struct Slot (lt a) (item (& a int)))
+
+(fn widen (lt r c b) (outlives (c b)) (params (x (&mut r (Slot c))) (y (& b int)))
+  (result (&mut r (Slot b)))
+  (body
+    (return (move x))))
+
+(fn keep (lt r b) (params (x (&mut r (Slot b))) (y (& b int))) (result (&mut r (Slot b)))
+  (body
+    (return (move x))))
+
+(fn attack (params) (result int)
+  (locals (a int) (b int) (ra (& l int)) (rb (& p int)) (s (Slot m)) (rs (&mut n (Slot o)))
+          (r (&mut q (Slot t))) (w int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (& a))
+    (let rb (& b))
+    (let s (con Slot (copy ra)))
+    (let rs (&mut s))
+    (let r (call keep (move rs) (copy rb)))
+    (<- (. (* r) item) (copy rb))
+    (let b 5)
+    (let w (copy (* (. s item))))
+    (return (copy w))))

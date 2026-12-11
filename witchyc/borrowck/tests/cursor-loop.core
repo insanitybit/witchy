@@ -1,0 +1,52 @@
+; The cursor (OWNERSHIP-DESIGN §4): `cur` is reassigned each iteration, strong update
+; drops the previous reborrow, and the fixpoint confirms the loop is stable.
+(struct Node (val int) (more int))
+(type Next (lt a) (Some (&mut a Node)) (None))
+
+; One step along the list: a real body, so the run can execute it. A node with `more`
+; above zero has a successor; the core has no heap list, so the successor is the node.
+(fn next_mut (lt a) (params (n (&mut a Node))) (result (Next a))
+  (locals (m int) (out (Next b)))
+  (body
+    (let m (copy (. (* n) more)))
+    (<- (. (* n) more) 0)
+    (if (copy m)
+      (then (let out (con Some (move n))) (return (move out)))
+      (else (let out (con None)) (return (move out))))))
+
+(fn last (lt a) (params (list (&mut a Node))) (result (&mut a Node))
+  (locals (cur (&mut b Node)) (t (&mut c Node)) (r (Next d)) (n (&mut e Node)))
+  (body
+    (let cur (move list))
+    (loop
+      (let t (&mut (* cur)))
+      (let r (call next_mut (move t)))
+      (match r
+        (Some (n) (let cur (move n)))
+        (None () (break))))
+    (return (move cur))))
+
+; Keeping a reborrow of the first node across the walk is refused.
+(fn last_keep_first (lt a) (params (list (&mut a Node))) (result int)
+  (locals (cur (&mut b Node)) (first (&mut f Node)) (t (&mut c Node)) (r (Next d)) (n (&mut e Node)))
+  (body
+    (let cur (move list))
+    (let first (&mut (* cur)))
+    (loop
+      (let t (&mut (* cur)))
+      (let r (call next_mut (move t)))
+      (match r
+        (Some (n) (let cur (move n)))
+        (None () (break))))
+    (<- (. (* first) val) 1)
+    (return 0)))
+
+(fn main (params) (result int)
+  (locals (node Node) (p (&mut a Node)) (q (&mut b Node)) (v int))
+  (body
+    (let node (con Node 1 3))
+    (let p (&mut node))
+    (let q (call last (move p)))
+    (<- (. (* q) val) 9)
+    (let v (copy (. node val)))
+    (return (copy v))))

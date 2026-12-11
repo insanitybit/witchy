@@ -829,6 +829,13 @@ pub(super) fn legacy_digests(parts: &[Part], base: &Path) -> Result<Vec<(String,
 
 /// Where each bundled file begins.
 pub(super) fn starts(parts: &[Part]) -> Vec<usize> { parts.iter().map(|part| part.start).collect() }
+/// Per file of the bundle, in module order: whether it is one of the compiler's own modules,
+/// by `import vec` or by its path in a checkout (`import "../library/wasm-vec.wy"`, as the
+/// fixtures do) with the shipped text.
+pub(super) fn standard_files(parts: &[Part]) -> Vec<bool> {
+    parts.iter().map(|part| standard(&part.path).is_some()
+        || STANDARD.iter().any(|(file, text)| part.path.file_name().is_some_and(|n| n == *file) && part.raw == *text)).collect()
+}
 /// Each file of the bundle by the path a policy names it with, in module order: where it is on
 /// disk (its canonical identity), relative to the working directory when under it, so
 /// `app/../deps/c.wy` is `deps/c.wy` (review: it took `app/`'s line) and a path through a symlink

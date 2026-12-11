@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Compare the compiler's loan verdicts with the Lean reference model's (OWNERSHIP-DESIGN §9).
+
+For every program given, `witchyc emit-core` writes each function of the program's own files in
+the core language of `borrowck/` with the compiler's verdict beside it, or says why the function
+is outside the model. The model's checker (`witchy-borrowck`) then checks the core, and each
+function lands in one category:
+
+  agree-accept, agree-refuse
+  compiler-accepts-model-refuses   the model is stricter here, or the compiler has a hole
+  compiler-refuses-model-accepts   the compiler is stricter here, or the model is too weak
+  outside: REASON                  emit-core left the function out (a fixed list of reasons)
+  not-checked                      the compiler stopped before the function's body
+  emit-error                       the model could not read what emit-core wrote: a bug
+
+Disagreements and emit errors fail the run unless the allowlist names them, each with its
+justification. An allowlist entry that no longer occurs among the programs run fails it too.
+
+  core-compare.py [--witchyc BIN] [--checker BIN] [--allow FILE] [--jobs N] [--list CATEGORY] PATH...
+
+A PATH is a `.wy` file or a directory searched for them. See borrowck/README.md.
+"""
+import argparse
+import collections
+import concurrent.futures
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WITCHYC_DIR = os.path.dirname(HERE)
+DISAGREE = ("compiler-accepts-model-refuses", "compiler-refuses-model-accepts", "emit-error")
+
+# Compiler refusals that are not about loans: a function refused for one of these is outside the
+# comparison (`outside: compiler refusal not about loans (KIND)`). Anything not matched here is
+# taken as a loan refusal, so a new kind of refusal shows up as a disagreement, not as agreement.
+NOT_LOANS = [
+    (r"scalar expression type mismatch|type mismatch|mismatched types|integer literal exceeds|truncating conversion|is not a brand|does not implement|does not exist|gives `[^`]*` as its `Item`|unknown name|unknown variant|expected .* found", "types"),
+    (r"is private to the module|is declared in a file this one does not import|this type or trait is private|in a file this one does not import|is offered only to the files of its own package", "visibility"),
+    (r"is `!Move`|`!Move`:|disposed of where its scope ends, in place", "values that never move"),
+    (r"sealed type|a type with an invariant|of a sealed type|inside a sealed type", "sealed types and invariants"),
+    (r"proofs, assertions and guards|loop invariants require|a function with a contract|contract speaks of memory|memory contract|`requires`|`ensures`", "proofs and contracts"),
+    (r"is not a type argument", "type arguments"),
+    (r"duplicate or shadowed local|duplicate match arm|function can fall through|a function is at most", "program form"),
+    (r"capability", "capabilities"),
+    (r"assignment requires a mutable root|declared with `let mut`|bound without `mut`", "mutability"),
+    (r"a value with no name owns something|makes a value with no name that owns something", "disposal of a value with no name"),
+    (r"implementation is not general enough|function value|function type", "function types"),
+    (r"this `Result` is dropped|`Cell<T>`|which is not copied", "use of a value's type"),
+    (r"still holds an owner when it goes out of scope", "owners left at a scope's end"),
+    (r"`\*` of what a call gives is read as a whole `let` value", "expression form"),
+]
+
+FUNCTION = re.compile(r"^;; function (\S+) (core|outside)=(\S+)(?: \((.*)\))? compiler=(\S+)(?: (.*))?$")
+VERDICT = re.compile(r"^(\S+): (accepted|refused: (.*))$")
+
+
+def programs(paths):
+    found = []
+    for path in paths:
+        if os.path.isdir(path):
+            for root, dirs, files in os.walk(path):
+                dirs.sort()
+                found.extend(os.path.join(root, f) for f in sorted(files) if f.endswith(".wy"))
+        else:
+            found.append(path)
+    return found
+
+
+def shown(path):
+    path = os.path.abspath(path)
+    if path.startswith(WITCHYC_DIR + os.sep):
+        return os.path.relpath(path, WITCHYC_DIR)
+    return path
+
+
+def compare(path, witchyc, checker):
+    """Each function of one program: (name, category, detail)."""
+    try:
+        emitted = subprocess.run([witchyc, "emit-core", path], capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return [("-", "outside: emit-core timed out", "")]
+    if emitted.returncode != 0:
+        return [("-", "outside: program not read", emitted.stderr.strip().splitlines()[0] if emitted.stderr.strip() else "")]
+    rows = []
+    cores = {}
+    for line in emitted.stdout.splitlines():
+        m = FUNCTION.match(line)
+        if not m:
+            continue
+        name, kind, what, why, compiler, message = m.groups()
+        if compiler in ("unchecked", "refused-before-bodies"):
+            rows.append((name, "not-checked", message or ""))
+        elif kind == "outside":
+            rows.append((name, "outside: " + what.replace("-", " "), why or ""))
+        else:
+            cores[what] = (name, compiler, message or "")
+    if not cores:
+        return rows
+    with tempfile.NamedTemporaryFile("w", suffix=".core", delete=False) as f:
+        f.write(emitted.stdout)
+        core_path = f.name
+    try:
+        checked = subprocess.run([checker, core_path], capture_output=True, text=True, timeout=300)
+    finally:
+        os.unlink(core_path)
+    verdicts = {}
+    for line in checked.stdout.splitlines():
+        m = VERDICT.match(line)
+        if m:
+            verdicts[m.group(1)] = (m.group(2) == "accepted", m.group(3) or "")
+    if checked.returncode != 0 or not verdicts:
+        error = (checked.stdout + checked.stderr).strip().splitlines()
+        for core, (name, _, _) in cores.items():
+            rows.append((name, "emit-error", error[0] if error else "no verdicts"))
+        return rows
+    for core, (name, compiler, message) in cores.items():
+        if core not in verdicts:
+            rows.append((name, "emit-error", "no verdict from the model"))
+            continue
+        model_accepts, reason = verdicts[core]
+        compiler_accepts = compiler == "accepted"
+        if compiler_accepts and model_accepts:
+            rows.append((name, "agree-accept", ""))
+        elif not compiler_accepts and not model_accepts:
+            rows.append((name, "agree-refuse", ""))
+        elif compiler_accepts:
+            rows.append((name, "compiler-accepts-model-refuses", reason))
+        else:
+            kind = next((k for pattern, k in NOT_LOANS if re.search(pattern, message)), None)
+            if kind:
+                rows.append((name, f"outside: compiler refusal not about loans ({kind})", message))
+            else:
+                rows.append((name, "compiler-refuses-model-accepts", message))
+    return rows
+
+
+def read_allowlist(path):
+    """`PROGRAM FUNCTION CATEGORY  # why`, one per line; `#` starts a comment."""
+    allowed = {}
+    if not path:
+        return allowed
+    with open(path) as f:
+        for number, line in enumerate(f, 1):
+            entry, _, why = line.partition("#")
+            fields = entry.split()
+            if not fields:
+                continue
+            if len(fields) != 3 or fields[2] not in DISAGREE or not why.strip():
+                sys.exit(f"{path}:{number}: expected `PROGRAM FUNCTION CATEGORY  # why` with CATEGORY one of {', '.join(DISAGREE)}")
+            allowed[(fields[0], fields[1])] = (fields[2], why.strip())
+    return allowed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("paths", nargs="+")
+    parser.add_argument("--witchyc", default=os.path.join(WITCHYC_DIR, "target", "release", "witchyc"))
+    parser.add_argument("--checker", default=os.path.join(WITCHYC_DIR, "borrowck", ".lake", "build", "bin", "witchy-borrowck"))
+    parser.add_argument("--allow", help="allowlist of justified disagreements")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    parser.add_argument("--list", action="append", default=[], help="print every function of this category (or a prefix of one, e.g. `outside`)")
+    args = parser.parse_args()
+    allowed = read_allowlist(args.allow)
+    files = programs(args.paths)
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for path, rows in zip(files, pool.map(lambda p: compare(p, args.witchyc, args.checker), files)):
+            results[shown(path)] = rows
+    counts = collections.Counter()
+    failures = []
+    seen = set()
+    for program, rows in results.items():
+        for name, category, detail in rows:
+            counts[category] += 1
+            if category in DISAGREE:
+                key = (program, name)
+                seen.add(key)
+                if allowed.get(key, (None,))[0] != category:
+                    failures.append(f"{program} {name} {category}: {detail}")
+            if any(category.startswith(c) for c in args.list):
+                print(f"{program} {name} {category}: {detail}")
+    stale = [f"{p} {n} {c}: listed in the allowlist, not found" for (p, n), (c, _) in allowed.items() if p in results and (p, n) not in seen]
+    total = sum(counts.values())
+    inside = sum(v for k, v in counts.items() if not k.startswith("outside") and k != "not-checked")
+    print(f"{len(files)} programs, {total} functions: {inside} inside the model ({100.0 * inside / max(total, 1):.1f}%)")
+    for category in ("agree-accept", "agree-refuse", "compiler-accepts-model-refuses", "compiler-refuses-model-accepts", "emit-error", "not-checked"):
+        print(f"  {category}: {counts[category]}")
+    for category, n in sorted(((k, v) for k, v in counts.items() if k.startswith("outside")), key=lambda kv: -kv[1]):
+        print(f"  {category}: {n}")
+    allowed_here = sum(1 for key in seen if key in allowed)
+    if allowed_here:
+        print(f"  allowed disagreements: {allowed_here}")
+    for line in failures + stale:
+        print("FAIL: " + line)
+    return 1 if failures or stale else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
