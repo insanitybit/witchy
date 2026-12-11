@@ -460,6 +460,13 @@ def HeapInv (m : Mem) : Prop :=
     ∃ t tr, cellAt m rp.addr = some (.lf (.tok t)) ∧ Live m.toks t tr ∧ tr.kind = .pt ∧
       rd.addr = { aid := tr.aid, idx := tr.lo, fld := none } ∧ ∃ n, cellAt m rd.addr = some (.lf (.int n))
 
+/-- The meanings of the lifetime parameters respect the outlives bounds: a lifetime that
+outlives `'a` stands for no more than `'a` does. -/
+def ExtOutl (ext : Ext) (sig : Sig) : Prop :=
+  ∀ a, a < sig.nlts → ∀ i ∈ upClosure sig a,
+    (∀ k addr pt, ext.wit i k addr pt → ext.wit a k addr pt) ∧
+    (∀ rp rd pos, ext.pin i rp rd pos → ext.pin a rp rd pos)
+
 /-- The invariant of a running frame with the suspended frames `stk` below it. -/
 structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : AState)
     (fr : Frame) (m : Mem) : Prop extends FInv env ext L st fr m where
@@ -473,6 +480,7 @@ structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : A
   hinv : HeapInv m
   w : InvW (⟨env, ext, L, st, fr⟩ :: stk) m
   b : InvB (⟨env, ext, L, st, fr⟩ :: stk) m
+  outl : ExtOutl ext env.fn.sig
 
 /-! The abstract order: a weaker state promises less. -/
 

@@ -354,7 +354,7 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
         rcases hI.tok.heap.cell (h ▸ hK) (h ▸ hlv hK) (cellAt_con_fld hw) hw with h1 | ⟨_, h1⟩ <;> cases h1
     · exact Or.inl (by simp [cellAt, ha _ h])
   refine Inv.mk ?_ ?_ hI.las hI.ground hI.sground hI.adts htok
-    (hI.refs.congrS hlo hpos) hhi hw hb
+    (hI.refs.congrS hlo hpos) hhi hw hb hI.outl
   · by_cases h : aid ∈ fr.la
     · exact htop h
     · exact hI.toFInv.untouched (hun _ h) hlo hA hL htk hposM hfresh

@@ -82,7 +82,9 @@ state (yes, no, maybe).
    state is stable, at most eight times.
 6. **Returns.** A returned value may carry the function's own loans only where they were
    taken through a reference a local held. Its symbolic loans must be ones the result's
-   lifetime allows under the `outlives` bounds.
+   lifetime allows under the `outlives` bounds. At a position behind `&mut` with lifetime
+   `'a` they must be `'a`, or a lifetime equal to it (`'a: 'b` and `'b: 'a`), and nothing
+   else (`retInvOK`).
 7. **Tokens.** A token type is linear. It is never copied, never overwritten while held,
    and consumed before every return. Moving it or lending it follows the rules above, so
    a token cannot be consumed while a reference it lent is live.
@@ -121,20 +123,27 @@ compiler, Lean proves those clauses, so they are outside the checker's job.
 
 ```lean
 theorem soundness (P : Program) (hfrag : inFragment P = true)
-    (hcheck : ∀ f ∈ P.fns, checkFn P f = .ok ()) :
+    (hcheck : checkProgram P = .ok ()) :
     ∀ fuel f fd stk ext m vs, P.fns[f]? = some fd → CallPre P fd stk ext m vs →
       ∀ b, callFn P fuel f m vs ≠ .bad b
 
 theorem soundness_run (P : Program) (hfrag : inFragment P = true)
-    (hcheck : ∀ f ∈ P.fns, checkFn P f = .ok ())
+    (hcheck : checkProgram P = .ok ())
     (main : Nat) (f : FnDecl) (hmain : P.fns[main]? = some f)
     (hparams : ∀ t ∈ f.sig.params, t = tInt) :
     ∀ fuel args b, Sem.runFn P fuel main args ≠ .bad b
 ```
 
+`checkProgram` is the checker's verdict on the whole program: the records the token operations
+build are the first three declarations, and every function passes `checkFn`, which checks
+well-formedness (`fnWF`) before the forward pass. `inFragment` is the one condition left
+outside the checker (below).
+
 `CallPre` (`Borrowck/Proof/Call.lean`) is a well-formed start for a call: a stack of
 suspended frames, each keeping the invariant of its own locals, with disjoint storage; a
-meaning for each lifetime parameter (`ext`), which must be places of those frames; and
+meaning for each lifetime parameter (`ext`), which must be places of those frames and
+respect the outlives bounds (`ExtOutl`: a lifetime that outlives `'a` stands for no more
+than `'a` does; a call's `calleeExt` does by `instOK`); and
 arguments of the parameter types, whose references are witnessed by those meanings; a
 token table that agrees with the frames' storage; and arguments whose tokens no frame
 holds. An empty stack and number arguments are such a start, which gives
@@ -277,22 +286,47 @@ write through a `&mut` keep every holder's view:
   (`Unpinned.outer`). `CallPost` and a return hand back the suspended frames' `InvB` and the
   result's `ValB` (`ret_B`, `call_post`).
 
-**The proven fragment** (`inFragment`, a computable test):
+**Well-formedness the checker checks** (`fnWF`, `checkProgram`). A lowering always produces
+these, except the last two, which the Witchy compiler refuses at the declaration:
+
+- Every lifetime a type mentions is a variable of its declaration, and every record it names
+  is declared (`tyWF`); every outlives bound names lifetime parameters (`sigWF`); the
+  parameters are the first locals, with the signature's types (`paramsOK`); every local a
+  statement names exists and no two borrows share a site (`stmtOK`, `fnWF`); the first three
+  declarations are the records the token operations build (`builtinAdtsOK`).
+- A place copied through a reference holds only references to places that hold no reference
+  (`flatOK`): (A) types what a holder's reference points at one level deep, so the copied
+  references' own targets are typed by their owners. The checker refuses the copy. The
+  compiler refuses every record that could hold such a place: a record field never holds a
+  reference to a value that holds a reference (W0403, `a reference points at a storable
+  value, not at a value that holds a reference: a record field cannot hold a reference to a
+  view`, for `Slot1<&Holder>` and for `type Outer<'a>: h: &'a Holder<'a>`).
+- A place behind a reference whose type holds a `&mut` is not written (`wrOK`). The checker
+  refuses the write. The compiler refuses more: through a `&mut` to a value that holds a
+  reference it changes only the fields that hold none (W0401, for `(*s).r = y` and
+  `*s = MH(y)` with `r: &'z mut U64`), and it refuses a `&mut` in a generic container at
+  all (W0403). A shared reference, or a record of numbers and shared references, written
+  through a `&mut` is accepted here and covered.
+
+`tests/well-formed.core` has one refusal of each of the last two.
+
+**The proven fragment** (`inFragment`, a computable test; `Borrowck/Proof/Fragment.lean`):
+
+- **Pointee kinds.** A reference in a signature or a local's type points at a number, at a
+  `PointsTo` token, or at a record or sum whose fields are numbers or references, with any
+  lifetime arguments (`ptOK`). A reference to an address, a `PointsToRange`, an
+  `AllocationToken` or an `Allocation`, or to a record holding one, is outside. The
+  compiler forms such references (`&Vec<U64>`), so this is not a checker refusal.
+
+Everything else is covered:
 
 - **Types.** Numbers, addresses, permission tokens, references, and records or sums of
-  these. A reference points at a number, at a `PointsTo` token, or at a record or sum
-  whose fields are numbers or references, with any lifetime arguments. A `&pt` or
-  `&mut pt` can be formed, but copying a token out or writing one through a reference is
-  refused by the checker (`isCopy`, `hasTok`). Records may have several lifetime
-  parameters.
+  these. A `&pt` or `&mut pt` can be formed, but copying a token out or writing one through
+  a reference is refused by the checker (`isCopy`, `hasTok`). Records may have several
+  lifetime parameters.
 - **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
   call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
-  `continue`; `return`; `end`. A place copied through a reference holds only references to
-  places that hold no reference (`flatOK`): (A) types what a holder's reference points at
-  one level deep, so the copied references' own targets are typed by their owners. A place
-  behind a reference whose type holds a
-  `&mut` is not written (`wrOK`); a shared reference, or a record of numbers and shared
-  references, is written through a `&mut`. Borrowing such a place, or a record holding
+  `continue`; `return`; `end`. Borrowing a place behind a reference, or a record holding
   references through a reference, is covered.
 - **Calls** reach functions with bodies (recursion included), functions known only by
   their signature, and every token operation: `alloc`, `free`, `into_parts`,
@@ -303,8 +337,6 @@ write through a `&mut` keep every holder's view:
 - **Borrows** name a place of a local or a place behind a reference a local holds (a
   reborrow, `&*r` or `&mut *r.f`).
 - **The started function** takes any parameter types of the fragment, given `CallPre`.
-- **Signatures.** The parameter and result types are of these kinds, and every outlives
-  bound names a lifetime parameter (`sigOK`).
 
 Covered: calls and recursion, lifetime instantiation at covariant positions, the return
 check across frames, `'a: 'b`, references passed down several frames and written through
@@ -316,19 +348,12 @@ through locals, records, matches, calls and returns into and out of the token
 operations, including references to heap cells from `borrow` and `borrow_mut`, read and
 written through, and `init` and `take` through a `&mut pt`.
 
-**Not covered yet:**
+**Not covered yet:** references to the pointee kinds above. Covering `&Vec<U64>` needs
+`PtVal` and the witnesses (`Wit` carries `ptOK`) to type addresses and the whole-allocation
+tokens behind a reference.
 
-- **Reading, through a reference, a reference to a place that holds references.**
-  `copy (. (* r) f)` with `f` a reference to a record holding references is outside the
-  fragment (`flatOK`). Covering it needs (A) at every depth, which for recursive records
-  needs reachability through targets.
-- **Writing a `&mut` through a `&mut`.** `(<- (. (* r) f) (move y))` with `f` a `&mut` is
-  outside the fragment (`wrOK`). The stored loan gains a holder inside another frame's
-  local, which the pins of every chain through it must then name.
-
-All 66 of the corpus's function bodies are in the fragment. `reach_self` and
-`reach_self_shared` (`self-borrow.core`) read a `&int` through a reference, which (A)
-covers.
+All the corpus's programs are in the fragment. `reach_self` and `reach_self_shared`
+(`self-borrow.core`) read a `&int` through a reference, which (A) covers.
 
 ## Corpus
 
@@ -348,6 +373,8 @@ a bad state. For refused functions, the runs show the bad state that the refusal
 | `tokens.core` | Token round trips at capacity zero and four; double restore at capacity zero (refused); release with a cell missing; consuming a token while its reference is live; copy, overwrite, leak |
 | `self-reference.core` | A record holding a loan through its own reference, returned (refused) |
 | `return-widen.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'c: 'b` (refused); the same caller refused at the call with one lifetime |
+| `mutual.core` | Returning `&mut Slot<'c>` as `&mut Slot<'b>` with `'b: 'c` and `'c: 'b` (accepted), used and written through; a write of another loan through the result (refused) |
+| `well-formed.core` | A copy through a reference of a reference to a record holding references, and a `&mut` written through a `&mut` (refused, as the compiler does) |
 | `moves.core`, `heap-uninit.core`, `match-bind.core`, `write-operand.core`, `self-borrow.core` | The slips the proof found (below) |
 | `basics.core` | Liveness, disjoint fields, strong update, moves, loops with a loan carried across the back edge |
 
@@ -439,7 +466,11 @@ the result, overwrites `b` and reads `*s.item`: revoked, since `s`'s set records
 Rust refuses `widen` (`&mut T` is invariant in `T`). The fix: at an invariant result
 position with lifetime `'a`, the returned set must contain `'a` and nothing else of the
 caller's (loans taken through a reference a local held stay allowed). The same caller is
-refused at the call when the signature has only `'b` (`return-widen.core`).
+refused at the call when the signature has only `'b` (`return-widen.core`). A lifetime
+equal to `'a` (each outlives the other) is `'a`: `mutual` (`mutual.core`) returns
+`&mut (Slot c)` as `&mut (Slot b)` with `b: c` and `c: b`, which Rust and the Witchy
+compiler accept, and the checker now accepts it too. The proof reads the outlives bounds in
+the meanings of the lifetime parameters (`ExtOutl`), which `instOK` gives every call.
 
 ```
 (fn widen (lt r c b) (outlives (c b)) (params (x (&mut r (Slot c))) (y (& b int)))

@@ -5695,3 +5695,54 @@ behind a reference was typed only by its owner. `reach_self` and `reach_self_sha
   and no verdict changed. `CallPre` gains the suspended frames' `InvB` and each argument's
   `ValB` (`b`, `vb`); `soundness_run` discharges them for number arguments. The remaining
   fragment conditions are `flatOK` for deep copies and `wrOK`.
+
+## The loan checker's proof assumes only the checker's verdict and the pointee kinds (2026-12-11)
+
+The soundness theorem of the loan checker's model (`witchyc/borrowck`) took a fragment
+condition (`inFragment`) beside the checker's verdict. Most of it was well-formedness a
+lowering always produces; two parts (`flatOK`, `wrOK`) were shapes outside the proof.
+
+- **Decision:** the checker checks well-formedness before the forward pass (`fnWF`,
+  `checkProgram`): declared records, lifetime variables of the declaration, outlives bounds
+  on parameters, parameters as the first locals, existing locals, distinct borrow sites, and
+  the token operations' records first. It refuses a copy through a reference of a place
+  holding a reference to a value that holds a reference (`flatOK`), and a write through a
+  reference of a place whose type holds a `&mut` (`wrOK`). The theorem's hypothesis is
+  `checkProgram P = .ok ()` and `inFragment P`, which now only restricts pointee kinds: a
+  reference points at a number, a `PointsTo`, or a record or sum of numbers and references.
+- **Evidence for the two refusals:** the Witchy compiler refuses every program that has
+  them. A copy that breaks `flatOK` needs a record field holding a reference to a value
+  that holds a reference; `witchyc` refuses `Slot1<&'b Holder<'b>>` and
+  `type Outer<'a>: h: &'a Holder<'a>` with W0403 (`a reference points at a storable value,
+  not at a value that holds a reference: a record field cannot hold a reference to a
+  view`). A write that breaks `wrOK` writes a value holding a `&mut` through a reference to
+  a value that holds it; `witchyc` refuses `(*s).r = y` and `*s = MH(y)` with
+  `type MH<'z>: r: &'z mut U64` (W0401, `through a \`&mut\` to a value that holds a
+  reference, only its fields that hold none are changed`), and a `&mut` in a generic
+  container with W0403. Rust accepts both shapes; the compiler is stricter, so the model
+  follows it.
+- **Rejected:** proving `flatOK` and `wrOK` away. (A) at every depth needs reachability
+  through targets for recursive records, and a `&mut` stored through a `&mut` gains a holder
+  in another frame's local; neither is needed for a program the compiler accepts.
+  Refusing the pointee kinds outside `ptOK` was rejected too: the compiler forms
+  `&Vec<U64>`, so that stays a fragment condition until the proof types addresses and
+  whole-allocation tokens behind references.
+- **Corpus:** no verdict changed; `tests/well-formed.core` adds one refusal of each.
+
+## Equal lifetimes at invariant result positions in the loan checker (2026-12-11)
+
+The return rule required a position behind `&mut` in the result with lifetime `'a` to
+borrow exactly `'a`. `mutual` returns `&'r mut Slot1<&'c U64>` as `&'r mut Slot1<&'b U64>`
+with `'b: 'c` and `'c: 'b`; Rust and `witchyc` accept it, the model refused it.
+
+- **Decision:** at such a position the returned set may hold, instead of `'a`, any lifetime
+  equal to it (each outlives the other, by `upClosure`), and nothing else of the caller's
+  (`sameLt`, `retInvOK`). The proof gives the meanings of the lifetime parameters the
+  outlives bounds (`ExtOutl`, in `CallPre` and the running invariant): a call's meanings
+  satisfy them because `instOK` puts every outliving lifetime's set inside the outlived
+  one's (`inst_sub_inst`). Equal lifetimes then have equal meanings, so the returned
+  `&mut` leaves witness exactly the result lifetime's own loan (`ret_W`, `ret_B`).
+- **Evidence:** `mutual.core` (accepted, with a caller that writes through the result and
+  one that writes another loan through it, refused at the write); `witchyc` builds and runs
+  the Witchy translation. `one_way`, with only `'c: 'b`, stays refused, as `widen` in
+  `return-widen.core`.

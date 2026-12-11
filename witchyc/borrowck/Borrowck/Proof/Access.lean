@@ -921,6 +921,7 @@ theorem Inv.access {stk L st m m' live} (hI : Inv env ext stk L st fr m) (hl : â
   w := hI.w.step (FramesLE.cons_live hl) (ActLE.of_deact hd) fun _ _ _ _ _ _ => by simp [cellAt, ha]
   b := hI.b.step (FramesLE.cons_live hl) (ActLE.of_deact hd) (fun _ _ _ => by rw [chainOf_deact hd])
     fun _ _ _ _ _ _ => by simp [cellAt, ha]
+  outl := hI.outl
 
 /-! The revocations. -/
 

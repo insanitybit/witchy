@@ -3,8 +3,9 @@ import Borrowck.Proof.Init
 /-!
 # Soundness of the borrow checker
 
-For a program in the fragment (`inFragment`, see `Borrowck/Proof/Fragment.lean`) whose
-functions all pass `checkFn`, a call never reaches a bad state (a use of freed storage, a read
+For a program that passes the checker (`checkProgram`: well-formedness and every function's
+`checkFn`) and whose references point at pointees of the kinds the proof covers (`inFragment`,
+see `Borrowck/Proof/Fragment.lean`), a call never reaches a bad state (a use of freed storage, a read
 of uninitialized storage, a use of a revoked reference, a write through a shared one, a use
 of a dead token, or a double free) when it starts from a well-formed state: the suspended
 frames below it keep their invariants, its arguments have the parameter types, each
@@ -19,7 +20,7 @@ namespace Borrowck.Proof
 open Sem
 
 theorem soundness (P : Program) (hfrag : inFragment P = true)
-    (hcheck : ∀ f ∈ P.fns, checkFn P f = .ok ()) :
+    (hcheck : checkProgram P = .ok ()) :
     ∀ fuel f fd stk ext m vs, P.fns[f]? = some fd → CallPre P fd stk ext m vs →
       ∀ b, callFn P fuel f m vs ≠ .bad b :=
   fun fuel f fd stk ext m vs hfd hpre =>
@@ -27,7 +28,7 @@ theorem soundness (P : Program) (hfrag : inFragment P = true)
 
 /-- Running a function whose parameters are numbers, from empty memory. -/
 theorem soundness_run (P : Program) (hfrag : inFragment P = true)
-    (hcheck : ∀ f ∈ P.fns, checkFn P f = .ok ())
+    (hcheck : checkProgram P = .ok ())
     (main : Nat) (f : FnDecl) (hmain : P.fns[main]? = some f)
     (hparams : ∀ t ∈ f.sig.params, t = tInt) :
     ∀ fuel args b, Sem.runFn P fuel main args ≠ .bad b := by
@@ -35,7 +36,7 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
   unfold runFn
   by_cases hlen : args.length = f.sig.params.length
   · refine soundness P hfrag hcheck fuel main f [] ⟨fun _ _ _ _ => False, fun _ _ _ _ => False⟩ {} _ hmain
-      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
+      ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
     · simp
     · exact ⟨fun _ _ => rfl, fun _ _ => rfl, { wf := fun _ _ h => (by cases h), tree := fun _ _ _ _ _ h => (by cases h), heap := fun _ _ h => (by cases h) }⟩
     · simp [keepLa]
@@ -75,6 +76,7 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
     · intro p hp
       rw [mutLoans, List.mem_filter] at hp; simp only [List.mem_flatMap, List.mem_map] at hp
       obtain ⟨⟨_, ⟨n, -, rfl⟩, hp⟩, -⟩ := hp; simp [Val.loans] at hp
+    · exact fun _ _ _ _ => ⟨fun _ _ _ h => h.elim, fun _ _ _ h => h.elim⟩
   · cases fuel with
     | zero => rw [callFn]; simp
     | succ n =>

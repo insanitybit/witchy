@@ -463,15 +463,25 @@ def retLoanOK (env : Env) (sig : Sig) (rl : Lt) : Loan → Bool
     | .v a => (upClosure sig a).contains i
     | .static => false
 
+/-- `'a` and `'j` outlive each other, so they are the same lifetime. -/
+def sameLt (sig : Sig) (a j : Nat) : Bool :=
+  decide (j < sig.nlts) && (upClosure sig a).contains j && (upClosure sig j).contains a
+
+/-- A loan of the caller's for a lifetime equal to `'a`. -/
+def sameSym (sig : Sig) (a : Nat) : Loan → Bool
+  | .sym j => sameLt sig a j
+  | .site _ => false
+
 /-- At a result position that is invariant (behind `&mut`) with lifetime `'a`, the returned
-set holds `'a` and nothing else of the caller's: a lifetime that merely outlives `'a` would let
-the caller write through the result a value borrowing only `'a` into a place that records the
-longer lifetime. Rust refuses this too (`&mut T` is invariant in `T`). -/
+set holds `'a`, or a lifetime equal to it (`'a: 'b` and `'b: 'a`), and nothing else of the
+caller's: a lifetime that merely outlives `'a` would let the caller write through the result a
+value borrowing only `'a` into a place that records the longer lifetime. Rust refuses this too
+(`&mut T` is invariant in `T`). -/
 def retInvOK (env : Env) (rty : Ty) (av : AV) (pairs : List (Lt × Lt)) : Bool :=
   (pairs.zip (rty.occ env.adts)).all fun ((rl, sl), (_, inv)) =>
     match rl, inv with
-    | .v a, true => (av.set sl).contains (.sym a) &&
-        (av.set sl).all fun l => l == .sym a || isHolderSite env l
+    | .v a, true => (av.set sl).any (sameSym env.fn.sig a) &&
+        (av.set sl).all fun l => sameSym env.fn.sig a l || isHolderSite env l
     | _, _ => true
 
 /-- Check a return. The returned operand's own locals count as live while it is moved:
@@ -763,8 +773,161 @@ def initialState (f : FnDecl) : AState :=
 def mkEnv (p : Program) (f : FnDecl) (body : Stmt) : Env :=
   { adts := p.adts, fns := p.fns, fn := f, sites := collectSites body }
 
-/-- Check one function. -/
-def checkFn (p : Program) (f : FnDecl) : Except String Unit := do
+/-! Well-formedness: what a lowering always produces, and the two shapes the Witchy compiler
+refuses at the declaration (W0401, W0403), checked before the forward pass. -/
+
+def ltOK (ns : Nat) : Lt → Bool
+  | .v i => decide (i < ns)
+  | .static => true
+
+/-- Every lifetime a leaf mentions is one of the `ns` variables of its declaration. -/
+def leafWF (ns : Nat) (t : Leaf) : Bool := t.lts.all (ltOK ns)
+
+/-- A declared record or sum whose fields mention only its parameters. -/
+def adtWF (adts : List AdtDecl) (a : Nat) : Bool :=
+  match adts[a]? with
+  | some d => d.variants.all fun v => v.fields.all (leafWF d.nparams)
+  | none => false
+
+/-- Every lifetime a type mentions is one of the `ns` variables of its declaration, and a record
+or sum it names is declared. -/
+def tyWF (adts : List AdtDecl) (ns : Nat) : Ty → Bool
+  | .leaf t => leafWF ns t
+  | .adt a as => as.all (ltOK ns) && adtWF adts a
+
+/-- A type holds a reference. -/
+def Ty.hasRef (adts : List AdtDecl) : Ty → Bool
+  | .leaf t => t.isRef
+  | .adt a _ => (adtFields adts a).any Leaf.isRef
+
+/-- A reference leaf whose pointee holds no reference. -/
+def Leaf.flatRef (adts : List AdtDecl) : Leaf → Bool
+  | .base _ => true
+  | .ref _ _ p => !p.toTy.hasRef adts
+
+/-- Every reference a value of this type holds points at a place holding no reference. -/
+def Ty.refsFlat (adts : List AdtDecl) : Ty → Bool
+  | .leaf t => t.flatRef adts
+  | .adt a _ => (adtFields adts a).all (Leaf.flatRef adts)
+
+/-- A place copied through a reference holds only references to places holding no reference.
+The Witchy compiler refuses the record that would break this: a record field never holds a
+reference to a value that holds a reference (W0403). -/
+def flatOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
+  !p.deref ||
+    match placeInfo adts locals p with
+    | some pi => pi.ty.refsFlat adts
+    | none => false
+
+/-- A place written through a reference holds no `&mut`: what is written there is copied, or
+holds no reference at all. The Witchy compiler refuses more: through a `&mut` to a value that
+holds a reference it changes only the fields that hold none (W0401). -/
+def wrOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
+  !p.deref ||
+    match placeInfo adts locals p with
+    | some pi => pi.ty.isCopy adts || !pi.ty.hasRef adts
+    | none => false
+
+def opOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Operand → Bool
+  | .copy p => decide (p.root < N) && flatOK adts locals p
+  | .move x => decide (x < N)
+  | .const _ => true
+
+def rvOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Rv → Bool
+  | .use o => opOK adts locals N o
+  | .borrow _ _ p => decide (p.root < N)
+  | .con _ os => os.all (opOK adts locals N)
+  | .call _ os => os.all (opOK adts locals N)
+
+mutual
+/-- Every local a statement names exists, every copy through a reference is `flatOK` and every
+write through a reference is `wrOK`. -/
+def stmtOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Stmt → Bool
+  | .skip => true
+  | .seq a b => stmtOK adts locals N a && stmtOK adts locals N b
+  | .assign x rv => decide (x < N) && rvOK adts locals N rv
+  | .write p o => decide (p.root < N) && wrOK adts locals p && opOK adts locals N o
+  | .ite c a b => opOK adts locals N c && stmtOK adts locals N a && stmtOK adts locals N b
+  | .mtch x arms => decide (x < N) && armsOK adts locals N arms
+  | .loop b => stmtOK adts locals N b
+  | .brk => true
+  | .cont => true
+  | .ret o => opOK adts locals N o
+  | .kill x => decide (x < N)
+def armsOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Arms → Bool
+  | .nil => true
+  | .cons bs s r => bs.all (fun b => decide (b < N)) && stmtOK adts locals N s && armsOK adts locals N r
+end
+
+def flatMsg (env : Env) (p : Place) : String :=
+  s!"cannot copy `{showPlace env p}` through a reference: it holds a reference to a value that \
+    holds a reference, and a record field cannot hold a reference to a view"
+
+def wrMsg (env : Env) (p : Place) : String :=
+  s!"cannot write `{showPlace env p}` through a reference: it holds a `&mut`, and through a \
+    `&mut` to a value that holds a reference only its fields that hold none are changed"
+
+def opErr (env : Env) (N : Nat) : Operand → Option String
+  | .copy p => if p.root < N then
+      (if flatOK env.adts env.locals p then none else some (flatMsg env p))
+    else some "use of an unknown local"
+  | .move x => if x < N then none else some "use of an unknown local"
+  | .const _ => none
+
+def opsErr (env : Env) (N : Nat) (os : List Operand) : Option String :=
+  os.findSome? (opErr env N)
+
+mutual
+/-- The first reason a statement fails `stmtOK`, for the message. -/
+def stmtErr (env : Env) (N : Nat) : Stmt → Option String
+  | .seq a b => stmtErr env N a <|> stmtErr env N b
+  | .assign _ (.use o) => opErr env N o
+  | .assign _ (.con _ os) => opsErr env N os
+  | .assign _ (.call _ os) => opsErr env N os
+  | .write p o => if wrOK env.adts env.locals p then opErr env N o else some (wrMsg env p)
+  | .ite c a b => opErr env N c <|> stmtErr env N a <|> stmtErr env N b
+  | .mtch _ arms => armsErr env N arms
+  | .loop b => stmtErr env N b
+  | .ret o => opErr env N o
+  | _ => none
+def armsErr (env : Env) (N : Nat) : Arms → Option String
+  | .nil => none
+  | .cons _ s r => stmtErr env N s <|> armsErr env N r
+end
+
+/-- The signature's types are well formed, and every lifetime an outlives bound names is one of
+its parameters. -/
+def sigWF (adts : List AdtDecl) (sig : Sig) : Bool :=
+  sig.params.all (tyWF adts sig.nlts) && tyWF adts sig.nlts sig.result &&
+  sig.outlives.all fun p => decide (p.1 < sig.nlts) && decide (p.2 < sig.nlts)
+
+/-- The parameters are the first locals, with the signature's types and a slot per
+lifetime parameter. -/
+def paramsOK (f : FnDecl) : Bool :=
+  (List.range f.sig.params.length).all fun i =>
+    match f.locals[i]?, f.sig.params[i]? with
+    | some loc, some t => loc.ty == t && loc.nslots == f.sig.nlts
+    | _, _ => false
+
+/-- A function is well formed. -/
+def fnWF (p : Program) (f : FnDecl) : Except String Unit :=
+  if !sigWF p.adts f.sig then throw "ill-formed signature: a type names an undeclared record or \
+    a lifetime that is not a parameter" else
+  match f.body with
+  | none => pure ()
+  | some body =>
+    if !(f.locals.all fun l => tyWF p.adts l.nslots l.ty) then
+      throw "ill-formed local: a type names an undeclared record or a lifetime it has no slot for"
+    else if !paramsOK f then
+      throw "ill-formed function: the parameters are not its first locals"
+    else if !decide ((collectSites body).map (·.1)).Nodup then
+      throw "ill-formed body: two borrows share a site"
+    else if !stmtOK p.adts f.locals f.locals.length body then
+      throw ((stmtErr (mkEnv p f body) f.locals.length body).getD "ill-formed body")
+    else pure ()
+
+/-- Check one function's body. -/
+def checkBody (p : Program) (f : FnDecl) : Except String Unit := do
   match f.body with
   | none => pure ()
   | some body =>
@@ -777,5 +940,31 @@ def checkFn (p : Program) (f : FnDecl) : Except String Unit := do
       if f.sig.result.erase != tInt then
         throw "missing return: the body can end without returning a value"
       checkReturn env st (.const 0)
+
+/-- Check one function. -/
+def checkFn (p : Program) (f : FnDecl) : Except String Unit := do
+  fnWF p f
+  checkBody p f
+
+def adtFieldsAre (adts : List AdtDecl) (a : Nat) (fs : List Leaf) : Bool :=
+  match adts[a]? with
+  | some d => d.variants.map (·.fields) == [fs]
+  | none => false
+
+/-- The records the token operations build are the first three declarations. -/
+def builtinAdtsOK (adts : List AdtDecl) : Bool :=
+  adtFieldsAre adts adtParts [.base .raw, .base .atok, .base .range] &&
+  adtFieldsAre adts adtHalves [.base .range, .base .range] &&
+  adtFieldsAre adts adtCellSplit [.base .range, .base .pt, .base .range]
+
+def checkFns (p : Program) : List FnDecl → Except String Unit
+  | [] => pure ()
+  | f :: fs => do checkFn p f; checkFns p fs
+
+/-- Check a program: the token operations' records, then every function. -/
+def checkProgram (p : Program) : Except String Unit :=
+  if !builtinAdtsOK p.adts then
+    throw "the first three declarations are not the records the token operations build"
+  else checkFns p p.fns
 
 end Borrowck

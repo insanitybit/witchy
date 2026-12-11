@@ -17,6 +17,9 @@ def checkFile (path : String) (run : Bool) : IO UInt32 := do
     IO.println s!"error: {e}"
     pure 2
   | .ok p =>
+    if !builtinAdtsOK p.adts then
+      IO.println "error: the first three declarations are not the records the token operations build"
+      return 2
     for (i, f) in enumL p.fns do
       if f.body.isSome then
         match checkFn p f with

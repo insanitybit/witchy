@@ -523,7 +523,7 @@ theorem Inv.tokStep {env ext stk L st fr} {m m' : Mem} (hI : Inv env ext stk L s
       List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, ha⟩))
     hI.las hI.ground hI.sground hI.adts ht (hI.refs.tokStep h) (hI.hinv.tokStep h hI.tok.heap hI.mem.loans)
     (hI.w.step (FramesLE.refl _) hact hc)
-    (hI.b.step (FramesLE.refl _) hact (fun l _ _ => chainOf_congr h.loans l) hc)
+    (hI.b.step (FramesLE.refl _) hact (fun l _ _ => chainOf_congr h.loans l) hc) hI.outl
 
 /-! The operations, one at a time. -/
 

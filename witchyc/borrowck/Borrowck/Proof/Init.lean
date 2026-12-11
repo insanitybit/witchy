@@ -25,12 +25,75 @@ theorem site_of_mem : ∀ {sites : List (Nat × SiteInfo)}, (sites.map (·.1)).N
       · exact absurd rfl hq
       · exact site_of_mem hnd.2 hp
 
-/-- A program in the fragment whose functions all pass the checker. -/
-def ProgOK (P : Program) : Prop := inFragment P = true ∧ ∀ f ∈ P.fns, checkFn P f = .ok ()
+theorem except_bind_ok {α} {x : Except String α} {g : α → Except String Unit}
+    (h : (x >>= g) = .ok ()) : ∃ a, x = .ok a ∧ g a = .ok () := by
+  cases x with
+  | error e => cases h
+  | ok a => exact ⟨a, rfl, h⟩
+
+theorem checkFns_ok {P : Program} : ∀ {fs : List FnDecl}, checkFns P fs = .ok () → ∀ f ∈ fs, checkFn P f = .ok ()
+  | [], _, f, hf => by cases hf
+  | g :: gs, h, f, hf => by
+    simp only [checkFns] at h
+    obtain ⟨⟨⟩, hg, hr⟩ := except_bind_ok h
+    rcases List.mem_cons.mp hf with rfl | hf
+    · exact hg
+    · exact checkFns_ok hr f hf
+
+theorem checkFn_split {P : Program} {fd : FnDecl} (h : checkFn P fd = .ok ()) :
+    fnWF P fd = .ok () ∧ checkBody P fd = .ok () := by
+  simp only [checkFn] at h
+  obtain ⟨⟨⟩, hw, hb⟩ := except_bind_ok h
+  exact ⟨hw, hb⟩
+
+theorem fnWF_ok {P : Program} {fd : FnDecl} (h : fnWF P fd = .ok ()) :
+    sigWF P.adts fd.sig = true ∧ ∀ body, fd.body = some body →
+      (fd.locals.all fun l => tyWF P.adts l.nslots l.ty) = true ∧ paramsOK fd = true ∧
+      ((collectSites body).map (·.1)).Nodup ∧ stmtOK P.adts fd.locals fd.locals.length body = true := by
+  simp only [fnWF] at h
+  split at h
+  · cases h
+  rename_i hs
+  refine ⟨by simpa using hs, fun body hb => ?_⟩
+  simp only [hb] at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  rename_i h1 h2 h3 h4
+  exact ⟨by simpa using h1, by simpa using h2, by simpa using h3, by simpa using h4⟩
+
+/-- A program in the fragment that passes the checker. -/
+def ProgOK (P : Program) : Prop := inFragment P = true ∧ checkProgram P = .ok ()
+
+theorem ProgOK.check {P : Program} (h : ProgOK P) : builtinAdtsOK P.adts = true ∧ ∀ f ∈ P.fns, checkFn P f = .ok () := by
+  have h2 := h.2
+  simp only [checkProgram] at h2
+  split at h2
+  · cases h2
+  rename_i hb
+  exact ⟨by simpa using hb, checkFns_ok h2⟩
 
 theorem ProgOK.fn {P : Program} (h : ProgOK P) {fd : FnDecl} (hf : fd ∈ P.fns) :
-    fnInFragment P.adts fd = true :=
-  List.all_eq_true.mp (Bool.and_eq_true _ _ ▸ h.1).2 fd hf
+    fnInFragment P.adts fd = true := by
+  obtain ⟨hsw, hbody⟩ := fnWF_ok (checkFn_split (h.check.2 fd hf)).1
+  have hk := List.all_eq_true.mp h.1 fd hf
+  simp only [Bool.and_eq_true] at hk
+  simp only [fnInFragment, Bool.and_eq_true]
+  refine ⟨sigOK_of hsw (by simp only [Bool.and_eq_true]; exact hk.1), ?_⟩
+  cases hb : fd.body with
+  | none => rfl
+  | some body =>
+    obtain ⟨hl, hp, hn, hs⟩ := hbody body hb
+    have hk2 := hk.2
+    simp only [hb, List.all_eq_true] at hk2
+    simp only [List.all_eq_true] at hl
+    simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq]
+    exact ⟨⟨⟨hs, fun l hl' => tyOK_of (hl l hl') (hk2 l hl')⟩, hn⟩, hp⟩
 
 theorem ProgOK.sigs {P : Program} (h : ProgOK P) : ∀ fd ∈ P.fns, sigOK P.adts fd.sig = true := by
   intro fd hf
@@ -44,7 +107,7 @@ theorem ProgOK.body {P : Program} (h : ProgOK P) {fd : FnDecl} (hf : fd ∈ P.fn
   have hfi := h.fn hf
   simp only [fnInFragment, hb, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hfi
   obtain ⟨hsig, ⟨⟨hstmt, htys⟩, hnd⟩, hpar⟩ := hfi
-  refine ⟨⟨?_, ?_, ⟨rfl, rfl⟩, h.sigs, (Bool.and_eq_true _ _ ▸ h.1).1⟩, ⟨hstmt, fun p hp => site_of_mem hnd hp⟩,
+  refine ⟨⟨?_, ?_, ⟨rfl, rfl⟩, h.sigs, h.check.1⟩, ⟨hstmt, fun p hp => site_of_mem hnd hp⟩,
     hpar⟩
   · intro x hx
     have hx' : x < fd.locals.length := hx
@@ -52,11 +115,12 @@ theorem ProgOK.body {P : Program} (h : ProgOK P) {fd : FnDecl} (hf : fd ∈ P.fn
     simpa [Borrowck.Env.local, mkEnv, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx'] using this
   · exact tyOK_lts (sigOK_result hsig)
 
-theorem checkFn_ok {P : Program} {fd : FnDecl} {body : Stmt} (h : checkFn P fd = .ok ())
+theorem checkFn_ok {P : Program} {fd : FnDecl} {body : Stmt} (h' : checkFn P fd = .ok ())
     (hb : fd.body = some body) :
     ∃ o, checkStmt (mkEnv P fd body) fd.locals.length body (initialState fd) [] [] [] = .ok o ∧
       ∀ st, o.fall = some st → fd.sig.result.erase = tInt := by
-  simp only [checkFn, hb] at h
+  have h := (checkFn_split h').2
+  simp only [checkBody, hb] at h
   exsimp at h
   obtain ⟨o, hc, h⟩ := h
   refine ⟨o, hc, fun st hst => ?_⟩
@@ -78,7 +142,7 @@ theorem call_step {P : Program} (hprog : ProgOK P) {n : Nat}
   | none => exact Safe.stuck
   | some body =>
     obtain ⟨hok, hgood, hpar⟩ := hprog.body hmem hb
-    obtain ⟨o, hc, hfall⟩ := checkFn_ok (hprog.2 fd hmem) hb
+    obtain ⟨o, hc, hfall⟩ := checkFn_ok (hprog.check.2 fd hmem) hb
     have hlen : (vs.length != fd.sig.params.length) = false := by simp [hpre.len]
     simp only [hlen, Bool.false_eq_true, ite_false]
     have hI0 := entry_inv (body := body) (f := f) hpre hpar (liveBefore fd.locals.length body [] [] [])
