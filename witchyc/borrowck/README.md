@@ -248,6 +248,35 @@ the caller's view, at any position. A returned value at `'a` may also borrow a l
 outlives `'a`; the caller's set for that lifetime is part of `'a`'s, because `upClosure` is
 transitive once every outlives bound names a lifetime parameter (`upClosure_trans`).
 
+Two more invariants type what lies behind a reference, so a copy through a reference and a
+write through a `&mut` keep every holder's view:
+
+- **(A) Targets** (`TgtOK`, part of `FInv`). Each active reference a live, initialized local
+  holds to a record or sum points at a cell holding a value of the pointee type, typed in the
+  holder's sets for the pointee's lifetimes. It is one level deep: a copy through a
+  reference reads the holder's (A) for the place it copies, and the copied value's own
+  references point at places with no references (`flatOK`), whose typing is the owner's
+  `PtVal`. A join only grows the holder's sets; a borrow of a local takes the local's
+  `held`; a reborrow of a whole pointee copies the parent's (A); a call carries each
+  argument's (A) into the callee's view (`CallPre.tgt`) and the result's back (`CallPost`).
+  No argument's or result's reference target holds a chain taken through an argument's
+  `&mut` loan (`CallPre.tedge`), so the call's freezing of those loans keeps it.
+- **(B) Ancestors** (`InvB`, the `b` field of `Inv`; `ValB` for a value in flight). For each
+  active `&mut` leaf to a record or sum that a live, initialized local of any frame holds,
+  and each live, initialized local holding an active `&mut` whose loan is a strict ancestor
+  on the leaf's chain: the ancestor's pointee is the same record or sum, and the
+  descendant's set at each pointee lifetime is witnessed by the ancestor's set at the same
+  position. A value written through the descendant is then typed for the ancestor's (A)
+  too (`WriteDeref`). Both sides are invariant slots, which `joinHolderOK` pins at joins. A
+  reborrow makes the new loan's chain the parent's chain under it, and copies the parent's
+  sets; a write through a `&mut` replaces a holder's value only with leaves of the old value
+  or of the value written. At a call, `CallPre` carries the suspended frames' `InvB` and each
+  argument's `ValB` at the callee's own loans (`b`, `vb`); two arguments never stand in the
+  relation (no argument's chain runs through another argument's `&mut` loan,
+  `Unpinned.self`), and neither do a suspended local and an argument below it
+  (`Unpinned.outer`). `CallPost` and a return hand back the suspended frames' `InvB` and the
+  result's `ValB` (`ret_B`, `call_post`).
+
 **The proven fragment** (`inFragment`, a computable test):
 
 - **Types.** Numbers, addresses, permission tokens, references, and records or sums of
@@ -258,9 +287,10 @@ transitive once every outlives bound names a lifetime parameter (`upClosure_tran
   parameters.
 - **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
   call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
-  `continue`; `return`; `end`. A place behind a reference whose type holds a reference is
-  not copied (`flatOK`): what lies behind a reference is typed only by its owner, so a copy
-  through a reference moves only numbers. A place behind a reference whose type holds a
+  `continue`; `return`; `end`. A place copied through a reference holds only references to
+  places that hold no reference (`flatOK`): (A) types what a holder's reference points at
+  one level deep, so the copied references' own targets are typed by their owners. A place
+  behind a reference whose type holds a
   `&mut` is not written (`wrOK`); a shared reference, or a record of numbers and shared
   references, is written through a `&mut`. Borrowing such a place, or a record holding
   references through a reference, is covered.
@@ -288,15 +318,17 @@ written through, and `init` and `take` through a `&mut pt`.
 
 **Not covered yet:**
 
-- **Reading a reference through a reference.** `copy (. (* r) f)` with `f` a reference is
-  outside the fragment (`flatOK`). Covering it needs the targets of a holder's references
-  typed deeply under the holder's sets.
+- **Reading, through a reference, a reference to a place that holds references.**
+  `copy (. (* r) f)` with `f` a reference to a record holding references is outside the
+  fragment (`flatOK`). Covering it needs (A) at every depth, which for recursive records
+  needs reachability through targets.
 - **Writing a `&mut` through a `&mut`.** `(<- (. (* r) f) (move y))` with `f` a `&mut` is
   outside the fragment (`wrOK`). The stored loan gains a holder inside another frame's
   local, which the pins of every chain through it must then name.
 
-64 of the corpus's 66 function bodies are in the fragment. The two left out read a reference
-through a reference (`reach_self` and `reach_self_shared` in `self-borrow.core`).
+All 66 of the corpus's function bodies are in the fragment. `reach_self` and
+`reach_self_shared` (`self-borrow.core`) read a `&int` through a reference, which (A)
+covers.
 
 ## Corpus
 

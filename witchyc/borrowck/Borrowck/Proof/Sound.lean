@@ -68,14 +68,19 @@ def noFrame : Frame := { fn := 0, la := [] }
 /-- What a return promises its caller: the suspended frames' invariants, and a value of the
 result type that borrows only what the parameters allowed, once the frame's storage is freed
 (so that no reborrow is pinned by a cell of the frame), and whose `&mut` leaves to the suspended
-frames' locals borrow, at each pointee lifetime, that lifetime's own loan. -/
+frames' locals borrow, at each pointee lifetime, that lifetime's own loan, and the same against
+the strict ancestors of their loans that the suspended frames hold. -/
 def RetPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (m : Mem) (v : Val) : Prop :=
   (∀ F ∈ stk, FInv F.env F.ext F.live F.st F.fr m) ∧ GMem m ∧ (allLa fr stk).Nodup ∧
     (∀ x (h : x < fr.la.length), fr.la[x] < m.nextA) ∧
     ValOK env fr ext (freeAll m fr.la) (retSets env.fn.sig) env.fn.sig.result v ∧
     TokInv (allLa fr stk) m ∧ Flight (allLa fr stk) m v.toks ∧ RefInv m ∧
     Unpinned env stk fr [] [] (freeAll m fr.la) [v] ∧ HeapInv m ∧ InvW stk m ∧
-    ValW stk m env noFrame ext (initSets env.fn.sig) env.fn.sig.result v
+    ValW stk m env noFrame ext (initSets env.fn.sig) env.fn.sig.result v ∧
+    InvB stk m ∧ ValB stk m env noFrame ext (initSets env.fn.sig) env.fn.sig.result v ∧
+    TgtOK env fr ext (freeAll m fr.la) (retSets env.fn.sig) env.fn.sig.result v ∧
+    ∀ p ∈ mutLoans (freeAll m fr.la) [v],
+      NoEdge (freeAll m fr.la) (TgtLoan env.adts (freeAll m fr.la) env.fn.sig.result v) p
 
 /-- What a statement's run promises: the invariant for the outcome's continuation. -/
 def SPost (env : Env) (ext : Ext) (stk : List SFrame) (o : Out) (after brk cnt : List Nat)

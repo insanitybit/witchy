@@ -102,17 +102,20 @@ theorem assign_call_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.
   simp only [evalRv, bind_assoc]
   refine Safe.bind (evalOperands_sound hI (fun y hy => hy)
     (fun o ho y hy => by simp only [mem_lunion, mem_opsUses]; exact Or.inr ⟨o, ho, hy⟩) hok he) ?_
-  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, hU, -, -, hvw⟩
+  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, hU, -, -, hvw, htg, hte, -, -, hvb, -⟩
   have hsig := hsigs fd (List.mem_of_getElem? hfd)
-  have hpre := call_pre hI1 henvP.1 hsig hl hcs hokc hvs hmv.2.1 hU hvw
+  have hpre := call_pre hI1 henvP.1 hsig hl hcs hokc hvs hmv.2.1 hU hvw hvb htg hte
   refine Safe.bind (hC i fd _ _ m1 vs hfd hpre) ?_
   rintro ⟨m3, v⟩ hpost
-  obtain ⟨hI3, hv, hfl, hun, hvw3⟩ := call_post hI1 henvP.1 hsig hl hcs hokc hpost
+  obtain ⟨hI3, hv, hfl, hun, hvw3, hvb3, htg3, hte3⟩ := call_post hI1 henvP.1 hsig hl hcs hokc hpost
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hv
   have hvw' := buildSlots_partW hb (List.mem_singleton_self _) (tyOK_lts (henv x hx))
     (fun _ _ _ _ _ hm hi => MutAt_slotInv hm hi) hvw3
+  have hvb' := buildSlots_partB hb (List.mem_singleton_self _) (tyOK_lts (henv x hx))
+    (fun _ _ _ _ _ hm hi => MutAt_slotInv hm hi) hvb3
   refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    hvw' hfl hun) ?_
+    hvw' hvb' hfl hun (buildSlots_tgt hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) htg3)
+    (buildSlots_tgtEdge hb (List.mem_singleton_self _) hte3)) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -165,7 +168,8 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
     obtain ⟨rd, hrd, -⟩ := hc p (mem_chainOf_self _ p)
     simp at hrd
   refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha (extra := []) rfl hv'
-    (ValW.of_none fun _ _ _ hm => hnone _ (MutAt_loans hm)) hfl (Unpinned.nil (mutLoans_nil hnol))) ?_
+    (ValW.of_none fun _ _ _ hm => hnone _ (MutAt_loans hm)) (ValB.of_none fun _ _ _ hm => hnone _ (MutAt_loans hm)) hfl (Unpinned.nil (mutLoans_nil hnol))
+    (TgtOK.of_nil (List.eq_nil_iff_forall_not_mem.mpr hnone)) (fun p hp => by simp [mutLoans_nil hnol] at hp)) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -282,6 +286,34 @@ theorem ValW.field {Fs : List SFrame} {m : Mem} {S : Lt → LSet} {a : Nat} {arg
       simp only [Val.lf.injEq] at hv
       exact ⟨tag, fs, d, vr, i, lt, p, hd, hvr, rfl, hf, rfl, by rw [List.getElem?_eq_getElem hi, hv]⟩
 
+theorem ValB.field {Fs : List SFrame} {m : Mem} {S : Lt → LSet} {a : Nat} {args : List Lt} {tag : Nat}
+    {fs : List LV} {d : AdtDecl} {vr : Variant} (hd : env.adts[a]? = some d) (hvr : d.variants[tag]? = some vr)
+    (h : ValB Fs m env fr ext S (.adt a args) (.con tag fs)) {i : Nat} (hi : i < fs.length) {f : Leaf}
+    (hf : vr.fields[i]? = some f) : ValB Fs m env fr ext S (.leaf (f.subst args)) (.lf fs[i]) := by
+  intro b as a' l r hmut hr ha hra
+  refine h b as a' l r ?_ hr ha hra
+  cases f with
+  | base b => exact hmut.elim
+  | ref k lt p =>
+    cases k
+    · exact hmut.elim
+    · obtain ⟨hpt, hv⟩ := hmut
+      simp only [Val.lf.injEq] at hv
+      exact ⟨tag, fs, d, vr, i, lt, p, hd, hvr, rfl, hf, hpt, by rw [List.getElem?_eq_getElem hi, hv]⟩
+
+/-- A reference leaf of a field of a record is a reference leaf of the record. -/
+theorem RefLeaf_field {adts : List AdtDecl} {a : Nat} {args : List Lt} {d : AdtDecl} {vr : Variant}
+    {tag i : Nat} {fs : List LV} {f : Leaf} {pt : Pointee} {a' : Addr} {l : Nat}
+    (hd : adts[a]? = some d) (hvr : d.variants[tag]? = some vr) (hfi : vr.fields[i]? = some f)
+    (hi : i < fs.length) (h : RefLeaf adts (.leaf (f.subst args)) (.lf fs[i]) pt a' l) :
+    RefLeaf adts (.adt a args) (.con tag fs) pt a' l := by
+  cases f with
+  | base b => simp only [Leaf.subst, RefLeaf] at h
+  | ref k lt p =>
+    simp only [Leaf.subst, RefLeaf, Val.lf.injEq] at h
+    obtain ⟨rfl, he⟩ := h
+    exact ⟨tag, fs, d, vr, i, k, lt, p, hd, hvr, rfl, hfi, rfl, by rw [List.getElem?_eq_getElem hi, he]⟩
+
 theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms : Arms}
     (hg : Good env (.mtch x arms))
     (hc : checkStmt env env.N (.mtch x arms) st after brk cnt = .ok o)
@@ -313,9 +345,9 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
       rw [exec]
       refine Safe.bind (evalOperand_sound hI (fun y hy => by rw [mem_lunion] at hy ⊢; exact hy.symm) (by simp [Operand.uses])
         (by simpa [opOK] using hs.1) heval) ?_
-      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -, hvw⟩
-      simp only at hv hI1 hmv hun hvw
-      rw [hty] at hv hvw
+      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -, -, hmv, hun, -, hvw, htg, hte, -, -, hvb, -⟩
+      simp only at hv hI1 hmv hun hvw htg hte hvb
+      rw [hty] at hv hvw htg hte hvb
       obtain ⟨tag, fs, d', vr, hd', hvr, rfl, hlenfs, hfs⟩ := hv
       rw [hd] at hd'; cases hd'
       dsimp only
@@ -343,11 +375,22 @@ theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms :
           loans_con_leaves])).anti hsub)) ?_
       · intro i hi
         have hfi : vr.fields[i]? = some vr.fields[i] := List.getElem?_eq_getElem (by omega)
-        refine ⟨vr.fields[i], by simp [hfi], ?_, ?_⟩
+        refine ⟨vr.fields[i], by simp [hfi], ?_, ?_, ?_, ?_, ?_⟩
         · have := hfs i (by omega) hi
           simpa using this
         · have := (hvw.field hd hvr hi hfi).step (FramesLE.cons_live hsub) (ActLE.refl _)
           simpa using this
+        · have := (hvb.field hd hvr hi hfi).step (FramesLE.cons_live hsub) (ActLE.refl _) (fun _ _ _ => rfl)
+            fun _ _ _ _ _ _ => rfl
+          simpa using this
+        · intro b as a' l r hrl hr ha hra
+          exact htg b as a' l r (RefLeaf_field hd hvr hfi hi hrl) hr ha hra
+        · intro p hp
+          have hml : mutLoans m1 (fs.map .lf) = mutLoans m1 [.con tag fs] := by
+            simp only [mutLoans, List.flatMap_cons, List.flatMap_nil, List.append_nil, loans_con_leaves]
+          refine (hte p (hml ▸ hp)).mono fun l hl => ?_
+          obtain ⟨b, as, a', l0, r, w, hrl, h1, h2, h3, h4, h5⟩ := hl
+          exact ⟨b, as, a', l0, r, w, RefLeaf_field hd hvr hfi hi hrl, h1, h2, h3, h4, h5⟩
       · rw [← toks_con]; exact hmv.2.1
       · intro m2 hI2
         exact Safe.mono (hS ext stk body st2 after brk cnt o1 fr m2 gbody hbody hI2) (fun r hr => SPost.le hle hr)

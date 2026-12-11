@@ -37,22 +37,18 @@ theorem ValW.of_basePt {Fs m S} {k : RK} {lt : Lt} {b : Base} {v : Val} :
   · obtain ⟨rfl, -⟩ := hmut
     simp [Pointee.lts] at h1
 
+theorem ValB.of_basePt {Fs m S} {k : RK} {lt : Lt} {b : Base} {v : Val} :
+    ValB Fs m env fr ext S (.leaf (.ref k lt (.base b))) v := by
+  intro b' as a l r hmut
+  cases k
+  · exact hmut.elim
+  · obtain ⟨h, -⟩ := hmut; cases h
+
 /-- A step that changes only one allocation, outside every frame's storage. -/
 theorem InvW.onlyAt_off {Fs : List SFrame} {M2 M3 : Mem} {aid : Nat} (h : InvW Fs M2) (hon : OnlyAt aid M2 M3)
     (hoff : ∀ F ∈ Fs, ∀ x, x < F.env.N → (F.fr.addr x none).aid ≠ aid) : InvW Fs M3 :=
   h.step (FramesLE.refl _) (by rw [ActLE, hon.2.1]; exact ActLE.refl _) fun F hF x hx _ _ => by
     simp only [cellAt, hon.1 _ (hoff F hF x hx)]
-
-theorem Inv.addr_off {stk L st m} (hI : Inv env ext stk L st fr m) {aid : Nat} (hnK : aid ∉ allLa fr stk) :
-    ∀ F ∈ (⟨env, ext, L, st, fr⟩ :: stk : List SFrame), ∀ x, x < F.env.N → (F.fr.addr x none).aid ≠ aid := by
-  intro F hF x hx he
-  apply hnK
-  rcases List.mem_cons.mp hF with rfl | hF
-  · have hx' : x < fr.la.length := by rw [hI.mem.la_len]; exact hx
-    rw [← he, addr_aid hx']; exact List.mem_append_left _ (List.getElem_mem hx')
-  · have hx' : x < F.fr.la.length := by rw [(hI.outer F hF).mem.la_len]; exact hx
-    rw [← he, addr_aid hx']
-    exact List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, List.getElem_mem hx'⟩)
 
 /-! The arguments. -/
 
@@ -157,21 +153,6 @@ theorem Pure.within {m : Mem} (ht : LoanTree m) {l rl} (hl : m.loans l = some rl
   rcases (chain_within' ht l rl d rd hl hd hrd).1 with h | ⟨x, rx, y, ry, hx, hrx, hpy, hry, hne, -⟩
   · exact h
   · exact absurd (hp x hx rx y ry hrx hpy hry).1 hne
-
-/-- A whole heap cell holds a number or nothing. -/
-theorem HeapCells.cell {K : List Nat} {m : Mem} (h : HeapCells K m) {b : Addr} (hK : b.aid ∉ K)
-    (hl : isLive m b.aid = true) (hf : b.fld = none) {v : Val} (hc : cellAt m b = some v) :
-    v = .uninit ∨ ∃ n, v = .lf (.int n) := by
-  simp only [cellAt, Option.bind_eq_bind, hf] at hc
-  cases hal : m.allocs b.aid with
-  | none => simp [hal] at hc
-  | some al =>
-    cases hv : al.cells[b.idx]? with
-    | none => simp [hal, hv] at hc
-    | some w =>
-      simp [hal, hv] at hc
-      subst hc
-      exact h b.aid hK hl al hal w (List.mem_of_getElem? hv)
 
 /-- A write to a whole heap cell no valid heap edge targets. -/
 theorem HeapInv.write_off {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : HeapInv m)
@@ -399,17 +380,18 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
       heap_cell_free hI.mem.loans hI.haidAll hI.tok.toTokBase h0 (by rw [hadr]; exact hK) htr (by rw [hadr])⟩
   -- `setCell` of a heap cell
   have fin : ∀ (M2 : Mem) h nv M3, Inv env ext stk live st fr M2 → h.aid ∉ allLa fr stk →
-      h.aid < M2.nextA → h.fld = none → (nv = .uninit ∨ ∃ n, nv = .lf (.int n)) →
+      isLive M2 h.aid = true → h.aid < M2.nextA → h.fld = none → (nv = .uninit ∨ ∃ n, nv = .lf (.int n)) →
       setCell M2 h nv = some M3 → HeapInv M3 → Inv env ext stk live st fr M3 := by
-    intro M2 h nv M3 hI2 hnK hlt hf hnv hs hhi
+    intro M2 h nv M3 hI2 hnK hlv hlt hf hnv hs hhi
     have hposM : ∀ pos q, RefAt M3 pos q → RefAt M2 pos q := fun _ _ hr =>
       RefAt_setCell_noref hs (by rcases hnv with rfl | ⟨n, rfl⟩ <;> rfl) hr
     have htok : TokInv (allLa fr stk) M3 := hI2.tok.setCell_heap hnK hf hs hnv
     obtain ⟨al, old, nv', hal3, hold, hM3, -⟩ := setCell_some hs
     exact finish_all hI2 hlt (OnlyAt.of_upd hM3 fun a b h => Or.inl (hposM a b h)) htok
-      (fun h' => absurd (List.mem_append_left _ h') hnK)
+      (fun _ => hlv) (fun h' => absurd h' hnK) (fun h' => absurd (List.mem_append_left _ h') hnK)
       (fun F hF h' => absurd (List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, h'⟩)) hnK) hhi
       (hI2.w.onlyAt_off (OnlyAt.of_upd hM3 fun a b h => Or.inl (hposM a b h)) (hI2.addr_off hnK))
+      (hI2.b.onlyAt_off (OnlyAt.of_upd hM3 fun a b h => Or.inl (hposM a b h)) (hI2.addr_off hnK))
   rcases hb with rfl | rfl
   · obtain ⟨a0, a1, a2, rfl⟩ : ∃ a0 a1 a2, avs = [a0, a1, a2] := by
       match avs, hl with
@@ -429,7 +411,7 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
     cases hs : setCell (revoke (revoke m (some l') a' true) (some l') h true) h (.lf (.int x)) with
     | none => exact Safe.stuck
     | some M3 =>
-      exact ⟨fin _ h _ M3 hI2 hnK hlt hf (Or.inr ⟨x, rfl⟩) hs
+      exact ⟨fin _ h _ M3 hI2 hnK hlv2 hlt hf (Or.inr ⟨x, rfl⟩) hs
         (hI2.hinv.write_int (Deact.refl _) rfl rfl hI2.tok.heap hnK hf hs), 0, rfl⟩
   · obtain ⟨a0, a1, rfl⟩ : ∃ a0 a1, avs = [a0, a1] := by
       match avs, hl with
@@ -453,7 +435,7 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
         cases hs : setCell (revoke (revoke m (some l') a' true) (some l') h true) h .uninit with
         | none => exact Safe.stuck
         | some M3 =>
-          exact ⟨fin _ h _ M3 hI2 hnK hlt hf (Or.inl rfl) hs
+          exact ⟨fin _ h _ M3 hI2 hnK hlv2 hlt hf (Or.inl rfl) hs
             (hI2.hinv.write_off hI2.tok.heap hnK hs fun d rd _ _ h1 _ _ _ hv hov => hno d rd h1 hv hov),
             n, rfl⟩
 
@@ -479,7 +461,10 @@ theorem assign_heapwrite_sound (henv : EnvOK env) {x : Nat} {b : Builtin} (hb : 
     buildSlots_part hb' (List.mem_singleton_self _) (tyOK_lts (henv x hx))
       (by rcases hb with rfl | rfl <;> exact ⟨_, rfl, k, rfl⟩)
   refine Safe.bind (storeLocal_sound hI3 hx (by rw [buildSlots_len hb']; exact Nat.le_refl _) ha (extra := []) rfl hv
-    ValW.of_int ⟨List.nodup_nil, by simp [Val.toks]⟩ (Unpinned.nil (by simp [mutLoans, Val.loans]))) ?_
+    ValW.of_int (ValB.of_none fun pt a l h => by
+      cases (Ty.leaf (Leaf.base Base.int) : Ty) <;> exact absurd (MutAt_loans h) (by simp [Val.loans]))
+    ⟨List.nodup_nil, by simp [Val.toks]⟩ (Unpinned.nil (by simp [mutLoans, Val.loans]))
+    (TgtOK.of_nil rfl) (fun p hp => by simp [mutLoans, Val.loans] at hp)) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 
@@ -565,11 +550,13 @@ theorem borrow_finish {stk live st m vs k l0 r0 t tr} {a : Addr} {S : Loan → P
   have hI3 : Inv env ext stk live st fr (Sem.newLoan M2 k (tokCell tr) (some l0)).1 :=
     hI2.lift ⟨hm3, hI2.wf, fun y hy hyl hyi => by
         obtain ⟨u, hu, huok⟩ := hI2.held y hy hyl hyi
-        exact ⟨u, hu, ValOK_keep hm2.loans (keepFor_newLoan hm2) (sitesIn_holder hyl) huok⟩⟩
+        exact ⟨u, hu, ValOK_keep hm2.loans (keepFor_newLoan hm2) (sitesIn_holder hyl) huok⟩,
+        fun y hy hyl hyi u hu => (hI2.tgt y hy hyl hyi u hu).newLoan hm2
+          (hI2.held_lt _ List.mem_cons_self y hy hyl hyi u hu)⟩
       (Frozen.newLoan_heap hm2 hnK') (OuterFree.none _ _) (hI2.tok.congr rfl rfl rfl rfl)
       (hI2.refs.newLoan_heap hm2 hfree)
       (hI2.hinv.newLoan_heap hm2.loans hm2.loans_fresh h0' (by rw [hcM, hadr]; exact hc)
-        (by rw [hM2]; exact htr) htk (by rw [hcM]; exact hcv)) (InvW.newLoan hI2)
+        (by rw [hM2]; exact htr) htk (by rw [hcM]; exact hcv)) (InvW.newLoan hI2) (InvB.newLoan hI2)
   have hl2lt : l0 < M2.nextL := newLoan_lt hm2.loans_fresh h0'
   have hnew3 : (Sem.newLoan M2 k (tokCell tr) (some l0)).1.loans M2.nextL =
       some { kind := k, addr := tokCell tr, parent := some l0, active := true } := by
@@ -650,7 +637,20 @@ theorem assign_heapborrow_sound (henv : EnvOK env) {x : Nat} {b : Builtin} (hb :
     (buildSlots_partW hb' (List.mem_singleton_self _) (tyOK_lts (henv x hx))
       (fun _ _ _ _ _ hm hi => MutAt_slotInv hm hi)
       (av := ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV))
-      (by rcases hb with rfl | rfl <;> exact ValW.of_basePt)) (by simp only at htoks ⊢; rw [htoks]; exact Flight.nil) hU3) ?_
+      (by rcases hb with rfl | rfl <;> exact ValW.of_basePt))
+    (buildSlots_partB hb' (List.mem_singleton_self _) (tyOK_lts (henv x hx))
+      (fun _ _ _ _ _ hm hi => MutAt_slotInv hm hi)
+      (av := ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV))
+      (by rcases hb with rfl | rfl <;> exact ValB.of_basePt))
+    (by simp only at htoks ⊢; rw [htoks]; exact Flight.nil) hU3
+    (buildSlots_tgt hb' (List.mem_singleton_self _) (tyOK_lts (henv x hx))
+      (av := ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV))
+      fun _ _ _ _ _ hrl => by rcases hb with rfl | rfl <;> simp [builtinSig, RefLeaf] at hrl)
+    (buildSlots_tgtEdge hb' (List.mem_singleton_self _)
+      (av := ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV))
+      fun _ _ _ hl => by
+        obtain ⟨_, _, _, _, _, _, hrl, -⟩ := hl
+        rcases hb with rfl | rfl <;> simp [builtinSig, RefLeaf] at hrl)) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
 

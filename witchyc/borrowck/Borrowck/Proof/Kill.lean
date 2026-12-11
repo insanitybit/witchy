@@ -349,8 +349,135 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       have hd2 : rd.addr.aid ≠ fr.la[x] := fun h =>
         hm.haid d rd q rq h1 h2 h3 hw (by rw [h]; exact List.getElem_mem hx')
       exact ⟨hcell _ hq1 hq2, Or.inl (hcell _ hd1 hd2)⟩
-  refine Inv.mk ⟨hM, ?_, ?_⟩ (outer_frozen hI.outer hI.sground hz (OuterFree.none _ _) hM.global) ?_ hI.ground
-    hI.sground hI.adts htok (hI.refs.congr (fun pos l h => (hRA pos l h).1) (fun l r h => ⟨r, h, rfl⟩) fun _ h => h.congr (by rfl)) hhi ?_
+  have hWB : InvW (⟨env, ext, after, killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none,
+        killFrame fr x m.nextA⟩ :: stk) (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 ∧
+      InvB (⟨env, ext, after, killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none,
+        killFrame fr x m.nextA⟩ :: stk) (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
+    have hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N := fun F hF => (hI.outer F hF).mem.la_len
+    have hW1 := InvW.killThrough hI.w hx none hm.la_len hI.las hI.sground hmF
+    have hgs : ∀ y, y ≠ x → getH (killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none) y =
+        getH (killThrough env st x none) y := by
+      intro y hy; rw [getH_killThrough', getH_killThrough', getH_setH_other hy]
+    have hxi : ∀ y, (getH (killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none) y).init = .yes → y ≠ x := by
+      intro y hyi h; subst h
+      rw [getH_killThrough', getH_setH_same (by rw [hI.wf.len]; exact hx)] at hyi; cases hyi
+    have hsame : ∀ y ∈ after, ∀ lt, ∀ L ∈ (getH (killThrough env st x none) y).set lt,
+        SameW env fr (killFrame fr x m.nextA) ext L := by
+      intro y hyl lt L hL
+      rw [getH_killThrough', set_killH] at hL
+      obtain ⟨hL, hg⟩ := List.mem_filter.mp hL
+      refine kill_same (fun i k a pt he => ?_) (fun i rp rd pos he => ?_) fun n si hn hsi => ?_
+      · have hk := hI.ground.aid_mem hmF he
+        exact ⟨fun hin => nodup_append_disj hI.las hin hk, by have := hKlt _ hk; omega⟩
+      · have hk := hI.ground.pin_mem hmF he
+        exact ⟨fun hin => nodup_append_disj hI.las hin hk, by have := hKlt _ hk; omega⟩
+      · subst hn
+        cases hd : si.place.deref
+        · have hka := List.all_eq_true.mp hk y hyl
+          cases lt with
+          | static => simp [Holder.set] at hL
+          | v j =>
+            simp only [Holder.set, List.getD_eq_getElem?_getD] at hL
+            cases hs : (getH st y).slots[j]? with
+            | none => simp [hs] at hL
+            | some s =>
+              simp only [hs, Option.getD_some] at hL
+              have := List.all_eq_true.mp (List.all_eq_true.mp hka s (List.mem_of_getElem? hs)) _ hL
+              simp only [hsi, hd, Bool.not_false, Bool.and_true, Bool.not_eq_true', beq_eq_false_iff_ne] at this
+              exact this
+        · intro hr
+          simp [deadThrough, hsi, hd, hr] at hg
+    have hlx : ∀ y ∈ after, y ≠ x → y ∈ lerase after x := by
+      intro y hyl hyx; simp [hyl, hyx]
+    have hB1 := InvB.killThrough hI.b hx none hm.la_len hI.las hI.sground hmF
+    refine ⟨?_, ?_⟩
+    · intro H hH y hy hyl hyi v hv
+      rcases List.mem_cons.mp hH with rfl | hH
+      · dsimp only at hy hyl hyi hv ⊢
+        have hyx := hxi y hyi
+        rw [hgs y hyx] at hyi ⊢
+        have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
+        rw [killFrame_addr hyx, hcell _ (by rw [addr_aid hy']; have := hm.la_lt y hy'; omega)
+          (by rw [addr_aid hy']; exact hne y hy' hyx)] at hv
+        have hv0 := hW1 _ List.mem_cons_self y hy (hlx y hyl hyx) hyi v hv
+        intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+        rcases List.mem_cons.mp hZ with rfl | hZ
+        · dsimp only at hz hza hzl hzi h2 ⊢
+          have hzx := hxi z hzi
+          rw [hgs z hzx] at hzi ⊢
+          rw [killFrame_addr hzx] at hza
+          rw [hlen] at hz
+          obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza (hlx z hzl hzx) hzi i lh lz h1 h2
+          exact ⟨hf.reframe2 (hsame y hyl _) (hsame z hzl _),
+            fun j hj hinv => (hb j hj hinv).reframe2 (hsame z hzl _) (hsame y hyl _)⟩
+        · obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
+          exact ⟨hf.reframe2 (hsame y hyl _) fun L _ => SameW.refl L,
+            fun j hj hinv => (hb j hj hinv).reframe2 (fun L _ => SameW.refl L) (hsame y hyl _)⟩
+      · have hy' : y < H.fr.la.length := by rw [hmF H hH]; exact hy
+        have hk := keepLa_frame hH y hy'
+        rw [hcell _ (by rw [addr_aid hy']; have := hKlt _ hk; omega)
+          (by rw [addr_aid hy']; intro he; rw [he] at hk; exact nodup_append_disj hI.las (List.getElem_mem hx') hk)] at hv
+        have hv0 := hW1 H (List.mem_cons_of_mem _ hH) y hy hyl hyi v hv
+        intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
+        rcases List.mem_cons.mp hZ with rfl | hZ
+        · dsimp only at hz hza hzl hzi h2 ⊢
+          have hzx := hxi z hzi
+          rw [hgs z hzx] at hzi ⊢
+          rw [killFrame_addr hzx] at hza
+          rw [hlen] at hz
+          obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza (hlx z hzl hzx) hzi i lh lz h1 h2
+          exact ⟨hf.reframe2 (fun L _ => SameW.refl L) (hsame z hzl _),
+            fun j hj hinv => (hb j hj hinv).reframe2 (hsame z hzl _) fun L _ => SameW.refl L⟩
+        · exact hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
+
+    · intro H hH y hy hyl hyi v hv b as a l r hmut hr ha hra G hG z hz hzl hzi wz hwz pt' a' q rq hmq hrq haq hraq hq hql
+      rw [chainOf_congr (m := m) (by rfl)] at hq
+      have hcur : ∀ y, y < env.N → y ∈ after → (getH (killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none) y).init = .yes →
+          ∀ v, cellAt (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 ((killFrame fr x m.nextA).addr y none) = some v →
+          y ≠ x ∧ (getH (killThrough env st x none) y).init = .yes ∧ y ∈ lerase after x ∧
+            cellAt m (fr.addr y none) = some v := by
+        intro y hy hyl hyi v hv
+        have hyx := hxi y hyi
+        rw [hgs y hyx] at hyi
+        have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
+        rw [killFrame_addr hyx, hcell _ (by rw [addr_aid hy']; have := hm.la_lt y hy'; omega)
+          (by rw [addr_aid hy']; exact hne y hy' hyx)] at hv
+        exact ⟨hyx, hyi, hlx y hyl hyx, hv⟩
+      have hout : ∀ H ∈ stk, ∀ y, y < H.env.N → ∀ v,
+          cellAt (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 (H.fr.addr y none) = some v →
+          cellAt m (H.fr.addr y none) = some v := by
+        intro H hH y hy v hv
+        have hy' : y < H.fr.la.length := by rw [hmF H hH]; exact hy
+        have hk := keepLa_frame hH y hy'
+        rwa [hcell _ (by rw [addr_aid hy']; have := hKlt _ hk; omega)
+          (by rw [addr_aid hy']; intro he; rw [he] at hk; exact nodup_append_disj hI.las (List.getElem_mem hx') hk)] at hv
+      rcases List.mem_cons.mp hH with rfl | hH
+      · dsimp only at hy hyl hyi hv hmut ⊢
+        obtain ⟨hyx, hyi0, hyl0, hv0⟩ := hcur y hy hyl hyi v hv
+        rw [hgs y hyx]
+        have hb0 := hB1 _ List.mem_cons_self y hy hyl0 hyi0 v hv0
+        rcases List.mem_cons.mp hG with rfl | hG
+        · dsimp only at hz hzl hzi hwz hmq ⊢
+          obtain ⟨hzx, hzi0, hzl0, hwz0⟩ := hcur z hz hzl hzi wz hwz
+          rw [hgs z hzx]
+          obtain ⟨as', h1, h2⟩ := hb0 b as a l r hmut hr ha hra _ List.mem_cons_self z hz hzl0 hzi0 wz hwz0 pt' a' q rq
+            hmq hrq haq hraq hq hql
+          exact ⟨as', h1, fun μ => (h2 μ).reframe2 (hsame y hyl _) (hsame z hzl _)⟩
+        · obtain ⟨as', h1, h2⟩ := hb0 b as a l r hmut hr ha hra G (List.mem_cons_of_mem _ hG) z hz hzl hzi wz
+            (hout G hG z hz wz hwz) pt' a' q rq hmq hrq haq hraq hq hql
+          exact ⟨as', h1, fun μ => (h2 μ).reframe2 (hsame y hyl _) fun L _ => SameW.refl L⟩
+      · have hb0 := hB1 H (List.mem_cons_of_mem _ hH) y hy hyl hyi v (hout H hH y hy v hv)
+        rcases List.mem_cons.mp hG with rfl | hG
+        · dsimp only at hz hzl hzi hwz hmq ⊢
+          obtain ⟨hzx, hzi0, hzl0, hwz0⟩ := hcur z hz hzl hzi wz hwz
+          rw [hgs z hzx]
+          obtain ⟨as', h1, h2⟩ := hb0 b as a l r hmut hr ha hra _ List.mem_cons_self z hz hzl0 hzi0 wz hwz0 pt' a' q rq
+            hmq hrq haq hraq hq hql
+          exact ⟨as', h1, fun μ => (h2 μ).reframe2 (fun L _ => SameW.refl L) (hsame z hzl _)⟩
+        · exact hb0 b as a l r hmut hr ha hra G (List.mem_cons_of_mem _ hG) z hz hzl hzi wz (hout G hG z hz wz hwz) pt' a'
+            q rq hmq hrq haq hraq hq hql
+  refine Inv.mk ⟨hM, ?_, ?_, ?_⟩ (outer_frozen hI.outer hI.sground hz (OuterFree.none _ _) hM.global) ?_ hI.ground
+    hI.sground hI.adts htok (hI.refs.congr (fun pos l h => (hRA pos l h).1) (fun l r h => ⟨r, h, rfl⟩) fun _ h => h.congr (by rfl)) hhi hWB.1 hWB.2
   · exact (hI.wf.set (by simp)).killThrough _ _
   · intro y hy hyl hyi
     have hys : y < (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }).length := by
@@ -391,6 +518,54 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
           have := List.all_eq_true.mp (List.all_eq_true.mp hka s (List.mem_of_getElem? hs)) _ hn
           simp only [hsi, hd, Bool.not_false, Bool.and_true, Bool.not_eq_true', beq_eq_false_iff_ne] at this
           exact this
+  · intro y hy hyl hyi w hw
+    have hys : y < (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }).length := by
+      simp [hI.wf.len]; exact hy
+    rw [getH_killThrough hys] at hyi ⊢
+    have hyx : y ≠ x := by
+      intro h; subst h
+      rw [getH_setH_same (by rw [hI.wf.len]; exact hy)] at hyi; cases hyi
+    rw [getH_setH_other hyx] at hyi ⊢
+    have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
+    rw [killFrame_addr hyx, hcell] at hw
+    rotate_left
+    · rw [addr_aid hy']; have := hm.la_lt y hy'; omega
+    · rw [addr_aid hy']; exact hne y hy' hyx
+    intro b as a l0 r hleaf hr hact hra
+    obtain ⟨w2, hw2, hok⟩ := hI.tgt y hy (by simp [hyl, hyx]) hyi w hw b as a l0 r hleaf hr hact hra
+    refine ⟨w2, ?_, ?_⟩
+    · have hlt : a.aid < m.nextA := by rw [← hra]; exact hm.aid_lt l0 r hr
+      have hne' : a.aid ≠ m.nextA := by omega
+      rw [← hw2]
+      simp only [cellAt, hal, hne', ite_false]
+      by_cases hax : a.aid = fr.la[x]
+      · simp only [hax, ite_true]
+        cases m.allocs fr.la[x] <;> rfl
+      · simp only [hax, ite_false]
+    · have hw1 : ValOK env fr ext (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 (getH st y).set
+          (.adt b as) w2 :=
+        ValOK_tokmap (m := m) (m' := (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1) rfl (fun pos p _ h => (hRA pos p h).1) (fun x _ r h ha => ⟨r, h, ha, rfl⟩) hok
+      refine ValOK_mono_w (setSubW_killThrough _ _ _) (fun l _ => ?_) (ValOK_frame ?_
+        (fun l r h => by have := hm.aid_lt l r h; omega)
+        (fun pos p h => ⟨by rw [addr_aid hx']; exact (hRA pos p h).2.1, (hRA pos p h).2.2⟩) hw1)
+      · intro lt e he re p rp hre hp hrp hk' pos L hr hL hpw
+        refine Classical.byContradiction fun hL' => ?_
+        obtain ⟨pf', rfl, -⟩ := pin_dead hL hL' hpw
+        apply (hRA _ _ hr).2.2
+        rw [addr_aid (by rw [hlen]; exact hx'), hgetx]
+      intro lt n si hn hsi hd
+      have hka := List.all_eq_true.mp hk y hyl
+      cases lt with
+      | static => simp [Holder.set] at hn
+      | v j =>
+        simp only [Holder.set, List.getD_eq_getElem?_getD] at hn
+        cases hs : (getH st y).slots[j]? with
+        | none => simp [hs] at hn
+        | some s =>
+          simp only [hs, Option.getD_some] at hn
+          have := List.all_eq_true.mp (List.all_eq_true.mp hka s (List.mem_of_getElem? hs)) _ hn
+          simp only [hsi, hd, Bool.not_false, Bool.and_true, Bool.not_eq_true', beq_eq_false_iff_ne] at this
+          exact this
 
   · rw [allLa_eq]
     refine List.nodup_append.mpr ⟨nodup_set hm.la_nodup hnot, (List.nodup_append.mp hI.las).2.1, ?_⟩
@@ -399,80 +574,5 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
     rcases List.mem_or_eq_of_mem_set hb with h | h
     · exact nodup_append_disj hI.las h hc
     · subst h; have := hKlt _ hc; omega
-  · -- `InvW`: the filter first, then the move of `x`'s storage, which no live set names
-    have hmF : ∀ F ∈ stk, F.fr.la.length = F.env.N := fun F hF => (hI.outer F hF).mem.la_len
-    have hW1 := InvW.killThrough hI.w hx none hm.la_len hI.las hI.sground hmF
-    have hgs : ∀ y, y ≠ x → getH (killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none) y =
-        getH (killThrough env st x none) y := by
-      intro y hy; rw [getH_killThrough', getH_killThrough', getH_setH_other hy]
-    have hxi : ∀ y, (getH (killThrough env (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }) x none) y).init = .yes → y ≠ x := by
-      intro y hyi h; subst h
-      rw [getH_killThrough', getH_setH_same (by rw [hI.wf.len]; exact hx)] at hyi; cases hyi
-    have hsame : ∀ y ∈ after, ∀ lt, ∀ L ∈ (getH (killThrough env st x none) y).set lt,
-        SameW env fr (killFrame fr x m.nextA) ext L := by
-      intro y hyl lt L hL
-      rw [getH_killThrough', set_killH] at hL
-      obtain ⟨hL, hg⟩ := List.mem_filter.mp hL
-      refine kill_same (fun i k a pt he => ?_) (fun i rp rd pos he => ?_) fun n si hn hsi => ?_
-      · have hk := hI.ground.aid_mem hmF he
-        exact ⟨fun hin => nodup_append_disj hI.las hin hk, by have := hKlt _ hk; omega⟩
-      · have hk := hI.ground.pin_mem hmF he
-        exact ⟨fun hin => nodup_append_disj hI.las hin hk, by have := hKlt _ hk; omega⟩
-      · subst hn
-        cases hd : si.place.deref
-        · have hka := List.all_eq_true.mp hk y hyl
-          cases lt with
-          | static => simp [Holder.set] at hL
-          | v j =>
-            simp only [Holder.set, List.getD_eq_getElem?_getD] at hL
-            cases hs : (getH st y).slots[j]? with
-            | none => simp [hs] at hL
-            | some s =>
-              simp only [hs, Option.getD_some] at hL
-              have := List.all_eq_true.mp (List.all_eq_true.mp hka s (List.mem_of_getElem? hs)) _ hL
-              simp only [hsi, hd, Bool.not_false, Bool.and_true, Bool.not_eq_true', beq_eq_false_iff_ne] at this
-              exact this
-        · intro hr
-          simp [deadThrough, hsi, hd, hr] at hg
-    have hlx : ∀ y ∈ after, y ≠ x → y ∈ lerase after x := by
-      intro y hyl hyx; simp [hyl, hyx]
-    intro H hH y hy hyl hyi v hv
-    rcases List.mem_cons.mp hH with rfl | hH
-    · dsimp only at hy hyl hyi hv ⊢
-      have hyx := hxi y hyi
-      rw [hgs y hyx] at hyi ⊢
-      have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
-      rw [killFrame_addr hyx, hcell _ (by rw [addr_aid hy']; have := hm.la_lt y hy'; omega)
-        (by rw [addr_aid hy']; exact hne y hy' hyx)] at hv
-      have hv0 := hW1 _ List.mem_cons_self y hy (hlx y hyl hyx) hyi v hv
-      intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
-      rcases List.mem_cons.mp hZ with rfl | hZ
-      · dsimp only at hz hza hzl hzi h2 ⊢
-        have hzx := hxi z hzi
-        rw [hgs z hzx] at hzi ⊢
-        rw [killFrame_addr hzx] at hza
-        rw [hlen] at hz
-        obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza (hlx z hzl hzx) hzi i lh lz h1 h2
-        exact ⟨hf.reframe2 (hsame y hyl _) (hsame z hzl _),
-          fun j hj hinv => (hb j hj hinv).reframe2 (hsame z hzl _) (hsame y hyl _)⟩
-      · obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
-        exact ⟨hf.reframe2 (hsame y hyl _) fun L _ => SameW.refl L,
-          fun j hj hinv => (hb j hj hinv).reframe2 (fun L _ => SameW.refl L) (hsame y hyl _)⟩
-    · have hy' : y < H.fr.la.length := by rw [hmF H hH]; exact hy
-      have hk := keepLa_frame hH y hy'
-      rw [hcell _ (by rw [addr_aid hy']; have := hKlt _ hk; omega)
-        (by rw [addr_aid hy']; intro he; rw [he] at hk; exact nodup_append_disj hI.las (List.getElem_mem hx') hk)] at hv
-      have hv0 := hW1 H (List.mem_cons_of_mem _ hH) y hy hyl hyi v hv
-      intro pt a l r hmut hr ha hra Z hZ z hz hza hzl hzi i lh lz h1 h2
-      rcases List.mem_cons.mp hZ with rfl | hZ
-      · dsimp only at hz hza hzl hzi h2 ⊢
-        have hzx := hxi z hzi
-        rw [hgs z hzx] at hzi ⊢
-        rw [killFrame_addr hzx] at hza
-        rw [hlen] at hz
-        obtain ⟨hf, hb⟩ := hv0 pt a l r hmut hr ha hra _ List.mem_cons_self z hz hza (hlx z hzl hzx) hzi i lh lz h1 h2
-        exact ⟨hf.reframe2 (fun L _ => SameW.refl L) (hsame z hzl _),
-          fun j hj hinv => (hb j hj hinv).reframe2 (hsame z hzl _) fun L _ => SameW.refl L⟩
-      · exact hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
 
 end Borrowck.Proof

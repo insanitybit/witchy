@@ -214,10 +214,11 @@ theorem FInv.anti {L live st m} (hI : FInv env ext L st fr m) (hl : ∀ x ∈ li
   mem := hI.mem
   wf := hI.wf
   held := fun x hx hxl hy => hI.held x hx (hl x hxl) hy
+  tgt := fun x hx hxl hy => hI.tgt x hx (hl x hxl) hy
 
 theorem Inv.anti {stk L live st m} (hI : Inv env ext stk L st fr m) (hl : ∀ x ∈ live, x ∈ L) :
     Inv env ext stk live st fr m :=
-  { hI with toFInv := hI.toFInv.anti hl, w := hI.w.anti hl }
+  { hI with toFInv := hI.toFInv.anti hl, w := hI.w.anti hl, b := hI.b.anti hl }
 
 theorem placeInfo_qf {adts locals} {p : Place} {pi} (h : placeInfo adts locals p = some pi)
     (hd : p.deref = false) : p.qf = none := by

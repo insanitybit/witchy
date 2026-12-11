@@ -8,9 +8,9 @@ The fragment of the core the soundness proof covers, as a computable check.
   are numbers or references.
   A record or sum field is a leaf of these kinds. Every lifetime variable a type mentions
   is one of its declaration's slots or parameters.
-* Statements: all of them, except that no place behind a reference whose type holds a
-  reference is copied (`flatOK`), and no place behind a reference whose type holds a `&mut` is
-  written (`wrOK`). A borrow names a place of a local or a place behind a
+* Statements: all of them, except that a place copied through a reference holds only
+  references to places holding no reference (`flatOK`), and no place behind a reference whose
+  type holds a `&mut` is written (`wrOK`). A borrow names a place of a local or a place behind a
   reference a local holds (a reborrow). Calls reach functions with bodies, functions known only by
   their signature, and every token operation.
 * Functions: the signature's types are of these kinds, its outlives bounds name its lifetime
@@ -53,12 +53,22 @@ def _root_.Borrowck.Ty.hasRef (adts : List AdtDecl) : Ty → Bool
   | .leaf t => t.isRef
   | .adt a _ => (adtFields adts a).any Leaf.isRef
 
-/-- A place behind a reference holds no reference: what lies behind a reference is typed only
-by its owner, so no reference is read or written through another one. -/
+/-- A reference leaf whose pointee holds no reference. -/
+def _root_.Borrowck.Leaf.flatRef (adts : List AdtDecl) : Leaf → Bool
+  | .base _ => true
+  | .ref _ _ p => !p.toTy.hasRef adts
+
+/-- Every reference a value of this type holds points at a place holding no reference. -/
+def _root_.Borrowck.Ty.refsFlat (adts : List AdtDecl) : Ty → Bool
+  | .leaf t => t.flatRef adts
+  | .adt a _ => (adtFields adts a).all (Leaf.flatRef adts)
+
+/-- A place copied through a reference holds only references to places holding no reference:
+what a holder's reference points at is typed in the holder's view one level deep. -/
 def flatOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
   !p.deref ||
     match placeInfo adts locals p with
-    | some pi => !pi.ty.hasRef adts
+    | some pi => pi.ty.refsFlat adts
     | none => false
 
 /-- A place written through a reference holds no `&mut`: what is written there is copied, or holds no

@@ -73,6 +73,14 @@ theorem buildSlots_erase {what dst nslots parts slots}
       · assumption
       · simp at ht
 
+/-- The target loans of a value stored at a type equal up to lifetimes to its own. -/
+theorem buildSlots_tgtEdge {what dst nslots parts slots}
+    (hb : buildSlots env what dst nslots parts = .ok slots) {dty av}
+    (hp : (dty, av) ∈ parts) {m : Mem} {v : Val} {vs : List Val}
+    (h : ∀ p ∈ mutLoans m vs, NoEdge m (TgtLoan env.adts m av.ty v) p) :
+    ∀ p ∈ mutLoans m vs, NoEdge m (TgtLoan env.adts m dty v) p :=
+  fun p hp' => (h p hp').mono fun _ hl => TgtLoan_transfer hl (buildSlots_erase hb _ _ hp)
+
 theorem buildSlots_len {what dst nslots parts slots}
     (hb : buildSlots env what dst nslots parts = .ok slots) : slots.length = nslots := by
   unfold buildSlots at hb
@@ -209,28 +217,59 @@ theorem evalOperands_sound {stk live} :
       TokMove (allLa fr stk) m r.1 (r.2.flatMap Val.toks) ∧ Unpinned env stk fr live st1 r.1 r.2 ∧
       OpMore env ext stk fr st live m st1 r.1 r.2 ∧
       (∀ y, (getH st1 y).init = .yes → (getH st y).init = .yes) ∧
-      All2 (fun (av : AV) v => ValW (⟨env, ext, live, st1, fr⟩ :: stk) r.1 env fr ext av.set av.ty v) avs r.2
+      All2 (fun (av : AV) v => ValW (⟨env, ext, live, st1, fr⟩ :: stk) r.1 env fr ext av.set av.ty v) avs r.2 ∧
+      All2 (fun (av : AV) v => TgtOK env fr ext r.1 av.set av.ty v) avs r.2 ∧
+      (∀ p ∈ mutLoans r.1 r.2, All2 (fun (av : AV) v => NoEdge r.1 (TgtLoan env.adts r.1 av.ty v) p) avs r.2) ∧
+      All2 (fun (av : AV) v => ∀ l, TgtLoan env.adts r.1 av.ty v l → HeldIn env live st fr m l) avs r.2 ∧
+      (∀ l r', r.1.loans l = some r' → r'.active = true → cellAt r.1 r'.addr = cellAt m r'.addr) ∧
+      All2 (fun (av : AV) v => ValB (⟨env, ext, live, st1, fr⟩ :: stk) r.1 env fr ext av.set av.ty v) avs r.2 ∧
+      (∀ F ∈ (⟨env, ext, live, st1, fr⟩ :: stk : List SFrame), ∀ y, y < F.env.N → y ∈ F.live →
+        (getH F.st y).init = .yes → cellAt r.1 (F.fr.addr y none) = cellAt m (F.fr.addr y none))
   | [], L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands, ex_pure_ok, Prod.mk.injEq] at hc
     obtain ⟨rfl, rfl⟩ := hc
     exact ⟨hI.anti hl, .nil, by simp, SameSlots.refl _, KeepFor.refl, rfl, TokMove.nil,
       Unpinned.nil (by simp [mutLoans]), OpMore.none (Deact.refl _) (by simp) (fun _ h => h)
-        (fun _ _ _ h => h), fun _ h => h, .nil⟩
+        (fun _ _ _ h => h), fun _ h => h, .nil, .nil, fun _ _ => .nil, .nil, fun _ _ _ _ => rfl, .nil,
+        fun _ _ _ _ _ _ => rfl⟩
   | o :: os, L, st, avs, st1, m, hI, hl, hu, hok, hc => by
     simp only [evalOperands] at hc
     exsimp at hc
     obtain ⟨⟨av, st2⟩, h1, ⟨avs', st3⟩, h2, rfl, rfl⟩ := hc
     simp only [Sem.evalOperands]
     refine Safe.bind (evalOperand_sound hI hl (hu o (by simp)) (hok o (by simp)) h1) ?_
-    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1, hmv1, hun1, hmo1, hw1⟩
+    rintro ⟨m1, v⟩ ⟨hI1, hv1, hs1, hsame1, hk1, ht1, hmv1, hun1, hmo1, hw1, hT1, hE1, hH1, hC1, hB1, hcl1⟩
     refine Safe.bind (evalOperands_sound hI1 (fun y hy => hy) (fun o' ho' => hu o' (by simp [ho']))
       (fun o' ho' => hok o' (by simp [ho'])) h2) ?_
-    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2, hmv2, hun2, hmo2, hin2, hws⟩
+    rintro ⟨m2, vs⟩ ⟨hI2, hvs, hs2, hsame2, hk2, ht2, hmv2, hun2, hmo2, hin2, hws, hTs, hEs, hHs, hCs, hBs, hcls⟩
+    have hTb : ∀ ty l, TgtLoan env.adts m2 ty v l → TgtLoan env.adts m1 ty v l :=
+      fun _ _ h => h.back hmo2.deact hCs
+    have hS1 : SitesIn av.set (Covd st2 live) := fun lt n hn => (hs1 lt n hn).same hsame1
     refine ⟨hI2, .cons ?_ hvs, ?_, hsame1.trans hsame2,
       hk1.trans hI.mem.loans (hk2.weaken fun n h => h.same hsame1), ht2.trans ht1, ?_,
       hun1.cons hun2 hmo2 hk2.2.1 (fun l hl => ?_), hmo1.cons hmo2 hI.mem.loans hk1 hsame1,
       fun y hy => evalOperand_init h1 y (hin2 y hy),
-      .cons (hw1.step (FramesLE.cons (fun _ h => h) hsame2 hin2) (ActLE.of_deact hmo2.deact)) hws⟩
+      .cons (hw1.step (FramesLE.cons (fun _ h => h) hsame2 hin2) (ActLE.of_deact hmo2.deact)) hws,
+      .cons (hT1.keep hI1.mem.loans hmo2.deact hk2 hS1 hCs (TokKeep.of_eq ht2)) hTs, fun p hp => by
+        rcases mem_mutLoans_cons.mp hp with hp | hp
+        · have hp1 : p ∈ mutLoans m1 [v] := by rwa [mutLoans_deact hmo2.deact] at hp
+          refine .cons (((hE1 p hp1).deact hmo2.deact).mono fun l hl => hTb _ l hl) ?_
+          exact hHs.imp fun _ _ h => ((hun1.held p hp1).deact hmo2.deact).mono fun l hl => h l hl
+        · refine .cons (fun l hl => ?_) (hEs p hp)
+          obtain ⟨b, as, a, l0, r, w, hleaf, hr, hact, hra, hw, hlw⟩ := hTb _ l hl
+          obtain ⟨w', hw', hwok⟩ := hT1 b as a l0 r hleaf hr hact hra
+          rw [hw, Option.some.injEq] at hw'; subst hw'
+          obtain ⟨lt, hc⟩ := hwok.chain hlw
+          exact (hmo2.pins p hp _ l (fun n hn => hS1 lt n hn) hc).deact hmo2.deact l rfl,
+      .cons (fun l hl => hH1 l (hTb _ l hl)) (hHs.imp fun _ _ h l hl => hmo1.back l (h l hl)), fun l r' h1 h2 => by
+        obtain ⟨r0, h0, -, ha0, -, hact0⟩ := hmo2.deact.1 l r' h1
+        rw [hCs l r' h1 h2, ha0]; exact hC1 l r0 h0 (hact0 h2),
+      .cons (hB1.step (FramesLE.cons (fun _ h => h) hsame2 hin2) (ActLE.of_deact hmo2.deact)
+        (fun l _ _ => by rw [chainOf_deact hmo2.deact]) hcls) hBs,
+      fun F hF y hy hyl hyi => (hcls F hF y hy hyl hyi).trans (by
+        rcases List.mem_cons.mp hF with rfl | hF
+        · exact hcl1 _ List.mem_cons_self y hy hyl (hin2 y hyi)
+        · exact hcl1 F (List.mem_cons_of_mem _ hF) y hy hyl hyi)⟩
     · exact ValOK_keep hI1.mem.loans hk2 (fun lt n hn => (hs1 lt n hn).same hsame1) hv1 (TokKeep.of_eq ht2)
     · intro av' hav'
       rcases List.mem_cons.mp hav' with rfl | hav'

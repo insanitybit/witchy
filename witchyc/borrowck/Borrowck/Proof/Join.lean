@@ -24,6 +24,10 @@ theorem FInv.weaker {L st st' m} (hI : FInv env ext L st fr m) (hw : Weaker env 
     intro x hx hxl hy
     obtain ⟨v, h1, h2⟩ := hI.held x hx hxl ((hw x hx).1 hy)
     exact ⟨v, h1, ValOK_mono (fun lt n h => (hw x hx).2 lt n h) h2⟩
+  tgt := by
+    intro x hx hxl hy v hv b as a l r hleaf hlr hact hra
+    obtain ⟨w, h1, h2⟩ := hI.tgt x hx hxl ((hw x hx).1 hy) v hv b as a l r hleaf hlr hact hra
+    exact ⟨w, h1, ValOK_mono (fun lt n h => (hw x hx).2 lt n h) h2⟩
 
 /-- At a live local initialized in `st'`, an invariant slot's set is no larger than in `st`. -/
 def WeakerW (env : Env) (L : List Nat) (st st' : AState) : Prop :=
@@ -133,9 +137,68 @@ theorem InvW.weaker {stk L st st' m} (h : InvW (⟨env, ext, L, st, fr⟩ :: stk
       subst hj; exact hww z hz' hzl hzi j hinv
     · exact hv0 pt a l r hmut hr ha hra Z (List.mem_cons_of_mem _ hZ) z hz hza hzl hzi i lh lz h1 h2
 
+/-- A pointee lifetime of a `&mut` leaf to a record or sum, substituted: `'static` or an
+invariant slot of the holder's type. -/
+theorem MutAt_subst_slot {adts : List AdtDecl} {ty : Ty} {v : Val} {b : Nat} {as : List Lt} {a : Addr}
+    {l : Nat} (hm : MutAt adts ty v (.adt b as) a l) (μ : Lt) :
+    μ.subst as = .static ∨ ∃ j, μ.subst as = .v j ∧ ty.slotInv adts j = true := by
+  cases μ with
+  | static => exact Or.inl rfl
+  | v i =>
+    simp only [Lt.subst, List.getD_eq_getElem?_getD]
+    cases h : as[i]? with
+    | none => exact Or.inl rfl
+    | some lt =>
+      cases lt with
+      | static => exact Or.inl rfl
+      | v j => exact Or.inr ⟨j, rfl, MutAt_slotInv hm (i := i) (by simpa [Pointee.lts] using h)⟩
+
+/-- `ValB` with other sets for the value, no larger at its `&mut` leaves' pointee lifetimes. -/
+theorem ValB.pin {Fs m S S' ty v} (h : ValB Fs m env fr ext S ty v)
+    (hS : ∀ b as a l, MutAt env.adts ty v (.adt b as) a l → ∀ μ : Lt, ∀ n ∈ S' (μ.subst as), n ∈ S (μ.subst as)) :
+    ValB Fs m env fr ext S' ty v := by
+  intro b as a l r hmut hr ha hra G hG y hy hyl hyi vy hvy pt' a' q rq hmq hrq haq hraq hq hql
+  obtain ⟨as', h1, h2⟩ := h b as a l r hmut hr ha hra G hG y hy hyl hyi vy hvy pt' a' q rq hmq hrq haq hraq hq hql
+  exact ⟨as', h1, fun μ => (h2 μ).mono (hS b as a l hmut μ) fun n hn => hn⟩
+
+/-- `ValB` in other frames: each live, initialized local of the new frames is one of the old
+frames' with sets no smaller. -/
+theorem ValB.frames {Fs Fs' : List SFrame} {m S ty v} (h : ValB Fs m env fr ext S ty v)
+    (hF : ∀ G' ∈ Fs', ∀ y, y < G'.env.N → y ∈ G'.live → (getH G'.st y).init = .yes →
+      ∃ G ∈ Fs, G.env = G'.env ∧ G.ext = G'.ext ∧ G.fr = G'.fr ∧ y ∈ G.live ∧
+        (getH G.st y).init = .yes ∧ ∀ lt, ∀ n ∈ (getH G.st y).set lt, n ∈ (getH G'.st y).set lt) :
+    ValB Fs' m env fr ext S ty v := by
+  intro b as a l r hmut hr ha hra G' hG' y hy hyl hyi vy hvy pt' a' q rq hmq hrq haq hraq hq hql
+  obtain ⟨G, hG, he, hx, hf, hlv, hinit, hset⟩ := hF G' hG' y hy hyl hyi
+  obtain ⟨e', x', l', s', f'⟩ := G'
+  dsimp only at he hx hf hy hvy hmq hset ⊢
+  subst he hx hf
+  obtain ⟨as', h1, h2⟩ := h b as a l r hmut hr ha hra G hG y hy hlv hinit vy hvy pt' a' q rq hmq hrq haq hraq hq hql
+  exact ⟨as', h1, fun μ => (h2 μ).mono (fun n hn => hn) (hset _)⟩
+
+theorem InvB.weaker {stk L st st' m} (h : InvB (⟨env, ext, L, st, fr⟩ :: stk) m) (hw : Weaker env st st')
+    (hww : WeakerW env L st st') :
+    InvB (⟨env, ext, L, st', fr⟩ :: stk) m := by
+  have hF : ∀ G' ∈ (⟨env, ext, L, st', fr⟩ :: stk : List SFrame), ∀ y, y < G'.env.N → y ∈ G'.live →
+      (getH G'.st y).init = .yes →
+      ∃ G ∈ (⟨env, ext, L, st, fr⟩ :: stk : List SFrame), G.env = G'.env ∧ G.ext = G'.ext ∧ G.fr = G'.fr ∧
+        y ∈ G.live ∧ (getH G.st y).init = .yes ∧ ∀ lt, ∀ n ∈ (getH G.st y).set lt, n ∈ (getH G'.st y).set lt := by
+    intro G' hG' y hy hyl hyi
+    rcases List.mem_cons.mp hG' with rfl | hG'
+    · exact ⟨_, List.mem_cons_self, rfl, rfl, rfl, hyl, (hw y hy).1 hyi, fun lt n hn => (hw y hy).2 lt n hn⟩
+    · exact ⟨G', List.mem_cons_of_mem _ hG', rfl, rfl, rfl, hyl, hyi, fun _ _ hn => hn⟩
+  intro H' hH' x hx hxl hxi v hv
+  rcases List.mem_cons.mp hH' with rfl | hH'
+  · have hv0 := h _ List.mem_cons_self x hx hxl ((hw x hx).1 hxi) v hv
+    refine (hv0.frames hF).pin fun b as a l hmut μ n hn => ?_
+    rcases MutAt_subst_slot hmut μ with h0 | ⟨j, h0, hinv⟩
+    · rw [h0] at hn; simp [Holder.set] at hn
+    · rw [h0] at hn ⊢; exact hww x hx hxl hxi j hinv n hn
+  · exact (h H' (List.mem_cons_of_mem _ hH') x hx hxl hxi v hv).frames hF
+
 theorem Inv.weaker {stk L st st' m} (hI : Inv env ext stk L st fr m) (hw : Weaker env st st')
     (hww : WeakerW env L st st') (hwf : StWF env st') : Inv env ext stk L st' fr m :=
-  { hI with toFInv := hI.toFInv.weaker hw hwf, w := hI.w.weaker hw hww hI.mem.la_len }
+  { hI with toFInv := hI.toFInv.weaker hw hwf, w := hI.w.weaker hw hww hI.mem.la_len, b := hI.b.weaker hw hww }
 
 theorem getElem?_enumL_map {α β} (a : List α) (f : Nat × α → β) (x : Nat) :
     ((enumL a).map f)[x]? = if h : x < a.length then some (f (x, a[x])) else none := by

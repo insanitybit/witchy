@@ -18,6 +18,7 @@ set_option linter.unusedSimpArgs false
 set_option linter.unusedVariables false
 
 namespace Borrowck.Proof
+
 open Sem
 
 /-! Values of pointee type: numbers, `PointsTo` tokens, or records and sums whose fields are
@@ -272,6 +273,21 @@ structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where
       pi.ty.toPointee = some pt ∧ ptOK env.adts pt = true ∧ cellAt m r.addr = some v ∧
       PtVal env.adts pt v
 
+/-- A reference leaf of a value of type `ty`: to `a` under loan `l`, of pointee `pt` (lifetimes in
+the value's space). -/
+def RefLeaf (adts : List AdtDecl) : Ty → Val → Pointee → Addr → Nat → Prop
+  | .leaf (.ref _ _ p), v, pt, a, l => pt = p ∧ v = .lf (.ref a l)
+  | .leaf _, _, _, _, _ => False
+  | .adt b as, v, pt, a, l => ∃ (tag : Nat) (fs : List LV) (d : AdtDecl) (vr : Variant) (i : Nat) (k : RK) (lt : Lt) (p : Pointee),
+      adts[b]? = some d ∧ d.variants[tag]? = some vr ∧ v = .con tag fs ∧
+      vr.fields[i]? = some (Leaf.ref k lt p) ∧ pt = Pointee.subst as p ∧ fs[i]? = some (LV.ref a l)
+
+/-- What the references of a value point at, one level deep: the target of each active
+reference to a record or sum is a value of the pointee type in the value's own loan sets. -/
+def TgtOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) (ty : Ty) (v : Val) : Prop :=
+  ∀ b as a l r, RefLeaf env.adts ty v (.adt b as) a l → m.loans l = some r → r.active = true →
+    r.addr = a → ∃ w, cellAt m a = some w ∧ ValOK env fr ext m S (.adt b as) w
+
 /-- The checker's state has a holder per local, with at least its declared slots. -/
 structure StWF (env : Env) (st : AState) : Prop where
   len : st.length = env.N
@@ -285,10 +301,21 @@ structure FInv (env : Env) (ext : Ext) (L : List Nat) (st : AState) (fr : Frame)
   held : ∀ x, x < env.N → x ∈ L → (getH st x).init = .yes →
     ∃ v, cellAt m (fr.addr x none) = some v ∧
       ValOK env fr ext m (getH st x).set (env.local x).ty v
+  /-- What a live, initialized local's references point at is typed in the local's sets. -/
+  tgt : ∀ x, x < env.N → x ∈ L → (getH st x).init = .yes → ∀ v, cellAt m (fr.addr x none) = some v →
+    TgtOK env fr ext m (getH st x).set (env.local x).ty v
 
-/-- Loan `l` is held by a local of `L` that is initialized in `st`. -/
+/-- A loan of the target of an active reference to a record or sum that the value `v` of type
+`ty` holds. -/
+def TgtLoan (adts : List AdtDecl) (m : Mem) (ty : Ty) (v : Val) (l : Nat) : Prop :=
+  ∃ b as a l0 r w, RefLeaf adts ty v (.adt b as) a l0 ∧ m.loans l0 = some r ∧ r.active = true ∧
+    r.addr = a ∧ cellAt m a = some w ∧ l ∈ w.loans
+
+/-- Loan `l` is held by a local of `L` that is initialized in `st`, or by the target of one of
+its references. -/
 def HeldIn (env : Env) (L : List Nat) (st : AState) (fr : Frame) (m : Mem) (l : Nat) : Prop :=
-  ∃ x ∈ L, x < env.N ∧ (getH st x).init = .yes ∧ ∃ v, cellAt m (fr.addr x none) = some v ∧ l ∈ v.loans
+  ∃ x ∈ L, x < env.N ∧ (getH st x).init = .yes ∧ ∃ v, cellAt m (fr.addr x none) = some v ∧
+    (l ∈ v.loans ∨ TgtLoan env.adts m (env.local x).ty v l)
 
 /-- A suspended frame: its function, the meaning of its symbolic loans, the locals live
 after the call it is waiting on, its abstract state there, and its storage. -/
@@ -342,6 +369,27 @@ def InvW (Fs : List SFrame) (m : Mem) : Prop :=
   ∀ H ∈ Fs, ∀ h, h < H.env.N → h ∈ H.live → (getH H.st h).init = .yes → ∀ v,
     cellAt m (H.fr.addr h none) = some v →
     ValW Fs m H.env H.fr H.ext (getH H.st h).set (H.env.local h).ty v
+
+/-- Each active `&mut` leaf of a value to a record or sum, against each live, initialized local
+of `Fs` holding an active `&mut` leaf whose loan is a strict ancestor on the leaf's chain: the
+ancestor's pointee is the same record or sum, and the value's set for each pointee lifetime is
+witnessed by the ancestor's set at the same position. A value written through the leaf is then
+typed for the ancestor too. -/
+def ValB (Fs : List SFrame) (m : Mem) (env : Env) (fr : Frame) (ext : Ext) (S : Lt → LSet) (ty : Ty)
+    (v : Val) : Prop :=
+  ∀ b as a l r, MutAt env.adts ty v (.adt b as) a l → m.loans l = some r → r.active = true → r.addr = a →
+  ∀ G ∈ Fs, ∀ y, y < G.env.N → y ∈ G.live → (getH G.st y).init = .yes → ∀ vy,
+    cellAt m (G.fr.addr y none) = some vy →
+  ∀ pt' a' q rq, MutAt G.env.adts (G.env.local y).ty vy pt' a' q → m.loans q = some rq →
+    rq.active = true → rq.addr = a' → q ∈ chainOf m l → q ≠ l →
+  ∃ as', pt' = .adt b as' ∧ ∀ μ : Lt,
+    WInc env fr ext (S (μ.subst as)) G.env G.fr G.ext ((getH G.st y).set (μ.subst as'))
+
+/-- Every live, initialized local of every frame satisfies `ValB`. -/
+def InvB (Fs : List SFrame) (m : Mem) : Prop :=
+  ∀ H ∈ Fs, ∀ h, h < H.env.N → h ∈ H.live → (getH H.st h).init = .yes → ∀ v,
+    cellAt m (H.fr.addr h none) = some v →
+    ValB Fs m H.env H.fr H.ext (getH H.st h).set (H.env.local h).ty v
 
 /-- The storage of every frame. -/
 def allLa (fr : Frame) (stk : List SFrame) : List Nat := fr.la ++ (stk.map fun F => F.fr.la).flatten
@@ -424,6 +472,7 @@ structure Inv (env : Env) (ext : Ext) (stk : List SFrame) (L : List Nat) (st : A
   refs : RefInv m
   hinv : HeapInv m
   w : InvW (⟨env, ext, L, st, fr⟩ :: stk) m
+  b : InvB (⟨env, ext, L, st, fr⟩ :: stk) m
 
 /-! The abstract order: a weaker state promises less. -/
 

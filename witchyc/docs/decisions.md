@@ -5670,3 +5670,28 @@ checker refuses, was outside the fragment because of its signature.
 - **Evidence:** `widen` is now in the fragment: 64 of the corpus's 66 bodies. No checker rule
   changed and no verdict changed. The remaining fragment conditions are `flatOK` for copies
   and `wrOK`.
+
+## References read through references in the loan checker's proof (2026-12-11)
+
+The proof of the loan checker's model (`witchyc/borrowck`) refused, as a fragment condition,
+any copy through a reference of a place whose type holds a reference (`flatOK`): what lies
+behind a reference was typed only by its owner. `reach_self` and `reach_self_shared`
+(`self-borrow.core`), which copy a `&int` through a reference, were outside the fragment.
+
+- **Decision:** the invariant now types what a holder's references point at in the holder's
+  own sets, one level deep ((A), `TgtOK`), and relates each `&mut` to a record or sum with
+  the live `&mut` holders above it on its loan chain ((B), `InvB`), so a write through the
+  lower one keeps the upper one's (A). `flatOK` becomes: a place copied through a reference
+  holds only references to places holding no reference (`Ty.refsFlat`). One level suffices
+  for the corpus; (A) at every depth would need reachability through targets for recursive
+  records and is not attempted.
+- **Rejected:** tying (A) to the target local's abstract sets. A join can grow a target's
+  covariant slot on one path while the holder's invariant slot stays put (accepted
+  `join_cov`), so the target-centric form is not preserved at joins. The holder-centric form
+  only needs the holder's sets, which joins only grow. Tightening `wrOK` to "no reference is
+  written through a reference" instead of building (B) would have dropped four bodies
+  (`put`, `put_other`, `join_two`, `attack`).
+- **Evidence:** all 66 of the corpus's bodies are in the fragment. No checker rule changed
+  and no verdict changed. `CallPre` gains the suspended frames' `InvB` and each argument's
+  `ValB` (`b`, `vb`); `soundness_run` discharges them for number arguments. The remaining
+  fragment conditions are `flatOK` for deep copies and `wrOK`.

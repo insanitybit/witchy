@@ -25,18 +25,6 @@ theorem Unpinned.nil {stk live st m} {vs : List Val} (h : mutLoans m vs = []) :
   ⟨by rw [h]; exact List.nodup_nil, by simp [h], by simp [h], by simp [h],
     fun _ _ _ hp => by simp [h] at hp, by simp [h]⟩
 
-theorem chainOf_deact {m m' : Mem} (hd : Deact m.loans m'.loans) : chainOf m' = chainOf m := by
-  funext l
-  refine chain_eq_of_loans (fun d => ?_) (fun d r r' h h' => ?_) _ _
-  · cases h : m.loans d with
-    | none =>
-      cases h' : m'.loans d with
-      | none => rfl
-      | some r' => obtain ⟨r, hr, -⟩ := hd.1 d r' h'; rw [h] at hr; cases hr
-    | some r => obtain ⟨r', h'⟩ := hd.2 d r h; rw [h']; rfl
-  · obtain ⟨r0, h0, -, -, hp, -⟩ := hd.1 d r' h'
-    rw [h] at h0; cases h0; exact hp
-
 theorem NoEdge.deact {m m' : Mem} {C : Nat → Prop} {p} (h : NoEdge m C p) (hd : Deact m.loans m'.loans) :
     NoEdge m' C p := by
   intro l hl e he re hre
@@ -71,7 +59,14 @@ def OpPost (env : Env) (ext : Ext) (stk : List SFrame) (fr : Frame) (st : AState
     SitesIn av.set (Covd st live) ∧ SameSlots st st1 ∧ KeepFor env fr ext (Covd st live) m m1 ∧
     m1.toks = m.toks ∧ TokMove (allLa fr stk) m m1 v.toks ∧ Unpinned env stk fr live st1 m1 [v] ∧
     OpMore env ext stk fr st live m st1 m1 [v] ∧
-    ValW (⟨env, ext, live, st1, fr⟩ :: stk) m1 env fr ext av.set av.ty v
+    ValW (⟨env, ext, live, st1, fr⟩ :: stk) m1 env fr ext av.set av.ty v ∧
+    TgtOK env fr ext m1 av.set av.ty v ∧
+    (∀ p ∈ mutLoans m1 [v], NoEdge m1 (TgtLoan env.adts m1 av.ty v) p) ∧
+    (∀ l, TgtLoan env.adts m1 av.ty v l → HeldIn env live st fr m l) ∧
+    (∀ l r, m1.loans l = some r → r.active = true → cellAt m1 r.addr = cellAt m r.addr) ∧
+    ValB (⟨env, ext, live, st1, fr⟩ :: stk) m1 env fr ext av.set av.ty v ∧
+    (∀ F ∈ (⟨env, ext, live, st1, fr⟩ :: stk : List SFrame), ∀ y, y < F.env.N → y ∈ F.live →
+      (getH F.st y).init = .yes → cellAt m1 (F.fr.addr y none) = cellAt m (F.fr.addr y none))
 
 theorem MutAt_copy {adts : List AdtDecl} {ty : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
     (hc : ty.isCopy adts = true) : ¬ MutAt adts ty v pt a l := by
@@ -96,6 +91,20 @@ theorem ValW.of_none {Fs m S ty v} (h : ∀ pt a l, ¬ MutAt env.adts ty v pt a 
 
 theorem ValW.of_copy {Fs m S ty v} (h : ty.isCopy env.adts = true) : ValW Fs m env fr ext S ty v :=
   ValW.of_none fun _ _ _ => MutAt_copy h
+
+theorem ValB.of_none {Fs m S ty v} (h : ∀ pt a l, ¬ MutAt env.adts ty v pt a l) :
+    ValB Fs m env fr ext S ty v :=
+  fun _ _ _ _ _ hm => absurd hm (h _ _ _)
+
+/-- A value whose `&mut` leaves' loans are roots has no strict ancestor to answer to. -/
+theorem ValB.of_root {Fs m S ty v} (h : ∀ pt a l, MutAt env.adts ty v pt a l → chainOf m l = [l]) :
+    ValB Fs m env fr ext S ty v := by
+  intro b as a l r hmut _ _ _ G _ y _ _ _ vy _ pt' a' q rq _ _ _ _ hq hql
+  rw [h _ _ _ hmut] at hq
+  exact absurd (List.mem_singleton.mp hq) hql
+
+theorem ValB.of_copy {Fs m S ty v} (h : ty.isCopy env.adts = true) : ValB Fs m env fr ext S ty v :=
+  ValB.of_none fun _ _ _ => MutAt_copy h
 
 theorem Frozen.setCell {stk : List SFrame} {m m2 : Mem} {t : Addr} {v : Val}
     (hlas : (allLa fr stk).Nodup) (ht : t.aid ∈ fr.la) (hs : setCell m t v = some m2) :
@@ -378,10 +387,222 @@ theorem OpMore.none {stk st live m st1 m1} {vs : List Val} (hd : Deact m.loans m
     OpMore env ext stk fr st live m st1 m1 vs :=
   ⟨hd, by simp [hl], hb, ho, by simp [mutLoans, hl], by simp [mutLoans, hl]⟩
 
-theorem HeldIn.of_cells {E : Env} {F : Frame} {L st m m'} (h : ∀ a, cellAt m' a = cellAt m a) {l}
+theorem TgtLoan.back {adts : List AdtDecl} {m m' : Mem} {ty : Ty} {v : Val} {l : Nat}
+    (h : TgtLoan adts m' ty v l) (hd : Deact m.loans m'.loans)
+    (hc : ∀ l r, m'.loans l = some r → r.active = true → cellAt m' r.addr = cellAt m r.addr) :
+    TgtLoan adts m ty v l := by
+  obtain ⟨b, as, a, l0, r, w, hleaf, hr, hact, hra, hw, hl⟩ := h
+  obtain ⟨r0, h0, -, ha0, -, hact0⟩ := hd.1 l0 r hr
+  exact ⟨b, as, a, l0, r0, w, hleaf, h0, hact0 hact, ha0 ▸ hra,
+    by rw [← hra, ← hc l0 r hr hact, hra]; exact hw, hl⟩
+
+theorem HeldIn.of_cells {E : Env} {F : Frame} {L st m m'} (h : ∀ a, cellAt m' a = cellAt m a)
+    (hd : Deact m.loans m'.loans) {l}
     (hh : HeldIn E L st F m' l) : HeldIn E L st F m l := by
   obtain ⟨y, a, b, c, w, hw, hl⟩ := hh
-  exact ⟨y, a, b, c, w, by rw [← h]; exact hw, hl⟩
+  exact ⟨y, a, b, c, w, by rw [← h]; exact hw, hl.imp_right fun ht => ht.back hd fun _ _ _ _ => h _⟩
+
+/-- What a value's references point at stays typed across a step that keeps the chains its sets
+protect and changes no cell an active loan points at. -/
+theorem TgtOK.keep {m m' S C} {ty : Ty} {v : Val} (h : TgtOK env fr ext m S ty v) (ht : LoanTree m)
+    (hd : Deact m.loans m'.loans) (hk : KeepFor env fr ext C m m') (hS : SitesIn S C)
+    (hc : ∀ l r, m'.loans l = some r → r.active = true → cellAt m' r.addr = cellAt m r.addr)
+    (htk : TokKeep m m') : TgtOK env fr ext m' S ty v := by
+  intro b as a l r hleaf hlr hact hra
+  obtain ⟨r0, h0, -, ha0, -, hact0⟩ := hd.1 l r hlr
+  obtain ⟨w, hw, hwok⟩ := h b as a l r0 hleaf h0 (hact0 hact) (ha0 ▸ hra)
+  exact ⟨w, by rw [← hra, hc l r hlr hact, hra]; exact hw, ValOK_keep ht hk hS hwok htk⟩
+
+/-- What a place of a local holds points where the local's references do. -/
+theorem place_tgt {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {M S} {v : Val}
+    (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
+    (hv : ValOK env fr ext M S (env.local x).ty v) (ht : TgtOK env fr ext M S (env.local x).ty v)
+    (hpi : placeInfo env.adts env.locals { root := x, pf } = some pi) :
+    ∀ w, cellAt m (fr.addr x pf) = some w → TgtOK env fr ext M S pi.ty w := by
+  intro w hw
+  obtain ⟨loc, hloc, hcase⟩ := placeInfo_local hpi
+  rw [local_eq hloc] at hv ht
+  simp only [Frame.addr] at hal hw
+  rcases hcase with ⟨rfl, hty⟩ | ⟨i, f, rfl, hf, hty⟩
+  · rw [cellAt_one_none hal, Option.some.injEq] at hw; subst hw; rw [hty]; exact ht
+  · rw [hty]
+    cases hlt : loc.ty with
+    | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
+    | adt a args =>
+      rw [hlt] at hf hv ht
+      obtain ⟨d, vr, g, hd, hvr, hg, hfg⟩ := field_some hf
+      obtain ⟨tag, fs, d', vr', h1, h2, h3, h4, h5⟩ := hv
+      rw [hd] at h1; cases h1
+      rw [hvr] at h2
+      have htag : tag = 0 := by
+        cases tag with
+        | zero => rfl
+        | succ n => simp at h2
+      subst htag
+      simp at h2; subst h2
+      rw [h3] at hal ht
+      rw [cellAt_one_con hal] at hw
+      cases hfi : fs[i]? with
+      | none => rw [hfi] at hw; cases hw
+      | some x =>
+        rw [hfi, Option.map_some, Option.some.injEq] at hw; subst hw
+        intro b as a0 l r hleaf
+        subst hfg
+        cases g with
+        | base _ => exact hleaf.elim
+        | ref k lt p =>
+          obtain ⟨hpt, he⟩ := hleaf
+          cases he
+          exact ht b as a0 l r ⟨0, fs, d, _, i, k, lt, p, hd, by simp [hvr], rfl, hg, hpt, hfi⟩
+
+
+/-- A reference a place of a local holds is one of the local's. -/
+theorem place_refLeaf {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {M S} {v : Val}
+    (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
+    (hv : ValOK env fr ext M S (env.local x).ty v)
+    (hpi : placeInfo env.adts env.locals { root := x, pf } = some pi) {w : Val} (hw : cellAt m (fr.addr x pf) = some w)
+    {pt a l} (hleaf : RefLeaf env.adts pi.ty w pt a l) : RefLeaf env.adts (env.local x).ty v pt a l := by
+  obtain ⟨loc, hloc, hcase⟩ := placeInfo_local hpi
+  rw [local_eq hloc] at hv ⊢
+  simp only [Frame.addr] at hal hw
+  rcases hcase with ⟨rfl, hty⟩ | ⟨i, f, rfl, hf, hty⟩
+  · rw [cellAt_one_none hal, Option.some.injEq] at hw; subst hw; rw [hty] at hleaf; exact hleaf
+  · rw [hty] at hleaf
+    cases hlt : loc.ty with
+    | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
+    | adt a' args =>
+      rw [hlt] at hf hv
+      obtain ⟨d, vr, g, hd, hvr, hg, hfg⟩ := field_some hf
+      obtain ⟨tag, fs, d', vr', h1, h2, h3, h4, h5⟩ := hv
+      rw [hd] at h1; cases h1
+      rw [hvr] at h2
+      have htag : tag = 0 := by
+        cases tag with
+        | zero => rfl
+        | succ n => simp at h2
+      subst htag
+      simp at h2; subst h2
+      rw [h3] at hal
+      rw [cellAt_one_con hal] at hw
+      cases hfi : fs[i]? with
+      | none => rw [hfi] at hw; cases hw
+      | some x =>
+        rw [hfi, Option.map_some, Option.some.injEq] at hw; subst hw
+        subst hfg
+        cases g with
+        | base _ => exact hleaf.elim
+        | ref k lt p =>
+          obtain ⟨hpt, he⟩ := hleaf
+          cases he
+          exact ⟨0, fs, d, _, i, k, lt, p, hd, by simp [hvr], h3, hg, hpt, hfi⟩
+
+/-- A loan a local holds, or the target of one of its references holds, is in force for the
+local's set at some lifetime. -/
+theorem FInv.heldChain {L st m} (hF : FInv env ext L st fr m) {y : Nat} (hy : y < env.N) (hyl : y ∈ L)
+    (hyi : (getH st y).init = .yes) {w : Val} (hw : cellAt m (fr.addr y none) = some w) {l : Nat}
+    (hl : l ∈ w.loans ∨ TgtLoan env.adts m (env.local y).ty w l) :
+    ∃ lt, ChainOK env fr ext m (· ∈ (getH st y).set lt) l := by
+  obtain ⟨w', hw', hwok⟩ := hF.held y hy hyl hyi
+  rw [hw, Option.some.injEq] at hw'; subst hw'
+  rcases hl with hl | ⟨b, as, a, l0, r, u, hleaf, hr, hact, hra, hu, hlu⟩
+  · exact hwok.chain hl
+  · obtain ⟨u', hu', huok⟩ := hF.tgt y hy hyl hyi w hw b as a l0 r hleaf hr hact hra
+    rw [hu, Option.some.injEq] at hu'; subst hu'
+    exact huok.chain hlu
+
+/-- The reference a holder place of a local holds is a reference leaf of the local's value. -/
+theorem holder_leaf {m : Mem} {x : Nat} {pf : Option Nat} {k l pt} {M S} {v : Val} {a : Addr} {l0 : Nat}
+    (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
+    (hv : ValOK env fr ext M S (env.local x).ty v)
+    (hty : (pf = none ∧ (env.local x).ty = .leaf (.ref k l pt)) ∨
+      (∃ i, pf = some i ∧ (env.local x).ty.field env.adts i = some (.ref k l pt)))
+    (hc : cellAt m (fr.addr x pf) = some (.lf (.ref a l0))) :
+    RefLeaf env.adts (env.local x).ty v pt a l0 := by
+  simp only [Frame.addr] at hal hc
+  rcases hty with ⟨rfl, hty⟩ | ⟨i, rfl, hf⟩
+  · rw [hty]
+    rw [cellAt_one_none hal, Option.some.injEq] at hc
+    exact ⟨rfl, hc⟩
+  · cases hlt : (env.local x).ty with
+    | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
+    | adt b args =>
+      rw [hlt] at hf hv
+      obtain ⟨d, vr, g, hd, hvr, hg, hfg⟩ := field_some hf
+      obtain ⟨tag, fs, d', vr', h1, h2, h3, h4, h5⟩ := hv
+      rw [hd] at h1; cases h1
+      rw [hvr] at h2
+      have htag : tag = 0 := by
+        cases tag with
+        | zero => rfl
+        | succ n => simp at h2
+      subst htag
+      rw [h3] at hal
+      rw [cellAt_one_con hal] at hc
+      cases hfi : fs[i]? with
+      | none => rw [hfi] at hc; cases hc
+      | some y =>
+        rw [hfi, Option.map_some, Option.some.injEq, Val.lf.injEq] at hc
+        subst hc
+        cases g with
+        | base _ => simp [Leaf.subst] at hfg
+        | ref k' lt' q =>
+          simp only [Leaf.subst, Leaf.ref.injEq] at hfg
+          exact ⟨0, fs, d, vr, i, k', lt', q, hd, by simp [hvr], h3, hg, hfg.2.2, hfi⟩
+
+theorem Pointee.hasRef_subst {adts : List AdtDecl} (p : Pointee) (as : List Lt) :
+    (p.subst as).toTy.hasRef adts = p.toTy.hasRef adts := by
+  cases p <;> rfl
+
+/-- The references of a value whose references point at places without references point at
+values of their pointee types, in any sets. -/
+theorem TgtOK_flat {stk L st m S} (hI : Inv env ext stk L st fr m) {ty : Ty} {v : Val}
+    (hv : ValOK env fr ext m S ty v) (hflat : ty.refsFlat env.adts = true) :
+    TgtOK env fr ext m S ty v := by
+  intro b as a l r hleaf hlr hact hra
+  have hnr : (Pointee.adt b as).toTy.hasRef env.adts = false := by
+    cases ty with
+    | leaf t =>
+      cases t with
+      | base _ => exact hleaf.elim
+      | ref k lt p =>
+        obtain ⟨rfl, -⟩ := hleaf
+        simpa [Ty.refsFlat, Leaf.flatRef] using hflat
+    | adt c cas =>
+      obtain ⟨tag, fs, d, vr, i, k, lt, p, hd, hvr, -, hf, hpt, -⟩ := hleaf
+      have hmem := mem_adtFields hd (List.mem_of_getElem? hvr) (List.mem_of_getElem? hf)
+      simp only [Ty.refsFlat, List.all_eq_true] at hflat
+      have := hflat _ hmem
+      simp only [Leaf.flatRef, Bool.not_eq_true'] at this
+      rw [hpt, Pointee.hasRef_subst]; exact this
+  obtain ⟨k, lt, hlv⟩ := ValOK_refLeaf hleaf hv
+  obtain ⟨r0, w, -, -, -, -, -, hw, hpw, hpok, -⟩ := ref_target hI hlv
+  exact ⟨w, hw, ValOK_of_PtVal (pt := .adt b as) hpok (by simp) hnr hpw⟩
+
+/-- What the references of a value whose references point at places without references point
+at holds no loan. -/
+theorem TgtLoan_flat {stk L st m S} (hI : Inv env ext stk L st fr m) {ty : Ty} {v : Val}
+    (hv : ValOK env fr ext m S ty v) (hflat : ty.refsFlat env.adts = true) {l : Nat} :
+    ¬ TgtLoan env.adts m ty v l := by
+  rintro ⟨b, as, a, l0, r, w, hleaf, hlr, hact, hra, hw, hl⟩
+  have hnr : (Pointee.adt b as).toTy.hasRef env.adts = false := by
+    cases ty with
+    | leaf t =>
+      cases t with
+      | base _ => exact hleaf.elim
+      | ref k lt p =>
+        obtain ⟨rfl, -⟩ := hleaf
+        simpa [Ty.refsFlat, Leaf.flatRef] using hflat
+    | adt c cas =>
+      obtain ⟨tag, fs, d, vr, i, k, lt, p, hd, hvr, -, hf, hpt, -⟩ := hleaf
+      have hmem := mem_adtFields hd (List.mem_of_getElem? hvr) (List.mem_of_getElem? hf)
+      simp only [Ty.refsFlat, List.all_eq_true] at hflat
+      have := hflat _ hmem
+      simp only [Leaf.flatRef, Bool.not_eq_true'] at this
+      rw [hpt, Pointee.hasRef_subst]; exact this
+  obtain ⟨k, lt, hlv⟩ := ValOK_refLeaf hleaf hv
+  obtain ⟨r0, w', -, -, -, -, -, hw', hpw, -⟩ := ref_target hI hlv
+  rw [hw, Option.some.injEq] at hw'; subst hw'
+  rw [PtVal_loans hpw hnr] at hl; simp at hl
 
 theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st fr m)
     (hlive : ∀ y ∈ live, y ∈ L) (huses : ∀ y ∈ o.uses, y ∈ live) (hok : opOK env.adts env.locals env.N o = true)
@@ -392,7 +613,8 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
     obtain ⟨rfl, rfl⟩ := evalOperand_const hc
     refine ⟨hI.anti hlive, ⟨.int n, rfl, n, rfl⟩, ?_, SameSlots.refl _, KeepFor.refl, rfl, TokMove.nil,
       Unpinned.nil (by simp [mutLoans, Val.loans]), OpMore.none (Deact.refl _) (by simp [Val.loans])
-        (fun _ h => h) (fun _ _ _ h => h), ValW.of_copy rfl⟩
+        (fun _ h => h) (fun _ _ _ h => h), ValW.of_copy rfl, fun _ _ _ _ _ h => h.elim,
+      by simp [mutLoans, Val.loans], fun _ ⟨_, _, _, _, _, _, h, _⟩ => h.elim, fun _ _ _ _ => rfl, ValB.of_copy rfl, fun _ _ _ _ _ _ => rfl⟩
     intro lt n h; cases lt <;> simp [AV.set] at h
   | move x =>
     obtain ⟨hinit, hacc, rfl, rfl⟩ := evalOperand_move hc
@@ -428,6 +650,38 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         hI1.refs.setCell hs (by simp [Val.loans]) (by simp [Val.loans]) (by simp [Val.loans]) (by simp [Val.loans])
       have hlo2 : m2.loans = (revoke m none (fr.addr x none) true).loans := by
         obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h]
+      have hd2 : Deact m.loans m2.loans := by rw [hlo2]; exact deact_revoke _ _ _ _
+      have hd12 : Deact (revoke m none (fr.addr x none) true).loans m2.loans := by rw [hlo2]; exact Deact.refl _
+      have hc2 : ∀ l r, m2.loans l = some r → r.active = true → cellAt m2 r.addr = cellAt m r.addr := by
+        intro l r h ha
+        have hov := (revoke_owner_active (by rwa [hlo2] at h) ha).2
+        rw [cellAt_setCell_other hs ?_, cellAt_revoke]
+        intro h1 h2
+        simp only [Addr.overlap, h1, h2, beq_self_eq_true, Bool.true_and] at hov; exact hov
+      have hTb : ∀ (adts : List AdtDecl) ty v l, TgtLoan adts m2 ty v l → TgtLoan adts m ty v l :=
+        fun _ _ _ _ h => h.back hd2 hc2
+      have htk2 : m2.toks = m.toks := by obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h]; rfl
+      have htv0 : TgtOK env fr ext m2 (getH st x).set (env.local x).ty v0 :=
+        (hI.tgt x hx (hlive x hxl) hinit v0 (cellAt_local hal)).keep hm.loans hd2 (hk.trans hm.loans (hk2 _))
+          (sitesIn_holder hxl) hc2 (TokKeep.of_eq htk2)
+      have htgt2 : ∀ y, y < env.N → y ∈ live → (getH (setH st x { getH st x with init := .no }) y).init = .yes →
+          ∀ w, cellAt m2 (fr.addr y none) = some w →
+            TgtOK env fr ext m2 (getH (setH st x { getH st x with init := .no }) y).set (env.local y).ty w := by
+        intro y hy hyl hyi w hw
+        have hxy : y ≠ x := by
+          intro h; subst h
+          rw [getH_setH_same (by rw [hI.wf.len]; exact hy)] at hyi; cases hyi
+        rw [getH_setH_other hxy] at hyi ⊢
+        have hne : (fr.addr y none).aid ≠ (fr.addr x none).aid := by
+          have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
+          have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
+          rw [addr_aid hy', addr_aid hx']
+          intro h; exact hxy ((List.Nodup.getElem_inj hm.la_nodup).mp h)
+        have hw1 : cellAt m (fr.addr y none) = some w := by
+          obtain ⟨al, old, nv, -, -, hm2, -⟩ := setCell_some hs
+          rw [hm2, cellAt_other hne, cellAt_revoke] at hw; exact hw
+        exact (hI.tgt y hy (hlive y hyl) hyi w hw1).keep hm.loans hd2 (hk.trans hm.loans (hk2 _))
+          (sitesIn_holder hyl) hc2 (TokKeep.of_eq htk2)
       have hmem : ∀ p, p ∈ mutLoans m2 [v0] → p ∈ v0.loans ∧ MutL m p := by
         intro p hp
         simp only [mutLoans, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_filter] at hp
@@ -472,7 +726,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         obtain ⟨al, old, nv, -, -, hm2, -⟩ := setCell_some hs
         subst hm2
         rw [cellAt_other hne, cellAt_revoke] at hw
-        exact ⟨y, hyl, hy, hyi, w, hw, hlw⟩
+        exact ⟨y, hyl, hy, hyi, w, hw, hlw.imp_right (hTb _ _ _ _)⟩
       have hoback : ∀ F ∈ stk, ∀ l, HeldIn F.env F.live F.st F.fr m2 l → HeldIn F.env F.live F.st F.fr m l := by
         rintro F hF l ⟨y, hyl, hy, hyi, w, hw, hlw⟩
         have hFm := (hI.outer F hF).mem
@@ -482,10 +736,10 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         obtain ⟨al, old, nv, -, -, hm2, -⟩ := setCell_some hs
         subst hm2
         rw [cellAt_other hne, cellAt_revoke] at hw
-        exact ⟨y, hyl, hy, hyi, w, hw, hlw⟩
+        exact ⟨y, hyl, hy, hyi, w, hw, hlw.imp_right (hTb _ _ _ _)⟩
       have hmore : OpMore env ext stk fr st live m (setH st x { getH st x with init := .no }) m2 [v0] := by
         refine ⟨by rw [hlo2]; exact deact_revoke _ _ _ _, fun l hl => ⟨x, hxl, hx, hinit, v0, cellAt_local hal,
-          by simpa using hl⟩, hback', hoback, fun p hp => ⟨_, (refAt_local hal (hmem p hp).1).choose_spec⟩, ?_⟩
+          Or.inl (by simpa using hl)⟩, hback', hoback, fun p hp => ⟨_, (refAt_local hal (hmem p hp).1).choose_spec⟩, ?_⟩
         intro p hp W l hW hc
         obtain ⟨hpl, hpm⟩ := hmem p hp
         obtain ⟨pf, hra⟩ := refAt_local hal hpl
@@ -524,9 +778,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
           obtain ⟨al, old, nv, -, -, hm2, -⟩ := setCell_some hs
           subst hm2
           rw [cellAt_other hne, cellAt_revoke] at hw
-          obtain ⟨w', hw', hwok⟩ := hI.held y hy (hlive y hyl) hyi
-          rw [hw, Option.some.injEq] at hw'; subst hw'
-          obtain ⟨lt, hc⟩ := hwok.chain hlw
+          obtain ⟨lt, hc⟩ := hI.toFInv.heldChain hy (hlive y hyl) hyi hw (hlw.imp_right (hTb _ _ _ _))
           exact ⟨env, fr, ext, _, hc, fun pf => no_local_pin hm (fun n hn => sitesIn_holder hyl lt n hn) hx hacc pf⟩
         · rintro l ⟨y, hyl, hy, hyi, w, hw, hlw⟩
           have hFm := (hI.outer F hF).mem
@@ -536,18 +788,42 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
           obtain ⟨al, old, nv, -, -, hm2, -⟩ := setCell_some hs
           subst hm2
           rw [cellAt_other hne, cellAt_revoke] at hw
-          obtain ⟨w', hw', hwok⟩ := (hI.outer F hF).held y hy hyl hyi
-          rw [hw, Option.some.injEq] at hw'; subst hw'
-          obtain ⟨lt, hc⟩ := hwok.chain hlw
+          obtain ⟨lt, hc⟩ := (hI.outer F hF).heldChain hy hyl hyi hw (hlw.imp_right (hTb _ _ _ _))
           exact ⟨F.env, F.fr, F.ext, _, hc, fun pf L rp rd _ hpw =>
             hxK (by rw [addr_aid_pf (pf' := pf)]; exact stack_pin hI.sground hmF F hF L rp rd _ hpw)⟩
         · obtain ⟨hpl, hpm⟩ := hmem p hp
           obtain ⟨pf, hra⟩ := refAt_local hal hpl
           exact hI.refs.heap _ p hra hpm (hk.deact (by rw [hlo2]; exact deact_revoke _ _ _ _))
+      have hA1 : ∀ p ∈ mutLoans m2 [v0], NoEdge m2 (TgtLoan env.adts m2 (env.local x).ty v0) p := by
+        intro p hp
+        refine hedge p hp _ fun l hl => ?_
+        obtain ⟨lt, hc⟩ := hI.toFInv.heldChain hx (hlive x hxl) hinit (cellAt_local hal) (Or.inr (hTb _ _ _ _ hl))
+        exact ⟨env, fr, ext, _, hc, fun pf => no_local_pin hm (fun n hn => sitesIn_holder hxl lt n hn) hx hacc pf⟩
+      have hA2 : ∀ l, TgtLoan env.adts m2 (env.local x).ty v0 l → HeldIn env live st fr m l :=
+        fun l hl => ⟨x, hxl, hx, hinit, v0, cellAt_local hal, Or.inr (hTb _ _ _ _ hl)⟩
       have hvok2 : ValOK env fr ext m2 (getH st x).set (env.local x).ty v0 :=
         ValOK_keep hm.loans (hk.trans hm.loans (hk2 _)) (sitesIn_holder hxl) hvok
           (TokKeep.of_eq (by obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h]; rfl))
       have hhi := hI.hinv.owner_write hm.loans (hm.haid_local hx none) hs
+      have hcell : ∀ F ∈ (⟨env, ext, live, setH st x { getH st x with init := .no }, fr⟩ :: stk : List SFrame),
+          ∀ y, y < F.env.N → y ∈ F.live → (getH F.st y).init = .yes →
+          cellAt m2 (F.fr.addr y none) = cellAt m (F.fr.addr y none) := by
+        intro F hF y hy hyl hyi
+        have hne : (F.fr.addr y none).aid ≠ (fr.addr x none).aid := by
+          rcases List.mem_cons.mp hF with rfl | hF
+          · have hxy : y ≠ x := by
+              intro h; subst h
+              rw [getH_setH_same (by rw [hI.wf.len]; exact hy)] at hyi; cases hyi
+            have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
+            have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
+            rw [addr_aid hy', addr_aid hx']
+            intro h; exact hxy ((List.Nodup.getElem_inj hm.la_nodup).mp h)
+          · have hy' : y < F.fr.la.length := by rw [(hI.outer F hF).mem.la_len]; exact hy
+            intro h
+            exact nodup_append_disj hI.las (local_mem hm hx none) (h ▸ by rw [addr_aid hy']; exact keepLa_frame hF y hy')
+        obtain ⟨al, old, nv, -, -, hm2, -⟩ := setCell_some hs
+        subst hm2
+        exact (cellAt_other hne).trans (cellAt_revoke _ _ _ _ _)
       obtain ⟨al, old, nv, hal', hold, rfl, hnv⟩ := setCell_some hs
       rw [revoke_allocs, hal] at hal'
       cases hal'
@@ -557,7 +833,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         · simp [Frame.addr] at h
       subst hnv'
       have hfld : (fr.addr x none).idx = 0 := rfl
-      simp only [hfld, List.set_cons_zero, List.set_nil] at hunp hvok2 hrefs htok hmove hz hk2 hhi ⊢
+      simp only [hfld, List.set_cons_zero, List.set_nil] at hunp hvok2 hrefs htok hmove hz hk2 hhi htv0 htgt2 hA1 hA2 hc2 ⊢
       have hM1 := hI1.mem
       have hno := no_active_after_overwrite hm hx
       have hFle : FramesLE (⟨env, ext, live, setH st x { getH st x with init := .no }, fr⟩ :: stk)
@@ -566,9 +842,9 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         by_cases hxy : y = x
         · subst hxy; rw [getH_setH_same (by rw [hI.wf.len]; exact hx)] at hy; cases hy
         · rwa [getH_setH_other hxy] at hy
-      refine ⟨hI1.lift ⟨hM1.store_whole hx hno, hI.wf.same (by simp) sameSlots_setInit, ?_⟩
-        hz (fun F _ p hp => absurd hp.1 (by simp [Val.loans])) htok hrefs hhi ?_, hvok2, sitesIn_holder hxl,
-        sameSlots_setInit, hk.trans hm.loans (hk2 _), rfl, hmove, hunp, hmore, ?_⟩
+      refine ⟨hI1.lift ⟨hM1.store_whole hx hno, hI.wf.same (by simp) sameSlots_setInit, ?_, htgt2⟩
+        hz (fun F _ p hp => absurd hp.1 (by simp [Val.loans])) htok hrefs hhi ?_ ?_, hvok2, sitesIn_holder hxl,
+        sameSlots_setInit, hk.trans hm.loans (hk2 _), rfl, hmove, hunp, hmore, ?_, htv0, hA1, hA2, hc2, ?_, hcell⟩
       intro y hy hyl hyi
       have hxy : y ≠ x := by
         intro h; subst h
@@ -582,25 +858,22 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         rw [addr_aid hy', addr_aid hx']
         intro h; exact hxy ((List.Nodup.getElem_inj hm.la_nodup).mp h)
       rw [cellAt_other hne]; exact hw
-      · refine hI1.w.step hFle (ActLE.refl _) fun F hF y hy hyl hyi => ?_
-        have hne : (F.fr.addr y none).aid ≠ (fr.addr x none).aid := by
-          rcases List.mem_cons.mp hF with rfl | hF
-          · have hxy : y ≠ x := by
-              intro h; subst h
-              rw [getH_setH_same (by rw [hI.wf.len]; exact hy)] at hyi; cases hyi
-            have hy' : y < fr.la.length := by rw [hm.la_len]; exact hy
-            have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
-            rw [addr_aid hy', addr_aid hx']
-            intro h; exact hxy ((List.Nodup.getElem_inj hm.la_nodup).mp h)
-          · have hy' : y < F.fr.la.length := by rw [(hI.outer F hF).mem.la_len]; exact hy
-            intro h
-            exact nodup_append_disj hI.las (local_mem hm hx none) (h ▸ by rw [addr_aid hy']; exact keepLa_frame hF y hy')
-        exact cellAt_other hne
+      · exact hI1.w.step hFle (ActLE.refl _) fun F hF y hy hyl hyi =>
+          (hcell F hF y hy hyl hyi).trans (cellAt_revoke _ _ _ _ _).symm
+      · exact hI1.b.step hFle (ActLE.refl _) (fun l _ _ => chainOf_congr (by rfl) l) fun F hF y hy hyl hyi =>
+          (hcell F hF y hy hyl hyi).trans (cellAt_revoke _ _ _ _ _).symm
       · have hw0 := hI.w _ List.mem_cons_self x hx (hlive x hxl) hinit v0 (cellAt_local hal)
         exact (hw0.step (FramesLE.cons hlive sameSlots_setInit fun y hy => by
           by_cases hxy : y = x
           · subst hxy; rw [getH_setH_same (by rw [hI.wf.len]; exact hx)] at hy; cases hy
           · rwa [getH_setH_other hxy] at hy) (ActLE.of_deact (deact_revoke m none (fr.addr x none) true)))
+      · exact (hI.b _ List.mem_cons_self x hx (hlive x hxl) hinit v0 (cellAt_local hal)).step
+          (FramesLE.cons hlive sameSlots_setInit fun y hy => by
+            by_cases hxy : y = x
+            · subst hxy; rw [getH_setH_same (by rw [hI.wf.len]; exact hx)] at hy; cases hy
+            · rwa [getH_setH_other hxy] at hy) (ActLE.of_deact (deact_revoke m none (fr.addr x none) true))
+          (fun l _ _ => (chainOf_congr (m := revoke m none (fr.addr x none) true) (by rfl) l).trans
+            (by rw [chainOf_revoke'])) hcell
   | copy p =>
     obtain ⟨hinit, pi, hpi, hcopy, hacc, rfl, hst⟩ := evalOperand_copy hc
     subst st1
@@ -629,13 +902,21 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         readCell_ok (by rw [cellAt_revoke]; exact hw) (ValOK_ne_uninit hwok)
       simp only [Bool.false_eq_true, ite_false, hread, res_bind_ok]
       have hw1 := ValOK_keep hm.loans hk hS (by simpa using hwok)
-      exact ⟨hI1, hw1, by simpa using hS, SameSlots.refl _, hk, rfl,
+      have ht1 : TgtOK env fr ext (revoke m none (fr.addr p.root p.pf) false) (getH st p.root).set pi.ty w :=
+        (place_tgt hal hvok (hI.tgt p.root hroot (hlive _ hrl) hinit v0 (cellAt_local hal)) hpi' w hw).keep
+          hm.loans (deact_revoke _ _ _ _) hk hS (fun _ _ _ _ => rfl) (TokKeep.of_eq rfl)
+      refine ⟨hI1, hw1, by simpa using hS, SameSlots.refl _, hk, rfl,
         by rw [ValOK_copy_toks hwok hcopy]; exact TokMove.congr rfl,
         Unpinned.nil (mutLoans_nil (ValOK_copy_shr hw1 hcopy)),
         ⟨deact_revoke _ _ _ _, fun l hl => ⟨p.root, hrl, hroot, hinit, v0, cellAt_local hal,
-          loans_of_cell hal hw l (by simpa using hl)⟩, fun _ h => h.of_cells fun _ => rfl,
-          fun _ _ _ h => h.of_cells fun _ => rfl, by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp,
-          by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp⟩, ValW.of_copy hcopy⟩
+          Or.inl (loans_of_cell hal hw l (by simpa using hl))⟩, fun _ h => HeldIn.of_cells (m := m) (m' := revoke m none (fr.addr p.root p.pf) false) (fun _ => rfl) (deact_revoke _ _ _ _) h,
+          fun _ _ _ h => HeldIn.of_cells (m := m) (m' := revoke m none (fr.addr p.root p.pf) false) (fun _ => rfl) (deact_revoke _ _ _ _) h, by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp,
+          by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp⟩, ValW.of_copy hcopy, by simpa using ht1,
+          by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp, fun l hl => ?_, fun _ _ _ _ => rfl, ValB.of_copy hcopy, fun _ _ _ _ _ _ => rfl⟩
+      have hl' := hl.back (m := m) (deact_revoke _ _ _ _) (fun _ _ _ _ => rfl)
+      obtain ⟨b, as, a, l0, r, u, hleaf, h1, h2, h3, h4, h5⟩ := hl'
+      exact ⟨p.root, hrl, hroot, hinit, v0, cellAt_local hal,
+        Or.inr ⟨b, as, a, l0, r, u, place_refLeaf hal hvok hpi' hw hleaf, h1, h2, h3, h4, h5⟩⟩
     | true =>
       obtain ⟨loc, k, l, pt, hloc, hty, hdk, hdl, hqf⟩ := placeInfo_deref hpi hd
       rw [← local_eq hloc] at hty
@@ -669,8 +950,25 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         · exact hb
         · simp only [Addr.overlap, Bool.and_eq_true] at hb ⊢
           exact ⟨hb.1, by simp [ovlF, hf]⟩
-      have hnr : pi.ty.hasRef env.adts = false := by
+      have hfl : pi.ty.refsFlat env.adts = true := by
         simpa [flatOK, hd, hpi] using hflat
+      have hleaf := holder_leaf hal hvok hty hcell
+      -- what the holder's reference points at is typed in the holder's sets
+      have htw : ∀ b as, pt = .adt b as → ∀ w, cellAt m a = some w →
+          ValOK env fr ext m (getH st p.root).set (.adt b as) w := by
+        intro b as hpt w hwm; subst hpt
+        obtain ⟨_, _, r, he, h1, h2, -, h4, -⟩ := hlv
+        cases he
+        obtain ⟨w', hw', hok'⟩ := hI.tgt p.root hroot (hlive _ hrl) hinit v0 (cellAt_local hal) b as a l0 r
+          hleaf h1 h2 h4
+        rw [hwm, Option.some.injEq] at hw'; subst hw'; exact hok'
+      have hheld : ∀ b as, pt = .adt b as → ∀ w, cellAt m a = some w → ∀ l ∈ w.loans,
+          HeldIn env live st fr m l := by
+        intro b as hpt w hwm l hl; subst hpt
+        obtain ⟨_, _, r, he, h1, h2, -, h4, -⟩ := hlv
+        cases he
+        exact ⟨p.root, hrl, hroot, hinit, v0, cellAt_local hal, Or.inr ⟨b, as, a, l0, r, w, hleaf, h1, h2, h4, hwm, hl⟩⟩
+      have hwm : cellAt m a = some w := by rw [hM1def, cellAt_revoke] at hw; exact hw
       rcases hqf with ⟨hq, hpty⟩ | ⟨j, f, hq, hf, hpty⟩
       · simp only [refTarget, hq, res_bind_ok]
         have hk2' := keep_deref (ext := ext) (t := a) (w := false) hM1 hd hroot (by simp) hacc h0 hch0.valid (fun h => by cases h)
@@ -680,15 +978,33 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         have hread2 : readCell (revoke M1 (some l0) a false) a = .ok w :=
           readCell_ok (by rw [cellAt_revoke]; exact hw) (PtVal_ne_uninit hpw)
         simp only [hread2, res_bind_ok]
+        have hI3 : Inv env ext stk live st fr (revoke M1 (some l0) a false) :=
+          hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' hz2 rfl
+        have hkk := hk.trans hm.loans hk2'
+        have hd3 : Deact m.loans (revoke M1 (some l0) a false).loans := by
+          rw [hM1def]; exact (deact_revoke _ _ _ _).trans (deact_revoke _ _ _ _)
         have hw1 : ValOK env fr ext (revoke M1 (some l0) a false) (AV.set { ty := pi.ty, env := (getH st p.root).slots }) pi.ty w := by
-          rw [hpty]; exact ValOK_of_PtVal hpok (ne_pt_of_copy (hpty ▸ hcopy)) (hpty ▸ hnr) hpw
-        refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' hz2 rfl, hw1, by simpa using hS,
-          SameSlots.refl _, hk.trans hm.loans hk2', by rw [hM1def]; rfl,
+          rw [hpty]
+          cases pt with
+          | base b =>
+            exact ValOK_of_PtVal hpok (ne_pt_of_copy (hpty ▸ hcopy)) (by simp [Pointee.toTy, Ty.hasRef, Leaf.isRef]) hpw
+          | adt b as =>
+            simpa [Pointee.toTy] using ValOK_keep hm.loans hkk hS (htw b as rfl w hwm) (TokKeep.of_eq (by rw [hM1def]; rfl))
+        refine ⟨hI3, hw1, by simpa using hS,
+          SameSlots.refl _, hkk, by rw [hM1def]; rfl,
           by rw [PtVal_toks hpw (ne_pt_of_copy (hpty ▸ hcopy))]; exact TokMove.congr (by rw [hM1def]; rfl),
           Unpinned.nil (mutLoans_nil (ValOK_copy_shr hw1 hcopy)),
-          OpMore.none (by rw [hM1def]; exact (deact_revoke _ _ _ _).trans (deact_revoke _ _ _ _))
-            (by simp [PtVal_loans hpw (hpty ▸ hnr)]) (fun _ h => h.of_cells fun _ => by rw [hM1def]; rfl)
-            (fun _ _ _ h => h.of_cells fun _ => by rw [hM1def]; rfl), ValW.of_copy hcopy⟩
+          ⟨hd3, fun l hl => ?_, fun _ h => HeldIn.of_cells (fun _ => by rw [hM1def]; rfl) hd3 h,
+            fun _ _ _ h => HeldIn.of_cells (fun _ => by rw [hM1def]; rfl) hd3 h,
+            by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp,
+            by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp⟩, ValW.of_copy hcopy, TgtOK_flat hI3 hw1 hfl,
+          by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp, fun l hl => (TgtLoan_flat hI3 hw1 hfl hl).elim,
+          fun _ _ _ _ => by rw [cellAt_revoke, hM1def, cellAt_revoke], ValB.of_copy hcopy,
+          fun _ _ _ _ _ _ => by rw [cellAt_revoke, hM1def, cellAt_revoke]⟩
+        simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil] at hl
+        cases pt with
+        | base b => simp [PtVal_loans hpw (by simp [Pointee.toTy, Ty.hasRef, Leaf.isRef])] at hl
+        | adt b as => exact hheld b as rfl w hwm l hl
       · simp only [refTarget, hq]
         cases hfa : a.fld with
         | some _ => simp [hfa]; exact Safe.stuck
@@ -698,17 +1014,13 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
             hpos (by rw [hadr]; simp [refTarget, hq, hfa])
           have hz2 := frozen_via (w := false) hI.las hM1 hroot h0 hch0.valid (fun h => by cases h)
             (htgt { a with fld := some j } (Or.inr ⟨j, hfa, rfl⟩)) hpos
-          -- the pointee is a record; the copied field holds no reference, so it is a number
+          -- the pointee is a record
           cases pt with
           | base b => simp [Pointee.toTy, Ty.field] at hf
           | adt a' as' =>
             obtain ⟨d, vr, g, hd', hvr, hg, hfg⟩ := field_some hf
-            have hgb : ∃ b, g = .base b := by
-              rw [hpty] at hnr
-              cases g with
-              | base b => exact ⟨b, rfl⟩
-              | ref k l q => subst hfg; simp [Ty.hasRef, Leaf.subst, Leaf.isRef] at hnr
-            obtain ⟨gb, rfl⟩ := hgb
+            have hwt := htw a' as' rfl w hwm
+            have hheld' := hheld a' as' rfl w hwm
             obtain ⟨tag, fs, d2, vr2, h1, h2, rfl, h4, h5⟩ := hpw
             rw [hd'] at h1; cases h1
             rw [hvr] at h2
@@ -728,27 +1040,52 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
               have hgj := List.getElem?_eq_some_iff.mp hg
               have h5j := h5 j hgj.1 hj1
               simp only [hgj.2] at h5j
-              obtain ⟨n, hn⟩ := h5j
-              obtain rfl : x = .int n := hxe.symm.trans hn
-              have hread2 : readCell (revoke M1 (some l0) { a with fld := some j } false) { a with fld := some j } = .ok (.lf (.int n)) :=
+              have hI3 : Inv env ext stk live st fr (revoke M1 (some l0) { a with fld := some j } false) :=
+                hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' hz2 rfl
+              have hkk := hk.trans hm.loans hk2'
+              have hd3 : Deact m.loans (revoke M1 (some l0) { a with fld := some j } false).loans := by
+                rw [hM1def]; exact (deact_revoke _ _ _ _).trans (deact_revoke _ _ _ _)
+              -- the field, typed in the holder's sets
+              have hxok : LVOK env fr ext (revoke M1 (some l0) { a with fld := some j } false) (getH st p.root).set
+                  (g.subst as') x := by
+                obtain ⟨tag', fs', d3, vr3, e1, e2, e3, e4, e5⟩ := hwt
+                rw [hd'] at e1; cases e1
+                cases e3
+                rw [hvr] at e2; simp at e2; subst e2
+                have := e5 j hgj.1 hj1
+                rw [hgj.2] at this
+                rw [← hxe]
+                exact LVOK_keep hm.loans hkk hS this (TokKeep.of_eq (by rw [hM1def]; rfl))
+              have hread2 : readCell (revoke M1 (some l0) { a with fld := some j } false) { a with fld := some j } = .ok (.lf x) :=
                 readCell_ok (by rw [cellAt_revoke]; simp [hct, hj]) (by simp)
               simp only [hread2, res_bind_ok]
               have hw1 : ValOK env fr ext (revoke M1 (some l0) { a with fld := some j } false) (AV.set { ty := pi.ty, env := (getH st p.root).slots }) pi.ty
-                  (.lf (.int n)) := by
-                rw [hpty]
-                -- the field is a number
-                simp only [ptOK, hd', List.all_eq_true] at hpok
-                have hgi : gb = .int := by
-                  have := hpok vr (by simp [hvr]) _ (List.mem_of_getElem? hg)
-                  simpa [Leaf.isRef] using this
-                subst hgi
-                rw [hfg]
-                exact ⟨.int n, rfl, n, rfl⟩
-              refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' hz2 rfl, hw1,
-                by simpa using hS, SameSlots.refl _, hk.trans hm.loans hk2', by rw [hM1def]; rfl,
-                TokMove.congr (by rw [hM1def]; rfl), Unpinned.nil (by simp [mutLoans, Val.loans]),
-                OpMore.none (by rw [hM1def]; exact (deact_revoke _ _ _ _).trans (deact_revoke _ _ _ _))
-                  (by simp [Val.loans]) (fun _ h => h.of_cells fun _ => by rw [hM1def]; rfl)
-                  (fun _ _ _ h => h.of_cells fun _ => by rw [hM1def]; rfl), ValW.of_copy hcopy⟩
+                  (.lf x) := by
+                rw [hpty, hfg]; exact ⟨x, rfl, by simpa using hxok⟩
+              have hxl : ∀ l ∈ (Val.lf x).loans, l ∈ (Val.con 0 fs).loans := by
+                intro l hl
+                cases x with
+                | ref a2 l2 =>
+                  simp only [Val.loans, List.mem_singleton] at hl; subst hl
+                  exact refOf_mem_loans hj1 hxe
+                | _ => simp [Val.loans] at hl
+              have hxtok : (Val.lf x).toks = [] := by
+                rw [← hxe]
+                cases g with
+                | base gb =>
+                  obtain ⟨n, hn⟩ := h5j; rw [hn]; rfl
+                | ref _ _ _ =>
+                  obtain ⟨_, _, hn⟩ := h5j; rw [hn]; rfl
+              refine ⟨hI3, hw1, by simpa using hS, SameSlots.refl _, hkk, by rw [hM1def]; rfl,
+                by rw [hxtok]; exact TokMove.congr (by rw [hM1def]; rfl),
+                Unpinned.nil (mutLoans_nil (ValOK_copy_shr hw1 hcopy)),
+                ⟨hd3, fun l hl => hheld' l (hxl l (by simpa using hl)),
+                  fun _ h => HeldIn.of_cells (fun _ => by rw [hM1def]; rfl) hd3 h,
+                  fun _ _ _ h => HeldIn.of_cells (fun _ => by rw [hM1def]; rfl) hd3 h,
+                  by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp,
+                  by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp⟩, ValW.of_copy hcopy, TgtOK_flat hI3 hw1 hfl,
+                by rw [mutLoans_nil (ValOK_copy_shr hw1 hcopy)]; simp, fun l hl => (TgtLoan_flat hI3 hw1 hfl hl).elim,
+                fun _ _ _ _ => by rw [cellAt_revoke, hM1def, cellAt_revoke], ValB.of_copy hcopy,
+          fun _ _ _ _ _ _ => by rw [cellAt_revoke, hM1def, cellAt_revoke]⟩
 
 end Borrowck.Proof

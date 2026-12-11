@@ -285,6 +285,78 @@ theorem Frozen.trans {K : List Nat} {N1 N2 : Nat → Prop} {a b c : Mem} (ht : L
     obtain ⟨r2, h2', a2, k2⟩ := h2.toks t r1 h1' a1
     exact ⟨r2, h2', a2, k2.trans k1⟩
 
+theorem RefLeaf_loans {adts : List AdtDecl} {ty : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (h : RefLeaf adts ty v pt a l) : l ∈ v.loans := by
+  cases ty with
+  | leaf t =>
+    cases t with
+    | base b => exact h.elim
+    | ref k lt p => obtain ⟨-, rfl⟩ := h; simp [Val.loans]
+  | adt b as =>
+    obtain ⟨tag, fs, d, vr, i, k, lt, p, -, -, rfl, -, -, hfs⟩ := h
+    simp only [Val.loans, List.mem_filterMap]
+    exact ⟨_, List.mem_of_getElem? hfs, rfl⟩
+
+/-- A reference leaf of a typed value is a typed reference. -/
+theorem ValOK_refLeaf {m S} {ty : Ty} {v : Val} {pt : Pointee} {a : Addr} {l : Nat}
+    (h : RefLeaf env.adts ty v pt a l) (hv : ValOK env fr ext m S ty v) :
+    ∃ k lt, LVOK env fr ext m S (.ref k lt pt) (.ref a l) := by
+  cases ty with
+  | leaf t =>
+    cases t with
+    | base b => exact h.elim
+    | ref k lt p =>
+      obtain ⟨rfl, rfl⟩ := h
+      obtain ⟨lv, h1, h2⟩ := hv
+      cases h1; exact ⟨k, lt, h2⟩
+  | adt b as =>
+    obtain ⟨tag, fs, d, vr, i, k, lt, p, hd, hvr, rfl, hf, rfl, hfs⟩ := h
+    obtain ⟨tag', fs', d', vr', hd', hvr', he, hlen, hall⟩ := hv
+    cases he
+    rw [hd] at hd'; cases hd'
+    rw [hvr] at hvr'; cases hvr'
+    obtain ⟨hi1, hfe⟩ := List.getElem?_eq_some_iff.mp hf
+    obtain ⟨hi2, hse⟩ := List.getElem?_eq_some_iff.mp hfs
+    have := hall i hi1 hi2
+    rw [hfe, hse] at this
+    exact ⟨k, lt.subst as, this⟩
+
+/-- A typed reference to a record or sum points into storage some member of its set witnesses. -/
+theorem LVOK_adt_wit {m S} {k : RK} {lt : Lt} {b : Nat} {as : List Lt} {a : Addr} {l : Nat}
+    (h : LVOK env fr ext m S (.ref k lt (.adt b as)) (.ref a l)) :
+    ∃ r, m.loans l = some r ∧ r.active = true ∧ r.addr = a ∧ ChainOK env fr ext m (· ∈ S lt) l ∧
+      ∃ L k' a' pt', L ∈ S lt ∧ Wit env fr ext L k' a' pt' ∧ a.aid = a'.aid := by
+  obtain ⟨a0, l0, r, he, hr, hact, -, hra, hch, htop⟩ := h
+  cases he
+  refine ⟨r, hr, hact, hra, hch, ?_⟩
+  rcases htop with ⟨L, k', a', pt', hL, hw, -, hsub⟩ | ⟨hpt, -⟩
+  · refine ⟨L, k', a', pt', hL, hw, ?_⟩
+    rcases hsub with ⟨rfl, -⟩ | ⟨-, j, f, rfl, -⟩
+    · rfl
+    · rfl
+  · cases hpt
+
+/-- A loan a frame holds, whose chain is witnessed and pinned in `K`, is kept by a step that freezes
+`K`. -/
+theorem frozen_keeps {L st m m'} {K : List Nat} {N : Nat → Prop}
+    (hW : ∀ L k a pt, Wit env fr ext L k a pt → a.aid ∈ K)
+    (hP : ∀ L rp rd pos, PinW env fr ext L rp rd pos → pos.aid ∈ K)
+    (hz : Frozen K N m m') (hN : ∀ p, N p → NoEdge m (HeldIn env L st fr m) p)
+    {S : Lt → LSet} {l : Nat} (hheld : HeldIn env L st fr m l) : Keeps env fr ext S m m' l := by
+  intro lt hc
+  have hkc : KChain K m l := by
+    intro d hd
+    obtain ⟨rd, hrd, ha, hcov, hpin⟩ := hc d hd
+    refine ⟨rd, hrd, ha, hcov.imp_left fun ⟨L, k, a, pt, _, hw, hwi, _⟩ => by
+      rw [hwi.1]; exact hW L k a pt hw, ?_⟩
+    intro p rp hp hrp hk pos hr
+    obtain ⟨L', -, hpw⟩ := hpin p rp hp hrp hk pos hr
+    exact hP L' rp rd pos hpw
+  have hne : ∀ e ∈ chainOf m l, ∀ re p, m.loans e = some re → re.parent = some p → MutL m p → ¬ N p :=
+    fun e he re p hre hp _ hn => hN p hn l hheld e he re hre hp
+  refine ⟨hz.chains l hkc hne, fun e he re p hre hp hm pos hr => ?_⟩
+  exact (hz.pos pos p hm hr).elim id fun hn => absurd hn (hne e he re p hre hp hm)
+
 /-- A frame whose storage, witnesses and pins are in `K` keeps its invariant across a step that
 leaves `K` alone, when its chains have no edge out of a loan the step puts in a cell. -/
 theorem FInv.frozen {L st m m'} {K : List Nat} {N : Nat → Prop} (hF : FInv env ext L st fr m)
@@ -317,20 +389,28 @@ theorem FInv.frozen {L st m m'} {K : List Nat} {N : Nat → Prop} (hF : FInv env
       simp only [Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx']; exact hK x hx'
     refine ⟨v, ?_, ?_⟩
     · rw [← hv]; simp only [cellAt, hz.allocs _ hK']
-    · refine ValOK_keep' hF.mem.loans (fun l hl lt hc => ?_) hok hz.toks
-      have hheld : HeldIn env L st fr m l := ⟨x, hxl, hx, hy, v, hv, hl⟩
-      have hkc : KChain K m l := by
-        intro d hd
-        obtain ⟨rd, hrd, ha, hcov, hpin⟩ := hc d hd
-        refine ⟨rd, hrd, ha, hcov.imp_left fun ⟨L, k, a, pt, _, hw, hwi, _⟩ => by
-          rw [hwi.1]; exact hW L k a pt hw, ?_⟩
-        intro p rp hp hrp hk pos hr
-        obtain ⟨L', -, hpw⟩ := hpin p rp hp hrp hk pos hr
-        exact hP L' rp rd pos hpw
-      have hne : ∀ e ∈ chainOf m l, ∀ re p, m.loans e = some re → re.parent = some p → MutL m p → ¬ N p :=
-        fun e he re p hre hp _ hn => hN p hn l hheld e he re hre hp
-      refine ⟨hz.chains l hkc hne, fun e he re p hre hp hm pos hr => ?_⟩
-      exact (hz.pos pos p hm hr).elim id fun hn => absurd hn (hne e he re p hre hp hm)
+    · exact ValOK_keep' hF.mem.loans (fun l hl => frozen_keeps hW hP hz hN
+        ⟨x, hxl, hx, hy, v, hv, Or.inl hl⟩) hok hz.toks
+  tgt := by
+    intro x hx hxl hy v hv b as a l r hleaf hlr hact hra
+    obtain ⟨v0, hv0, hok⟩ := hF.held x hx hxl hy
+    have hx' : x < fr.la.length := by rw [hF.mem.la_len]; exact hx
+    have hK' : (fr.addr x none).aid ∈ K := by
+      simp only [Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx']; exact hK x hx'
+    have hvv : v0 = v := by
+      rw [← Option.some.injEq, ← hv, ← hv0]; simp only [cellAt, hz.allocs _ hK']
+    subst hvv
+    obtain ⟨k, lt, hlv⟩ := ValOK_refLeaf hleaf hok
+    obtain ⟨r0, hr0, hact0, hra0, hch, L1, k', a', pt', -, hw, haid⟩ := LVOK_adt_wit hlv
+    have hheld : HeldIn env L st fr m l := ⟨x, hxl, hx, hy, v0, hv0, Or.inl (RefLeaf_loans hleaf)⟩
+    have hkeep := (frozen_keeps (S := (getH st x).set) hW hP hz hN hheld lt hch).1 l (mem_chainOf_self m l)
+    have hlr0 : r = r0 := by rw [hkeep, hr0] at hlr; exact (Option.some.injEq _ _).mp hlr |>.symm
+    subst hlr0
+    obtain ⟨w, hw', hwok⟩ := hF.tgt x hx hxl hy v0 hv0 b as a l r hleaf hr0 hact hra
+    have hKa : a.aid ∈ K := by rw [haid]; exact hW L1 k' a' pt' hw
+    refine ⟨w, by rw [← hw']; simp only [cellAt, hz.allocs _ hKa], ?_⟩
+    exact ValOK_keep' hF.mem.loans (fun l2 hl2 => frozen_keeps hW hP hz hN
+      ⟨x, hxl, hx, hy, v0, hv0, Or.inr ⟨b, as, a, l, r, w, hleaf, hr0, hact, hra0, hw', hl2⟩⟩) hwok hz.toks
 
 /-- After an access that spares the chains `live` protects, the frame's invariant holds for `live`. -/
 theorem FInv.access {L st m m' live} (hI : FInv env ext L st fr m) (hl : ∀ x ∈ live, x ∈ L)
@@ -345,6 +425,13 @@ theorem FInv.access {L st m m' live} (hI : FInv env ext L st fr m) (hl : ∀ x �
     obtain ⟨v, hv, hok⟩ := hI.held x hx (hl x hxl) hy
     refine ⟨v, by rw [← hv]; simp [cellAt, ha], ?_⟩
     exact ValOK_keep hI.mem.loans hk (sitesIn_holder hxl) hok (TokKeep.of_eq htk)
+  tgt := by
+    intro x hx hxl hy v hv b as a l r hleaf hlr hact hra
+    obtain ⟨r0, h0, -, ha0, -, hact0⟩ := hd.1 l r hlr
+    obtain ⟨w, hw, hwok⟩ := hI.tgt x hx (hl x hxl) hy v (by rw [← hv]; simp [cellAt, ha]) b as a l r0
+      hleaf h0 (hact0 hact) (ha0 ▸ hra)
+    exact ⟨w, by rw [← hw]; simp [cellAt, ha],
+      ValOK_keep hI.mem.loans hk (sitesIn_holder hxl) hwok (TokKeep.of_eq htk)⟩
 
 /-! The suspended frames' storage. -/
 
@@ -638,11 +725,118 @@ theorem InvW.anti {stk : List SFrame} {L L' : List Nat} {st : AState} {m : Mem}
     InvW (⟨env, ext, L', st, fr⟩ :: stk) m :=
   h.step (FramesLE.cons_live hl) (ActLE.refl m) fun _ _ _ _ _ _ => rfl
 
+theorem chainOf_deact {m m' : Mem} (hd : Deact m.loans m'.loans) : chainOf m' = chainOf m := by
+  funext l
+  refine chain_eq_of_loans (fun d => ?_) (fun d r r' h h' => ?_) _ _
+  · cases h : m.loans d with
+    | none =>
+      cases h' : m'.loans d with
+      | none => rfl
+      | some r' => obtain ⟨r, hr, -⟩ := hd.1 d r' h'; rw [h] at hr; cases hr
+    | some r => obtain ⟨r', h'⟩ := hd.2 d r h; rw [h']; rfl
+  · obtain ⟨r0, h0, -, -, hp, -⟩ := hd.1 d r' h'
+    rw [h] at h0; cases h0; exact hp
+
+/-! `InvB` across steps that change no checker state. -/
+
+/-- A value's `ValB` in other frames and memory: every live, initialized local of the new
+frames is one of the old frames with the same sets and cell; active loans of the new memory
+were active at the same address, and the chains of old loans are unchanged. -/
+theorem ValB.step {Fs Fs' : List SFrame} {m m' : Mem} {S ty v}
+    (h : ValB Fs m env fr ext S ty v) (hF : FramesLE Fs' Fs) (hl : ActLE m' m)
+    (hch : ∀ l r, m.loans l = some r → chainOf m' l = chainOf m l)
+    (hc : ∀ F ∈ Fs', ∀ x, x < F.env.N → x ∈ F.live → (getH F.st x).init = .yes →
+      cellAt m' (F.fr.addr x none) = cellAt m (F.fr.addr x none)) :
+    ValB Fs' m' env fr ext S ty v := by
+  intro b as a l r' hmut hr' ha' hra' G' hG' y hy hyl hyi vy hvy pt' a' q rq' hmq hrq' haq' hraq hq hql
+  obtain ⟨r, hr, ha, hra⟩ := hl l r' hr' ha'
+  obtain ⟨rq, hrq, haq, hraq'⟩ := hl q rq' hrq' haq'
+  obtain ⟨G, hG, he, hx, hf, hlv, hset, hinit⟩ := hF G' hG'
+  have hsy : (getH G'.st y).set = (getH G.st y).set := by rw [holder_set, holder_set, hset]
+  rw [hc G' hG' y hy hyl hyi] at hvy
+  rw [hch l r hr] at hq
+  rw [hsy]
+  obtain ⟨e', x', l', s', f'⟩ := G'
+  dsimp only at he hx hf hy hvy hmq ⊢
+  subst he hx hf
+  exact h b as a l r hmut hr ha (hra.trans hra') G hG y hy (hlv y hyl) (hinit y hyi) vy hvy pt' a' q rq hmq
+    hrq haq (hraq'.trans hraq) hq hql
+
+theorem InvB.step {Fs Fs' : List SFrame} {m m' : Mem} (h : InvB Fs m) (hF : FramesLE Fs' Fs)
+    (hl : ActLE m' m) (hch : ∀ l r, m.loans l = some r → chainOf m' l = chainOf m l)
+    (hc : ∀ F ∈ Fs', ∀ x, x < F.env.N → x ∈ F.live → (getH F.st x).init = .yes →
+      cellAt m' (F.fr.addr x none) = cellAt m (F.fr.addr x none)) :
+    InvB Fs' m' := by
+  intro H' hH' x hx hxl hxi v hv
+  have hc' := hc H' hH' x hx hxl hxi
+  obtain ⟨H, hH, he, hex, hf, hlv, hset, hinit⟩ := hF H' hH'
+  have hsx : (getH H'.st x).set = (getH H.st x).set := by rw [holder_set, holder_set, hset]
+  rw [hc'] at hv
+  rw [hsx]
+  obtain ⟨e', x', l', s', f'⟩ := H'
+  dsimp only at he hex hf hx hv ⊢
+  subst he hex hf
+  exact (h H hH x hx (hlv x hxl) (hinit x hxi) v hv).step hF hl hch hc
+
+/-- Loan `l`, when active in `m'`, was active in `m` at the same address, with the same chain. -/
+def LoanLE (m m' : Mem) (l : Nat) : Prop :=
+  ∀ r', m'.loans l = some r' → r'.active = true →
+    ∃ r, m.loans l = some r ∧ r.active = true ∧ r.addr = r'.addr ∧ chainOf m' l = chainOf m l
+
+/-- `ValB` across a step that changes no checker state, given the loans of the value and of
+each live holder. -/
+theorem ValB.stepH {Fs Fs' : List SFrame} {m m' : Mem} {S ty v}
+    (h : ValB Fs m env fr ext S ty v) (hF : FramesLE Fs' Fs)
+    (hc : ∀ F ∈ Fs', ∀ x, x < F.env.N → x ∈ F.live → (getH F.st x).init = .yes →
+      cellAt m' (F.fr.addr x none) = cellAt m (F.fr.addr x none))
+    (hl : ∀ F ∈ Fs', ∀ x, x < F.env.N → x ∈ F.live → (getH F.st x).init = .yes → ∀ w,
+      cellAt m (F.fr.addr x none) = some w → ∀ l ∈ w.loans, LoanLE m m' l)
+    (hv : ∀ l ∈ v.loans, LoanLE m m' l) :
+    ValB Fs' m' env fr ext S ty v := by
+  intro b as a l r' hmut hr' ha' hra' G' hG' y hy hyl hyi vy hvy pt' a' q rq' hmq hrq' haq' hraq hq hql
+  obtain ⟨r, hr, ha, hra, hcl⟩ := hv l (MutAt_loans hmut) r' hr' ha'
+  have hvy' := hvy
+  rw [hc G' hG' y hy hyl hyi] at hvy'
+  obtain ⟨rq, hrq, haq, hraq', -⟩ := hl G' hG' y hy hyl hyi vy hvy' q (MutAt_loans hmq) rq' hrq' haq'
+  obtain ⟨G, hG, he, hx, hf, hlv, hset, hinit⟩ := hF G' hG'
+  have hsy : (getH G'.st y).set = (getH G.st y).set := by rw [holder_set, holder_set, hset]
+  rw [hcl] at hq
+  rw [hsy]
+  obtain ⟨e', x', l', s', f'⟩ := G'
+  dsimp only at he hx hf hy hvy' hmq ⊢
+  subst he hx hf
+  exact h b as a l r hmut hr ha (hra.trans hra') G hG y hy (hlv y hyl) (hinit y hyi) vy hvy' pt' a' q rq hmq
+    hrq haq (hraq'.trans hraq) hq hql
+
+theorem InvB.stepH {Fs Fs' : List SFrame} {m m' : Mem} (h : InvB Fs m) (hF : FramesLE Fs' Fs)
+    (hc : ∀ F ∈ Fs', ∀ x, x < F.env.N → x ∈ F.live → (getH F.st x).init = .yes →
+      cellAt m' (F.fr.addr x none) = cellAt m (F.fr.addr x none))
+    (hl : ∀ F ∈ Fs', ∀ x, x < F.env.N → x ∈ F.live → (getH F.st x).init = .yes → ∀ w,
+      cellAt m (F.fr.addr x none) = some w → ∀ l ∈ w.loans, LoanLE m m' l) :
+    InvB Fs' m' := by
+  intro H' hH' x hx hxl hxi v hv
+  have hc' := hc H' hH' x hx hxl hxi
+  have hl' := hl H' hH' x hx hxl hxi
+  obtain ⟨H, hH, he, hex, hf, hlv, hset, hinit⟩ := hF H' hH'
+  have hsx : (getH H'.st x).set = (getH H.st x).set := by rw [holder_set, holder_set, hset]
+  rw [hc'] at hv
+  have hl'' := hl' v hv
+  rw [hsx]
+  obtain ⟨e', x', l', s', f'⟩ := H'
+  dsimp only at he hex hf hx hv hl'' ⊢
+  subst he hex hf
+  exact (h H hH x hx (hlv x hxl) (hinit x hxi) v hv).stepH hF hc hl hl''
+
+theorem InvB.anti {stk : List SFrame} {L L' : List Nat} {st : AState} {m : Mem}
+    (h : InvB (⟨env, ext, L, st, fr⟩ :: stk) m) (hl : ∀ x ∈ L', x ∈ L) :
+    InvB (⟨env, ext, L', st, fr⟩ :: stk) m :=
+  h.step (FramesLE.cons_live hl) (ActLE.refl m) (fun _ _ _ => rfl) fun _ _ _ _ _ _ => rfl
+
 /-- The running frame's invariant after a step that leaves the suspended frames' storage alone. -/
 theorem Inv.lift {stk L L' st st' m m'} {N : Nat → Prop} (hI : Inv env ext stk L st fr m)
     (hF : FInv env ext L' st' fr m') (hz : Frozen (keepLa stk) N m m') (hN : OuterFree stk m N)
     (ht : TokInv (allLa fr stk) m') (hr : RefInv m') (hh : HeapInv m')
-    (hw : InvW (⟨env, ext, L', st', fr⟩ :: stk) m') :
+    (hw : InvW (⟨env, ext, L', st', fr⟩ :: stk) m') (hb : InvB (⟨env, ext, L', st', fr⟩ :: stk) m') :
     Inv env ext stk L' st' fr m' :=
   { hI with
     toFInv := hF
@@ -650,7 +844,8 @@ theorem Inv.lift {stk L L' st st' m m'} {N : Nat → Prop} (hI : Inv env ext stk
     tok := ht
     refs := hr
     hinv := hh
-    w := hw }
+    w := hw
+    b := hb }
 
 theorem Deact.kind {lo lo' : Loans} (hd : Deact lo lo') {l r} (hl : lo l = some r) :
     ∃ r', lo' l = some r' ∧ r'.kind = r.kind := by
@@ -674,6 +869,20 @@ theorem revoke_active {m : Mem} {via a w l r} (h : (revoke m via a w).loans l = 
     split at h
     · subst h; simp at ha
     · rw [h]
+
+theorem revoke_owner_active {m : Mem} {a : Addr} {l : Nat} {r' : LoanR}
+    (h : (revoke m none a true).loans l = some r') (ha : r'.active = true) :
+    m.loans l = some r' ∧ r'.addr.overlap a = false := by
+  have h0 := revoke_active h ha
+  refine ⟨h0, ?_⟩
+  rw [revoke_loans, h0] at h
+  simp only [Option.map_some, Option.some.injEq] at h
+  split at h
+  · rw [← h] at ha; simp at ha
+  · rename_i hn
+    simp only [revokes, ha, Bool.true_and, Bool.true_or, Bool.and_true, List.contains_nil,
+      Bool.not_false] at hn
+    simpa using hn
 
 /-- A revocation that spares every chain kept in force on `K`. -/
 theorem Frozen.revoke {K : List Nat} {m : Mem} {via a w}
@@ -710,6 +919,8 @@ theorem Inv.access {stk L st m m' live} (hI : Inv env ext stk L st fr m) (hl : �
     fun _ hk => hk.deact hd
   hinv := hI.hinv.deact ha htk hd
   w := hI.w.step (FramesLE.cons_live hl) (ActLE.of_deact hd) fun _ _ _ _ _ _ => by simp [cellAt, ha]
+  b := hI.b.step (FramesLE.cons_live hl) (ActLE.of_deact hd) (fun _ _ _ => by rw [chainOf_deact hd])
+    fun _ _ _ _ _ _ => by simp [cellAt, ha]
 
 /-! The revocations. -/
 

@@ -391,6 +391,30 @@ theorem isLive_newTok (m : Mem) k aid lo hi a : isLive (Sem.newTok m k aid lo hi
 
 /-! The frames across a token step. -/
 
+/-- The target of a typed reference to a record holds no token: records behind references have
+number and reference fields only. -/
+theorem tgt_toks {m m' S S'} {ty : Ty} {v w : Val} {b : Nat} {as : List Lt} {a : Addr} {l : Nat}
+    (hv : ValOK env fr ext m S ty v) (hrl : RefLeaf env.adts ty v (.adt b as) a l)
+    (hw : ValOK env fr ext m' S' (.adt b as) w) : w.toks = [] := by
+  obtain ⟨k, lt, a', l', r, -, -, -, -, -, -, htop⟩ := ValOK_refLeaf hrl hv
+  have hok := TopOr.ptOK htop
+  obtain ⟨tag, fs, d, vr, hd, hvr, rfl, hlen, hf⟩ := hw
+  rw [toks_con, List.filterMap_eq_nil_iff]
+  intro x hx
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
+  have hfi := hf i (hlen ▸ hi) hi
+  simp only [ptOK, hd, List.all_eq_true] at hok
+  have hg := hok vr (List.mem_of_getElem? hvr) _ (List.getElem_mem (hlen ▸ hi))
+  refine LVOK_notok hfi ?_
+  simp only [Bool.or_eq_true, beq_iff_eq] at hg
+  rcases hg with h | h
+  · rw [h]; rfl
+  · revert h; cases vr.fields[i] <;> simp [Leaf.isRef, Leaf.subst, Leaf.hasTok]
+
+/-- A value without references points at nothing. -/
+theorem TgtOK.of_nil {m S} {ty : Ty} {v : Val} (h : v.loans = []) : TgtOK env fr ext m S ty v :=
+  fun _ _ _ _ _ hrl => absurd (RefLeaf_loans hrl) (by simp [h])
+
 theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv env ext L st fr m)
     (h : TokStep K m m') (hK : ∀ a ∈ fr.la, a ∈ K) : FInv env ext L st fr m' where
   mem := by
@@ -425,6 +449,20 @@ theorem FInv.tokStep {env ext L st fr} {K : List Nat} {m m' : Mem} (hF : FInv en
       rw [hv] at this; cases this; simp
     exact ValOK_tokmap h.loans (fun pos p _ hr => h.refs pos p hr)
       (fun i hi r hr ha => ⟨r, by rw [h.toks i (hin i hi)]; exact hr, ha, rfl⟩) hok
+  tgt := by
+    intro x hx hxl hy v hv b as a l r hrl hlr hact hra
+    have hx' : x < fr.la.length := by rw [hF.mem.la_len]; exact hx
+    have hc : cellAt m' (fr.addr x none) = cellAt m (fr.addr x none) := by
+      simp only [cellAt, Frame.addr, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx',
+        Option.getD_some, h.allocs _ (hK _ (List.getElem_mem hx'))]
+    rw [hc] at hv
+    rw [h.loans] at hlr
+    obtain ⟨w, hw, hok⟩ := hF.tgt x hx hxl hy v hv b as a l r hrl hlr hact hra
+    obtain ⟨v', hv', hvok⟩ := hF.held x hx hxl hy
+    rw [hv] at hv'; cases hv'
+    have hnt := tgt_toks hvok hrl hok
+    refine ⟨w, by rw [h.cells _ (by rw [← hra]; exact hF.mem.global.aid_lt l r hlr)]; exact hw, ?_⟩
+    exact ValOK_tokmap h.loans (fun pos p _ hr => h.refs pos p hr) (fun i hi => by simp [hnt] at hi) hok
 
 theorem RefInv.tokStep {K : List Nat} {m m' : Mem} (hr : RefInv m) (h : TokStep K m m') : RefInv m' where
   ex := fun pos l hp => by rw [h.loans]; exact hr.ex pos l (h.refs pos l hp)
@@ -469,18 +507,23 @@ theorem HeapInv.tokStep {K : List Nat} {m m' : Mem} (h : HeapInv m) (hs : TokSte
     by rw [hs.cells _ hda]; exact c5⟩
 
 theorem Inv.tokStep {env ext stk L st fr} {m m' : Mem} (hI : Inv env ext stk L st fr m)
-    (h : TokStep (allLa fr stk) m m') (ht : TokInv (allLa fr stk) m') : Inv env ext stk L st fr m' :=
-  Inv.mk (hI.toFInv.tokStep h fun a ha => List.mem_append_left _ ha)
+    (h : TokStep (allLa fr stk) m m') (ht : TokInv (allLa fr stk) m') : Inv env ext stk L st fr m' := by
+  have hc : ∀ F ∈ (⟨env, ext, L, st, fr⟩ :: stk : List SFrame), ∀ x, x < F.env.N → x ∈ F.live →
+      (getH F.st x).init = .yes → cellAt m' (F.fr.addr x none) = cellAt m (F.fr.addr x none) := by
+    intro F hF x hx _ _
+    have hmF : F.fr.la.length = F.env.N ∧ ∀ i (hi : i < F.fr.la.length), F.fr.la[i] < m.nextA := by
+      rcases List.mem_cons.mp hF with rfl | hF
+      · exact ⟨hI.mem.la_len, hI.mem.la_lt⟩
+      · exact ⟨(hI.outer F hF).mem.la_len, (hI.outer F hF).mem.la_lt⟩
+    have hx' : x < F.fr.la.length := by rw [hmF.1]; exact hx
+    exact h.cells _ (by rw [addr_aid hx']; exact hmF.2 x hx')
+  have hact : ActLE m' m := by rw [ActLE, h.loans]; exact ActLE.refl m
+  exact Inv.mk (hI.toFInv.tokStep h fun a ha => List.mem_append_left _ ha)
     (fun F hF => (hI.outer F hF).tokStep h fun a ha =>
       List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, ha⟩))
     hI.las hI.ground hI.sground hI.adts ht (hI.refs.tokStep h) (hI.hinv.tokStep h hI.tok.heap hI.mem.loans)
-    (hI.w.step (FramesLE.refl _) (by rw [ActLE, h.loans]; exact ActLE.refl m) fun F hF x hx _ _ => by
-      have hmF : F.fr.la.length = F.env.N ∧ ∀ i (hi : i < F.fr.la.length), F.fr.la[i] < m.nextA := by
-        rcases List.mem_cons.mp hF with rfl | hF
-        · exact ⟨hI.mem.la_len, hI.mem.la_lt⟩
-        · exact ⟨(hI.outer F hF).mem.la_len, (hI.outer F hF).mem.la_lt⟩
-      have hx' : x < F.fr.la.length := by rw [hmF.1]; exact hx
-      exact h.cells _ (by rw [addr_aid hx']; exact hmF.2 x hx'))
+    (hI.w.step (FramesLE.refl _) hact hc)
+    (hI.b.step (FramesLE.refl _) hact (fun l _ _ => chainOf_congr h.loans l) hc)
 
 /-! The operations, one at a time. -/
 
