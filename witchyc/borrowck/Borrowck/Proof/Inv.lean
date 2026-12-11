@@ -20,12 +20,24 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-/-! Values of pointee type: numbers, or records and sums of numbers. -/
+/-! Values of pointee type: numbers, `PointsTo` tokens, or records and sums of numbers. -/
 
 def PtVal (adts : List AdtDecl) : Pointee → Val → Prop
-  | .base _, v => ∃ n, v = .lf (.int n)
+  | .base b, v => if b = .pt then ∃ t, v = .lf (.tok t) else ∃ n, v = .lf (.int n)
   | .adt a _, v => ∃ tag fs d vr, adts[a]? = some d ∧ d.variants[tag]? = some vr ∧
       v = .con tag fs ∧ fs.length = vr.fields.length ∧ ∀ lv ∈ fs, ∃ n, lv = .int n
+
+theorem PtVal_base {adts : List AdtDecl} {b : Base} {v : Val} :
+    PtVal adts (.base b) v ↔ (b = .pt ∧ ∃ t, v = .lf (.tok t)) ∨ (b ≠ .pt ∧ ∃ n, v = .lf (.int n)) := by
+  by_cases hb : b = .pt <;> simp [PtVal, hb]
+
+theorem ne_pt_of_copy {adts : List AdtDecl} {pt : Pointee} (h : pt.toTy.isCopy adts = true) :
+    pt ≠ .base .pt := by
+  rintro rfl; simp [Pointee.toTy, Ty.isCopy, Leaf.isCopy, Base.isToken] at h
+
+theorem ne_pt_of_noTok {adts : List AdtDecl} {pt : Pointee} (h : pt.toTy.hasTok adts = false) :
+    pt ≠ .base .pt := by
+  rintro rfl; simp [Pointee.toTy, Ty.hasTok, Leaf.hasTok, Base.isToken] at h
 
 def _root_.Borrowck.Env.N (env : Env) : Nat := env.fn.locals.length
 
@@ -146,11 +158,19 @@ def ValOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (S : Lt → LSet) :
       ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length),
         LVOK env fr ext m S (vr.fields[i].subst args) fs[i]
 
+/-- Every edge of `p`'s chain stays inside its parent's target: the chain crosses into no
+heap cell. -/
+def Pure (m : Mem) (p : Nat) : Prop :=
+  ∀ e ∈ chainOf m p, ∀ re q rq, m.loans e = some re → re.parent = some q → m.loans q = some rq →
+    Within re.addr rq.addr
+
 /-- A loan taken through a parent loan: the parent is older, exists, is mutable if the child
-is, and its target holds the child's. -/
+is, and its target holds the child's, or (a heap edge: `borrow` and `borrow_mut` through a
+reference to a `PointsTo` token) the child is on another allocation and the parent's chain has
+no heap edge. -/
 def ParentOK (m : Mem) (l : Nat) (r : LoanR) : Prop :=
   ∀ p, r.parent = some p → p < l ∧ ∃ rp, m.loans p = some rp ∧ (r.kind = .mut → rp.kind = .mut) ∧
-    Within r.addr rp.addr
+    (Within r.addr rp.addr ∨ (r.addr.aid ≠ rp.addr.aid ∧ Pure m p))
 
 /-- The loan table is a forest of Tree-Borrows-style loans: every loan's parent chain is well
 formed, and two valid loans that overlap with one of them mutable are on one chain. -/
@@ -159,6 +179,10 @@ structure LoanTree (m : Mem) : Prop where
   tree : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → validLoan m i = true →
     validLoan m j = true → ri.addr.overlap rj.addr = true → (ri.kind = .mut ∨ rj.kind = .mut) →
     i ∈ chainOf m j ∨ j ∈ chainOf m i
+  /-- Scaffolding until `borrow` and `borrow_mut` are in the fragment: no loan crosses a heap
+  edge yet. Removing it leaves exactly the proofs that must handle heap edges. -/
+  inside : ∀ l r p rp, m.loans l = some r → r.parent = some p → m.loans p = some rp →
+    Within r.addr rp.addr
 
 /-- Memory facts that do not mention the checker's state. -/
 structure MemOK (env : Env) (fr : Frame) (m : Mem) : Prop where

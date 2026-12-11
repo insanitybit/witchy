@@ -92,6 +92,28 @@ theorem chain_deact {m m' : Mem} (hd : Deact m.loans m'.loans) :
         obtain ⟨e, a⟩ := chain_deact hd n q h.2
         exact ⟨by rw [e], ha h.1, a⟩
 
+theorem chain_deact_eq {m m' : Mem} (hd : Deact m.loans m'.loans) : ∀ n l, chain m' n l = chain m n l
+  | 0, l => rfl
+  | n + 1, l => by
+    cases h' : m'.loans l with
+    | none =>
+      cases hr : m.loans l with
+      | none => simp [chain, h', hr]
+      | some r => obtain ⟨r', hr'⟩ := hd.2 l r hr; rw [h'] at hr'; cases hr'
+    | some r' =>
+      obtain ⟨r, hr, -, -, hp, -⟩ := hd.1 l r' h'
+      simp only [chain, h', hr, hp]
+      cases r.parent with
+      | none => rfl
+      | some q => simp [chain_deact_eq hd n q]
+
+theorem Pure.deact {m m' : Mem} (hd : Deact m.loans m'.loans) {p : Nat} (hp : Pure m p) : Pure m' p := by
+  intro e he re q rq hre hq hrq
+  rw [chainOf, chain_deact_eq hd] at he
+  obtain ⟨re0, hre0, -, ha, hpe, -⟩ := hd.1 e re hre
+  obtain ⟨rq0, hrq0, -, hb, -, -⟩ := hd.1 q rq hrq
+  rw [ha, hb]; exact hp e he re0 q rq0 hre0 (hpe ▸ hq) hrq0
+
 theorem validLoan_deact {m m' : Mem} (hd : Deact m.loans m'.loans) {l} (h : validLoan m' l = true) :
     chainOf m' l = chainOf m l ∧ validLoan m l = true :=
   chain_deact hd _ _ h
@@ -107,7 +129,8 @@ theorem LoanTree.deact {m m' : Mem} (ht : LoanTree m) (hd : Deact m.loans m'.loa
     obtain ⟨rp', hrp'⟩ := hd.2 p rp hrp
     obtain ⟨rp0, hrp0, hk', ha'', -, -⟩ := hd.1 p rp' hrp'
     rw [hrp] at hrp0; cases hrp0
-    exact ⟨hlt, rp', hrp', fun hm => by rw [hk']; exact hkk (hk ▸ hm), by rw [ha', ha'']; exact hw⟩
+    exact ⟨hlt, rp', hrp', fun hm => by rw [hk']; exact hkk (hk ▸ hm), by
+      rw [ha', ha'']; exact hw.imp_right fun h' => ⟨h'.1, h'.2.deact hd⟩⟩
   tree := by
     intro i j ri rj hij hi hj vi vj hov hk
     obtain ⟨ri0, hi0, k1, a1, -, -⟩ := hd.1 i ri hi
@@ -117,6 +140,11 @@ theorem LoanTree.deact {m m' : Mem} (ht : LoanTree m) (hd : Deact m.loans m'.loa
     rw [ci, cj]
     exact ht.tree i j ri0 rj0 hij hi0 hj0 vi' vj' (by rw [← a1, ← a2]; exact hov)
       (by rw [← k1, ← k2]; exact hk)
+  inside := by
+    intro l r p rp hl hp hrp
+    obtain ⟨r0, hr0, -, ha, hpe, -⟩ := hd.1 l r hl
+    obtain ⟨rp0, hrp0, -, hb, -, -⟩ := hd.1 p rp hrp
+    rw [ha, hb]; exact ht.inside l r0 p rp0 hr0 (hpe ▸ hp) hrp0
 
 theorem MemOK.deact {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs)
     (hA : m'.nextA = m.nextA) (hL : m'.nextL = m.nextL) (hd : Deact m.loans m'.loans) :

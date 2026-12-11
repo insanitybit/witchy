@@ -311,7 +311,7 @@ theorem mutLoans_nil {m : Mem} {v : Val} (h : ∀ p ∈ v.loans, ¬ MutL m p) : 
 
 theorem PtVal_loans {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adts pt v) : v.loans = [] := by
   cases pt with
-  | base b => obtain ⟨n, rfl⟩ := h; rfl
+  | base b => rcases PtVal_base.mp h with ⟨-, n, rfl⟩ | ⟨-, n, rfl⟩ <;> rfl
   | adt a as =>
     obtain ⟨tag, fs, d, vr, -, -, rfl, -, h5⟩ := h
     rw [loans_con, List.filterMap_eq_nil_iff]
@@ -618,10 +618,10 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
           readCell_ok (by rw [cellAt_revoke]; exact hw) (PtVal_ne_uninit hpw)
         simp only [hread2, res_bind_ok]
         have hw1 : ValOK env fr ext (revoke M1 (some l0) a false) (AV.set { ty := pi.ty, env := (getH st p.root).slots }) pi.ty w := by
-          rw [hpty]; exact ValOK_of_PtVal hpok hpw
+          rw [hpty]; exact ValOK_of_PtVal hpok (ne_pt_of_copy (hpty ▸ hcopy)) hpw
         refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' hz2 rfl, hw1, by simpa using hS,
           SameSlots.refl _, hk.trans hm.loans hk2', by rw [hM1def]; rfl,
-          by rw [PtVal_toks hpw]; exact TokMove.congr (by rw [hM1def]; rfl),
+          by rw [PtVal_toks hpw (ne_pt_of_copy (hpty ▸ hcopy))]; exact TokMove.congr (by rw [hM1def]; rfl),
           Unpinned.nil (mutLoans_nil (ValOK_copy_shr hw1 hcopy)),
           OpMore.none (by rw [hM1def]; exact (deact_revoke _ _ _ _).trans (deact_revoke _ _ _ _))
             (by simp [PtVal_loans hpw]) (fun _ h => h.of_cells fun _ => by rw [hM1def]; rfl)

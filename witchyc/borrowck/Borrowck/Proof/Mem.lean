@@ -74,19 +74,32 @@ theorem validLoan_congr {m m' : Mem} (h : m'.loans = m.loans) (l : Nat) : validL
   have : loanActive m' = loanActive m := by funext i; simp only [loanActive, h]
   simp only [validLoan, chainOf_congr h, this]
 
+theorem Pure.congr {m m' : Mem} (h : m'.loans = m.loans) {p : Nat} (hp : Pure m p) : Pure m' p := by
+  intro e he re q rq hre hq hrq
+  rw [chainOf_congr h] at he; rw [h] at hre hrq
+  exact hp e he re q rq hre hq hrq
+
 theorem LoanTree.congr {m m' : Mem} (ht : LoanTree m) (h : m'.loans = m.loans) (hA : m.nextA ≤ m'.nextA) :
     LoanTree m' where
   wf := by
     intro l r hr
     rw [h] at hr
     obtain ⟨h1, h2⟩ := ht.wf l r hr
-    exact ⟨Nat.lt_of_lt_of_le h1 hA, fun p hp => by rw [h]; exact h2 p hp⟩
+    refine ⟨Nat.lt_of_lt_of_le h1 hA, fun p hp => ?_⟩
+    obtain ⟨hlt, rp, hrp, hk, hw⟩ := h2 p hp
+    exact ⟨hlt, rp, by rw [h]; exact hrp, hk, hw.imp_right fun h' => ⟨h'.1, h'.2.congr h⟩⟩
   tree := by
     intro i j ri rj hij hi hj vi vj hov hk
     rw [h] at hi hj; rw [validLoan_congr h] at vi vj; rw [chainOf_congr h, chainOf_congr h]
     exact ht.tree i j ri rj hij hi hj vi vj hov hk
+  inside := by
+    intro l r p rp hl hp hrp
+    rw [h] at hl hrp; exact ht.inside l r p rp hl hp hrp
 
 /-! Facts the loan forest gives. -/
+
+theorem LoanTree.pure {m : Mem} (ht : LoanTree m) (l : Nat) : Pure m l :=
+  fun e _ re q rq h1 h2 h3 => ht.inside e re q rq h1 h2 h3
 
 theorem LoanTree.aid_lt {m : Mem} (h : LoanTree m) :
     ∀ l r, m.loans l = some r → r.addr.aid < m.nextA := fun l r hr => (h.wf l r hr).1
@@ -239,11 +252,12 @@ theorem chainOf_sub {m : Mem} (ht : LoanTree m) {l r q} (hl : m.loans l = some r
 theorem loanActive_of_valid {m : Mem} {l x} (hv : validLoan m l = true) (hx : x ∈ chainOf m l) :
     loanActive m x = true := List.all_eq_true.mp hv x hx
 
-/-- The owner's access ends a child only if it ends the parent. -/
+/-- The owner's access ends a child inside its parent only if it ends the parent. -/
 theorem revokes_none_parent {m : Mem} (ht : LoanTree m) {a w j rj p rp}
     (hj : m.loans j = some rj) (hp : rj.parent = some p) (hrp : m.loans p = some rp)
-    (hact : rp.active = true) (h : revokes m none a w j rj = true) : revokes m none a w p rp = true := by
-  obtain ⟨-, rp', hrp', hk, hw⟩ := (ht.wf j rj hj).2 p hp
+    (hact : rp.active = true) (hw : Within rj.addr rp.addr) (h : revokes m none a w j rj = true) :
+    revokes m none a w p rp = true := by
+  obtain ⟨-, rp', hrp', hk, -⟩ := (ht.wf j rj hj).2 p hp
   rw [hrp] at hrp'; cases hrp'
   simp only [revokes, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.contains_nil,
     Bool.not_false, and_true] at h ⊢
@@ -253,26 +267,34 @@ theorem revokes_none_parent {m : Mem} (ht : LoanTree m) {a w j rj p rp}
   · exact Or.inl hwk
   · exact Or.inr (hk hwk)
 
-/-- An access by the owner that spares every root on a valid chain spares the chain. -/
+/-- A loan that is a root, or the child of a heap edge (not inside its parent's target). -/
+def Anchor (m : Mem) (y : Nat) (ry : LoanR) : Prop :=
+  ry.parent = none ∨ ∃ q rq, ry.parent = some q ∧ m.loans q = some rq ∧ ¬ Within ry.addr rq.addr
+
+theorem anchor_root {m : Mem} {y : Nat} {ry : LoanR} (h : ry.parent = none) : Anchor m y ry := Or.inl h
+
+/-- An access by the owner that spares every anchor on a valid chain spares the chain. -/
 theorem spared_of_root {m : Mem} (ht : LoanTree m) {a w} :
     ∀ x rx, m.loans x = some rx → validLoan m x = true →
-      (∀ y ∈ chainOf m x, ∀ ry, m.loans y = some ry → ry.parent = none → revokes m none a w y ry = false) →
+      (∀ y ∈ chainOf m x, ∀ ry, m.loans y = some ry → Anchor m y ry → revokes m none a w y ry = false) →
       revokes m none a w x rx = false := by
   intro x
   refine Nat.strongRecOn x ?_
   intro x ih
   · intro rx hx hv hroot
     cases hq : rx.parent with
-    | none => exact hroot x (mem_chainOf_self m x) rx hx hq
+    | none => exact hroot x (mem_chainOf_self m x) rx hx (Or.inl hq)
     | some q =>
       obtain ⟨hlt, rq, hrq, -, -⟩ := (ht.wf x rx hx).2 q hq
-      have hvq := validLoan_parent ht hx hq hv
-      have hactq : rq.active = true := by
-        have := loanActive_of_valid hvq (mem_chainOf_self m q); simpa [loanActive, hrq] using this
-      have hq' := ih q hlt rq hrq hvq (fun y hy => hroot y (chainOf_sub ht hx hq y hy))
-      cases hrv : revokes m none a w x rx
-      · rfl
-      · rw [revokes_none_parent ht hx hq hrq hactq hrv] at hq'; cases hq'
+      by_cases hwq : Within rx.addr rq.addr
+      · have hvq := validLoan_parent ht hx hq hv
+        have hactq : rq.active = true := by
+          have := loanActive_of_valid hvq (mem_chainOf_self m q); simpa [loanActive, hrq] using this
+        have hq' := ih q hlt rq hrq hvq (fun y hy => hroot y (chainOf_sub ht hx hq y hy))
+        cases hrv : revokes m none a w x rx
+        · rfl
+        · rw [revokes_none_parent ht hx hq hrq hactq hwq hrv] at hq'; cases hq'
+      · exact hroot x (mem_chainOf_self m x) rx hx (Or.inr ⟨q, rq, hq, hrq, hwq⟩)
 
 /-- A loan's chain is the loan alone, or the loan and its parent's chain. -/
 theorem chainOf_cases {m : Mem} (ht : LoanTree m) (l : Nat) :
@@ -304,7 +326,7 @@ theorem validLoan_of_mem {m : Mem} (ht : LoanTree m) {l x} (hv : validLoan m l =
 
 /-- An access by the owner that spares every root on a valid chain leaves the chain valid. -/
 theorem validLoan_revoke_none {m : Mem} (ht : LoanTree m) {a w x} (hv : validLoan m x = true)
-    (hroot : ∀ y ∈ chainOf m x, ∀ ry, m.loans y = some ry → ry.parent = none →
+    (hroot : ∀ y ∈ chainOf m x, ∀ ry, m.loans y = some ry → Anchor m y ry →
       revokes m none a w y ry = false) :
     validLoan (revoke m none a w) x = true := by
   simp only [validLoan, chainOf_revoke]

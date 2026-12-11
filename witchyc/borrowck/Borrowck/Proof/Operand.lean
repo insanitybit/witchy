@@ -110,7 +110,7 @@ theorem readCell_ok {m : Mem} {a : Addr} {v : Val} (h : cellAt m a = some v) (hv
 
 theorem PtVal_ne_uninit {adts pt v} (h : PtVal adts pt v) : v ≠ .uninit := by
   cases pt with
-  | base b => obtain ⟨n, rfl⟩ := h; simp
+  | base b => rcases PtVal_base.mp h with ⟨-, n, rfl⟩ | ⟨-, n, rfl⟩ <;> simp
   | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
 
 theorem ValOK_ne_uninit {m S t v} (h : ValOK env fr ext m S t v) : v ≠ .uninit := by
@@ -119,11 +119,13 @@ theorem ValOK_ne_uninit {m S t v} (h : ValOK env fr ext m S t v) : v ≠ .uninit
   | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
 
 theorem ValOK_of_PtVal {m S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt = true)
-    (h : PtVal env.adts pt v) : ValOK env fr ext m S pt.toTy v := by
+    (hn : pt ≠ .base .pt) (h : PtVal env.adts pt v) : ValOK env fr ext m S pt.toTy v := by
   cases pt with
   | base b =>
-    simp only [ptOK, beq_iff_eq] at hok; subst hok
-    obtain ⟨n, rfl⟩ := h; exact ⟨.int n, rfl, n, rfl⟩
+    simp only [ptOK, Bool.or_eq_true, beq_iff_eq] at hok
+    rcases hok with rfl | rfl
+    · obtain ⟨n, rfl⟩ := h; exact ⟨.int n, rfl, n, rfl⟩
+    · exact absurd rfl hn
   | adt a as =>
     obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
     refine ⟨tag, fs, d, vr, h1, h2, rfl, h4, fun i hi1 hi2 => ?_⟩
@@ -513,7 +515,7 @@ theorem ref_target {stk L st m} (hI : Inv env ext stk L st fr m) {S k l pt a l0}
   obtain ⟨ρ, hρ, rρ, hrρ, hpρ⟩ := chain_root hI.mem.loans l0 r0 h1
   obtain ⟨rρ', hrρ', haρ, -⟩ := h5 ρ hρ
   rw [hrρ] at hrρ'; cases hrρ'
-  have hwi : Within a rρ.addr := by rw [← h4]; exact (chain_within hI.mem.loans l0 r0 ρ rρ h1 hρ hrρ).1
+  have hwi : Within a rρ.addr := by rw [← h4]; exact (chain_within hI.mem.loans (hI.mem.loans.pure l0) h1 hρ hrρ).1
   rcases hloc with hloc | ⟨F, hF, hloc, hnot, hadts⟩
   · obtain ⟨w, hw, hpw, hlive⟩ := hloc.within_target hI.mem hrρ haρ hpρ hwi hok
     exact ⟨r0, w, h1, h2, h3, h4, h5, hw, hpw, hok, hlive, Or.inl hloc⟩

@@ -217,8 +217,11 @@ A return hands back a value whose references are witnessed only by such symbolic
 **The proven fragment** (`inFragment`, a computable test):
 
 - **Types.** Numbers, addresses, permission tokens, references, and records or sums of
-  these. A reference points at a number or at a record or sum without lifetime arguments
-  whose fields are numbers, so no reference is reached through another. Records may have
+  these. A reference points at a number, at a `PointsTo` token, or at a record or sum
+  without lifetime arguments whose fields are numbers, so no reference is reached through
+  another. A `&pt` or `&mut pt` can be formed, but copying a token out or writing one
+  through a reference is refused by the checker (`isCopy`, `hasTok`), so a write or a
+  copy through a reference still moves only numbers. Records may have
   several lifetime parameters.
 - **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
   call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
@@ -248,8 +251,13 @@ operations.
   cell. That edge does not keep the address inside the parent's, which the loan forest
   assumes of every edge, and a reference to a heap cell has no borrow site to witness
   it. The token facts they need (one live `PointsTo` per cell, a live allocation behind
-  it, numbers in the heap) are proven; the loan side is not. The fragment also keeps
-  `pt` out of pointee types, so no `&pt` argument can be formed.
+  it, numbers in the heap) are proven; the loan side is started. The loan forest admits
+  such a heap edge (`ParentOK`: inside the parent's target, or on another allocation with
+  a parent chain of ordinary edges, `Pure`), so a chain has at most one heap edge, and the
+  chain lemmas handle it (`chain_within'`, `chain_anchor`, `revokes_via_edge`, the
+  owner's access through `Anchor`s in `spared_of_root`). A scaffolding field,
+  `LoanTree.inside`, still says no edge is a heap edge; the typing of a heap reference
+  (`ElOK`, `TopWit`, a heap invariant) and the four steps remain.
 - **References to references.** A pointee with lifetime arguments is outside the
   fragment, so no lifetime is in an invariant position. The proof of instantiation handles
   invariant positions (the base set is then the set of the place passed `&mut`), but no run

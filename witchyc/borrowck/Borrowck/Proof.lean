@@ -37,7 +37,7 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
   · refine soundness P hfrag hcheck fuel main f [] ⟨fun _ _ _ _ => False, fun _ _ _ _ => False⟩ {} _ hmain
       ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
     · simp
-    · exact ⟨fun _ _ => rfl, fun _ _ => rfl, { wf := fun _ _ h => (by cases h), tree := fun _ _ _ _ _ h => (by cases h) }⟩
+    · exact ⟨fun _ _ => rfl, fun _ _ => rfl, { wf := fun _ _ h => (by cases h), tree := fun _ _ _ _ _ h => (by cases h), inside := fun _ _ _ _ h => (by cases h) }⟩
     · simp [keepLa]
     · simp [keepLa]
     · exact ⟨fun _ _ _ _ h => h.elim, fun _ _ _ _ h => h.elim⟩

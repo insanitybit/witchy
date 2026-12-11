@@ -352,9 +352,12 @@ theorem LVOK_notok {m S} {l : Leaf} {lv : LV} (h : LVOK env fr ext m S l lv)
     · obtain ⟨n, rfl⟩ := h; rfl
     · obtain ⟨n, rfl⟩ := h; rfl
 
-theorem PtVal_toks {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adts pt v) : v.toks = [] := by
+theorem PtVal_toks {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adts pt v)
+    (hn : pt ≠ .base .pt) : v.toks = [] := by
   cases pt with
-  | base b => obtain ⟨n, rfl⟩ := h; rfl
+  | base b =>
+    have hb : b ≠ .pt := fun e => hn (e ▸ rfl)
+    simp only [PtVal, hb, ite_false] at h; obtain ⟨n, rfl⟩ := h; rfl
   | adt a as =>
     obtain ⟨tag, fs, d, vr, -, -, rfl, -, h5⟩ := h
     rw [toks_con, List.filterMap_eq_nil_iff]

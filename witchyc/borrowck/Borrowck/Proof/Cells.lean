@@ -100,9 +100,12 @@ theorem PtVal_of_ValOK {m S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee
     cases l with
     | base b =>
       simp [Ty.toPointee] at ht; subst ht
-      simp only [ptOK, beq_iff_eq] at hok; subst hok
-      obtain ⟨lv, rfl, n, rfl⟩ := hv
-      exact ⟨n, rfl⟩
+      simp only [ptOK, Bool.or_eq_true, beq_iff_eq] at hok
+      rcases hok with rfl | rfl
+      · obtain ⟨lv, rfl, n, rfl⟩ := hv
+        exact ⟨n, rfl⟩
+      · obtain ⟨lv, rfl, t, r, rfl, -⟩ := hv
+        exact ⟨t, rfl⟩
     | ref k l p => simp [Ty.toPointee] at ht
   | adt a args =>
     simp [Ty.toPointee] at ht; subst ht
@@ -138,7 +141,7 @@ theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : 
     | ref k l p => simp [Ty.toPointee] at hpt
     | base b =>
       simp [Ty.toPointee] at hpt; subst hpt
-      simp only [ptOK, beq_iff_eq] at hok; subst hok
+      simp only [ptOK, Bool.or_eq_true, beq_iff_eq] at hok
       cases hlt : loc.ty with
       | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
       | adt a args =>
@@ -156,10 +159,14 @@ theorem place_cell {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {pt : 
         obtain ⟨hi, rfl⟩ := List.getElem?_eq_some_iff.mp hg
         have hf' := h5 i hi (h4 ▸ hi)
         rw [← hfg] at hf'
-        obtain ⟨n, hn⟩ : ∃ n, fs[i] = .int n := hf'
-        refine ⟨.lf (.int n), ?_, n, rfl⟩
         rw [h3] at hal
         rw [cellAt_one_con hal]
-        simp [List.getElem?_eq_getElem (h4 ▸ hi : i < fs.length), hn]
+        simp only [List.getElem?_eq_getElem (h4 ▸ hi : i < fs.length), Option.map_some, Option.some.injEq,
+          exists_eq_left']
+        rcases hok with rfl | rfl
+        · obtain ⟨n, hn⟩ : ∃ n, fs[i] = .int n := hf'
+          simp [PtVal, hn]
+        · obtain ⟨t, r, hn, -⟩ : TokVal _ .pt fs[i] := hf'
+          simp [PtVal, hn]
 
 end Borrowck.Proof

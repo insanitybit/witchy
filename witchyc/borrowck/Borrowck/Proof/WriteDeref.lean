@@ -229,7 +229,7 @@ theorem target_frame {stk L st m} (hI : Inv env ext stk L st fr m) {a : Addr} {p
 theorem PtVal_set_int {pt : Pointee} {t : Nat} {fs : List LV} {j : Nat} {k : Int}
     (h : PtVal env.adts pt (.con t fs)) : PtVal env.adts pt (.con t (fs.set j (.int k))) := by
   cases pt with
-  | base b => obtain ⟨n, hn⟩ := h; cases hn
+  | base b => rcases PtVal_base.mp h with ⟨-, n, hn⟩ | ⟨-, n, hn⟩ <;> cases hn
   | adt a as =>
     obtain ⟨tag, fs', d, vr, h1, h2, h3, h4, h5⟩ := h
     simp only [Val.con.injEq] at h3
@@ -287,7 +287,7 @@ theorem write_deref_sound {P n after st st' m p o}
     (hok : opOK env.N o = true) (hd : p.deref = true)
     (hc : checkWrite env st after p o = .ok st') :
     Safe (exec P (n + 1) fr m (.write p o)) fun r => r.2.2 = .normal ∧ Inv env ext stk after st' r.1 r.2.1 := by
-  obtain ⟨hinit, pi, hpi, av, he, ⟨cs, hcs⟩, hinit1, hdk, hacc⟩ := checkWrite_deref hc hd
+  obtain ⟨hinit, pi, hpi, av, he, ⟨cs, hcs⟩, hinit1, hdk, hacc, hnt⟩ := checkWrite_deref hc hd
   clear hc
   rw [exec_write]
   refine Safe.bind (evalOperand_sound hI (fun y hy => hy) (fun y hy => by simp [hy]) hok he) ?_
@@ -319,7 +319,7 @@ theorem write_deref_sound {P n after st st' m p o}
   obtain ⟨ρ, hρc, rρ, hρ, hpρ⟩ := chain_root hM1.loans l0 r0 h0
   obtain ⟨rρ', hρ', haρ, -⟩ := hch0 ρ hρc
   rw [hρ] at hρ'; cases hρ'
-  obtain ⟨hwiρ, hkρ'⟩ := chain_within hM1.loans l0 r0 ρ rρ h0 hρc hρ
+  obtain ⟨hwiρ, hkρ'⟩ := chain_within hM1.loans (hM1.loans.pure l0) h0 hρc hρ
   have hkρ := hkρ' hk0
   have hwi : Within a rρ.addr := by rw [← hadr]; exact hwiρ
   have hafter : ∀ y ∈ after, y ∈ lunion (lunion after [p.root]) o.uses := by
@@ -394,6 +394,7 @@ theorem write_deref_sound {P n after st st' m p o}
       refine ⟨rfl, ?_⟩
       have hPv' := hPv pt hpok (by rw [hpty])
       rw [← hadts] at hPv'
+      have hnpt : pt ≠ .base .pt := ne_pt_of_noTok (hpty ▸ hnt)
       have hposM : ∀ pos q, RefAt M3 pos q → RefAt (revoke M1 (some l0) a true) pos q :=
         fun _ _ h => RefAt_setCell_noref hs (PtVal_loans hPv') h
       obtain ⟨al, old, nv, hal3, hold, hM3, hnv⟩ := setCell_some hs
@@ -401,7 +402,7 @@ theorem write_deref_sound {P n after st st' m p o}
       have hM3' := hM3form a M3 nv rfl hidx (by rw [hM3])
       have hself := cellAt_setCell_self hs
       have htok : TokInv (allLa fr stk) M3 :=
-        hI3.tok.setCell hmemK hs (fun _ => HomeOK_nil (PtVal_toks hPv')) (fun _ => PtVal_toks hPv')
+        hI3.tok.setCell hmemK hs (fun _ => HomeOK_nil (PtVal_toks hPv' hnpt)) (fun _ => PtVal_toks hPv' hnpt)
       have hold0 : old = vz := by
         rw [hidx] at hold; simpa using hold.symm
       refine hinj _ _ hI3 (hlt _ h0' hI3.mem) (OnlyAt.of_upd (haidz ▸ hM3') hposM) htok ?_
@@ -420,7 +421,10 @@ theorem write_deref_sound {P n after st st' m p o}
           subst hvx
           have hx : ∃ kk : Int, x = .int kk := by
             cases pt with
-            | base b => obtain ⟨n, hn⟩ := hPv'; cases hn; exact ⟨n, rfl⟩
+            | base b =>
+              rcases PtVal_base.mp hPv' with ⟨rfl, -⟩ | ⟨-, n, hn⟩
+              · exact absurd rfl hnpt
+              · cases hn; exact ⟨n, rfl⟩
             | adt _ _ => obtain ⟨_, _, _, _, _, _, h3, _⟩ := hPv'; cases h3
           obtain ⟨kk, rfl⟩ := hx
           rw [cellAt_revoke, cellAt_local halz, Option.some.injEq] at hw'
@@ -435,7 +439,7 @@ theorem write_deref_sound {P n after st st' m p o}
         rcases hnv with ⟨-, rfl⟩ | ⟨i, _, _, _, hfa', -⟩
         · rw [hpt1, ← hlz] at hptz
           rw [toPointee_toTy hptz]
-          exact ValOK_of_PtVal hpok' hPv'
+          exact ValOK_of_PtVal hpok' hnpt hPv'
         · rw [hfa] at hfa'; cases hfa'
       · -- the target is a field of a local
         rcases hnv with ⟨hfa', -⟩ | ⟨i', t2, fs2, x, hfa', hold', hvx, hil, rfl⟩
@@ -444,14 +448,17 @@ theorem write_deref_sound {P n after st st' m p o}
         rw [hpt1] at hptz
         obtain ⟨b, rfl, rfl⟩ := toPointee_base hptz
         subst hvx
-        obtain ⟨kk, hkk⟩ := hPv'
+        obtain ⟨kk, hkk⟩ : ∃ n, Val.lf x = .lf (.int n) := by
+          rcases PtVal_base.mp hPv' with ⟨rfl, -⟩ | ⟨-, h⟩
+          · exact absurd rfl hnpt
+          · exact h
         simp only [Val.lf.injEq] at hkk; subst hkk
         have hvz2 : vz' = vz := by
           rw [cellAt_revoke, cellAt_local halz] at hvz'
           cases hvz'; rfl
         rw [hvz2, ← hold0, hold'] at hvzok
         rw [hlz] at hvzok ⊢
-        have hb : b = .int := by simpa [ptOK] using hpok'
+        have hb : b = .int := (by simpa [ptOK] using hpok' : b = .int ∨ b = .pt).resolve_right fun e => hnpt (e ▸ rfl)
         exact ValOK_set_int hb hfz hvzok
   · -- a field of a whole target
     simp only [refTarget, hq]
@@ -543,7 +550,7 @@ theorem write_deref_sound {P n after st st' m p o}
     rcases hcase with ⟨hfa2, hpt1⟩ | ⟨i, fz, hfa2, hfz, hpt1⟩
     · rw [hpt1, ← hlz] at hptz
       rw [toPointee_toTy hptz]
-      exact ValOK_of_PtVal hpok' (PtVal_set_int hpw')
+      exact ValOK_of_PtVal hpok' (by simp) (PtVal_set_int hpw')
     · rw [hfa] at hfa2; cases hfa2
 
 end Borrowck.Proof

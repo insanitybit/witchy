@@ -5460,3 +5460,34 @@ builds with no `sorry` and only Lean's three standard axioms.
   parent. The plan (in the session notes) generalises "root" to "anchor" (a root or such a
   heap edge), keeps every parent of a heap edge on a chain of ordinary edges, so a chain
   has at most one heap edge, and types a heap anchor from the token in its parent's cell.
+
+## Heap edges in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) takes the first two steps towards `borrow`,
+`borrow_mut`, `init` and `take`. No checker rule or semantics changed and no rule was
+found unsound; the fragment still covers 47 of 60 corpus bodies, because those four
+operations are still outside it. The proof builds with no `sorry` and only Lean's three
+standard axioms.
+
+- **`PointsTo` is a pointee.** `ptOK` admits `.base .pt`, so `&pt` and `&mut pt` (the
+  argument the four operations take) are in the fragment. A place of that type holds a
+  token (`PtVal` of `.base .pt` is a token). The checker already refuses copying a token
+  (`isCopy`) and writing a place whose type holds one (`hasTok`), and the proof now uses
+  both: `checkWrite_deref` returns the `hasTok` refusal, and the copy and write cases
+  conclude that their pointee is not `pt` (`ne_pt_of_copy`, `ne_pt_of_noTok`), so the
+  value moved is still a number.
+- **A heap edge in the loan forest.** `ParentOK` lets a child sit on another allocation
+  than its parent when the parent's chain has only edges that stay inside their parents
+  (`Pure`). So a chain crosses at most one heap edge. `chain_within'` gives, for a loan
+  on a chain, either containment or the heap edge between them; `chain_within` keeps the
+  old statement for a pure chain; `chain_anchor` finds the lowest anchor (a root or a
+  heap edge's child). `revokes_via_edge` keeps its statement: an access inside the
+  parent's target cannot reach a loan below a heap edge, because the two are on
+  different allocations. The owner's access spares a valid chain when it spares every
+  anchor (`spared_of_root` over `Anchor`).
+- **Scaffolding, on purpose.** `LoanTree.inside` says that no edge is a heap edge yet;
+  `LoanTree.pure` derives `Pure` from it for the two places that still locate a target
+  through the root (`ref_target`, the write through a reference). The next step deletes
+  the field and types a heap anchor: the build then fails exactly where a heap edge must
+  be handled.
+

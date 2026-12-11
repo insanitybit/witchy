@@ -346,11 +346,22 @@ theorem chainOf_newLoan_self (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l �
     simp only [List.cons.injEq, true_and]
     rw [chain_newLoan ht hfresh _ _ hq, chain_fuel ht.parentLt _ _ hq]; rfl
 
+theorem Pure.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.loans l = none) {q : Nat}
+    (hq : q < m.nextL) (h : Pure m q) : Pure (Sem.newLoan m k a p).1 q := by
+  intro e he re q' rq hre hpe hrq
+  rw [chainOf_newLoan ht hfresh hq] at he
+  have hle := chain_le ht.parentLt _ _ e he
+  rw [newLoan_old hfresh (by omega)] at hre
+  have := ht.parentLt e re q' hre hpe
+  rw [newLoan_old hfresh (by omega)] at hrq
+  exact h e he re q' rq hre hpe hrq
+
 /-- A new loan whose access revoked every valid conflicting loan off its parent's chain keeps
 the loan table a forest. -/
 theorem LoanTree.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.loans l = none)
     (haid : a.aid < m.nextA)
     (hpar : ParentOK m m.nextL { kind := k, addr := a, parent := p, active := true })
+    (hin : ∀ q rq, p = some q → m.loans q = some rq → Within a rq.addr)
     (hconf : ∀ j r, m.loans j = some r → validLoan m j = true → r.addr.overlap a = true →
       (k = .mut ∨ r.kind = .mut) → j ∈ ancOf m p) :
     LoanTree (Sem.newLoan m k a p).1 where
@@ -361,11 +372,13 @@ theorem LoanTree.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.
       obtain ⟨h1, h2⟩ := ht.wf l r h
       refine ⟨h1, fun q hq => ?_⟩
       obtain ⟨hlt, rq, hrq, hk, hw⟩ := h2 q hq
-      exact ⟨hlt, rq, by rw [newLoan_old hfresh (by omega)]; exact hrq, hk, hw⟩
+      exact ⟨hlt, rq, by rw [newLoan_old hfresh (by omega)]; exact hrq, hk,
+        hw.imp_right fun h' => ⟨h'.1, h'.2.newLoan ht hfresh (by have := newLoan_lt hfresh h; omega)⟩⟩
     · simp only [newLoan_fst, upd_same, Option.some.injEq] at h; subst h
       refine ⟨haid, fun q hq => ?_⟩
       obtain ⟨hlt, rq, hrq, hk, hw⟩ := hpar q hq
-      exact ⟨hlt, rq, by rw [newLoan_old hfresh hlt]; exact hrq, hk, hw⟩
+      exact ⟨hlt, rq, by rw [newLoan_old hfresh hlt]; exact hrq, hk,
+        hw.imp_right fun h' => ⟨h'.1, h'.2.newLoan ht hfresh hlt⟩⟩
     · rw [newLoan_none hfresh hl] at h; cases h
   tree := by
     have hp : ∀ q, p = some q → q < m.nextL := fun q hq => (hpar q hq).1
@@ -400,6 +413,18 @@ theorem LoanTree.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.
         rw [chainOf_newLoan_self ht hfresh hp]
         exact List.mem_cons_of_mem _ (hconf j rj hj vj (by rw [overlap_comm]; exact hov) hk)
       · exact absurd rfl hij
+  inside := by
+    intro l r q rq hl hq hrq
+    rcases Nat.lt_trichotomy l m.nextL with hl' | rfl | hl'
+    · rw [newLoan_old hfresh hl'] at hl
+      have := ht.parentLt l r q hl hq
+      rw [newLoan_old hfresh (by omega)] at hrq
+      exact ht.inside l r q rq hl hq hrq
+    · simp only [newLoan_fst, upd_same, Option.some.injEq] at hl; subst hl
+      have := (hpar q hq).1
+      rw [newLoan_old hfresh this] at hrq
+      exact hin q rq hq hrq
+    · rw [newLoan_none hfresh hl'] at hl; cases hl
 
 end newLoan
 
@@ -423,7 +448,7 @@ theorem MemOK.newLoan {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr}
     rw [upd_other _ _ (by omega)]
     exact hm.loans_fresh l (by omega)
   loans := by
-    refine hm.loans.newLoan hm.loans_fresh haid (fun q hq => by cases hq) ?_
+    refine hm.loans.newLoan hm.loans_fresh haid (fun q hq => by cases hq) (fun q _ hq => by cases hq) ?_
     intro j r hj vj hov hk
     obtain ⟨h1, h2⟩ := hdisj j r hj (validLoan_active hj vj) hov
     rw [h1, h2] at hk; simp at hk
@@ -481,10 +506,11 @@ theorem MemOK.newLoan_child {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr} 
     rw [upd_other _ _ (by omega)]
     exact hm.loans_fresh l (by omega)
   loans := by
-    refine hm.loans.newLoan hm.loans_fresh (by rw [hwi.1]; exact (hm.loans.wf l0 r0 h0).1) ?_ hconf
+    refine hm.loans.newLoan hm.loans_fresh (by rw [hwi.1]; exact (hm.loans.wf l0 r0 h0).1) ?_
+      (fun q rq hq hrq => by simp only [Option.some.injEq] at hq; subst hq; rw [h0] at hrq; cases hrq; exact hwi) hconf
     intro q hq
     simp only [Option.some.injEq] at hq; subst hq
-    exact ⟨newLoan_lt hm.loans_fresh h0, r0, h0, hk, hwi⟩
+    exact ⟨newLoan_lt hm.loans_fresh h0, r0, h0, hk, Or.inl hwi⟩
   targets := by
     intro l r h hact hroot z hz hza
     simp only [newLoan_fst] at h

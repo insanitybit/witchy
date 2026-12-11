@@ -59,9 +59,19 @@ theorem refTarget_ovl {a t1 t2 : Addr} {q1 q2 : Option Nat} (h1 : refTarget a q1
 
 /-! Chains. -/
 
-theorem chain_within {m : Mem} (ht : LoanTree m) :
+theorem Within.aid {a b : Addr} (h : Within a b) : a.aid = b.aid := h.1
+
+/-- A heap edge on `l`'s chain at or above `l`, below `d`: the child `x` (inside `l`'s
+target), its parent `y` on another allocation, whose chain has no heap edge and holds `d`
+inside `y`'s target. -/
+def HeapStep (m : Mem) (l : Nat) (rl : LoanR) (d : Nat) (rd : LoanR) : Prop :=
+  ∃ x rx y ry, x ∈ chainOf m l ∧ m.loans x = some rx ∧ rx.parent = some y ∧ m.loans y = some ry ∧
+    rx.addr.aid ≠ ry.addr.aid ∧ Pure m y ∧ d ∈ chainOf m y ∧ Within rl.addr rx.addr ∧ Within ry.addr rd.addr
+
+/-- A loan of a chain holds the chain's lower loans, up to at most one heap edge. -/
+theorem chain_within' {m : Mem} (ht : LoanTree m) :
     ∀ l rl d rd, m.loans l = some rl → d ∈ chainOf m l → m.loans d = some rd →
-      Within rl.addr rd.addr ∧ (rl.kind = .mut → rd.kind = .mut) := by
+      (Within rl.addr rd.addr ∨ HeapStep m l rl d rd) ∧ (rl.kind = .mut → rd.kind = .mut) := by
   intro l
   refine Nat.strongRecOn l ?_
   intro l ih rl d rd hl hd hrd
@@ -69,14 +79,35 @@ theorem chain_within {m : Mem} (ht : LoanTree m) :
   | none =>
     rw [chainOf_root hl hq, List.mem_singleton] at hd; subst hd
     rw [hl] at hrd; cases hrd
-    exact ⟨Within.refl _, id⟩
+    exact ⟨Or.inl (Within.refl _), id⟩
   | some q =>
-    rw [chainOf_parent ht.parentLt hl hq] at hd
+    have hcl := chainOf_parent ht.parentLt hl hq
+    rw [hcl] at hd
     rcases List.mem_cons.mp hd with rfl | hd
-    · rw [hl] at hrd; cases hrd; exact ⟨Within.refl _, id⟩
+    · rw [hl] at hrd; cases hrd; exact ⟨Or.inl (Within.refl _), id⟩
     · obtain ⟨hlt, rq, hrq, hk, hw⟩ := (ht.wf l rl hl).2 q hq
       obtain ⟨w2, k2⟩ := ih q hlt rq d rd hrq hd hrd
-      exact ⟨hw.trans w2, fun h => k2 (hk h)⟩
+      refine ⟨?_, fun h => k2 (hk h)⟩
+      have hsub : ∀ y ∈ chainOf m q, y ∈ chainOf m l := fun y hy => by
+        rw [hcl]; exact List.mem_cons_of_mem _ hy
+      rcases hw with hw | ⟨hne, hpure⟩
+      · rcases w2 with w2 | ⟨x, rx, y, ry, hx, hrx, hxy, hry, hne', hp', hdy, hw1, hw2⟩
+        · exact Or.inl (hw.trans w2)
+        · exact Or.inr ⟨x, rx, y, ry, hsub x hx, hrx, hxy, hry, hne', hp', hdy, hw.trans hw1, hw2⟩
+      · refine Or.inr ⟨l, rl, q, rq, mem_chainOf_self m l, hl, hq, hrq, hne, hpure, hd, Within.refl _, ?_⟩
+        rcases w2 with w2 | ⟨x, rx, y, ry, hx, hrx, hxy, hry, hne', -, -, -, -⟩
+        · exact w2
+        · exact absurd (hpure x hx rx y ry hrx hxy hry).aid hne'
+
+/-- Down a chain with no heap edge, each loan holds the lower ones. -/
+theorem chain_within {m : Mem} (ht : LoanTree m) {l rl d rd} (hp : Pure m l) (hl : m.loans l = some rl)
+    (hd : d ∈ chainOf m l) (hrd : m.loans d = some rd) :
+    Within rl.addr rd.addr ∧ (rl.kind = .mut → rd.kind = .mut) := by
+  obtain ⟨w, k⟩ := chain_within' ht l rl d rd hl hd hrd
+  refine ⟨?_, k⟩
+  rcases w with w | ⟨x, rx, y, ry, hx, hrx, hxy, hry, hne, -⟩
+  · exact w
+  · exact absurd (hp x hx rx y ry hrx hxy hry).aid hne
 
 /-- A loan strictly above `j` on its chain has a child on that chain. -/
 theorem chainOf_edge {m : Mem} (ht : LoanTree m) :
@@ -109,6 +140,31 @@ theorem chain_root {m : Mem} (ht : LoanTree m) :
     obtain ⟨ρ, hρ, rρ, h1, h2⟩ := ih q hlt rq hrq
     exact ⟨ρ, chainOf_sub ht hl hq ρ hρ, rρ, h1, h2⟩
 
+/-- Every chain has a lowest anchor (a root or the child of a heap edge) whose target holds the
+chain's own. -/
+theorem chain_anchor {m : Mem} (ht : LoanTree m) :
+    ∀ l rl, m.loans l = some rl → ∃ y ∈ chainOf m l, ∃ ry, m.loans y = some ry ∧ Anchor m y ry ∧
+      Within rl.addr ry.addr ∧ (rl.kind = .mut → ry.kind = .mut) := by
+  intro l
+  refine Nat.strongRecOn l ?_
+  intro l ih rl hl
+  cases hq : rl.parent with
+  | none => exact ⟨l, mem_chainOf_self m l, rl, hl, Or.inl hq, Within.refl _, id⟩
+  | some q =>
+    obtain ⟨hlt, rq, hrq, hk, -⟩ := (ht.wf l rl hl).2 q hq
+    by_cases hw : Within rl.addr rq.addr
+    · obtain ⟨y, hy, ry, h1, h2, h3, h4⟩ := ih q hlt rq hrq
+      exact ⟨y, chainOf_sub ht hl hq y hy, ry, h1, h2, hw.trans h3, fun h => h4 (hk h)⟩
+    · exact ⟨l, mem_chainOf_self m l, rl, hl, Or.inr ⟨q, rq, hq, hrq, hw⟩, Within.refl _, id⟩
+
+/-- The parent of a heap edge: on another allocation, with no heap edge on its chain. -/
+theorem LoanTree.heap_edge {m : Mem} (ht : LoanTree m) {y ry q rq} (hy : m.loans y = some ry)
+    (hq : ry.parent = some q) (hrq : m.loans q = some rq) (hw : ¬ Within ry.addr rq.addr) :
+    ry.addr.aid ≠ rq.addr.aid ∧ Pure m q := by
+  obtain ⟨-, rq', hrq', -, h⟩ := (ht.wf y ry hy).2 q hq
+  rw [hrq] at hrq'; cases hrq'
+  exact h.resolve_left hw
+
 /-- A loan an access through the valid loan `l0` ends, on the chain of a valid loan `l`: the
 chain has a child `e` of `l0` that the access overlaps, `l0` is mutable, and `e` is mutable
 when the access is a read. -/
@@ -122,9 +178,22 @@ theorem revokes_via_edge {m : Mem} (ht : LoanTree m) {l0 r0 t w j rj l}
   have hvj := validLoan_of_mem ht hvl hj
   obtain ⟨hin, hne⟩ := revokes_some_desc ht h0 hv0 hw htin hrj hvj h
   obtain ⟨e, he, re, hre, hpe⟩ := chainOf_edge ht j l0 hin hne
-  obtain ⟨hwi, hki⟩ := chain_within ht j rj e re hrj he hre
+  obtain ⟨hwi', hki⟩ := chain_within' ht j rj e re hrj he hre
   simp only [revokes, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨-, hov⟩, hwk⟩, -⟩ := h
+  have hwi : Within rj.addr re.addr := by
+    rcases hwi' with hwi' | ⟨x, rx, y, ry, -, hrx, hxy, hry, hne, hpy, hey, hw1, hw2⟩
+    · exact hwi'
+    · -- a heap edge between `j` and `e`: `e`'s edge to `l0` stays on `y`'s allocation, which
+      -- the access (inside `l0`'s target) is on, but `j` is on `x`'s
+      obtain ⟨-, r0', h0', -, hw0⟩ := (ht.wf e re hre).2 l0 hpe
+      rw [h0] at h0'; cases h0'
+      have he0 : Within re.addr r0.addr := hw0.resolve_right fun ⟨hn, _⟩ =>
+        hn (hpy e hey re l0 r0 hre hpe h0).aid
+      have h1 : r0.addr.aid = rj.addr.aid := by
+        have := htin rj.addr (by rw [overlap_comm]; exact hov)
+        simp only [Addr.overlap, Bool.and_eq_true, beq_iff_eq] at this; exact this.1.1
+      exact absurd (hw1.aid.symm.trans (h1.symm.trans (he0.aid.symm.trans hw2.aid.symm))) hne
   have hov' : t.overlap re.addr = true := by
     rw [overlap_comm]; exact hwi.overlap hov
   have hwe : w = false → re.kind = .mut := by

@@ -4,8 +4,9 @@ import Borrowck.Check
 The fragment of the core the soundness proof covers, as a computable check.
 
 * Types: numbers, addresses, permission tokens, references and records or sums. A
-  reference points at a number or at a record or sum whose fields are all numbers and
-  that takes no lifetime arguments, so no reference is ever reached through another one.
+  reference points at a number, at a `PointsTo` token, or at a record or sum whose fields
+  are all numbers and that takes no lifetime arguments, so no reference is ever reached
+  through another one.
   A record or sum field is a leaf of these kinds. Every lifetime variable a type mentions
   is one of its declaration's slots or parameters.
 * Statements: all of them. A borrow names a place of a local or a place behind a
@@ -25,9 +26,10 @@ def ltOK (ns : Nat) : Lt → Bool
   | .v i => decide (i < ns)
   | .static => true
 
-/-- A pointee: a number, or a record or sum of numbers with no lifetime arguments. -/
+/-- A pointee: a number, a `PointsTo` token, or a record or sum of numbers with no lifetime
+arguments. -/
 def ptOK (adts : List AdtDecl) : Pointee → Bool
-  | .base b => b == .int
+  | .base b => b == .int || b == .pt
   | .adt a as => as.isEmpty &&
       match adts[a]? with
       | some d => d.variants.all fun v => v.fields.all (· == .base .int)
