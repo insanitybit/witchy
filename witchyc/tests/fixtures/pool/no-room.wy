@@ -23,8 +23,7 @@ fn main(console: Console<Write>, allocator: Allocator):
                         size = size / 2
             Err(code):
                 size = size / 2
-    brand Id.pool<Player>() as opened:
-        let mut players = opened
+    brand Id.pool<Player>() as mut players:
         match players.insert(&allocator, Player(42)):
             Ok(id):
                 console.line("inserted")

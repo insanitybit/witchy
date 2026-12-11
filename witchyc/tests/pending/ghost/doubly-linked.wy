@@ -1,7 +1,9 @@
-// Pending (OWNERSHIP-DESIGN §6, stage D2): a doubly linked list of three nodes, each a
-// `GhostCell` shared by its neighbours in both directions. One `&mut GhostToken<G>` gives
-// exclusive mutation of the whole aliased structure: values are doubled through the forward
-// links, then the list is walked forward and backward. `borrow_mut2` swaps the ends' values.
+// Pending (OWNERSHIP-DESIGN §6; GhostCell is built, stage D2): a doubly linked list of three
+// nodes, each a `GhostCell` shared by its neighbours in both directions. One `&mut
+// GhostToken<G>` gives exclusive mutation of the whole aliased structure: values are doubled
+// through the forward links, then the list is walked forward and backward. `borrow_mut2` swaps
+// the ends' values. Still pending: `Node`'s fields are sums that hold a reference, to a value
+// that holds references, which a record field cannot be (docs/design-references-to-views.md).
 import console
 import ghost
 
@@ -34,8 +36,7 @@ fn backward<'a, G: Brand>(console: &Console<Write>, token: &GhostToken<G>, last:
         at = cell.borrow(token).prev
 
 fn main(console: Console<Write>):
-    brand GhostToken.new() as token:
-        let mut token = token
+    brand GhostToken.new() as mut token:
         let a = GhostCell.new(&token, Node(1, None, None))
         let b = GhostCell.new(&token, Node(2, None, None))
         let c = GhostCell.new(&token, Node(3, None, None))
@@ -44,7 +45,9 @@ fn main(console: Console<Write>):
         double_all(&mut token, &a)
         forward(&console, &token, &a)
         backward(&console, &token, &c)
-        let (first, last) = GhostCell.borrow_mut2(&mut token, &a, &c)
+        let Apart(both) = GhostCell.borrow_mut2(&mut token, &a, &c) else Same:
+            return
+        let GhostPair(first, last) = both
         let held = first.value
         first.value = last.value
         last.value = held

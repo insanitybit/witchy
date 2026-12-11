@@ -28,8 +28,7 @@ fn room(allocator: &Allocator) -> U64:
 
 fn main(console: Console<Write>, allocator: Allocator):
     let before = room(&allocator)
-    brand Id.pool<Vec<U8>>() as opened:
-        let mut buffers = opened
+    brand Id.pool<Vec<U8>>() as mut buffers:
         let mut filled: U64 = 0
         while true:
             let Ok(made) = buffer(&allocator) else Err(code):

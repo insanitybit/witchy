@@ -247,7 +247,11 @@ pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMu
     /// `memory.cell_get(cell)` and `memory.cell_set(cell, value)`: the one value of a `Cell<T>`
     /// (`import interior`), copied out of or into it through a shared reference. Only that
     /// type's own file names them (check/calls/memory.rs); the `id` is its element layout.
-    CellGet, CellSet }
+    CellGet, CellSet,
+    /// `memory.ghost_mut(cell)`: a `GhostCell<G, T>`'s value (`import ghost`) lent `&mut` through
+    /// a shared reference to the cell, whose one field is at offset 0: the same address. Only
+    /// that type's own file names it (check/calls/memory.rs); the `id` is its element layout.
+    GhostMut }
 impl BoxOp {
     pub fn proved(self) -> bool { matches!(self, Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) || self.token() }
     /// An operation on permission tokens.

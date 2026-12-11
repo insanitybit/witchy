@@ -1,4 +1,4 @@
-// Pending (OWNERSHIP-DESIGN §6, stage D2): as `borrow-outlives-cell`, through `borrow_mut`: the
+// OWNERSHIP-DESIGN §6: as `borrow-outlives-cell`, through `borrow_mut`: the
 // unique reference is bounded by the cell's loan as well as the token's.
 import console
 import ghost
@@ -8,8 +8,7 @@ fn write_fresh<'t, G: Brand>(token: &'t mut GhostToken<G>) -> &'t mut U64:
     return cell.borrow_mut(token)
 
 fn main(console: Console<Write>):
-    brand GhostToken.new() as token:
-        let mut held = token
-        let slot = write_fresh(&mut held)
+    brand GhostToken.new() as mut token:
+        let slot = write_fresh(&mut token)
         *slot = 5
         console.print_int(*slot)

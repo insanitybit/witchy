@@ -1,0 +1,16 @@
+// A `&mut` that `borrow_mut` lends from a shared cell keeps the cell lent, through a function
+// that passes it on too (review of P1b, `p21`, for cells): the cell cannot be moved while the
+// reference is written.
+import console
+import ghost
+
+fn pass<'a>(x: &'a mut U64) -> &'a mut U64:
+    return x
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = GhostCell.new(&token, 1)
+        let x = pass(a.borrow_mut(&mut token))
+        let moved = a
+        *x = 3
+        console.print_int(moved.into_inner())

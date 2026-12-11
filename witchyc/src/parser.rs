@@ -2279,16 +2279,18 @@ impl Parser {
         // `brand roads.nodes() as nodes:`: an opening (docs/design-brands.md). The value is a call
         // of a function with a `Fresh` type parameter; the checker gives that parameter a brand
         // of its own, new at this opening, which nothing outside the block can name. Read as a
-        // block whose first line binds the name to the marked call.
+        // block whose first line binds the name to the marked call: `as mut name` binds it
+        // mutable (`brand GhostToken.new() as mut token:`).
         if matches!(self.token().kind, Kind::Brand) {
             let at = self.take().span.clone();
             let value = self.expression(0)?;
-            if !self.keyword("as") { return Err(self.error("an opening reads `brand value as name:`")); }
+            if !self.keyword("as") { return Err(self.error("an opening reads `brand value as name:` or `brand value as mut name:`")); }
+            let mutable = self.keyword("mut");
             let name = self.name()?;
             let mut body = self.block()?;
             let span = at.start..value.span.end;
             let opened = Expr { kind: Expression::Call(Box::new(Expr { kind: Expression::Name(OPENING.to_string()), span: span.clone() }), vec![value]), span };
-            body.insert(0, Statement::Bind { mutable: false, name, ty: None, value: opened, proof: None });
+            body.insert(0, Statement::Bind { mutable, name, ty: None, value: opened, proof: None });
             return Ok(Statement::Block(body));
         }
         if self.keyword("using") {

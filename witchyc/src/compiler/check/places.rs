@@ -427,6 +427,11 @@ impl Checker<'_> {
                 if !self.sealed_reach(place.ty) && self.layouts.record_name(place.ty) == Some("Cell") && self.layouts.sealed_in(place.ty).is_some_and(|home| self.reach.standard(home)) {
                     return Err(error("a `Cell<T>`'s value is read with `cell.get()` and written with `cell.set(value)`: its field is reached only in its own file"));
                 }
+                // Nor a `GhostCell<G, T>`'s, which changes through `&` while its brand's token is
+                // lent `&mut` (library/wasm-ghost.wy).
+                if !self.sealed_reach(place.ty) && self.layouts.record_name(place.ty) == Some("GhostCell") && self.layouts.sealed_in(place.ty).is_some_and(|home| self.reach.standard(home)) {
+                    return Err(error("a `GhostCell<G, T>`'s value is reached with `cell.borrow(&token)` and `cell.borrow_mut(&mut token)`: its field is reached only in its own file"));
+                }
                 place.projections.push(Projection::Field { ordinal: ordinal as u32 });
                 place.ty = field.ty;
                 Ok(place)

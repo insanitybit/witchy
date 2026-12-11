@@ -1,0 +1,8 @@
+// A cell's value changes through `&`: it is reached through the token, never as a field.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = GhostCell.new(&token, 1)
+        console.print_int(a.value)

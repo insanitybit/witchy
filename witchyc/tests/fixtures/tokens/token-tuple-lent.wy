@@ -1,0 +1,33 @@
+// A `&mut` to a tuple of tokens, which takes no bytes, is lent to a function that fills both
+// cells (review of P1b, `n02`): on Wasm and native.
+import console
+fn fill(t: &mut (PointsTo<U64>, PointsTo<U64>), a: *mut U64, b: *mut U64):
+    requires memory.box_id(a) == memory.token_id(t.0) && memory.raw_index(a) == memory.token_start(t.0) && memory.token_full(t.0) == 0
+    requires memory.box_id(b) == memory.token_id(t.1) && memory.raw_index(b) == memory.token_start(t.1) && memory.token_full(t.1) == 0
+    ensures memory.token_full(t.0) == 1 && memory.token_full(t.1) == 1
+    ensures memory.token_id(t.0) == old(memory.token_id(t.0)) && memory.token_start(t.0) == old(memory.token_start(t.0))
+    ensures memory.token_id(t.1) == old(memory.token_id(t.1)) && memory.token_start(t.1) == old(memory.token_start(t.1))
+    memory.init(a, &mut (*t).0, 3)
+    memory.init(b, &mut (*t).1, 4)
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(allocator, 2)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let next = memory.wrapping_add(raw, 1)
+    let (before, first, after) = memory.cell(cells, 0)
+    let (gap, second, rest) = memory.cell(after, 0)
+    let mut t = (first, second)
+    fill(&mut t, raw, next)
+    let (f1, s1) = t
+    let mut f2 = f1
+    let mut s2 = s1
+    let x = memory.take(raw, &mut f2)
+    let y = memory.take(next, &mut s2)
+    let tail = memory.unsplit(gap, s2, rest)
+    let all = memory.unsplit(before, f2, tail)
+    memory.release(raw, whole, all, 2)
+    return x % 100 * 10 + y % 10
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

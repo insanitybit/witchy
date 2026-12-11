@@ -265,7 +265,9 @@ impl Body<'_, '_> {
     fn local_address(&mut self, id: u32) -> Result<Value> {
         let slot = match self.locals[id as usize] {
             Local::Stack(slot, _) => slot,
-            Local::Unit => return Err(error("cannot address a unit local")),
+            // A local that takes no bytes (a tuple or record of permission tokens alone): no
+            // access reads through its address, so any word stands for it.
+            Local::Unit => return Ok(self.fb.ins().iconst(I64, 0)),
             Local::Scalar(..) | Local::FloatPair(_) | Local::Words(..) => {
                 return Err(error("local address was not recorded by the checker"));
             }

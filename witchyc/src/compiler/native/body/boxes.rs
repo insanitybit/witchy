@@ -63,7 +63,8 @@ impl Body<'_, '_> {
                 let stride = self.layout.storage(element)?.size;
                 Ok(vec![self.offset(base, index, stride)])
             }
-            FromLoan | PointerAddress | IntoWord | FromWord => Ok(vec![self.one(&args[0])?]),
+            // A `GhostCell<G, T>`'s value is at the cell's own address.
+            FromLoan | PointerAddress | IntoWord | FromWord | GhostMut => Ok(vec![self.one(&args[0])?]),
             AskToken => {
                 let given = self.one(&args[0])?;
                 Ok(vec![self.fb.ins().iadd_imm_s(given, crate::compiler::operations::SCHEDULER_TOKENS as i64)])

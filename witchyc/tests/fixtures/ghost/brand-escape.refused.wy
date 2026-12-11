@@ -1,0 +1,9 @@
+// A token's brand does not leave the opening's block (OWNERSHIP-DESIGN §6): a cell of its brand
+// is not kept outside it, even in a place that names some other type for `G`.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    let mut kept: Option<GhostCell<U64, U64>> = None
+    brand GhostToken.new() as mut token:
+        kept = Some(GhostCell.new(&token, 1))

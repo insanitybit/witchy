@@ -83,7 +83,10 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
     Slice(Box<Self>),
     Str }
 #[derive(Clone, Debug, PartialEq)]
-struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr> }
+/// `unique`: the standard library's `GhostToken<G>` or `GhostCell<G, T>` (`import ghost`), never
+/// copied whatever its fields: one token exists per brand, and a cell's value is read only
+/// through the token (OWNERSHIP-DESIGN §6). Each is dropped as its fields would be.
+struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>, unique: bool }
 #[derive(Clone, Copy)]
 struct Role { leaves: usize, owners: usize }
 
@@ -174,7 +177,7 @@ impl PartialEq for Walked { fn eq(&self, _: &Self) -> bool { true } }
 impl std::fmt::Debug for Walked { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Walked") } }
 /// The questions `Walked` keeps answers to.
 #[derive(Clone, Copy)]
-enum Walk { Lends = 0, Carries = 1, Unique = 2, Shared = 3 }
+enum Walk { Lends = 0, Carries = 1, Unique = 2 }
 fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Sqlite" | "LocalService" | "Stderr" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
 pub(super) fn reserved_intrinsic_name(name: &str) -> bool {
     matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator")
@@ -273,7 +276,8 @@ impl Types {
                 if reserved(name) || types.names.insert(name.clone(), types.definitions.len()).is_some() {
                     return Err(error("duplicate or reserved record name"));
                 }
-                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone() });
+                let unique = matches!(name.as_str(), "GhostToken" | "GhostCell") && *sealed && program.packages.get(*module as usize).is_some_and(|package| package.1);
+                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique });
             }
         }
         for d in &program.declarations {
@@ -562,6 +566,8 @@ impl Types {
             role.leaves += field.leaves; role.owners += field.owners;
             if role.leaves>32 { return Err(error(SLOTS)); }
         }
+        // A `GhostToken` or `GhostCell` is held as an owner is: an array never holds one.
+        if self.definitions[id].unique { role.owners = role.owners.max(1); }
         stack.remove(&id); Ok(role)
     }
     fn role(&self, ty: &TemplateType, params: &[Role], stack: &mut BTreeSet<usize>, depth: usize, visits: &mut usize) -> Result<Role> {
@@ -939,37 +945,6 @@ impl Types {
             }
         }
         false
-    }
-    /// Whether a value of this type is, or holds, a `&` reference, or a `&mut` to a value
-    /// that holds one: a `&mut Peek` reaches what the `Peek` borrows.
-    pub fn lends_shared(&self, t: Ty) -> bool {
-        // Most types asked about are numbers: answered without the walk's two allocations.
-        match t { Ty::Borrow { mutable: false, .. } => return true, Ty::Param { .. } => return self.borrowed_parameter(t), Ty::Borrow { .. } | Ty::Sum(_) | Ty::Aggregate(_) | Ty::OwnedBox(_) | Ty::Allocation(_) => {}, _ => return false }
-        if let Some(answer) = self.recalled(t, Walk::Shared) { return answer; }
-        let _loan_time = super::loan_time::span();
-        let mut pending = vec![t];
-        let mut seen = Vec::new();
-        let mut settled = true;
-        let answer = 'walk: {
-            while let Some(t) = pending.pop() {
-                if seen.contains(&t) { continue; }
-                seen.push(t);
-                if self.building(t) { settled = false; }
-                match t {
-                    Ty::Borrow { mutable: false, .. } => break 'walk true,
-                    Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
-                    // A type parameter held as a view holds `&` references, never `&mut`.
-                    Ty::Param { .. } => if self.borrowed_parameter(t) { break 'walk true; },
-                    Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
-                    Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
-                    _ => {}
-                }
-            }
-            false
-        };
-        self.remember(t, Walk::Shared, answer, settled);
-        answer
     }
     /// Whether every loan a value of this type carries is of a reference it holds itself,
     /// none behind a reference to a value that holds one (`Vec<&T>` and `Slot<Span>` do;
@@ -1471,7 +1446,9 @@ impl Types {
         }
         let recursive=self.aggregates[found].recursive;
         if recursive && fields.iter().any(|f| self.holds_inline(f.ty,ty,0)) { return Err(error(ITSELF)); }
+        // A `GhostToken` or `GhostCell` is moved, never copied (`Definition`).
         let properties=if recursive { Properties{copy:false,implicit_discard:false} } else { self.combine(fields.iter().map(|f|f.ty)) };
+        let properties=if self.definitions[id].unique { Properties{copy:false,..properties} } else { properties };
         let record=&mut self.aggregates[found]; record.fields=fields; record.properties=properties; record.building=false;
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
@@ -1766,7 +1743,9 @@ impl Types {
     }
     pub fn supported_linear(&self,t:Ty)->bool { match t { Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..)=>true,
         // A file being written: it must be finished or abandoned, never dropped.
-        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
+        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t)||self.unique(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
+    /// Whether the type is the standard library's `GhostToken` or `GhostCell` (`Definition`).
+    pub fn unique(&self,t:Ty)->bool { self.get(t).and_then(|a| a.origin.as_ref()).is_some_and(|(id,_)| self.definitions[*id].unique) }
     /// Whether the type has a `discard` written for it by hand (`own_discard`).
     pub fn discards_itself(&self,t:Ty)->bool { !self.own_discard.is_empty()&&self.nominal(t).is_some_and(|name|self.own_discard.contains(name)) }
     pub fn properties(&self,t:Ty)->Properties { match t {

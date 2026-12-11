@@ -104,6 +104,11 @@ impl Emitter<'_> {
             out.extend([0x7e, 0x7c, 0xa7, 0xad]); // multiply, add, wrap to memory32 and zero-extend
             return;
         }
+        // A `GhostCell<G, T>`'s value is at the cell's own address.
+        if op == BoxOp::GhostMut {
+            self.expr(out, &args[0]);
+            return;
+        }
         if op == BoxOp::FromLoan {
             self.expr(out, &args[0]);
             out.push(0xad); // i64.extend_i32_u, the raw pointer register carrier

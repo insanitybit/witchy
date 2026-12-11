@@ -219,12 +219,15 @@ impl Context<'_> {
                 }
             }
             BoxOp::PoolClaim => {
-                let (identity, start, length, claimed) = self.range_parts(&keys[0]);
+                // The pointer and the value are evaluated first, in order: the value may be made by
+                // a call given the pool, which changes it (review of P1b, `p15`), so the pool is
+                // read after.
                 let (pointer, index) = self.pointer_cell(&args[1])?;
+                self.effects(&args[2])?;
+                let (identity, start, length, claimed) = self.range_parts(&keys[0]);
                 self.body("the raw pointer must designate the pool's allocation", equal(pointer, identity))?;
                 self.body("the raw pointer must designate the pool's next unclaimed cell", equal(index, Self::sum(start, claimed.clone())))?;
                 self.body("the pool must have an unclaimed cell", Prop::Compare("<", claimed.clone(), length.clone()))?;
-                self.effects(&args[2])?;
                 if let Some((root, path)) = &keys[0] {
                     let next = self.bind(Self::sum(claimed, Math::Literal(1)));
                     self.remember((*root, join(path, &[TOKEN_LEN])), length);

@@ -15,8 +15,7 @@ type Player:
     score: U64
 
 fn main(console: Console<Write>, allocator: Allocator):
-    brand Id.pool<Player>() as opened:
-        let mut players = opened
+    brand Id.pool<Player>() as mut players:
         let Ok(id) = players.insert(&allocator, Player(10)) else Err(back):
             players.close()
             return
@@ -55,7 +54,7 @@ fn main(console: Console<Write>, allocator: Allocator):
 
 | Operation | Meaning |
 |---|---|
-| `Id.pool<T>()` | An empty pool of `T`, opened with `brand Id.pool<Player>() as opened:`. No allocator; cannot fail. |
+| `Id.pool<T>()` | An empty pool of `T`, opened with `brand Id.pool<Player>() as mut players:`. No allocator; cannot fail. |
 | `insert(&mut self, allocator, value) -> Result<Id<G>, T>` | Puts the value in a free slot, or a new one. `Err` hands the value back and leaves the pool as it was (`pool/no-room.wy`). |
 | `get(&self, id) -> Option<&T>` | The value, or `None` if it was removed. |
 | `get_mut(&mut self, id) -> Option<&mut T>` | As `get`, to change it in place. |
@@ -85,11 +84,10 @@ reach (a free slot found full, a push into reserved room failing) end in
 
 ## Spelling
 
-The design (`brand Pool.new() as mut pool:`) is spelled differently with what
-brands allow today, and nothing in the compiler was changed for it:
+The design writes `brand Pool.new() as mut pool:`. An opening binds its name
+mutable with `as mut`, as the design does; the opener itself is spelled
+differently:
 
-- An opening binds an immutable name, so the pool is moved into a `let mut`
-  binding inside the block: `let mut players = opened`.
 - Nothing fixes `T` at `Pool.new()`, and a call that writes type arguments
   writes all of them, the impl's included, while a `Fresh` one cannot be
   written. So the opener is a method of `Id<G>`'s impl, whose one parameter is

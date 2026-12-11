@@ -7,8 +7,7 @@ type Player:
     score: U64
 
 fn main(console: Console<Write>, allocator: Allocator):
-    brand Id.pool<Player>() as opened:
-        let mut players = opened
+    brand Id.pool<Player>() as mut players:
         let Ok(ada) = players.insert(&allocator, Player(10)) else Err(back):
             players.close()
             return

@@ -114,7 +114,10 @@ impl Layouts {
             // A task must be closed: it holds its memory, and may hold owners that are paused.
             Ty::Allocation(_) | Ty::OwnedBox | Ty::Host(crate::compiler::host::Host::File(crate::compiler::host::Right::Write) | crate::compiler::host::Host::Task | crate::compiler::host::Host::P384Key) => true,
             // One with a `discard` of its own is an owner whatever it holds, numbers alone too.
-            Ty::Aggregate(_) => self.owner_field(ty).is_some() || self.owner_by_discard(ty),
+            // One that is moved though every field is copied: `GhostToken` and `GhostCell`, which
+            // the semantic types keep from being copied (`Types::unique`).
+            Ty::Aggregate(_) => self.owner_field(ty).is_some() || self.owner_by_discard(ty)
+                || (!self.properties(ty).copy && self.get(ty).is_some_and(|layout| matches!(layout.kind, Kind::Record(_)))),
             Ty::Sum(index) => self.sums[index as usize].arms.iter().any(|ty| self.supported_linear(*ty)) || self.owner_by_discard(ty),
             _ => false,
         }

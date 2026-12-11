@@ -1,0 +1,10 @@
+// A cell is reached only with its own brand's token: one opened beside it does not fit (OWNERSHIP-DESIGN §6).
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut one:
+        brand GhostToken.new() as mut two:
+            let a = GhostCell.new(&one, 1)
+            let m = a.borrow_mut(&mut two)
+            *m = 5

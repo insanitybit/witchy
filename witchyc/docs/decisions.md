@@ -6244,3 +6244,95 @@ places are skipped where they are read and written; the operations lower to thei
 loads and stores. Checked native builds call `witchy_checked_cell` for `init`, `take` and
 `borrow`, which finds the live allocation that holds the cell and checks its state as the
 owner's paths do, so Wasm and native run the token fixtures to the same output.
+
+## Permission tokens: fixes from the review of P1b (2026-12-11)
+
+**A `&mut` result keeps the shared loans its arguments took at its lifetime.** A call whose
+result held only `&mut` references released every shared loan its arguments took, on the
+reasoning that no `&mut` is made from a `&`. `memory.claim` makes one (a pool lent `&`), and so
+does `GhostCell.borrow_mut` (D2, below): `pass(memory.claim(&pool, raw, 1))` let the pool be taken
+apart and released while the claimed reference was still written, which overwrote a new `Vec` on
+Wasm (review `p21`, `p22`). The shortcut is deleted, so a result keeps what the signature's
+lifetimes name, shared or unique, as in Rust. Every fixture keeps its verdict; the witnesses are
+`tokens/pool-claim-through-call.refused.wy` and `ghost/borrow-mut-through-call.refused.wy`. A
+signature that writes one lifetime on a `&` and a `&mut` parameter and on a `&mut` result
+(`fn pick<'a>(x: &'a A, y: &'a mut B) -> &'a mut C`) now keeps `x`'s source lent while the
+result is in use, as Rust does; it was released before.
+
+**A function that changes a pool through `&` is given at most one parameter that reaches a pool
+through a reference.** The proof follows a pool by the place its operand names, so two
+parameters `p: &GhostPool<T>` and `q: &GhostPool<T>` given one pool were counted as two, and
+both claimed cell 0 (review `p01`, `p16`, which read freed memory, and `p12`, with one of them a
+field of a `&Holder`). `claim` and `pool_add` are refused in a function with two or more
+parameters whose types hold a pool and a reference. A per-pool identity in the proof, with
+pool parameters proved distinct, was the alternative; no program needs two lent pools yet.
+Within a body, a second reference to a pool kept in a local already makes the pool's parts
+unknown (`tokens/pool-through-alias.refused.wy`). Witnesses: `pool-two-parameters`,
+`pool-record-and-parameter`.
+
+**`claim` reads the pool after its value is made.** The proof read the pool's claimed count,
+then the value operand's effects, then wrote count + 1: a value made by a call that claims from
+the same pool (`memory.claim(&pool, raw, poke(&pool, raw))`, review `p15`) was given the cell the
+call had claimed. The pointer and the value are now evaluated first, as the code does, and the
+call's effect on the pool leaves its parts unknown (`pool-claim-value-claims.refused.wy`).
+
+**A local that takes no bytes has an address on both targets.** A tuple or record of tokens
+alone has no slot, so lending it (`fill(&mut t)` with `t: (PointsTo<U64>, PointsTo<U64>)`,
+documented as allowed) crashed the Wasm emitter, which had no frame, and native refused it
+(review `n02`, `n04`). Nothing reads through such an address: Wasm gives the top of the stack and
+native gives 0 (`tokens/token-tuple-lent.wy`, `tokens/ghost-only-record-lent.wy`, run on both).
+
+**`memory.as_ptr` of a `Cell` stays allowed** (review `c27`). The pointer turns back into a
+reference only through `memory.raw_ref` and `memory.raw_mut`, which need a live loan of the same
+type and a proof of its address, so it reaches the cell as `&Cell<T>` or `&mut Cell<T>` gives
+it, never its field.
+
+## `GhostToken` and `GhostCell` (stage D2, 2026-12-11)
+
+**A library module with one primitive, not compiler types.** `library/wasm-ghost.wy` (`import
+ghost`) declares `GhostToken<G>`, `GhostCell<G, T>` and their methods in Witchy. The one thing
+Witchy code cannot say is "lend `&mut` through `&`", so `memory.ghost_mut(cell)` does it, and
+only `GhostCell`'s own file names it (as `memory.cell_get` is `Cell`'s). On both targets it is the
+cell's address: the value is the cell's one field, at offset 0. Every `borrow_mut` takes the
+brand's token `&mut` for the same lifetime, which is the whole soundness argument, as in the
+paper.
+
+**`GhostToken` and `GhostCell` are never copied; the compiler knows them by name.** A record
+whose fields are all copied is copied, so a token (one `Bool`) and a cell of a number would
+have been, giving two tokens of one brand or a read of a cell without the token. The standard
+library's two types (sealed, declared in a standard file) are `unique` in the semantic types:
+moved, never copied, dropped as their fields would be, never an array element, and storable as
+one owner is. That is the `Cell` precedent: a library type with one rule the compiler enforces
+by name. A `copy` marker on declarations was the alternative; nothing else needs it. Naming a
+`GhostCell`'s field outside its file is refused, as for `Cell`.
+
+**The token is a byte, not erased.** A record needs a field and a field cannot be `()`. Tokens of
+P1 are erased because the compiler builds them; a `GhostToken` is a library record. It sits in
+its owner's frame and nothing reads it. Erasing it would need a zero-size record kind, which
+nothing else needs yet.
+
+**Brands, as the design says, not closures over lifetimes.** `brand GhostToken.new() as mut
+token:` opens the brand: `GhostToken.new` has a `Fresh` parameter, so only an opening calls it,
+and the opening is the brand's whole scope. An opening may now bind its name mutable, `as mut`
+(parser), which the pool's spelling also wanted: the pool fixtures and docs now open with `brand
+Id.pool<Player>() as mut players:` in place of `as opened:` followed by `let mut players =
+opened`.
+
+**`borrow_mut2` compares the two addresses and gives `Same` for one cell twice.** The design
+asks for a proof obligation at the call. No proof knows two references' addresses, and a
+function given two references cannot state that they differ, so the library compares them:
+one compare per call, the type's one run-time check. It gives a sum, `BothMut<'t, T>`:
+`Apart(GhostPair(x, y))` or `Same`. An `Option<(&mut T, &mut T)>` was refused (a sum's type
+argument holds no `&mut`), and trapping on one cell twice would hide a failure the caller can
+handle.
+
+**Each result is bounded by the cell's loan and the token's.** The signatures write one
+lifetime on the cell, the token and the result, so a result keeps both loans. That needed the
+`&mut`-result fix above: before it, `borrow_mut`'s result kept the token and dropped the cell,
+so a cell could be moved, or returned from the frame that owned it, while written
+(`cell-moved-while-lent`, `borrow-mut-outlives-cell`).
+
+**Still pending: the doubly linked list.** `tests/pending/ghost/doubly-linked.wy` needs record
+fields `Option<&'a GhostCell<G, Node<'a, G>>>`: a sum holding a reference, to a value holding
+references. Records hold neither yet (docs/design-references-to-views.md); that is the lifetimes
+work's, not D2's. Records holding `&'a GhostCell<G, U64>` work (`ghost/aliases.wy`).

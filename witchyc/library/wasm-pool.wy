@@ -1,7 +1,6 @@
 // Values reached by ids that can be stored anywhere (docs/library-pool.md):
 //
-//     brand Id.pool<Player>() as opened:
-//         let mut pool = opened
+//     brand Id.pool<Player>() as mut pool:
 //         let Ok(id) = pool.insert(&allocator, Player(3)) else Err(back):
 //             ...
 //         if let Some(player) = pool.get(id):
@@ -44,7 +43,7 @@ pub sealed type PoolIds<'a, G, T>:
     slot: U64
 
 impl<G: Fresh> Id<G>:
-    // An empty pool of `T`, its brand new at this opening: `brand Id.pool<Player>() as opened:`.
+    // An empty pool of `T`, its brand new at this opening: `brand Id.pool<Player>() as mut players:`.
     // It takes no allocator and cannot fail; the first `insert` allocates. (On `Id`'s impl, so
     // that `T` is written at the call while the opening supplies `G`.)
     pub fn pool<T: Any>() -> Pool<G, T>:

@@ -145,7 +145,7 @@ fn first_step(roads: &Graph, allocator: &Allocator) -> Result<(), U64>:
 ```
 
 The `brand` keyword opens a scope and binds the result to the name after
-`as`. In `brand roads.nodes() as nodes:`, the method declares one
+`as`; `as mut name` binds it mutable (`brand GhostToken.new() as mut token:`). In `brand roads.nodes() as nodes:`, the method declares one
 `Fresh` parameter. Each opening site supplies a distinct, unnameable type
 argument. Only the opening expression may call that function. Helpers
 declare `G: Brand` to accept an existing brand inferred from their arguments.
@@ -163,6 +163,15 @@ bounds, occupancy, and any reuse of slots.
 [Runnable graph example](../tests/fixtures/brands/graph-first-step.wy) ·
 [Cross-opening refusal](../tests/fixtures/brands/same-graph-twice.refused.wy) ·
 [Escape refusal](../tests/fixtures/brands/escape.refused.wy)
+
+`GhostToken<G>` and `GhostCell<G, T>` (`import ghost`) give exclusive mutation over many shared
+values at no run-time cost. `brand GhostToken.new() as mut token:` makes the one token of a
+new brand; it is never copied. A `GhostCell<G, T>` of that brand is reached through `&` from
+anywhere, and its value is read with `cell.borrow(&token)` and changed with
+`cell.borrow_mut(&mut token)`: the borrow checker's rules for the single token decide when any
+cell of the brand can change. Each reference a cell lends lives no longer than the cell's loan
+or the token's. `GhostCell.borrow_mut2(&mut token, &a, &b)` lends two cells at once, after one
+compare that they are not the same cell. [GhostToken and GhostCell](library-ghost.md)
 
 ## Control flow
 
@@ -541,6 +550,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
 | `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
 | Pools of values reached by storable, branded ids with 32-bit generations (`import pool`: `Pool<G, T>`, `Id<G>`) | [Pools](library-pool.md), [pool fixtures](../tests/fixtures/pool/) |
+| One aliased structure changed through a single branded token (`import ghost`: `GhostToken<G>`, `GhostCell<G, T>`, `borrow_mut2`) | [GhostToken and GhostCell](library-ghost.md), [ghost fixtures](../tests/fixtures/ghost/) |
 | Pointer storage, initialization, and bulk slice copies and fills | [Storage](#typed-storage-and-links), [proved allocation operations](wasm-proof-memory.md), [slice operations](design-slices.md#operations-built) |
 | Heap boxes, weak links, and proofs of linked-list membership | [Linked storage](wasm-linked-storage.md) |
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |

@@ -126,16 +126,6 @@ impl Checker<'_> {
         }
         if !sig.keeps.is_empty() { self.keep_for_work(&args[0], &kept_loans)?; }
         self.keep(saved, mark, result);
-        // A result whose only references are `&mut` cannot come from anything the call
-        // was lent shared: no `&mut` is made from a `&`, and a `&` points at no value
-        // that holds a reference. So what the call borrowed shared is free again, as
-        // it is after a call that returns no reference: `map.get_mut(&key)` keeps the
-        // map, not the key.
-        if self.layouts.lends_unique(result) && !self.layouts.lends_shared(result) {
-            let (unique, shared): (Vec<u32>, Vec<u32>) = self.carried.split_off(mark).into_iter().partition(|root| root & UNIQUE != 0);
-            self.carried.extend(unique);
-            self.release(&shared);
-        }
         if !self.layouts.lends(result) && self.layouts.carries(result) {
             let free = self.per_call_references(&sig, &substitutions, &params);
             self.made_into(&sig, &args, &borrowed, &params, &free, result, name, call_span)?;

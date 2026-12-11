@@ -4,8 +4,7 @@ import console
 import pool
 
 fn main(console: Console<Write>, allocator: Allocator):
-    brand Id.pool<U64>() as opened:
-        let mut numbers = opened
+    brand Id.pool<U64>() as mut numbers:
         let Ok(first) = numbers.insert(&allocator, 1) else Err(back):
             numbers.close()
             return

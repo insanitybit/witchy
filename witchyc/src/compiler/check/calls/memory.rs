@@ -3,6 +3,19 @@ use super::*;
 use crate::compiler::logical_body::{EntryGrant, Ghost, PointerKind};
 
 impl Checker<'_> {
+    /// A pool is changed through `&` (`claim`, `pool_add`), and the proof follows it by the place
+    /// the operand names. Two parameters that each reach a pool through a reference may reach
+    /// one pool, which the proof would count twice (review of P1b, `p01`, `p12`, `p16`). So a
+    /// function that changes a pool is given at most one parameter that reaches a pool through a
+    /// reference. A pool the function owns, or one it was given by value, is its own.
+    fn one_lent_pool(&self) -> Result<()> {
+        let lent = (0..self.parameters as usize).filter(|p| { let ty = self.locals[*p].ty; self.layouts.holds_pool(ty) && self.layouts.lends(ty) }).count();
+        if lent > 1 { return Err(error("a function that claims from or adds to a pool is given at most one parameter that reaches a `GhostPool` through a reference: two such parameters may reach one pool, whose claimed cells would be counted apart. Pass the one pool, or a record that holds the pools")); }
+        Ok(())
+    }
+}
+
+impl Checker<'_> {
     fn follow_cell(&mut self, args: &[a::Expr], op: crate::compiler::operations::BoxOp) -> Result<(Ty, Value)> {
         let [witness, address] = args else { return Err(error("following a pointer takes an initialized element loan and a pointer")); };
         if !self.scalar_proof { return Err(self.proof_required("following a pointer requires a proof of its live allocation")); }
@@ -133,6 +146,7 @@ impl Checker<'_> {
                 (Ty::Token(Ghost::Pool, token), Value::BoxOp(BoxOp::PoolNew, token, vec![range]))
             }
             "pool_add" => {
+                self.one_lent_pool()?;
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let checked: Result<_> = (|| {
                     let pool = self.token_operand(&args[0], Some(Ghost::Pool), Some(false), None)?;
@@ -151,6 +165,7 @@ impl Checker<'_> {
             "claim" => {
                 let (found, token) = self.token_hint(&args[0]).ok_or_else(|| error("memory.claim takes a pool lent `&`, a pointer to its next unclaimed cell and the value: `memory.claim(&pool, pointer, value)`"))?;
                 if found != Ghost::Pool { return Err(error("memory.claim takes a `GhostPool<T>` lent `&`")); }
+                self.one_lent_pool()?;
                 let element = self.layouts.element_layouts()[token as usize].element;
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let checked: Result<_> = (|| {
@@ -549,6 +564,26 @@ impl Checker<'_> {
                     let value = self.expect(&args[1], element)?;
                     (Ty::Unit, Value::BoxOp(crate::compiler::operations::BoxOp::CellSet, id, vec![cell, value]))
                 }
+            }
+            // `GhostCell<G, T>` (library/wasm-ghost.wy): its value lent `&mut` through a shared
+            // reference to the cell, for as long as that reference. Only that type's own file in
+            // the standard library names it, where each use takes the brand's `&mut GhostToken<G>`
+            // for the same lifetime, so the token's loan says when the value may change
+            // (OWNERSHIP-DESIGN §6, docs/library-ghost.md).
+            "ghost_mut" => {
+                let [cell] = args else { return Err(error("memory.ghost_mut takes one `&GhostCell<G, T>`")); };
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let cell = self.expr(cell)?;
+                let Ty::Borrow { mutable: false, pointee: Pointee::Aggregate(record) } = cell.ty else { return Err(error("memory.ghost_mut takes a `&GhostCell<G, T>`")); };
+                let record = Ty::Aggregate(record);
+                let own = self.layouts.record_name(record) == Some("GhostCell") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
+                if !own { return Err(error("memory.ghost_mut is `GhostCell<G, T>`'s own: use `cell.borrow_mut(&mut token)` (`import ghost`)")); }
+                let element = self.layouts.get(record).and_then(|r| r.fields.first().map(|f| f.ty)).ok_or_else(|| error("a `GhostCell<G, T>` holds one value"))?;
+                let pointee = Pointee::from_ty(element).ok_or_else(|| error("a `GhostCell<G, T>` holds a storable value"))?;
+                let id = self.layouts.cell_element(element)?;
+                let ty = Ty::Borrow { mutable: true, pointee };
+                self.keep(saved, mark, ty);
+                (ty, Value::BoxOp(crate::compiler::operations::BoxOp::GhostMut, id, vec![cell]))
             }
             "release_allocation" => {
                 let [owner, capacity] = args else { return Err(error("release_allocation takes an owned Allocation and its capacity")); };
