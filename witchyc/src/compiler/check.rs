@@ -23,6 +23,7 @@ mod expressions;
 mod places;
 mod patterns;
 mod statements;
+mod standing;
 
 use super::logical_body::*;
 use super::{logical_place::{Place, Projection}, flow::Flow};
@@ -528,6 +529,9 @@ struct Checker<'a> {
     /// Why the last method a clause called on a type parameter's value is not read
     /// (`observer`): said in place of "no such method".
     clause_limit: std::cell::RefCell<Option<String>>,
+    /// Copied values that gave their loans on a local's heap contents to a record literal in
+    /// the statement being checked (`standing_literal`): none is used after it.
+    standing_copies: Vec<u32>,
 }
 
 /// `keeps a, b`: the parameters whose loans the first parameter keeps. The first is a `&mut`,

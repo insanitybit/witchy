@@ -104,6 +104,8 @@ mod lending;
 pub mod loan_time;
 mod check;
 mod files;
+/// Whether a bundled file's text is, line for line, a file the compiler ships.
+pub(crate) fn shipped_text(text: &str) -> bool { files::shipped_text(text) }
 
 /// The standard library modules shipped with this compiler, for editor tooling.
 pub fn standard_library_sources() -> &'static [(&'static str, &'static str)] {

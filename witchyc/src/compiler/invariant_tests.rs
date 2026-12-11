@@ -6,9 +6,10 @@ const LIBRARY:&str=include_str!("../../library/wasm-vec.wy");
 const INVARIANT:&str="    invariant memory.prefix(data, length, capacity)\n";
 const PREMISE:&str="(cap = g1) → (g0 ≤ g1) → (∀ j : Nat, j < g0 → cells j ≠ none) → (∀ j : Nat, g0 ≤ j → cells j = none) → ";
 const KEEP:&str="fn keep<T>(input: Vec<T>) -> Vec<T>:\n    ensures result.length == old(input.length)\n    proof:\n        auto\n    return input\n\nfn main():\n    return\n";
-/// `client` is checked as a second file after `library`.
+/// `client` is checked as a second file after `library`. The library's text, changed, is a
+/// program's file and not the standard library's, so it does not say `StableDeref` of `Vec`.
 fn prepared(library:&str,client:&str)->Result<Vec<Goal>,Diagnostic>{
-    let library=&crate::compiler::exported(library);let source=format!("{library}import 0\n{client}");let syntax=crate::compiler::parse_modules(&source,&[0,library.len()])?;
+    let library=&crate::compiler::exported(&library.replace("impl<T: Any> StableDeref for Vec<T>\n",""));let source=format!("{library}import 0\n{client}");let syntax=crate::compiler::parse_modules(&source,&[0,library.len()])?;
     let logical=super::check::program(&syntax)?;let goals=super::source_vc::prepare(&logical)?;super::instances::prepare(logical)?;Ok(goals)
 }
 fn body<'a>(goals:&'a [Goal],name:&str)->&'a str{&goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body")).unwrap_or_else(||panic!("no body goal for {name}")).statement}

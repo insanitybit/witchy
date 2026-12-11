@@ -50,6 +50,7 @@ impl Checker<'_> {
             return self.expr_inner(&call, expected);
         }
         if let Some(call) = self.static_call(expr)? { return self.expr_inner(&call, expected); }
+        if let Some(value) = self.deref_call(expr, expected)? { return Ok(value); }
         if let Some(call) = self.method_call(expr)? { return self.expr_inner(&call, expected); }
         if let Some(explicit) = self.through(expr) { return self.expr_inner(&explicit, expected); }
         if let Some(inner) = self.collapsed(expr, expected) { return self.expr_inner(inner, expected); }
@@ -170,6 +171,7 @@ impl Checker<'_> {
                 let takes = matches!(&expr.kind, a::Expression::Field(base, field) if matches!(&base.kind, a::Expression::Name(name)
                     if self.scope.get(name).is_some_and(|local| self.layouts.sole_owner_field(local.ty).is_some_and(|owner| owner.name == *field)
                         && self.sealed_reach(local.ty) && (self.layouts.invariants(local.ty).is_none() || self.record_proof.is_some() || self.memory_proof))));
+                if !self.layouts.properties(place.ty).copy { self.standing_write(&place, "moved out")?; }
                 if !self.layouts.properties(place.ty).copy && !takes {
                     // Why not, where the record does hold this one owner.
                     let holder = match &expr.kind {
@@ -229,6 +231,9 @@ impl Checker<'_> {
                     // The whole record (`*pair`): what it carries at each position is known.
                     if whole { self.parted = Some((expr.span.clone(), Held { loans: roots.clone(), variants: None, positions: Some(roots.iter().map(|root| vec![*root]).collect()) })); }
                 }
+                // Read out of a record's `'self` field, it points into the record's own heap
+                // contents (standing.rs).
+                self.standing_read(&place);
                 (place.ty, Value::ReadPlace(place))
             }
             a::Expression::Record(fields) => {

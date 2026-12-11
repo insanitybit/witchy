@@ -519,6 +519,15 @@ impl String:
             auto
         return (*text).bytes.as_proved_utf8()
 
+    // The heap contents `StableDeref` lends (docs/library-stable-deref.md): the text, whose
+    // bytes stay where they are when the String is moved. A field of a record may borrow them
+    // as `&'self.text str`.
+    pub fn deref(text: &String) -> &str:
+        return text.as_str()
+
+// A String's bytes live in its Vec's allocation, which moving the String does not move.
+impl StableDeref for String
+
 impl str:
     // Each Unicode scalar value, in order: `for c in "héllo".chars()`. Borrowed UTF-8 is
     // well-formed: the lead byte gives the scalar's length, and no byte before the end is missing.

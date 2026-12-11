@@ -1,0 +1,1 @@
+`StableDeref` is implemented only in the standard library: a borrow of a record's own field rests on it, and it is a fact about where a type keeps its contents that no program states for itself (docs/library-stable-deref.md)

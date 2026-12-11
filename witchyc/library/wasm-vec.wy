@@ -70,6 +70,9 @@ impl<T> Vec<T>:
         return Err(1)
 
 // `for item in &vector:` walks by this.
+// A Vec's elements live in an allocation of their own, which moving the Vec does not move.
+impl<T: Any> StableDeref for Vec<T>
+
 impl<T: Any> Walk for Vec<T>:
     type Item = T
     // A reference to an element in place. The vector stays lent while the reference is used.
@@ -760,6 +763,12 @@ impl<T: Any> Vec<T>:
         proof:
             auto
         return memory.slice_unchecked(&(*value).data, 0, (*value).length)
+
+    // The heap contents `StableDeref` lends (docs/library-stable-deref.md): the elements, whose
+    // storage stays where it is when the Vec is moved. A field of a record may borrow them as
+    // `&'self.items [T]`.
+    pub fn deref(value: &Vec<T>) -> &[T]:
+        return value.as_slice()
 
     // The elements in order, as one slice: what `for item in &v` walks (iteration.rs: a type with
     // `elements` is walked over it, the length read once and no test per element).

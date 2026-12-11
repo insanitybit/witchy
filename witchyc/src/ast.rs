@@ -33,6 +33,27 @@ impl Type {
             Type::Unit | Type::Lifetime(_) => self.clone(),
         }
     }
+    /// Every lifetime written in it, in order (`'a`, `'self.text`), repeats kept.
+    pub fn lifetimes_written(&self, out: &mut Vec<String>) {
+        match self {
+            Type::Named(_, arguments) => for a in arguments { a.lifetimes_written(out) },
+            Type::Borrow { inner, lifetime, .. } => { if let Some(l) = lifetime { out.push(l.clone()); } inner.lifetimes_written(out) }
+            Type::Array { element: inner, .. } | Type::Slice(inner) => inner.lifetimes_written(out),
+            Type::Record(fields) => for (_, t) in fields { t.lifetimes_written(out) },
+            Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { t.lifetimes_written(out) },
+            Type::Lifetime(l) => out.push(l.clone()),
+            Type::Unit => {}
+        }
+    }
+    /// The sibling fields whose heap contents this field type borrows (`'self.text` names
+    /// `text`), each once, in order (OWNERSHIP-DESIGN §8).
+    pub fn self_owners(&self) -> Vec<String> {
+        let mut written = Vec::new();
+        self.lifetimes_written(&mut written);
+        let mut out: Vec<String> = Vec::new();
+        for l in written { if let Some(field) = l.strip_prefix("'self.") && !out.iter().any(|o| o == field) { out.push(field.to_string()); } }
+        out
+    }
     /// Whether a lifetime is written anywhere in it.
     pub fn names_lifetime(&self) -> bool {
         match self {

@@ -1,0 +1,1 @@
+`first` borrows the heap contents of a value moved into a record that borrows them as its own (`'self.field`), and it is used after the record is built: the record holds those loans now, so read them through it

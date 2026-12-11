@@ -234,7 +234,7 @@ impl Checker<'_> {
                     _ => None,
                 };
                 if let Some(ordered) = ordered {
-                    if index > 0 { self.settle(&mut watch, index - 1, body); }
+                    if index > 0 { self.standing_settled(&watch, index - 1)?; self.settle(&mut watch, index - 1, body); }
                     self.hoisting = true;
                     let checked = self.block(&ordered);
                     self.hoisting = false;
@@ -270,7 +270,7 @@ impl Checker<'_> {
             // A loop's condition, header and body run again after what the body did.
             self.loop_starts.truncate(looping);
             if matches!(stmt, a::Statement::While { .. } | a::Statement::For { .. }) { self.loop_starts.push(self.locals.len() as u32); }
-            if index > 0 { self.settle(&mut watch, index - 1, body); }
+            if index > 0 { self.standing_settled(&watch, index - 1)?; self.settle(&mut watch, index - 1, body); }
             // A scope's end where there is nothing to dispose of is no work of the function's.
             if !matches!(stmt, a::Statement::Dispose { name, call } if Self::scope_end(call).is_some() && !self.to_drop(name)) { self.count()?; }
             // A type the statement before wrote that no value may have is refused at it.
@@ -640,7 +640,13 @@ impl Checker<'_> {
                             let labels: Vec<String> = self.layouts.get(local.ty).map(|record| record.fields.iter().map(|field| field.name.clone()).collect()).unwrap_or_default();
                             let mut apart = vec![if self.layouts.is_anonymous(local.ty) { a::Statement::OpenFields { fields: labels.into_iter().zip(names.iter().cloned()).collect(), value: whole, mutable: false, ty: None } }
                                 else { a::Statement::Open { record, names: names.clone(), value: whole } }];
-                            for field in names.iter().rev() {
+                            // A field that borrows a sibling's heap contents goes before the
+                            // fields it borrows (`'self.field`, standing.rs): its disposal may
+                            // read them.
+                            let standing = self.layouts.standing(local.ty).to_vec();
+                            let order: Vec<&String> = names.iter().enumerate().rev().filter(|(k, _)| standing.iter().any(|(d, _)| *d as usize == *k))
+                                .chain(names.iter().enumerate().rev().filter(|(k, _)| !standing.iter().any(|(d, _)| *d as usize == *k))).map(|(_, n)| n).collect();
+                            for field in order {
                                 let receiver = a::Expr { kind: a::Expression::Name(field.clone()), span: at.clone() };
                                 let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
                                 apart.push(a::Statement::Dispose { name: field.clone(), call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at.clone() } });
@@ -1193,7 +1199,7 @@ impl Checker<'_> {
                 disposed.push(held);
             }
         }
-        if !body.is_empty() { self.settle(&mut watch, body.len() - 1, body); }
+        if !body.is_empty() { self.standing_settled(&watch, body.len() - 1)?; self.settle(&mut watch, body.len() - 1, body); }
         for (_, local) in watch { self.drop_holder(local); }
         let fresh = self.scope.values().filter(|local| !saved.values().any(|outer| outer.id == local.id)).copied().collect::<Vec<_>>();
         self.ending(&fresh)?;

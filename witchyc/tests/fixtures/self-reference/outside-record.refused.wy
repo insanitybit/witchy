@@ -1,0 +1,11 @@
+// `'self.field` is written only in a record field's type.
+import console
+import span
+import string
+import vec
+
+fn bad(seen: &'self.text str) -> U64:
+    return 1
+
+fn main(console: Console<Write>):
+    console.line("unreachable")

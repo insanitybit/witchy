@@ -124,6 +124,26 @@ fn check_bodies(
             parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),
         });
     }
+    // Only the standard library implements `StableDeref` (the parser refuses any other impl).
+    let stable: BTreeSet<&str> = program.implements.iter().filter(|i| i.trait_name == "StableDeref").map(|i| i.target.as_str()).collect();
+    for declaration in &program.declarations {
+        let a::Declaration::Record { name, fields, span, .. } = declaration else { continue };
+        if fields.iter().all(|(_, t)| t.self_owners().is_empty()) { continue; }
+        let shown = name.split('@').next().unwrap_or(name);
+        let record = layouts.ty_in(&a::Type::Named(name.clone(), Vec::new()), IMPL, &[]).map_err(|mut e| { if e.span == (0..0) { e.span = span.clone(); } e })?;
+        let types: Vec<Ty> = layouts.get(record).map(|r| r.fields.iter().map(|f| f.ty).collect()).unwrap_or_default();
+        for (field, owner) in layouts.standing(record).to_vec() {
+            let (owner_name, owner_ty) = (&fields[owner as usize].0, types[owner as usize]);
+            let owner_type = &fields[owner as usize].1;
+            let stable_deref = matches!(owner_ty, Ty::OwnedBox(_)) || matches!(owner_type, a::Type::Named(n, _) if stable.contains(n.as_str()));
+            if !stable_deref {
+                return Err(Diagnostic::new("W0401", span.clone(), format!("`'self.{owner_name}` in `{shown}` borrows the heap contents of `{owner_name}`, a `{}`, which is not `StableDeref`: a field may borrow only what a `String`, a `Vec` or a `Box` keeps in an allocation of its own, which stays where it is when the record moves", owner_type.render())));
+            }
+            if layouts.lends_unique(types[field as usize]) {
+                return Err(Diagnostic::new("W0401", span.clone(), format!("the field `{}` of `{shown}` holds a `&mut` reference: a field borrows a sibling's heap contents shared; a unique one is not built yet", fields[field as usize].0)));
+            }
+        }
+    }
     // No two impls of one trait fit one type and argument list: the second declared is refused.
     // Their headers are compared, never their bounds, so an impl for every type overlaps a
     // type's own with the same arguments whether or not the type meets its bounds.
@@ -352,6 +372,7 @@ fn check_bodies(
                 clause_limit: std::cell::RefCell::new(None),
                 adopt: Vec::new(),
                 opened_views: Vec::new(),
+                standing_copies: Vec::new(),
                 bound: None,
                 bounds: sig.bounds.clone(),
                 projections: sig.projections.clone(),

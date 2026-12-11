@@ -1,0 +1,48 @@
+// A word copied out of the `'self` field through a function into another vector borrows the
+// record too.
+import console
+import span
+import string
+import vec
+
+type Parsed:
+    text: String
+    words: Vec<&'self.text str>
+
+impl Discard for Parsed:
+    fn discard(self: Parsed):
+        let Parsed(text, words) = self
+        words.close()
+        text.discard()
+
+fn steal<'a>(from: &Vec<&'a str>, out: &mut Vec<&'a str>, allocator: &Allocator):
+    let first = from[0]
+    let _ = out.push_mut(allocator, first)
+
+fn split<'t>(allocator: &Allocator, text: &'t str) -> Result<Vec<&'t str>, U64>:
+    let mut words: Vec<&'t str> = Vec.new()
+    for word in Span.of(text.as_bytes()).words():
+        let Ok(piece) = word.as_str() else Err(code):
+            words.close()
+            return Err(code)
+        match words.push_mut(allocator, piece):
+            Ok(done):
+                continue
+            Err(back):
+                words.close()
+                return Err(1)
+    return Ok(words)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "one two three")
+    let Ok(words): Vec<&str> = split(&allocator, text.deref()) else Err(code):
+        return
+    let parsed = Parsed(text, words)
+    let mut out: Vec<&str> = Vec.new()
+    steal(&parsed.words, &mut out, &allocator)
+    parsed.discard()
+    console.line(out[0])
+    out.close()

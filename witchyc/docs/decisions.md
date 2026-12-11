@@ -6276,3 +6276,54 @@ contracted `get_mut` whose clauses speak of the element.
 **`old(...)` in a body says what it is.** It was refused as an unknown function. It is now
 refused as the value on entry, written only in an `ensures` or a loop invariant, with the advice
 to copy the value into a `let`. In a `requires` the existing refusal stands.
+
+## Records that borrow their own field: `'self.field` and `StableDeref` (stage S1, 2026-12-11)
+
+**A field names a sibling's heap contents as `'self.field`, and nothing else is new syntax.**
+OWNERSHIP-DESIGN §8 case 1. The lexer reads `'self.text` as one lifetime; the parser accepts it
+only in a record field's type, and refuses `'self` alone, `'self` in a sum, an alias or a
+signature, and declaring it. `Shapes` sees a dependent field as `()`, so no signature or
+lifetime walk reaches it, and the type walks that decide whether a record holds loans
+(`loan_fields` in semantic_types.rs) skip it: a `Parsed` holds no loan of its caller's.
+
+**`StableDeref` is a marker trait the standard library implements, not a trait with an
+associated `Target`.** A trait may not name `str` as an associated type, and `Box` impls do not
+resolve yet, so `String` and `Vec` get `impl StableDeref` and an inherent `deref`, and `Box` is
+`StableDeref` by the language with `deref` rewritten to `memory.box_ref`. Marker traits and
+impls (`trait Name`, `impl Trait for Type` with no block) parse for this. A program's
+`impl StableDeref` is refused by the parser: the proof model has no addresses, so nothing checks
+the claim, and it is left to the library's reviewers. A library file imported by path counts
+when its text is, line for line, a shipped file (`files::shipped_text`, which accepts both
+rewritten import forms); a text read with no bundle (the compiler's own unit tests) has no files
+to tell apart and is not checked. `x.deref()` is told apart only for the standard library's own
+`deref`, so a library imported by path gives an ordinary borrow, and the literal refuses it.
+Changing `wasm-vec.wy` and `wasm-string.wy` repinned their digests in Coven's policies.
+
+**`x.deref()` on a local makes a loan on a path of its own (`DEREF`, loans.rs), which overlaps
+every other loan of the local.** So until the literal it is an ordinary shared borrow; only the
+literal tells it apart from `&x`. The literal rule (standing.rs) is the design's: every loan on
+the moved local reaches the heap through `deref`, every holder moves into the literal, into a
+field naming `'self.F` for the field receiving the local; then those loans end. A value given
+to a dependent field that borrows anything else is refused, so the record holds no outside loan.
+
+**A plain reference holder is not used after the literal.** A `Vec<&str>` holder moves in; a
+`&str` is copied, and its copy would keep reading the heap after the record (and so the owner)
+is gone without any loan saying so. The checker requires the literal to be the copy's last use.
+
+**Reading through a dependent field gives a loan on the record (or on what the reference to it
+borrows); writing, `&mut` and moving out are refused for both fields while the record exists.**
+Taking the record apart hands the dependent a loan on the owner binding, so ordinary rules
+follow. `&mut` of a dependent field would let a function store a reference with another life
+there, and `&mut` of the owner would let it grow and move the bytes; moving the whole record,
+or exchanging it whole, moves the dependents with the owner and is allowed. The invariance rule
+for `&mut` arguments counts a dependent field's loan, so `steal(&p.words, &mut out)` keeps `p`
+lent while `out` is in use.
+
+**Dependents are disposed of first.** The field-by-field disposal at a scope's end, and
+`derive(Discard)`, take the dependents first (last declared first), then the other fields. A
+hand-written `Discard` gets no reordering; one that disposes of the owner first is refused by
+the existing loan rules, because the dependent binding borrows it.
+
+**Not built, and refused:** type or lifetime parameters on such a record (what a caller's
+lifetime would mean beside `'self` is not settled); `&'self.F mut`; a field naming two owners
+or `'self` beside another lifetime; an owner field that is itself a dependent.

@@ -353,8 +353,10 @@ bytes.close()                       // after the cursor's last use
   loan, after whose last use the record is used again. A field reached through `&` of the
   record, or of one bound without `mut`, is not borrowed mutably.
 - A reference to a local never leaves the function in a record or container, and a record
-  that would hold an owner and a reference into it is refused where the owner moves in: the
-  record's own locals are lent while it moves (`self-referential-returned.refused.wy`).
+  that would hold an owner and a reference into the owner itself is refused where the owner
+  moves in: the record's own locals are lent while it moves
+  (`self-referential-returned.refused.wy`). A field may borrow what a sibling keeps on the
+  heap, written `'self.field` ([below](#a-record-that-borrows-its-own-field)).
 
 Not yet: a `&mut` reference, or a value that holds one, as a type argument or container
 element (generic code could copy it, and two holders would break the one loan); a field
@@ -366,6 +368,57 @@ references as a record does, which is how `split_at_mut` gives two unique slices
 field is bound once); `for r in &all` over a `Vec<&T>`, whose element would be a `&&T` (read it
 by index instead). Reassigning a `&mut` cursor in a loop (`cur = memory.box_mut(next)`) is a
 strong update ([below](#flow-sensitive-loans), `tests/fixtures/flow/cursor-last.wy`).
+
+## A record that borrows its own field
+
+A record field may borrow the heap contents of a sibling field. Its type names the sibling as
+`'self.field`:
+
+```witchy
+type Parsed:
+    text: String
+    words: Vec<&'self.text str>
+
+fn parse(allocator: &Allocator, text: String) -> Result<Parsed, U64>:
+    let words = split(allocator, text.deref())?
+    return Ok(Parsed(text, words))
+```
+
+The owner field (`text`) must be `StableDeref`: a `String`, a `Vec` or a `Box`, whose contents
+live in an allocation of their own that stays where it is when the owner moves
+([library-stable-deref.md](library-stable-deref.md)). `x.deref()` borrows those contents, not
+`x` itself.
+
+**Building.** A record literal may move a local that is borrowed when:
+
+- every borrow of it reaches only its heap contents, through `deref` (a borrow of the local
+  itself, `&text`, is refused: `borrows-itself.refused.wy`);
+- every value holding such a borrow is moved into the same literal (`borrower-left-out.refused.wy`);
+- each goes into a field whose type names `'self.F`, where `F` is the field that receives the
+  local; a value that borrows anything else is refused there (`other-owner.refused.wy`).
+
+A plain reference given to such a field is copied, so it is not used after the literal: the
+record holds that loan now (`copy-used-after.refused.wy`). When the borrows are taken and
+something fails before the literal (a `?`), the owner is disposed of as any owner is
+(`error-path.wy`).
+
+**Using.** A value read through a `'self` field borrows the record: through `&Parsed` it lives
+as long as that borrow, and in a local it keeps the record lent until its last use
+(`outlives-record.refused.wy`, `outlives-through-mut.refused.wy`). Moving the whole record, or
+exchanging it whole through `&mut`, is allowed (`exchange-whole.wy`). The owner field is not
+written, moved out or lent `&mut` while the record exists (`mutate-owner.refused.wy`,
+`move-owner-out.refused.wy`), and neither is the dependent field. To change them, take the
+record apart: the dependent binding then borrows the owner binding, as any borrow does
+(`take-apart.wy`).
+
+**Disposal.** Dependents are disposed of before the field they borrow, whatever order the
+fields are declared in: in the field-by-field disposal at the end of a scope, and in
+`derive(Discard)` (`disposal-order.wy`, `derived-order.wy`). A hand-written `Discard` that
+disposes of the owner first is refused, as any use of a borrowed owner is (`wrong-order.refused.wy`).
+
+Not yet: such a record with type or lifetime parameters; `&'self.text mut` (`unique.refused.wy`);
+a field that names `'self` of two owners, or `'self` and another lifetime; `'self` in a sum
+or a signature (`outside-record.refused.wy`). Fixtures: `tests/fixtures/self-reference/`.
 
 ## Flow-sensitive loans
 

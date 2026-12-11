@@ -1,0 +1,1 @@
+`text` is moved into `Line` while `whole` borrows `text` itself, not only what it keeps on the heap: a field of `Line` may borrow `text`'s heap contents, which stay where they are when `text` moves, and nothing else of it. Borrow them with `text.deref()`

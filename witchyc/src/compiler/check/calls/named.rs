@@ -203,11 +203,14 @@ impl Checker<'_> {
             for other in others {
                 // A reference given beside it (`from: &T`, `hand: &mut T`) is not written there
                 // itself: what it points at may be, so that is what is held to the place.
-                let inner: Vec<u32> = match (&sig.params[*other], &args[*other].kind) {
+                let mut inner: Vec<u32> = match (&sig.params[*other], &args[*other].kind) {
                     (Ty::Borrow { .. }, Value::Address(at)) if !at.pointer => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     (Ty::Borrow { .. }, Value::ReadPlace(at)) if at.projections.is_empty() && at.root >= self.parameters => self.holds.get(&at.root).map(|held| held.loans.clone()).unwrap_or_default(),
                     _ => borrowed[*other].clone(),
                 };
+                // A place in a record's `'self` field holds what points into the record's own
+                // heap contents: a loan on the record (standing.rs).
+                if let (Ty::Borrow { .. }, Value::Address(at)) = (&sig.params[*other], &args[*other].kind) { let at = at.clone(); inner.extend(self.standing_loans(&at)); }
                 // Unless the reference itself is what is written (`put<'a>(s: &mut Slot<&'a
                 // U64>, x: &'a U64)`): then the loan the argument took on its place is written
                 // there too. Before stage 5, `put(&mut s, &b)` of a local `b` was held to what
@@ -448,7 +451,7 @@ impl Checker<'_> {
                 (Value::Address(place) | Value::ReadPlace(place), Some(Ty::Borrow { pointee, .. })) if own_free => {
                     if !self.layouts.lends(pointee.ty()) { Some(Vec::new()) }
                     else if place.root < self.parameters { None }
-                    else { Some(self.holds.get(&place.root).map(|held| held.loans.clone()).unwrap_or_default()) }
+                    else { let place = place.clone(); Some(self.holds.get(&place.root).map(|held| held.loans.clone()).unwrap_or_default().into_iter().chain(self.standing_loans(&place)).collect()) }
                 }
                 _ => None,
             };

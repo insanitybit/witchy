@@ -48,7 +48,10 @@ pub(super) fn source(name: &str, generics: &[String], fields: &[(String, Type)],
             // Opened, and each field discarded through its own impl: owners closed, numbers dropped.
             "Discard" => {
                 let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
-                out += &discard(&bounds, &head, &format!("{name}({})", names.join(", ")), &names);
+                // A field that borrows a sibling's heap contents (`'self.text`) is discarded
+                // before the fields it borrows: its discard may read them.
+                let order: Vec<&str> = fields.iter().filter(|(_, t)| !t.self_owners().is_empty()).chain(fields.iter().filter(|(_, t)| t.self_owners().is_empty())).map(|(f, _)| f.as_str()).collect();
+                out += &discard(&bounds, &head, &format!("{name}({})", names.join(", ")), &order);
             }
             _ => unreachable!("checked by the parser"),
         }

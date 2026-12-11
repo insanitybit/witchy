@@ -135,6 +135,8 @@ impl Checker<'_> {
                     return Err(error(format!("record constructor arity mismatch: `{}` has {} field{}, and {} {} given",
                         name.split('@').next().unwrap_or(name), fields.len(), if fields.len() == 1 { "" } else { "s" }, args.len(), if args.len() == 1 { "is" } else { "are" })));
                 }
+                let standing = !self.layouts.standing(ty).is_empty();
+                if standing { self.standing_literal(ty, args)?; }
                 let mark = self.carried.len();
                 let mut each: Vec<(Vec<u32>, Option<Vec<Vec<u32>>>)> = Vec::new();
                 let values = args
@@ -149,6 +151,7 @@ impl Checker<'_> {
                         Ok(value)
                     })
                     .collect::<Result<Vec<_>>>()?;
+                if standing { self.standing_values(ty, args, &each.iter().map(|(loans, _)| loans.clone()).collect::<Vec<_>>())?; }
                 if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), each.iter().map(|(loans, _)| loans.clone()).collect())); }
                 // A type with several lifetime parameters: each field's loans are at the
                 // positions its declared type names (§4.1).

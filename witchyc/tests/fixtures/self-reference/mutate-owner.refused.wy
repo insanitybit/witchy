@@ -1,0 +1,40 @@
+// The owner field is never changed while the record exists: a push could move the bytes the words
+// point at.
+import console
+import span
+import string
+import vec
+
+type Parsed:
+    text: String
+    words: Vec<&'self.text str>
+
+impl Discard for Parsed:
+    fn discard(self: Parsed):
+        let Parsed(text, words) = self
+        words.close()
+        text.discard()
+
+fn split<'t>(allocator: &Allocator, text: &'t str) -> Result<Vec<&'t str>, U64>:
+    let mut words: Vec<&'t str> = Vec.new()
+    for word in Span.of(text.as_bytes()).words():
+        let Ok(piece) = word.as_str() else Err(code):
+            words.close()
+            return Err(code)
+        match words.push_mut(allocator, piece):
+            Ok(done):
+                continue
+            Err(back):
+                words.close()
+                return Err(1)
+    return Ok(words)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): String = String.new(&allocator) else Err(code):
+        return
+    let mut text = made
+    let _ = text.push_text(&allocator, "one two three")
+    let Ok(words): Vec<&str> = split(&allocator, text.deref()) else Err(code):
+        return
+    let mut parsed = Parsed(text, words)
+    let _ = parsed.text.push_text(&allocator, " four")

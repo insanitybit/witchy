@@ -83,7 +83,11 @@ enum TemplateType { Base(Ty), Param(usize), Record(usize, Vec<Self>), Allocation
     Slice(Box<Self>),
     Str }
 #[derive(Clone, Debug, PartialEq)]
-struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr> }
+struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, TemplateType)>, owner: bool, sealed: Option<u32>, invariants: Vec<a::Expr>,
+    /// Fields whose type names `'self.field` (OWNERSHIP-DESIGN §8): (the field, the sibling whose
+    /// heap contents it borrows), by position. Such a field is the record's own: its loans are
+    /// none of a holder's, so the walks below (`lends` and the rest) pass it by.
+    standing: Vec<(u32, u32)> }
 #[derive(Clone, Copy)]
 struct Role { leaves: usize, owners: usize }
 
@@ -273,7 +277,7 @@ impl Types {
                 if reserved(name) || types.names.insert(name.clone(), types.definitions.len()).is_some() {
                     return Err(error("duplicate or reserved record name"));
                 }
-                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone() });
+                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), standing: Vec::new() });
             }
         }
         for d in &program.declarations {
@@ -315,7 +319,9 @@ impl Types {
                     }
                 }
                 let resolved = fields.iter().map(|(n, t)| Ok((n.clone(), types.resolve(t, &params)?))).collect::<Result<Vec<_>>>()?;
+                let standing = standing_fields(name, generics, fields)?;
                 types.definitions[types.names[name]].fields = resolved;
+                types.definitions[types.names[name]].standing = standing;
             }
         }
         for d in &program.declarations {
@@ -961,7 +967,7 @@ impl Types {
                     // A type parameter held as a view holds `&` references, never `&mut`.
                     Ty::Param { .. } => if self.borrowed_parameter(t) { break 'walk true; },
                     Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
                     Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                     _ => {}
                 }
@@ -986,7 +992,7 @@ impl Types {
                 Ty::Borrow { mutable: true, .. } => return false,
                 Ty::Borrow { pointee, .. } => if self.lends(pointee.ty()) { return false; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                 _ => {}
             }
@@ -1008,7 +1014,7 @@ impl Types {
                 match t {
                     Ty::Borrow { mutable: true, .. } => break 'walk true,
                     Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
                     Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
                     _ => {}
                 }
@@ -1047,13 +1053,25 @@ impl Types {
             match t {
                 Ty::Param { .. } => if self.borrowed_parameter(t) { return true; },
                 Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => { let fields = &self.aggregates[i as usize].fields;
-                    if fields.iter().any(|f| matches!(f.ty, Ty::Borrow { .. })) { return true; }
-                    pending.extend(fields.iter().map(|f| f.ty)) },
+                Ty::Aggregate(i) => {
+                    if self.loan_fields(i).any(|t| matches!(t, Ty::Borrow { .. })) { return true; }
+                    pending.extend(self.loan_fields(i)) },
                 _ => {}
             }
         }
         false
+    }
+    /// The types of a record's fields that carry its holder's loans: all of them, but a field
+    /// that borrows a sibling's heap contents (`'self.text`), which carries the record's own.
+    fn loan_fields(&self, i: u32) -> impl Iterator<Item = Ty> + '_ {
+        let record = &self.aggregates[i as usize];
+        let standing = record.origin.as_ref().map_or(&[][..], |(id, _)| self.definitions[*id].standing.as_slice());
+        record.fields.iter().enumerate().filter(move |(k, _)| !standing.iter().any(|(field, _)| *field as usize == *k)).map(|(_, f)| f.ty)
+    }
+    /// Of a record that names `'self.field` in a field's type: (the field, the sibling whose heap
+    /// contents it borrows), by position. Empty for any other type.
+    pub fn standing(&self, t: Ty) -> &[(u32, u32)] {
+        match t { Ty::Aggregate(i) => self.aggregates[i as usize].origin.as_ref().map_or(&[][..], |(id, _)| self.definitions[*id].standing.as_slice()), _ => &[] }
     }
     /// Whether a value of this type holds a reference, and so keeps its source lent. A value
     /// of a type parameter counts only where it is held as a view (`borrowed`): what an
@@ -1089,7 +1107,7 @@ impl Types {
                     Ty::Borrow { .. } => break 'walk true,
                     Ty::Param { .. } => if parameter(t) { break 'walk true; },
                     Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                    Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                    Ty::Aggregate(i) => pending.extend(self.loan_fields(i)),
                     // What an allocation holds is a stored value. Of a type parameter, it is a value
                     // the generic body was given (it makes a `T` of nothing else, §4.6), whose loans the
                     // caller holds to the signature: the body need not follow them into its own
@@ -2025,5 +2043,40 @@ impl Types {
         self.definitions.iter().filter(|definition| !definition.parameters.is_empty()).map(|definition| {
             (definition.name.as_str(), definition.parameters.as_slice(), definition.owner)
         })
+    }
+}
+
+/// A record's fields that name `'self.field` (OWNERSHIP-DESIGN §8), held to the rules of the
+/// first stage: each names one sibling, not itself, through `&` only, with no other lifetime; the
+/// sibling's own type names no `'self`; the record has no lifetime or type parameters. That the
+/// sibling's type is `StableDeref` is checked where impls are known (check/declarations.rs).
+fn standing_fields(record: &str, generics: &[String], fields: &[(String, a::Type)]) -> Result<Vec<(u32, u32)>> {
+    let shown = record.split('@').next().unwrap_or(record);
+    let mut out = Vec::new();
+    for (k, (name, t)) in fields.iter().enumerate() {
+        let owners = t.self_owners();
+        let Some(owner) = owners.first() else { continue };
+        if !generics.is_empty() { return Err(error(format!("`{shown}` has a field that borrows a sibling's heap contents (`'self.{owner}`), and type parameters: such a record is not generic yet"))); }
+        if owners.len() > 1 { return Err(error(format!("the field `{name}` of `{shown}` borrows the heap contents of `{}` and `{}`: a field borrows one sibling's", owners[0], owners[1]))); }
+        let Some(at) = fields.iter().position(|(n, _)| n == owner) else { return Err(error(format!("`'self.{owner}` in the field `{name}` of `{shown}` names no field of `{shown}`: `'self.field` is a sibling field's heap contents"))); };
+        if at == k { return Err(error(format!("the field `{name}` of `{shown}` names `'self.{owner}`, itself: it borrows a sibling's heap contents"))); }
+        if !fields[at].1.self_owners().is_empty() { return Err(error(format!("the field `{owner}` of `{shown}` borrows a sibling's heap contents, and `{name}` borrows its own: a field that others borrow from owns what it holds and borrows nothing"))); }
+        let mut written = Vec::new();
+        t.lifetimes_written(&mut written);
+        if let Some(other) = written.iter().find(|l| !l.starts_with("'self.")) { return Err(error(format!("the field `{name}` of `{shown}` borrows `{owner}`'s heap contents and names `{other}` too: such a field names `'self.{owner}` alone"))); }
+        if unique_self(t) { return Err(error(format!("the field `{name}` of `{shown}` holds a `&'self.{owner} mut` reference: a field borrows a sibling's heap contents shared (`&'self.{owner} T`); a unique one is not built yet"))); }
+        out.push((k as u32, at as u32));
+    }
+    Ok(out)
+}
+/// Whether a `&'self.field mut` is written in it.
+fn unique_self(t: &a::Type) -> bool {
+    match t {
+        a::Type::Borrow { mutable, inner, lifetime } => (*mutable && lifetime.as_deref().is_some_and(|l| l.starts_with("'self."))) || unique_self(inner),
+        a::Type::Named(_, arguments) => arguments.iter().any(unique_self),
+        a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => unique_self(inner),
+        a::Type::Record(fields) => fields.iter().any(|(_, t)| unique_self(t)),
+        a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).any(unique_self),
+        a::Type::Unit | a::Type::Lifetime(_) => false,
     }
 }

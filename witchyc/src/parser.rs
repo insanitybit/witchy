@@ -45,7 +45,7 @@ fn written_type(text: &str) -> Result<Parser, Diagnostic> {
     // Its lifetimes were declared where the source wrote it (a bound naming the function's
     // `'a`, review of stage 3 `l1`).
     let lifetime_scope: Vec<String> = tokens.iter().filter_map(|t| match &t.kind { Kind::Lifetime(l) => Some(l.clone()), _ => None }).collect();
-    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() })
+    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope, self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() })
 }
 
 /// A bound written as text: its trait, the trait's arguments, and the associated types it binds
@@ -134,6 +134,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         uses: Vec::new(),
         generic_scope: Vec::new(),
         lifetime_scope: Vec::new(),
+        self_fields: false,
         imports: Vec::new(), import_kinds: Vec::new(),
         variants: Default::default(),
         capabilities: Vec::new(),
@@ -332,7 +333,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         for token in &mut tokens {
             if let Kind::Name(name) = &mut token.kind { if matches!(name.as_str(), "validated_utf8_view" | "static_utf8_literal" | "str_from_bytes" | "str_from_bytes_step") { name.insert(0, '#'); } }
         }
-        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
+        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
         while !written.at(&Kind::End) {
             // The language's own `Text` methods are for every module.
             let mut declaration = written.declaration()?;
@@ -363,7 +364,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 let (Declaration::Trait { name, .. } | Declaration::Record { name, .. } | Declaration::Sum { name, .. } | Declaration::Alias { name, .. }) = declaration else { continue };
                 let bare = name.split('@').next().unwrap_or(name);
                 let at = || parser.declared.get(name).map_or(0..0, |(_, at, _)| at.clone());
-                if matches!(bare, "Iterator" | "LendingIterator" | "Walk" | "WalkMut") {
+                if matches!(bare, "Iterator" | "LendingIterator" | "Walk" | "WalkMut" | "StableDeref") {
                     return Err(Diagnostic::new("W0401", at(), format!("`{bare}` is the language's trait, which `for` walks by: give this declaration another name")));
                 }
                 if bare == OPTION {
@@ -392,6 +393,12 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 // an owner and yields references into it (docs/wasm-iteration.md).
                 text.push_str("pub trait LendingIterator:\n    type Item<'a>: Any where Self: 'a\n    fn next<'a>(self: &'a mut Self) -> Option<Self.Item<'a>>\n\n");
                 language.extend(["LendingIterator", "LendingIterator.next"].map(String::from));
+            }
+            // `StableDeref`: an owner whose heap contents stay where they are when it moves
+            // (OWNERSHIP-DESIGN §8); the library implements it for `String` and `Vec`.
+            if names("StableDeref") {
+                text.push_str("pub trait StableDeref\n\n");
+                language.insert("StableDeref".to_string());
             }
             if names("Walk") {
                 text.push_str("pub trait Walk:\n    type Item: Any\n    fn at(self: &Self, index: U64) -> Result<&Self.Item, U64>\n\n");
@@ -496,6 +503,20 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     }
     let standard = root(&mut package, count as u32);
     let packages: Vec<(u32, bool)> = (0..count as u32).map(|file| { let r = root(&mut package, file); (r, r == standard) }).collect();
+    // `StableDeref` says an owner's heap contents stay where they are when it moves, which a
+    // record's `'self.field` borrows rest on: only the standard library says it, of `String` and
+    // `Vec` (`Box` is the language's own). A file imported by path counts when its text is, line
+    // for line, a file the compiler ships. A text read with no bundle (the compiler's own tests of
+    // the library's text) has no files to tell apart, as `Reach::near` has none.
+    for declaration in declarations.iter().filter(|_| !modules.is_empty()) {
+        let Declaration::Impl { implements: Some(name), span, .. } = declaration else { continue };
+        if name != "StableDeref" { continue; }
+        let file = modules.partition_point(|first| *first <= span.start).saturating_sub(1);
+        if packages.get(file).is_some_and(|p| p.1) { continue; }
+        let (start, end) = (modules.get(file).copied().unwrap_or(0), modules.get(file + 1).copied().unwrap_or(source.len()));
+        if source.get(start..end).is_some_and(crate::compiler::shipped_text) { continue; }
+        return Err(Diagnostic::new("W0401", span.clone(), "`StableDeref` is implemented only in the standard library: a borrow of a record's own field rests on it, and it is a fact about where a type keeps its contents that no program states for itself (docs/library-stable-deref.md)"));
+    }
     if let Some(saved) = pending {
         PARSER_CHECKPOINT.with_borrow_mut(|slot| *slot = Some(saved));
     }
@@ -549,6 +570,8 @@ struct Parser {
     /// The lifetime parameters in scope where a type is read: the declaration's, its impl's,
     /// and a `for<'a>`'s.
     lifetime_scope: Vec<String>,
+    /// Parsing a record's field types: `'self.field` may be written (OWNERSHIP-DESIGN §8).
+    self_fields: bool,
     /// What each file imports so far: (importing file, the name it qualifies by, imported file).
     imports: Vec<(u32, String, u32)>,
     /// For each of `imports`, whose the imported file is: 0 the importer's package's, 1 the
@@ -628,7 +651,7 @@ impl Parser {
     }
     /// A parser over tokens the compiler wrote itself (text literals, grants.rs).
     fn written(tokens: Vec<Token>, modules: &[usize]) -> Parser {
-        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() }
+        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), self_fields: false, imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() }
     }
 }
 
@@ -830,7 +853,7 @@ impl Parser {
     /// A lifetime parameter declared here: not `'_` or `'static`, and not twice in one list or
     /// over one already in scope (an impl's, in its method).
     fn declare_lifetime(&self, name: &str, listed: &[String], at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
-        if name == "'_" || name == "'static" { return Err(Diagnostic::new("W0100", at.clone(), format!("invalid lifetime parameter name: `{name}` is the language's own lifetime: name the parameter another way (`'a`)"))); }
+        if name == "'_" || name == "'static" || name == "'self" || name.starts_with("'self.") { return Err(Diagnostic::new("W0100", at.clone(), format!("invalid lifetime parameter name: `{name}` is the language's own lifetime: name the parameter another way (`'a`)"))); }
         if listed.iter().any(|l| l == name) { return Err(Diagnostic::new("W0100", at.clone(), format!("the lifetime name `{name}` is declared twice in the same list"))); }
         if self.lifetime_scope.iter().any(|l| l == name) { return Err(Diagnostic::new("W0100", at.clone(), format!("the lifetime name `{name}` shadows a lifetime name that is already in scope (the impl's): give this one another name"))); }
         Ok(())
@@ -838,6 +861,12 @@ impl Parser {
     /// A lifetime used in a type: `'_`, `'static`, or one in scope.
     fn used_lifetime(&self, name: &str, at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
         if name == "'_" || name == "'static" || self.lifetime_scope.iter().any(|l| l == name) { return Ok(()); }
+        // `'self.text` is the record's own: a field's type names it, nothing else does.
+        if let Some(field) = name.strip_prefix("'self.") {
+            if self.self_fields { return Ok(()); }
+            return Err(Diagnostic::new("W0100", at.clone(), format!("`{name}` is the lifetime of what the field `{field}` of the record being declared owns on the heap: it is written only in the type of another field of that record (`words: Vec<&'self.{field} str>`)")));
+        }
+        if name == "'self" { return Err(Diagnostic::new("W0100", at.clone(), "`'self` alone names nothing: `'self.field` is the lifetime of what a sibling field owns on the heap, written in a record field's type (`words: Vec<&'self.text str>`)")); }
         Err(Diagnostic::new("W0100", at.clone(), format!("use of undeclared lifetime name `{name}`: declare it first among the function's, the impl's or the type's parameters (`<{name}>`)")))
     }
     /// `type Any`: the names the language reads in a bound are not declared.
@@ -1265,6 +1294,11 @@ impl Parser {
             let at = self.token().span.clone();
             let (lifetimes, generics) = self.generics()?;
             if !lifetimes.is_empty() { return Err(Diagnostic::new("W0100", at, "a trait takes no lifetime parameters: its methods declare their own (`fn find<'m>(self: &'m Self) -> &'m Self.Item`)")); }
+            // `trait StableDeref`: a marker, with no methods (Rust's `trait StableDeref {}`).
+            if matches!(self.token().kind, Kind::Newline) {
+                self.take();
+                return Ok(Declaration::Trait { name, generics, outputs: Vec::new(), methods: Vec::new(), span });
+            }
             self.open_block()?;
             let mut methods = Vec::new();
             let mut outputs = Vec::new();
@@ -1330,6 +1364,11 @@ impl Parser {
                 head_end = self.cursor;
                 (Some(name), arguments, target)
             } else { (None, Vec::new(), first) };
+            // `impl StableDeref for String`: a marker trait's impl, with nothing in it.
+            if implements.is_some() && matches!(self.token().kind, Kind::Newline) {
+                self.take();
+                return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs: Vec::new(), methods: Vec::new(), span });
+            }
             self.open_block()?;
             self.self_is(head_at..head_end);
             let mut methods = Vec::new();
@@ -1513,7 +1552,11 @@ impl Parser {
                     conditions.push(condition);
                     continue;
                 } else {
-                    fields.push(self.typed_name()?);
+                    // A field's type may name `'self.field`, a sibling's heap contents (§8).
+                    self.self_fields = true;
+                    let field = self.typed_name();
+                    self.self_fields = false;
+                    fields.push(field?);
                 }
                 self.expect(Kind::Newline)?;
             }

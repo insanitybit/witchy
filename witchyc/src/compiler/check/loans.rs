@@ -81,7 +81,10 @@ impl Checker<'_> {
         // What a parameter's referent borrows (`THROUGH`, always a shared loan) is the caller's,
         // beyond the referent: changing the referent, or lending it, never reaches it.
         if (pa.first() == Some(&THROUGH)) != (pb.first() == Some(&THROUGH)) { return false; }
-        la == lb && (pa.starts_with(pb) || pb.starts_with(pa) || pa.first() == Some(&VIEW_ITSELF) || pb.first() == Some(&VIEW_ITSELF))
+        // A loan on a local's heap contents (`x.deref()`, standing.rs) reaches what any part of
+        // the local reaches.
+        la == lb && (pa.starts_with(pb) || pb.starts_with(pa) || pa.first() == Some(&VIEW_ITSELF) || pb.first() == Some(&VIEW_ITSELF)
+            || pa.first() == Some(&standing::DEREF) || pb.first() == Some(&standing::DEREF))
     }
     /// What borrowing `place` lends: the field path through an owned local, or through a
     /// parameter that is a reference, when there is one (`&p.left` beside `&mut p.right`),
