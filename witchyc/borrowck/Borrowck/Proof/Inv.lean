@@ -20,12 +20,61 @@ set_option linter.unusedVariables false
 namespace Borrowck.Proof
 open Sem
 
-/-! Values of pointee type: numbers, `PointsTo` tokens, or records and sums of numbers. -/
+/-! Values of pointee type: numbers, `PointsTo` tokens, or records and sums whose fields are
+numbers or references. Only the shape: the references are typed by the target's owner. -/
+
+/-- A field value of a pointee: a number, or a reference for a reference field. -/
+def PtLV : Leaf → LV → Prop
+  | .base _, v => ∃ n, v = .int n
+  | .ref .., v => ∃ a l, v = .ref a l
 
 def PtVal (adts : List AdtDecl) : Pointee → Val → Prop
   | .base b, v => if b = .pt then ∃ t, v = .lf (.tok t) else ∃ n, v = .lf (.int n)
   | .adt a _, v => ∃ tag fs d vr, adts[a]? = some d ∧ d.variants[tag]? = some vr ∧
-      v = .con tag fs ∧ fs.length = vr.fields.length ∧ ∀ lv ∈ fs, ∃ n, lv = .int n
+      v = .con tag fs ∧ fs.length = vr.fields.length ∧
+      ∀ i (h1 : i < vr.fields.length) (h2 : i < fs.length), PtLV vr.fields[i] fs[i]
+
+theorem PtLV.cases {f : Leaf} {v : LV} (h : PtLV f v) : (∃ n, v = .int n) ∨ ∃ a l, v = .ref a l := by
+  cases f with
+  | base b => exact Or.inl h
+  | ref k l p => exact Or.inr h
+
+theorem PtVal_mem {adts : List AdtDecl} {a : Nat} {as : List Lt} {v : Val} (h : PtVal adts (.adt a as) v) :
+    ∃ tag fs, v = .con tag fs ∧ ∀ lv ∈ fs, (∃ n, lv = .int n) ∨ ∃ a l, lv = .ref a l := by
+  obtain ⟨tag, fs, d, vr, -, -, rfl, h4, h5⟩ := h
+  refine ⟨tag, fs, rfl, fun lv hlv => ?_⟩
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hlv
+  exact (h5 i (h4 ▸ hi) hi).cases
+
+theorem mem_adtFields {adts : List AdtDecl} {a : Nat} {d : AdtDecl} {vr : Variant} {f : Leaf}
+    (hd : adts[a]? = some d) (hvr : vr ∈ d.variants) (hf : f ∈ vr.fields) : f ∈ adtFields adts a := by
+  simp only [adtFields, hd]
+  generalize d.variants = vs at hvr
+  induction vs with
+  | nil => cases hvr
+  | cons v vs ih =>
+    rcases List.mem_cons.mp hvr with rfl | h
+    · exact List.mem_append_left _ hf
+    · exact List.mem_append_right _ (ih h)
+
+/-- A pointee value of a type holding no reference: its fields are numbers. -/
+theorem PtVal_flat {adts : List AdtDecl} {a : Nat} {as : List Lt} {v : Val} (h : PtVal adts (.adt a as) v)
+    (hnr : (Pointee.adt a as).toTy.hasRef adts = false) :
+    ∃ tag fs, v = .con tag fs ∧ ∀ lv ∈ fs, ∃ n, lv = .int n := by
+  obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
+  refine ⟨tag, fs, rfl, fun lv hlv => ?_⟩
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hlv
+  have hp := h5 i (h4 ▸ hi) hi
+  cases hg : vr.fields[i]'(h4 ▸ hi) with
+  | base b => rw [hg] at hp; exact hp
+  | ref k l p =>
+    have := mem_adtFields h1 (List.mem_of_getElem? h2) (hg ▸ List.getElem_mem (h4 ▸ hi))
+    simp only [Pointee.toTy, Ty.hasRef, List.any_eq_false] at hnr
+    exact absurd rfl (hnr _ this)
+
+theorem PtVal_erase {adts : List AdtDecl} {p q : Pointee} {v : Val} (he : q.erase = p.erase)
+    (h : PtVal adts p v) : PtVal adts q v := by
+  cases p <;> cases q <;> simp_all [Pointee.erase] <;> (obtain ⟨rfl, -⟩ := he; exact h)
 
 theorem PtVal_base {adts : List AdtDecl} {b : Base} {v : Val} :
     PtVal adts (.base b) v ↔ (b = .pt ∧ ∃ t, v = .lf (.tok t)) ∨ (b ≠ .pt ∧ ∃ n, v = .lf (.int n)) := by
@@ -123,9 +172,10 @@ def ElOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (W : Loan → Prop) (d :
 def ChainOK (env : Env) (fr : Frame) (ext : Ext) (m : Mem) (W : Loan → Prop) (l : Nat) : Prop :=
   ∀ d ∈ chainOf m l, ElOK env fr ext m W d
 
-/-- `a` with pointee `pt` is the place `a'` with pointee `pt'`, or a field of it. -/
+/-- `a` with pointee `pt` is the place `a'` with pointee `pt'` (up to lifetimes: a site's
+pointee is in its root's lifetimes, a reference's in its holder's), or a field of it. -/
 def SubAt (adts : List AdtDecl) (a' : Addr) (pt' : Pointee) (a : Addr) (pt : Pointee) : Prop :=
-  (a = a' ∧ pt = pt') ∨ (a'.fld = none ∧ ∃ j f, a = { a' with fld := some j } ∧
+  (a = a' ∧ pt.erase = pt'.erase) ∨ (a'.fld = none ∧ ∃ j f, a = { a' with fld := some j } ∧
     pt'.toTy.field adts j = some f ∧ (Ty.leaf f).toPointee = some pt)
 
 /-- The loans of the references in a value. -/

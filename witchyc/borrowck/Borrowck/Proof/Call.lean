@@ -203,7 +203,7 @@ theorem allLa_lt {stk L st m} (hI : Inv env ext stk L st fr m) : ∀ b ∈ allLa
 
 theorem ret_post {stk L st m} {o : Operand} (hI : Inv env ext stk L st fr m)
     (hsig : ∀ lt ∈ env.fn.sig.result.lts, ltOK env.fn.sig.nlts lt = true)
-    (hok : opOK env.N o = true) (hu : ∀ y ∈ o.uses, y ∈ L)
+    (hok : opOK env.adts env.locals env.N o = true) (hu : ∀ y ∈ o.uses, y ∈ L)
     (hret : checkReturn env st o = .ok ()) :
     Safe (Sem.evalOperand fr m o) fun r => RetPost env ext stk fr r.1 r.2 := by
   obtain ⟨av, st1, pairs, he, ht, hall⟩ := checkReturn_ok hret

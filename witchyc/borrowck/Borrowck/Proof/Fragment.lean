@@ -5,11 +5,11 @@ The fragment of the core the soundness proof covers, as a computable check.
 
 * Types: numbers, addresses, permission tokens, references and records or sums. A
   reference points at a number, at a `PointsTo` token, or at a record or sum whose fields
-  are all numbers and that takes no lifetime arguments, so no reference is ever reached
-  through another one.
+  are numbers or references.
   A record or sum field is a leaf of these kinds. Every lifetime variable a type mentions
   is one of its declaration's slots or parameters.
-* Statements: all of them. A borrow names a place of a local or a place behind a
+* Statements: all of them, except that no place behind a reference whose type holds a
+  reference is copied or written (`flatOK`). A borrow names a place of a local or a place behind a
   reference a local holds (a reborrow). Calls reach functions with bodies, functions known only by
   their signature, and every token operation.
 * Functions: the signature's types are of these kinds, and the parameters are the first
@@ -24,18 +24,18 @@ def ltOK (ns : Nat) : Lt → Bool
   | .v i => decide (i < ns)
   | .static => true
 
-/-- A pointee: a number, a `PointsTo` token, or a record or sum of numbers with no lifetime
-arguments. -/
+/-- A pointee: a number, a `PointsTo` token, or a record or sum whose fields are numbers or
+references. -/
 def ptOK (adts : List AdtDecl) : Pointee → Bool
   | .base b => b == .int || b == .pt
-  | .adt a as => as.isEmpty &&
+  | .adt a _ =>
       match adts[a]? with
-      | some d => d.variants.all fun v => v.fields.all (· == .base .int)
+      | some d => d.variants.all fun v => v.fields.all fun f => f == .base .int || f.isRef
       | none => false
 
 def leafOK (adts : List AdtDecl) (ns : Nat) : Leaf → Bool
   | .base _ => true
-  | .ref _ l p => ltOK ns l && ptOK adts p
+  | .ref _ l p => ltOK ns l && p.lts.all (ltOK ns) && ptOK adts p
 
 def adtOK (adts : List AdtDecl) (a : Nat) : Bool :=
   match adts[a]? with
@@ -46,33 +46,46 @@ def tyOK (adts : List AdtDecl) (ns : Nat) : Ty → Bool
   | .leaf t => leafOK adts ns t
   | .adt a as => as.all (ltOK ns) && adtOK adts a
 
-def opOK (N : Nat) : Operand → Bool
-  | .copy p => decide (p.root < N)
+/-- A type holds a reference. -/
+def _root_.Borrowck.Ty.hasRef (adts : List AdtDecl) : Ty → Bool
+  | .leaf t => t.isRef
+  | .adt a _ => (adtFields adts a).any Leaf.isRef
+
+/-- A place behind a reference holds no reference: what lies behind a reference is typed only
+by its owner, so no reference is read or written through another one. -/
+def flatOK (adts : List AdtDecl) (locals : List Local) (p : Place) : Bool :=
+  !p.deref ||
+    match placeInfo adts locals p with
+    | some pi => !pi.ty.hasRef adts
+    | none => false
+
+def opOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Operand → Bool
+  | .copy p => decide (p.root < N) && flatOK adts locals p
   | .move x => decide (x < N)
   | .const _ => true
 
-def rvOK (N : Nat) : Rv → Bool
-  | .use o => opOK N o
+def rvOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Rv → Bool
+  | .use o => opOK adts locals N o
   | .borrow _ _ p => decide (p.root < N)
-  | .con _ os => os.all (opOK N)
-  | .call _ os => os.all (opOK N)
+  | .con _ os => os.all (opOK adts locals N)
+  | .call _ os => os.all (opOK adts locals N)
 
 mutual
-def stmtOK (N : Nat) : Stmt → Bool
+def stmtOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Stmt → Bool
   | .skip => true
-  | .seq a b => stmtOK N a && stmtOK N b
-  | .assign x rv => decide (x < N) && rvOK N rv
-  | .write p o => decide (p.root < N) && opOK N o
-  | .ite c a b => opOK N c && stmtOK N a && stmtOK N b
-  | .mtch x arms => decide (x < N) && armsOK N arms
-  | .loop b => stmtOK N b
+  | .seq a b => stmtOK adts locals N a && stmtOK adts locals N b
+  | .assign x rv => decide (x < N) && rvOK adts locals N rv
+  | .write p o => decide (p.root < N) && flatOK adts locals p && opOK adts locals N o
+  | .ite c a b => opOK adts locals N c && stmtOK adts locals N a && stmtOK adts locals N b
+  | .mtch x arms => decide (x < N) && armsOK adts locals N arms
+  | .loop b => stmtOK adts locals N b
   | .brk => true
   | .cont => true
-  | .ret o => opOK N o
+  | .ret o => opOK adts locals N o
   | .kill x => decide (x < N)
-def armsOK (N : Nat) : Arms → Bool
+def armsOK (adts : List AdtDecl) (locals : List Local) (N : Nat) : Arms → Bool
   | .nil => true
-  | .cons bs s r => bs.all (fun b => decide (b < N)) && stmtOK N s && armsOK N r
+  | .cons bs s r => bs.all (fun b => decide (b < N)) && stmtOK adts locals N s && armsOK adts locals N r
 end
 
 /-- The signature's types are in the fragment. -/
@@ -93,7 +106,7 @@ def fnInFragment (adts : List AdtDecl) (f : FnDecl) : Bool :=
   match f.body with
   | none => true
   | some body =>
-    stmtOK f.locals.length body &&
+    stmtOK adts f.locals f.locals.length body &&
     f.locals.all (fun l => tyOK adts l.nslots l.ty) &&
     decide ((collectSites body).map (·.1)).Nodup &&
     paramsOK f

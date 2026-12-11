@@ -173,10 +173,10 @@ running frame and one for each suspended frame:
   spared (`KChain`). The end of `Access.lean` proves that an access the checker allows
   spares every chain its loan sets cover: by the owner (`spare_owner`, `spare_holder`), and
   through a reference, where the element it would end is pinned by a reborrow site whose
-  holder the access conflicts with (`spare_deref`). The owner's read of the reference
-  itself spares every chain, whatever the live sets (`keep_holder_self`): a borrow site's
-  place has a pointee type, whose fields are numbers, so no loan lies on a cell that holds
-  a reference (`site_not_holder`).
+  holder the access conflicts with (`spare_deref`). The holder's read of the reference
+  itself spares every chain of the live holders and of the holder itself
+  (`keep_holder_read`): only loans on places of locals can end there, and the access
+  check, with the holder's own check (`holderReadOK`), clears those.
 - A reborrow (`BorrowDeref.lean`) takes its loan as a child of the holder's loan `l0`. The
   access through `l0` ends every valid loan that conflicts with the new one off `l0`'s
   chain (`revoke_conf`), so the loan table stays a forest (`MemOK.newLoan_child`). The new
@@ -238,14 +238,16 @@ A return hands back a value whose references are witnessed only by such symbolic
 
 - **Types.** Numbers, addresses, permission tokens, references, and records or sums of
   these. A reference points at a number, at a `PointsTo` token, or at a record or sum
-  without lifetime arguments whose fields are numbers, so no reference is reached through
-  another. A `&pt` or `&mut pt` can be formed, but copying a token out or writing one
-  through a reference is refused by the checker (`isCopy`, `hasTok`), so a write or a
-  copy through a reference still moves only numbers. Records may have
-  several lifetime parameters.
+  whose fields are numbers or references, with any lifetime arguments. A `&pt` or
+  `&mut pt` can be formed, but copying a token out or writing one through a reference is
+  refused by the checker (`isCopy`, `hasTok`). Records may have several lifetime
+  parameters.
 - **Statements.** All of them: assignment of an operand, a borrow, a constructor or a
   call; field writes; writes through a reference; `if`; `match`; `loop`; `break`;
-  `continue`; `return`; `end`.
+  `continue`; `return`; `end`. A place behind a reference whose type holds a reference is
+  neither copied nor written (`flatOK`): what lies behind a reference is typed only by its
+  owner, so a copy or a write through a reference moves only numbers. Borrowing such a
+  place, or a record holding references through a reference, is covered.
 - **Calls** reach functions with bodies (recursion included), functions known only by
   their signature, and every token operation: `alloc`, `free`, `into_parts`,
   `from_parts`, `release`, `split`, `join`, `cell`, `unsplit`, `borrow`, `borrow_mut`,
@@ -268,12 +270,14 @@ written through, and `init` and `take` through a `&mut pt`.
 
 **Not covered yet:**
 
-- **References to references.** A pointee with lifetime arguments is outside the
-  fragment, so no lifetime is in an invariant position. The proof of instantiation handles
-  invariant positions (the base set is then the set of the place passed `&mut`), but no run
-  in the fragment uses that case.
+- **Reading or writing a reference through a reference.** `copy (. (* r) f)` with `f` a
+  reference, and `(<- (. (* r) f) ...)`, are outside the fragment (`flatOK`). Covering
+  them needs the targets of a holder's references typed deeply under the holder's sets,
+  and, for writes, the holder's pointee sets kept included in the target owner's.
 
-52 of the corpus's 62 function bodies are in the fragment; the ten left take references to references.
+58 of the corpus's 63 function bodies are in the fragment; the five left read or write a
+reference through a reference (`put`, `put_other` and `join_two` in `invariance.core`,
+`reach_self` and `reach_self_shared` in `self-borrow.core`).
 
 ## Corpus
 
@@ -383,6 +387,14 @@ field writes and calls), and no program was found that the subset rule accepted 
 rule refuses. The proof of references to references needs the equality: a `&mut` stored
 through another one keeps the set the place records, and later writes through it are
 checked against that set.
+
+Another has none either: a reborrow `&*s.f` reads `s.f`, and the access check covers only
+the locals live afterwards, while the proof needs the read to spare the chains `s` itself
+holds. A reborrow now also checks `s`'s own loans on places of locals against a read of
+`s.f` (`holderReadOK`). No program was found that this refuses: such a loan, on `s` or
+`s.f`, would have to be stored into `s` past the write check. Loans behind the reference
+are not checked, so `reborrow_own` (`self-borrow.core`), which stores a reborrow through
+`s.f` in `s.h` and reborrows through `s.f` again, stays accepted.
 
 ## Build and run
 

@@ -247,6 +247,16 @@ def loanOK (env : Env) (p : Place) (ak : Acc) : Loan → Bool
 def holderOK (env : Env) (st : AState) (p : Place) (ak : Acc) (h : Nat) : Bool :=
   (getH st h).slots.all fun s => s.all (loanOK env p ak)
 
+/-- Reading the reference a deref place goes through conflicts with no loan on a place of a
+local (not behind a reference) that the reference's own holder holds. The access check covers
+the holders live afterwards; this covers the holder itself. -/
+def holderReadOK (env : Env) (st : AState) (p : Place) : Bool :=
+  (getH st p.root).slots.all fun s => s.all fun
+    | .site n => match env.site n with
+      | some si => si.place.deref || !conflicts { root := p.root, pf := p.pf } .read si.place si.kind
+      | none => true
+    | .sym _ => true
+
 def accessOK (env : Env) (st : AState) (live : List Nat) (p : Place) (ak : Acc) : Bool :=
   live.all (holderOK env st p ak)
 
@@ -510,6 +520,9 @@ def checkAssign (env : Env) (st : AState) (live : List Nat) (x : Nat) (rv : Rv) 
     if pi.derefKind == some .shr && k == .mut then
       throw s!"cannot borrow `{showPlace env p}` as mutable, as it is behind a `&` reference"
     checkAccess env st (lerase live x) p (if k == .mut then .write else .read)
+    if p.deref && !holderReadOK env st p then
+      throw s!"cannot borrow `{showPlace env p}`: `{env.name p.root}` holds a mutable loan on the \
+        place of the reference the borrow goes through"
     if !(pt.lts.all fun l => ((getH st p.root).set l).all (loanOK env p (if k == .mut then .write else .read))) then
       throw s!"cannot borrow `{showPlace env p}`: the value there borrows a loan on that place \
         itself, which the new reference would reach"

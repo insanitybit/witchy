@@ -5577,3 +5577,30 @@ fragment without references to references (52 of the corpus's 62 bodies); it bui
   live local, the holder's pointee sets included in the local's (equal at the local's
   invariant slots), across frames through the callers' meanings of symbolic loans. The
   join rule, the field-write rule and the call rule are exactly what keeps that equality.
+
+## Records holding references behind references in the loan checker's proof (2026-12-11)
+
+The loan checker's proof (`witchyc/borrowck`) now covers references to records and sums
+whose fields are references, with any lifetime arguments: borrowing such a place, reborrowing
+through a reference to it, and copying or writing its number fields through the reference.
+58 of the corpus's 63 bodies are in the fragment, up from 52 of 62. It builds with no `sorry`
+and only Lean's three standard axioms.
+
+- **Contents behind a reference are typed by their owner only.** A target's value is
+  described by its shape (`PtVal`: numbers where the fields are numbers, references where
+  they are references), and a holder's witness compares pointees up to lifetimes
+  (`SubAt`, `TopLoc`): a site's pointee is in its root's lifetimes, a reference's in its
+  holder's. So the fragment still keeps out a copy or a write, through a reference, of a
+  place whose type holds a reference (`flatOK`). Those need the deep typing and the
+  inclusion of a holder's pointee sets in the owner's from the plan of the previous entry;
+  the five corpus bodies left out (`put`, `put_other`, `join_two`, `reach_self`,
+  `reach_self_shared`) are exactly those.
+- **A reborrow checks its holder's own loans.** `&*s.f` reads `s.f`. The access check covers
+  the locals live afterwards; the proof needs the read to spare `s`'s own chains as well,
+  which before followed from no loan ever lying on a cell that holds a reference. A
+  reborrow now also refuses when a loan in `s`'s own sets on a place of a local (not behind
+  a reference) conflicts with a read of `s.f`. No program was found that it refuses: such
+  a loan would have to be stored into `s` past the write check, which counts the stored
+  value's holders as live. Loans behind the reference are left out of the check, so a
+  record that stores a reborrow through one of its fields and reborrows through that field
+  again stays accepted (`reborrow_own`).

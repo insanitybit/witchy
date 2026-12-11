@@ -119,7 +119,7 @@ theorem ValOK_ne_uninit {m S t v} (h : ValOK env fr ext m S t v) : v ≠ .uninit
   | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
 
 theorem ValOK_of_PtVal {m S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt = true)
-    (hn : pt ≠ .base .pt) (h : PtVal env.adts pt v) : ValOK env fr ext m S pt.toTy v := by
+    (hn : pt ≠ .base .pt) (hnr : pt.toTy.hasRef env.adts = false) (h : PtVal env.adts pt v) : ValOK env fr ext m S pt.toTy v := by
   cases pt with
   | base b =>
     simp only [ptOK, Bool.or_eq_true, beq_iff_eq] at hok
@@ -129,13 +129,20 @@ theorem ValOK_of_PtVal {m S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt = 
   | adt a as =>
     obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
     refine ⟨tag, fs, d, vr, h1, h2, rfl, h4, fun i hi1 hi2 => ?_⟩
-    simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff, h1, List.all_eq_true] at hok
-    have hfi : vr.fields[i] = .base .int := by
-      have := hok.2 vr (List.mem_of_getElem? h2) _ (List.getElem_mem hi1)
-      simpa using this
-    rw [hfi]
-    obtain ⟨n, hn⟩ := h5 _ (List.getElem_mem hi2)
-    exact ⟨n, hn⟩
+    simp only [ptOK, h1, List.all_eq_true] at hok
+    have hfi := hok vr (List.mem_of_getElem? h2) _ (List.getElem_mem hi1)
+    have hp := h5 i hi1 hi2
+    cases hg : vr.fields[i] with
+    | base b =>
+      rw [hg] at hfi hp
+      simp only [Bool.or_eq_true, beq_iff_eq, Leaf.base.injEq, Leaf.isRef] at hfi
+      rw [hfi.resolve_right (by simp)]
+      obtain ⟨n, hn⟩ := hp
+      exact ⟨n, hn⟩
+    | ref k l p =>
+      have := mem_adtFields h1 (List.mem_of_getElem? h2) (hg ▸ List.getElem_mem hi1)
+      simp only [Pointee.toTy, Ty.hasRef, List.any_eq_false] at hnr
+      exact absurd rfl (hnr _ this)
 
 /-- The local's cell. -/
 theorem local_alloc {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) :
@@ -354,27 +361,28 @@ theorem holder_cell {m : Mem} {x : Nat} {pf : Option Nat} {k l pt} {M S} {v : Va
 
 /-- Where a reference's target is: a place of this frame's local `z`. -/
 def TopLoc (env : Env) (fr : Frame) (a : Addr) (pt : Pointee) : Prop :=
-  ∃ z pi, z < env.N ∧ a = fr.addr z a.fld ∧ a.idx = 0 ∧
-    placeInfo env.adts env.locals { root := z, pf := a.fld } = some pi ∧ pi.ty.toPointee = some pt
+  ∃ z pi pt0, z < env.N ∧ a = fr.addr z a.fld ∧ a.idx = 0 ∧
+    placeInfo env.adts env.locals { root := z, pf := a.fld } = some pi ∧ pi.ty.toPointee = some pt0 ∧
+    pt0.erase = pt.erase
 
 theorem SiteWit.loc {n k a pt} (h : SiteWit env fr n k a pt) : TopLoc env fr a pt := by
   obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
   have hq := placeInfo_qf hpi hd
   have hplace : ({ root := si.place.root, pf := a.fld } : Place) = si.place := by
     rw [haddr]; exact (place_eq_local hd hq).symm
-  refine ⟨si.place.root, pi, hroot, by rw [haddr]; rfl, by rw [haddr]; rfl, by rw [hplace]; exact hpi, hpt⟩
+  refine ⟨si.place.root, pi, pt, hroot, by rw [haddr]; rfl, by rw [haddr]; rfl, by rw [hplace]; exact hpi, hpt, rfl⟩
 
 theorem TopLoc.target {m : Mem} (hm : MemOK env fr m) {a pt l r} (h : TopLoc env fr a pt)
     (hl : m.loans l = some r) (hact : r.active = true) (hroot : r.parent = none) (hadr : r.addr = a) :
     ∃ w, cellAt m a = some w ∧ PtVal env.adts pt w ∧ isLive m a.aid = true := by
-  obtain ⟨z, pi, hz, hza, hidx, hpi, hpt⟩ := h
+  obtain ⟨z, pi, pt0, hz, hza, hidx, hpi, hpt, hpe⟩ := h
   have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
   have hza' : r.addr.aid = fr.la[z] := by rw [hadr, hza, addr_aid hz']
   obtain ⟨pi', pt', w, -, hpi', hpt', -, hw, hpw⟩ := hm.targets l r hl hact hroot z hz' hza'
   rw [hadr] at hpi' hw
   rw [hpi] at hpi'; cases hpi'
   rw [hpt] at hpt'; cases hpt'
-  refine ⟨w, hw, hpw, ?_⟩
+  refine ⟨w, hw, PtVal_erase hpe.symm hpw, ?_⟩
   obtain ⟨v, hv⟩ := hm.la_alloc _ hz'
   rw [hza, addr_aid hz']; simp [isLive, hv]
 
@@ -398,16 +406,35 @@ theorem Ty.toPointee_toTy {t : Ty} {pt : Pointee} (h : t.toPointee = some pt) : 
 /-- A field of a place of a local whose pointee is `pt'`. -/
 theorem TopLoc.sub {a' a : Addr} {pt' pt : Pointee} (h : TopLoc env fr a' pt')
     (hs : SubAt env.adts a' pt' a pt) : TopLoc env fr a pt := by
-  rcases hs with ⟨rfl, rfl⟩ | ⟨hn, j, f, rfl, hf, hpt⟩
-  · exact h
-  obtain ⟨z, pi, hz, hza, hidx, hpi, hpt'⟩ := h
+  rcases hs with ⟨rfl, he⟩ | ⟨hn, j, f, rfl, hf, hpt⟩
+  · obtain ⟨z, pi, pt0, h1, h2, h3, h4, h5, h6⟩ := h
+    exact ⟨z, pi, pt0, h1, h2, h3, h4, h5, h6.trans he.symm⟩
+  obtain ⟨z, pi, pt0, hz, hza, hidx, hpi, hpt', hpe⟩ := h
   rw [hn] at hpi
   obtain ⟨loc, hloc, ⟨-, hty⟩ | ⟨i, g, hi, -⟩⟩ := placeInfo_local hpi
-  · refine ⟨z, { ty := .leaf f }, hz, ?_, hidx, ?_, hpt⟩
+  · -- the field of the erased pointee is the field of the place's pointee
+    have hf' : ∃ f', pt0.toTy.field env.adts j = some f' ∧ (Ty.leaf f').toPointee = some pt := by
+      cases pt' with
+      | base b => simp [Pointee.toTy, Ty.field] at hf
+      | adt c as =>
+        cases pt0 with
+        | base b => simp [Pointee.erase] at hpe
+        | adt c' as' =>
+          simp only [Pointee.erase, Pointee.adt.injEq] at hpe
+          obtain ⟨rfl, -⟩ := hpe
+          obtain ⟨d, vr, g, hd, hvr, hg, rfl⟩ := field_some hf
+          refine ⟨g.subst as', ?_, ?_⟩
+          · obtain ⟨nm, np, vs⟩ := d; simp only at hvr; subst hvr
+            simp [Pointee.toTy, Ty.field, fieldLeaf, recordFields, hd, hg]
+          · cases g with
+            | base b => simpa [Leaf.subst, Ty.toPointee] using hpt
+            | ref k l p => simp [Leaf.subst, Ty.toPointee] at hpt
+    obtain ⟨f', hf', hpt⟩ := hf'
+    refine ⟨z, { ty := .leaf f' }, pt, hz, ?_, hidx, ?_, hpt, rfl⟩
     · simp only [Frame.addr] at hza ⊢
       cases a'; simp_all
-    · have hlf : loc.ty.field env.adts j = some f := by
-        rw [← hty, ← Ty.toPointee_toTy hpt']; exact hf
+    · have hlf : loc.ty.field env.adts j = some f' := by
+        rw [← hty, ← Ty.toPointee_toTy hpt']; exact hf'
       simp [placeInfo, hloc, hlf]
   · cases hi
 
@@ -416,7 +443,9 @@ theorem TopLoc.within_target {m : Mem} (hm : MemOK env fr m) {a pt l r} (h : Top
     (hl : m.loans l = some r) (hact : r.active = true) (hroot : r.parent = none)
     (hwi : Within a r.addr) (hok : ptOK env.adts pt = true) :
     ∃ w, cellAt m a = some w ∧ PtVal env.adts pt w ∧ isLive m a.aid = true := by
-  obtain ⟨z, pi, hz, hza, hidx, hpi, hpt⟩ := h
+  obtain ⟨z, pi, pt0, hz, hza, hidx, hpi, hpt, hpe⟩ := h
+  suffices ∃ w, cellAt m a = some w ∧ PtVal env.adts pt0 w ∧ isLive m a.aid = true by
+    obtain ⟨w, h1, h2, h3⟩ := this; exact ⟨w, h1, PtVal_erase hpe.symm h2, h3⟩
   have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
   have hza' : r.addr.aid = fr.la[z] := by rw [← hwi.1, hza, addr_aid hz']
   obtain ⟨pi', pt', w, hidx', hpi', hpt', hok', hw, hpw⟩ := hm.targets l r hl hact hroot z hz' hza'
@@ -443,14 +472,19 @@ theorem TopLoc.within_target {m : Mem} (hm : MemOK env fr m) {a pt l r} (h : Top
   cases hi
   rw [hloc] at hloc'; cases hloc'
   rw [← hty, ← Ty.toPointee_toTy hpt'] at hfi
-  have hint := ptOK_field hok' hfi
+  rw [hty'] at hpt
+  have hint := ptOK_field_pt hok' hfi hpt
   subst hint
-  rw [hty'] at hpt; simp [Ty.toPointee] at hpt; subst hpt
+  have hfint : f = .base .int := by
+    cases f with
+    | base b => simp [Ty.toPointee] at hpt; rw [hpt]
+    | ref k l p => simp [Ty.toPointee] at hpt
+  subst hfint
   have hae : a = { r.addr with fld := some j } := haeq haid hix (by rw [hfa])
   cases pt' with
   | base b => simp [Pointee.toTy, Ty.field] at hfi
   | adt c as =>
-    obtain ⟨d, vr, g, hd, hvr, hg, -⟩ := field_some hfi
+    obtain ⟨d, vr, g, hd, hvr, hg, hgf⟩ := field_some hfi
     obtain ⟨tag, fs, d', vr', hd', hvr', hv, hlen, hall⟩ := hpw
     subst hv
     have hw' := cellAt_field_of_whole (j := j) hf hw
@@ -464,7 +498,14 @@ theorem TopLoc.within_target {m : Mem} (hm : MemOK env fr m) {a pt l r} (h : Top
     simp at hvr'; subst hvr'
     have hj : j < fs.length := by
       rw [hlen]; exact (List.getElem?_eq_some_iff.mp hg).1
-    obtain ⟨n, hn⟩ := hall fs[j] (List.getElem_mem hj)
+    have hgj := List.getElem?_eq_some_iff.mp hg
+    have hp := hall j hgj.1 hj
+    obtain ⟨g', hg'⟩ : ∃ k, g = .base k := by
+      cases g with
+      | base k => exact ⟨k, rfl⟩
+      | ref k l p => simp [Leaf.subst] at hgf
+    rw [hgj.2, hg'] at hp
+    obtain ⟨n, hn⟩ := hp
     refine ⟨.lf fs[j], ?_, ⟨n, by rw [hn]⟩, hlive⟩
     rw [hae, hw', List.getElem?_eq_getElem hj]; rfl
 
@@ -503,12 +544,12 @@ theorem topwit_loc {stk L st m} (hI : Inv env ext stk L st fr m) {W k a pt}
     exact Or.inr ⟨F, hF, hloc.sub hs', hn, hadts⟩
 
 theorem TopLoc.aid_mem {m : Mem} (hm : MemOK env fr m) {a pt} (h : TopLoc env fr a pt) : a.aid ∈ fr.la := by
-  obtain ⟨z, pi, hz, hza, -⟩ := h
+  obtain ⟨z, pi, -, hz, hza, -⟩ := h
   have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
   rw [hza, addr_aid hz']; exact List.getElem_mem hz'
 
 theorem TopLoc.live {m : Mem} (hm : MemOK env fr m) {a pt} (h : TopLoc env fr a pt) : isLive m a.aid = true := by
-  obtain ⟨z, pi, hz, hza, -⟩ := h
+  obtain ⟨z, pi, -, hz, hza, -⟩ := h
   have hz' : z < fr.la.length := by rw [hm.la_len]; exact hz
   obtain ⟨v, hv⟩ := hm.la_alloc z hz'
   rw [hza, addr_aid hz']; simp [isLive, hv]

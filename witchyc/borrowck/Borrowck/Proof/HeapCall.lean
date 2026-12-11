@@ -419,7 +419,7 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
 theorem assign_heapwrite_sound (henv : EnvOK env) {x : Nat} {b : Builtin} (hb : b = .init ∨ b = .take)
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
     (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.call (.builtin b) os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
@@ -589,7 +589,7 @@ theorem heapop_borrow {stk live st m vs avs cs} {b : Builtin} (hb : b = .borrow 
 theorem assign_heapborrow_sound (henv : EnvOK env) {x : Nat} {b : Builtin} (hb : b = .borrow ∨ b = .borrowMut)
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
     (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.call (.builtin b) os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by

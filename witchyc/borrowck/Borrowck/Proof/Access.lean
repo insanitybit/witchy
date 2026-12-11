@@ -573,7 +573,8 @@ theorem conflicts_nonderef {p q : Place} {ak : Acc} {kq : RK} (hp : p.deref = fa
 witness, when the checker sees no conflict with those members. -/
 theorem spare_owner {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc} {w : Bool}
     (hm : MemOK env fr m) (hpd : p.deref = false) (hp : p.root < env.N) (hw : ak = .read → w = false)
-    (hW : ∀ n, W (.site n) → loanOK env p ak (.site n) = true) {l : Nat}
+    (hW : ∀ n si, W (.site n) → env.site n = some si → si.place.deref = false →
+      loanOK env p ak (.site n) = true) {l : Nat}
     (hc : ∀ d ∈ chainOf m l, ∃ rd, m.loans d = some rd ∧ (CovW env fr ext W rd ∨ ¬ Pure m d)) :
     ∀ d ∈ chainOf m l, (revoke m none (fr.addr p.root p.pf) w).loans d = m.loans d := by
   apply spare_of_revokes
@@ -598,7 +599,7 @@ theorem spare_owner {m : Mem} {W : Loan → Prop} {p : Place} {ak : Acc} {w : Bo
       rw [haddr] at hov'
       obtain ⟨heq, hf⟩ := addr_overlap (by rw [hlen]; exact hroot) (by rw [hlen]; exact hp)
         hm.la_nodup hov'
-      have hlo := hW n hL
+      have hlo := hW n si hL hsi hd
       simp only [loanOK, hsi, Bool.not_eq_true'] at hlo
       rw [conflicts_nonderef hpd hd heq, ovlF_comm, hf] at hlo
       simp only [Bool.true_and, Bool.or_eq_false_iff, bne_eq_false_iff_eq, beq_eq_false_iff_ne] at hlo
@@ -704,7 +705,7 @@ theorem keep_owner' {m : Mem} {C : Nat → Prop} {p ak w} (hm : MemOK env fr m) 
     (hp : p.root < env.N) (hw : ak = .read → w = false)
     (hC : ∀ n, C n → loanOK env p ak (.site n) = true) :
     KeepFor env fr ext C m (revoke m none (fr.addr p.root p.pf) w) :=
-  ⟨fun W hW l hc => spare_owner hm hpd hp hw (fun n hn => hC n (hW n hn))
+  ⟨fun W hW l hc => spare_owner hm hpd hp hw (fun n _ hn _ _ => hC n (hW n hn))
       (fun d hd => let ⟨rd, h1, _, h3, _⟩ := hc d hd; ⟨rd, h1, h3⟩),
     fun _ _ _ h => RefAt_revoke.mp h, fun _ h => h.revoke⟩
 
@@ -721,6 +722,30 @@ theorem keep_holder {m : Mem} {st live p ak} (hm : MemOK env fr m) (hpd : p.dere
   ⟨fun W hW l hc => spare_holder hm hpd hp (fun n hn => accessOK_covd hacc (hW n hn))
       (fun d hd => let ⟨rd, h1, _, h3, _⟩ := hc d hd; ⟨rd, h1, h3⟩),
     fun _ _ _ h => RefAt_revoke.mp h, fun _ h => h.revoke⟩
+
+/-- The holder's read of the reference a deref place goes through, when the loans of `C` on
+places of locals do not conflict with that read. -/
+theorem keep_holder_read {m : Mem} {C : Nat → Prop} {p : Place} (hm : MemOK env fr m)
+    (hp : p.root < env.N)
+    (hC : ∀ n si, C n → env.site n = some si → si.place.deref = false →
+      loanOK env { root := p.root, pf := p.pf } .read (.site n) = true) :
+    KeepFor env fr ext C m (revoke m none (fr.addr p.root p.pf) false) :=
+  ⟨fun W hW l hc => spare_owner (p := { root := p.root, pf := p.pf }) hm rfl hp (fun _ => rfl)
+      (fun n si hn hsi hd => hC n si (hW n hn) hsi hd)
+      (fun d hd => let ⟨rd, h1, _, h3, _⟩ := hc d hd; ⟨rd, h1, h3⟩),
+    fun _ _ _ h => RefAt_revoke.mp h, fun _ h => h.revoke⟩
+
+/-- On places of locals, a read of a holder conflicts with no more than an access through it. -/
+theorem loanOK_holder {p : Place} {ak : Acc} {n : Nat} {si : SiteInfo} (hpd : p.deref = true)
+    (hsi : env.site n = some si) (hd : si.place.deref = false) (h : loanOK env p ak (.site n) = true) :
+    loanOK env { root := p.root, pf := p.pf } .read (.site n) = true := by
+  simp only [loanOK, hsi, Bool.not_eq_true'] at h ⊢
+  simp only [conflicts, hpd, hd] at h ⊢
+  by_cases hr : p.root = si.place.root
+  · simp only [hr, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ovl_eq_ovlF] at h ⊢
+    rw [ovlF_comm]
+    cases hk : si.kind <;> cases ak <;> simp_all
+  · simp [hr]
 
 /-- An access through the reference held at a place of a local. -/
 theorem keep_deref {m : Mem} {st live p ak w} (hm : MemOK env fr m) (hpd : p.deref = true)

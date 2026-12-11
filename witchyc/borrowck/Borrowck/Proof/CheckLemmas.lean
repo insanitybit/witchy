@@ -33,6 +33,7 @@ theorem checkAssign_borrow {st live x n k p st'} (h : checkAssign env st live x 
     (getH st p.root).init = .yes ∧ ∃ pi pt, placeInfo env.adts env.locals p = some pi ∧
       pi.ty.toPointee = some pt ∧ (pi.derefKind = some .shr → k = .shr) ∧
       accessOK env st (lerase live x) p (if k == .mut then .write else .read) = true ∧
+      (p.deref = true → holderReadOK env st p = true) ∧
       (pt.lts.all fun l => ((getH st p.root).set l).all
         (loanOK env p (if k == .mut then .write else .read))) = true ∧
       ∃ slots, buildSlots env (env.local x).name (env.local x).ty (env.local x).nslots
@@ -45,8 +46,9 @@ theorem checkAssign_borrow {st live x n k p st'} (h : checkAssign env st live x 
   split at h
   · rename_i pt hpt
     exsimp at h
-    obtain ⟨hshr, u', ha, hself, slots, hb, has⟩ := h
-    refine ⟨requireInit_ok hi, pi, pt, pinfo_ok hpi, hpt, fun hd => ?_, checkAccess_ok ha, by simpa using hself, slots, hb, has⟩
+    obtain ⟨hshr, u', ha, hown, hself, slots, hb, has⟩ := h
+    refine ⟨requireInit_ok hi, pi, pt, pinfo_ok hpi, hpt, fun hd => ?_, checkAccess_ok ha,
+      fun hd => by simpa [hd] using hown, by simpa using hself, slots, hb, has⟩
     cases k <;> simp_all
   · simp at h
 

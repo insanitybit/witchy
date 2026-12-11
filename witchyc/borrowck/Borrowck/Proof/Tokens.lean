@@ -344,18 +344,6 @@ theorem LVOK_copy_tok {m S} {l : Leaf} {lv : LV} (h : LVOK env fr ext m S l lv)
     · obtain ⟨n, rfl⟩ := h; rfl
     · obtain ⟨n, rfl⟩ := h; rfl
 
-theorem mem_adtFields {adts : List AdtDecl} {a : Nat} {d : AdtDecl} (hd : adts[a]? = some d)
-    {vr : Variant} (hv : vr ∈ d.variants) {f : Leaf} (hf : f ∈ vr.fields) : f ∈ adtFields adts a := by
-  simp only [adtFields, hd]
-  generalize d.variants = vs at hv
-  induction vs with
-  | nil => cases hv
-  | cons w ws ih =>
-    simp only [List.foldr_cons, List.mem_append]
-    rcases List.mem_cons.mp hv with rfl | hv
-    · exact Or.inl hf
-    · exact Or.inr (ih hv)
-
 /-- A value of a copyable type holds no token. -/
 theorem ValOK_copy_toks {m S} {t : Ty} {v : Val} (h : ValOK env fr ext m S t v)
     (hc : t.isCopy env.adts = true) : v.toks = [] := by
@@ -394,10 +382,10 @@ theorem PtVal_toks {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adt
     have hb : b ≠ .pt := fun e => hn (e ▸ rfl)
     simp only [PtVal, hb, ite_false] at h; obtain ⟨n, rfl⟩ := h; rfl
   | adt a as =>
-    obtain ⟨tag, fs, d, vr, -, -, rfl, -, h5⟩ := h
+    obtain ⟨tag, fs, rfl, h5⟩ := PtVal_mem h
     rw [toks_con, List.filterMap_eq_nil_iff]
     intro x hx
-    obtain ⟨n, rfl⟩ := h5 x hx; rfl
+    rcases h5 x hx with ⟨n, rfl⟩ | ⟨a, l, rfl⟩ <;> rfl
 
 end
 

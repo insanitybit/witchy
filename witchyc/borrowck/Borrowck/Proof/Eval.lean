@@ -311,11 +311,12 @@ theorem mutLoans_nil {m : Mem} {v : Val} (h : ∀ p ∈ v.loans, ¬ MutL m p) : 
   simp only [mutLoans, List.flatMap_cons, List.flatMap_nil, List.append_nil]
   exact List.filter_eq_nil_iff.mpr fun p hp hm => h p hp (isMutB_iff.mp hm)
 
-theorem PtVal_loans {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adts pt v) : v.loans = [] := by
+theorem PtVal_loans {adts : List AdtDecl} {pt : Pointee} {v : Val} (h : PtVal adts pt v)
+    (hnr : pt.toTy.hasRef adts = false) : v.loans = [] := by
   cases pt with
   | base b => rcases PtVal_base.mp h with ⟨-, n, rfl⟩ | ⟨-, n, rfl⟩ <;> rfl
   | adt a as =>
-    obtain ⟨tag, fs, d, vr, -, -, rfl, -, h5⟩ := h
+    obtain ⟨tag, fs, rfl, h5⟩ := PtVal_flat h hnr
     rw [loans_con, List.filterMap_eq_nil_iff]
     intro x hx
     obtain ⟨n, rfl⟩ := h5 x hx; rfl
@@ -358,7 +359,7 @@ theorem HeldIn.of_cells {E : Env} {F : Frame} {L st m m'} (h : ∀ a, cellAt m' 
   exact ⟨y, a, b, c, w, by rw [← h]; exact hw, hl⟩
 
 theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st fr m)
-    (hlive : ∀ y ∈ live, y ∈ L) (huses : ∀ y ∈ o.uses, y ∈ live) (hok : opOK env.N o = true)
+    (hlive : ∀ y ∈ live, y ∈ L) (huses : ∀ y ∈ o.uses, y ∈ live) (hok : opOK env.adts env.locals env.N o = true)
     (hc : Borrowck.evalOperand env st live o = .ok (av, st1)) :
     Safe (Sem.evalOperand fr m o) fun r => OpPost env ext stk fr st live m av st1 r.1 r.2 := by
   cases o with
@@ -553,7 +554,10 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
   | copy p =>
     obtain ⟨hinit, pi, hpi, hcopy, hacc, rfl, hst⟩ := evalOperand_copy hc
     subst st1
-    have hroot : p.root < env.N := by simpa [opOK] using hok
+    have hroot : p.root < env.N := by
+      simp only [opOK, Bool.and_eq_true, decide_eq_true_eq] at hok; exact hok.1
+    have hflat : flatOK env.adts env.locals p = true := by
+      simp only [opOK, Bool.and_eq_true] at hok; exact hok.2
     have hrl : p.root ∈ live := huses p.root (by simp [Operand.uses])
     have hm := hI.mem
     obtain ⟨v, hv, hvok⟩ := hI.held p.root hroot (hlive _ hrl) hinit
@@ -615,6 +619,8 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         · exact hb
         · simp only [Addr.overlap, Bool.and_eq_true] at hb ⊢
           exact ⟨hb.1, by simp [ovlF, hf]⟩
+      have hnr : pi.ty.hasRef env.adts = false := by
+        simpa [flatOK, hd, hpi] using hflat
       rcases hqf with ⟨hq, hpty⟩ | ⟨j, f, hq, hf, hpty⟩
       · simp only [refTarget, hq, res_bind_ok]
         have hk2' := keep_deref (ext := ext) (t := a) (w := false) hM1 hd hroot (by simp) hacc h0 hch0.valid (fun h => by cases h)
@@ -625,13 +631,13 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
           readCell_ok (by rw [cellAt_revoke]; exact hw) (PtVal_ne_uninit hpw)
         simp only [hread2, res_bind_ok]
         have hw1 : ValOK env fr ext (revoke M1 (some l0) a false) (AV.set { ty := pi.ty, env := (getH st p.root).slots }) pi.ty w := by
-          rw [hpty]; exact ValOK_of_PtVal hpok (ne_pt_of_copy (hpty ▸ hcopy)) hpw
+          rw [hpty]; exact ValOK_of_PtVal hpok (ne_pt_of_copy (hpty ▸ hcopy)) (hpty ▸ hnr) hpw
         refine ⟨hI1.access (fun x hx => hx) rfl rfl rfl (deact_revoke _ _ _ _) hk2' hz2 rfl, hw1, by simpa using hS,
           SameSlots.refl _, hk.trans hm.loans hk2', by rw [hM1def]; rfl,
           by rw [PtVal_toks hpw (ne_pt_of_copy (hpty ▸ hcopy))]; exact TokMove.congr (by rw [hM1def]; rfl),
           Unpinned.nil (mutLoans_nil (ValOK_copy_shr hw1 hcopy)),
           OpMore.none (by rw [hM1def]; exact (deact_revoke _ _ _ _).trans (deact_revoke _ _ _ _))
-            (by simp [PtVal_loans hpw]) (fun _ h => h.of_cells fun _ => by rw [hM1def]; rfl)
+            (by simp [PtVal_loans hpw (hpty ▸ hnr)]) (fun _ h => h.of_cells fun _ => by rw [hM1def]; rfl)
             (fun _ _ _ h => h.of_cells fun _ => by rw [hM1def]; rfl)⟩
       · simp only [refTarget, hq]
         cases hfa : a.fld with
@@ -642,11 +648,17 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
             hpos (by rw [hadr]; simp [refTarget, hq, hfa])
           have hz2 := frozen_via (w := false) hI.las hM1 hroot h0 hch0.valid (fun h => by cases h)
             (htgt { a with fld := some j } (Or.inr ⟨j, hfa, rfl⟩)) hpos
-          -- the pointee is a record of numbers
+          -- the pointee is a record; the copied field holds no reference, so it is a number
           cases pt with
           | base b => simp [Pointee.toTy, Ty.field] at hf
           | adt a' as' =>
             obtain ⟨d, vr, g, hd', hvr, hg, hfg⟩ := field_some hf
+            have hgb : ∃ b, g = .base b := by
+              rw [hpty] at hnr
+              cases g with
+              | base b => exact ⟨b, rfl⟩
+              | ref k l q => subst hfg; simp [Ty.hasRef, Leaf.subst, Leaf.isRef] at hnr
+            obtain ⟨gb, rfl⟩ := hgb
             obtain ⟨tag, fs, d2, vr2, h1, h2, rfl, h4, h5⟩ := hpw
             rw [hd'] at h1; cases h1
             rw [hvr] at h2
@@ -662,7 +674,12 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
               simp only [readCell, cellAt_revoke, hct, hj, Option.map_none, res_bind_ok]
               exact Safe.stuck
             | some x =>
-              obtain ⟨n, rfl⟩ := h5 x (List.mem_of_getElem? hj)
+              obtain ⟨hj1, hxe⟩ := List.getElem?_eq_some_iff.mp hj
+              have hgj := List.getElem?_eq_some_iff.mp hg
+              have h5j := h5 j hgj.1 hj1
+              simp only [hgj.2] at h5j
+              obtain ⟨n, hn⟩ := h5j
+              obtain rfl : x = .int n := hxe.symm.trans hn
               have hread2 : readCell (revoke M1 (some l0) { a with fld := some j } false) { a with fld := some j } = .ok (.lf (.int n)) :=
                 readCell_ok (by rw [cellAt_revoke]; simp [hct, hj]) (by simp)
               simp only [hread2, res_bind_ok]
@@ -670,10 +687,10 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
                   (.lf (.int n)) := by
                 rw [hpty]
                 -- the field is a number
-                simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff, hd', List.all_eq_true] at hpok
-                have hgi : g = .base .int := by
-                  have := hpok.2 vr (by simp [hvr]) g (List.mem_of_getElem? hg)
-                  simpa using this
+                simp only [ptOK, hd', List.all_eq_true] at hpok
+                have hgi : gb = .int := by
+                  have := hpok vr (by simp [hvr]) _ (List.mem_of_getElem? hg)
+                  simpa [Leaf.isRef] using this
                 subst hgi
                 rw [hfg]
                 exact ⟨.int n, rfl, n, rfl⟩

@@ -92,10 +92,10 @@ theorem SPost.le {stk} {o1 o : Out} {after brk cnt r} (h : OutLE env o1 o) (hp :
 
 /-- A statement in the fragment whose borrow sites the environment knows. -/
 def Good (env : Env) (s : Stmt) : Prop :=
-  stmtOK env.N s = true ∧ ∀ p ∈ collectSites s, env.site p.1 = some p.2
+  stmtOK env.adts env.locals env.N s = true ∧ ∀ p ∈ collectSites s, env.site p.1 = some p.2
 
 def GoodA (env : Env) (a : Arms) : Prop :=
-  armsOK env.N a = true ∧ ∀ p ∈ collectSitesArms a, env.site p.1 = some p.2
+  armsOK env.adts env.locals env.N a = true ∧ ∀ p ∈ collectSitesArms a, env.site p.1 = some p.2
 
 theorem GoodA.get : ∀ {a : Arms}, GoodA env a →
     ∀ {i bs s}, a.get i = some (bs, s) → Good env s ∧ ∀ b ∈ bs, b < env.N
@@ -114,7 +114,7 @@ theorem GoodA.get : ∀ {a : Arms}, GoodA env a →
 
 /-- The arm a value of variant `i` runs. -/
 theorem checkArms_get {N variants args src after brk cnt} (hN : N = env.N) :
-    ∀ (a : Arms) {tag0 st o i bs body}, armsOK env.N a = true → StWF env st →
+    ∀ (a : Arms) {tag0 st o i bs body}, armsOK env.adts env.locals env.N a = true → StWF env st →
       checkArms env N variants args src a tag0 st after brk cnt = .ok o → a.get i = some (bs, body) →
       ∃ vr st2 o1, variants[tag0 + i]? = some vr ∧ bs.length = vr.fields.length ∧
         bindFields env vr.fields args src (liveBefore N body after brk cnt) st
@@ -161,7 +161,7 @@ theorem liveArms_get {N after brk cnt} :
       simp [liveArms_get hg y hy hyb]
 
 /-- The checker's loop iteration ends at a state the body's exits all flow back into. -/
-theorem checkLoop_cert {N body h after} (hN : N = env.N) (hs : stmtOK env.N body = true) :
+theorem checkLoop_cert {N body h after} (hN : N = env.N) (hs : stmtOK env.adts env.locals env.N body = true) :
     ∀ (k : Nat) {st o}, StWF env st → checkLoop env N body h after st k = .ok o →
       ∃ stK o', Weaker env st stK ∧ StWF env stK ∧ checkStmt env N body stK h after h = .ok o' ∧
         (∀ t, o'.fall = some t → Weaker env t stK) ∧ (∀ t, o'.cont = some t → Weaker env t stK) ∧

@@ -49,14 +49,14 @@ theorem assignLocal_wf {st live x slots st'} (hw : StWF env st)
   obtain ⟨-, -, rfl⟩ := assignLocal_ok h
   exact (hw.set hl).killThrough _ _
 
-theorem checkAssign_wf {st live x rv st'} (hw : StWF env st) (hrv : rvOK env.N rv = true)
+theorem checkAssign_wf {st live x rv st'} (hw : StWF env st) (hrv : rvOK env.adts env.locals env.N rv = true)
     (h : checkAssign env st live x rv = .ok st') : StWF env st' := by
   cases rv with
   | use o =>
     obtain ⟨av, st1, slots, he, hb, ha⟩ := checkAssign_use h
     exact assignLocal_wf (evalOperand_wf hw he) (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha
   | borrow n k p =>
-    obtain ⟨-, pi, pt, -, -, -, -, -, slots, hb, ha⟩ := checkAssign_borrow h
+    obtain ⟨-, pi, pt, -, -, -, -, -, -, slots, hb, ha⟩ := checkAssign_borrow h
     exact assignLocal_wf hw (by rw [buildSlots_len hb]; exact Nat.le_refl _) ha
   | con tag os =>
     obtain ⟨a, args, d, vr, -, -, -, -, avs, st1, slots, he, hb, ha⟩ := checkAssign_con h
@@ -102,12 +102,12 @@ theorem joinOpt_wf {live a b c} (h : joinOpt env live a b = .ok c) (ha : OptWF e
 
 theorem OutWF.empty : OutWF env {} := ⟨by simp [OptWF], by simp [OptWF], by simp [OptWF]⟩
 
-theorem stmtOK_seq {a b : Stmt} (h : stmtOK env.N (.seq a b) = true) :
-    stmtOK env.N a = true ∧ stmtOK env.N b = true := by
+theorem stmtOK_seq {a b : Stmt} (h : stmtOK env.adts env.locals env.N (.seq a b) = true) :
+    stmtOK env.adts env.locals env.N a = true ∧ stmtOK env.adts env.locals env.N b = true := by
   simpa [stmtOK] using h
 
 mutual
-theorem checkStmt_wf {n : Nat} : ∀ (s : Stmt) {st after brk cnt o}, stmtOK env.N s = true →
+theorem checkStmt_wf {n : Nat} : ∀ (s : Stmt) {st after brk cnt o}, stmtOK env.adts env.locals env.N s = true →
     StWF env st → checkStmt env n s st after brk cnt = .ok o → OutWF env o
   | .skip, st, after, brk, cnt, o, hs, hw, h => by
     rw [checkStmt] at h; simp only [ex_pure_ok] at h; subst h
@@ -183,7 +183,7 @@ theorem checkStmt_wf {n : Nat} : ∀ (s : Stmt) {st after brk cnt o}, stmtOK env
     exact ⟨fun t ht => by cases ht; exact (hw.set (by simp)).killThrough _ _, by simp [OptWF], by simp [OptWF]⟩
 termination_by s => (sizeOf s, 1, 0)
 theorem checkArms_wf {n : Nat} {variants args src} : ∀ (a : Arms) {tag st after brk cnt o},
-    armsOK env.N a = true → StWF env st →
+    armsOK env.adts env.locals env.N a = true → StWF env st →
     checkArms env n variants args src a tag st after brk cnt = .ok o → OutWF env o
   | .nil, tag, st, after, brk, cnt, o, hs, hw, h => by
     rw [checkArms] at h; simp only [ex_pure_ok] at h; subst h; exact OutWF.empty
@@ -199,7 +199,7 @@ theorem checkArms_wf {n : Nat} {variants args src} : ∀ (a : Arms) {tag st afte
       exact ⟨joinOpt_wf hf w1.1 w2.1, joinOpt_wf hbk w1.2.1 w2.2.1, joinOpt_wf hct w1.2.2 w2.2.2⟩
     · simp at h
 termination_by a => (sizeOf a, 1, 0)
-theorem checkLoop_wf {n : Nat} : ∀ (body : Stmt) {h after st o} (k : Nat), stmtOK env.N body = true →
+theorem checkLoop_wf {n : Nat} : ∀ (body : Stmt) {h after st o} (k : Nat), stmtOK env.adts env.locals env.N body = true →
     StWF env st → checkLoop env n body h after st k = .ok o → OutWF env o
   | body, h, after, st, o, 0, hs, hw, hc => by
     rw [checkLoop] at hc; simp at hc

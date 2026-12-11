@@ -309,16 +309,21 @@ theorem PtVal_of_ValOK {m S} {t : Ty} {pt : Pointee} {v : Val} (ht : t.toPointee
     simp [Ty.toPointee] at ht; subst ht
     obtain ⟨tag, fs, d, vr, h1, h2, h3, h4, h5⟩ := hv
     refine ⟨tag, fs, d, vr, h1, h2, h3, h4, ?_⟩
-    intro lv hlv
-    obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hlv
-    have hf := h5 i (h4 ▸ hi) hi
-    simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff, h1, List.all_eq_true] at hok
-    have hfi : vr.fields[i] = .base .int := by
-      have := hok.2 vr (List.mem_of_getElem? h2) _ (List.getElem_mem (h4 ▸ hi : i < vr.fields.length))
-      simpa using this
-    rw [hfi] at hf
-    obtain ⟨n, hn⟩ := hf
-    exact ⟨n, hn⟩
+    intro i hi1 hi2
+    have hf := h5 i hi1 hi2
+    simp only [ptOK, h1, List.all_eq_true] at hok
+    have hfi := hok vr (List.mem_of_getElem? h2) _ (List.getElem_mem hi1)
+    cases hg : vr.fields[i] with
+    | base b =>
+      rw [hg] at hfi hf
+      simp only [Bool.or_eq_true, beq_iff_eq, Leaf.base.injEq, Leaf.isRef] at hfi
+      simp only [hfi.resolve_right (by simp)] at hf
+      obtain ⟨n, hn⟩ := hf
+      exact ⟨n, hn⟩
+    | ref k l p =>
+      rw [hg] at hf
+      obtain ⟨a, l', r, hn, -⟩ := hf
+      exact ⟨a, l', hn⟩
 
 /-- The cell of a borrowable place of a local holding a well-typed value has the place's
 pointee type. -/

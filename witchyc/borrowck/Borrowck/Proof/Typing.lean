@@ -75,24 +75,58 @@ theorem field_some {adts : List AdtDecl} {a : Nat} {args : List Lt} {i : Nat} {f
     | [], h => simp [hd] at h
     | _ :: _ :: _, h => simp [hd] at h
 
-/-- A field of a pointee in the fragment is a number. -/
+/-- A field of a pointee in the fragment is a number or a reference. -/
 theorem ptOK_field {adts : List AdtDecl} {pt : Pointee} (hok : ptOK adts pt = true) {j : Nat} {f : Leaf}
-    (hf : pt.toTy.field adts j = some f) : f = .base .int := by
+    (hf : pt.toTy.field adts j = some f) : f = .base .int ∨ f.isRef = true := by
   cases pt with
   | base b => simp [Pointee.toTy, Ty.field] at hf
   | adt a as =>
     obtain ⟨d, vr, g, hd, hvr, hg, rfl⟩ := field_some hf
-    simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff, hd, List.all_eq_true] at hok
-    have := hok.2 vr (by simp [hvr]) g (List.mem_of_getElem? hg)
-    simp only [beq_iff_eq] at this
-    subst this; rfl
+    simp only [ptOK, hd, List.all_eq_true] at hok
+    have := hok vr (by simp [hvr]) g (List.mem_of_getElem? hg)
+    simp only [Bool.or_eq_true, beq_iff_eq] at this
+    rcases this with rfl | h
+    · exact Or.inl rfl
+    · right; cases g <;> simp_all [Leaf.isRef, Leaf.subst]
+
+/-- A borrowable field of a pointee in the fragment is a number. -/
+theorem ptOK_field_pt {adts : List AdtDecl} {pt q : Pointee} (hok : ptOK adts pt = true) {j : Nat} {f : Leaf}
+    (hf : pt.toTy.field adts j = some f) (hq : (Ty.leaf f).toPointee = some q) : q = .base .int := by
+  rcases ptOK_field hok hf with rfl | h
+  · simp [Ty.toPointee] at hq; exact hq.symm
+  · cases f <;> simp_all [Leaf.isRef, Ty.toPointee]
+
+theorem ptOK_of_erase {adts : List AdtDecl} {p q : Pointee} (he : q.erase = p.erase) :
+    ptOK adts q = ptOK adts p := by
+  cases p <;> cases q <;> simp_all [Pointee.erase, ptOK]
 
 theorem SubAt.ptOK {adts : List AdtDecl} {a' a : Addr} {pt' pt : Pointee} (h : SubAt adts a' pt' a pt)
     (hok : ptOK adts pt' = true) : ptOK adts pt = true := by
-  rcases h with ⟨-, rfl⟩ | ⟨-, j, f, -, hf, hpt⟩
-  · exact hok
-  · rw [ptOK_field hok hf] at hpt
-    simp [Ty.toPointee] at hpt; subst hpt; rfl
+  rcases h with ⟨-, he⟩ | ⟨-, j, f, -, hf, hpt⟩
+  · rw [ptOK_of_erase he]; exact hok
+  · rw [ptOK_field_pt hok hf hpt]; rfl
+
+theorem SubAt.erase {adts : List AdtDecl} {a' a : Addr} {pt' pt q : Pointee} (h : SubAt adts a' pt' a pt)
+    (he : q.erase = pt.erase) : SubAt adts a' pt' a q := by
+  rcases h with ⟨h1, h2⟩ | ⟨h1, j, f, h2, hf, hpt⟩
+  · exact Or.inl ⟨h1, he.trans h2⟩
+  · refine Or.inr ⟨h1, j, f, h2, hf, ?_⟩
+    rw [hpt]
+    cases f with
+    | ref k l p => simp [Ty.toPointee] at hpt
+    | base b =>
+      simp [Ty.toPointee] at hpt; subst hpt
+      cases q <;> simp_all [Pointee.erase]
+
+theorem TopWit.erase {W k a pt q} (h : TopWit env fr ext W k a pt) (he : q.erase = pt.erase) :
+    TopWit env fr ext W k a q := by
+  obtain ⟨L, k', a', pt', hL, hw, hk, hsub⟩ := h
+  exact ⟨L, k', a', pt', hL, hw, hk, hsub.erase he⟩
+
+theorem HeapTop.erase {m l a pt q} (h : HeapTop m l a pt) (he : q.erase = pt.erase) : HeapTop m l a q := by
+  obtain ⟨rfl, h2, h3⟩ := h
+  refine ⟨?_, h2, h3⟩
+  cases q <;> simp_all [Pointee.erase]
 
 theorem TopWit.ptOK {W k a pt} (h : TopWit env fr ext W k a pt) : ptOK env.adts pt = true := by
   obtain ⟨L, k', a', pt', hL, hw, hk, hsub⟩ := h
@@ -252,39 +286,6 @@ theorem KeepFor.refl {C m} : KeepFor env fr ext C m m :=
 
 /-! Pointees. -/
 
-theorem ptOK_erase {adts : List AdtDecl} {p q : Pointee} (h : ptOK adts p = true)
-    (he : q.erase = p.erase) : q = p := by
-  cases p with
-  | base b =>
-    cases q with
-    | base c => simp [Pointee.erase] at he; rw [he]
-    | adt a as => simp [Pointee.erase] at he
-  | adt a as =>
-    have has : as = [] := by
-      simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff] at h; exact h.1
-    subst has
-    cases q with
-    | base c => simp [Pointee.erase] at he
-    | adt b bs =>
-      simp only [Pointee.erase, List.map_nil, Pointee.adt.injEq, List.map_eq_nil_iff] at he
-      rw [he.1, he.2]
-
-theorem ptOK_subst {adts : List AdtDecl} {p : Pointee} {a1 a2 : List Lt}
-    (h : ptOK adts (p.subst a1) = true) : p.subst a2 = p.subst a1 := by
-  cases p with
-  | base b => rfl
-  | adt a as =>
-    simp only [Pointee.subst, ptOK, Bool.and_eq_true, List.isEmpty_iff, List.map_eq_nil_iff] at h
-    simp [Pointee.subst, h.1]
-
-theorem ptOK_lts {adts : List AdtDecl} {p : Pointee} (h : ptOK adts p = true) : p.lts = [] := by
-  cases p with
-  | base b => rfl
-  | adt a as =>
-    simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff] at h
-    simp [Pointee.lts, h.1]
-
-
 /-! Transfer of a value from one type to another equal up to lifetimes. -/
 
 def slotSet (slots : List LSet) : Lt → LSet
@@ -317,10 +318,8 @@ theorem LVOK_transfer {m S S'} (hS : ∀ L, L ∉ S .static) {td ts : Leaf}
       simp only [Leaf.erase, Leaf.ref.injEq, true_and] at he
       obtain ⟨rfl, he⟩ := he
       obtain ⟨a, ln, r, h1, h2, h3, h4, h5, h6, hw⟩ := hv
-      have hp : p' = p := ptOK_erase (TopOr.ptOK hw) he
-      subst hp
-      exact ⟨a, ln, r, h1, h2, h3, h4, h5, h6.mono (hmap _ l' p' l p' rfl rfl),
-        hw.imp_left (·.mono (hmap _ l' p' l p' rfl rfl))⟩
+      exact ⟨a, ln, r, h1, h2, h3, h4, h5, h6.mono (hmap _ l' p' l p rfl rfl),
+        (hw.imp (·.erase he) (·.erase he)).imp_left (·.mono (hmap _ l' p' l p rfl rfl))⟩
 
 theorem getD_mem_zip {α β} {l1 : List α} {l2 : List β} {j : Nat} {d1 : α} {d2 : β}
     (hl : l1.length = l2.length) (hj : j < l2.length) :

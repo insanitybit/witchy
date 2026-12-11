@@ -152,7 +152,7 @@ theorem StWF.setSlots {st : AState} (hw : StWF env st) {x : Nat} {h : Holder}
 /-- A field write. -/
 theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
     (hI : Inv env ext stk (lunion (lunion after [p.root]) o.uses) st fr m) (hp : p.root < env.N)
-    (hok : opOK env.N o = true) (hd : p.deref = false)
+    (hok : opOK env.adts env.locals env.N o = true) (hd : p.deref = false)
     (hc : checkWrite env st after p o = .ok st') :
     Safe (exec P (n + 1) fr m (.write p o)) fun r => r.2.2 = .normal ∧ Inv env ext stk after st' r.1 r.2.1 := by
   obtain ⟨hinit, pi, hpi, av, st1, cs, he, hcs, hinit1, hpf, hnt, hacc, hfw, rfl⟩ := checkWrite_field hc hd

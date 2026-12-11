@@ -42,3 +42,23 @@
     (let y (copy (. (* r) f)))
     (let z (copy (* y)))
     (return (copy z))))
+
+; A record whose field holds a reborrow through its other field. Reborrowing through that
+; other field reads it; the record's own loan lies behind the reference, not on the field,
+; so the read ends nothing the record holds. Accepted.
+(struct W3 (lt a) (f (&mut a int)) (h (&mut a int)))
+
+(fn reborrow_own (params) (result int)
+  (locals (a int) (b int) (ra (&mut l int)) (rb (&mut k int)) (s (W3 m)) (t (&mut p int))
+          (y (&mut u int)) (z int))
+  (body
+    (let a 1)
+    (let b 2)
+    (let ra (&mut a))
+    (let rb (&mut b))
+    (let s (con W3 (move ra) (move rb)))
+    (let t (&mut (* (. s f))))
+    (<- (. s h) (move t))
+    (let y (&mut (* (. s f))))
+    (let z (copy (* y)))
+    (return (copy z))))

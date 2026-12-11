@@ -90,7 +90,7 @@ theorem assign_call_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.
     (hsigs : ∀ fd ∈ P.fns, sigOK P.adts fd.sig = true) (hC : CallSound P n) {x : Nat} {i : Nat}
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
     (hc : checkAssign env st after x (.call (.fn i) os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.call (.fn i) os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
@@ -122,7 +122,7 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
     (hbA : builtinAdtsOK P.adts = true) {x : Nat} {b : Builtin} (hbok : tokOp b = true)
     {os : List Operand} {st'}
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
     (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.call (.builtin b) os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
@@ -390,8 +390,8 @@ theorem sound_write (henv : EnvOK env) {p : Place} {o' : Operand} (hg : Good env
     simp only at h2 h3; subst h2
     exact ⟨st', rfl, h3⟩
   cases hd : p.deref with
-  | true => exact Safe.mono (write_deref_sound hI hs.1 hs.2 hd hcw) hpost
-  | false => exact Safe.mono (write_field_sound henv hI hs.1 hs.2 hd hcw) hpost
+  | true => exact Safe.mono (write_deref_sound hI hs.1.1 hs.2 hs.1.2 hd hcw) hpost
+  | false => exact Safe.mono (write_field_sound henv hI hs.1.1 hs.2 hd hcw) hpost
 
 theorem sound_kill {x : Nat} (hg : Good env (.kill x))
     (hc : checkStmt env env.N (.kill x) st after brk cnt = .ok o)

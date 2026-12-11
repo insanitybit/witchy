@@ -1,3 +1,4 @@
 self_loan: refused: cannot assign to `x` because the value assigned to it borrows it
 reach_self: refused: cannot borrow `s`: the value there borrows a loan on that place itself, which the new reference would reach
 reach_self_shared: accepted
+reborrow_own: accepted

@@ -64,7 +64,7 @@ theorem unpinned_newLoan {stk live st m} (hm : MemOK env fr m) (hr : RefInv m) {
     rw [hsub p hp, hm.loans_fresh _ (Nat.le_refl _)] at h; cases h
 
 theorem assign_use_sound {P n after st st' m x o} (henv : EnvOK env)
-    (hI : Inv env ext stk (lunion (lerase after x) o.uses) st fr m) (hx : x < env.N) (hok : opOK env.N o = true)
+    (hI : Inv env ext stk (lunion (lerase after x) o.uses) st fr m) (hx : x < env.N) (hok : opOK env.adts env.locals env.N o = true)
     (hc : checkAssign env st after x (.use o) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.use o))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
@@ -86,7 +86,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
     (hc : checkAssign env st after x (.borrow site k p) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.borrow site k p))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
-  obtain ⟨hinit, pi, pt, hpi, hpt, -, hacc, -, slots, hb, ha⟩ := checkAssign_borrow hc
+  obtain ⟨hinit, pi, pt, hpi, hpt, -, hacc, -, -, slots, hb, ha⟩ := checkAssign_borrow hc
   simp only [hpd, Bool.false_eq_true, ite_false] at hb
   have hm := hI.mem
   have hq := placeInfo_qf hpi hpd
@@ -108,7 +108,7 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
         simp only [tyOK, leafOK, Bool.and_eq_true] at hty
         have he2 : pt.erase = pt'.erase := by
           obtain ⟨-, h2⟩ := he; simp at h2; exact h2.symm
-        rw [ptOK_erase hty.2 he2]; exact hty.2
+        rw [ptOK_of_erase he2]; exact hty.2
   have hlive : ∀ y ∈ lerase after x, y ∈ lunion (lerase after x) [p.root] := by
     intro y hy; simp at hy ⊢; exact Or.inl hy
   have hk := keep_owner (ext := ext) (w := k == .mut) hm hpd hp (by cases k <;> simp) hacc
@@ -186,7 +186,7 @@ theorem adtOK_field {adts : List AdtDecl} {a : Nat} {d : AdtDecl} {vr : Variant}
 
 theorem assign_con_sound {P n after st st' m x tag os} (henv : EnvOK env)
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
-    (hok : ∀ o ∈ os, opOK env.N o = true)
+    (hok : ∀ o ∈ os, opOK env.adts env.locals env.N o = true)
     (hc : checkAssign env st after x (.con tag os) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.con tag os))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by

@@ -9,75 +9,6 @@ open Sem
 
 variable {env : Env} {fr : Frame} {ext : Ext}
 
-/-- No borrow site of this frame witnesses a place overlapping a cell that holds a reference:
-a site's place has a pointee type, whose fields are numbers. -/
-theorem site_not_holder {p : Place} {k l pt} (hm : MemOK env fr m) (hp : p.root < env.N)
-    (hty : (p.pf = none ∧ (env.local p.root).ty = .leaf (.ref k l pt)) ∨
-      (∃ i, p.pf = some i ∧ (env.local p.root).ty.field env.adts i = some (.ref k l pt)))
-    {n k' a pt'} (hw : SiteWit env fr n k' a pt') (hov : a.overlap (fr.addr p.root p.pf) = true) : False := by
-  obtain ⟨si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, rfl⟩ := hw
-  have hlen := hm.la_len
-  obtain ⟨heq, hf⟩ := addr_overlap (by rw [hlen]; exact hroot) (by rw [hlen]; exact hp) hm.la_nodup hov
-  have hq := placeInfo_qf hpi hd
-  rw [place_eq_local hd hq] at hpi
-  obtain ⟨loc, hloc, hcase⟩ := placeInfo_local hpi
-  rw [heq] at hloc
-  rw [local_eq hloc] at hty
-  rcases hcase with ⟨hpf, hpty⟩ | ⟨j, f, hpf, hfj, hpty⟩
-  · rw [hpty] at hpt
-    rcases hty with ⟨-, hty⟩ | ⟨i, -, hfi⟩
-    · rw [hty] at hpt; simp [Ty.toPointee] at hpt
-    · rw [toPointee_toTy hpt] at hfi
-      have := ptOK_field hok hfi; cases this
-  · rw [hpty] at hpt
-    obtain ⟨b, rfl, -⟩ := toPointee_base hpt
-    rcases hty with ⟨hpn, hty⟩ | ⟨i, hpi', hfi⟩
-    · rw [hty] at hfj; simp [Ty.field] at hfj
-    · rw [hpf, hpi'] at hf
-      simp only [ovlF, beq_iff_eq] at hf; subst hf
-      rw [hfi] at hfj; cases hfj
-
-/-- The owner's read of a reference spares every chain: no chain's loan is on the cell that
-holds a reference. -/
-theorem spare_holder_self {m : Mem} {W : Loan → Prop} {p : Place} {k l pt}
-    (hm : MemOK env fr m) (hp : p.root < env.N)
-    (hty : (p.pf = none ∧ (env.local p.root).ty = .leaf (.ref k l pt)) ∨
-      (∃ i, p.pf = some i ∧ (env.local p.root).ty.field env.adts i = some (.ref k l pt))) {l0 : Nat}
-    (hc : ∀ d ∈ chainOf m l0, ∃ rd, m.loans d = some rd ∧ (CovW env fr ext W rd ∨ ¬ Pure m d)) :
-    ∀ d ∈ chainOf m l0, (revoke m none (fr.addr p.root p.pf) false).loans d = m.loans d := by
-  apply spare_of_revokes
-  intro d hd rd hrd
-  obtain ⟨rd', hrd', hcov⟩ := hc d hd
-  rw [hrd] at hrd'; cases hrd'
-  cases hrv : revokes m none (fr.addr p.root p.pf) false d rd
-  · rfl
-  · exfalso
-    simp only [revokes, Bool.and_eq_true] at hrv
-    obtain ⟨⟨⟨-, hov⟩, -⟩, -⟩ := hrv
-    rcases hcov with ⟨L, k', a, pt', hL, hwit, hwi, hkk⟩ | hcov
-    rotate_left
-    · have hp' : p.root < fr.la.length := by rw [hm.la_len]; exact hp
-      simp only [Addr.overlap, Bool.and_eq_true, beq_iff_eq] at hov
-      exact hm.haid.of_impure hm.loans hrd hcov (by rw [hov.1.1, addr_aid hp']; exact List.getElem_mem hp')
-    have hov' := hwi.overlap hov
-    cases L with
-    | site n => exact site_not_holder hm hp hty hwit hov'
-    | sym i =>
-      obtain ⟨-, hn, -⟩ := hwit
-      have hp' : p.root < fr.la.length := by rw [hm.la_len]; exact hp
-      simp only [Addr.overlap, Bool.and_eq_true, beq_iff_eq] at hov'
-      exact hn (by rw [hov'.1.1, addr_aid hp']; exact List.getElem_mem hp')
-
-/-- The owner's read of the reference a deref place goes through keeps every chain. -/
-theorem keep_holder_self {m : Mem} {C : Nat → Prop} {p : Place} {k l pt}
-    (hm : MemOK env fr m) (hp : p.root < env.N)
-    (hty : (p.pf = none ∧ (env.local p.root).ty = .leaf (.ref k l pt)) ∨
-      (∃ i, p.pf = some i ∧ (env.local p.root).ty.field env.adts i = some (.ref k l pt))) :
-    KeepFor env fr ext C m (revoke m none (fr.addr p.root p.pf) false) :=
-  ⟨fun W _ l hc => spare_holder_self hm hp hty
-      (fun d hd => let ⟨rd, h1, _, h3, _⟩ := hc d hd; ⟨rd, h1, h3⟩),
-    fun _ _ _ h => RefAt_revoke.mp h, fun _ h => h.revoke⟩
-
 /-- After an access through `l0` of kind `w`, a valid loan that overlaps the place and conflicts
 with the access lies on `l0`'s chain. -/
 theorem revoke_conf {m : Mem} {l0 : Nat} {t : Addr} {w : Bool} {j r}
@@ -119,8 +50,9 @@ theorem SubAt.deref {adts : List AdtDecl} {a' a : Addr} {pt' pt0 : Pointee} (hs 
     | some _ => simp [hfa] at hrt
     | none =>
       simp only [hfa, Option.isNone_none, ite_true] at hrt; cases hrt
-      rcases hs with ⟨rfl, rfl⟩ | ⟨-, j', f', rfl, -, -⟩
-      · exact Or.inr ⟨hfa, j, f, rfl, hf, hpt⟩
+      rcases hs with ⟨rfl, he⟩ | ⟨-, j', f', rfl, -, -⟩
+      · obtain ⟨b, rfl, rfl⟩ := toPointee_base hpt
+        exact Or.inr ⟨hfa, j, _, rfl, field_base_erase he.symm hf, rfl⟩
       · simp at hfa
 
 theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK env)
@@ -130,7 +62,7 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
     (hc : checkAssign env st after x (.borrow site k p) = .ok st') :
     Safe (exec P (n + 1) fr m (.assign x (.borrow site k p))) fun r =>
       r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
-  obtain ⟨hinit, pi, pt, hpi, hpt, hshr, hacc, -, slots, hb, ha⟩ := checkAssign_borrow hc
+  obtain ⟨hinit, pi, pt, hpi, hpt, hshr, hacc, hown, -, slots, hb, ha⟩ := checkAssign_borrow hc
   simp only [hpd, ite_true] at hb
   obtain ⟨loc, k0, l, pt0, hloc, hty, hdk, hdl, hqf⟩ := placeInfo_deref hpi hpd
   rw [← local_eq hloc] at hty
@@ -147,7 +79,20 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
   obtain ⟨a, l0, hcell, hlv⟩ := holder_cell hal hv0ok hty
   obtain ⟨M1, hM1def⟩ : ∃ M1, M1 = revoke m none (fr.addr p.root p.pf) false := ⟨_, rfl⟩
   have hkh : KeepFor env fr ext (Covd st (lunion (lerase after x) [p.root])) m M1 := by
-    rw [hM1def]; exact keep_holder_self hm hp hty
+    rw [hM1def]
+    refine keep_holder_read hm hp fun n si hn hsi hd => ?_
+    obtain ⟨y, hy, sl, hsl, hns⟩ := hn
+    by_cases hyr : y = p.root
+    · subst hyr
+      have := hown hpd
+      simp only [holderReadOK, List.all_eq_true] at this
+      have h2 := this sl hsl _ hns
+      simp only [hsi, hd, Bool.false_or] at h2
+      simpa [loanOK, hsi] using h2
+    · simp only [lunion, List.mem_append, List.mem_filter, List.mem_singleton] at hy
+      rcases hy with hy | ⟨rfl, -⟩
+      · exact loanOK_holder hpd hsi hd (accessOK_covd hacc ⟨y, hy, sl, hsl, hns⟩)
+      · exact absurd rfl hyr
   have hI1 : Inv env ext stk (lunion (lerase after x) [p.root]) st fr M1 :=
     hI.access (fun y hy => hy) (by rw [hM1def]; rfl) (by rw [hM1def]; rfl) (by rw [hM1def]; rfl)
       (by rw [hM1def]; exact deact_revoke _ _ _ _) hkh
@@ -326,7 +271,15 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
       simp only [readCell, cellAt_revoke, hct, hj, Option.map_none, res_bind_ok]
       exact Safe.stuck
     | some x0 =>
-    obtain ⟨n0, rfl⟩ := h5 x0 (List.mem_of_getElem? hj)
+    obtain ⟨n0, rfl⟩ : ∃ n0, x0 = .int n0 := by
+      obtain ⟨bb, rfl, -⟩ := toPointee_base hpt
+      have hgb : g = .base bb := by cases g <;> simp_all [Leaf.subst]
+      obtain ⟨hj1, hxe⟩ := List.getElem?_eq_some_iff.mp hj
+      have hgj := List.getElem?_eq_some_iff.mp hg
+      have h5j := h5 j hgj.1 hj1
+      simp only [hgj.2, hgb] at h5j
+      obtain ⟨n, hn⟩ := h5j
+      exact ⟨n, hxe.symm.trans hn⟩
     have hread2 : readCell (revoke M1 (some l0) { a with fld := some j } (k == .mut)) { a with fld := some j } =
         .ok (.lf (.int n0)) :=
       readCell_ok (by rw [cellAt_revoke]; simp [hct, hj]) (by simp)

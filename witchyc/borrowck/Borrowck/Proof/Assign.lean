@@ -26,8 +26,11 @@ theorem tyOK_lts {adts ns} {t : Ty} (h : tyOK adts ns t = true) : ∀ lt ∈ t.l
     cases l with
     | base b => simp [Ty.lts, Leaf.lts]
     | ref k l p =>
-      simp only [tyOK, leafOK, Bool.and_eq_true] at h
-      simp [Ty.lts, Leaf.lts, ptOK_lts h.2, h.1]
+      simp only [tyOK, leafOK, Bool.and_eq_true, List.all_eq_true] at h
+      simp only [Ty.lts, Leaf.lts, List.mem_cons]
+      rintro lt (rfl | hlt)
+      · exact h.1.1
+      · exact h.1.2 lt hlt
   | adt a as =>
     simp only [tyOK, Bool.and_eq_true, List.all_eq_true] at h
     exact h.1
@@ -37,18 +40,19 @@ theorem fieldTy_lts {adts ns np} {f : Leaf} {args : List Lt} (hf : leafOK adts n
   cases f with
   | base b => simp [Leaf.subst, Ty.lts, Leaf.lts]
   | ref k l p =>
-    simp only [leafOK, Bool.and_eq_true] at hf
-    have hp : (p.subst args).lts = [] := by
-      cases p with
-      | base b => rfl
+    have hsub : ∀ l : Lt, ltOK ns (l.subst args) = true := fun l => by
+      cases l with
+      | static => rfl
+      | v i => exact ltOK_getD ha i
+    simp only [Leaf.subst, Ty.lts, Leaf.lts, List.mem_cons]
+    rintro lt (rfl | hlt)
+    · exact hsub l
+    · cases p with
+      | base b => simp [Pointee.subst, Pointee.lts] at hlt
       | adt a as =>
-        simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff] at hf
-        simp [Pointee.subst, Pointee.lts, hf.2.1]
-    simp only [Leaf.subst, Ty.lts, Leaf.lts, hp, List.mem_singleton]
-    rintro lt rfl
-    cases l with
-    | static => rfl
-    | v i => exact ltOK_getD ha i
+        simp only [Pointee.subst, Pointee.lts, List.mem_map] at hlt
+        obtain ⟨l', -, rfl⟩ := hlt
+        exact hsub l'
 
 /-- The destination of a successful build has every part's type equal up to lifetimes. -/
 theorem buildSlots_erase {what dst nslots parts slots}
@@ -178,7 +182,7 @@ theorem OpMore.cons {stk live st st2 st3 m m1 m2 v1 vs}
 
 theorem evalOperands_sound {stk live} :
     ∀ {os : List Operand} {L st avs st1 m}, Inv env ext stk L st fr m → (∀ y ∈ live, y ∈ L) →
-    (∀ o ∈ os, ∀ y ∈ o.uses, y ∈ live) → (∀ o ∈ os, opOK env.N o = true) →
+    (∀ o ∈ os, ∀ y ∈ o.uses, y ∈ live) → (∀ o ∈ os, opOK env.adts env.locals env.N o = true) →
     evalOperands env live st os = .ok (avs, st1) →
     Safe (Sem.evalOperands fr m os) fun r =>
       Inv env ext stk live st1 fr r.1 ∧
