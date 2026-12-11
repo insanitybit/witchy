@@ -118,6 +118,23 @@ impl Checker<'_> {
                 ty = Ty::U64;
                 continue;
             }
+            // A permission token's parts, and the cell a raw pointer designates (scalar_vc/tokens.rs).
+            if name.starts_with("#token_") || *name == "#raw_index" {
+                use crate::compiler::scalar_vc::{TOKEN_ID, TOKEN_START, TOKEN_LEN, TOKEN_FULL, TOKEN_CAP, TOKEN_VALUE, RAW_INDEX};
+                if let Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Token(..), .. } = ty { ty = match ty { Ty::Borrow { pointee, .. } => pointee.ty(), _ => unreachable!() }; }
+                let (step, part) = match (*name, ty) {
+                    ("#raw_index", Ty::Pointer(..)) => (RAW_INDEX, Ty::U64),
+                    ("#token_value", Ty::Token(crate::compiler::logical_body::Ghost::PointsTo, id)) => (TOKEN_VALUE, self.layouts.element_layouts()[id as usize].element),
+                    ("#token_capacity", Ty::Token(crate::compiler::logical_body::Ghost::Allocation, _)) => (TOKEN_CAP, Ty::U64),
+                    ("#token_id", Ty::Token(..)) => (TOKEN_ID, Ty::U64),
+                    ("#token_start" | "#token_full", Ty::Token(crate::compiler::logical_body::Ghost::PointsTo | crate::compiler::logical_body::Ghost::Range, _)) => (if *name == "#token_start" { TOKEN_START } else { TOKEN_FULL }, Ty::U64),
+                    ("#token_len", Ty::Token(crate::compiler::logical_body::Ghost::Range, _)) => (TOKEN_LEN, Ty::U64),
+                    _ => return None,
+                };
+                path.push(step);
+                ty = part;
+                continue;
+            }
             if matches!(*name, "#incarnation" | "#address") && matches!(ty, Ty::OwnedBox(_) | Ty::Pointer(_, _) | Ty::Allocation(_)) {
                 let identity = *name == "#incarnation";
                 path.push(if identity { crate::compiler::scalar_vc::BOX_ID } else { crate::compiler::scalar_vc::BOX_ADDRESS });

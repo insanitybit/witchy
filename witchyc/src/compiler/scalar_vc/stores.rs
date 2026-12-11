@@ -28,6 +28,16 @@ impl Context<'_> {
                 writes.push(((root, join(path, &[BOX_ID])), Math::Literal(0)));
                 writes.push(((root, join(path, &[BOX_ADDRESS])), Math::Literal(0)));
             }
+            Value::BoxOp(op, _, _) if op.token() => { self.token_op(e, Some((root, path)), writes)?; }
+            // In a function that holds a token, what an allocation made here holds (tokens.rs).
+            Value::EmptyAlloc { .. } if self.tokens => {
+                writes.push(((root, join(path, &[TOKEN_CAP])), Math::Literal(0)));
+                writes.push(((root, join(path, &[TOKEN_FULL])), Math::Literal(0)));
+            }
+            Value::TryAlloc { .. } if self.tokens => {
+                let outcome = self.new_allocation(e)?;
+                if path.is_empty() && !self.lent.contains(&root) { *pending = Some(outcome); }
+            }
             Value::BoxOp(crate::compiler::operations::BoxOp::Enclosing, _, args) => {
                 self.walk(e)?;
                 let (owner, walk) = self.shared_path(&args[0], 0).ok_or_else(|| error("missing checked structural witness"))?;

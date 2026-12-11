@@ -1,6 +1,6 @@
 //! Type and ownership checks for the `memory` namespace primitives.
 use super::*;
-use crate::compiler::logical_body::{EntryGrant, PointerKind};
+use crate::compiler::logical_body::{EntryGrant, Ghost, PointerKind};
 
 impl Checker<'_> {
     fn follow_cell(&mut self, args: &[a::Expr], op: crate::compiler::operations::BoxOp) -> Result<(Ty, Value)> {
@@ -19,6 +19,137 @@ impl Checker<'_> {
         let result = witness.ty;
         self.keep(saved, mark, result);
         Ok((result, Value::BoxOp(op, id, vec![witness, address])))
+    }
+
+    /// A permission token's kind and element layout, from the operand's written form: `&mut cell`,
+    /// `&cell`, a reference local, or a token by name.
+    fn token_hint(&self, arg: &a::Expr) -> Option<(Ghost, u32)> {
+        let ty = match &arg.kind {
+            a::Expression::Unary("&" | "&mut", value) => self.hint(value),
+            _ => self.hint(arg).map(|ty| match ty { Ty::Borrow { pointee, .. } => pointee.ty(), ty => ty }),
+        };
+        match ty { Some(Ty::Token(kind, id)) => Some((kind, id)), _ => None }
+    }
+    /// A token operand: a token of `kind` (any kind when `None`) moved in, or lent when `lent`
+    /// says how. It is a local or a field of one, by name: tokens are erased, and code evaluates
+    /// only the run-time operands (docs/pointer-memory.md, "Permission tokens").
+    fn token_operand(&mut self, arg: &a::Expr, kind: Option<Ghost>, lent: Option<bool>, element: Option<u32>) -> Result<Expr> {
+        let checked = match lent {
+            None => self.expr(arg)?,
+            Some(mutable) => {
+                let (found, id) = self.token_hint(arg).ok_or_else(|| error(if mutable { "a token operation takes the token lent `&mut`, as in `&mut cell`" } else { "a token operation takes the token lent `&`, as in `&cell`" }))?;
+                self.argument(arg, Ty::Borrow { mutable, pointee: Pointee::Token(found, id) })?
+            }
+        };
+        let token = match checked.ty { Ty::Borrow { pointee: Pointee::Token(k, id), .. } if lent.is_some() => Some((k, id)), Ty::Token(k, id) if lent.is_none() => Some((k, id)), _ => None };
+        let Some((found, id)) = token else { return Err(error(match kind {
+            Some(Ghost::PointsTo) => "a token operation takes a `PointsTo<T>` here", Some(Ghost::Range) => "a token operation takes a `PointsToRange<T>` here",
+            Some(Ghost::Allocation) => "a token operation takes the `AllocationToken<T>` here", _ => "a token operation takes a permission token here" })); };
+        if kind.is_some_and(|kind| kind != found) || element.is_some_and(|element| element != id) {
+            let wanted = kind.map_or("permission token", Ghost::name);
+            return Err(error(format!("a token operation takes a `{wanted}` for the same element type here; this is a `{}`", self.layouts.type_name(checked.ty).unwrap_or_default())));
+        }
+        let named = matches!(&checked.kind, Value::Move { place, .. } | Value::ReadPlace(place) | Value::Address(place)
+            if place.projections.iter().all(|p| matches!(p, crate::compiler::logical_place::Projection::Field { .. })));
+        if !named { return Err(error("a permission token is given to a token operation by name: a local, a field of one, or a reference local")); }
+        Ok(checked)
+    }
+    /// A raw pointer operand of a token operation, for cells of the token's element type.
+    fn token_pointer(&mut self, arg: &a::Expr, element: u32, mutable: bool) -> Result<Expr> {
+        let pointer = self.expr(arg)?;
+        let Ty::Pointer(kind, id) = pointer.ty else { return Err(error("a token operation reaches its cell through a raw pointer (`*mut T`), as `into_parts` gives one")); };
+        if self.layouts.element_layouts()[id as usize].element != self.layouts.element_layouts()[element as usize].element {
+            return Err(error("the raw pointer and the token must be for the same element type"));
+        }
+        if mutable && kind != PointerKind::Mut { return Err(error("writing, taking or lending a cell `&mut` needs a `*mut T` pointer")); }
+        Ok(pointer)
+    }
+    /// The permission token operations (OWNERSHIP-DESIGN §5, docs/pointer-memory.md). Each is
+    /// proved: only a function with a scalar contract has one, and its proof shows the operation's
+    /// `requires` (scalar_vc/tokens.rs).
+    fn token_call(&mut self, method: &str, args: &[a::Expr]) -> Result<(Ty, Value)> {
+        use crate::compiler::operations::BoxOp;
+        if !self.scalar_proof { return Err(self.proof_required("a permission token operation is proved: it is allowed only in a function with a scalar contract (`requires`/`ensures`)")); }
+        let arity = match method { "into_parts" => 1, "split" | "join" | "cell" | "take" | "borrow" | "borrow_mut" => 2, "from_parts" | "unsplit" | "init" => 3, _ => 4 };
+        if args.len() != arity { return Err(error(format!("memory.{method} takes {arity} operand{}", if arity == 1 { "" } else { "s" }))); }
+        let pair = |this: &mut Self, fields: Vec<Ty>| -> Result<Ty> {
+            this.layouts.anonymous(fields.into_iter().enumerate().map(|(at, ty)| (at.to_string(), ty)).collect())
+        };
+        Ok(match method {
+            "into_parts" => {
+                let owner = self.expr(&args[0])?;
+                let Ty::Allocation(id) = owner.ty else { return Err(error("memory.into_parts takes an owned `Allocation<T>`")); };
+                if !self.layouts.element_layouts()[id as usize].direct { return Err(error("memory.into_parts takes an owned `Allocation<T>`")); }
+                let element = self.layouts.element_layouts()[id as usize].element;
+                let raw = self.layouts.pointer_to(PointerKind::Mut, element)?;
+                let whole = self.layouts.token(Ghost::Allocation, element)?;
+                let range = self.layouts.token(Ghost::Range, element)?;
+                let Ty::Token(_, token) = range else { unreachable!("a token type") };
+                (pair(self, vec![raw, whole, range])?, Value::BoxOp(BoxOp::IntoParts, token, vec![owner]))
+            }
+            "from_parts" | "release" => {
+                let raw = self.expr(&args[0])?;
+                let Ty::Pointer(PointerKind::Mut, pointer) = raw.ty else { return Err(error("returning an allocation to owner mode takes the `*mut T` that `into_parts` gave")); };
+                let element = self.layouts.element_layouts()[pointer as usize].element;
+                let Ty::Token(_, token) = self.layouts.token(Ghost::Range, element)? else { unreachable!("a token type") };
+                let whole = self.token_operand(&args[1], Some(Ghost::Allocation), None, Some(token))?;
+                let range = self.token_operand(&args[2], Some(Ghost::Range), None, Some(token))?;
+                if method == "from_parts" {
+                    (Ty::Allocation(token), Value::BoxOp(BoxOp::FromParts, token, vec![raw, whole, range]))
+                } else {
+                    let capacity = self.expect(&args[3], Ty::U64)?;
+                    (Ty::Unit, Value::BoxOp(BoxOp::Release, token, vec![raw, whole, range, capacity]))
+                }
+            }
+            "split" | "cell" => {
+                let range = self.token_operand(&args[0], Some(Ghost::Range), None, None)?;
+                let Ty::Token(_, token) = range.ty else { unreachable!("a token") };
+                let at = self.expect(&args[1], Ty::U64)?;
+                let element = self.layouts.element_layouts()[token as usize].element;
+                let fields = if method == "split" { vec![range.ty, range.ty] } else { vec![range.ty, self.layouts.token(Ghost::PointsTo, element)?, range.ty] };
+                (pair(self, fields)?, Value::BoxOp(if method == "split" { BoxOp::Split } else { BoxOp::Cell }, token, vec![range, at]))
+            }
+            "join" => {
+                let left = self.token_operand(&args[0], Some(Ghost::Range), None, None)?;
+                let Ty::Token(_, token) = left.ty else { unreachable!("a token") };
+                let right = self.token_operand(&args[1], Some(Ghost::Range), None, Some(token))?;
+                (left.ty, Value::BoxOp(BoxOp::Join, token, vec![left, right]))
+            }
+            "unsplit" => {
+                let before = self.token_operand(&args[0], Some(Ghost::Range), None, None)?;
+                let Ty::Token(_, token) = before.ty else { unreachable!("a token") };
+                let cell = self.token_operand(&args[1], Some(Ghost::PointsTo), None, Some(token))?;
+                let after = self.token_operand(&args[2], Some(Ghost::Range), None, Some(token))?;
+                (before.ty, Value::BoxOp(BoxOp::Unsplit, token, vec![before, cell, after]))
+            }
+            _ => {
+                // `init`, `take`, `borrow`, `borrow_mut`: the pointer, then the token lent.
+                let mutable = method != "borrow";
+                let (kind, token) = self.token_hint(&args[1]).ok_or_else(|| error("a cell operation takes a raw pointer and its `PointsTo<T>` lent, as in `memory.init(pointer, &mut cell, value)`"))?;
+                if kind != Ghost::PointsTo { return Err(error("a cell operation takes a `PointsTo<T>`: split one cell from a range with `memory.cell`")); }
+                let element = self.layouts.element_layouts()[token as usize].element;
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let checked: Result<_> = (|| {
+                    let pointer = self.token_pointer(&args[0], token, mutable && method != "borrow")?;
+                    let cell = self.token_operand(&args[1], Some(Ghost::PointsTo), Some(mutable), Some(token))?;
+                    let value = if method == "init" { self.element_limits.push(element); Some(self.expect(&args[2], element)?) } else { None };
+                    Ok((pointer, cell, value))
+                })();
+                if checked.is_err() { self.loans = saved.loans.clone(); }
+                let (pointer, cell, value) = checked?;
+                match method {
+                    "init" => { self.unlend((saved, mark)); (Ty::Unit, Value::BoxOp(BoxOp::TokenInit, token, vec![pointer, cell, value.expect("init value")])) }
+                    "take" => { self.unlend((saved, mark)); self.element_limits.push(element); (element, Value::BoxOp(BoxOp::TokenTake, token, vec![pointer, cell])) }
+                    _ => {
+                        let pointee = Pointee::from_ty(element).ok_or_else(|| error("a cell is lent only when its element is a storable value"))?;
+                        let ty = Ty::Borrow { mutable, pointee };
+                        // The reference is the token's loan: it lives while the token is lent.
+                        self.keep(saved, mark, ty);
+                        (ty, Value::BoxOp(if mutable { BoxOp::TokenBorrowMut } else { BoxOp::TokenBorrow }, token, vec![pointer, cell]))
+                    }
+                }
+            }
+        })
     }
 
     pub(super) fn memory_call(
@@ -321,6 +452,8 @@ impl Checker<'_> {
                 checked?;
                 (ty, value)
             }
+            "into_parts" | "from_parts" | "release" | "split" | "join" | "cell" | "unsplit" | "init" | "take" | "borrow" | "borrow_mut" =>
+                return self.token_call(method, args),
             "release_allocation" => {
                 let [owner, capacity] = args else { return Err(error("release_allocation takes an owned Allocation and its capacity")); };
                 let owner = self.expr(owner)?;

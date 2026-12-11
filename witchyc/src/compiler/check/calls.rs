@@ -68,6 +68,9 @@ impl Checker<'_> {
                 let (right, left) = (places.pop().expect("two places"), places.pop().expect("two places"));
                 if left.ty != right.ty { return Err(error("memory.exchange takes two values of one type")); }
                 if self.layouts.lends(left.ty) { return Err(error("memory.exchange takes storable values, not values that hold a reference")); }
+                // A token is never written in place, through a reference or not: it is moved to
+                // the operation that consumes it (OWNERSHIP-DESIGN §5).
+                if self.layouts.holds_token(left.ty) { return Err(error("a permission token is not exchanged in place: it is moved, and only a token operation consumes it")); }
                 (Ty::Unit, Value::Exchange(left, right))
             }
             a::Expression::Name(name) if matches!(name.as_str(), "Ok" | "Err")

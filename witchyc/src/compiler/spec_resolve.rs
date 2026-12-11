@@ -243,6 +243,9 @@ impl<'a> Catalog<'a> {
         let valid=match(name,args){
             ("pointer_bits"|"box_id",[a]) if matches!(view(a.ty),Ty::Pointer(_, _)|Ty::OwnedBox(_)|Ty::Allocation(_))=>
                 return Some(Ty::U64),
+            ("raw_index",[a]) if matches!(view(a.ty),Ty::Pointer(_, _))=>return Some(Ty::U64),
+            ("token_value",[a])=>{let Ty::Token(super::logical_body::Ghost::PointsTo,id)=view(a.ty) else {return None};return Some(self.types.element_layouts()[id as usize].element)},
+            ("token_id"|"token_start"|"token_len"|"token_full"|"token_capacity",[a]) if matches!(view(a.ty),Ty::Token(..))=>return Some(Ty::U64),
             ("member",[a,b])=>matches!(a.ty,Ty::Borrow{mutable:false,..}) && a.ty==b.ty,
             ("variant_value",[s,k])=>{let Kind::Integer(i)=k.kind else{return None};return self.types.sum(view(s.ty))?.arms.get(usize::try_from(i).ok()?).copied()},
             ("capacity",[a])=>{buffer(a)?;return Some(Ty::U64)},
@@ -256,5 +259,5 @@ impl<'a> Catalog<'a> {
         };valid.then_some(Ty::Bool)
     }
 }
-fn path(e:&Expr)->bool{match &e.kind{Kind::Bound(_)=>true,Kind::Method(v,_,_)|Kind::Field(v,_,_)|Kind::Unary("&"|"&mut"|"*",v)=>path(v),Kind::Builtin(n,a)if matches!(n.as_str(),"old"|"variant_index"|"pointer_bits"|"box_id"|"variant_value")=>a.first().is_some_and(path),_=>false}}
+fn path(e:&Expr)->bool{match &e.kind{Kind::Bound(_)=>true,Kind::Method(v,_,_)|Kind::Field(v,_,_)|Kind::Unary("&"|"&mut"|"*",v)=>path(v),Kind::Builtin(n,a)if matches!(n.as_str(),"old"|"variant_index"|"pointer_bits"|"box_id"|"variant_value")||super::contract::token_part(n).is_some()=>a.first().is_some_and(path),_=>false}}
 fn old(e:&Expr)->bool{match &e.kind{Kind::Builtin(n,_)if n=="old"=>true,Kind::Method(v,_,_)|Kind::Field(v,_,_)|Kind::Unary(_,v)=>old(v),Kind::Builtin(_,args)=>args.iter().any(old),_=>false}}

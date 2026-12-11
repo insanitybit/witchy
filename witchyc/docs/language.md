@@ -309,6 +309,16 @@ initialized prefix. `String` uses a `Vec<U8>` with a UTF-8 invariant. Collection
 with gaps can store explicit `Option<T>` entries. [Pointer memory](pointer-memory.md) ·
 [Box allocation and borrowing](../examples/source-cell-contract.wy)
 
+An allocation can also be taken out of owner mode. `memory.into_parts(owner)` gives a
+raw base pointer and permission tokens: an `AllocationToken<T>` for the allocation and
+a `PointsToRange<T>` over its cells. Ranges split into smaller ranges and single
+`PointsTo<T>` cells, and join back. A cell is initialized, taken, or lent as `&T` or
+`&mut T` through a pointer and its token. A token is linear, it is erased before code
+generation, and it lives only in locals and tuples. A reference lent from a token lives
+as long as the token's loan. Every token operation is proved in a function with a scalar
+contract. `memory.from_parts` restores the owner, and `memory.release` frees the
+allocation in token mode. [Permission tokens](pointer-memory.md#permission-tokens)
+
 `Box<T>` owns one initialized heap value. `Option<Box<T>>` represents an
 optional owner. A typed raw pointer can name the allocation after its owner is
 gone. Recovering a reference requires a live loan and proof of provenance. The

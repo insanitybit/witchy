@@ -6,6 +6,7 @@ impl Context<'_> {
         if let Value::Project(..) = &e.kind && let Some(part) = self.element_part(e)? { return Ok(part); }
         Ok(match &e.kind {
             Value::BoxOp(crate::compiler::operations::BoxOp::PointerAddress, _, args) => self.box_address(&args[0])?,
+            Value::BoxOp(op, _, _) if op.token() => match self.token_op(e, None, &mut Vec::new())? { Some(value) => value, None => self.fresh(e.ty) },
             Value::BoxOp(crate::compiler::operations::BoxOp::IntoInner, _, args) => {
                 let payload = self.box_contents(&args[0]).into_iter().find(|(path, _)| path.is_empty());
                 self.walk(e)?;
@@ -268,6 +269,7 @@ impl Context<'_> {
         if self.types.sum(e.ty).is_none() { return Ok(None); }
         match &e.kind {
             Value::BoxOp(crate::compiler::operations::BoxOp::AllocateOwned, _, args) => Ok(Some(self.new_box(args)?)),
+            Value::TryAlloc { .. } if self.tokens => Ok(Some(self.new_allocation(e)?)),
             Value::Call(call) => Ok(Some(self.call(call)?.1)),
             Value::Move { place, .. } | Value::ReadPlace(place) if place.projections.is_empty() && !place.pointer => Ok(self.pending.remove(&place.root)),
             _ => Ok(None),
@@ -283,6 +285,7 @@ impl Context<'_> {
             Value::ReadPlace(place) | Value::Move { place, .. } | Value::Extract { place, .. } => self.place(place)?,
             Value::Address(place) => { self.place(place)?; if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.lend_under(place.root, prefix(place)); } }
             Value::Stored(place, inner) => { self.effects(inner)?; self.place(place)?; self.forget(place.root, &prefix(place)); }
+            Value::BoxOp(op, _, _) if op.token() => { self.token_op(e, None, &mut Vec::new())?; }
             Value::BoxOp(crate::compiler::operations::BoxOp::Enclosing, _, args) => {
                 self.enclosing(args)?;
                 self.covered.insert(e as *const Expr as usize | BOX_NODE);

@@ -1,0 +1,7 @@
+// A permission token is never copied (OWNERSHIP-DESIGN §5): naming one moves it. A tuple of the
+// same range twice would give two owners of the same cells.
+fn twice(cells: PointsToRange<U64>) -> (PointsToRange<U64>, PointsToRange<U64>):
+    return (cells, cells)
+
+fn main():
+    return

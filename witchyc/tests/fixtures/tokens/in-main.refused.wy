@@ -1,0 +1,17 @@
+// Every token operation is proved, in a function with a scalar contract; `main` has none.
+import console
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let allocation: Result<Allocation<U64>, U64> = memory.try_allocate(&allocator, 4)
+    let Ok(owner) = allocation else Err(code):
+        return
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, one, after) = memory.cell(cells, 2)
+    let at = memory.wrapping_add(raw, 2)
+    memory.init(at, &mut one, 7)
+    let seen: &U64 = memory.borrow(at, &one)
+    console.print_int(*seen)
+    let taken = memory.take(at, &mut one)
+    console.print_int(taken + 1)
+    let joined = memory.unsplit(before, one, after)
+    memory.release(raw, whole, joined, 4)

@@ -1,0 +1,1 @@
+a permission token (`PointsTo<T>`, `PointsToRange<T>`, `AllocationToken<T>`) is not a type argument or a stored value

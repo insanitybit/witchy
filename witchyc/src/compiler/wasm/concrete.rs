@@ -1,6 +1,6 @@
 //! Sole logical-body -> concrete layout/register/frame boundary. No AST or ownership recheck.
 use crate::compiler::{logical_body as s, logical_place, semantic_types::{Types, LayoutEntry, Kind as SemanticKind}};
-use super::{ir as c, layout::{Layouts, Kind}, place::{Place,Projection}, frame::Frame, match_arm::Arm, borrow::Pointee};
+use super::{ir::{self as c, StorageOp}, layout::{Layouts, Kind}, place::{Place,Projection}, frame::Frame, match_arm::Arm, borrow::Pointee};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, HashMap};
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -37,6 +37,8 @@ impl Lower<'_> {
             s::Ty::Unit=>c::Ty::Unit,s::Ty::Bool=>c::Ty::Bool,s::Ty::Unsigned(s)=>c::Ty::Unsigned(s),s::Ty::I64=>c::Ty::I64,s::Ty::F64=>c::Ty::F64,
             s::Ty::Host(crate::compiler::host::Host::Stderr)=>return Err(error("Stderr requires a native target")),
             s::Ty::Console=>c::Ty::Console,s::Ty::Input=>c::Ty::Input,s::Ty::Host(h)=>c::Ty::Host(h),s::Ty::Allocator=>c::Ty::Allocator,
+            // A permission token, and a reference to one, are erased: nothing at run time.
+            s::Ty::Token(..) | s::Ty::Borrow{pointee:s::Pointee::Token(..),..}=>c::Ty::Unit,
             s::Ty::Borrow{mutable,pointee}=>{ let t=self.ty(pointee.ty())?;
                 c::Ty::Borrow{mutable,pointee:Pointee::from_ty(t).ok_or_else(|| error("unsupported concrete borrow pointee"))?} },
             s::Ty::Slice(i)=>{ let element=self.ty(self.types.slice_element(i))?; self.layouts.slice(element)? },
@@ -46,12 +48,18 @@ impl Lower<'_> {
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
                 let kind=a.kind.clone(); let fields=a.fields.clone();
                 let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n) };
+                // A unit field is refused; an erased token's field is unit too, and is kept
+                // (layout.rs `aggregate`).
+                if fields.iter().any(|f| f.ty==s::Ty::Unit) { return Err(error("unit or duplicate aggregate field")); }
                 let fields=fields.into_iter().map(|f| Ok((f.name,self.ty(f.ty)?))).collect::<Result<Vec<_>>>()?;
                 self.layouts.aggregate(kind,fields)? },
             s::Ty::Sum(_)=>{ let sum=self.types.sum(ty).expect("semantic sum"); let arms=sum.arms.clone(); let names=sum.names.clone(); let name=self.types.type_name(ty)?;
                 let arms=arms.into_iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>()?; self.layouts.sum_layout(name,arms,names)? },
         };
-        self.layouts.remember(concrete,self.types.properties(ty)); self.mapping.entry(ty).or_insert(concrete); Ok(concrete)
+        // An erased token is unit: what unit is (copied, dropped freely) does not change.
+        let erased = matches!(ty, s::Ty::Token(..) | s::Ty::Borrow{pointee:s::Pointee::Token(..),..});
+        self.layouts.remember(concrete,self.types.properties(if erased { s::Ty::Unit } else { ty }));
+        self.mapping.entry(ty).or_insert(concrete); Ok(concrete)
     }
     /// The byte stride of a slice's elements, from the slice reference's type.
     fn stride(&mut self,slice:s::Ty)->Result<u32> {
@@ -77,6 +85,45 @@ impl Lower<'_> {
         self.waiting.push((layout, pointee.element));
         self.finish_pointees()?;
         Ok(layout)
+    }
+    /// A permission token operation: tokens are erased, so only its run-time operands are
+    /// evaluated (each token operand is a place, check/calls/memory.rs `token_operand`, and is
+    /// dropped here). An allocation's owner and the raw pointer `into_parts` gives are one word.
+    fn token(&mut self, op: crate::compiler::operations::BoxOp, id: u32, vs: Vec<s::Expr>, locals: &[u32]) -> Result<c::Value> {
+        use crate::compiler::operations::BoxOp;
+        let element = self.element_layout(id)?;
+        let unit = || c::Expr { ty: c::Ty::Unit, kind: c::Value::Unit };
+        let word = |value: c::Expr| c::Expr { ty: c::Ty::Unsigned(crate::compiler::scalar::Scalar::U32), kind: c::Value::BoxOp(BoxOp::PointerAddress, element, vec![value]) };
+        // A token operand is a place with no index (check/calls/memory.rs): nothing to evaluate,
+        // and it is never lowered. Only these operands are.
+        let runtime: &[usize] = match op {
+            BoxOp::IntoParts | BoxOp::FromParts | BoxOp::TokenTake | BoxOp::TokenBorrow | BoxOp::TokenBorrowMut => &[0],
+            BoxOp::Release => &[0, 3],
+            BoxOp::TokenInit => &[0, 2],
+            BoxOp::Split | BoxOp::Cell => &[1],
+            _ => &[],
+        };
+        let mut lowered = Vec::new();
+        for (at, value) in vs.into_iter().enumerate() { if runtime.contains(&at) { lowered.push(self.expr(value, locals)?); } }
+        let mut lowered = lowered.into_iter();
+        let mut next = || lowered.next().expect("a checked run-time operand");
+        Ok(match op {
+            BoxOp::IntoParts => c::Value::Aggregate(vec![word(next()), unit(), unit()]),
+            BoxOp::FromParts => c::Value::BoxOp(BoxOp::PointerAddress, element, vec![next()]),
+            BoxOp::Release => {
+                let (raw, capacity) = (next(), next());
+                c::Value::Storage { op: StorageOp::ReleaseAllocation, receiver: Box::new(raw), index: Box::new(capacity), value: None, buffer: self.buffer(id)? }
+            }
+            BoxOp::Split | BoxOp::Cell => {
+                let at = c::Expr { ty: c::Ty::Unit, kind: c::Value::Discard(Box::new(next())) };
+                let mut parts = vec![at, unit()];
+                if op == BoxOp::Cell { parts.push(unit()); }
+                c::Value::Aggregate(parts)
+            }
+            BoxOp::Join | BoxOp::Unsplit => c::Value::Unit,
+            BoxOp::TokenInit => { let (pointer, value) = (next(), next()); c::Value::BoxOp(op, element, vec![pointer, value]) }
+            _ => c::Value::BoxOp(op, element, vec![next()]),
+        })
     }
     fn buffer(&mut self, id: u32) -> Result<u32> {
         if !self.types.element_layouts()[id as usize].direct {
@@ -106,6 +153,13 @@ impl Lower<'_> {
     }
     fn expr(&mut self,e:s::Expr,locals:&[u32])->Result<c::Expr> {
         let ty=self.ty(e.ty)?;
+        // A permission token, or a reference to one, read or lent from a place: erased. Such a
+        // place has no storage (its type is unit), and reaching it evaluates nothing.
+        if matches!(e.ty, s::Ty::Token(..) | s::Ty::Borrow { pointee: s::Pointee::Token(..), .. })
+            && matches!(&e.kind, s::Value::ReadPlace(p) | s::Value::Move { place: p, .. } | s::Value::Address(p)
+                if p.projections.iter().all(|step| matches!(step, logical_place::Projection::Field { .. }))) {
+            return Ok(c::Expr { ty, kind: c::Value::Unit });
+        }
         let kind=match e.kind {
             s::Value::StaticStr(bytes)=>{self.layouts.static_text=true; c::Value::StaticStr(bytes)},
             s::Value::Unit=>c::Value::Unit,s::Value::U64(n)=>c::Value::U64(n),s::Value::Bool(b)=>c::Value::Bool(b),
@@ -143,6 +197,7 @@ impl Lower<'_> {
             },
             s::Value::Widen(v) | s::Value::ProofUtf8(v) => c::Value::Widen(Box::new(self.expr(*v, locals)?)),
             s::Value::Float(op,vs)=>c::Value::Float(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
+            s::Value::BoxOp(op, id, vs) if op.token() => self.token(op, id, vs, locals)?,
             s::Value::BoxOp(op, id, vs) => {
                 use crate::compiler::operations::BoxOp;
                 self.layouts.allocation_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::IntoInner);

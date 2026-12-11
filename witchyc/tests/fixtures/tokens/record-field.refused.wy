@@ -1,0 +1,6 @@
+// A record field does not hold a permission token yet (OWNERSHIP-DESIGN §5, ghost fields).
+type Holder:
+    cells: PointsToRange<U64>
+
+fn main():
+    return

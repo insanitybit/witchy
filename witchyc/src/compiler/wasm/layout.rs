@@ -276,8 +276,15 @@ impl Layouts {
                 }
             }
             if capability && !matches!(kind, Kind::Record(_)) { return Err(error("a capability sits in a named record, not an array or anonymous record")); }
-            if matches!(ty, Ty::Unit | Ty::Tag) || !named.insert(name.clone()) {
+            // A unit field is an erased permission token in a tuple: no bytes, no slots. The
+            // lowering refuses every other unit field before this (concrete.rs `shape`).
+            let erased = ty == Ty::Unit && matches!(kind, Kind::Record(_));
+            if (matches!(ty, Ty::Unit | Ty::Tag) && !erased) || !named.insert(name.clone()) {
                 return Err(error("unit or duplicate aggregate field"));
+            }
+            if erased {
+                output.push(Field { name, ty, slot: flat.len() as u32, byte_offset: offset });
+                continue;
             }
             // References inside addressable views use wasm32 words in the frame.
             let inner = self.get(ty).filter(|inner| inner.view).map(|inner| (inner.size, inner.alignment));

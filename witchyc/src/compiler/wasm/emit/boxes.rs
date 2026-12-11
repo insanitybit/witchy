@@ -160,6 +160,26 @@ impl Emitter<'_> {
             self.expr(out, &args[1]); out.push(0xa7);
             return;
         }
+        // Permission tokens (concrete.rs `token`): only the pointer and a stored value remain.
+        if matches!(op, BoxOp::TokenBorrow | BoxOp::TokenBorrowMut) {
+            self.expr(out, &args[0]);
+            out.push(0xa7);
+            return;
+        }
+        if matches!(op, BoxOp::TokenInit | BoxOp::TokenTake) {
+            self.expr(out, &args[0]);
+            let address = self.temporary(Ty::U64);
+            indexed(out, 0x21, address);
+            let cells = self.layouts.cells(element).expect("token cells");
+            let guards = self.layouts.guards(element);
+            if op == BoxOp::TokenInit {
+                let given = self.capture(out, &args[1]);
+                Self::store_cells(out, &cells, &guards, address, given);
+            } else {
+                Self::load_cells(out, &cells, &guards, address, None);
+            }
+            return;
+        }
         let address = self.box_word(out, op, &args[0]);
         if op == BoxOp::IntoInner {
             Self::load_cells(out, &self.layouts.cells(element).expect("box cells"), &self.layouts.guards(element), address, None);

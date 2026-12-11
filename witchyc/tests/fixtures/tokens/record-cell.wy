@@ -1,0 +1,28 @@
+// A cell of a record type through its token (OWNERSHIP-DESIGN §5): initialized with a record,
+// one field written through `borrow_mut`, read through `borrow`, and the record taken out.
+import console
+
+type Pair:
+    a: U64
+    b: U64
+
+fn go(console: &Console<Write>, allocator: &Allocator) -> U64:
+    ensures true
+    let allocation: Result<Allocation<Pair>, U64> = memory.try_allocate(allocator, 3)
+    let Ok(owner) = allocation else Err(code):
+        return 0
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let mut (before, one, after) = memory.cell(cells, 1)
+    let at = memory.wrapping_add(raw, 1)
+    memory.init(at, &mut one, Pair(3, 4))
+    let r = memory.borrow_mut(at, &mut one)
+    (*r).b = 40
+    let s = memory.borrow(at, &one)
+    console.print_int((*s).b)
+    let v = memory.take(at, &mut one)
+    let joined = memory.unsplit(before, one, after)
+    memory.release(raw, whole, joined, 3)
+    return v.a
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(go(&console, &allocator))

@@ -207,7 +207,34 @@ pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMu
     AskToken,
     /// Any other pause's token (a U64, no box): kept out of the scheduler's class by
     /// losing bit 60 when bits 60 and 61 are set and 62 and 63 clear.
-    PauseToken }
+    PauseToken,
+    /// Permission tokens (OWNERSHIP-DESIGN §5, docs/pointer-memory.md). Each is allowed only in
+    /// a function with a scalar contract, whose proof shows its `requires`; tokens are erased, so
+    /// code evaluates only the run-time operands. The `id` is the tokens' element layout.
+    /// `into_parts(owner)`: `(*mut T, AllocationToken<T>, PointsToRange<T>)`, owner mode left.
+    IntoParts,
+    /// `from_parts(raw, whole, range)`: the `Allocation<T>` again; `range` covers every cell.
+    FromParts,
+    /// `release(raw, whole, range, capacity)`: the storage freed; every cell is empty.
+    Release,
+    /// `split(range, at)`: the cells before `at` and from it, as two ranges.
+    Split,
+    /// `join(left, right)`: two adjacent ranges of one allocation, as one.
+    Join,
+    /// `cell(range, at)`: the range before cell `at`, that cell's `PointsTo<T>`, the range after.
+    Cell,
+    /// `unsplit(before, cell, after)`: what `cell` split, as one range.
+    Unsplit,
+    /// `init(pointer, &mut cell, value)`: an empty cell is given its value.
+    TokenInit,
+    /// `take(pointer, &mut cell)`: a full cell's value, moved out; the cell is empty.
+    TokenTake,
+    /// `borrow(pointer, &cell)` and `borrow_mut(pointer, &mut cell)`: the full cell, lent for
+    /// as long as the token is.
+    TokenBorrow, TokenBorrowMut }
 impl BoxOp {
-    pub fn proved(self) -> bool { matches!(self, Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) }
+    pub fn proved(self) -> bool { matches!(self, Self::Follow | Self::FollowMut | Self::FollowLoan | Self::FollowLoanMut | Self::Enclosing) || self.token() }
+    /// An operation on permission tokens.
+    pub fn token(self) -> bool { matches!(self, Self::IntoParts | Self::FromParts | Self::Release | Self::Split | Self::Join | Self::Cell | Self::Unsplit
+        | Self::TokenInit | Self::TokenTake | Self::TokenBorrow | Self::TokenBorrowMut) }
 }

@@ -20,6 +20,9 @@ impl Body<'_, '_> {
             let bit = self.fb.ins().ishl_imm_s(bit, 60);
             return Ok(vec![self.fb.ins().isub(given, bit)]);
         }
+        if op.token() {
+            return Err(error("permission tokens are lowered for the Wasm target only: build for Wasm"));
+        }
         let element = self.buffer_element(id)?;
         match op {
             FreshPosition => unreachable!("handled before reading the element layout"),
@@ -73,6 +76,8 @@ impl Body<'_, '_> {
                 let pointer = self.one(&args[2])?;
                 Ok(vec![pointer])
             }
+            IntoParts | FromParts | Release | Split | Join | Cell | Unsplit | TokenInit | TokenTake | TokenBorrow | TokenBorrowMut =>
+                unreachable!("refused above"),
         }
     }
 

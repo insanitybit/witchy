@@ -1,0 +1,17 @@
+// An allocation of capacity zero goes into token mode and back to owner mode once
+// (OWNERSHIP-DESIGN §5). `into_parts` consumes the owner; `from_parts` consumes the allocation
+// token and the range, which covers the whole (empty) capacity; `release` frees it in token mode.
+import console
+
+fn round_trip(console: &Console<Write>) -> U64:
+    ensures result == 0
+    let owner: Allocation<U64> = memory.empty_allocation()
+    let (raw, whole, cells) = memory.into_parts(owner)
+    let back = memory.from_parts(raw, whole, cells)
+    let (again, all, empty) = memory.into_parts(back)
+    console.print_int(memory.ptr_address(raw) - memory.ptr_address(again))
+    memory.release(again, all, empty, 0)
+    return 0
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(round_trip(&console))

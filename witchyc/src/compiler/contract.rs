@@ -134,10 +134,10 @@ impl Resolve<'_>{
             self.part(&a::Expr { kind:a::Expression::Field(Box::new(target.clone()), "#variant".into()), span:e.span.clone() })?
         },
         a::Expression::Call(c,args) if matches!(&c.kind, a::Expression::Field(base,op)
-            if matches!(&base.kind, a::Expression::Name(n) if n == "memory") && matches!(op.as_str(), "box_id" | "pointer_bits")) => {
+            if matches!(&base.kind, a::Expression::Name(n) if n == "memory") && (matches!(op.as_str(), "box_id" | "pointer_bits") || token_part(op).is_some())) => {
             let [target] = args.as_slice() else { return Err(error("a pointer observation takes one box or raw pointer path")); };
             let a::Expression::Field(_,op) = &c.kind else { unreachable!() };
-            let field = if op == "box_id" { "#incarnation" } else { "#address" };
+            let field = match op.as_str() { "box_id" => "#incarnation", "pointer_bits" => "#address", other => token_part(other).expect("guarded") };
             self.part(&a::Expr { kind:a::Expression::Field(Box::new(target.clone()), field.into()), span:e.span.clone() })?
         },
         a::Expression::Call(c,args) if matches!(&c.kind,a::Expression::Name(n) if n=="old")&&args.len()==1=>{
@@ -331,4 +331,12 @@ impl Math{
 }
 impl Prop{
     pub fn variables(&self,out:&mut Vec<u32>){match self{Self::Truth(m)=>m.variables(out),Self::Compare(_,a,b)=>{a.variables(out);b.variables(out);},Self::Not(v)=>v.variables(out),Self::Binary(_,a,b)=>{a.variables(out);b.variables(out);},_=>{}}}
+}
+
+/// A permission token's part a contract names (`memory.token_id(cell)`), or the cell a raw
+/// pointer designates (`memory.raw_index(pointer)`), as the field name the clause resolver reads
+/// (check/contracts.rs `clause_field`, scalar_vc `TOKEN_ID`).
+pub(super) fn token_part(name: &str) -> Option<&'static str> {
+    Some(match name { "token_id" => "#token_id", "token_start" => "#token_start", "token_len" => "#token_len",
+        "token_full" => "#token_full", "token_capacity" => "#token_capacity", "token_value" => "#token_value", "raw_index" => "#raw_index", _ => return None })
 }

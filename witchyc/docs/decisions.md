@@ -6129,3 +6129,55 @@ refused with the words a `let` already had (`y7`, `y10`, `y12`, `y16`;
 `flow/let-else-keeps-unnamed*.refused.wy`, `try-keeps-unnamed*.refused.wy`). A `?` inside a
 larger expression (`f(resref(&Point(1, 2))?)`) is refused too, where Rust would let the
 temporary last to the end of `f(..)`: the rest of the block is in the same arm.
+
+## Permission tokens: the operations and their rules (stage P1a, 2026-12-11)
+
+**Every token operation is a `memory.*` intrinsic, proved in a scalar contract.** `into_parts`,
+`from_parts`, `release`, `split`, `join`, `cell`, `unsplit`, `init`, `take`, `borrow` and
+`borrow_mut` are `BoxOp`s marked `proved()`. The checker types them and keeps a lent token's
+loan in the reference `borrow` and `borrow_mut` give (`keep`, as `memory.box_ref` does). The
+scalar proof states each one's `requires` where it is written. A library of methods on the
+token types was the alternative. It would have needed the method-call machinery to accept
+erased receivers. The intrinsics also follow `memory.raw_ref`, the one proved raw access that
+already existed (docs/pointer-memory.md, "Permission tokens").
+
+**A token is a handful of numbers in the scalar proof, and the full cells are a count.** Each
+token is followed as its allocation identity, first cell, length, the number of its cells that
+hold values, an `AllocationToken`'s capacity and a `PointsTo`'s value (`scalar_vc/tokens.rs`).
+A raw pointer already carried its allocation identity and cell index (`BOX_ID`, `RAW_INDEX`).
+A count of full cells is exact for every operation. A split divides it under the two parts'
+lengths, a join adds, `init` needs 0 and `take` needs 1, and `release` needs 0 over the whole
+range. Two Booleans (all full, all empty) were the previous plan. The count proves more with
+the same `omega` and one leaf fewer. A per-cell map, as the memory model keeps for an owner,
+is what `split_at_mut` over partly full ranges would need. Nothing here needs it yet.
+
+**Token-mode facts appear only in functions that hold a token.** An allocation made by
+`memory.try_allocate` or `memory.empty_allocation` is known to have its capacity and no full
+cell only where some local's type holds a token (`Context::tokens`). Everywhere else the
+facts are not added, so a program that uses no token produces byte-identical Lean
+obligations. The fixture snapshots compare every obligation's statement before and after.
+
+**The release capacity is given at run time and proved equal.** An `Allocation<T>` is one
+word, the address. `release(raw, whole, range, capacity)` frees `capacity` cells, as
+`memory.release_allocation` does. The proof shows that `capacity` equals the
+`AllocationToken`'s. Keeping the capacity in a run-time value beside the raw pointer would
+have changed the owner's layout.
+
+**Tokens live in locals and tuples, nowhere else.** `Types::storable` refuses any type that
+holds a token, so no generic container, record or function type parameter takes one, and
+neither does an allocation, box, array or slice. Generic code may copy or drop its `T`. A
+declared record or sum field of a token type is refused too. Ghost fields are the next stage
+(P1b). Tuples hold tokens, because `into_parts`, `split` and `cell` return them. On Wasm a
+token field is a field of unit type, with no bytes and no slot. The concrete layout accepts it
+only as an erased token. A token is never written in place: an assignment through a
+reference is already refused for any owner, and `memory.exchange` of tokens is refused.
+Token operands are given by name (a local, a tuple field, or a reference local). The code
+generator therefore drops them without evaluating anything.
+
+**Tokens are Wasm only for now.** The native backends refuse a program that uses one. Native
+needs zero-lane layouts for the token types. Nothing in the gates exercises tokens there.
+
+**`main` cannot use tokens.** A token operation needs a scalar contract. A function other
+than `main` without `ensures` is given one, as for `memory.raw_ref`, and `main` is not.
+The pending fixtures that ran the round trip in `main` moved to `tests/fixtures/tokens/` with
+the round trip in a helper.

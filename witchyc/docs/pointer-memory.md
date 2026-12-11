@@ -50,6 +50,59 @@ The cursor list also owns its nodes in direct one-element allocations. A saved `
 
 Use `Allocation<T>` for a contiguous run of raw storage and track its initialized elements in the owning abstraction. A collection with gaps can store an `Option<T>` for each entry. For an independently owned value, use `Box<T>`. Raw pointers into an allocation derive from an owner loan.
 
+## Permission tokens
+
+An `Allocation<T>` is in one of two modes, and its cells are reached only through the mode it is in. In owner mode, the `Allocation<T>` owner is the authority, as described above. In token mode the owner is gone, and access to each cell comes from a permission token. A token is a linear value that the compiler erases: it occupies no memory and code never reads it. The proof knows its allocation identity, the cells it covers and how many of them hold values. Tokens are the second source of authority beside an owner. They are for code that has no owner in reach. Code that holds an owner, `Vec<T>` and the other collections included, keeps proving access from its invariants. (OWNERSHIP-DESIGN §5.)
+
+There are three token types. Each is written in source and named in diagnostics:
+
+| Type | Grants |
+|---|---|
+| `AllocationToken<T>` | the allocation as a whole: only `from_parts` and `release` consume it, and one exists per allocation in token mode |
+| `PointsToRange<T>` | a run of contiguous cells of one allocation |
+| `PointsTo<T>` | one cell |
+
+The operations are in the `memory` namespace:
+
+| Operation | Gives | Requires (proved) |
+|---|---|---|
+| `memory.into_parts(owner)` | `(*mut T, AllocationToken<T>, PointsToRange<T>)`: the base pointer, the allocation token and a range over every cell | nothing |
+| `memory.from_parts(raw, whole, range)` | the `Allocation<T>` again | `raw` is the allocation's base pointer; `range` is of the allocation and covers its whole capacity |
+| `memory.release(raw, whole, range, capacity)` | `()`: the storage is freed | as `from_parts`, every cell empty, and `capacity` is the allocation's |
+| `memory.split(range, at)` | `(PointsToRange<T>, PointsToRange<T>)`: the cells before `at` and from it | `at <= len` |
+| `memory.join(left, right)` | `PointsToRange<T>` | one allocation; `right` starts where `left` ends |
+| `memory.cell(range, at)` | `(PointsToRange<T>, PointsTo<T>, PointsToRange<T>)`: the cells before, cell `at`, the cells after | `at < len` |
+| `memory.unsplit(before, cell, after)` | `PointsToRange<T>` | one allocation, in order and adjacent |
+| `memory.init(pointer, &mut cell, value)` | `()`: the cell holds `value` | `pointer` designates the token's cell, which is empty |
+| `memory.take(pointer, &mut cell)` | `T`, moved out; the cell is empty | `pointer` designates the token's cell, which holds a value |
+| `memory.borrow(pointer, &cell)` | `&T` | as `take` |
+| `memory.borrow_mut(pointer, &mut cell)` | `&mut T` | as `take`, through a `*mut T` |
+
+The positions of `split` and `cell` count from the start of the range. A cell is reached through a raw pointer to it. The pointer `into_parts` gives designates cell 0, and `memory.wrapping_add(raw, i)` designates cell `i` of the same allocation. The reference `borrow` or `borrow_mut` gives borrows the token. It lives as long as the token's loan, so the checker refuses to consume, move or lend the token again while the reference is in use.
+
+Every token operation is proved. Each is allowed only in a function with a scalar contract (a function other than `main` that has no `ensures` is given one, as for `memory.raw_ref`), and the function's proof shows each operation's requirements. The checker enforces the rest:
+
+- A token is linear. Naming it moves it, it is never copied, and a function cannot return or end a scope while it still holds one. Only the operations above consume tokens.
+- A token is never written in place. An assignment through a reference to a token is refused, as for any owner, and so is `memory.exchange` of tokens.
+- A token lives in locals and tuples only. It is never a type argument (`Vec<PointsTo<T>>`, `Option<PointsToRange<T>>`, a generic function's `T`), never an element of an allocation, box, array or slice, and never a field of a declared record or sum.
+- A token operand is given by name: a local, a field of a tuple local, or a reference local.
+
+Contracts name a token's parts with `memory.token_id(t)` (its allocation), `memory.token_start(t)` (its first cell; for a `PointsTo`, the cell), `memory.token_len(t)` (a range's cell count), `memory.token_full(t)` (how many of its cells hold values), `memory.token_capacity(whole)` (an `AllocationToken`'s capacity) and `memory.token_value(cell)` (the number a `PointsTo` cell holds). `memory.raw_index(pointer)` names the cell a raw pointer designates. The pointer's allocation is `memory.box_id(pointer)`. A function can be given tokens and state what it does with them:
+
+```witchy
+fn store(pointer: *mut U64, cell: &mut PointsTo<U64>, value: U64):
+    requires memory.box_id(pointer) == memory.token_id(cell) && memory.raw_index(pointer) == memory.token_start(cell)
+    requires memory.token_full(cell) == 0
+    ensures memory.token_full(cell) == 1 && memory.token_value(cell) == value
+    memory.init(pointer, cell, value)
+```
+
+The proof follows the full cells of a range as a count. A split divides the count between the two parts and a join adds the counts. `init` and `take` change one cell, and `release` needs a count of zero. An allocation that `memory.try_allocate` or `memory.empty_allocation` made in a function that holds a token is known to have the requested capacity and no full cell. The proof reads a `PointsTo` cell's value back through `borrow` and `take` when the element is a number. After `take` or `borrow_mut` the value is unknown until the next `init`.
+
+At capacity zero, splitting the empty range at 0 gives two empty ranges, and each one covers the whole capacity. The `AllocationToken` is what makes owner mode return only once: `from_parts` and `release` consume it, and there is only one. In code, an allocation in token mode is still one word. `into_parts` and `from_parts` change only its type, and `release` frees it as `memory.release_allocation` does. Tokens are erased on Wasm. The native backends refuse a program that uses them.
+
+Not built yet: tokens in record fields (ghost fields), parking tokens in a pool for references lent through `&self`, `split_at_mut` built on ranges, and `Cell<T>`.
+
 ## Task stacks
 
 Wasm tasks own direct allocations for their input, saved locals and stack. The task header records the stack end, so finishing the task releases the original byte extent. A task can only be stepped through its owner, and only a finished task can release its block. Task ownership uses the same pointer allocation as boxes and arrays.

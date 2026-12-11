@@ -679,7 +679,7 @@ impl Checker<'_> {
                         "wrapping_add" => if let Some(pointer) = args.first() { self.infer_hint(pointer, expected, depth+1, visits)? } else { None },
                         "try_allocate"|"empty_allocation"|"null_ptr"|"try_box"|"box_from_word"=>expected,"ptr_address"|"fresh_position"|"box_into_word"|"ask"=>Some(Ty::U64),
                         "get_unchecked"|"take_unchecked"=>if let Some(arg)=args.first(){self.buffer_argument(arg).ok().map(|id|self.layouts.element_layouts()[id as usize].element)}else{None},
-                        "init_unchecked"|"exchange"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"discard_range_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
+                        "init_unchecked"|"exchange"|"init"|"release"|"move_prefix_unchecked"|"copy_into_unchecked"|"take_prefix_unchecked"|"discard_range_unchecked"|"fill_unchecked"|"init_word_unchecked"|"init_slice_unchecked"=>Some(Ty::Unit),
                         "read_word_unchecked"=>Some(Ty::U64),
                         _=>None,
                     }
