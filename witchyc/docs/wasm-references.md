@@ -83,8 +83,11 @@ reference is used. `v.at(i)` is the form that gives `Err` instead of trapping.
 `double(&21)`, `area(&Square(5))` and `Point(3, 4).sum()` are accepted. The
 value is written to a frame cell of its own, made for that one expression,
 and the reference points at the cell. Two temporaries in one call have a cell
-each; one inside a loop is written again each time round. The cell lasts as
-long as the function's frame, so a reference the call hands back stays good.
+each; one inside a loop is written again each time round. The value is gone where
+its statement ends, as Rust's temporary is: a reference the call hands back is good until
+then (`double(pick(&77))`), and one kept past it, by a `let`, an assignment or a value
+written into a container, is refused ("a value with no name is still borrowed where its
+statement ends", `references/temporary-kept-*.refused.wy`). Bind the value with `let` first.
 
 `&mut 3` is refused (the change would be lost). A function with a contract borrows named
 values only. Fixture: `tests/fixtures/references/temporary.wy`.
@@ -379,12 +382,18 @@ fn last(list: &mut List) -> &mut List:
 Assigned in a block inside the one that declares it (a branch, a loop body), the local keeps
 its old loans as well (a weak update): another path may not assign it. Where the branches meet,
 a local that holds its loans at several positions (`Pair<'a, 'b>`) and was given them at other
-positions on some path holds them at every position.
+positions on some path holds them at every position. A branch that leaves the function on every
+path (`return`) is the exception: nothing after it runs on its path, so a local assigned there
+is updated strongly, and what it held before is free in the rest of the branch
+(`flow/reassigned-in-leaving-branch.wy`).
 
 A loop is checked again, with each holder from outside it also holding what the previous pass
 gave it, until no holder gains a loan, at most 8 passes ("this loop's loans are not stable
-after 8 passes", naming the holder). A reference pushed into a `Vec` on one pass is then still
-held when a later pass closes, grows or changes what it points into
+after 8 passes", naming the holder). The head is reached again from the end of the body and
+from every `continue`, so a body that ends in `continue`, or whose every branch ends in
+`continue` or `break`, is checked again too; after the loop, a holder holds what it held at
+the head and what it held at any `break`. A reference pushed into a `Vec` on one pass is then
+still held when a later pass closes, grows or changes what it points into
 (`tests/fixtures/flow/loop-*.refused.wy`).
 
 A name a pattern binds (`Ok(n):`, `if let`, `while let`) lives in its arm's block: a value
@@ -628,6 +637,16 @@ reached through a reference, a `&mut` chosen from two places, a parameter's) tak
 it already borrows or what the signature lets it hold: a holder chosen from two places would
 carry both sets, and a write through it reach only one ("lifetime may not live long enough (an
 invariant position)", `invariant-holder-*.refused.wy`).
+
+A `&mut` the function returns is invariant in what it points at too. Returned into what a
+parameter points at (`return x`, `&mut (*x).field`, a call given `x`), the lifetimes in the
+type there must be the result's, not ones that outlive them: `x: &'r mut Slot<&'c U64>` is
+returned as `&'r mut Slot<&'c U64>`, or as `&'r mut Slot<&'b U64>` only where `'b: 'c` and
+`'c: 'b`; with `'c: 'b` alone a caller could write a `&'b` value where `x`'s place holds
+`&'c` ones ("lifetime may not live long enough (an invariant position): this returns a `&mut`
+that points into what `x` points at", `lifetimes/invariant-result-*.refused.wy`,
+`invariant-result-equal.wy`). From a place the body's loans do not name (a call's result), every
+lifetime inside the parameter's type must be the one under the result's `&mut`.
 
 A function that returns a `&` may take a `&mut` parameter. Where the result names its
 lifetime, the caller keeps that argument lent, uniquely, while the result is in use

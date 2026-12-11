@@ -107,6 +107,8 @@ impl Checker<'_> {
             for root in added { if !held.loans.contains(&root) { held.loans.push(root); } }
             held.positions = None;
             held.variants = None;
+            // A holder given loans: a join, which branches and loops merge (`joins`).
+            self.joins += 1;
         }
         if rebound {
             let held = self.holds.get(&place.root).cloned().unwrap_or_default();

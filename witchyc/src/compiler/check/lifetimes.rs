@@ -101,6 +101,27 @@ pub(super) struct Reading {
     /// invariant position, gives only values whose loans are within (§4.2; second review of
     /// stage 3, `m22`, `i1`, `c3`).
     pub(super) places: Vec<Vec<Lifetime>>,
+    /// Where the result holds a `&mut` to a value that names lifetimes (`-> &'r mut Slot<&'b
+    /// U64>`): what a value returned there that points into a parameter must be (`Tied`).
+    pub(super) tied: Option<std::rc::Rc<Tied>>,
+}
+
+/// A `&mut T` is invariant in `T`: a value returned at a `&mut` of the result that points into
+/// what a parameter points at keeps that parameter's lifetimes inside it, which must be the ones
+/// the result writes there, not lifetimes that merely outlive them (`&'r mut Slot<&'c U64>` is
+/// no `&'r mut Slot<&'b U64>` for `'c: 'b`: a caller could write a `&'b` value into a place that
+/// holds `&'c` ones). Read from the signature (`read_once`), held at each `return`
+/// (`Checker::returned_invariant`).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(super) struct Tied {
+    /// Per parameter that is a reference: field paths into its referent whose part has the type
+    /// of a `&mut` of the result's, each with the first lifetime written there that is not the
+    /// result's (none where every one is).
+    pub(super) paths: Vec<Vec<(Vec<u32>, Option<(String, String)>)>>,
+    /// Per parameter, for a value from it whose place is not known: a lifetime under a `&mut` of
+    /// the result and one inside the parameter's type that are not the same lifetime (none where
+    /// every one of each is).
+    pub(super) whole: Vec<Option<(String, String)>>,
 }
 
 /// A result type's shape for the body's check (`Reading::nest`): what each part may carry.
@@ -850,7 +871,94 @@ fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layout
         for t in &out.parameters { if let Some(found) = sets.get(&format!("#{t}")) { set.extend(found.iter().copied()); } }
         set.into_iter().collect()
     }).collect();
-    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places })
+    let tied = tied(f, shapes, &named, &given, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));
+    Ok(Reading { positions, by_variant, by_lifetime, statics, own_names, inner_names, spoken, invariant, generic_only, bounded, body, through, made, kinds, nest, places, tied })
+}
+
+/// The result's invariance (`Tied`): `None` where no `&mut` of the result points at a value that
+/// names a lifetime. `same`: whether two lifetimes are one, named alike or each outliving the other.
+fn tied(f: &a::Function, shapes: &Shapes, named: &[Named], given: &[String], same: &dyn Fn(&String, &String) -> bool) -> Option<std::rc::Rc<Tied>> {
+    // The result's `&mut`s, each the type it points at, an elided lifetime the one elision gives.
+    fn unique(t: &a::Type, shapes: &Shapes, out: &mut Vec<a::Type>, depth: usize) {
+        if depth > 16 { return; }
+        match t {
+            a::Type::Borrow { mutable, inner, .. } => { if *mutable && shapes.borrows(inner) { out.push((**inner).clone()); } unique(inner, shapes, out, depth + 1); }
+            a::Type::Named(_, arguments) => for argument in arguments { unique(argument, shapes, out, depth + 1); },
+            a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => unique(inner, shapes, out, depth + 1),
+            a::Type::Record(fields) => for (_, t) in fields { unique(t, shapes, out, depth + 1); },
+            a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { unique(t, shapes, out, depth + 1); },
+            a::Type::Unit | a::Type::Lifetime(_) => {}
+        }
+    }
+    let mut pointees = Vec::new();
+    unique(&f.result, shapes, &mut pointees, 0);
+    if pointees.is_empty() { return None; }
+    // Every lifetime of a type, in order; `'_` and none written (a reference's, or a declared
+    // type's written without its lifetimes), elided.
+    fn lifetimes(t: &a::Type, shapes: &Shapes, out: &mut Vec<Option<String>>, depth: usize) {
+        if depth > 16 { return; }
+        match t {
+            a::Type::Borrow { inner, lifetime, .. } => { out.push(lifetime.clone().filter(|l| l != "'_")); lifetimes(inner, shapes, out, depth + 1); }
+            a::Type::Named(name, arguments) => {
+                let written = arguments.iter().filter(|a| matches!(a, a::Type::Lifetime(_))).count();
+                if written == 0 && let Some(shape) = shapes.types.get(name) { out.extend(std::iter::repeat_n(None, shape.lifetimes.len())); }
+                for argument in arguments { lifetimes(argument, shapes, out, depth + 1); }
+            }
+            a::Type::Lifetime(l) => out.push(Some(l.clone()).filter(|l| l != "'_")),
+            a::Type::Array { element: inner, .. } | a::Type::Slice(inner) => lifetimes(inner, shapes, out, depth + 1),
+            a::Type::Record(fields) => for (_, t) in fields { lifetimes(t, shapes, out, depth + 1); },
+            a::Type::Union(variants) => for t in variants.iter().filter_map(|(_, t)| t.as_ref()) { lifetimes(t, shapes, out, depth + 1); },
+            a::Type::Unit => {}
+        }
+    }
+    // In the result, an elided lifetime is the one elision gives; one elided in a parameter is
+    // its own, the same as no other.
+    let resolved = |t: &a::Type, result: bool| -> Vec<String> {
+        let mut out = Vec::new();
+        lifetimes(t, shapes, &mut out, 0);
+        out.into_iter().map(|l| match l { Some(l) => l, None if result && given.len() == 1 => given[0].clone(), None => ELIDED.to_string() }).collect()
+    };
+    let wanted: Vec<Vec<String>> = pointees.iter().map(|t| resolved(t, true)).collect();
+    let differ = |have: &[String], want: &[String]| -> Option<(String, String)> {
+        let elided = |l: &String| l == ELIDED;
+        have.iter().zip(want).find(|(h, w)| elided(h) || elided(w) || !same(h, w)).map(|(h, w)| (w.clone(), h.clone()))
+    };
+    let mut tied = Tied::default();
+    for ((_, t), out) in f.parameters.iter().zip(named) {
+        // A value whose place is not known: every lifetime inside the parameter must be every
+        // one under the result's `&mut`s.
+        let inside: Vec<&String> = out.lifetimes.iter().filter(|(_, top)| !*top).map(|(l, _)| l).collect();
+        let all: Vec<&String> = wanted.iter().flatten().collect();
+        tied.whole.push(all.iter().find_map(|w| inside.iter().find(|h| h.starts_with("'#") || w.starts_with("'#") || !same(h, w)).map(|h| ((*w).clone(), (*h).clone()))));
+        // Field paths into a reference parameter's referent, to the depth a loan names them.
+        let mut paths = Vec::new();
+        if let a::Type::Borrow { inner, .. } = t {
+            let mut pending: Vec<(Vec<u32>, a::Type)> = vec![(Vec::new(), (**inner).clone())];
+            while let Some((path, part)) = pending.pop() {
+                let erased = part.erased();
+                for (pointee, want) in pointees.iter().zip(&wanted) {
+                    if pointee.erased() != erased { continue; }
+                    let have = resolved(&part, false);
+                    let found = if have.len() == want.len() { differ(&have, want) } else { Some((want.first().cloned().unwrap_or_default(), have.first().cloned().unwrap_or_default())) };
+                    match paths.iter_mut().find(|(p, _): &&mut (Vec<u32>, Option<(String, String)>)| *p == path) {
+                        Some((_, worst)) => { if worst.is_none() { *worst = found; } }
+                        None => paths.push((path.clone(), found)),
+                    }
+                }
+                if path.len() >= 4 { continue; }
+                let a::Type::Named(name, arguments) = &part else { continue };
+                let Some((Body::Fields(fields), _)) = shapes.applied(name, arguments, &mut || ELIDED.to_string()) else { continue };
+                for (k, (_, field)) in fields.into_iter().enumerate() {
+                    if matches!(field, a::Type::Borrow { .. }) { continue; }
+                    let mut deeper = path.clone();
+                    deeper.push(k as u32);
+                    pending.push((deeper, field));
+                }
+            }
+        }
+        tied.paths.push(paths);
+    }
+    Some(std::rc::Rc::new(tied))
 }
 
 /// Each trait's `Ties`, read from its methods (written as functions `Trait.method` whose first

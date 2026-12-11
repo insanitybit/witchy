@@ -1,0 +1,25 @@
+// Refused: `&mut (*x).inner` points at a `Slot1<&'c U64>`, returned as a `&'r mut Slot1<&'b U64>`
+// with `'c: 'b`
+import console
+import vec
+import option
+
+type Slot1<T>:
+    x: T
+
+type Bag2<'b, 'c>:
+    first: Vec<&'b U64>
+    second: Vec<&'c U64>
+
+type Nest<'b>:
+    inner: Slot1<&'b U64>
+    n: U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn inner<'r, 'b, 'c: 'b>(x: &'r mut Nest<'c>) -> &'r mut Slot1<&'b U64>:
+    return &mut (*x).inner
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

@@ -275,6 +275,14 @@ fn standard_import(reach: &Reach, home: u32, module: Option<String>) -> String {
 }
 use crate::compiler::impls::{Associated, Impl, Impls, Own, IMPL};
 type Local = LogicalLocal;
+/// A loop's ways back to its head and out of it, for the pass being checked (`Checker::edges`).
+#[derive(Default)]
+struct LoopEdges {
+    joins: u32,
+    continues: Vec<BTreeMap<u32, Held>>,
+    breaks: Vec<BTreeMap<u32, Held>>,
+}
+
 struct Checker<'a> {
     test_edges: &'a BTreeSet<(u32, u32)>,
     assertion_result: Option<Ty>,
@@ -373,6 +381,10 @@ struct Checker<'a> {
     /// The loops being checked, innermost last: ownership before the condition and after it,
     /// and the locals that were in scope when the loop began.
     loops: Vec<(Flow, Flow, Vec<u32>)>,
+    /// Beside each of `loops`: the joins counted when the pass began, and the holders at each
+    /// `continue` and at each `break` of the pass, where any had grown since (`join_held`,
+    /// `rebind`). The head is joined with every `continue`, the exit with every `break`.
+    edges: Vec<LoopEdges>,
     /// The `match` and `if` statements being checked whose value a `let` binds, innermost last:
     /// the name, whether it is a `let mut`, its written type, and its local once a path has given a value.
     yields: Vec<(String, bool, Option<Ty>, Option<Local>)>,
@@ -444,6 +456,10 @@ struct Checker<'a> {
     /// Owning values borrowed with no name, each in a hidden local: disposed of where the
     /// statement that made them ends.
     temporaries: Vec<String>,
+    /// Values borrowed with no name that own nothing (`px(&Point(1, 2))`), each in a hidden
+    /// local: gone where the statement that made them ends, so nothing may still hold a
+    /// reference to one there.
+    lent_copies: Vec<u32>,
     /// Checking the statements a leaving statement was written out as (statements.rs).
     hoisting: bool,
     /// For each loop being checked, how many locals there were when it began.

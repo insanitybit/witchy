@@ -1,0 +1,29 @@
+// Refused: the result's elided lifetimes are the receiver's, so `&mut Vec<&U64>` is a `Vec<&'s U64>`,
+// which is no `Vec<&'a U64>` behind a `&mut` (Rust refuses it the same way): write `'a` there
+import console
+import vec
+import option
+
+type Slot1<T>:
+    x: T
+
+type Bag2<'b, 'c>:
+    first: Vec<&'b U64>
+    second: Vec<&'c U64>
+
+type Nest<'b>:
+    inner: Slot1<&'b U64>
+    n: U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+type Bag<'a>:
+    items: Vec<&'a U64>
+
+impl<'a> Bag<'a>:
+    fn items_mut(self: &mut Bag<'a>) -> &mut Vec<&U64>:
+        return &mut (*self).items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

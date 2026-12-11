@@ -1,0 +1,32 @@
+// Refused: the inner loop is left by a `break` after giving `r` a reference into `v`: after
+// the outer loop, `v` is closed and `r` read
+import console
+import vec
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v = fill(&allocator, 40)
+    let w = fill(&allocator, 50)
+    let mut r = &w[1]
+    let mut i = 0
+    while i < 3:
+        i = i + 1
+        while true:
+            if i == 1:
+                r = &v[1]
+                break
+            break
+    v.close()
+    junk(&allocator)
+    console.print_int(*r)
+    w.close()

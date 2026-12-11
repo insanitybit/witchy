@@ -1,0 +1,24 @@
+// Refused: `&mut (*x).second` points at a `Vec<&'c U64>`, returned as a `&'r mut Vec<&'b U64>`
+import console
+import vec
+import option
+
+type Slot1<T>:
+    x: T
+
+type Bag2<'b, 'c>:
+    first: Vec<&'b U64>
+    second: Vec<&'c U64>
+
+type Nest<'b>:
+    inner: Slot1<&'b U64>
+    n: U64
+
+fn put<T>(s: &mut Slot1<T>, x: T):
+    (*s).x = x
+
+fn second<'r, 'b, 'c>(x: &'r mut Bag2<'b, 'c>) -> &'r mut Vec<&'b U64>:
+    return &mut (*x).second
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(1)

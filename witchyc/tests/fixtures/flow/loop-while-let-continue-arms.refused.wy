@@ -1,0 +1,37 @@
+// Refused: a `while let` whose body leaves only by `continue`, from three places: the one that
+// gives `r` a reference into `v` reaches the head, and a later pass closes `v` and reads `r`
+import console
+import vec
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v = fill(&allocator, 40)
+    let w = fill(&allocator, 50)
+    let mut o: Option<U64> = Some(0)
+    let mut r = &w[1]
+    while let Some(i) = o:
+        if i == 2:
+            v.close()
+            junk(&allocator)
+            console.print_int(*r)
+            v = fill(&allocator, 60)
+            o = None
+            continue
+        if i == 0:
+            o = Some(1)
+            continue
+        r = &v[1]
+        o = Some(2)
+        continue
+    v.close()
+    w.close()

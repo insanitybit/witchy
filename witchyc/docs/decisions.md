@@ -6002,7 +6002,8 @@ whose disposal reads what it borrows, and in a function with a contract.
 also holding what the previous pass gave it, until no holder gains a loan or moves one between
 positions, at most 8 passes; past that the loop is refused naming the holder ("this loop's
 loans are not stable after 8 passes"). Field paths named by loans carried round are kept
-across passes. The loop's exit state is its head's. Across the fixture corpus and every review
+across passes. The loop's exit state is its head's, joined with every `break` (see "Loop edges",
+below, for `continue`). Across the fixture corpus and every review
 probe set the most passes any loop takes is 2. The joins at `if`, `match` and loop heads keep
 the Lean model's rule: a holder's invariant slots carry equal sets at a join, and a killed loan
 is put back at a join from any branch that still held it. The review's loop witnesses printed
@@ -6039,4 +6040,59 @@ whole (`let r = &mut all`) is that container for what is written through it
 Not done: a `Vec<&U64>` given to a generic function that moves out of a place behind `&mut`
 (`swap1<T>`) is refused because plain `T` is copied there; the review's self-referential move
 (`let P(a, b) = p` while `p.refs` borrows `p.nums`) stays refused, as in Rust.
+
+## Loop edges, temporaries and invariant results (2026-12-11)
+
+The review of stage B1 found a use after free the stage made, a dangling reference to a value
+with no name, an over-refusal, and (from the Lean model) a rule Rust has that the checker did
+not.
+
+**A loop's head is the join of every way back to it.** A loop body whose last statement is
+`continue`, or whose branches all end in `continue` or `break`, counted as one that "returns",
+and the loop was checked once: what the first pass gave a holder from before the loop was not
+held on the second (19 witnesses printed 901 or a stale value). The head is now joined with
+the body's end where it can be reached and with the holders at every `continue` of the pass;
+the exit with the head (the condition found false) and the holders at every `break`. A loop
+with no way back to its head is checked once. Only where a holder grew since the pass began
+(`joins`) are the holders at a `continue` or `break` kept; a value written into a local of a
+type parameter by assignment now counts as such a join too (it gave the holder loans without
+counting one). The witnesses are pinned as `flow/loop-continue-*.refused.wy`,
+`loop-branches-break-or-continue`, `loop-match-*`, `loop-while-let-continue*`,
+`loop-for-break-or-continue`, `loop-if-else-continue`, `loop-nested-continue`, and
+`loop-*break-carries-loan` for the exit.
+
+**A value with no name that owns nothing is gone where its statement ends.** `px(&Point(i + 41,
+3))` and `Point(..).xr()` lend a frame cell made for the statement; a reference to it kept by a
+`let`, an assignment or a container read the next pass's value (`j11` printed 42 42). A
+reference to it held by anything where the statement ends is refused, with the words an owner
+with no name already had ("a value with no name is still borrowed where its statement ends",
+`references/temporary-kept-*.refused.wy`). Rust extends a temporary that a `let` lends itself
+(`let r = &Point(1, 2)`); Witchy refuses that form already ("a reference lends a variable, a
+field or an element"), so there is no extension to keep. Rust also promotes a constant
+(`pick(&77)` is `'static` there); Witchy does not, and `references/temporary.wy` now uses the
+reference within its statement (`double(pick(&77))`) where it kept it in a `let`.
+
+**A branch that leaves the function updates strongly.** A holder from around a branch that
+returns on every path, which the branch reads, is the branch's own (`adopt_read_holders`); one
+assigned there was given a weak update, so `r = &w[1]; v.close()` kept `v` lent though `r` no
+longer pointed into it (`r3`; Rust accepts it). Nothing after such a branch runs on its path,
+so the assignment is a strong update there (`flow/reassigned-in-leaving-branch.wy`, and
+`-used`, `-old` refusals for the new and the old loans).
+
+**A returned `&mut` is invariant in what it points at.** `fn widen<'r, 'b, 'c: 'b>(x: &'r mut
+Slot1<&'c U64>) -> &'r mut Slot1<&'b U64>` returning `x` was accepted (with or without `'c: 'b`;
+the review's `w2`, `w4`, `w9`, `w13`): the result's loans were held only to `'r`. Its callers
+were refused at their calls, and no exploit was found, but the Lean model shows the rule
+unsound: a caller writes a `&'b` value where the place holds `&'c` ones. The signature is read
+for each `&mut` of the result that points at a type naming a lifetime (`Tied`): per reference
+parameter, the field paths into its referent whose type is that type, each with whether the
+lifetimes written there are the result's, each pair the same name or each outliving the other;
+and per parameter, whether every lifetime inside it is every one under the result's `&mut`s.
+At a `return`, a loan on a parameter at a known field path is held to the first, any other
+loan of the parameter (a call's result, a value read through it) to the second
+(`lifetimes/invariant-result-*.refused.wy`, `invariant-result-equal.wy`). The second is
+stricter than Rust where a call gives back a part of a referent with several lifetimes
+(`first(x)` of a `Bag2<'b, 'c>` as `&mut Vec<&'b U64>`): it is refused, and `&mut (*x).first`
+written in the body is accepted. A shared result (`&'r Slot1<&'b U64>` from `&'r Slot1<&'c
+U64>`) is covariant and not checked here; its callers hold `x`'s loans as before.
 

@@ -1,0 +1,36 @@
+// Refused: the inner loop's `continue` follows a push of a reference into `v` into `all`;
+// the outer loop's next pass closes `v` and reads `all`
+import console
+import vec
+import option
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..5:
+        let _ = items.push_mut(allocator, index + base)
+    return items
+
+fn junk(allocator: &Allocator):
+    let o = fill(allocator, 900)
+    o.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut v = fill(&allocator, 40)
+    let mut all: Vec<&U64> = Vec.new()
+    let mut i = 0
+    while i < 2:
+        if i == 1:
+            v.close()
+            junk(&allocator)
+            let x = all[0]
+            console.print_int(*x)
+            v = fill(&allocator, 60)
+        let mut j = 0
+        while j < 1:
+            j = j + 1
+            if i == 0:
+                let _ = all.push_mut(&allocator, &v[1])
+                continue
+        i = i + 1
+    all.close()
+    v.close()

@@ -45,10 +45,10 @@ fn main(console: Console<Write>, allocator: Allocator):
         total += double(&index) + double(&(index + 100))
         index += 1
     console.print_int(total)
-    // A reference that comes back out of the call still points at the cell.
-    let kept = pick(&77)
+    // A reference that comes back out of the call points at the cell until the statement ends
+    // (one kept past it is refused: `temporary-kept-let.refused.wy`).
+    console.print_int(double(pick(&77)))
     console.print_int(double(&5))
-    console.print_int(*kept)
     // A literal is shown without a name.
     let made: Result<String, U64> = String.new(&allocator)
     match made:

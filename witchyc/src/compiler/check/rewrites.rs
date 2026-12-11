@@ -112,7 +112,7 @@ impl Checker<'_> {
     pub(super) fn snapshot(&self) -> Snapshot {
         Snapshot {
             flow: self.flow.clone(), loans: self.loans.clone(), holds: self.holds.clone(), carried: self.carried.clone(), scope: self.scope.clone(),
-            locals: self.locals.len(), nodes: self.nodes, temporaries: self.temporaries.len(), scope_kept: self.scope_kept.len(),
+            locals: self.locals.len(), nodes: self.nodes, temporaries: self.temporaries.len(), lent_copies: self.lent_copies.len(), scope_kept: self.scope_kept.len(),
             local_names: self.local_names.clone(), moved_at: self.moved_at.clone(), bound_at: self.bound_at.clone(), steps: self.steps.clone(),
             overwrites: self.overwrites.clone(), addressed: self.addressed.clone(), paths: self.paths.clone(),
             own: (self.own.clone(), self.own_keeps.clone()),
@@ -127,7 +127,7 @@ impl Checker<'_> {
     }
     pub(super) fn restore(&mut self, saved: Snapshot) {
         (self.flow, self.loans, self.holds, self.carried, self.scope) = (saved.flow, saved.loans, saved.holds, saved.carried, saved.scope);
-        self.locals.truncate(saved.locals); self.nodes = saved.nodes; self.temporaries.truncate(saved.temporaries); self.scope_kept.truncate(saved.scope_kept);
+        self.locals.truncate(saved.locals); self.nodes = saved.nodes; self.temporaries.truncate(saved.temporaries); self.lent_copies.truncate(saved.lent_copies); self.scope_kept.truncate(saved.scope_kept);
         (self.local_names, self.moved_at, self.bound_at, self.steps) = (saved.local_names, saved.moved_at, saved.bound_at, saved.steps);
         (self.overwrites, self.addressed, self.paths) = (saved.overwrites, saved.addressed, saved.paths);
         (self.own, self.own_keeps) = saved.own;
@@ -252,6 +252,7 @@ pub(super) struct Snapshot {
     locals: usize,
     nodes: usize,
     temporaries: usize,
+    lent_copies: usize,
     scope_kept: usize,
     local_names: BTreeMap<u32, String>,
     moved_at: BTreeMap<u32, usize>,

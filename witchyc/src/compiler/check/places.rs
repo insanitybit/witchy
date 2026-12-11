@@ -175,7 +175,7 @@ impl Checker<'_> {
                         }
                         for root in lent { if !self.scope_kept.contains(&(local.id, root)) { self.scope_kept.push((local.id, root)); } }
                     }
-                }
+                } else { self.lent_copies.push(local.id); }
                 self.addressed.insert(local.id);
                 self.loan(local.id, false)?;
                 let place = Place { root: local.id, identity: local.id, root_ty: value.ty, ty: value.ty, pointer: false, mutable: false, projections: Vec::new() };

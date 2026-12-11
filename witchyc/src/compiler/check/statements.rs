@@ -2,6 +2,7 @@ mod assignments;
 mod matches;
 
 use super::diagnostics::shadowed;
+use super::loan_flow::{grown_between, merge_grown};
 use super::*;
 
 /// The most passes a loop's body is checked in before its loans must be stable (OWNERSHIP-DESIGN §4).
@@ -198,6 +199,10 @@ impl Checker<'_> {
         let mut out = Vec::new();
         let mut returns = false;
         let mut watch: Vec<(usize, u32)> = Vec::new();
+        // Holders from around a branch that leaves the function, which this block, the branch,
+        // takes over: nothing after it runs on its path, so one assigned here is given new loans
+        // in place of its old ones, as a local of the block is (review of stage B1, `r3`).
+        let adopted: Vec<u32> = self.adopt.iter().map(|(_, local)| *local).collect();
         for (name, local) in std::mem::take(&mut self.adopt) {
             match self.last_use(body, 0, &name, local) {
                 Some(last) => watch.push((last, local)),
@@ -209,6 +214,7 @@ impl Checker<'_> {
         for (index, stmt) in body.iter().enumerate() {
             if index < skip { continue; }
             let temporaries = self.temporaries.len();
+            let lent_copies = self.lent_copies.len();
             // `return make().len()`, `if make().len() > n: break`: a value with no name that owns
             // something is disposed of where its statement ends, and control would leave before
             // that. The value (one that holds no reference, so it borrows nothing of the
@@ -485,7 +491,7 @@ impl Checker<'_> {
                 a::Statement::Assign { target, operation, value } => {
                     // A local this block holds is given new loans in place of its old ones.
                     self.rebind_here = match &target.kind {
-                        a::Expression::Name(name) => self.scope.get(name).is_some_and(|local| watch.iter().any(|(_, held)| *held == local.id) || !saved.contains_key(name)),
+                        a::Expression::Name(name) => self.scope.get(name).is_some_and(|local| watch.iter().any(|(_, held)| *held == local.id) || adopted.contains(&local.id) || !saved.contains_key(name)),
                         _ => false,
                     };
                     self.assign(&mut out, target, operation, value)?;
@@ -565,6 +571,12 @@ impl Checker<'_> {
                     let expected = if leaving { exit } else { before };
                     if self.flow.within(&expected) != expected {
                         return Err(error("loop backedge changes outer ownership availability"));
+                    }
+                    // The holders here reach the loop's head again, or its exit: kept where any
+                    // grew since the pass began, for the loop to join.
+                    if let Some(edges) = self.edges.last_mut() && self.joins != edges.joins {
+                        let holds = self.holds.clone();
+                        if leaving { edges.breaks.push(holds); } else { edges.continues.push(holds); }
                     }
                     returns = true; // nothing after it in this block runs
                     out.push(if leaving { Stmt::Break } else { Stmt::Continue });
@@ -703,7 +715,7 @@ impl Checker<'_> {
                         let name = format!("_unnamed{}_{}", at.start, at.end);
                         let receiver = a::Expr { kind: a::Expression::Name(name.clone()), span: at.clone() };
                         let callee = a::Expr { kind: a::Expression::Field(Box::new(receiver), crate::compiler::using::DROP.into()), span: at.clone() };
-                        let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone(), self.scope.clone(), self.locals.len(), self.nodes, self.temporaries.len(), self.scope_kept.len());
+                        let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone(), self.scope.clone(), self.locals.len(), self.nodes, self.temporaries.len(), self.scope_kept.len(), self.lent_copies.len());
                         let tried = self.block(&[
                             a::Statement::Bind { mutable: false, name: name.clone(), ty: None, value: expression.clone(), proof: None },
                             a::Statement::Dispose { name, call: a::Expr { kind: a::Expression::Call(Box::new(callee), Vec::new()), span: at } },
@@ -712,7 +724,7 @@ impl Checker<'_> {
                             Ok((made, _)) => { out.extend(made); continue; }
                             Err(_) => {
                                 (self.flow, self.loans, self.holds, self.carried, self.scope) = (saved.0, saved.1, saved.2, saved.3, saved.4);
-                                self.locals.truncate(saved.5); self.nodes = saved.6; self.temporaries.truncate(saved.7); self.scope_kept.truncate(saved.8);
+                                self.locals.truncate(saved.5); self.nodes = saved.6; self.temporaries.truncate(saved.7); self.scope_kept.truncate(saved.8); self.lent_copies.truncate(saved.9);
                             }
                         }
                     }
@@ -1055,7 +1067,7 @@ impl Checker<'_> {
                     let joins_at_entry = self.joins;
                     let outer = self.locals.len() as u32;
                     let mut passes = 0u32;
-                    let (condition, body, body_returns, before, exit, head) = loop {
+                    let (condition, body, body_returns, before, exit, head, breaks) = loop {
                         passes += 1;
                         let head = (self.loans.clone(), self.holds.clone());
                         let before = self.flow.clone();
@@ -1070,11 +1082,19 @@ impl Checker<'_> {
                         let ended = std::mem::take(&mut self.carried); self.release(&ended);
                         let exit = self.flow.clone(); // includes condition effects even at zero iterations
                         self.loops.push((before.clone(), exit.clone(), self.scope.values().map(|local| local.id).collect()));
+                        self.edges.push(LoopEdges { joins: self.joins, ..LoopEdges::default() });
                         let checked = self.block(body);
                         self.loops.pop();
+                        let edges = self.edges.pop().expect("the loop being checked");
                         let (body, body_returns) = checked?;
-                        let grown = if self.joins == joins_at_entry || body_returns { Vec::new() } else { self.grown(&head.1, outer) };
-                        if grown.is_empty() { break (condition, body, body_returns, before, exit, head); }
+                        // The head is reached again from the body's end, where it can be reached,
+                        // and from every `continue`: what any of them gave a holder from before
+                        // the loop is held at the head the next time round.
+                        let grown = if self.joins == joins_at_entry { Vec::new() } else {
+                            let ends = (!body_returns).then_some(&self.holds).into_iter().chain(edges.continues.iter());
+                            ends.fold(Vec::new(), |grown, holds| merge_grown(grown, grown_between(&head.1, holds, outer)))
+                        };
+                        if grown.is_empty() { break (condition, body, body_returns, before, exit, head, edges.breaks); }
                         if passes == LOOP_PASSES {
                             let (local, _, _) = &grown[0];
                             let name = self.local_name(*local).map_or_else(|| "a value".to_string(), |n| format!("`{n}`"));
@@ -1087,9 +1107,14 @@ impl Checker<'_> {
                         self.widen(&grown);
                     };
                     crate::compiler::loan_time::loop_passes(passes);
-                    // Leaving, the loop is at its head: what any pass round it gave a holder is
-                    // held after it, as on the way in.
-                    if self.joins != joins_at_entry && !body_returns { (self.loans, self.holds) = head; }
+                    // Leaving, the loop is at its head (its condition found false) or at a
+                    // `break`: what any pass round it gave a holder is held after it, as on the
+                    // way in, and so is what any `break` left a holder holding.
+                    if self.joins != joins_at_entry {
+                        (self.loans, self.holds) = head;
+                        let grown = breaks.iter().fold(Vec::new(), |grown, holds| merge_grown(grown, grown_between(&self.holds, holds, outer)));
+                        self.widen(&grown);
+                    }
                     // A value the body made and no name holds (a record it opened, whole) is
                     // gone by here: the next time round finds the owners this one found.
                     if !body_returns && !self.flow.as_before(&before) {
@@ -1109,6 +1134,18 @@ impl Checker<'_> {
             // of, by a `discard` that may read it, before what it borrows. `disposed`: the ones
             // this statement's end has disposed of, whose loans on the rest are over.
             let mut disposed: Vec<u32> = Vec::new();
+            // One that owns nothing is gone with no disposal: a name that would keep a reference
+            // to it is refused, as for one that owns (Rust: "temporary value dropped while
+            // borrowed"; review of stage B1, `j11`).
+            // `let x = *call(&Point(..))` is checked as two statements (`deref_lets`), the second
+            // the read that ends the written one: the hidden name holds the reference only to it.
+            let read_next = matches!(&self.bound, Some((name, _)) if name.starts_with("deref#"));
+            for held in self.lent_copies.split_off(lent_copies) {
+                let bound_later = (self.bound.is_some() && !read_next) || !self.opened_views.is_empty();
+                if (bound_later && self.carried.iter().any(|root| self.decode(*root).0 == held)) || self.holds.values().any(|kept| kept.loans.iter().any(|root| self.decode(*root).0 == held)) {
+                    return Err(error("a value with no name is still borrowed where its statement ends: bind it with `let` first, so that it lives as long as what borrows it"));
+                }
+            }
             for name in self.temporaries.split_off(temporaries).into_iter().rev() {
                 if !self.to_drop(&name) { self.scope.remove(&name); continue; }
                 // The statement's own loans are not settled yet (`settle` runs when the next

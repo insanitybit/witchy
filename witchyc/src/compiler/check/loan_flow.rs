@@ -114,6 +114,7 @@ impl Checker<'_> {
     /// is held to all of them.
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
         let _loan_time = crate::compiler::loan_time::span();
+        self.returned_invariant()?;
         let positions = self.own.body.as_ref().unwrap_or(&self.own.positions);
         if positions.is_empty() || !self.layouts.lends(self.result) { return Ok(()); }
         let known: Option<&Vec<Vec<u32>>> = if self.own.by_variant && let (Value::Call(call), Some((at, definition, Held { variants: Some(parts), .. }))) = (&value.kind, &self.split)
@@ -153,6 +154,27 @@ impl Checker<'_> {
                 let named = match (lifetime, part) { (Lifetime::Inner(p), Some(k)) => Lifetime::Part(p, k), _ => lifetime };
                 return Err(error(self.outlived(named, tag, any)));
             }
+        }
+        Ok(())
+    }
+    /// A `return` at a result that holds a `&mut` to a value naming lifetimes (`Tied`): a value
+    /// that points into what a parameter points at, at a field path read from the signature,
+    /// keeps the lifetimes written there, which must be the result's; from any other place of
+    /// the parameter, or read through it, every lifetime inside it must be every one under the
+    /// result's `&mut`s (Rust: "mutable references are invariant over their type parameter").
+    fn returned_invariant(&self) -> Result<()> {
+        let Some(tied) = self.own.tied.clone() else { return Ok(()) };
+        for root in &self.carried {
+            let Some(lifetime) = self.lifetime_of(*root) else { continue };
+            let p = lifetime.parameter();
+            let path = self.decode(*root).1;
+            let known = (matches!(lifetime, Lifetime::Own(_)) && path.iter().all(|step| *step < PART))
+                .then(|| tied.paths.get(p).and_then(|paths| paths.iter().find(|(at, _)| at.as_slice() == path)).map(|(_, differs)| differs)).flatten();
+            let differs = match known { Some(differs) => differs.as_ref(), None => tied.whole.get(p).and_then(Option::as_ref) };
+            let Some((wanted, held)) = differs else { continue };
+            let name = self.parameter_names.get(p).cloned().unwrap_or_default();
+            let shown = |l: &String| if l.starts_with("'#") { "an elided lifetime".to_string() } else { format!("`{l}`") };
+            return Err(error(format!("lifetime may not live long enough (an invariant position): this returns a `&mut` that points into what `{name}` points at, whose type holds {} where the result's `&mut` points at a type that holds {}; a `&mut` makes the type it points at invariant, so those must be one lifetime, not one that outlives the other: a caller could write a value of the result's lifetime there, where `{name}`'s holds longer ones. Write the same lifetime in both places", shown(held), shown(wanted))));
         }
         Ok(())
     }
@@ -634,17 +656,6 @@ impl Checker<'_> {
     /// What a loop's body added to the holders the loop began with: each holder's loans at the
     /// end of the body that it did not hold at the head, and holders of locals from before the
     /// loop (`outer`) that the body gave loans to afresh.
-    pub(super) fn grown(&self, head: &BTreeMap<u32, Held>, outer: u32) -> Vec<(u32, Vec<u32>, bool)> {
-        let _loan_time = crate::compiler::loan_time::span();
-        self.holds.iter().filter_map(|(local, held)| {
-            let (added, blurred): (Vec<u32>, bool) = match head.get(local) {
-                Some(before) => (held.loans.iter().copied().filter(|loan| !before.loans.contains(loan)).collect(), blurs(before, held)),
-                None if *local < outer => (held.loans.clone(), false),
-                None => (Vec::new(), false),
-            };
-            (!added.is_empty() || blurred).then_some((*local, added, blurred))
-        }).collect()
-    }
     /// The loop's head for another pass: each holder also holds what the body added to it, and
     /// one the body gave loans at other positions than it had holds them at every position.
     pub(super) fn widen(&mut self, grown: &[(u32, Vec<u32>, bool)]) {
@@ -660,6 +671,32 @@ impl Checker<'_> {
             self.lend_again(added);
         }
     }
+}
+
+/// What a loop's body added to the holders the loop began with (`head`), at one way back to the
+/// head or out of the loop (`after`): each holder's loans there that it did not hold at the head,
+/// and holders of locals from before the loop (`outer`) that the body gave loans to afresh.
+pub(super) fn grown_between(head: &BTreeMap<u32, Held>, after: &BTreeMap<u32, Held>, outer: u32) -> Vec<(u32, Vec<u32>, bool)> {
+    let _loan_time = crate::compiler::loan_time::span();
+    after.iter().filter_map(|(local, held)| {
+        let (added, blurred): (Vec<u32>, bool) = match head.get(local) {
+            Some(before) => (held.loans.iter().copied().filter(|loan| !before.loans.contains(loan)).collect(), blurs(before, held)),
+            None if *local < outer => (held.loans.clone(), false),
+            None => (Vec::new(), false),
+        };
+        (!added.is_empty() || blurred).then_some((*local, added, blurred))
+    }).collect()
+}
+/// Two of `grown_between`'s lists as one: per holder, the loans either added, and blurred if
+/// either blurred it.
+pub(super) fn merge_grown(mut into: Vec<(u32, Vec<u32>, bool)>, from: Vec<(u32, Vec<u32>, bool)>) -> Vec<(u32, Vec<u32>, bool)> {
+    for (local, added, blurred) in from {
+        match into.iter_mut().find(|(held, _, _)| *held == local) {
+            Some((_, loans, was)) => { for loan in added { if !loans.contains(&loan) { loans.push(loan); } } *was |= blurred; }
+            None => into.push((local, added, blurred)),
+        }
+    }
+    into
 }
 
 /// Whether `after` holds a loan at a position or variant where `before` did not, or holds it

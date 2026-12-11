@@ -1,0 +1,62 @@
+// A `&mut` returned into what a parameter points at, at the lifetimes written there: the same
+// lifetime, a field of the same lifetime (through a method too), and two lifetimes each outliving the other. Each is
+// read through by its caller.
+import console
+import vec
+
+type Slot1<T>:
+    x: T
+
+type Bag2<'b, 'c>:
+    first: Vec<&'b U64>
+    second: Vec<&'c U64>
+
+type Nest<'b>:
+    inner: Slot1<&'b U64>
+    n: U64
+
+type Bag<'a>:
+    items: Vec<&'a U64>
+
+impl<'a> Bag<'a>:
+    fn items_mut<'s>(self: &'s mut Bag<'a>) -> &'s mut Vec<&'a U64>:
+        return &mut (*self).items
+
+fn same<'r, 'c>(x: &'r mut Slot1<&'c U64>) -> &'r mut Slot1<&'c U64>:
+    return x
+
+fn first<'r, 'b, 'c>(x: &'r mut Bag2<'b, 'c>) -> &'r mut Vec<&'b U64>:
+    return &mut (*x).first
+
+fn inner<'r, 'b>(x: &'r mut Nest<'b>) -> &'r mut Slot1<&'b U64>:
+    return &mut (*x).inner
+
+fn mutual<'r, 'b: 'c, 'c: 'b>(x: &'r mut Slot1<&'c U64>) -> &'r mut Slot1<&'b U64>:
+    return x
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let b: U64 = 2
+    let c: U64 = 3
+    let mut s: Slot1<&U64> = Slot1(&a)
+    let p = same(&mut s)
+    let read = (*p).x
+    console.print_int(*read)
+    let q = mutual(&mut s)
+    let again = (*q).x
+    console.print_int(*again + 1)
+    let mut bag = Bag2(Vec.new(), Vec.new())
+    let _ = bag.first.push_mut(&allocator, &b)
+    let items = first(&mut bag)
+    console.print_int(items.len())
+    let Bag2(one, two) = bag
+    one.close()
+    two.close()
+    let mut kept = Bag(Vec.new())
+    let _ = kept.items.push_mut(&allocator, &a)
+    console.print_int(kept.items_mut().len())
+    kept.items.close()
+    let mut nest = Nest(Slot1(&c), 9)
+    let slot = inner(&mut nest)
+    let got = (*slot).x
+    console.print_int(*got)

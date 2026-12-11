@@ -164,9 +164,10 @@ fn views_through_try_and_over_values_with_no_name() {
     assert!(checked("fn run() -> Seen<'static>:\n    return Seen(&Point(1, 2), 3)\n").is_err());
     // Where a call makes the place, the view still cannot leave or be kept past it.
     refused("fn run() -> Seen<'static>:\n    return make(&Point(1, 2))\n", "must borrow from a reference parameter");
-    // A copy with no name has a place of its own in the function's frame for the whole call
-    // (`wasm/frame.rs`), so a view of it outlives the loop's pass: what the last pass made.
-    checked("fn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 3)\n    for round in 0..3:\n        seen = make(&Point(round, 2))\n    return sum(seen)\n").unwrap();
+    // A copy with no name is gone where its statement ends, as Rust's temporary is: a view of
+    // it kept past that is refused (each pass's would be in one cell, review of stage B1).
+    refused("fn run(point: &Point) -> U64:\n    let mut seen = Seen(point, 3)\n    for round in 0..3:\n        seen = make(&Point(round, 2))\n    return sum(seen)\n", "a value with no name is still borrowed where its statement ends");
+    checked("fn run() -> U64:\n    return sum(make(&Point(1, 2)))\n").unwrap();
 }
 /// Any type parameter may be given a view, as in Rust (LIFETIMES-DESIGN.md §3.2): the generic
 /// body is checked once, reading a value of it as one that borrows what its caller lent, and the
