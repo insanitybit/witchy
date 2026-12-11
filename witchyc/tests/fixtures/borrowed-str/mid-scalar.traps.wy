@@ -1,7 +1,7 @@
 import console
 import string
 
-fn greeting() -> &str:
+fn greeting() -> &'static str:
     let full: &str = "xhélloy"
     return full.part(3, 7)
 

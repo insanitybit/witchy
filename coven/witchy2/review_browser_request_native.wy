@@ -76,8 +76,7 @@ fn frame(route: U64, action: &Json, out: &Console<Write>, allocator: &Allocator)
         out.write_string(&document)
         return Ok(())
 
-fn credential_id(assertion: &Json) -> Result<&String, U64>:
-    borrows Ok from assertion
+fn credential_id<'assertion>(assertion: &'assertion Json) -> Result<&'assertion String, U64>:
     let raw = string_field(assertion, "rawId")?
     let alias = string_field(assertion, "id")?
     if !raw.eq(alias):

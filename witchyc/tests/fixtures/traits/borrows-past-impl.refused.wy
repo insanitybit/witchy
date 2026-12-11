@@ -25,8 +25,7 @@ fn first(o: &Own) -> &U64:
 
 trait Source:
     type Item: Borrowed
-    fn pull(self: &mut Self) -> Option<Self.Item>:
-        borrows Some from past self
+    fn pull<'s>(self: &'s mut Self) -> Option<Self.Item>
 
 type Owning:
     items: Vec<U64>

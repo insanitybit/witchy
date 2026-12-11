@@ -9,7 +9,7 @@ pub fn field_name_byte(byte: U8) -> Bool:
 
 // A response read in place: parts of its text, nothing copied. The header lines are `headers`
 // (available through `http.header`); `body` is what follows the blank line.
-pub type ParsedResponseHead = .{status: U64, headers: Span, body: Span}
+pub type ParsedResponseHead<'a> = .{status: U64, headers: Span<'a>, body: Span<'a>}
 
 // The status, header lines and body of a whole response, as parts of `response`.
 pub fn head(response: Span) -> Result<ParsedResponseHead, HeadError>:
@@ -76,7 +76,7 @@ fn blank_line(bytes: &[U8], from: U64) -> U64:
 
 // A request read in place: `METHOD target HTTP/1.x`, its header lines (find one with
 // `http.header`), and what follows the blank line. Nothing is copied.
-pub type ParsedRequestHead = .{method: Span, target: Span, headers: Span, body: Span}
+pub type ParsedRequestHead<'a> = .{method: Span<'a>, target: Span<'a>, headers: Span<'a>, body: Span<'a>}
 
 // The parts of a whole request head in `text` (bytes read from a socket: `Span.of`). Err:
 // not `METHOD SP target SP HTTP/1.x CR LF`, a method or target with a control byte, or no

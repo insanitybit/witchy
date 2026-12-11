@@ -7,13 +7,13 @@ import span
 import string
 import vec
 
-type StagedRelease:
-    name: Span
-    version: Span
+type StagedRelease<'a>:
+    name: Span<'a>
+    version: Span<'a>
     package_size: U64
     policy_size: U64
     approval_size: U64
-    body: Span
+    body: Span<'a>
 
 fn main(staging: Dir<Read>, args: Args, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
     let written = prepare(&staging, &args, &out, &allocator)

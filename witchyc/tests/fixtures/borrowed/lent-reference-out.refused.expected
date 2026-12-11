@@ -1,1 +1,1 @@
-this value is lent: a reference into it is still in use
+lifetime may not live long enough: this implementation of `give` gives a result that may borrow what `self` borrows

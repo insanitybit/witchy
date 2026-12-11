@@ -1,8 +1,8 @@
 // Refused: a record may not hold a reference to a view (loans stay two levels deep).
 type Point:
     x: U64
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
 fn main():
     let p = Point(1)

@@ -1,11 +1,10 @@
-// Refused: what `past lines` gives still borrows from the text the lines are of.
+// Refused: what `first_line` gives, of lifetime `'lines`, still borrows from the text the lines are of.
 import console
 import span
 import string
 import vec
 
-fn first_line(lines: &mut Lines) -> Option<Span>:
-    borrows Some from past lines
+fn first_line<'lines>(lines: &mut Lines<'lines>) -> Option<Span<'lines>>:
     return lines.next()
 
 fn show(console: &Console<Write>, line: Option<Span>):

@@ -34,8 +34,8 @@ impl<C: Any + Discard, X: Any + Reads<C>> once fn(&X) -> U64 for Serving<C, X>:
         command.discard()
 
 // Called again and again: whether a value is the one it holds a reference to.
-type Same<T>:
-    wanted: &T
+type Same<'a, T>:
+    wanted: &'a T
 
 impl<T: Any + Eq> fn(&T) -> Bool for Same<T>:
     fn call(self: &Same<T>, a0: &T) -> Bool:

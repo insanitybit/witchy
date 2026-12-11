@@ -18,13 +18,13 @@ fn same(a: &Vec<U64>) -> &U64:
 fn try_pick(a: &Vec<U64>, n: U64) -> Result<&U64, U64>:
     return a.at(n - n)
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
-type Two:
-    left: &U64
-    right: &U64
+type Two<'a>:
+    left: &'a U64
+    right: &'a U64
 
 fn two(a: &Vec<U64>, n: U64) -> Two:
     return Two(&a[0], &a[1])

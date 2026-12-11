@@ -100,7 +100,7 @@ impl Checker<'_> {
         // keeping the loans it carries (docs/design-slices.md).
         if let Pointee::Slice(id) = pointee {
             // `&*s` or `&mut *s` of a slice is `s` itself, lent again (it re-entered here forever:
-            // review of `borrows`, a compiler stack overflow). `&` of any other slice place is
+            // a review found it, a compiler stack overflow). `&` of any other slice place is
             // not a way to make one.
             // `&array` or `&mut array` where a slice is expected is the whole array's slice,
             // `array.slice()` or `array.slice_mut()`: its length is the array's.
@@ -162,7 +162,6 @@ impl Checker<'_> {
                     let name = format!("?temporary{}", local.id);
                     self.scope.insert(name.clone(), local);
                     self.temporaries.push(name);
-                    self.temporary_lends.insert(local.id, self.carried[mark.min(self.carried.len())..].to_vec());
                     // An owner that borrows is disposed of where its statement ends, after any
                     // block the statement holds has run, and the disposal reads what it
                     // borrows: that stays lent while the temporary is held.

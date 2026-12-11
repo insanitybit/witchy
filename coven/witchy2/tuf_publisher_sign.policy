@@ -6,16 +6,16 @@
 <standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:0fcd07d76a69b821a0075123eee297d88663f39d8d19792692ac5d702d6b9bcf8025ceca127cb00d74e1073efb43821b
 <standard>/wasm-console.wy: Allocator, Console<Read>, Console<Write> ; no unchecked ; digest sha384:7428b915ea2f4e5dc9ae199ba0b3688d8744fb2c7a1b23e14163b5f7b8199361e4b04cc372370cb2cd69e0d743a11106
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:dcacd60b8d26c148873d91d468ecb659f8886426427b4d85122daf5bdea4e640f3250deb5a6a6f52ff53757199c668da
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:16134c8b2b10a27e9242c7543e41b848887b5d897bc4b5ad6200d16a46c6247742f9b0d59a0534dcb991679e79eb42ea
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:a39a110906bcd3a605febd95426aa0521b189ea6de3144593155e14ebf9f8ffca37a9242e81ddc7ef6a6b54aa136694a
+<standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:ee695e6ce18baeadd4c8d253c7fe8d5681759c80255cdf41a00ae0b4dd214b9db4f8e0848279deaa7463f2db5f3bae5f
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:55c5386dcf7f0546e0e8a371412ac9115009f73705177af30f98620037e55c758fd090c83a5b4f3b54e3856dc9dd41f7
-tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:0caa275ef79e3c0ed93f2655ba3db61aa3fb31b0a523d216a9d1ac0ddbf4efd14f578da7ac7842c8e870978f6f711e50
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:fa0dc26eafed8a1059b624926053df110136d706dadfa2183c7e7b4ee688193790ee12b50381ee51320c43786543620a
+tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:a68822fa950d460b30016d5b273d3699a45cf311846562182c8b55fbd294ef4d80b8c32250dc793aa662a9a6c0d9557b
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:aea3ecf852b22de8098e74e308fe30aed0ecc836743e140f48bbae897fbc5b6247e1942e6bad0ca6e2639776cf55e5a3
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:1a74d6912c83952ae6bd29cc986c1a48a284358d312c9b1c93ee48fe2f4ba5aad301f21fee0752e1f8a2b87b428f6589
 tuf/base64url.wy: nothing ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
 <standard>/wasm-json.wy: Allocator ; no unchecked ; digest sha384:c258f0ab1e6898cb805750fba1275f45c9bbb2390ede72711cf79d49ba0ca4514eadc76f6b36ad9b18b253e845a5408b
@@ -26,13 +26,13 @@ tuf/base64url.wy: nothing ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e4
 <standard>/wasm-json-tree.wy: Allocator ; no unchecked ; digest sha384:a8a785a1fd7972e9e88f285c6aaabc687c3663a89b8cfe0acd8739fd9add0d714a3cd2ccf8903e1bdf0a7a26fa4bc710
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
 tuf/canonical.wy: nothing ; no unchecked ; digest sha384:47588df50ae7d0cbc1e266ab1813affc5e93232388ce6e62bb2640aeb340730640776f81ae17373b53a1bc483beaa4ab
-<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
+<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:14a023121e1b3c5d94e9cedb600049ae31c48dbf1c27645590e3bb794ec15a85fb71817b780f320d5c6dbe04ff6da925
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
-tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:d41c6ff28139bc0be2e9a06e93ed1de84289e8b443c4768281a9fbbe56fb5944d9731d8b770b675ebf78bf76e2e5ff65
+tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:2960a3b6e10b91eef1ec5f0cba7f1e4da573696c49dfe25f80c4b869341ddf1ed70190ef5370d12f55a5397c79bf49e3
 @webauthn/cose.wy: nothing ; no unchecked ; digest sha384:fa865178c5dda9b0cc2e805e56466913b5deefff9dcec917c258b44504fdbe783131c95d0b9354d438aaccaae67c6e46
 @webauthn: nothing ; no unchecked ; digest sha384:cd12823dff097149672eaecaa3e6c3f3ea6d92c5fbf38dc8892ee0c5b5bc180975e98b167a49b1d567839bc3764a173f
-tuf/webauthn.wy: nothing ; no unchecked ; digest sha384:03d7484618c03d3a5abf29062707c104ad49940b8f44c9bd6acf39d6573ee3720bad9b6e74935c57074b654c3675b058
-tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:7cba511d43339332a7db6b061db418b02e2a8137ade2ad49a1706168401ff5722a10eaaf393fb0b33857da4c09af175c
+tuf/webauthn.wy: nothing ; no unchecked ; digest sha384:ddc36d3d63b0a46678b74391e6b3e5d7939c896970ae66a42a0fe37bd09ff2fe90f056360f15b541704a42c5bf937eb4
+tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:1c0b0fa74c1b314f4a201adf85414777680832c472314090869c1fec1510b697a8c3a9df6f6e084d9948f17bf124d11f
 <standard>/wasm-console-bytes.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:ee35f41f1676747975a94aa357a8cfb18a08ea868f2f2062cb2699c4fcd08b3684221c34a1e52d1f8a17b991e11da28c
 tuf/signing_input.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:f07c45cd068cc702f958cfee31f8a3ddff1c0b84a1a02d708d0293fb3ce5a00081b40971255dd7f0b01fab5b3c267640
 <standard>/wasm-mldsa-signer.wy: Mldsa87Signer ; no unchecked ; digest sha384:3f91bfa47063437c0dba35879b7e294a0fd4ea277d56b6c70eb9da80519c0e745a4cc70f52e94df1d402270f62d12d3c

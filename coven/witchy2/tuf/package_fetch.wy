@@ -141,9 +141,9 @@ fn download_and_extract(tools: &Exec, args: &Args, download: Dir<Write>, extract
                 return Err(1)
             return Ok(reply)
 
-type ReleaseCoordinate:
-    head: Span
-    tail: Span
+type ReleaseCoordinate<'a>:
+    head: Span<'a>
+    tail: Span<'a>
 
 fn request_coordinate(request: &Json) -> Result<ReleaseCoordinate, U64>:
     let coordinate = string_field(request, "coordinate")?

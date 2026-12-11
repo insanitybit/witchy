@@ -595,7 +595,7 @@ fn main(allocator: Allocator):
 "#;
         let unchecked = r#"import vec
 
-fn reborrow(buffer: &Vec<U8>, text: &str) -> &str:
+fn reborrow<'a>(buffer: &'a Vec<U8>, text: &'a str) -> &'a str:
     ensures result.len() == text.len()
     proof:
         auto
@@ -603,7 +603,7 @@ fn reborrow(buffer: &Vec<U8>, text: &str) -> &str:
 "#;
         let checked = r#"import vec
 
-fn reborrow(buffer: &Vec<U8>, text: &str) -> &str:
+fn reborrow<'a>(buffer: &'a Vec<U8>, text: &'a str) -> &'a str:
     match str.from_utf8_bytes(text.as_bytes()):
         Ok(viewed):
             return viewed

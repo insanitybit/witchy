@@ -4,9 +4,9 @@ import "../../../library/wasm-span.wy"
 import "../../../library/wasm-string.wy"
 
 // One `key = value` setting.
-type Setting:
-    key: Span
-    value: Span
+type Setting<'a>:
+    key: Span<'a>
+    value: Span<'a>
 
 // The setting a piece holds. Err: it has no `=`, and comes back trimmed.
 fn setting(piece: Span) -> Result<Setting, Span>:

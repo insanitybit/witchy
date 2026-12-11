@@ -3,8 +3,8 @@ import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -25,7 +25,7 @@ trait Next:
     fn next_of(self: Self, v: &Vec<U64>) -> Self
 
 impl Next for Peek:
-    fn next_of(self: Peek, v: &Vec<U64>) -> Peek:
+    fn next_of<'a>(self: Peek<'a>, v: &'a Vec<U64>) -> Peek<'a>:
         return Peek(v, self.at + 1)
 
 fn walk<T: Borrowed + Next>(start: Wrap<T>) -> U64:

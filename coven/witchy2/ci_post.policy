@@ -13,32 +13,32 @@
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:2dc1e28abc4643f18783fe63bec4cb57b860567900a9cf88b5212607c3f3de545e2927da8d269c3e593e9d1b090c0290
 <standard>/wasm-tasks.wy: nothing ; no unchecked ; digest sha384:f6466eebbc9849512a83c7086f0b61d41bff05f013b4cdf82e681daded0ddbc9bde34dc0f19227b07405a0d3ddd00111
 <standard>/wasm-net.wy: Socket ; no unchecked ; digest sha384:fca9f6fbc447f742a97fab501f05216189dd4e1716e3c0c0d2436e2f46e3ecdb60bb6a743ea752a180e4459a9d5459e7
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:16134c8b2b10a27e9242c7543e41b848887b5d897bc4b5ad6200d16a46c6247742f9b0d59a0534dcb991679e79eb42ea
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:a39a110906bcd3a605febd95426aa0521b189ea6de3144593155e14ebf9f8ffca37a9242e81ddc7ef6a6b54aa136694a
+<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:ee695e6ce18baeadd4c8d253c7fe8d5681759c80255cdf41a00ae0b4dd214b9db4f8e0848279deaa7463f2db5f3bae5f
 <standard>/wasm-tls-kdf.wy: nothing ; no unchecked ; digest sha384:cc8554afba379567e4ac066a3ef72830be3cd6766c6d1f811f2e6772f39e36a5f7a32de5938702338c1c8f875e2a87b9
 <standard>/wasm-tls-key-schedule.wy: nothing ; no unchecked ; digest sha384:73dcdd6b3f741a35e2837ef0b381653f2be60ab31f80286625695a25de17edda8d1b0d836c10dd2eca97ce443594a63b
 <standard>/wasm-tls-record.wy: Allocator ; no unchecked ; digest sha384:595f0a7f6b5cd994344e1db16e5b787484e87ff5787905bdccfebcdbf21ab736b076b90cf2bd03657e9bf71713989f13
 <standard>/wasm-tls-transport.wy: Socket ; no unchecked ; digest sha384:7610edd034af276e34810fda47b3b442ded8d92e06b6806bc383c7ac1d031ed60a3ee3d9f71f1fb263c2150db1e7ef99
-<standard>/wasm-tls-hello.wy: nothing ; no unchecked ; digest sha384:48914051f098b85c5d3c91c7da5326d3ba6e5f69c800f0fe89ce7432052773fc83dccff7145723dce76be49e3cbc434c
+<standard>/wasm-tls-hello.wy: nothing ; no unchecked ; digest sha384:a9c7cfc48cacd7e197a5c3e1e1e1d46c30ad621e773b7cd37740c177cd7038389e2239d21e86b879077cdbe0fa293f24
 <standard>/wasm-tls-extensions.wy: nothing ; no unchecked ; digest sha384:a894fcb3168aa73cbd3164afab7482668958efaec1ad4a7c90cf8c2ee8ea4760009a875ba3b068c78ddb0e981a9929c7
 <standard>/wasm-tls-certificates.wy: nothing ; no unchecked ; digest sha384:24451394e655587c020d6d188ef5aef1b04b0cd58d6bd8a2bf0d526f888840124671694ef7f8cbeadfed0245c2786355
 <standard>/wasm-tls-server-auth.wy: nothing ; no unchecked ; digest sha384:5214ad4ad1242ab91acaeefc34a65c7f698a066016ffc50feb9616787b7fb27f0115cd9cf78e288b697e997a65d38766
 <standard>/wasm-tls-p384.wy: nothing ; no unchecked ; digest sha384:d2166d1f5c9f1954618f18d4de02c00c567828ededa3c3b0e56169cf8d95047b1f0046034cbae41d2cca12f52ca7cc69
-<standard>/wasm-tls-client-hello.wy: nothing ; no unchecked ; digest sha384:a940d35261548a308492a124efc0983442e3317bb183eb80c8fef9c2ff765d01f88e20efceb9bab419ee97210e891ca4
+<standard>/wasm-tls-client-hello.wy: nothing ; no unchecked ; digest sha384:ab095825ed28054d3634d5dff6b2f31cdc2550e600eb89911a34f841ae8d4d90f1fd1a77e29d61504ced01cad8940a13
 <standard>/wasm-key-agreement.wy: P384Key, Rand ; no unchecked ; digest sha384:8090223ae01f6871b95032a89d986172adee819f21b045fddfa4f57f11a3bb37076444624ec21f207ee4d4b70b145f18
 <standard>/wasm-tls-client-exchange.wy: Rand, Socket ; no unchecked ; digest sha384:123cad5797872d42ad7a06eff1a569458cfabeb02f5b2d71e42ba1c9b674f93393c1a8d3b622194294e59881c8f5d693
 <standard>/wasm-tls-client-flight.wy: Allocator, Socket ; no unchecked ; digest sha384:e1974694ad096c4e74f87c0477cfde4c549d4d678b1577283112bd318b40e49c1ab11c976e9c8c60b06383f3a87b4252
 <standard>/wasm-certificates.wy: nothing ; no unchecked ; digest sha384:64d117b8c40d38ff0f7f1c2b68c5d59a0faa916332eb0b8bc76a47d46ab29e14319b7b42c95cbbbf1adbba2332f67e40
 <standard>/wasm-tls-client-auth.wy: Allocator, Rand, Socket ; no unchecked ; digest sha384:03778218f3adc7aca24a2ab9864d46a7beab662fc7241e31ffdd5b85940e2958ecb5df45ac64e833616970eda9c02676
-<standard>/wasm-tls.wy: Allocator, Rand, Socket ; no unchecked ; digest sha384:c9a39b99971e58e46ae5d8e3333a281a8cde51f2809064deeaef4cd79a9b22bb00ad1776514e089924a8c732e2cfdd9b
-<standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:62d37aff7e1cfbcb0ba0f3749a67aa9329d1f4ac27200bb5aeb9b0f5ae1b1f9b9183b4909c1ddfceb6b3921d58562048
-<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:73766095217beef0f68f243213dd6723f3c5e56b03be630dd99ea9ea04bd10a6aa2423d806702704c49b73ef77baca0a
-<standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:a6dcf507324d88494fba657f38709e5958a3f54d1fa9594decfa8fb8ce342997c0bc720e077dff15cb456d99a63c6ec5
-<standard>/wasm-https.wy: Socket ; no unchecked ; digest sha384:1d62ba96f3c88adcf97cb6f31871237828fd7fed2f970bb0ddf3fd7668fbd672f1781059fbf3406d46ff687a9362c54f
-ci/http_request.wy: nothing ; no unchecked ; digest sha384:0bb55acdbdcc78259d104366407253099fe4a967d7a030ffbabed0a13545c8752cb1fb4e0145f32fe530bf15d45381d5
+<standard>/wasm-tls.wy: Allocator, Rand, Socket ; no unchecked ; digest sha384:203143247dae00dc3b1a95f32880f3d57d0443aefaa802a204302057cfb6f6331a4e57bff7aa212775aa17ad2560e304
+<standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:0d67b01c013299cd1f9dd589ace5f9574d318825794046eeb8578e797fe0cfd29ffd3d94161d283901b1d5cacb07acc4
+<standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:1ed85a9e5a1a8edd9ff8c549dd5d40dfb3f7ed37d966ae2e4b05a6ab8ae632b83f88367878e994ece4d9e74257785ab0
+<standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:4b903b60773d9cb0ff2908e6bff018c0ba3801c39f2e289298f3764ff825f081943fd74557ee8c4a10172dfa96209323
+<standard>/wasm-https.wy: Socket ; no unchecked ; digest sha384:c3f8d857021f0261af4f8df6c392b32bd662c19d6083ac04fdd26ff4a9fd3f50fb9e0417c30917bbe3aa1d43c07f5b45
+ci/http_request.wy: nothing ; no unchecked ; digest sha384:7701e322168af727c8634eb3c177085ec81dd5400b99e0f72667c8e46144686e1325406a448d053f1d7514a7d5783b6b
 ci/http_response.wy: nothing ; no unchecked ; digest sha384:ff62aba4975fa278a2f35195eec549ad934f09707f52a64b22da91578704348383f69cf4e664ee7ac1bd73313b1b86e3
-<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
+<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:14a023121e1b3c5d94e9cedb600049ae31c48dbf1c27645590e3bb794ec15a85fb71817b780f320d5c6dbe04ff6da925
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
 tuf/base64url.wy: nothing ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
@@ -50,7 +50,7 @@ tuf/base64url.wy: nothing ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e4
 <standard>/wasm-json-tree.wy: Allocator ; no unchecked ; digest sha384:a8a785a1fd7972e9e88f285c6aaabc687c3663a89b8cfe0acd8739fd9add0d714a3cd2ccf8903e1bdf0a7a26fa4bc710
 tuf/canonical.wy: nothing ; no unchecked ; digest sha384:47588df50ae7d0cbc1e266ab1813affc5e93232388ce6e62bb2640aeb340730640776f81ae17373b53a1bc483beaa4ab
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:55c5386dcf7f0546e0e8a371412ac9115009f73705177af30f98620037e55c758fd090c83a5b4f3b54e3856dc9dd41f7
-tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:d41c6ff28139bc0be2e9a06e93ed1de84289e8b443c4768281a9fbbe56fb5944d9731d8b770b675ebf78bf76e2e5ff65
+tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:2960a3b6e10b91eef1ec5f0cba7f1e4da573696c49dfe25f80c4b869341ddf1ed70190ef5370d12f55a5397c79bf49e3
 ci/identifiers.wy: nothing ; no unchecked ; digest sha384:2937f62135e603125da56e0b0e9401a19f7357c5f4614cb984f544c4d3c440e5514e5be26dd24bcfecc329c23f3bc182
 ci/request_transcript.wy: nothing ; no unchecked ; digest sha384:c76c729193898c91655b14034425bb08050e9263dcca205a07ed0c39afac19dec889c11c7e09e7fabb1f31363a435f01
 ci/http_post.wy: Allocator, Socket ; no unchecked ; digest sha384:c072e913966a72da3b2c4be2860079c481ac61428ac27f82e93a304f82a00751e47e249565b36a9b0c2985303c7ef262

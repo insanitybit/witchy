@@ -2,7 +2,7 @@
 // by a proof; the one that takes a Bool does nothing of the kind.
 import vec
 
-fn reborrow(buffer: &Vec<U8>, text: &str) -> &str:
+fn reborrow<'a>(buffer: &'a Vec<U8>, text: &'a str) -> &'a str:
     ensures result.len() == text.len()
     proof:
         auto

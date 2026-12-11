@@ -4,10 +4,10 @@ import console
 import span
 import string
 
-type Route:
+type Route<'a>:
     All
-    One(Span)
-    Two(Span, Span)
+    One(Span<'a>)
+    Two(Span<'a>, Span<'a>)
 
 fn pick(text: Span) -> Route:
     match text.split(32):

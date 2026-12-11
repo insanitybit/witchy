@@ -16,22 +16,22 @@ tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87
 <standard>/wasm-json-tree.wy: Allocator ; no unchecked ; digest sha384:a8a785a1fd7972e9e88f285c6aaabc687c3663a89b8cfe0acd8739fd9add0d714a3cd2ccf8903e1bdf0a7a26fa4bc710
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60
 tuf/canonical.wy: Allocator ; no unchecked ; digest sha384:47588df50ae7d0cbc1e266ab1813affc5e93232388ce6e62bb2640aeb340730640776f81ae17373b53a1bc483beaa4ab
-<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:2054d98353ab619bac05168cf25548469dc9153ae6c0eace334bd08621fc0e6e26316a094a506262fb0d34d4d98baeed
+<standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:16134c8b2b10a27e9242c7543e41b848887b5d897bc4b5ad6200d16a46c6247742f9b0d59a0534dcb991679e79eb42ea
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:23e463b4637201ca44468641e0358d7ce0b00492baa24276ed6d2c1f2618bbfb0781b39523045e97ffcbe7b3c7b29208
-<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:a39a110906bcd3a605febd95426aa0521b189ea6de3144593155e14ebf9f8ffca37a9242e81ddc7ef6a6b54aa136694a
+<standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:ee695e6ce18baeadd4c8d253c7fe8d5681759c80255cdf41a00ae0b4dd214b9db4f8e0848279deaa7463f2db5f3bae5f
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
-<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:a450aad0b768c5c2b17813fd8d9a5555fbb7846bbf8c0bcd6e207b07e6bcfa7a6e3f06d8e69b967dce739af82a888ec6
+<standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:14a023121e1b3c5d94e9cedb600049ae31c48dbf1c27645590e3bb794ec15a85fb71817b780f320d5c6dbe04ff6da925
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:55c5386dcf7f0546e0e8a371412ac9115009f73705177af30f98620037e55c758fd090c83a5b4f3b54e3856dc9dd41f7
-tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:d41c6ff28139bc0be2e9a06e93ed1de84289e8b443c4768281a9fbbe56fb5944d9731d8b770b675ebf78bf76e2e5ff65
+tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:2960a3b6e10b91eef1ec5f0cba7f1e4da573696c49dfe25f80c4b869341ddf1ed70190ef5370d12f55a5397c79bf49e3
 @webauthn/cose.wy: nothing ; no unchecked ; digest sha384:fa865178c5dda9b0cc2e805e56466913b5deefff9dcec917c258b44504fdbe783131c95d0b9354d438aaccaae67c6e46
 @webauthn: nothing ; no unchecked ; digest sha384:cd12823dff097149672eaecaa3e6c3f3ea6d92c5fbf38dc8892ee0c5b5bc180975e98b167a49b1d567839bc3764a173f
-tuf/webauthn.wy: Allocator ; no unchecked ; digest sha384:03d7484618c03d3a5abf29062707c104ad49940b8f44c9bd6acf39d6573ee3720bad9b6e74935c57074b654c3675b058
+tuf/webauthn.wy: Allocator ; no unchecked ; digest sha384:ddc36d3d63b0a46678b74391e6b3e5d7939c896970ae66a42a0fe37bd09ff2fe90f056360f15b541704a42c5bf937eb4
 review/challenge_bindings.wy: Allocator ; no unchecked ; digest sha384:e298f0d718b3f9e9d5f7055313dfc552be74cda091feab1e25f5db56f66afdbcfc6fadb4aa85680956f3910546d2a757
 review/approval_bindings.wy: Allocator ; no unchecked ; digest sha384:2876eb4cfa7b84454a1c64c7a229368b415e44743b97d5fbf920839ac1db11d5a8a7f91ebd34ba2b09d0e8a659003c59
 <standard>/wasm-rand.wy: nothing ; no unchecked ; digest sha384:f84c52788d927289d3b5dbc393fac643cb7c16c14b58ee62330335310b9459996d7bfa0338268bfd27cbbfe6f8ec38b5
-review/challenge_wire.wy: Allocator, Rand ; no unchecked ; digest sha384:4fde463fe7f9edb2d29880da1c2e56cc9cf07b60e1ef1cba848bce4565b89a18dc1cd7a203042fd1885fd026e340571c
+review/challenge_wire.wy: Allocator, Rand ; no unchecked ; digest sha384:56d40406f569177b6bd669fc7f1f853b93349c26af3b49400f4dd944bf9446c715f6d25dbcf0bf584f8bc58382733a9c
 review/commit_request.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:ba895a47dc65aeed05c97e9fd1c8f338dc0c7a5689c6a19b2799da6f075072709c22874b10a8d752e7fc2fa63f6da78e
 review/inspect_bindings.wy: Allocator, Rand ; no unchecked ; digest sha384:75ba28631581d8f87787eb6ebafd319cc98c90b3d589b773f17327d90b66fe15a395b837c119614164b83322745a73ef
 review/inspect_plan.wy: Allocator ; no unchecked ; digest sha384:8ef2f788a188da8a7fd9d81fec0352f4124328a4ad6e7d390bf4b1c96042d07d4e7d61575314c29962e68a27760a18da

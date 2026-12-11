@@ -4,10 +4,10 @@
 import console
 import vec
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
-    out: &Console<Write>
+    out: &'a Console<Write>
 
 impl Discard for Both:
     fn discard(self: Both):
@@ -15,8 +15,8 @@ impl Discard for Both:
         out.print_int(seen.len() * 10 + own.len())
         own.close()
 
-type Quiet:
-    seen: &Vec<U64>
+type Quiet<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
 
 impl Discard for Quiet:

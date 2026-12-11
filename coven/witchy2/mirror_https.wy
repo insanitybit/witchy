@@ -18,7 +18,7 @@ import tls_server_socket
 import tls
 import url
 
-fn http_head(input: Span, authority: Span) -> Result<RequestHead, U64>:
+fn http_head<'a>(input: Span<'a>, authority: Span<'a>) -> Result<RequestHead<'a>, U64>:
     let Ok(head): RequestHead = http_framing.parse_request_head(input) else Err(reason):
         return Err(400)
     let status = http.https_host_status(head.headers, authority)

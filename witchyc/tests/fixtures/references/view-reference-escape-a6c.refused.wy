@@ -4,8 +4,8 @@ import console
 type Point:
     x: U64
     y: U64
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
 fn escape(s: Seen) -> &Seen:
     let local = s

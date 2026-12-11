@@ -1,13 +1,11 @@
-// Review of `borrows`: `Ok((*y).r)` under `borrows Ok from x` passed (the read carried no loan),
+// A review found: `Ok((*y).r)`, with `Ok` of `'x`, passed (the read carried no loan),
 // and the Ok arm then wrote what the reference pointed at.
 import console
 
-type View:
-    r: &U64
+type View<'a>:
+    r: &'a U64
 
-fn choose(x: &View, y: &View, flag: Bool) -> Result<&U64, &U64>:
-    borrows Ok from x
-    borrows Err from y
+fn choose<'x, 'y>(x: &'x View, y: &'y View, flag: Bool) -> Result<&'x U64, &'y U64>:
     return Ok((*y).r)
 
 fn main(console: Console<Write>):

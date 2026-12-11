@@ -15,12 +15,12 @@ type Profile:
     ecdsa_scheme: U64
     rsa_scheme: U64
 
-pub sealed type ClientHello:
+pub sealed type ClientHello<'a>:
     group: U64
-    session: Span
-    share: Span
-    encoded: Span
-    sni: Span
+    session: Span<'a>
+    share: Span<'a>
+    encoded: Span<'a>
+    sni: Span<'a>
     alpn: Bool
     ecdsa: Bool
     rsa: Bool
@@ -144,7 +144,7 @@ fn share(input: Span, profile: Profile) -> Result<Span, HelloError>:
         remaining = entry.tail
     return Ok(found)
 
-fn negotiate(encoded: Span, session: Span, entries: Span, profile: Profile, allow_retry: Bool) -> Result<ClientHello, HelloError>:
+fn negotiate<'a>(encoded: Span<'a>, session: Span<'a>, entries: Span<'a>, profile: Profile, allow_retry: Bool) -> Result<ClientHello<'a>, HelloError>:
     let mut seen: [U64; 64] = [0; 64]
     let mut count: U64 = 0
     let mut remaining = entries
@@ -209,11 +209,11 @@ pub fn parse_p384_client_hello(message: Span) -> Result<ClientHello, HelloError>
 pub fn parse_p384_offer(message: Span) -> Result<ClientHello, HelloError>:
     return parse(message, Profile(24, 97, 4866, 1283, 2053), true)
 
-type HelloParts:
-    session: Span
-    suites: Span
-    stable: Span
-    extensions: Span
+type HelloParts<'a>:
+    session: Span<'a>
+    suites: Span<'a>
+    stable: Span<'a>
+    extensions: Span<'a>
 
 fn parts(message: Span) -> Result<HelloParts, HelloError>:
     let size = message.len()
@@ -279,7 +279,7 @@ fn single_retry_share(entries: Span) -> Result<Bool, HelloError>:
 
 // No cookie, PSK or early data is negotiated here. In this profile the
 // second hello can change only key_share and zero padding.
-pub fn parse_retry_client_hello(first: ClientHello, message: Span) -> Result<ClientHello, HelloError>:
+pub fn parse_retry_client_hello<'m>(first: ClientHello, message: Span<'m>) -> Result<ClientHello<'m>, HelloError>:
     if first.group != 24 || !first.p384_share().is_empty():
         return Err(Unsupported)
     let second = parse_p384_client_hello(message)?

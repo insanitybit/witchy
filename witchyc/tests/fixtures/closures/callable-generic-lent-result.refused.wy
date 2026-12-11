@@ -5,8 +5,8 @@ import console
 fn apply(f: fn(U64) -> U64) -> U64:
     return f(1)
 
-type Keep<T>:
-    held: &T
+type Keep<'a, T>:
+    held: &'a T
 
 impl<T: Any> fn(U64) -> &T for Keep<T>:
     fn call(self: &Keep<T>, a0: U64) -> &T:

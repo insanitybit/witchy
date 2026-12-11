@@ -1,10 +1,11 @@
-// Refused: the `&mut` argument stays lent while a result that could point into it is in use.
+// A result of type `T` carries only what the argument of type `T` carries: the `&mut` argument is free
+// again when the call returns (it was refused while a result was read by the shapes of its types).
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:

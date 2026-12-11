@@ -4,8 +4,8 @@ import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:

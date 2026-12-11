@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -44,7 +44,7 @@ fn look(p: Peek) -> U64:
 
 type Tag<T>:
     at: U64
-fn find<T: Any>(tag: &Tag<T>, n: &U64) -> &T:
+fn find<'a, T: Any>(tag: &'a Tag<T>, n: &'a U64) -> &'a T:
     return find(tag, n)
 fn main(console: Console<Write>, allocator: Allocator):
     let mut t: Tag<U64> = Tag(1)

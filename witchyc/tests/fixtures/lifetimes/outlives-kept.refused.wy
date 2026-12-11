@@ -1,0 +1,15 @@
+// Refused: under `'b: 'a` the result may be `y`, so `y`'s argument stays lent while the result
+// is in use.
+import console
+
+fn first<'a, 'b: 'a>(x: &'a U64, y: &'b U64) -> &'a U64:
+    if *y > *x:
+        return y
+    return x
+
+fn main(console: Console<Write>):
+    let a: U64 = 3
+    let mut b: U64 = 5
+    let r = first(&a, &b)
+    b = 1
+    console.print_int(*r)

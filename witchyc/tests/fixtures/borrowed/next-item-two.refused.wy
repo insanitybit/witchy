@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -45,8 +45,8 @@ fn look(p: Peek) -> U64:
 trait Steps:
     type Item: Borrowed
     fn next(self: &mut Self) -> Option<Self.Item>
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
 impl Steps for Cells:
     type Item = &U64

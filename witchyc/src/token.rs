@@ -11,6 +11,8 @@ pub enum Kind {
     /// `1.5`, `2.0e-3`: the 64 bits of the nearest F64.
     Float(u64),
     Text(String),
+    /// `'a`, `'_`, `'static`: a lifetime, with its quote.
+    Lifetime(String),
     Symbol(&'static str),
     Indent,
     Dedent,

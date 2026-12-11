@@ -2,8 +2,8 @@
 // changed; a callee could plant a reference that lives shorter than the caller's view.
 type Point:
     x: U64
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
 fn replace(s: &mut Seen, other: Seen):
     *s = other

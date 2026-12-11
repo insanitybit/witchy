@@ -4,7 +4,7 @@ type Pair:
     a: U64
     b: U64
 
-fn pick(pair: &mut Pair, which: &U64) -> &mut U64:
+fn pick<'a>(pair: &'a mut Pair, which: &U64) -> &'a mut U64:
     if *which == 0:
         return &mut (*pair).a
     return &mut (*pair).b

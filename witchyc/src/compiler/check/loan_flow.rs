@@ -62,51 +62,79 @@ impl Checker<'_> {
     /// may carry. A value built here (`return Ok(r)`) is at its variant's position; a call
     /// whose result is split by variant, of this function's own result type, forwarded
     /// (`return choose(x, y, flag)`), is judged part by part; any other value may be at any
-    /// position, and is held to all of them.
+    /// position that can hold a reference, and is held to all of them.
     pub(super) fn returned_sources(&self, value: &Expr) -> Result<()> {
         let _loan_time = crate::compiler::loan_time::span();
-        let name = |p: usize| self.parameter_names.get(p).cloned().unwrap_or_default();
-        let lifetimes = self.carried.iter().filter_map(|root| self.lifetime_of(*root)).collect::<Vec<_>>();
-        // A caller has these parameters' arguments free when the call returns: no position
-        // carries them, by the types alone.
-        if let Some(lifetime) = lifetimes.iter().find(|lifetime| self.own.unreachable.contains(&lifetime.parameter())) {
-            let name = name(lifetime.parameter());
-            return Err(error(format!("this returns a value that borrows from `{name}`, which no reference in the result's type can point into: a caller has `{name}` free again when the call returns")));
-        }
-        // `past p`: what is returned carries `p`'s `Inner` lifetime only: a copy of a reference
-        // read out of the value `p` refers to, which points where the caller's loans on that
-        // value's sources reach. Anything else that depends on `p` could point into the value
-        // itself, which the caller has free.
-        if let Some(Lifetime::Own(p)) = lifetimes.iter().find(|lifetime| matches!(lifetime, Lifetime::Own(p) if self.own.past.contains(p))) {
-            let name = name(*p);
-            return Err(error(format!("this returns a value that may point into what `{name}` refers to, which `past {name}` rules out: return what is read out of it (a field that is a reference or holds one), or name `{name}` without `past`, and a caller keeps it lent while the result is in use")));
-        }
-        if !self.own.by_variant { return Ok(()); }
         let positions = &self.own.positions;
-        if let (Value::Call(call), Some((at, definition, Held { variants: Some(parts), .. }))) = (&value.kind, &self.split)
+        if positions.is_empty() || !self.layouts.lends(self.result) { return Ok(()); }
+        if self.own.by_variant && let (Value::Call(call), Some((at, definition, Held { variants: Some(parts), .. }))) = (&value.kind, &self.split)
             && *at == self.returned_at && call.definition == *definition && call.result == self.result && parts.len() == positions.len() {
             for (tag, part) in parts.iter().enumerate() {
-                if self.own.clauses[tag].is_none() { continue; }
-                if let Some(lifetime) = part.iter().filter_map(|root| self.lifetime_of(*root)).find(|lifetime| !Reading::names(&positions[tag], lifetime.parameter())) {
-                    return Err(error(format!("this returns a call whose variant may borrow from `{}`, which this function's `borrows` clause for that variant does not name", name(lifetime.parameter()))));
+                if let Some(lifetime) = part.iter().filter_map(|root| self.lifetime_of(*root)).find(|lifetime| !self.own.statics.contains(lifetime) && !positions[tag].contains(lifetime)) {
+                    return Err(error(self.outlived(lifetime, tag, false)));
                 }
             }
             return Ok(());
         }
-        // A variant that holds no reference (a clause naming none) carries no loan to judge.
-        let held_to: Vec<usize> = match &value.kind {
-            Value::Sum { arm, .. } if self.own.clauses[*arm as usize].is_none() => return Ok(()),
-            Value::Sum { arm, .. } => vec![*arm as usize],
-            _ => (0..positions.len()).filter(|tag| self.own.clauses[*tag].as_ref().is_none_or(|from| !from.is_empty())).collect(),
+        let held_to: Vec<usize> = if !self.own.by_variant { vec![0] } else {
+            match &value.kind {
+                Value::Sum { arm, .. } => vec![*arm as usize],
+                _ => {
+                    let arms = self.layouts.sum(self.result).map(|sum| sum.arms.clone()).unwrap_or_default();
+                    (0..positions.len()).filter(|tag| arms.get(*tag).is_none_or(|arm| self.layouts.lends(*arm))).collect()
+                }
+            }
         };
-        let Some(lifetime) = lifetimes.iter().find(|lifetime| held_to.iter().any(|tag| !Reading::names(&positions[*tag], lifetime.parameter()))) else { return Ok(()) };
-        let name = name(lifetime.parameter());
-        // One list for every variant that holds a reference: `borrows from x`, or the same said of each.
-        let mut lists = self.own.clauses.iter().flatten().filter(|from| !from.is_empty());
-        let uniform = lists.next().is_some_and(|first| lists.all(|other| other == first)) && self.own.clauses.iter().all(Option::is_some);
-        Err(error(if matches!(value.kind, Value::Sum { .. }) { format!("this returns a reference that borrows from `{name}`, which the function's `borrows` clause for this variant does not name") }
-            else if uniform { format!("this returns a value that borrows from `{name}`, which the function's `borrows` clause does not name") }
-            else { format!("this returns a value that borrows from `{name}` and is not built here, so it could be any variant: write the variant at the `return` (`return Ok(...)`), or name `{name}` in every `borrows` clause") }))
+        let lifetimes = self.carried.iter().filter_map(|root| self.lifetime_of(*root)).collect::<Vec<_>>();
+        for lifetime in lifetimes {
+            if self.own.statics.contains(&lifetime) { continue; }
+            if let Some(tag) = held_to.iter().copied().find(|tag| !positions[*tag].contains(&lifetime)) {
+                let any = held_to.len() > 1 && !matches!(value.kind, Value::Sum { .. }) && positions.iter().any(|position| position.contains(&lifetime));
+                return Err(error(self.outlived(lifetime, tag, any)));
+            }
+        }
+        Ok(())
+    }
+    /// "lifetime may not live long enough": a returned value carries `lifetime`, which the
+    /// result's position `tag` does not name. `any`: some other variant names it, and the
+    /// value could be any of them.
+    fn outlived(&self, lifetime: Lifetime, tag: usize, any: bool) -> String {
+        let p = lifetime.parameter();
+        let name = self.parameter_names.get(p).cloned().unwrap_or_default();
+        let promised = self.own.spoken.get(tag).filter(|words| !words.is_empty()).map(|words| words.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(", "));
+        // An elided lifetime in the result is promised by the parameters elision took it from.
+        let elided_from: Vec<String> = self.own.positions.get(tag).map(|position| {
+            let mut from: Vec<String> = Vec::new();
+            for lifetime in position { if let Some(n) = self.parameter_names.get(lifetime.parameter()) && !from.contains(n) { from.push(n.clone()); } }
+            from
+        }).unwrap_or_default();
+        let promise = match &promised {
+            Some(words) => format!("where the signature promises {words}"),
+            None if !elided_from.is_empty() => format!("where the result's elided lifetime is {}'s", elided_from.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" and ")),
+            None => "where the signature's result names no lifetime this could be".to_string(),
+        };
+        if any {
+            return format!("lifetime may not live long enough: this returns a value that borrows from `{name}` and is not built here, so it could be any variant, and not every variant names `{name}`'s lifetime: write the variant at the `return` (`return Ok(...)`), or give each variant that lifetime");
+        }
+        let inside_allowed = matches!(lifetime, Lifetime::Own(_)) && self.own.positions.get(tag).is_some_and(|position| position.contains(&Lifetime::Inner(p)));
+        if inside_allowed {
+            let inner = self.own.inner_names.get(p).and_then(|names| names.first().cloned()).map_or(String::new(), |n| format!(" (`{n}`)"));
+            return format!("lifetime may not live long enough: this returns a value that may point into what `{name}` refers to, {promise}, which is only what that value borrows{inner}: return what is read out of it (a field that is a reference or holds one), or name `{name}`'s own lifetime in the result (`{name}: &'a T` and `'a` there), and a caller keeps it lent while the result is in use");
+        }
+        let own = match lifetime {
+            Lifetime::Own(_) => self.own.own_names.get(p).cloned().flatten(),
+            Lifetime::Inner(_) => self.own.inner_names.get(p).and_then(|names| names.first().cloned()),
+        };
+        let wanted = promised.as_ref().and_then(|_| self.own.spoken.get(tag).and_then(|words| words.first().cloned()));
+        let fix = match (&own, &wanted) {
+            (Some(own), Some(wanted)) if own != wanted => format!("write `{own}: {wanted}`, or give `{name}` the lifetime `{wanted}`"),
+            (Some(own), _) => format!("name `{own}` in the result where this is returned"),
+            (None, Some(wanted)) => format!("give `{name}` the lifetime `{wanted}`"),
+            (None, None) if !elided_from.is_empty() => format!("give `{name}` and the result one lifetime (`{name}: &'a T` and `-> &'a U`), and `{}` too if the result may be either", elided_from[0]),
+            (None, None) => format!("give `{name}` a lifetime and name it in the result (`fn f<'a>({name}: &'a T) -> &'a U`)"),
+        };
+        let what = match &own { Some(own) => format!("`{name}` (`{own}`)"), None => format!("`{name}`") };
+        format!("lifetime may not live long enough: this returns a value borrowed from {what}, {promise}: {fix}, and a caller keeps it lent while the result is in use")
     }
     pub(super) fn external_origin(&self, root: u32) -> bool {
         let _loan_time = crate::compiler::loan_time::span();

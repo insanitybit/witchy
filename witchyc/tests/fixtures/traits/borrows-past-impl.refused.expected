@@ -1,1 +1,1 @@
-this returns a value that may point into what `self` refers to, which `past self` rules out
+lifetime may not live long enough: this implementation of `pull` gives a result that may borrow `self` itself

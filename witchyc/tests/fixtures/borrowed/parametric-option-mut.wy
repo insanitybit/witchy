@@ -1,0 +1,26 @@
+// As parametric-option, with a `&mut` beside the `T`: it is free in the `Some` arm.
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn pick<T: Borrowed>(t: T, x: &mut U64) -> Option<T>:
+    *x += 1
+    return Some(t)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 7
+    let mut b: U64 = 9
+    match pick(&a, &mut b):
+        Some(v):
+            b = 50
+            console.print_int(*v)
+            console.print_int(b)
+        None:
+            console.print_int(0)

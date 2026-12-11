@@ -1,0 +1,27 @@
+// As parametric-variant, for an `Option<T>` result.
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn pick<T: Borrowed>(t: T, x: &U64) -> Option<T>:
+    if *x > 100:
+        return None
+    return Some(t)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 7
+    let mut b: U64 = 9
+    match pick(&a, &b):
+        Some(v):
+            b = 50
+            console.print_int(*v)
+            console.print_int(b)
+        None:
+            console.print_int(0)

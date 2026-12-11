@@ -18,9 +18,9 @@ import vec
 let PAYLOAD_BYTES = 1048576
 let CHECKPOINT_BYTES = 2113728
 
-type SourceFile:
-    path: Span
-    bytes: Span
+type SourceFile<'a>:
+    path: Span<'a>
+    bytes: Span<'a>
 
 type ReviewPackage:
     present: Bool
@@ -42,8 +42,7 @@ impl ReviewPackage:
             return 1
         return self.files.len()
 
-    fn file(self: &ReviewPackage, raw: Span, index: U64) -> Result<SourceFile, U64>:
-        borrows Ok from raw
+    fn file<'raw>(self: &ReviewPackage, raw: Span<'raw>, index: U64) -> Result<SourceFile<'raw>, U64>:
         if self.files.len() == 0:
             return Ok(SourceFile(Span.of("source.wy".as_str().as_bytes()), raw.part(self.body_start, raw.len())))
         let record = self.files.at(index)?
@@ -243,8 +242,7 @@ fn field(wire: &mut String, document: &Json, name: Text, allocator: &Allocator) 
     let value = document.field(name)?
     return append_json(wire, value, allocator)
 
-fn next(raw: Span) -> Result<Halves, U64>:
-    borrows Ok from raw
+fn next<'raw>(raw: Span<'raw>) -> Result<Halves<'raw>, U64>:
     let Ok(parts) = raw.split(10) else Err(reason):
         return Err(1)
     return Ok(parts)

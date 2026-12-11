@@ -1,8 +1,8 @@
 // A sum holds no reference to a value that itself holds one. Reported with no line before.
 import console
 
-type Peek:
-    items: &U64
+type Peek<'a>:
+    items: &'a U64
     at: U64
 
 fn pick(p: &mut Peek, ok: Bool) -> Result<&mut Peek, U64>:

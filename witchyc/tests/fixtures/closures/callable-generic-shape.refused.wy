@@ -3,8 +3,8 @@
 import console
 import hash
 
-type Same<T>:
-    wanted: &T
+type Same<'a, T>:
+    wanted: &'a T
 
 impl<T: Any + Eq> fn(&T) -> Bool for Same<T>:
     fn call(self: &Same<T>, a0: &T) -> Bool:

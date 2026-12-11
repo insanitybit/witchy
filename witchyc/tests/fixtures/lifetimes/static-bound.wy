@@ -1,0 +1,10 @@
+// `T: 'static` takes a value that borrows nothing: a number, or a text literal.
+import console
+
+fn keep<T: Borrowed + 'static>(value: T) -> T:
+    return value
+
+fn main(console: Console<Write>):
+    let kept = keep(4)
+    console.print_int(kept)
+    console.line(keep("static"))

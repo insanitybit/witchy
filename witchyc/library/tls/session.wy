@@ -311,7 +311,7 @@ fn retry_into(socket: Socket, allocator: &Allocator, random: &Rand, signer: &Tls
         return Err(HandshakeFailed)
     return accept_ready(socket, allocator, random, signer, chain, client, acknowledge_name, prefix.slice().part(0, length), flight, workspace, frame)
 
-fn parse_retry(first: ClientHello, bytes: &[U8]) -> Result<ClientHello, HelloError>:
+fn parse_retry<'b>(first: ClientHello, bytes: &'b [U8]) -> Result<ClientHello<'b>, HelloError>:
     return tls_hello.parse_retry_client_hello(first, Span.of(bytes))
 
 // The synthetic message_hash replaces ClientHello1 in the transcript.

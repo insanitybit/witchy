@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -49,9 +49,9 @@ type Plain:
 impl Giver for Plain:
     fn same(self: &Plain) -> &Plain:
         return self
-fn via<A, B, G: Giver>(g: G, a: &A, b: &B) -> &A:
+fn via<'a, A, B, G: Giver>(g: G, a: &'a A, b: &'a B) -> &'a A:
     return a
-fn wrong<A, B>(a: &A, b: &B) -> &A:
+fn wrong<'a, A, B>(a: &'a A, b: &B) -> &'a A:
     return via(Plain(1), a, b)
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(1)

@@ -37,8 +37,7 @@ pub fn verify_count(envelope: &Json, assertion: &Json, credential: &Json, origin
     client.close()
     return checked
 
-fn enrolled(assertion: &Json, policy: &Json) -> Result<&Json, U64>:
-    borrows Ok from policy
+fn enrolled<'policy>(assertion: &Json, policy: &'policy Json) -> Result<&'policy Json, U64>:
     let id = string_field(assertion, "rawId")?
     let credentials = policy.field("credentials")?
     return member_named(credentials, id)

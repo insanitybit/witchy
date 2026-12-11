@@ -1,5 +1,5 @@
-// A word that `for word in fields.words()` gives is returned: `Words.next` says `borrows Some
-// from past self`, so the word borrows from the text the `Words` views and not from the loop's
+// A word that `for word in fields.words()` gives is returned: `Words<'t>.next` gives
+// `Option<Span<'t>>`, so the word borrows from the text the `Words` views and not from the loop's
 // own `Words`, which ends with the loop.
 import console
 import span

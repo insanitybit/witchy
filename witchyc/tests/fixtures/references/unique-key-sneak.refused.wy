@@ -3,12 +3,12 @@ type Pair:
     a: U64
     b: U64
 
-fn pick(pair: &mut Pair, which: &U64) -> &mut U64:
+fn pick<'a>(pair: &'a mut Pair, which: &U64) -> &'a mut U64:
     if *which == 0:
         return &mut (*pair).a
     return &mut (*pair).b
 
-fn sneak(pair: &mut Pair, other: &Pair) -> &mut U64:
+fn sneak<'a>(pair: &'a mut Pair, other: &Pair) -> &'a mut U64:
     return &mut (*other).a
 
 fn main(console: Console<Write>):

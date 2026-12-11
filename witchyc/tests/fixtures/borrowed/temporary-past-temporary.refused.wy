@@ -1,12 +1,12 @@
-// Refused: a function that borrows from past its argument, given a value with no name that
+// Refused: a function whose result borrows what its argument borrows, given a value with no name that
 // borrows another one.
 import console
 import vec
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
-    console: &Console<Write>
+    console: &'a Console<Write>
 
 impl Discard for Both:
     fn discard(self: Both):
@@ -17,8 +17,7 @@ impl Discard for Both:
 impl Both:
     fn len(self: &Both) -> U64:
         return self.own.len()
-    fn head(self: &Both) -> &U64:
-        borrows from past self
+    fn head<'s>(self: &Both<'s>) -> &'s U64:
         let seen = (*self).seen
         return same(seen)
     fn mine(self: &Both) -> &U64:
@@ -30,7 +29,7 @@ fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
         let _ = items.push_mut(allocator, index + base)
     return items
 
-fn both(seen: &Vec<U64>, allocator: &Allocator, console: &Console<Write>) -> Both:
+fn both<'a>(seen: &'a Vec<U64>, allocator: &'a Allocator, console: &'a Console<Write>) -> Both<'a>:
     return Both(seen, fill(allocator, 20), console)
 
 fn same(a: &Vec<U64>) -> &U64:
@@ -43,8 +42,7 @@ fn first(v: &Vec<U64>) -> U64:
         Err(e):
             return 999
 
-fn keep(b: &Both) -> &Vec<U64>:
-    borrows from past b
+fn keep<'b>(b: &Both<'b>) -> &'b Vec<U64>:
     return (*b).seen
 fn main(console: Console<Write>, allocator: Allocator):
     let s = keep(&both(&fill(&allocator, 10), &allocator, &console))

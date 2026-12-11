@@ -24,12 +24,12 @@ pub sealed type Node<G>:
     offset: U64
 
 // An opening of a graph: it lends the graph, which stays as it is while the opening is used.
-pub sealed type Nodes<G>:
-    graph: &Graph
+pub sealed type Nodes<'a, G>:
+    graph: &'a Graph
 
 // The nodes the edges from one node lead to, one at a time (an `Iterator`, which a `for` steps).
-pub sealed type Neighbors<G>:
-    graph: &Graph
+pub sealed type Neighbors<'a, G>:
+    graph: &'a Graph
     from: U64
     at: U64
 
@@ -73,7 +73,7 @@ impl Graph:
     pub fn nodes<D: Fresh>(self: &Graph) -> Nodes<D>:
         return Nodes(self)
 
-impl<G: Brand> Nodes<G>:
+impl<'a, G: Brand> Nodes<'a, G>:
     // How many nodes the graph has.
     pub fn count(self: &Nodes<G>) -> U64:
         let graph = (*self).graph
@@ -99,7 +99,7 @@ impl<G: Brand> Nodes<G>:
 
     // The nodes an edge leads to from `from`, in the order the edges were made:
     // `for next in nodes.neighbors(home):`.
-    pub fn neighbors(self: &Nodes<G>, from: Node<G>) -> Neighbors<G>:
+    pub fn neighbors(self: &Nodes<'a, G>, from: Node<G>) -> Neighbors<'a, G>:
         return Neighbors((*self).graph, from.offset, 0)
 
     // A table of one value per node, each `fill`.
@@ -109,9 +109,9 @@ impl<G: Brand> Nodes<G>:
             return Err(code)
         return Ok(Distances(made))
 
-impl<G: Brand> Iterator for Neighbors<G>:
+impl<'a, G: Brand> Iterator for Neighbors<'a, G>:
     type Item = Node<G>
-    pub fn next(self: &mut Neighbors<G>) -> Option<Node<G>>:
+    pub fn next(self: &mut Neighbors<'a, G>) -> Option<Node<G>>:
         let graph = (*self).graph
         while (*self).at < (*graph).sources.len():
             let at = (*self).at

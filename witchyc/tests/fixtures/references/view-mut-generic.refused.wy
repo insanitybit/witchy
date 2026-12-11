@@ -2,8 +2,8 @@
 // `T` is not declared `Borrowed`.
 type Point:
     x: U64
-type Seen:
-    point: &Point
+type Seen<'a>:
+    point: &'a Point
     n: U64
 fn put<T>(slot: &mut T, value: T):
     *slot = value

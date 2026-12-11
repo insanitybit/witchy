@@ -1,7 +1,7 @@
 // An impl for every type whose method reads text with no check, shown safe by a proof.
 import vec
 
-fn reborrow(buffer: &Vec<U8>, text: &str) -> &str:
+fn reborrow<'a>(buffer: &'a Vec<U8>, text: &'a str) -> &'a str:
     ensures result.len() == text.len()
     proof:
         auto

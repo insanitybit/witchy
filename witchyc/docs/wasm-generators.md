@@ -144,12 +144,13 @@ gen fn halves(text: &String) -> Span:
 
 A generator yields references and values that hold one. Its `next` is checked like any
 method that returns a reference: what it hands out points into what a `&` parameter points
-at, or into an owner the generator holds (then `next` carries `borrows Some from self`,
-written by the rewrite), never at a local of the generator, which the next step changes
+at, or into an owner the generator holds (then the `next` the rewrite writes gives items of
+the generator's own lifetime), never at a local of the generator, which the next step changes
 (`generators/yield-view.wy`, `yield-local.refused.wy`). In a `for` the container stays lent
 while the loop runs (`yield-changed.refused.wy`). A generator that holds no owner gives
-out only what its parameters point at, and its `next` carries `borrows Some from past
-self` (docs/wasm-references.md), written by the rewrite: stepped by hand, an item is kept
+out only what its parameters point at, and the `next` the rewrite writes gives items of
+what the generator borrows, not of the generator
+([wasm-references.md](wasm-references.md#what-was-read-out-of-a-view)): stepped by hand, an item is kept
 across the next step and keeps the container lent, not the generator (`yield-kept.wy`,
 `yield-kept-closed.refused.wy`). One that holds an owner, or one stepped in generic code,
 keeps the generator lent until the item's last use, so two items are not in use at once

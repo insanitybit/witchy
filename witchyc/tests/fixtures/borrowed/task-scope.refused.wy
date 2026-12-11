@@ -7,8 +7,8 @@ import scheduler
 import task_group
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 trait Weigh:

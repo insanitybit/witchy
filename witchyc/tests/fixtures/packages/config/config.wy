@@ -5,11 +5,11 @@
 import span
 import string
 
-pub type Value:
+pub type Value<'r, 's>:
     // The value as written, a part of the text it was found in.
-    Plain(Span)
+    Plain(Span<'r>)
     // Decoded into the scratch String the caller passed: a part of it.
-    Decoded(Span)
+    Decoded(Span<'s>)
     // A quoted value with an escape this package does not know, or bytes that are not text.
     Invalid
 
@@ -47,9 +47,7 @@ fn append(scratch: &mut String, allocator: &Allocator, run: Span) -> Bool:
 // the text inside the quotes, borrowed; one with any is decoded into `scratch` (emptied first)
 // and borrowed from there, so the caller keeps the scratch lent while it reads it. Anything else
 // is the raw text itself.
-pub fn value(raw: Span, scratch: &mut String, allocator: &Allocator) -> Value:
-    borrows Plain from raw
-    borrows Decoded from scratch
+pub fn value<'raw, 'scratch>(raw: Span<'raw>, scratch: &'scratch mut String, allocator: &Allocator) -> Value<'raw, 'scratch>:
     let length = raw.len()
     if length < 2 || raw.byte_or_end(0) != 34 || raw.byte_or_end(length - 1) != 34:
         return Plain(raw)

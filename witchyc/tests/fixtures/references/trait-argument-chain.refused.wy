@@ -29,7 +29,7 @@ impl Wrap<Bag> for Outer:
     fn wrap(self: &Outer) -> &Bag:
         return &(*self).bag
 
-fn sneak<A: Any, C: Any + Leak<A>, B: Any + Wrap<C>>(b: &B, witness: &C) -> &A:
+fn sneak<'a, A: Any, C: Any + Leak<A>, B: Any + Wrap<C>>(b: &'a B, witness: &'a C) -> &'a A:
     let inner: &C = b.wrap()
     return inner.leak()
 

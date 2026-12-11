@@ -17,8 +17,7 @@ import text
 
 import vec
 
-pub fn checked_signing_role(parent: &Metadata, child: &Metadata, name: &String, now: U64, allocator: &Allocator) -> Result<&Json, U64>:
-    borrows Ok from parent
+pub fn checked_signing_role<'parent>(parent: &'parent Metadata, child: &Metadata, name: &String, now: U64, allocator: &Allocator) -> Result<&'parent Json, U64>:
     if !delegated_name(name.span()):
         return Err(1)
     if let Err(error) = check_freshness(parent, now):
@@ -47,8 +46,7 @@ pub fn checked_signing_role(parent: &Metadata, child: &Metadata, name: &String, 
         return Err(1)
     return Ok(role)
 
-pub fn signing_key(parent: &Metadata, role: &Json, trust: &ReleaseTrust, public: &[U8], allocator: &Allocator) -> Result<&String, U64>:
-    borrows Ok from role
+pub fn signing_key<'role>(parent: &Metadata, role: &'role Json, trust: &ReleaseTrust, public: &[U8], allocator: &Allocator) -> Result<&'role String, U64>:
     let Ok(reserved): Vec<U8> = trust.reserved_keys(allocator) else Err(error):
         return Err(1)
     let independent = key_is_independent(public, reserved.as_slice())
@@ -71,8 +69,7 @@ fn key_is_independent(public: &[U8], reserved: &[U8]) -> Bool:
             return false
     return true
 
-fn matching_key(ids: &Json, keys: &Json, public: &[U8], allocator: &Allocator) -> Result<&String, U64>:
-    borrows Ok from ids
+fn matching_key<'ids>(ids: &'ids Json, keys: &Json, public: &[U8], allocator: &Allocator) -> Result<&'ids String, U64>:
     match ids:
         Array(assigned):
             let mut matches: U64 = 0

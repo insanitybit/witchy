@@ -1,8 +1,8 @@
 // Review of the slice walk: the body reassigns the view whose slice is walked: re-read each step.
 import console
 
-type W:
-    s: &[U64]
+type W<'a>:
+    s: &'a [U64]
 
 fn main(console: Console<Write>):
     let a: [U64; 4] = [1, 2, 3, 4]

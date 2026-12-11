@@ -256,11 +256,17 @@ fn scan_line(
             }
             // A scalar in single quotes is its number: 'a' is 97.
             b'\'' => {
-                // `<'a>`, `&'a T`: a lifetime, as Rust writes one; Witchy names none.
-                let after_open = matches!(tokens.last().map(|t: &Token| &t.kind), Some(Kind::Symbol("<" | "&" | ",")));
+                // `<'a>`, `&'a T`, `'_`, `'static`: a lifetime, as Rust writes one (a name after
+                // the quote with no closing quote straight after it).
                 let named = line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
-                if after_open && named > 0 && line[i + 1 + named..].chars().next() != Some('\'') {
-                    return Err(Diagnostic::new("W0008", base + start..base + i + 1 + named, "Witchy has no lifetime parameters (`'a`): a reference's lifetime is checked where it is used, without a name; leave it out"));
+                if named > 0 && line[i + 1 + named..].chars().next() != Some('\'') {
+                    let text = line[i..i + 1 + named].to_string();
+                    if text[1..].starts_with(|c: char| c.is_ascii_digit()) {
+                        return Err(Diagnostic::new("W0008", base + start..base + i + 1 + named, "a lifetime is a name after a quote (`'a`), and a name does not start with a digit"));
+                    }
+                    tokens.push(Token { kind: Kind::Lifetime(text), span: base + start..base + i + 1 + named });
+                    i += 1 + named;
+                    continue;
                 }
                 let bad = |end: usize| Diagnostic::new("W0008", base + start..base + end, "a quoted scalar is one character or one of \\n \\r \\t \\0 \\\\ \\' between single quotes");
                 let mut rest = line[i + 1..].chars();

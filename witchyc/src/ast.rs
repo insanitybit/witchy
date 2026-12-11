@@ -5,16 +5,46 @@ use std::ops::Range;
 pub enum Type {
     Unit,
     Named(String, Vec<Type>),
-    Borrow { mutable: bool, inner: Box<Type> },
+    /// `&T`, `&'a mut T`: the lifetime as written (`'a`, `'_`, `'static`), or none where elided.
+    Borrow { mutable: bool, inner: Box<Type>, lifetime: Option<String> },
     Array { element: Box<Type>, length: u64 },
     Slice(Box<Type>),
     /// `.{label: Type, ...}`: a record identified by its labelled fields alone.
     Record(Vec<(String, Type)>),
     /// `.[Tag | Tag(Type)]`: a closed sum identified by its tags and what they hold.
     Union(Vec<(String, Option<Type>)>),
+    /// `'a` as an argument of a named type (`Span<'a>`), before its type arguments. Valid there
+    /// only; erased with every other lifetime before types are resolved.
+    Lifetime(String),
 }
 
 impl Type {
+    /// A reference with no lifetime written.
+    pub fn borrow(mutable: bool, inner: Type) -> Type { Type::Borrow { mutable, inner: Box::new(inner), lifetime: None } }
+    /// The type with every lifetime taken out: what everything after the lifetime check reads.
+    pub fn erased(&self) -> Type {
+        match self {
+            Type::Named(name, arguments) => Type::Named(name.clone(), arguments.iter().filter(|a| !matches!(a, Type::Lifetime(_))).map(Type::erased).collect()),
+            Type::Borrow { mutable, inner, .. } => Type::Borrow { mutable: *mutable, inner: Box::new(inner.erased()), lifetime: None },
+            Type::Array { element, length } => Type::Array { element: Box::new(element.erased()), length: *length },
+            Type::Slice(inner) => Type::Slice(Box::new(inner.erased())),
+            Type::Record(fields) => Type::Record(fields.iter().map(|(n, t)| (n.clone(), t.erased())).collect()),
+            Type::Union(variants) => Type::Union(variants.iter().map(|(n, t)| (n.clone(), t.as_ref().map(Type::erased))).collect()),
+            Type::Unit | Type::Lifetime(_) => self.clone(),
+        }
+    }
+    /// Whether a lifetime is written anywhere in it.
+    pub fn names_lifetime(&self) -> bool {
+        match self {
+            Type::Named(_, arguments) => arguments.iter().any(Type::names_lifetime),
+            Type::Borrow { inner, lifetime, .. } => lifetime.is_some() || inner.names_lifetime(),
+            Type::Array { element: inner, .. } | Type::Slice(inner) => inner.names_lifetime(),
+            Type::Record(fields) => fields.iter().any(|(_, t)| t.names_lifetime()),
+            Type::Union(variants) => variants.iter().any(|(_, t)| t.as_ref().is_some_and(Type::names_lifetime)),
+            Type::Lifetime(_) => true,
+            Type::Unit => false,
+        }
+    }
     /// The type as written. A bound with a trait argument (`Q: Equivalent<K>`) is kept as this text.
     pub fn render(&self) -> String {
         let list = |types: &[Type]| types.iter().map(Type::render).collect::<Vec<_>>().join(", ");
@@ -26,7 +56,8 @@ impl Type {
             Type::Named(name, arguments) if name.starts_with('=') && arguments.len() == 1 => format!("{} = {}", &name[1..], arguments[0].render()),
             Type::Named(name, arguments) if arguments.is_empty() => name.clone(),
             Type::Named(name, arguments) => format!("{name}<{}>", list(arguments)),
-            Type::Borrow { mutable, inner } => format!("&{}{}", if *mutable { "mut " } else { "" }, inner.render()),
+            Type::Borrow { mutable, inner, lifetime } => format!("&{}{}{}", lifetime.as_ref().map_or(String::new(), |l| format!("{l} ")), if *mutable { "mut " } else { "" }, inner.render()),
+            Type::Lifetime(name) => name.clone(),
             Type::Array { element, length } => format!("[{}; {length}]", element.render()),
             Type::Slice(inner) => format!("[{}]", inner.render()),
             // A tuple as it is written, so the text reads back as the type (a closure's result
@@ -289,11 +320,35 @@ pub struct Function {
     pub body: Vec<Statement>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Postcondition>,
-    /// `borrows Ok from left`: the references a result of that variant holds borrow only from
-    /// these parameters (docs/wasm-references.md, "Where a variant borrows from").
-    pub borrows: Vec<Borrows>,
+    /// `keeps lent`: the parameters whose loans the first parameter keeps.
+    pub keeps: Vec<Keeps>,
     /// The associated types of its type parameters' bounds (methods.rs writes them).
     pub projections: Vec<Projection>,
+    /// `<'a, 'b: 'a, T: 'a>`: its lifetime parameters and what is said of them.
+    pub lifetimes: Lifetimes,
+    /// Written by the compiler with no lifetimes of its own to say what its result borrows.
+    pub made: Option<Made>,
+}
+
+/// A function's or impl's lifetime parameters (LIFETIMES-DESIGN.md §3): names with their
+/// quote (`'a`), the impl's first in a method, and the bounds written on them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lifetimes {
+    pub names: Vec<String>,
+    /// How many of them, the first, are its impl block's.
+    pub inherited: usize,
+    /// `'a: 'b`: `'a` outlives `'b`, so a value carrying `'a` may be given where `'b` is.
+    pub outlives: Vec<(String, String)>,
+    /// `T: 'a` and `T: 'static`: a type parameter and the lifetime it outlives.
+    pub types: Vec<(String, String)>,
+}
+
+/// What a function the compiler writes reads its result as, where its types do not say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Made {
+    /// A generator's step: its item borrows what the generator borrows (`Inner` of `self`),
+    /// and, when `lent`, what the generator holds itself (`self` too).
+    Step { lent: bool },
 }
 
 /// `I.Item` for a type parameter `I: Seq`: the type `Seq`'s impl for `I` gives as `Item`. It is
@@ -321,16 +376,11 @@ pub struct AssociatedType {
     pub span: Range<usize>,
 }
 
+/// `keeps a, b`: the parameters whose loans the first parameter, a `&mut`, keeps until the
+/// value it points at is consumed (docs/wasm-borrowed-tasks.md).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Borrows {
-    pub variant: String,
+pub struct Keeps {
     pub from: Vec<String>,
-    /// The parameters of `from` written `past name`: a reference to a value that holds
-    /// references, of which the result borrows only what that value borrows, never the value.
-    pub past: Vec<String>,
-    /// Written by the compiler from a trait's method or for a `gen fn`: where the method's own
-    /// types hold no reference, it says nothing.
-    pub implied: bool,
     pub span: std::ops::Range<usize>,
 }
 
@@ -341,6 +391,9 @@ pub enum Declaration {
     Function(Function),
     Impl {
         generics: Vec<String>,
+        /// `impl<'a> Span<'a>`: its lifetime parameters, with those an elided target's
+        /// lifetimes became, and their bounds.
+        lifetimes: Lifetimes,
         /// Per type parameter: declared `T: Any`.
         any: Vec<bool>,
         /// Per type parameter: the traits it must implement.
@@ -361,10 +414,12 @@ pub enum Declaration {
     /// `trait Name:` followed by method signatures. `Self` is the implementing type.
     Trait { name: String, generics: Vec<String>, outputs: Vec<AssociatedType>, methods: Vec<(Function, Range<usize>)>, span: Range<usize> },
     /// `type Name<T> = Type`: another spelling of a type, not a new one.
-    Alias { name: String, generics: Vec<String>, ty: Type },
+    Alias { name: String, lifetimes: Vec<String>, generics: Vec<String>, ty: Type },
     /// `type Name<T>:` followed by variants: a value is exactly one of them.
     Sum {
         name: String,
+        /// `type Parsed<'i, 's>:`: its lifetime parameters, before its type parameters.
+        lifetimes: Vec<String>,
         generics: Vec<String>,
         /// Each variant carries one value or nothing.
         variants: Vec<(String, Option<Type>)>,
@@ -375,6 +430,8 @@ pub enum Declaration {
     },
     Record {
         name: String,
+        /// `type Span<'a>:`: its lifetime parameters, before its type parameters.
+        lifetimes: Vec<String>,
         generics: Vec<String>,
         fields: Vec<(String, Type)>,
         invariants: Vec<Invariant>,
@@ -506,7 +563,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, body, name, generics, inherited, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, borrows, projections),
+                    equal_fields_except!(left, right, Function, body, name, generics, inherited, any, bounds, required, module, public, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
                 _ => false,
             }
         })

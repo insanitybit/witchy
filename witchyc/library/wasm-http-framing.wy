@@ -194,7 +194,7 @@ pub type IdentityResponseLength:
     CloseDelimited
     FixedLength(U64)
 
-pub type IdentityResponseHead = .{status: U64, body_at: U64, headers: Span, length_field: Span, framing: IdentityResponseLength}
+pub type IdentityResponseHead<'a> = .{status: U64, body_at: U64, headers: Span<'a>, length_field: Span<'a>, framing: IdentityResponseLength}
 
 // A 200 or 4xx/5xx HTTP/1.1 response with identity content and no transfer coding.
 // Pass the offset of the first CRLF CRLF. The caller handles the body and
@@ -438,7 +438,7 @@ fn configure_body(state: &mut ResponseDecoder, fields: FramingFields, body_capac
         (*state).phase = without_framing
     return Ok(())
 
-type Field = .{name: Span, value: Span, rest: Span}
+type Field<'a> = .{name: Span<'a>, value: Span<'a>, rest: Span<'a>}
 
 fn next_field(bytes: Span) -> Result<Field, FramingError>:
     let Ok(line): Halves = bytes.split(10) else Err(reason):

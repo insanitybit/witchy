@@ -1,10 +1,10 @@
-// Refused: a `&` into what a `&mut` parameter points at is returned only under a `borrows` clause that names it.
+// Refused: a `&` into what a `&mut` parameter points at is returned only where the result names that parameter's lifetime.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -42,7 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn bad(pair: &U64, cursor: &mut U64) -> &U64:
+fn bad<'a>(pair: &'a U64, cursor: &mut U64) -> &'a U64:
     *cursor += 1
     return &*cursor
 fn main(console: Console<Write>, allocator: Allocator):

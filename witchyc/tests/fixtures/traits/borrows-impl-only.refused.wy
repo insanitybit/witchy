@@ -29,14 +29,13 @@ trait Source:
     type Item: Borrowed
     fn pull(self: &mut Self) -> Option<Self.Item>
 
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
 
 impl Source for Cells:
     type Item = &U64
-    fn pull(self: &mut Cells) -> Option<&U64>:
-        borrows Some from past self
+    fn pull<'s>(self: &mut Cells<'s>) -> Option<&'s U64>:
         let v = (*self).v
         match v.at((*self).at):
             Ok(n):

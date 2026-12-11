@@ -31,8 +31,8 @@ fn filled(allocator: &Allocator, count: U64) -> Vec<U64>:
         let _ = items.push_mut(allocator, i)
     return items
 
-type Window:
-    items: &Vec<U64>
+type Window<'a>:
+    items: &'a Vec<U64>
     from: U64
 
 fn main(console: Console<Write>, allocator: Allocator):

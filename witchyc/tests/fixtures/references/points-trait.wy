@@ -10,7 +10,7 @@ impl Part for Pair:
     fn part(self: &Pair) -> &U64:
         return &(*self).a
 
-fn get<T: Part>(x: &T, flag: &Bool) -> &U64:
+fn get<'a, T: Part>(x: &'a T, flag: &Bool) -> &'a U64:
     return x.part()
 
 fn main(console: Console<Write>):

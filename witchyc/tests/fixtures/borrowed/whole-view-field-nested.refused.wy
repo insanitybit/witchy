@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -42,12 +42,12 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
     at: U64
 
-fn inner(b: &Both) -> Peek:
+fn inner<'a>(b: &'a Both<'a>) -> Peek<'a>:
     return Peek(&b.own, 0)
 
 fn main(console: Console<Write>, allocator: Allocator):

@@ -3,9 +3,9 @@ import console
 import span
 import string
 
-type Mixed:
+type Mixed<'a>:
     data: [U8; 4]
-    text: &String
+    text: &'a String
 
 fn leak(m: Mixed) -> Span:
     let w = Span.of(m.data.slice())

@@ -1,0 +1,76 @@
+// Refused: as temporary-chain-pass, with the `Cells` given by value to a wrapper and lent on from
+// there.
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Cells<'a>:
+    v: &'a Vec<U64>
+    at: U64
+    zero: U64
+
+fn head<'c>(c: &Cells<'c>) -> Option<&'c U64>:
+    let v = (*c).v
+    match v.at((*c).at):
+        Ok(x):
+            return Some(x)
+        Err(e):
+            return None
+
+fn make(v: &Vec<U64>) -> Cells:
+    return Cells(v, 1, 0)
+
+fn pass<'a>(c: &'a Cells<'a>) -> &'a Cells<'a>:
+    return c
+
+fn show(console: &Console<Write>, r: Option<&U64>):
+    match r:
+        Some(x):
+            console.print_int(*x)
+        None:
+            console.print_int(0)
+fn filled2(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 900):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+type Outer<'a>:
+    c: Cells<'a>
+    k: U64
+
+fn wrap(c: Cells) -> Outer:
+    return Outer(c, 0)
+
+fn inner<'a>(o: &'a Outer<'a>) -> &'a Cells<'a>:
+    return &(*o).c
+
+fn first<'a>(a: &'a Cells<'a>, b: &'a Cells<'a>) -> &'a Cells<'a>:
+    return a
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let r = head(inner(&wrap(make(&filled(&allocator, 3)))))
+    let mut junk = filled2(&allocator, 3)
+    show(&console, r)
+    junk.close()

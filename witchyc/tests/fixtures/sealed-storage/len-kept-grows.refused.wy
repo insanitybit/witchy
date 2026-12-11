@@ -25,7 +25,7 @@ impl Shelf:
 
 // A generic callee that grows the Vec and hands back an element: its result cannot reach the
 // header, but it says nothing of the length, so nothing is known of it after the call.
-fn grow_then_cell<T: Any>(vector: &mut Vec<T>, allocator: &Allocator, item: T) -> Result<&mut T, U64>:
+fn grow_then_cell<'a, T: Any>(vector: &'a mut Vec<T>, allocator: &'a Allocator, item: T) -> Result<&'a mut T, U64>:
     match vector.push_mut(allocator, item):
         Ok:
             ()

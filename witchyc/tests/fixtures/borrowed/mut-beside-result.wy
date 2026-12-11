@@ -1,12 +1,12 @@
 // A result of a `Borrowed` type parameter beside a `&mut` parameter: the `&mut` argument is free once the
 // result is last used, at once when the result's type as given can point into none of it, and at once
-// when a `borrows` clause leaves it out.
+// when the result's lifetimes leave it out.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -48,7 +48,6 @@ fn count<T: Borrowed>(x: T, seen: &mut U64) -> T:
     *seen += 1
     return x
 fn narrowed<T: Borrowed>(x: T, seen: &mut U64) -> T:
-    borrows from x
     *seen += 1
     return x
 fn main(console: Console<Write>, allocator: Allocator):

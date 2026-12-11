@@ -116,7 +116,7 @@ impl Checker<'_> {
             local_names: self.local_names.clone(), moved_at: self.moved_at.clone(), bound_at: self.bound_at.clone(), steps: self.steps.clone(),
             overwrites: self.overwrites.clone(), addressed: self.addressed.clone(), paths: self.paths.clone(),
             own: (self.own.clone(), self.own_keeps.clone()),
-            temporary_lends: self.temporary_lends.clone(), adopt: self.adopt.clone(),
+            adopt: self.adopt.clone(),
             calls: (self.calls.len(), self.sites.len(), self.call_spans.len()),
         }
     }
@@ -131,7 +131,7 @@ impl Checker<'_> {
         (self.local_names, self.moved_at, self.bound_at, self.steps) = (saved.local_names, saved.moved_at, saved.bound_at, saved.steps);
         (self.overwrites, self.addressed, self.paths) = (saved.overwrites, saved.addressed, saved.paths);
         (self.own, self.own_keeps) = saved.own;
-        (self.temporary_lends, self.adopt) = (saved.temporary_lends, saved.adopt);
+        self.adopt = saved.adopt;
         self.calls.truncate(saved.calls.0); self.sites.truncate(saved.calls.1); self.call_spans.truncate(saved.calls.2);
     }
     /// A local holding a shared reference to a Copy value.
@@ -260,7 +260,6 @@ pub(super) struct Snapshot {
     addressed: BTreeSet<u32>,
     paths: Vec<(u32, Vec<u32>)>,
     own: (Reading, Vec<usize>),
-    temporary_lends: BTreeMap<u32, Vec<u32>>,
     adopt: Vec<(String, u32)>,
     calls: (usize, usize, usize),
 }

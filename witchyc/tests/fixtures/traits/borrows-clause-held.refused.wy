@@ -24,15 +24,13 @@ fn first(o: &Own) -> &U64:
             return &o.zero
 
 trait Pick:
-    fn pick(self: &Self, d: &U64) -> &U64:
-        borrows from d
+    fn pick<'d>(self: &Self, d: &'d U64) -> &'d U64
 
 impl Pick for Own:
-    fn pick(self: &Own, fallback: &U64) -> &U64:
+    fn pick<'d>(self: &Own, fallback: &'d U64) -> &'d U64:
         return fallback
 
-fn via<K: Any + Pick>(k: &K, d: &U64) -> &U64:
-    borrows from d
+fn via<'d, K: Any + Pick>(k: &K, d: &'d U64) -> &'d U64:
     return k.pick(d)
 
 fn main(console: Console<Write>, allocator: Allocator):

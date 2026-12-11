@@ -1,5 +1,5 @@
 // A generator over a borrowed container yields references into the container, never into
-// itself: its `next` says `borrows Some from past self`, written by the rewrite. Stepped by
+// itself: the `next` the rewrite writes gives items of the container's lifetime. Stepped by
 // hand, two items are in use at once, and the container stays lent while they are.
 import console
 import vec

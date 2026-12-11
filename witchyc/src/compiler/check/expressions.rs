@@ -198,8 +198,8 @@ impl Checker<'_> {
                 if !place.pointer || self.layouts.lends(place.ty) { self.inherit(place.root); }
                 // Through a parameter, what is read points where the caller's value does: the value
                 // depends on a loan of the parameter, so a `return` is judged by where it came from
-                // (review of `borrows`: `return Source((*view).text)` carried no loan at all, and a
-                // caller trusting the clause freed what the view pointed into).
+                // (a review found `return Source((*view).text)` carried no loan at all, and a
+                // caller trusting the signature freed what the view pointed into).
                 if place.pointer && self.layouts.lends(place.ty) && place.root < self.parameters && !self.holds.contains_key(&place.root) {
                     let entry = (place.root, vec![THROUGH]);
                     let index = match self.paths.iter().position(|known| *known == entry) { Some(i) => i, None => { self.paths.push(entry); self.paths.len() - 1 } };

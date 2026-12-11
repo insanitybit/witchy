@@ -63,8 +63,7 @@ pub fn count_fields(object: &Json, expected: U64) -> Bool:
         _:
             return false
 
-pub fn member_named(object: &Json, name: &String) -> Result<&Json, U64>:
-    borrows Ok from object
+pub fn member_named<'object>(object: &'object Json, name: &String) -> Result<&'object Json, U64>:
     match object:
         Object(members):
             for entry in members:
@@ -236,8 +235,7 @@ pub fn matches_policy(policy: &Json, expected: &String, allocator: &Allocator) -
     pin.close()
     return Ok(same)
 
-fn archived_policy(history: &Json, sealed: &String, expected: &String, allocator: &Allocator) -> Result<&Json, ReleaseError>:
-    borrows Ok from history
+fn archived_policy<'history>(history: &'history Json, sealed: &String, expected: &String, allocator: &Allocator) -> Result<&'history Json, ReleaseError>:
     match history:
         Array(entries):
             for entry in entries:
@@ -293,8 +291,7 @@ impl ReleaseTrust:
     pub fn policy(self: &ReleaseTrust) -> Result<&Json, U64>:
         return (*self).document.field("policy")
 
-    pub fn approval_policy(self: &ReleaseTrust, expected: &String, bundle: &String, allocator: &Allocator) -> Result<&Json, ReleaseError>:
-        borrows Ok from self
+    pub fn approval_policy<'s>(self: &'s ReleaseTrust, expected: &String, bundle: &String, allocator: &Allocator) -> Result<&'s Json, ReleaseError>:
         let Ok(active): &Json = self.policy() else Err(code):
             return Err(InvalidTrust)
         if matches_policy(active, expected, allocator)?:

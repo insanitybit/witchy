@@ -60,7 +60,7 @@ impl<'a> Catalog<'a> {
         Ok(out)
     }
     pub fn source_type(&mut self,t:&a::Type,owner:FunctionId,generics:&[String])->Result<Ty>{
-        if let a::Type::Borrow{mutable,inner}=t{
+        if let a::Type::Borrow{mutable,inner,..}=t{
             let inner=self.types.ty_in(inner,owner,generics)?;
             Ok(Ty::Borrow{mutable:*mutable,pointee:Pointee::from_ty(inner).ok_or_else(||error(0..0,"unsupported predicate borrowed type"))?})
         }else{self.types.ty_in(t,owner,generics)}
@@ -140,7 +140,7 @@ impl<'a> Catalog<'a> {
                         let owner=self.types.nominal(base).ok_or_else(fail)?;
                         let (id,f)=self.methods.get(super::methods::name(owner,name).as_str()).copied().ok_or_else(fail)?;
                         if !(f.public || f.module==self.module) || f.suspends || f.required {return Err(fail());}
-                        let [(_,a::Type::Borrow{mutable:false,inner})]=f.parameters.as_slice() else{return Err(fail());};
+                        let [(_,a::Type::Borrow{mutable:false,inner,..})]=f.parameters.as_slice() else{return Err(fail());};
                         let receiver=self.source_type(inner,id,&f.generics)?;
                         let mut args=vec![None;f.generics.len()];
                         self.types.unify(receiver,base,id,&mut args)?;

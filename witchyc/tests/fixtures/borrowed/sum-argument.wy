@@ -5,12 +5,12 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
-type Found:
-    At(Peek)
+type Found<'a>:
+    At(Peek<'a>)
     Nowhere
 
 trait Tell:

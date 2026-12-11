@@ -7,8 +7,8 @@ type Bag<T> derive(Discard):
     all: Vec<T>
     tag: U64
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 fn main(console: Console<Write>, allocator: Allocator):

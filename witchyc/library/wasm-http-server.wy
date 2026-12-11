@@ -238,11 +238,11 @@ pub fn check_routes(routes: &[Route]) -> Result<(), RouteError>:
 // --- Requests ---
 
 // A request, lent to `extract` while its bytes are in the connection's buffers.
-pub sealed type Request:
-    method: Span
-    target: Span
-    headers: Span
-    content: Span
+pub sealed type Request<'a>:
+    method: Span<'a>
+    target: Span<'a>
+    headers: Span<'a>
+    content: Span<'a>
 
 // A value read from one decoded path segment. Err: the segment is not one.
 pub trait PathParam:

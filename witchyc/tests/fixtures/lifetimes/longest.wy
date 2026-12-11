@@ -1,0 +1,41 @@
+// Lifetime parameters on functions, as Rust writes them: `&'a T`, `&'a mut T`, `&'a [T]` and
+// `&'a str`. The result is lent from what its lifetime names and no more: `other` is free while
+// `r` is in use.
+import console
+import vec
+
+fn longest<'a>(x: &'a U64, y: &'a U64) -> &'a U64:
+    if *x >= *y:
+        return x
+    return y
+
+fn bump<'a>(x: &'a mut U64, by: &U64) -> &'a mut U64:
+    *x += *by
+    return x
+
+fn head<'a>(items: &'a [U64], at: &U64) -> &'a U64:
+    return &items[*at]
+
+fn tail<'t>(text: &'t str, from: U64) -> &'t str:
+    return text.part(from, text.len())
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 3
+    let b: U64 = 4
+    let most = longest(&a, &b)
+    console.print_int(*most)
+    let mut n: U64 = 1
+    let mut step: U64 = 2
+    let r = bump(&mut n, &step)
+    step = 7
+    *r += step
+    console.print_int(n)
+    let mut other: U64 = 0
+    let Ok(made): Vec<U64> = Vec.filled(&allocator, 3, 9) else Err(code):
+        return
+    let items = made
+    let first = head(items.as_slice(), &other)
+    other = 2
+    console.print_int(*first + other)
+    items.close()
+    console.line(tail("lifetimes", 4))

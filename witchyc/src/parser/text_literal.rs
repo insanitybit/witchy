@@ -22,7 +22,7 @@ fn dispatch(out: &mut String, indent: usize, subject: &str, low: usize, high: us
 /// The declarations for a program's literals, in first-use order. A `Text` whose number names
 /// no literal (the test runner makes them from numbers) reads as empty.
 pub(super) fn definitions(texts: &[String]) -> String {
-    let mut out = String::from("type Text:\n    id: U64\n\nimpl Text:\n    fn as_str(self: Text) -> &str:\n");
+    let mut out = String::from("type Text:\n    id: U64\n\nimpl Text:\n    fn as_str(self: Text) -> &'static str:\n");
     if texts.is_empty() {
         out.push_str("        return static_utf8_literal(0)\n");
     } else {

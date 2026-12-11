@@ -221,28 +221,32 @@ of `Self.Item` itself, since a pure method in a clause takes only its receiver.
 Fixtures: `traits/associated-type*.wy`, `traits/associated-constant.refused.wy`,
 `traits/contract-associated-type*.wy`.
 
-## `borrows` clauses on a trait's method
+## Lifetimes on a trait's method
 
 ```
 trait Source:
     type Item: Borrowed
-    fn pull(self: &mut Self) -> Option<Self.Item>:
-        borrows Some from past self
+    fn pull<'s>(self: &'s mut Self) -> Option<Self.Item>
+
+impl<'a> Source for Cells<'a>:
+    type Item = &'a U64
+    fn pull(self: &mut Cells<'a>) -> Option<&'a U64>:
 ```
 
-A trait's method may say what its result borrows from, with the clauses a function has
-([wasm-references.md](wasm-references.md)): `borrows from p`, `borrows Variant from p`,
-`borrows from past p`. The clauses are every impl's:
+A trait's method has lifetimes as a function does
+([wasm-references.md](wasm-references.md#lifetimes)), and they are every impl's:
 
-- each impl's body is held to them, under the names that impl gives its parameters, and
-  writes none of its own ("the trait says what this method's result borrows from, for
-  every implementation: write no `borrows` clause here");
+- each impl's result may carry, at each position, only what the trait's carries there; one
+  that promises more is refused ("lifetime may not live long enough: this implementation of
+  `pull` gives a result that may borrow `self` itself", `traits/borrows-past-impl.refused.wy`),
+  and each body is held to its own signature;
 - a caller through the trait (`T: Source`, `source.pull()`) reads the trait's: an argument
-  the clauses leave out is free when the call returns, and one named `from past` is lent
-  only as far as what it borrows;
-- a method with no clause is read by its types, as any function is. `Iterator.next` has
-  none, since an iterator may own what it gives: an item of a generic `I: Iterator` keeps
-  the iterator lent.
+  whose lifetime the result does not name is free when the call returns. Above, the result
+  names `Self.Item`, which carries what `Self` borrows and not the `&mut` itself, so generic
+  code may hold one item while it pulls the next (`traits/borrows-past.wy`);
+- a required method that writes no lifetime and gives `Self` or an associated type is read
+  as giving what every argument lends. `Iterator.next` is one, since an iterator may own what
+  it gives: an item of a generic `I: Iterator` keeps the iterator lent.
 
 Fixtures: `traits/borrows-clause.wy`, `borrows-past.wy`, and `borrows-*.refused.wy`.
 

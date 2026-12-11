@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -50,8 +50,7 @@ type Owned:
     at: U64
 impl Steps for Owned:
     type Item = &U64
-    fn next(self: &mut Owned) -> Option<&U64>:
-        borrows Some from self
+    fn next<'s>(self: &'s mut Owned) -> Option<&'s U64>:
         match self.v.at(self.at):
             Ok(n):
                 self.at += 1

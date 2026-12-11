@@ -1,9 +1,9 @@
 // Refused: a type with a `discard` of its own is moved, though it holds only a number and a
 // reference: a copy would be ended twice.
 import console
-type Mark:
+type Mark<'a>:
     id: U64
-    out: &Console<Write>
+    out: &'a Console<Write>
 
 impl Discard for Mark:
     fn discard(self: Mark):

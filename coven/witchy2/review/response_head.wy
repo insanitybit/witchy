@@ -6,9 +6,9 @@ import span
 import string
 import text
 
-pub type PagePolicy:
+pub type PagePolicy<'a>:
     NoPage
-    PageAssets(Span, &Integrity)
+    PageAssets(Span<'a>, &'a Integrity)
 
 pub fn make_fields(headers: &mut ResponseHeaders, status: U64, route: ReviewRoute, policy: PagePolicy, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 896)?

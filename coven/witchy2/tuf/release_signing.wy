@@ -12,10 +12,10 @@ fn sign_message(message: &String, prepared: Result<(), U64>, signer: &Mldsa87Sig
     prepared?
     return signer.sign(message.as_bytes(), output)
 
-pub type WitnessProof:
-    approval: &Json
-    installed_policy: Span
-    publisher: Span
+pub type WitnessProof<'a>:
+    approval: &'a Json
+    installed_policy: Span<'a>
+    publisher: Span<'a>
 
 pub fn sign_witness(claim: ReleaseClaim, proof: WitnessProof, trust: &ReleaseTrust, now: U64, signer: &Mldsa87Signer, output: &mut [U8], allocator: &Allocator) -> Result<(), U64>:
     let policy = trust.policy()?

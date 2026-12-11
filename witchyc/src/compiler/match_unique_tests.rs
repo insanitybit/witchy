@@ -45,7 +45,7 @@ fn a_nested_pattern_reaches_the_inner_value_and_keeps_the_outer_sum_lent() {
 }
 #[test]
 fn a_name_does_not_outlive_the_sum_or_reach_where_it_may_not() {
-    refused(checked("fn pick() -> Result<&mut U64, U64>:\n    let mut light = Green(3)\n    match &mut light:\n        Green(left):\n            return Ok(left)\n        Red:\n            return Err(1)\n\nfn main(console: Console<Write>):\n    return\n"), "a returned reference must borrow from a reference parameter");
+    refused(checked("fn pick() -> Result<&'static mut U64, U64>:\n    let mut light = Green(3)\n    match &mut light:\n        Green(left):\n            return Ok(left)\n        Red:\n            return Err(1)\n\nfn main(console: Console<Write>):\n    return\n"), "a returned reference must borrow from a reference parameter");
     // Both values of one variant, changed where they are (2026-11-18: loans through the
     // arm's reference are counted by field).
     checked("fn widen(shape: &mut Shape):\n    match shape:\n        Circle(radius):\n            *radius += 1\n        Rect(width, height):\n            *width += *height\n        Empty:\n            return\n\nfn main(console: Console<Write>):\n    let mut shape = Rect(2, 3)\n    widen(&mut shape)\n").unwrap();

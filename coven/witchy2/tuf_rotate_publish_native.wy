@@ -32,8 +32,7 @@ fn read_result(source: &Dir<Read>, allocator: &Allocator) -> Result<String, U64>
         return Err(1)
     return Ok(wire)
 
-fn stage(wire: Span, destination: &File<Write>, err: &Stderr, allocator: &Allocator) -> Result<Span, U64>:
-    borrows Ok from wire
+fn stage<'wire>(wire: Span<'wire>, destination: &File<Write>, err: &Stderr, allocator: &Allocator) -> Result<Span<'wire>, U64>:
     let Ok(header) = wire.split(10) else Err(_):
         return Err(1)
     if !header.head.equals_text("rotated"):

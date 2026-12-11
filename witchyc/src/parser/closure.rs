@@ -126,6 +126,11 @@ impl Parser {
         let mut parts = self.parameters(")", Self::ty)?;
         if !self.symbol("->") { return Err(self.error(if once { "work run once states its result: `once fn() -> U64`" } else { "a function type states its result: `fn(U64) -> U64`" })); }
         parts.push(self.ty()?);
+        // A function type's lifetimes are its own at each call (`fn(&T) -> &U` is
+        // `for<'a> fn(&'a T) -> &'a U`): read here, they are taken out of the call trait,
+        // whose result holds no reference in this version (closures returning one: stage 4).
+        let parts: Vec<Type> = parts.iter().map(Type::erased).collect();
+        let mut parts = parts;
         if once && parts.len() > 9 { return Err(refuse(&at, "a closure takes at most 8 arguments".into())); }
         // A callable may always pause its task, and its caller's effect follows it: `suspends`
         // is said of a function. What never pauses is said of the type parameter.
@@ -143,6 +148,15 @@ impl Parser {
     /// program is then given (`call_arities`). None: what is written here is no call trait.
     pub(super) fn call_spelling(&mut self) -> Result<Option<Type>, Diagnostic> {
         let named = |parser: &Self, at: usize, word: &str| matches!(parser.peek_token(at).map(|t| &t.kind), Some(Kind::Name(n)) if n == word);
+        // `for<'a> fn(&'a T) -> &'a U`: lifetimes of the call alone.
+        if named(self, self.cursor, "for") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("<"))) {
+            let outer = self.lifetime_scope.len();
+            self.for_lifetimes()?;
+            if !(named(self, self.cursor, "fn") || (named(self, self.cursor, "once") && named(self, self.cursor + 1, "fn"))) { return Err(self.error("`for<'a>` goes before a function type: `F: for<'a> fn(&'a T) -> &'a U`")); }
+            let found = self.call_spelling();
+            self.lifetime_scope.truncate(outer);
+            return found;
+        }
         let once = named(self, self.cursor, "once") && named(self, self.cursor + 1, "fn");
         let start = self.cursor + usize::from(once);
         if !named(self, start, "fn") || !matches!(self.peek_token(start + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) { return Ok(None); }
@@ -152,6 +166,23 @@ impl Parser {
         let arity = parts.len() - 1;
         self.call_arities.insert(if once { ONCE - arity } else { arity });
         Ok(Some(Type::Named(if once { once_trait_name(arity) } else { trait_name(arity) }, parts)))
+    }
+
+    /// `for<'a, 'b>`: lifetimes in scope for the function type after it.
+    pub(super) fn for_lifetimes(&mut self) -> Result<(), Diagnostic> {
+        self.take();
+        self.take();
+        let mut listed = Vec::new();
+        let names = self.parameters(">", |parser| {
+            let at = parser.token().span.clone();
+            let Kind::Lifetime(name) = parser.token().kind.clone() else { return Err(parser.error("`for<...>` lists lifetimes: `for<'a>`")); };
+            parser.take();
+            parser.declare_lifetime(&name, &listed, &at)?;
+            listed.push(name.clone());
+            Ok(name)
+        })?;
+        self.lifetime_scope.extend(names);
+        Ok(())
     }
 
     /// Each parameter of a function type becomes a type parameter bounded by the call trait
@@ -199,7 +230,7 @@ impl Parser {
                 // `f: &fn(U64) -> U64`: a callback lent, not handed over. It may hold what is not
                 // copied (a capability: docs/design-closure-authority.md), so its type
                 // parameter is `Any`: the callee calls it and neither copies nor drops it.
-                Type::Borrow { mutable: false, inner } if matches!(inner.as_ref(), Type::Named(n, _) if n == FN_TYPE) => {
+                Type::Borrow { mutable: false, inner, .. } if matches!(inner.as_ref(), Type::Named(n, _) if n == FN_TYPE) => {
                     let Type::Named(_, parts) = inner.as_ref() else { unreachable!() };
                     if !shape(parts) { return Err(refuse(&span, format!("`{name}`: a function type takes and gives numbers, Bools or type parameters in this first version"))); }
                     let generic = format!("#F{index}");
@@ -210,7 +241,7 @@ impl Parser {
                     self.generic_scope.push(generic.clone());
                     self.generic_bounds.push((generic.clone(), *any.last().expect("just pushed"), bounds.last().expect("just pushed").clone()));
                     self.call_arities.insert(parts.len() - 1);
-                    *ty = Type::Borrow { mutable: false, inner: Box::new(Type::Named(generic, Vec::new())) };
+                    *ty = Type::borrow(false, Type::Named(generic, Vec::new()));
                     names.push(name.clone());
                 }
                 // `work: once fn() -> R`: work handed over, to run once or give up. It may hold

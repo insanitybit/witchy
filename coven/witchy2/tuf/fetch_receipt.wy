@@ -1,16 +1,16 @@
 import "coordinate.wy"
 import span
 
-pub type HistoryPins:
-    root: Span
-    timestamp: Span
-    snapshot: Span
+pub type HistoryPins<'a>:
+    root: Span<'a>
+    timestamp: Span<'a>
+    snapshot: Span<'a>
 
-pub type SelectedTarget:
-    snapshot: Span
-    target: Span
+pub type SelectedTarget<'a>:
+    snapshot: Span<'a>
+    target: Span<'a>
     length: U64
-    route: Span
+    route: Span<'a>
     version: U64
 
 pub fn selected_target(wire: Span) -> Result<SelectedTarget, U64>:
@@ -23,11 +23,11 @@ pub fn selected_target(wire: Span) -> Result<SelectedTarget, U64>:
     finish_history(timestamp, snapshot, wire, &mut at)?
     return Ok(target)
 
-pub type ExtractedTarget:
-    digest: Span
-    publisher: Span
+pub type ExtractedTarget<'a>:
+    digest: Span<'a>
+    publisher: Span<'a>
 
-pub fn extracted_target(wire: Span, name: Span, version: Span) -> Result<ExtractedTarget, U64>:
+pub fn extracted_target<'a>(wire: Span<'a>, name: Span<'a>, version: Span<'a>) -> Result<ExtractedTarget<'a>, U64>:
     let mut at: U64 = 0
     let digest = receipt_pin(receipt_line(wire, &mut at)?)?
     let publisher = receipt_pin(receipt_line(wire, &mut at)?)?
@@ -40,19 +40,19 @@ pub fn extracted_target(wire: Span, name: Span, version: Span) -> Result<Extract
         return Err(1)
     return Ok(ExtractedTarget(digest, publisher))
 
-pub type RequestedObject:
-    role: Span
+pub type RequestedObject<'a>:
+    role: Span<'a>
     version: U64
     length: U64
 
-pub type MetadataRequest:
+pub type MetadataRequest<'a>:
     RequestTimestamp
-    RequestSnapshot(RequestedObject, Span)
-    RequestTargets(RequestedObject)
-    RequestRole(RequestedObject)
-    RequestRoles(Span)
+    RequestSnapshot(RequestedObject<'a>, Span<'a>)
+    RequestTargets(RequestedObject<'a>)
+    RequestRole(RequestedObject<'a>)
+    RequestRoles(Span<'a>)
 
-pub fn metadata_request(wire: Span, root: Span) -> Result<MetadataRequest, U64>:
+pub fn metadata_request<'a>(wire: Span<'a>, root: Span<'a>) -> Result<MetadataRequest<'a>, U64>:
     if wire.len() < 105 || wire.byte_or_end(wire.len() - 1) != 10:
         return Err(1)
     let terminal = wire.len() - 104
@@ -71,7 +71,7 @@ pub fn metadata_request(wire: Span, root: Span) -> Result<MetadataRequest, U64>:
         return Err(1)
     return Ok(request)
 
-fn read_object_request(kind: Span, body: Span, at: &mut U64) -> Result<MetadataRequest, U64>:
+fn read_object_request<'a>(kind: Span<'a>, body: Span<'a>, at: &mut U64) -> Result<MetadataRequest<'a>, U64>:
     if kind.equals_text("timestamp"):
         return Ok(RequestTimestamp)
     if kind.equals_text("snapshot"):
@@ -87,13 +87,13 @@ fn read_object_request(kind: Span, body: Span, at: &mut U64) -> Result<MetadataR
         return Ok(RequestRole(requested_role(body, at)?))
     return Err(1)
 
-pub fn requested_role(body: Span, at: &mut U64) -> Result<RequestedObject, U64>:
+pub fn requested_role<'a>(body: Span<'a>, at: &mut U64) -> Result<RequestedObject<'a>, U64>:
     let role = receipt_line(body, at)?
     if !delegated_name(role):
         return Err(1)
     return requested_object(role, body, at)
 
-fn requested_object(role: Span, body: Span, at: &mut U64) -> Result<RequestedObject, U64>:
+fn requested_object<'a>(role: Span<'a>, body: Span<'a>, at: &mut U64) -> Result<RequestedObject<'a>, U64>:
     let revision = receipt_number(receipt_line(body, at)?, 9007199254740991)?
     let length = receipt_number(receipt_line(body, at)?, 2097152)?
     let digest = receipt_pin(receipt_line(body, at)?)?
@@ -113,7 +113,7 @@ fn validate_role_requests(body: Span) -> Result<(), U64>:
             return Err(1)
     return Ok(())
 
-pub fn receipt_line(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
+pub fn receipt_line<'a>(wire: Span<'a>, cursor: &mut U64) -> Result<Span<'a>, U64>:
     let Ok(parts): Halves = wire.part(*cursor, wire.len()).split(10) else Err(rest):
         return Err(1)
     *cursor += parts.head.len() + 1
@@ -144,10 +144,10 @@ fn target_route(route: Span, target: Span) -> Bool:
         return false
     return parts.tail.part(0, 96).same(target.part(7, 103)) && parts.tail.byte_or_end(96) == '.' && version_bundle(parts.tail.part(97, parts.tail.len()))
 
-pub type CatalogRow:
-    name: Span
-    version: Span
-    target: Span
+pub type CatalogRow<'a>:
+    name: Span<'a>
+    version: Span<'a>
+    target: Span<'a>
     length: U64
 
 pub fn catalog_row(line: Span) -> Result<CatalogRow, U64>:
@@ -163,7 +163,7 @@ pub fn catalog_row(line: Span) -> Result<CatalogRow, U64>:
     let size = receipt_number(digest_and_size.tail, 2097152)?
     return Ok(CatalogRow(coordinate.head, coordinate.tail.part(0, coordinate.tail.len() - 6), target, size))
 
-fn catalog_snapshot(wire: Span, cursor: &mut U64) -> Result<Span, U64>:
+fn catalog_snapshot<'a>(wire: Span<'a>, cursor: &mut U64) -> Result<Span<'a>, U64>:
     let version = receipt_number(receipt_line(wire, cursor)?, 9007199254740991)?
     let snapshot = receipt_pin(receipt_line(wire, cursor)?)?
     let mut releases: U64 = 0
@@ -191,13 +191,13 @@ pub fn selected_history(receipt: Span) -> Result<HistoryPins, U64>:
     let timestamp = receipt_pin(receipt_line(receipt, &mut cursor)?)?
     return finish_history(timestamp, snapshot, receipt, &mut cursor)
 
-fn finish_history(timestamp: Span, snapshot: Span, wire: Span, cursor: &mut U64) -> Result<HistoryPins, U64>:
+fn finish_history<'a>(timestamp: Span<'a>, snapshot: Span<'a>, wire: Span<'a>, cursor: &mut U64) -> Result<HistoryPins<'a>, U64>:
     let root = receipt_pin(receipt_line(wire, cursor)?)?
     if *cursor != wire.len():
         return Err(1)
     return Ok(HistoryPins(root, timestamp, snapshot))
 
-fn history_snapshot(kind: Span, wire: Span, cursor: &mut U64) -> Result<Span, U64>:
+fn history_snapshot<'a>(kind: Span<'a>, wire: Span<'a>, cursor: &mut U64) -> Result<Span<'a>, U64>:
     if kind.equals_text("catalog"):
         return catalog_snapshot(wire, cursor)
     let snapshot = receipt_pin(receipt_line(wire, cursor)?)?
@@ -208,7 +208,7 @@ fn history_snapshot(kind: Span, wire: Span, cursor: &mut U64) -> Result<Span, U6
     target_fields(snapshot, wire, cursor)?
     return Ok(snapshot)
 
-fn target_fields(snapshot: Span, wire: Span, cursor: &mut U64) -> Result<SelectedTarget, U64>:
+fn target_fields<'a>(snapshot: Span<'a>, wire: Span<'a>, cursor: &mut U64) -> Result<SelectedTarget<'a>, U64>:
     let target = receipt_pin(receipt_line(wire, cursor)?)?
     let size = receipt_number(receipt_line(wire, cursor)?, 2097152)?
     let route = receipt_line(wire, cursor)?

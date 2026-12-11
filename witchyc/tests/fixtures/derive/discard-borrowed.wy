@@ -12,9 +12,9 @@ type Maybe<T> derive(Discard):
     Just(T)
     Nothing
 
-type Counted:
+type Counted<'a>:
     items: Vec<U64>
-    closed: &Shared<U64>
+    closed: &'a Shared<U64>
 
 fn bump(n: &mut U64) -> U64:
     *n += 1
@@ -26,7 +26,7 @@ impl Discard for Counted:
         let _ = closed.update(fn(n: &mut U64) -> U64: bump(n))
         items.close()
 
-fn counted(closed: &Shared<U64>, allocator: &Allocator) -> Counted:
+fn counted<'a>(closed: &'a Shared<U64>, allocator: &'a Allocator) -> Counted<'a>:
     let mut items: Vec<U64> = Vec.new()
     for i in 0..5:
         let _ = items.push_mut(allocator, i)

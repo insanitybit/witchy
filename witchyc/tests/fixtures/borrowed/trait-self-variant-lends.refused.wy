@@ -1,0 +1,70 @@
+// Refused: the trait's `pick` gives `Self` in `Ok` and `'x` only in `Err`, and this implementation
+// gives in `Ok` a value that may borrow `x` too: a generic caller, reading the trait's signature,
+// would have `x` free in the `Ok` arm. (Accepted before stage 1, and the result read freed memory.)
+import console
+import vec
+import option
+import string
+import span
+import text
+
+type Peek<'a>:
+    items: &'a Vec<U64>
+    at: U64
+
+fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 40):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items
+
+fn look(p: Peek) -> U64:
+    let items = p.items
+    match items.at(p.at):
+        Ok(n):
+            return *n
+        Err(e):
+            return 999
+
+trait Tr:
+    fn pick<'x>(self: Self, x: &'x Vec<U64>) -> Result<Self, &'x U64>
+
+impl Tr for Peek:
+    fn pick<'a>(self: Peek<'a>, x: &'a Vec<U64>) -> Result<Peek<'a>, &'a U64>:
+        if self.at > 10:
+            return Err(x.cell(0))
+        return Ok(self)
+
+fn g<'x, C: Borrowed + Tr>(c: C, x: &'x Vec<U64>) -> Result<C, U64>:
+    match c.pick(x):
+        Ok(v):
+            return Ok(v)
+        Err(n):
+            return Err(*n)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mut numbers = filled(&allocator, 5)
+    let mut other = filled(&allocator, 5)
+    match g(Peek(&numbers, 1), &other):
+        Ok(p):
+            numbers.close()
+            let mut junk = filled2(&allocator, 5)
+            console.print_int(look(p))
+            junk.close()
+        Err(e):
+            numbers.close()
+    other.close()
+
+fn filled2(allocator: &Allocator, n: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for index in 0..n:
+        match items.push_mut(allocator, index + 900):
+            Ok:
+                continue
+            Err(back):
+                break
+    return items

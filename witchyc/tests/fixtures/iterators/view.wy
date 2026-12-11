@@ -4,8 +4,8 @@
 import console
 import vec
 
-type Cells:
-    items: &Vec<U64>
+type Cells<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 impl Iterator for Cells:

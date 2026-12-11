@@ -1,0 +1,18 @@
+// Elision's third rule: a method's result borrows from `self` alone, so the other reference
+// argument (the key) is free again when the call returns. (Before stage 2 a result with no
+// clause borrowed from every reference parameter, and `key` stayed lent.)
+import console
+
+type Table:
+    cells: [U64; 4]
+
+impl Table:
+    fn get(self: &Table, key: &U64) -> &U64:
+        return &(*self).cells[*key % 4]
+
+fn main(console: Console<Write>):
+    let table = Table([10, 11, 12, 13])
+    let mut key: U64 = 1
+    let found = table.get(&key)
+    key = 2
+    console.print_int(*found + key)

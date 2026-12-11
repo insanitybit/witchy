@@ -5,11 +5,11 @@ import rand
 import string
 import text
 
-pub type ReviewCoordinate:
-    name: &String
-    version: &String
-    digest: &String
-    registry: &String
+pub type ReviewCoordinate<'a>:
+    name: &'a String
+    version: &'a String
+    digest: &'a String
+    registry: &'a String
 
 pub fn approval_intent(coordinate: ReviewCoordinate, pin: &String, expiry: U64, out: &mut String, allocator: &Allocator) -> Result<(), U64>:
     out.push_text(allocator, "{\"digest\":\"")?

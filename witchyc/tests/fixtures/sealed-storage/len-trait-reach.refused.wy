@@ -11,13 +11,13 @@ impl<T> Holder<T>:
         return (*h).n
 
 trait Grab:
-    fn grab(self: &Self, holder: &mut Holder<Self>) -> &mut Self
+    fn grab<'a>(self: &'a Self, holder: &'a mut Holder<Self>) -> &'a mut Self
 
 impl Grab for U64:
-    fn grab(self: &U64, holder: &mut Holder<U64>) -> &mut U64:
+    fn grab<'a>(self: &'a U64, holder: &'a mut Holder<U64>) -> &'a mut U64:
         return &mut (*holder).n
 
-fn reach<T: Any + Grab>(holder: &mut Holder<T>, key: &T) -> &mut T:
+fn reach<'a, T: Any + Grab>(holder: &'a mut Holder<T>, key: &'a T) -> &'a mut T:
     return key.grab(holder)
 
 sealed type Shelf:

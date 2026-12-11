@@ -5402,3 +5402,99 @@ parameters ruled out in every caller, and its body held to that. A view's storag
 longer freed where the result mentions a type parameter, which could be the view itself.
 Gates: every fixture's verdict and full compile output unchanged, its obligations (each
 statement's SHA-256) unchanged; the 2,187 review probes' verdicts unchanged.
+
+## Rust's lifetimes, written (2026-12-10)
+
+LIFETIMES-DESIGN.md stage 2. This reverses three recorded decisions: `decisions.md:41`
+("References end at their last use, with no lifetime names"), `decisions.md:42` ("A returned
+reference borrows from every `&` parameter. No elision rules"), and TYPES-DESIGN.md principle
+P3 with sign-off decision 1 ("No lifetime parameters; loans stay on bindings"). Loans still
+end at their last use and are still held by bindings; what changed is that a signature says,
+in Rust's words, which arguments its result may borrow.
+
+**The surface is Rust's.** Lifetime parameters on functions, types, impls and trait methods;
+`&'a T`, `&'a mut T` (so `&'a [T]`, `&'a str`); lifetime arguments to types, elidable in
+signatures; `'_`; `'static`, with a text literal a `&'static str`; `'a: 'b`, `T: 'a`, `T:
+'static`; `for<'a>` before a function type. A function type's own lifetimes are read and
+erased: a call of one keeps what it did, until stage 4.
+
+**Meaning is stage 1's loan sets** (`check/lifetimes.rs`, `read`). `'a` is the union of
+`Own`/`Inner` lifetimes at every parameter position where it is written; `&'x T` makes
+everything inside `T` outlive `'x`; `'a: 'b` and `T: 'a` are edges, closed to a fixed point. A
+type parameter is a set of its own: a result naming `T` carries `Inner` of every parameter
+whose type names `T` (§4.6). `'static` lifetimes are the arguments that must carry no loan.
+A result has one position per variant when its variants name different lifetimes.
+
+**Elision is Rust's four rules.** A method whose receiver is `self: &...` gives an elided
+result its receiver's lifetime; otherwise the one lifetime among the parameters; otherwise
+"missing lifetime specifier", with the signature to write (`'a` everywhere, or `'static` when
+no parameter has a lifetime). A required trait method that writes no lifetime and gives `Self`
+or an associated type (`Iterator.next`) gives what every argument lends, until stage 3 makes
+`Iterator` Rust's: an implementation may own what it gives.
+
+**Types declare their lifetimes.** A user type that holds a reference, or a type with
+lifetimes, declares them and names them; refused in rustc's words where it does not, where one
+is unused, undeclared, or the arity is wrong. A type the compiler writes (closure, generator)
+declares none: its references have one implicit lifetime, and in a result it captures every
+parameter's, as `impl Trait` does. Function types are skipped in both.
+
+**Checks added at a call** (`calls/named.rs`): an argument at a `'static` lifetime carries no
+loan ("`x` does not live long enough: argument requires that `x` is borrowed for `'static`");
+and `&'a mut T` is invariant: an argument sharing a lifetime with what a `&mut` parameter's
+referent names may carry only what that place already borrows ("lifetime may not live long
+enough (an invariant position)"). An implementation of a trait method promises no more than
+the trait at each position (`conforms`), except the call traits.
+
+**Messages open with rustc's phrase**, then say Witchy's fix: "lifetime may not live long
+enough: this returns a value borrowed from `y` (`'b`), where the signature promises `'a`:
+write `'b: 'a`, or give `y` the lifetime `'a`, ...".
+
+**Deleted, no deprecation:** `borrows [Variant] from [past] p` clauses, their parsing,
+validation and every message; the unannotated default (every parameter the types did not rule
+out) and its shape reading (`can_hold`, `owns_storage_of`, `may_lend_to`); the "way in"
+reading of bounds; the call-time conservative word at a `Borrowed` position; the parser's
+"Witchy has no lifetime parameters" refusal. `Borrowed` stays until stage 3.
+
+**Migration.** Every `borrows` clause became lifetimes by script (`Ok from a` → a lifetime on
+`a` named in `Ok`'s payload; `past p` → the lifetime of what `p`'s referent holds,
+`next(self: &mut Words<'t>) -> Option<Span<'t>>`). Every signature elision then refused was
+given one lifetime on every parameter and the result (or `'static`), which is what the old
+default meant, and narrowed by hand where the old default had ruled a parameter out by type.
+Every type holding a reference gained `<'a>`, in the library (`Span`, `Halves`, `Words`,
+`Lines`, `HashMapEntries`, `KeyMapEntries`, `Nodes`, `Neighbors`, `PoolIds`, `CaseList`,
+`BoundTest`, `RequestHead`, the TLS and URL views), the fixtures, Coven, the examples and the
+Rust tests' sources. Coven's policies were repinned for the new digests of the library and of
+their own migrated files, nothing else.
+
+**Review of stage 1 (fixed here).** Freeing what a reference a call gave pointed into, by
+what the owner with no name it borrowed was recorded to hold (`free_past`, the `Value::Call`
+case), ran to a use after free (`pass(&both(&v)).head()` and seven variants): deleted. A
+reference a call gave is kept whole, and the owner with no name stays lent to the end of its
+statement, as rustc keeps a temporary ("a value with no name is still borrowed where its
+statement ends"):
+`borrowed/temporary-chain-*.refused.wy`, `past-through-call-temporary.refused.wy` (it was
+`past-through-call.wy`, accepted). Ten accepts the stage 1 review found new
+(a result of a type parameter frees arguments that do not name it) are the rule, sound by
+parametricity, and pinned: `borrowed/parametric-*.wy`, `view-storage-generic.wy`. A trait
+method giving `Self` given a view keeps every argument lent
+(`borrowed/trait-self-variant-lends.refused.wy`).
+
+**Verdicts changed:** `borrowed/mut-beside-result-held.refused.wy` is now
+`mut-beside-result-generic.wy`, accepted (`count<T: Borrowed>(x: T, seen: &mut U64) -> T`
+frees `seen`: the body cannot make a `T` of it, the §4.6 reading stage 1 predicted);
+`past-through-call.wy` refused, above. Deleted with the clauses they tested:
+`references/borrows-no-variant.refused.wy`, `borrows-not-lending.refused.wy`,
+`borrowed/past-mixed.refused.wy`. Every other fixture keeps its verdict; about twenty
+refusals' texts changed to the new words. `tests/pending/lifetimes/missing-lifetime.refused.wy`
+now holds and moved to `tests/fixtures/lifetimes/`; `pair.wy` (one loan set per lifetime of a
+held value) and `cursor-field.wy` (`&mut` fields) stay pending.
+
+**Compile time.** Each type's validation and each signature's reading are made once per
+whole-program check (`lifetimes::Remembered`): the check reads its declarations again when a
+body finds a function needs a contract, and only contracts change then. A signature whose
+result holds no reference, with no lifetime written, no bound and no `&mut` to a value that
+holds a lifetime, is not walked. Interleaved A/B against the stage before, three runs of 21:
+every focus program within ±1%.
+
+**Limits kept.** A value held in a local carries one set of loans, so a `Pair<'a, 'b>`
+keeps both lent and a reference a call gave is kept whole (stage 3). `T: 'a` adds edges only.

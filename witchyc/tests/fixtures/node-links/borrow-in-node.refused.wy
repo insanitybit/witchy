@@ -1,7 +1,7 @@
 import option
 
-type Node:
-    prev: Option<&Node>
+type Node<'a>:
+    prev: Option<&'a Node<'a>>
     item: U64
 
 fn bad(allocator: &Allocator) -> Result<Allocation<Node>, U64>:

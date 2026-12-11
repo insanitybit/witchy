@@ -1,4 +1,4 @@
-fn bad<T: Any>(one: &Box<T>, other: &Box<T>) -> &T:
+fn bad<'a, T: Any>(one: &'a Box<T>, other: &'a Box<T>) -> &'a T:
     ensures true
     proof:
         auto

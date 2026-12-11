@@ -85,7 +85,7 @@ pub(super) fn adapt(generator: &a::Function, arguments: &[a::Expr], binding: &st
     }
     fn mentions(ty: &a::Type, generics: &[String]) -> bool {
         match ty {
-            a::Type::Unit => false,
+            a::Type::Unit | a::Type::Lifetime(_) => false,
             a::Type::Named(name, arguments) => generics.iter().any(|g| name == g || name.split_once('.').is_some_and(|(p, _)| p == g)) || arguments.iter().any(|t| mentions(t, generics)),
             a::Type::Borrow { inner, .. } | a::Type::Slice(inner) | a::Type::Array { element: inner, .. } => mentions(inner, generics),
             a::Type::Record(fields) => fields.iter().any(|(_, t)| mentions(t, generics)),

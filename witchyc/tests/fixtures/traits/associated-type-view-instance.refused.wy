@@ -12,8 +12,8 @@ trait Source:
 type Pair<T> derive(Discard):
     left: T
     right: T
-type View:
-    s: &String
+type View<'a>:
+    s: &'a String
 type Wrap<T>:
     n: U64
 impl<T> Seq for Wrap<T>:

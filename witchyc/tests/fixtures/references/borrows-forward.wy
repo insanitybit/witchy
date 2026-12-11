@@ -2,9 +2,7 @@ import console
 import "../modules/parts/choose.wy"
 
 // Forwards `choose`: its own clauses say the same thing.
-fn pick(left: &U64, right: &U64, flag: Bool) -> Result<&U64, &U64>:
-    borrows Ok from left
-    borrows Err from right
+fn pick<'left, 'right>(left: &'left U64, right: &'right U64, flag: Bool) -> Result<&'left U64, &'right U64>:
     return choose(left, right, flag)
 
 fn main(console: Console<Write>):

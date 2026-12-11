@@ -1,0 +1,1 @@
+missing lifetime specifier: a reference `&String` names no lifetime in `Named`; declare a lifetime on the type and name it there (`type Named<'a>:` with `&'a T`)

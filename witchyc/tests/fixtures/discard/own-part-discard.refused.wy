@@ -2,17 +2,17 @@
 import console
 import vec
 
-type Inner:
-    seen: &Vec<U64>
-    out: &Console<Write>
+type Inner<'a>:
+    seen: &'a Vec<U64>
+    out: &'a Console<Write>
 
 impl Inner:
     fn discard(self: Inner):
         let Inner(seen, out) = self
         out.print_int(seen.len() + 1000)
 
-type Outer:
-    inner: Inner
+type Outer<'a>:
+    inner: Inner<'a>
     cap: Clock
 
 impl Discard for Outer:

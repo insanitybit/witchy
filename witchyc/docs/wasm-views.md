@@ -1,8 +1,8 @@
 # Records that hold references
 
 ```
-sealed type Span:
-    text: &String
+sealed type Span<'a>:
+    text: &'a String
     from: U64
     to: U64
 
@@ -13,7 +13,8 @@ match rest.split(59):
         rest = halves.tail
 ```
 
-A record field may be a `&` reference. Such a record is a view: making, copying,
+A record field may be a `&` reference. Such a record is a view, and declares the lifetimes
+of its references as Rust's types do (`Span<'a>`; [wasm-references.md](wasm-references.md#types)): making, copying,
 narrowing and returning one copies no data, and what it points at stays lent
 for as long as the view, a copy of it, or anything read out of it is in use.
 `library/wasm-span.wy` is part of a `String` this way; a generic `Slice<T>` over
@@ -21,8 +22,8 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
 
 ## What a view is
 
-- A named record, generic or not, sealed or not, with one or more `&T` fields;
-  a record with a field that is a view; an anonymous record `.{...}` holding
+- A named record, generic or not, sealed or not, with one or more `&'a T` fields;
+  a record with a field that is a view (`type Halves<'a>: head: Span<'a> ...`); an anonymous record `.{...}` holding
   either. A sum may hold a view, as it may hold a reference.
 - A view whose other fields are copied is copied. It is passed and returned by
   value and has methods that take `self` by value. One that owns something
@@ -45,7 +46,8 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
    ("A view that owns" below).
 2. **It is returned only when it borrows from the caller.** The rule for a
    returned reference: every loan the returned value carries must come from a
-   reference parameter or from a by-value parameter that holds references.
+   parameter whose lifetime the result names (`fn make<'a>(point: &'a Point) ->
+   Seen<'a>`, or `Seen` with the lifetime elided).
 3. **A view variable is assigned only a value that borrows from what it
    already borrows.** `rest = halves.tail` is accepted when `halves` came from
    `rest`. The variable's loans therefore never change. That is what makes a
@@ -53,16 +55,18 @@ a `Vec<T>` is in `tests/fixtures/views/slice.wy`.
    on the first pass is what it keeps lent on every pass. A view of another
    value needs a new `let`. A reference field is never assigned, and neither is
    a view inside a record or sum.
-4. **It is not opened.** `let Span(text, from, to) = span` and a pattern with
-   several names would give each name a reference without its loans; read the
-   fields instead.
+4. **Opened, each name keeps every loan.** `let Two(a, b) = pair` gives each
+   name that holds a reference every loan the opened value carries, kept to that
+   name's own last use, as a field read does: longer than needed, never shorter
+   (`views/opened.wy`, `opened-lent.refused.wy`). Not with `let mut`: a reference
+   is bound once.
 5. **`&` only.** A `&mut` field would need loans counted by field.
 
 ## A view that owns: lent until it is disposed of
 
 ```
-type Both:
-    seen: &Vec<U64>
+type Both<'a>:
+    seen: &'a Vec<U64>
     own: Vec<U64>
 
 let b = Both(&numbers, made)
@@ -88,10 +92,11 @@ last written use:
 - whatever holds it: a record, a tuple, an `Option`, a `Result`, a type
   parameter declared `Any + Borrowed`.
 
-A method that says `borrows from past self` gives a result that keeps only what
+A method whose result names the view's lifetime rather than the receiver's
+(`fn head<'a>(self: &Both<'a>) -> &'a U64`) gives a result that keeps only what
 the view borrows, not the view: the view may be stepped again, dropped, or be a
 value with no name (`let h = both(&numbers).head()`), while the result is in use
-([wasm-references.md](wasm-references.md#borrows-from-past-p-what-was-read-out-of-p)).
+([wasm-references.md](wasm-references.md#what-was-read-out-of-a-view)).
 
 The loans end sooner only where the value is gone: handed on or discarded on
 every path, with no later assignment to its name. Then nothing is left to
@@ -205,12 +210,12 @@ declared `Borrowed`:
 Callers write nothing new. What an argument borrows stays lent while the
 result is in use, whether the result is the type parameter, a record of it, an
 `Option` or `Result` of it, a tuple, or an associated type, and is free after
-its last use. A call whose result holds a `Borrowed` type parameter keeps
-every argument lent, a `&mut` one too (uniquely), unless the types given at the
-call show that the result cannot point into it or a `borrows` clause leaves it
-out ([wasm-references.md](wasm-references.md#what-a-result-can-point-into-by-type)).
-`fn count<T: Borrowed>(x: T, seen: &mut U64) -> T` is declared as written;
-`borrows from x` frees `seen` at every call (`mut-beside-result.wy`).
+its last use. A type parameter is a lifetime of its own: a result that holds a
+`T` keeps lent the arguments whose types name `T`, and those whose lifetimes the
+result names, and no others
+([wasm-references.md](wasm-references.md#lifetimes)). So `fn count<T:
+Borrowed>(x: T, seen: &mut U64) -> T` frees `seen` at every call
+(`mut-beside-result-generic.wy`): the body cannot make a `T` of it.
 
 A loan on a whole view (`&both`, or a value made from one) reaches every field
 of it: no field is lent `&mut`, assigned or given to a call that changes it
@@ -277,10 +282,10 @@ returned by a call is still used; the same inside a `match` arm and across the
 passes of a loop; returning a view of a local, directly, through a `let`,
 through `?`, inside a `Result` or an anonymous record; a view beside a `&mut`
 of its source in one call; assigning a view of another source; storing one;
-pointing at one or at part of one; opening one.
+pointing at one or at part of one; using a name opened from one after its source changed.
 
 Found while testing: opening a view with `let Name(a, b) = view` lost its
-loans. It is refused now (rule 4).
+loans. It was refused, and since opens with each name keeping every loan (rule 4).
 
 ## A reference chosen by `match` or `if`
 
@@ -319,5 +324,7 @@ is tested, not proved.
 - A reference to a value of a `Borrowed` type parameter that is itself a bare
   reference (the limits under `Borrowed` above).
 - `&mut` fields, which mutable cursors and iterators that change a container
-  need.
+  need (`tests/pending/lifetimes/cursor-field.wy`).
+- One set of loans per lifetime of a value held in a local: a `Pair<'a, 'b>` keeps
+  what both name lent (`tests/pending/lifetimes/pair.wy`).
 - `for item in view`.

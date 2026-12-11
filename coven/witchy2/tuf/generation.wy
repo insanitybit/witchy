@@ -32,13 +32,13 @@ pub type TargetAttestationError:
     TargetMismatch(DelegationError)
     Unattested(ReleaseError)
 
-pub type History:
+pub type History<'a>:
     FirstPublication
-    Published(PreviousGeneration)
+    Published(PreviousGeneration<'a>)
 
-pub type PreviousGeneration:
-    timestamp: &String
-    snapshot: &String
+pub type PreviousGeneration<'a>:
+    timestamp: &'a String
+    snapshot: &'a String
 
 // All three inputs are the original repository bytes. The published
 // baseline must come from the protected mirror while publication is locked.

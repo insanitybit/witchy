@@ -6,7 +6,7 @@ type Pair:
 fn first(pair: &mut Pair) -> &mut U64:
     return &mut (*pair).a
 
-fn make() -> &mut U64:
+fn make() -> &'static mut U64:
     let mut x: U64 = 1
     return &mut x
 

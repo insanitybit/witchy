@@ -1,1 +1,1 @@
-this returns a call whose variant may borrow from `left`
+lifetime may not live long enough: this returns a value borrowed from `left` (`'left`), where the signature promises `'right`

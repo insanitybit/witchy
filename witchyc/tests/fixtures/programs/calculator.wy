@@ -21,8 +21,8 @@ type Node:
     Apply(U64, Vec<Node>)
 
 // A position in the line being read.
-type Reader:
-    text: Span
+type Reader<'a>:
+    text: Span<'a>
     at: U64
 
 fn skip_spaces(reader: &mut Reader):

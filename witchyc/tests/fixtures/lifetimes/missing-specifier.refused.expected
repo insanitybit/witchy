@@ -1,0 +1,1 @@
+missing lifetime specifier: this function's result holds a reference, but the signature does not say whether it is borrowed from `x` or `y`. Write `fn longest<'a>(x: &'a U64, y: &'a U64) -> &'a U64`

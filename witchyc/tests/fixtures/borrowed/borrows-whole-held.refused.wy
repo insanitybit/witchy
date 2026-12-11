@@ -1,10 +1,10 @@
-// Refused: the `&mut` argument a `borrows from` clause names stays lent, uniquely, while the result is in use.
+// Refused: the `&mut` argument whose lifetime the result names stays lent, uniquely, while the result is in use.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -42,8 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn first(v: &mut Vec<U64>, d: &U64) -> &U64:
-    borrows from v
+fn first<'v>(v: &'v mut Vec<U64>, d: &U64) -> &'v U64:
     return v.cell(0)
 fn main(console: Console<Write>, allocator: Allocator):
     let mut numbers = filled(&allocator, 5)

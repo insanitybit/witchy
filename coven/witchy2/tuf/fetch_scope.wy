@@ -3,8 +3,8 @@ import json_tree
 import span
 import string
 
-pub type FetchScope:
-    PackageTarget(&String)
+pub type FetchScope<'a>:
+    PackageTarget(&'a String)
     CatalogTargets
 
 pub fn fetch_scope(field: &Json) -> Result<FetchScope, U64>:

@@ -34,6 +34,7 @@ pub(super) fn checked_program(
     target: crate::parser::Target,
 ) -> Result<Program> {
     let mut expanded = prepare(program)?;
+    let _remembered = super::lifetimes::Remembered::begin();
     loop {
         let mut required = BTreeSet::new();
         let started = crate::compiler::loan_time::on().then(std::time::Instant::now);
@@ -90,7 +91,7 @@ fn check_bodies(
         // `impl Hash for str`: a type with no size of its own is read behind a reference.
         let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
             Ok(this) => this,
-            Err(refusal) => match layouts.ty_in(&a::Type::Borrow { mutable: false, inner: Box::new(i.self_type.clone()) }, IMPL, &i.parameters) {
+            Err(refusal) => match layouts.ty_in(&a::Type::borrow(false, i.self_type.clone()), IMPL, &i.parameters) {
                 Ok(Ty::Borrow { pointee, .. }) => pointee.ty(),
                 _ => return Err(placed(refusal)),
             },
@@ -363,7 +364,6 @@ fn check_bodies(
                 fresh_for: None,
                 static_selves: BTreeMap::new(),
                 type_arguments: BTreeMap::new(),
-                temporary_lends: BTreeMap::new(),
                 opened: false,
                 for_reach: BTreeSet::new(),
                 for_outer: None,

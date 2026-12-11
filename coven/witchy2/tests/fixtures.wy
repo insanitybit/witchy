@@ -7,9 +7,9 @@ type DecoderFixture:
 fn fixed_limits() -> DecoderFixture:
     return DecoderFixture(DecoderLimit(1048576))
 
-type RoleDirectories:
-    publisher: &Dir<Read>
-    reviewer: &Dir<Read>
+type RoleDirectories<'a>:
+    publisher: &'a Dir<Read>
+    reviewer: &'a Dir<Read>
 
 fn role_directories(left: &Dir<Read>, right: &Dir<Read>) -> RoleDirectories:
     return RoleDirectories(left, right)

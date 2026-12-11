@@ -2,8 +2,8 @@
 // docs/design-references-to-views.md): its position changes, its slice never does.
 import console
 
-type Cursor:
-    items: &[U64]
+type Cursor<'a>:
+    items: &'a [U64]
     at: U64
 
 fn next(c: &mut Cursor) -> Result<U64, U64>:

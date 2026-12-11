@@ -3,7 +3,7 @@
 import console
 import hashmap
 
-fn get_or_zero(map: &mut HashMap<U64, U64>, allocator: &Allocator, key: U64) -> Result<&mut U64, U64>:
+fn get_or_zero<'a>(map: &'a mut HashMap<U64, U64>, allocator: &'a Allocator, key: U64) -> Result<&'a mut U64, U64>:
     match map.get_mut(&key):
         Ok(found):
             return Ok(found)

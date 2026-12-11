@@ -3,7 +3,7 @@
 import console
 import vec
 
-fn first_big(v: &mut Vec<U64>, allocator: &Allocator) -> Result<&mut U64, U64>:
+fn first_big<'a>(v: &'a mut Vec<U64>, allocator: &'a Allocator) -> Result<&'a mut U64, U64>:
     let mut tries: U64 = 0
     while tries < 4:
         match v.at_mut(0):

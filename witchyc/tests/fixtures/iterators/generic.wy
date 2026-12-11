@@ -20,8 +20,8 @@ impl Iterator for Countdown:
         self.from -= 1
         return Some(self.from)
 
-type Cells:
-    items: &Vec<U64>
+type Cells<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 impl Iterator for Cells:

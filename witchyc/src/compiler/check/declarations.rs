@@ -18,6 +18,7 @@ pub(super) fn declarations(
         }
     }
     let mut layouts = Types::new(program)?;
+    let shapes = super::lifetimes::Shapes::of(program)?;
     // A brand that holds no authority would be a capability in name only.
     for name in &program.capabilities {
         let ty = layouts.named_record(name).ok_or_else(|| error("capability type missing"))?;
@@ -43,12 +44,12 @@ pub(super) fn declarations(
                 match t {
                     a::Type::Named(n, args) if args.is_empty() && generics.contains(n) => a::Type::Named("U64".into(), Vec::new()),
                     a::Type::Named(n, args) => a::Type::Named(n.clone(), args.iter().map(|t| unit(t, generics)).collect()),
-                    a::Type::Borrow { mutable, inner } => a::Type::Borrow { mutable: *mutable, inner: Box::new(unit(inner, generics)) },
+                    a::Type::Borrow { mutable, inner, lifetime } => a::Type::Borrow { mutable: *mutable, inner: Box::new(unit(inner, generics)), lifetime: lifetime.clone() },
                     a::Type::Slice(inner) => a::Type::Slice(Box::new(unit(inner, generics))),
                     a::Type::Array { element, length } => a::Type::Array { element: Box::new(unit(element, generics)), length: *length },
                     a::Type::Record(fields) => a::Type::Record(fields.iter().map(|(n, t)| (n.clone(), unit(t, generics))).collect()),
                     a::Type::Union(tags) => a::Type::Union(tags.iter().map(|(n, t)| (n.clone(), t.as_ref().map(|t| unit(t, generics)))).collect()),
-                    a::Type::Unit => a::Type::Unit,
+                    a::Type::Unit | a::Type::Lifetime(_) => t.clone(),
                 }
             }
             for (_, t) in &fields {
@@ -234,7 +235,7 @@ pub(super) fn declarations(
             });
         }
         layouts.made_at(&f.span)?;
-        let (borrows, past) = variant_sources(f, &params, result, &layouts)?;
+        let reading = super::lifetimes::read(f, &params, result, &shapes, &layouts)?;
         let keeps = kept_parameters(f, &params)?;
         let record=contracted&&crate::compiler::record_contract::eligible(definition,f.generics.len(),&params,result,&layouts);
         let memory=contracted&&{let plain=layouts.plain(result)?;crate::compiler::memory_contract::eligible(definition,f.generics.len(),&params,plain,&layouts)};
@@ -275,7 +276,7 @@ pub(super) fn declarations(
                     names: f.parameters.iter().map(|(n, _)| n.clone()).collect(),
                     defaults: f.defaults.clone(),
                     view: f.parameters.iter().map_while(|(n, t)| n.strip_prefix("self#").map(|field| (field.to_string(), matches!(t, a::Type::Borrow { mutable: true, .. })))).collect(),
-                    reading: Reading { clauses: borrows, past, ..Reading::default() },
+                    reading,
                     keeps,
                     pure: f.pure,
                     shape: super::Shape::of(f),
@@ -290,6 +291,6 @@ pub(super) fn declarations(
     }
     *at = None;
     layouts.validate_reference_storage()?;
-    super::lifetimes::read_lifetimes(&mut signatures, &layouts);
+    super::lifetimes::conforms(program, &signatures)?;
     Ok(CheckedDeclarations { layouts, signatures, main, secret_slots })
 }

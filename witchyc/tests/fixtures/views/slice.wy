@@ -2,8 +2,8 @@
 // is in use, and can change again afterwards.
 import "../../../library/wasm-vec.wy"
 
-type Slice<T>:
-    items: &Vec<T>
+type Slice<'a, T>:
+    items: &'a Vec<T>
     from: U64
     to: U64
 

@@ -40,14 +40,16 @@ A record may hold `&` references (it is then a view, and keeps their loans while
 used). A reference cannot be stored in a `Buffer` or an array, and a plain reference
 variable cannot be assigned again. A reference may point at a view record, but not at a
 sum that itself contains references. The checker tracks
-loans on bindings and match payloads; it does not implement lifetimes for stored
-references.
+loans on bindings and match payloads; a record that holds references declares their
+lifetimes ([Lifetimes](#lifetimes)), and a value of it keeps what they name lent.
 
 A function may return a reference only if every loan it depends on is on one of
 its own `&` parameters or references carried in its by-value sum parameters.
 Borrowing the address of the parameter itself still cannot escape the function.
-The caller keeps all its borrowed arguments lent, so it does not matter which parameter the result came from. A function that returns a
-reference may also take a `&mut` parameter that the result cannot point into (below).
+The signature's lifetimes say which parameters the result may borrow from, and the caller
+keeps those arguments lent while the result is in use ([Lifetimes](#lifetimes)). A function
+that returns a reference may also take a `&mut` parameter whose lifetime the result does not
+name (below).
 
 Mutable borrows delegate write permission. Borrowing a field or an indexed
 element with `&mut` requires permission from every sealed record along the
@@ -126,15 +128,15 @@ on what a call gave); any other statement is as written (`borrowed/temporary-lea
 One owner with no name may borrow another (`both(&fill(&allocator, 10)).len()`): the
 statement's end disposes of them last made first, so the borrower's `discard` reads what it
 borrows while that is still held. A name that would keep either is refused as above
-(`borrowed/temporary-borrows-temporary*.wy`). A method that says `borrows from past self`
-gives, on a receiver with no name, a result that keeps only what the receiver borrowed
-from named values: `let h = both(&numbers).head()` (`borrowed/temporary-past-*.refused.wy`
-for the edges). So does a receiver a call gave, a reference to such an owner
-(`pass(&both(&numbers)).head()`), where nothing else in that argument is lent from it:
-the result points only where the owner's own references point (`borrowed/past-through-call.wy`;
-refused where the owner borrows another owner with no name, where the method says no
-`past`, and where `numbers` is closed while the result is in use:
-`past-through-call-*.refused.wy`).
+(`borrowed/temporary-borrows-temporary*.wy`). A method whose result names the lifetime of
+what its receiver borrows, not the receiver's own (`fn head<'a>(self: &Both<'a>) -> &'a
+U64`), gives, on a receiver with no name, a result that keeps only what the receiver
+borrowed from named values: `let h = both(&numbers).head()`
+(`borrowed/temporary-past-*.refused.wy` for the edges). A reference a call gave is kept
+whole: `pass(&both(&numbers)).head()` keeps the owner with no name lent too, and is refused
+at the end of its statement ("a value with no name is still borrowed where its statement
+ends"), since a reference a call gave may point into that owner whatever the method's
+lifetimes say (`borrowed/past-through-call-*.refused.wy`, `temporary-chain-*.refused.wy`).
 
 ## Checked and trusted
 
@@ -171,9 +173,9 @@ The rules, beyond those for `&T`:
 - One reference is not given to a call twice (`two(r, r)`).
 - A function returns a `&mut` reference only if it borrows from one of its own
   `&mut` parameters (or a reference carried in a by-value parameter). The
-  caller keeps every borrowed argument lent while the result is used.
-- A function that returns `&` references may take a `&mut` parameter only when its result
-  cannot point into it.
+  caller keeps the arguments the result's lifetimes name lent while the result is used.
+- A function that returns `&` references may take a `&mut` parameter; where the result names
+  its lifetime, the caller keeps it lent uniquely while the result is used.
 - A kept `&mut` reference does not reach a field that an invariant of its type
   reads, in the defining file either: the writes made through it later would
   not be seen by the proof that keeps the invariant. A field no invariant reads
@@ -336,13 +338,11 @@ match groups.get_mut(&name):
         group.push_mut(allocator, word)
 ```
 
-A call whose result holds a reference keeps its reference arguments lent while
-the result is in use. When the result's only references are `&mut` (`&mut T`,
-`Result<&mut V, U64>`), that is narrowed to the arguments borrowed with `&mut`:
-what the call borrowed with `&` is free as soon as the call returns
-(`src/compiler/check/calls.rs`).
+`fn get_mut<'m>(map: &'m mut HashMap<K, V>, key: &K) -> Result<&'m mut V, U64>` names the
+map's lifetime in its result and not the key's, so the key is free as soon as the call
+returns ([Lifetimes](#lifetimes)).
 
-Why that is the same program: a `&mut` in the result has to come from
+The signature could say no other thing: a `&mut` in the result has to come from
 somewhere the function could write. It cannot come from a `&` parameter,
 because no `&mut` is made from a `&`
 (`tests/fixtures/references/unique-key-sneak.refused.wy`), and a `&` points at
@@ -350,7 +350,7 @@ no value that itself holds a reference, so nothing unique is reachable through
 one. It cannot come from the function's own locals, which a returned reference
 may not point into. That leaves the `&mut` arguments, which stay lent
 (`unique-key-map.refused.wy`). A result that can also hold a `&`, such as
-`Result<&mut U64, &U64>`, keeps everything lent as before
+`Result<&'a mut U64, &'a U64>`, keeps what `'a` names lent
 (`unique-key-mixed.refused.wy`).
 
 `unique-key-free.wy`, `unique-key-wrapped.wy` and `programs/anagrams.wy` run in
@@ -414,115 +414,170 @@ over, is used after `b` is handed on, and at a `?`, whose success path goes on w
 reference into it, and its scope's end discards it, which reads what it borrows; end `c`
 before this (`c.discard()`), or hand it on".
 
-## What a result can point into, by type
+## Lifetimes
 
 ```
-match groups.get(&name):                // HashMap<String, U64>
-    Ok(count):
-        name.close()                    // the key is free: `count` points into the map
-for entry in &map:                      // `next(&map, &mut cursor)` returns `&Entry`
+fn longest<'a>(x: &'a U64, y: &'a U64) -> &'a U64:
+    ...
+
+fn first<'a, 'b>(x: &'a U64, y: &'b U64) -> &'a U64:
+    return x
+
+let kept = first(&config.port, &b)
+b += 1                                  // `b` is free: the result names only `'a`
 ```
 
-A call's result carries loans one set per *lifetime position*, and a signature says
-which of its arguments' loans each position may carry
-(`src/compiler/check/lifetimes.rs`; LIFETIMES-DESIGN.md §4, stage 1: nothing is written
-yet, so every signature is read as if annotated). A lifetime is a set of loans. Each
+Lifetimes are written as Rust writes them, and mean what Rust's mean: a lifetime parameter on a
+function, a type, an `impl` or a trait's method (`<'a, T>`), `&'a T` and `&'a mut T` (so
+`&'a [T]` and `&'a str` too), lifetime arguments to a type (`Span<'a>`, `Words<'t>`), `'_`
+for an elided one written out, `'static`, the bounds `'a: 'b`, `T: 'a` and `T: 'static`, and
+`for<'a>` before a function type. A text literal is a `&'static str`.
+
+A lifetime is a set of loans (`src/compiler/check/lifetimes.rs`; LIFETIMES-DESIGN.md §4). Each
 parameter has at most two:
 
-- `Own(p)`, the reference itself: the loan a caller's `&place` or `&mut place` takes on
-  the place it points at (a reference parameter only);
-- `Inner(p)`, what the value given already borrows: the references the referent holds,
-  for a reference to a view, and every loan of a value given whole (a view, a closure, a
-  value of a `Borrowed` type parameter).
+- `Own(p)`, the reference itself: the loan a caller's `&place` or `&mut place` takes on the
+  place it points at (a reference parameter only);
+- `Inner(p)`, what the value given already borrows: the references the referent holds, for a
+  reference to a view, and every loan of a value given whole (a view, a closure, a value of a
+  `Borrowed` type parameter).
 
-The result has one position per variant when its clauses speak of variants (the next
-section), and otherwise one. At a call, each position carries the loans the arguments took
-at the lifetimes written there; an argument's loans at a lifetime no position names are
-free when the call returns. A `return` in the body is held to the same list
-(`returned_sources` in `check/loan_flow.rs`).
+`'a` is every lifetime of the parameters where it is written: `x: &'a T` gives it `Own(x)`,
+and `Inner(x)` too, since what `*x` borrows outlives `*x`; `s: Span<'a>` and `w: &Words<'a>`
+give it `Inner`. `'b: 'a` adds `'b`'s set to `'a`'s, and so does `&'a T` for every lifetime
+inside `T` and `T: 'a` for what a `T` carries. A type parameter is a lifetime of its own: a
+result that names `T` (or `T.Item`) carries `Inner` of every parameter whose type names `T`,
+and nothing of the others.
 
-With no clause, a position may carry every parameter's lifetimes except those the types
-alone rule out. A reference parameter is ruled out when no reference in the result can
-point into what it points at, compared by shape with two facts:
+The result has one *position* per variant when it is a sum whose variants name different
+lifetimes (the next section), and otherwise one. At a call, each position carries the loans
+the arguments took at the lifetimes named there, and an argument's loans that no position
+names are free when the call returns. A `return` in the body is held to the same list
+(`returned_sources` in `check/loan_flow.rs`), so nothing here rests on an argument about what
+a body can do; each body is checked against its signature
+(`borrowed/release-body-held.refused.wy`, `lifetimes/may-not-live.refused.wy`). That
+refusal opens with rustc's words and then says what to write:
 
-- a `&mut` in the result comes only from a `&mut` parameter (the section "What
-  a `&mut` result keeps lent" above); a `&mut X` in the result also reaches
-  whatever `X` borrows, so a `&mut Peek` keeps what the `Peek` borrows
-  (`borrowed/mut-to-view-result*.refused.wy`);
-- a reference to an `A` points only into a parameter whose type can hold an
-  `A`: the type itself, or a field, a variant's value, an array or buffer
-  element, or a type argument of it, at any depth (`can_hold` in
-  `src/compiler/semantic_types.rs`). A type argument counts whether or not a
-  field shows it (`borrowed/release-type-argument-held.refused.wy`).
+```
+lifetime may not live long enough: this returns a value borrowed from `y` (`'b`), where the
+signature promises `'a`: write `'b: 'a`, or give `y` the lifetime `'a`, ...
+```
 
-`fn get(map: &HashMap<K, V>, key: &K) -> Result<&V, U64>` cannot make a `&V` of a `&K`, so
-the key is free even in a `HashMap<U64, U64>`; `through(&holder, &n)` with a `&Vec<U64>`
-result leaves `n: U64` free (`borrowed/release-as-given.wy`), and with a `&U64` result
-keeps it lent (`release-as-given-held.refused.wy`).
+`'b: 'a` lets the body return a `'b` value where `'a` is promised, and a caller keeps both
+lent (`lifetimes/outlives.wy`, `outlives-kept.refused.wy`).
 
-**Type parameters are positions.** A type parameter is a type unlike every other, so a
-result of type `T` carries what the arguments whose types mention `T` carry there, and
-nothing of an argument whose type does not. That holds for a function to which its type
-parameters are only names. A trait's method as the trait declares it (its `Self` is
-whatever implements the trait), and a function with a bound, on any type parameter, of a
-trait one of whose methods gives back a reference or a value of a type the trait does not
-fix (`Self`, a type argument of the trait, an associated type), have a *way in*: such a
-method takes and gives whatever its impl says, so with `C: Conv<B, A>` a `&B` may become
-an `&A`, and with `S: Seq` a `&S` may become an `&S.Item`. Such a function reads each of its
-type parameters as any type at all: a parameter whose type or whose result's type
-mentions one is never ruled out, and only one whose type and the result's are both fixed
-can be (`references/points-trait.wy`: a `&U64` points into no `Bool`). A call trait
-(`F: fn(&K) -> &V`) is a way in. A trait all of whose methods give back a value of a fixed
-type that holds no reference (`Hash`, `Eq`, `Discard`) is not, and neither are the kinds
-`Any`, `Borrowed`, `Brand` and `Fresh`. This is why `HashMap.get` still frees its key
-(`hashmap/key-released.wy`).
+### Elision
 
-At a position of a `Borrowed` type parameter, a call keeps one more conservative word: an
-argument the types alone rule out, and no clause does, still stays lent there where its
-referent could hold what the type given at the call points at, or where that type is not
-known at the call (`borrowed/mut-beside-result-held.refused.wy`;
-`mut-beside-result.wy` for one that is free). A type parameter not declared `Borrowed`
-that is given a type that holds a reference at a call (`Self` of a trait's method given a
-view) is no position the signature speaks of, and the call keeps every argument lent.
+A lifetime left out of a signature is elided, by Rust's rules:
 
-The body of a function is held to its positions: a `return` whose value borrows from a
-parameter that a caller has free is refused
-(`borrowed/release-body-held.refused.wy`). So none of this rests on an
-argument about what generic code can do; each body is checked against it.
+1. each elided lifetime among the parameters is one of its own;
+2. if there is exactly one lifetime among the parameters, an elided lifetime of the result is
+   that one (`lifetimes/elision-one.wy`; a number or a `Bool` parameter has none);
+3. in a method whose receiver is `self: &...` or `self: &mut ...`, an elided lifetime of the
+   result is the receiver's (`lifetimes/elision-receiver.wy`: `HashMap.get`'s key is free
+   when the call returns; `elision-receiver-other.refused.wy`);
+4. otherwise an elided lifetime in the result is refused, as rustc refuses it, with the
+   signature to write:
 
-Until 2026-12-09 the rule tried to be exact about bounds: it followed the type
-arguments of the lent parameter's own bounds, and no others. It was wrong three
-times. A bound on another parameter related the two
-(`borrowed/bound-relates-result-*.refused.wy`), an associated type was not
-counted as reachable from the parameter it belongs to
-(`borrowed/associated-result-*.refused.wy`), and `T.make(r)` made a view from a
-reference it was given (`borrowed/release-made-held.refused.wy`). Each ran to a
-use after free. The rule above replaces it: any bound that could relate two
-types makes every type parameter of the function any type. The fixtures of the old rule
-still hold (`points-trait.refused.wy`, `trait-argument-loan.refused.wy`,
-`trait-argument-chain.refused.wy`). Until 2026-12-10 a call also judged its arguments by
-the types given at it, when they named no type parameter; the types as written, with a
-way in read as above, now decide everywhere but at a `Borrowed` position, and every
-fixture and review probe keeps its verdict.
+```
+missing lifetime specifier: this function's result holds a reference, but the signature does
+not say whether it is borrowed from `x` or `y`. Write `fn longest<'a>(x: &'a U64, y: &'a U64)
+-> &'a U64` if it may be any of them, or give the result the lifetime of the one it is
+borrowed from
+```
 
-A function that returns a `&` may take a `&mut` parameter. Where the result
-could point into it, by its positions above, the caller keeps that argument lent,
-uniquely, while the result is in use (`points-cursor-same.refused.wy`,
-`borrowed/mut-beside-result.wy`); a cursor the result cannot point into is free
-when the call returns (`points-cursor.wy`). The body may return a `&` into what
-a `&mut` parameter points at only under a clause that names the parameter
-(`borrowed/mut-reborrowed-shared.refused.wy`). A trait's `fn next(self: &mut
-Self) -> Option<Self.Item>` with `type Item: Borrowed` follows from this: the
-receiver is lent uniquely while an item is in use and is free after the item's
-last use (`borrowed/next-item.wy`, `next-item-held.refused.wy`,
-`next-item-two.refused.wy`, `next-item-source.refused.wy`).
+With no lifetime among the parameters the refusal suggests `'static` instead
+(`lifetimes/missing-specifier.refused.wy`, `missing-specifier-static.refused.wy`,
+`missing-lifetime.refused.wy`).
+
+Before 2026-12-10 a result with no annotation borrowed from every parameter the types did
+not rule out, compared by shape (`can_hold`), and `borrows` clauses narrowed that. Both are
+gone; the library, fixtures and programs were annotated with what the old reading meant where
+elision gives less, so every verdict but those listed in decisions.md stayed.
+
+### Types
+
+A type that holds a reference, or a type with lifetimes, declares its lifetimes, as Rust's
+does: `type Span<'a>`, `type Words<'a>: text: Span<'a> ...`, `type Pair<'a, 'b>`. Refused, in
+rustc's words: a reference in a type with no lifetime ("missing lifetime specifier",
+`lifetimes/type-missing.refused.wy`), a lifetime declared and not used
+(`type-unused.refused.wy`), a lifetime not declared ("use of undeclared lifetime name",
+`messages/lifetime-syntax.refused.wy`), and
+lifetime arguments that are not all the type has (`type-arity.refused.wy`). In a signature a
+type's lifetime arguments may be elided as a reference's may (`Span` is `Span<'_>`). A
+type's `impl` names them (`impl<'a> Iterator for Words<'a>`, `lifetimes/types.wy`). A type
+the compiler writes (a closure's, a generator's) declares none: its references have one
+lifetime of their own, and a result of such a type carries every parameter's lifetimes, as an
+`impl Trait` result captures every lifetime in scope.
+
+Holding still has one set of loans per value: a `Pair<'a, 'b>` in a local keeps what both
+lifetimes name lent (`tests/pending/lifetimes/pair.wy`); a call's result is split by
+variant, not yet by lifetime.
+
+### `'static`, bounds and `&mut`
+
+A parameter of lifetime `'static`, or of a type parameter bound `T: 'static`, keeps what it is
+given for as long as the program runs, so it takes only a value that borrows nothing: a
+number, a text literal (`lifetimes/static-literal.wy`, `static-bound.wy`). Given a reference
+into a local, the call is refused: "`held` does not live long enough: argument requires that
+`held` is borrowed for `'static`" (`static-required.refused.wy`, `static-bound.refused.wy`).
+A function with no reference parameter may return a `&'static str`.
+
+`&'a mut T` is invariant in `T`, as in Rust: when a `&mut` parameter's referent names a
+lifetime another parameter has too (`slot: &mut Span<'a>, part: Span<'a>`), the call takes for
+that parameter only what the place already borrows, since the body may write it there
+(`lifetimes/invariant-same.wy`, `invariant-widening.refused.wy`: "lifetime may not live long
+enough (an invariant position)").
+
+A function that returns a `&` may take a `&mut` parameter. Where the result names its
+lifetime, the caller keeps that argument lent, uniquely, while the result is in use
+(`points-cursor-same.refused.wy`, `borrowed/mut-beside-result.wy`); a cursor whose lifetime
+the result does not name is free when the call returns (`points-cursor.wy`). The body may
+return a `&` into what a `&mut` parameter points at only where the result names that
+parameter's lifetime (`borrowed/mut-reborrowed-shared.refused.wy`). A trait's `fn next(self:
+&mut Self) -> Option<Self.Item>` with `type Item: Borrowed` follows from this
+(`borrowed/next-item.wy`, `next-item-held.refused.wy`, `next-item-two.refused.wy`,
+`next-item-source.refused.wy`).
+
+`for<'a>` before a function type (`F: for<'a> fn(&'a U64) -> &'a U64`) is read; a function
+type's own lifetimes take no part in its callers' loans yet (`lifetimes/bounds.wy`).
+
+### Trait methods
+
+A trait method's lifetimes are every implementation's: an implementation's result may carry,
+at each position, only what the trait's carries there, so generic code that calls the method
+through the trait is right about every implementation (`traits/borrows-clause.wy`,
+`borrows-past.wy` and the refusals beside them). A required method that writes no lifetime
+and gives `Self` or an associated type (`Iterator.next`) gives what every argument lends: an
+iterator that owns what it gives out (`Vec`'s `IntoIter`, a generator that holds an owner)
+could not keep less, so an item of a generic iterator keeps the iterator lent. An
+implementation names its own type's lifetimes, as `Words` does:
+
+```
+impl<'t> Iterator for Words<'t>:
+    type Item = Span<'t>
+    fn next(self: &mut Words<'t>) -> Option<Span<'t>>:
+```
+
+so a word borrows the text, not the `Words` (`iterators/item-returned.wy`).
+
+What all this rests on, checked elsewhere and listed so that a change to any of them is seen
+to matter:
+
+- a function body is checked with its type parameters opaque, so `return b` where a `&A` is
+  wanted is a type error (`points-params-sneak.refused.wy`);
+- there is no way to ask what a type parameter is, and no specialisation that generic code
+  can reach: `impl Name<U64>` makes ordinary functions on that one type;
+- a reference points at no sum that holds a reference (a view record is allowed), and a
+  returned reference never points into the function's own locals.
+
+Fixtures: `tests/fixtures/lifetimes/`, `references/points-*.wy`, `hashmap/walk*.wy`. Tested,
+not proved.
 
 ## Where a variant borrows from
 
 ```
-pub fn choose(left: &U64, right: &U64, flag: Bool) -> Result<&U64, &U64>:
-    borrows Ok from left
-    borrows Err from right
+pub fn choose<'left, 'right>(left: &'left U64, right: &'right U64, flag: Bool) -> Result<&'left U64, &'right U64>:
     ...
 
 match choose(&a, &b, flag):
@@ -532,112 +587,63 @@ match choose(&a, &b, flag):
         a = 3
 ```
 
-When two parameters have the same type, the signature alone cannot tell which one a
-reference in the result points into, so both stay lent. A clause `borrows Variant from p,
-q` says that the references a result of that variant holds borrow only from those
-parameters. The borrow checker holds the function to it, with no proof: every `return
-Variant(...)` may carry loans only on the parameters named, and a value returned that is
-not built at the `return` (a local, a call) could be any variant, so it may carry loans
-only on parameters every clause names (`borrows-swapped.refused.wy`,
+A sum result whose variants name different lifetimes has a position per variant. The body is
+held to each: every `return Variant(...)` may carry only that variant's lifetimes, and a value
+returned that is not built at the `return` (a local, a call) could be any variant, so it may
+carry only what every variant names (`borrows-swapped.refused.wy`,
 `borrows-unbuilt.refused.wy`).
 
-A caller that matches the call directly gives each arm only its variant's loans: the
-other inputs are free in that arm (`borrows-other.wy`, across files; the arm's own
-source stays lent, `borrows-own-ok.refused.wy`, and two arguments that are one place stay
-lent in both, `borrows-alias.refused.wy`). A parameter no clause names, when every variant
-that holds a reference has a clause, is free as soon as the call returns, matched or
-not; and a `&mut` parameter no clause names no longer stops the function from returning
-a `&` (`borrows-scratch.wy`: a parser takes `&mut` scratch and returns text from its input).
+A caller that matches the call directly gives each arm only its variant's loans: the other
+inputs are free in that arm (`borrows-other.wy`, across files; the arm's own source stays
+lent, `borrows-own-ok.refused.wy`, and two arguments that are one place stay lent in both,
+`borrows-alias.refused.wy`). A parameter whose lifetime no variant names is free as soon as
+the call returns, matched or not (`borrows-scratch.wy`: a parser takes `&mut` scratch and
+returns text from its input).
 
-A clause may name a `&mut` parameter: `borrows Decoded from scratch` lets that variant hand
-out a `&` into what the parameter points at (`return Decoded(&*scratch)`), and a caller's
-arm for it keeps the scratch lent, uniquely, while the reference is in use; the other arm's
-input is free (`borrows-mut-source.wy`, `borrows-mut-source-held.refused.wy`). This is what
-lets a parser return text from its input or decoded into its scratch
-(`packages/config-app.wy`, with the package in `packages/config/`).
+A variant may name a `&mut` parameter's lifetime: `Decoded(&'s String)` beside
+`scratch: &'s mut String` lets that variant hand out a `&` into what the parameter points at
+(`return Decoded(&*scratch)`), and a caller's arm for it keeps the scratch lent, uniquely,
+while the reference is in use; the other arm's input is free (`borrows-mut-source.wy`,
+`borrows-mut-source-held.refused.wy`). This is what lets a parser return text from its input
+or decoded into its scratch (`packages/config-app.wy`, with the package in
+`packages/config/`).
 
 A result bound with `let` and matched later is split the same way, when the match is the
 name's last use (`borrows-let.wy`); a name used again after the match keeps every loan until
-then (`borrows-let-later.refused.wy`, `borrows-mut-source-let.refused.wy`).
+then (`borrows-let-later.refused.wy`, `borrows-mut-source-let.refused.wy`). A function may
+forward another's result, `return choose(left, right, flag)`: each variant's loans are judged
+against its own lifetimes (`borrows-forward.wy`, `borrows-forward-swapped.refused.wy`).
 
-`borrows from p, q` with no variant speaks of the whole result, whatever its type: every
-reference it holds borrows only from those parameters (`borrowed/borrows-whole.wy`,
-`borrows-whole-held.refused.wy`, `borrows-whole-lie.refused.wy`). It is the function's one
-clause. A sequence that owns its items says `borrows Some from self` on `next(self: &mut
-Self)` (`borrowed/next-item-own.wy`, `next-item-own-held.refused.wy`).
+A variant, or a whole result, may hold a value of a type parameter declared `Borrowed`: it
+carries what the arguments whose types name the parameter carry, and nothing of the others,
+so a parameter the result does not name is free when the call returns, a view given by value
+too (`borrowed/borrows-whole-generic.wy`, `borrows-variant-generic.wy`, the `-lie` and
+`-held` fixtures beside them, `parametric-*.wy`, `mut-beside-result-generic.wy`). This is
+sound because a body cannot make a `T` from anything but a `T` it was given.
 
-A clause may speak of a variant, or a whole result, that holds a value of a type
-parameter declared `Borrowed`: such a value is followed in the body as a view is, so the
-function is held to the clause (`borrowed/borrows-whole-generic.wy`,
-`borrows-variant-generic.wy`, and the `-lie` and `-held` fixtures beside them). A
-parameter a clause leaves out is free when the call returns, a view given by value too;
-with no clause every view given by value stays lent (`borrowed/by-value-kept.refused.wy`).
-A type parameter without that kind holds no reference, so its variant borrows from nothing.
+### What was read out of a view
 
-A function may forward another's result, `return choose(left, right, flag)`: each variant's
-loans are judged against its own clause for that variant (`borrows-forward.wy`,
-`borrows-forward-swapped.refused.wy`). A result bound to a local and returned is still held
-to every clause at once.
-
-What this rests on, all of it checked elsewhere and listed here so that a
-change to any of them is seen to matter:
-
-- a function body is checked with its type parameters opaque, so `return b`
-  where a `&A` is wanted is a type error (`points-params-sneak.refused.wy`);
-- there is no way to ask what a type parameter is, and no specialisation that
-  generic code can reach: `impl Name<U64>` makes ordinary functions on that
-  one type;
-- trait methods have no type parameters of their own (traits themselves may);
-- a reference points at no sum that holds a reference (a view record is allowed), and a returned
-  reference never points into the function's own locals;
-- the ways one type holds another are fields, variants, array elements and
-  buffer elements. A new kind of container type has to be added to
-  `can_hold`, `references` and `lends` together.
-
-Arguments that are not references (a view passed by value) are not judged by
-type: they stay lent unless a clause leaves them out. Fixtures: `tests/fixtures/references/points-*.wy` and
-`tests/fixtures/hashmap/walk*.wy`. Tested, not proved.
-
-### `borrows from past p`: what was read out of `p`
-
-A function that steps a view it is lent (`fn next(self: &mut Words) -> Option<Span>`)
-returns a part of what the view borrows, not a part of the view. By its types alone the
-result keeps the view lent, uniquely, so no second step could be taken while the first
-item is in use. `past` says the other thing:
+A function that steps a view it is lent returns a part of what the view borrows, not a part
+of the view, and says so by naming the view's lifetime rather than the reference's:
 
 ```
-pub fn next(self: &mut Words) -> Option<Span>:
-    borrows Some from past self
+fn step<'s>(self: &mut Cells<'s>) -> Option<&'s U64>:
 ```
 
-`past p` is said of a reference parameter. The result then borrows only from what the
-value `p` refers to borrows: copies of references that value holds. The function is held
-to it at each `return`: a returned value that depends on `p` must have been read out of
-`*p` (a field that is a reference, or holds one), never be a reference to `*p` or to a
-part of it (`borrowed/past-own-field.refused.wy`, `past-owned-items.refused.wy`,
-`past-handed-on.refused.wy`, `past-view-forwarded-inside.refused.wy`). At a call, the loan
-the argument took on the value itself ends with the call, and the loans on what the value
-borrows stay with the result: the view may be stepped again or dropped, and its source
-stays lent while an item is in use (`past-items.wy`, `past-forwarded.wy`,
-`past-view-forwarded.wy`, `past-source-closed.refused.wy`,
-`past-view-forwarded-closed.refused.wy`). A parameter is named one way, `past p` or `p`, in
-all of a function's clauses (`past-mixed.refused.wy`); a result that holds a `&mut`
-keeps everything, since no `&mut` is read out of a value.
+The result then carries `Inner(self)` alone. The body is held to it: a returned value that
+depends on `self` must have been read out of `*self` (a field that is a reference, or holds
+one), never be a reference to `*self` or a part of it (`borrowed/past-own-field.refused.wy`,
+`past-owned-items.refused.wy`, `past-handed-on.refused.wy`,
+`past-view-forwarded-inside.refused.wy`). At a call, the loan the argument took on the view
+itself ends with the call, and what the view borrows stays lent with the result: the view
+may be stepped again or dropped, and its source stays lent while an item is in use
+(`past-items.wy`, `past-forwarded.wy`, `past-view-forwarded.wy`,
+`past-source-closed.refused.wy`, `past-view-forwarded-closed.refused.wy`). A result that
+holds a `&mut` keeps everything, since no `&mut` is read out of a value.
 
 It is sound because a view never points into its own storage, a reference field is never
 assigned through a reference, and what the view borrows is lent by whoever holds the view
 for as long as the result is in use.
-
-### A trait method's clauses
-
-A trait method may carry `borrows` clauses, and a method with only clauses is still a
-required one. Every implementation takes them (it writes none of its own:
-`traits/borrows-clause-impl-own.refused.wy`) and is held to them, and generic code that
-calls the method through the trait reads the trait's clauses (`traits/borrows-clause.wy`,
-`borrows-past.wy`, and the refusals beside them). `Iterator.next` has none: an iterator
-that owns what it gives out (`Vec`'s `IntoIter`, a generator that holds an owner) could
-not keep one, so an item of a generic iterator keeps the iterator lent. An implementation
-of a trait whose method has no clause may write its own, as `Words` and `Lines` do.
 
 ## Loans on alternative paths
 

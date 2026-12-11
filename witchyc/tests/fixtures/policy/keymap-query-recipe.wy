@@ -16,9 +16,9 @@ type NameKey derive(keys.Key, keys.Fed, Discard):
     tenant: U32
     name: String
 
-type NameQuery derive(keys.Fed, keys.Query(for: NameKey)):
+type NameQuery<'a> derive(keys.Fed, keys.Query(for: NameKey)):
     tenant: U32
-    name: Span
+    name: Span<'a>
 
 fn run(console: &Console<Write>, allocator: &Allocator, policy: Policy, text: &String):
     let Ok(made): KeyMap<NameKey, U64> = KeyMap.new(allocator, 4, policy) else Err(code):

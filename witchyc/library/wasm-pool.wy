@@ -39,8 +39,8 @@ pub sealed type Pool<G, T>:
     count: U64
 
 // The ids of the values in a pool, slot by slot (an `Iterator`, which a `for` steps).
-pub sealed type PoolIds<G, T>:
-    pool: &Pool<G, T>
+pub sealed type PoolIds<'a, G, T>:
+    pool: &'a Pool<G, T>
     slot: U64
 
 impl<G: Fresh> Id<G>:
@@ -161,9 +161,9 @@ impl<G: Brand, T: Any> Pool<G, T>:
     pub fn ids(self: &Pool<G, T>) -> PoolIds<G, T>:
         return PoolIds(self, 0)
 
-impl<G: Brand, T: Any> Iterator for PoolIds<G, T>:
+impl<'a, G: Brand, T: Any> Iterator for PoolIds<'a, G, T>:
     type Item = Id<G>
-    pub fn next(self: &mut PoolIds<G, T>) -> Option<Id<G>>:
+    pub fn next(self: &mut PoolIds<'a, G, T>) -> Option<Id<G>>:
         let pool = self.pool
         while self.slot < (*pool).values.len():
             let slot = self.slot

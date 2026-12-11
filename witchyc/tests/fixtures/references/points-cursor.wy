@@ -4,7 +4,7 @@ type Pair:
     a: U64
     b: U64
 
-fn step(pair: &Pair, cursor: &mut Bool) -> &U64:
+fn step<'a>(pair: &'a Pair, cursor: &mut Bool) -> &'a U64:
     *cursor = !*cursor
     if *cursor:
         return &(*pair).a

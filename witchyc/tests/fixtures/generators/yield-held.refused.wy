@@ -1,5 +1,5 @@
-// Refused: a generator that holds an owner yields references into it (`borrows Some from
-// self`), so an item keeps the generator lent and is not in use across the next step.
+// Refused: a generator that holds an owner yields references into it (an item has the
+// generator's own lifetime), so an item keeps the generator lent and is not in use across the next step.
 import console
 import vec
 

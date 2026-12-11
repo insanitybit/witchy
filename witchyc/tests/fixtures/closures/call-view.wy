@@ -3,8 +3,8 @@
 import console
 import vec
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Reads:

@@ -9,10 +9,10 @@ import string
 import text
 import vec
 
-type Admission:
+type Admission<'a>:
     mode: U8
     minor: U8
-    target: Span
+    target: Span<'a>
     length: U64
 
 fn main(input: Console<Read>, output: Console<Write>, arguments: Args, upload: File<Write>, allocator: Allocator):
@@ -109,7 +109,7 @@ fn stage_body(input: &Console<Read>, upload: &File<Write>, length: U64, bytes: &
         remaining -= size
     return Ok(())
 
-fn admit(raw: Span, authority: Span, web: Bool) -> Result<Admission, U64>:
+fn admit<'a>(raw: Span<'a>, authority: Span<'a>, web: Bool) -> Result<Admission<'a>, U64>:
     let Ok(head): RequestHead = http.request(raw) else Err(reason):
         return Err(400)
     let Ok(line): Halves = raw.split(13) else Err(remainder):

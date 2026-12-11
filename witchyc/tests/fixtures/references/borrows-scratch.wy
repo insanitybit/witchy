@@ -4,13 +4,12 @@
 import console
 import string
 
-type Piece:
-    Source(&String)
+type Piece<'a>:
+    Source(&'a String)
     Decoded
 
 // Text from `input` as it is, or a note that it was decoded into `scratch`.
-fn piece(input: &String, scratch: &mut String, allocator: &Allocator) -> Piece:
-    borrows Source from input
+fn piece<'input>(input: &'input String, scratch: &mut String, allocator: &Allocator) -> Piece<'input>:
     if input.byte_len() > 3:
         let _ = scratch.push_text(allocator, "decoded")
         return Decoded

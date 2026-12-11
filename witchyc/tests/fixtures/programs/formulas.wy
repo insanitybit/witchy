@@ -9,7 +9,7 @@ import "../../../library/wasm-span.wy"
 import "../../../library/wasm-string.wy"
 
 // What a step read, and what is left of the line.
-type Read = .{rest: Span, value: I64}
+type Read<'a> = .{rest: Span<'a>, value: I64}
 
 // Errors: 1 syntax, 2 unknown name, 3 division by zero, 4 no room, 5 number out of range.
 
@@ -54,7 +54,7 @@ fn lookup(names: &HashMap<String, I64>, allocator: &Allocator, name: Span) -> Re
             key.close()
             return Err(2)
 
-fn atom(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Result<Read, U64>:
+fn atom<'a>(names: &'a HashMap<String, I64>, allocator: &'a Allocator, input: Span<'a>) -> Result<Read<'a>, U64>:
     let rest = skip(input)
     let first = rest.byte_or_end(0)
     if first == 40:
@@ -81,7 +81,7 @@ fn atom(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Res
         return Ok(.{rest: rest.part(count, rest.len()), value: value})
     return Err(1)
 
-fn unary(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Result<Read, U64>:
+fn unary<'a>(names: &'a HashMap<String, I64>, allocator: &'a Allocator, input: Span<'a>) -> Result<Read<'a>, U64>:
     let rest = skip(input)
     if rest.byte_or_end(0) != 45:
         return atom(names, allocator, rest)
@@ -112,7 +112,7 @@ fn combine(sign: U64, left: I64, right: I64) -> Result<I64, U64>:
                 return Err(3)
             return Err(5)
 
-fn term(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Result<Read, U64>:
+fn term<'a>(names: &'a HashMap<String, I64>, allocator: &'a Allocator, input: Span<'a>) -> Result<Read<'a>, U64>:
     let first = unary(names, allocator, input)?
     let mut rest = first.rest
     let mut value = first.value
@@ -126,7 +126,7 @@ fn term(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Res
         rest = right.rest
     return Err(1)
 
-fn expression(names: &HashMap<String, I64>, allocator: &Allocator, input: Span) -> Result<Read, U64>:
+fn expression<'a>(names: &'a HashMap<String, I64>, allocator: &'a Allocator, input: Span<'a>) -> Result<Read<'a>, U64>:
     let first = term(names, allocator, input)?
     let mut rest = first.rest
     let mut value = first.value

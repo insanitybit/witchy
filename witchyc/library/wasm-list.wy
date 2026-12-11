@@ -121,7 +121,7 @@ fn replace_owner<T: Any>(place: &mut T, incoming: T) -> T:
 
 // Select the neighbor named by the removed node (or the end sentinel for a
 // null link). Resolving a nonnull link borrows its own live allocation.
-fn header<T: Any>(owners: &mut Option<CursorCell<ListNode<T>>>, target: Position<ListNode<T>>, end: &mut Neighbors<ListNode<T>>) -> &mut Neighbors<ListNode<T>>:
+fn header<'a, T: Any>(owners: &'a mut Option<CursorCell<ListNode<T>>>, target: Position<ListNode<T>>, end: &'a mut Neighbors<ListNode<T>>) -> &'a mut Neighbors<ListNode<T>>:
     match owners:
         Some(cell):
             match cell.borrow_mut(target):

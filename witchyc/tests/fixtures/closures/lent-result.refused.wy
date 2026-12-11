@@ -14,7 +14,7 @@ impl fn(&String) -> &String for Echo:
     fn call(self: &Echo, given: &String) -> &String:
         return given
 
-fn through<F: Any + fn(&String) -> &String>(f: &F, s: &String) -> &String:
+fn through<'a, F: Any + fn(&String) -> &String>(f: &F, s: &'a String) -> &'a String:
     return f.call(s)
 
 fn main(allocator: Allocator):

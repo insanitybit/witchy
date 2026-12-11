@@ -1,18 +1,17 @@
-// Review of `borrows`: a reference read out of a view passed by reference carried no loan, so
-// the clause check at `return` passed, and a caller trusting `borrows Source from input` closed
+// A review found: a reference read out of a view passed by reference carried no loan, so
+// the check at `return` passed, and a caller trusting that `Source` borrows only `input` closed
 // what the view pointed into while the text was in use. It now carries a loan of `cur`.
 import console
 import string
 
-type View:
-    s: &String
+type View<'a>:
+    s: &'a String
 
-type Piece:
-    Source(&String)
+type Piece<'a>:
+    Source(&'a String)
     Other
 
-fn grab(input: &String, cur: &View) -> Piece:
-    borrows Source from input
+fn grab<'input>(input: &'input String, cur: &View) -> Piece<'input>:
     return Source((*cur).s)
 
 fn main(console: Console<Write>, allocator: Allocator):

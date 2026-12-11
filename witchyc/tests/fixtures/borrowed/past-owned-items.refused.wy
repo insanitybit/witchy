@@ -16,8 +16,8 @@ fn filled(allocator: &Allocator, n: U64) -> Vec<U64>:
     return items
 
 // A view over a Vec with a cursor of its own.
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
     zero: U64
 
@@ -26,8 +26,7 @@ type Owning:
     at: U64
 
 impl Owning:
-    fn step(self: &mut Owning) -> Option<&U64>:
-        borrows Some from past self
+    fn step<'s>(self: &mut Owning) -> Option<&'s U64>:
         match (*self).items.at((*self).at):
             Ok(n):
                 (*self).at += 1

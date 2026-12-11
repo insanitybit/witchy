@@ -1,8 +1,8 @@
 // Refused: with its type written, a view argument keeps what it borrows lent, as when inferred.
 import vec
 
-type Peek:
-    first: &U64
+type Peek<'a>:
+    first: &'a U64
 
 fn keep<T: Borrowed>(value: T) -> T:
     return value

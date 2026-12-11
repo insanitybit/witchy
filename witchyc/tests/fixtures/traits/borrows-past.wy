@@ -1,6 +1,6 @@
-// A trait whose `pull` says `borrows Some from past self`: generic code keeps one item in hand
-// while it asks for the next. An impl whose items hold no reference takes the clause as
-// saying nothing.
+// A trait whose `pull` gives an item of `Self.Item`, which borrows what `Self` borrows: generic code keeps one item in hand
+// while it asks for the next. An impl whose items hold no reference borrows
+// nothing.
 import console
 import vec
 
@@ -27,16 +27,15 @@ fn first(o: &Own) -> &U64:
 
 trait Source:
     type Item: Borrowed
-    fn pull(self: &mut Self) -> Option<Self.Item>:
-        borrows Some from past self
+    fn pull<'s>(self: &'s mut Self) -> Option<Self.Item>
 
-type Cells:
-    v: &Vec<U64>
+type Cells<'a>:
+    v: &'a Vec<U64>
     at: U64
 
-impl Source for Cells:
-    type Item = &U64
-    fn pull(self: &mut Cells) -> Option<&U64>:
+impl<'a> Source for Cells<'a>:
+    type Item = &'a U64
+    fn pull(self: &mut Cells<'a>) -> Option<&'a U64>:
         let v = (*self).v
         match v.at((*self).at):
             Ok(n):

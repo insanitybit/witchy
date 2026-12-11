@@ -42,7 +42,7 @@ fn written_type(text: &str) -> Result<Parser, Diagnostic> {
     for token in &mut tokens {
         if let Kind::Name(name) = &mut token.kind && name.contains("__witchy_") { *name = name.replace("__witchy_at__", "@").replace("__witchy_hash__", "#"); }
     }
-    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() })
+    Ok(Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: Vec::new(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() })
 }
 
 /// A bound written as text: its trait, the trait's arguments, and the associated types it binds
@@ -130,6 +130,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         declared: Default::default(),
         uses: Vec::new(),
         generic_scope: Vec::new(),
+        lifetime_scope: Vec::new(),
         imports: Vec::new(), import_kinds: Vec::new(),
         variants: Default::default(),
         capabilities: Vec::new(),
@@ -328,7 +329,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         for token in &mut tokens {
             if let Kind::Name(name) = &mut token.kind { if matches!(name.as_str(), "validated_utf8_view" | "static_utf8_literal" | "str_from_bytes" | "str_from_bytes_step") { name.insert(0, '#'); } }
         }
-        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
+        let mut written = Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() };
         while !written.at(&Kind::End) {
             // The language's own `Text` methods are for every module.
             let mut declaration = written.declaration()?;
@@ -377,7 +378,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 // Its type parameter has a name no source spells: a program's own `T`, type or
                 // variant, takes nothing from it.
                 let item = "#T".to_string();
-                declarations.push(Declaration::Sum { name: OPTION.into(), generics: vec![item.clone()],
+                declarations.push(Declaration::Sum { name: OPTION.into(), lifetimes: Vec::new(), generics: vec![item.clone()],
                     variants: vec![("Some".into(), Some(Type::Named(item, Vec::new()))), ("None".into(), None)], span: 0..0, module: 0 });
                 language.insert(OPTION.into());
             }
@@ -538,6 +539,9 @@ struct Parser {
     uses: Vec<(String, std::ops::Range<usize>)>,
     /// The type parameters of the declaration being read.
     generic_scope: Vec<String>,
+    /// The lifetime parameters in scope where a type is read: the declaration's, its impl's,
+    /// and a `for<'a>`'s.
+    lifetime_scope: Vec<String>,
     /// What each file imports so far: (importing file, the name it qualifies by, imported file).
     imports: Vec<(u32, String, u32)>,
     /// For each of `imports`, whose the imported file is: 0 the importer's package's, 1 the
@@ -617,7 +621,7 @@ impl Parser {
     }
     /// A parser over tokens the compiler wrote itself (text literals, grants.rs).
     fn written(tokens: Vec<Token>, modules: &[usize]) -> Parser {
-        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() }
+        Parser { tokens, cursor: 0, depth: 0, expression_depth: 0, texts: Vec::new(), modules: modules.to_vec(), constants: Default::default(), private: Default::default(), declared: Default::default(), uses: Vec::new(), generic_scope: Vec::new(), lifetime_scope: Vec::new(), imports: Vec::new(), import_kinds: Vec::new(), variants: Default::default(), capabilities: Vec::new(), generator: false, extra: Vec::new(), shared_private: Default::default(), renamer: Default::default(), derived: Vec::new(), grantable: Vec::new(), generators: Vec::new(), inline_generators: Default::default(), ranges: None, fn_types: false, fn_locals: Vec::new(), scope_types: Vec::new(), call_arities: Default::default(), indent: 0, closure_shapes: Default::default(), closure_generics: Default::default(), generic_bounds: Vec::new(), view: Vec::new(), quiet: Vec::new(), token_reads: Default::default(), record_fields: Default::default(), impl_parameters: false, results: Default::default(), recipes: Default::default(), formats: 0, shapes: Default::default() }
     }
 }
 
@@ -736,6 +740,7 @@ impl Parser {
                 Kind::Symbol(s) => format!("`{s}`"),
                 Kind::Integer(_) | Kind::Float(_) | Kind::Duration(_) => "a number".to_string(),
                 Kind::Text(_) => "a text literal".to_string(),
+                Kind::Lifetime(name) => format!("the lifetime `{name}`"),
                 Kind::Newline | Kind::End => "the end of the line".to_string(),
                 Kind::Indent | Kind::Dedent => "a change of indentation".to_string(),
                 Kind::Reserved(word) => format!("the reserved keyword `{word}`"),
@@ -773,20 +778,50 @@ impl Parser {
         }
         Ok(items)
     }
-    fn generics(&mut self) -> Result<Vec<String>, Diagnostic> {
+    /// `<'a, T>` after a type's or a trait's name: its lifetime parameters, then its type
+    /// parameters.
+    fn generics(&mut self) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
         if self.symbol("<") {
-            let names = self.parameters(">", |parser| {
+            let mut lifetimes = Vec::new();
+            let mut names = Vec::new();
+            let items = self.parameters(">", |parser| {
+                if let Kind::Lifetime(lifetime) = parser.token().kind.clone() {
+                    let at = parser.take().span.clone();
+                    if !names.is_empty() { return Err(Diagnostic::new("W0100", at, "lifetime parameters come before type parameters: `<'a, T>`")); }
+                    parser.declare_lifetime(&lifetime, &lifetimes, &at)?;
+                    if matches!(parser.token().kind, Kind::Symbol(":")) {
+                        return Err(Diagnostic::new("W0100", parser.token().span.clone(), format!("a type's lifetime parameters are names (`<{lifetime}>`): bounds go on the functions that use it")));
+                    }
+                    lifetimes.push(lifetime);
+                    return Ok(());
+                }
                 let name = parser.name()?;
                 if matches!(parser.token().kind, Kind::Symbol(":")) {
                     return Err(Diagnostic::new("W0100", parser.token().span.clone(), format!("a type's parameters are names (`<{name}>`): bounds go on the impls and functions that use it (`impl<{name}: Any> ...`, `fn name<{name}: Borrowed>(...)`)")));
                 }
-                Ok(name)
+                names.push(name);
+                Ok(())
             })?;
+            drop(items);
             self.generic_scope.extend(names.iter().cloned());
-            Ok(names)
+            self.lifetime_scope.extend(lifetimes.iter().cloned());
+            Ok((lifetimes, names))
         } else {
-            Ok(Vec::new())
+            Ok((Vec::new(), Vec::new()))
         }
+    }
+    /// A lifetime parameter declared here: not `'_` or `'static`, and not twice in one list or
+    /// over one already in scope (an impl's, in its method).
+    fn declare_lifetime(&self, name: &str, listed: &[String], at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
+        if name == "'_" || name == "'static" { return Err(Diagnostic::new("W0100", at.clone(), format!("invalid lifetime parameter name: `{name}` is the language's own lifetime: name the parameter another way (`'a`)"))); }
+        if listed.iter().any(|l| l == name) { return Err(Diagnostic::new("W0100", at.clone(), format!("the lifetime name `{name}` is declared twice in the same list"))); }
+        if self.lifetime_scope.iter().any(|l| l == name) { return Err(Diagnostic::new("W0100", at.clone(), format!("the lifetime name `{name}` shadows a lifetime name that is already in scope (the impl's): give this one another name"))); }
+        Ok(())
+    }
+    /// A lifetime used in a type: `'_`, `'static`, or one in scope.
+    fn used_lifetime(&self, name: &str, at: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
+        if name == "'_" || name == "'static" || self.lifetime_scope.iter().any(|l| l == name) { return Ok(()); }
+        Err(Diagnostic::new("W0100", at.clone(), format!("use of undeclared lifetime name `{name}`: declare it first among the function's, the impl's or the type's parameters (`<{name}>`)")))
     }
     /// `type Any`, `trait Borrowed`: the names the language reads in a bound are not declared.
     fn language_name(name: &str, what: &str, span: &std::ops::Range<usize>) -> Result<(), Diagnostic> {
@@ -804,14 +839,45 @@ impl Parser {
     }
     /// `<T, U: Any>`: names, and which are declared `Any`.
     /// `<T, U: Any + Eq>`: names, which are `Any`, and the traits each must implement.
-    fn bounded_generics(&mut self) -> Result<(Vec<String>, Vec<bool>, Vec<Vec<String>>, Vec<bool>), Diagnostic> {
+    /// And `<'a, 'b: 'a, T: 'a + Eq>`: lifetime parameters first, with what each outlives, and
+    /// the lifetimes a type parameter outlives (`lifetimes`).
+    fn bounded_generics(&mut self, lifetimes: &mut Lifetimes) -> Result<(Vec<String>, Vec<bool>, Vec<Vec<String>>, Vec<bool>), Diagnostic> {
         if !self.symbol("<") { return Ok(Default::default()); }
+        let mut typed = false;
         let parsed = self.parameters(">", |parser| {
+            if let Kind::Lifetime(lifetime) = parser.token().kind.clone() {
+                let at = parser.take().span.clone();
+                if typed { return Err(Diagnostic::new("W0100", at, "lifetime parameters come before type parameters: `<'a, T>`")); }
+                parser.declare_lifetime(&lifetime, &lifetimes.names[lifetimes.inherited..], &at)?;
+                lifetimes.names.push(lifetime.clone());
+                parser.lifetime_scope.push(lifetime.clone());
+                // `'a: 'b + 'c`: `'a` outlives each.
+                if parser.symbol(":") {
+                    loop {
+                        let at = parser.token().span.clone();
+                        let Kind::Lifetime(shorter) = parser.token().kind.clone() else { return Err(parser.error(format!("a lifetime parameter is bounded by lifetimes: `{lifetime}: 'b`"))); };
+                        parser.take();
+                        if shorter == "'_" { return Err(Diagnostic::new("W0100", at, "`'_` names no lifetime a bound can speak of")); }
+                        lifetimes.outlives.push((lifetime.clone(), shorter));
+                        if !parser.symbol("+") { break; }
+                    }
+                }
+                return Ok(None);
+            }
+            typed = true;
             let name = parser.name()?;
             parser.generic_scope.push(name.clone());
             let (mut any, mut traits) = (false, Vec::new());
             if parser.symbol(":") {
                 loop {
+                    // `T: 'a`, `T: 'static`: what a value of `T` borrows outlives that lifetime.
+                    if let Kind::Lifetime(lifetime) = parser.token().kind.clone() {
+                        let at = parser.take().span.clone();
+                        if lifetime == "'_" { return Err(Diagnostic::new("W0100", at, "`'_` names no lifetime a bound can speak of")); }
+                        lifetimes.types.push((name.clone(), lifetime));
+                        if !parser.symbol("+") { break; }
+                        continue;
+                    }
                     // A call trait: `W: Any + once fn(&T) -> R` (a scope's `spawn`), `F: fn(&mut T)
                     // -> R nosuspend` (`Shared.update`). Kept as the text of the trait it is.
                     if let Some(call) = parser.call_spelling()? {
@@ -832,10 +898,16 @@ impl Parser {
             }
             // `R: Read nosuspend`: no method of `R` called here may pause (docs/design-async.md).
             let quiet = parser.keyword("nosuspend");
-            Ok((name, any, traits, quiet))
+            Ok(Some((name, any, traits, quiet)))
         })?;
+        // A bound names lifetimes declared in the list, wherever in it.
+        for (_, shorter) in lifetimes.outlives.iter().chain(&lifetimes.types) {
+            if shorter != "'static" && !lifetimes.names.contains(shorter) && !self.lifetime_scope.contains(shorter) {
+                return Err(self.error(format!("use of undeclared lifetime name `{shorter}`: declare it first among the parameters (`<{shorter}>`)")));
+            }
+        }
         let mut out: (Vec<String>, Vec<bool>, Vec<Vec<String>>, Vec<bool>) = Default::default();
-        for (name, any, traits, quiet) in parsed { self.generic_bounds.push((name.clone(), any, traits.clone())); out.0.push(name); out.1.push(any); out.2.push(traits); out.3.push(quiet); }
+        for (name, any, traits, quiet) in parsed.into_iter().flatten() { self.generic_bounds.push((name.clone(), any, traits.clone())); out.0.push(name); out.1.push(any); out.2.push(traits); out.3.push(quiet); }
         Ok(out)
     }
     /// One argument of a bound's trait: a type, or `Name = Type`, an associated type bound to
@@ -870,6 +942,15 @@ impl Parser {
         self.nested(Self::type_inner)
     }
     fn type_inner(&mut self) -> Result<Type, Diagnostic> {
+        // `for<'a> fn(&'a T) -> &'a U`: a function type with lifetimes of its own.
+        if matches!(&self.token().kind, Kind::Name(n) if n == "for") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("<"))) {
+            let outer = self.lifetime_scope.len();
+            self.for_lifetimes()?;
+            if !matches!(&self.token().kind, Kind::Name(n) if n == "fn" || n == "once") { return Err(self.error("`for<'a>` goes before a function type: `for<'a> fn(&'a T) -> &'a U`")); }
+            let found = self.type_inner();
+            self.lifetime_scope.truncate(outer);
+            return found;
+        }
         if matches!(&self.token().kind, Kind::Name(n) if n == "fn") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Symbol("("))) {
             if !self.fn_types { return Err(self.error("a function type is a parameter's type in this first version: `f: fn(U64) -> U64`")); }
             self.take();
@@ -890,11 +971,19 @@ impl Parser {
             return Ok(Type::Named(name.to_string(), vec![self.ty()?]));
         }
         if self.symbol("&") {
+            let lifetime = match self.token().kind.clone() {
+                Kind::Lifetime(name) => { let at = self.take().span.clone(); self.used_lifetime(&name, &at)?; Some(name) }
+                _ => None,
+            };
             let mutable = self.keyword("mut");
             return Ok(Type::Borrow {
                 mutable,
                 inner: Box::new(self.ty()?),
+                lifetime,
             });
+        }
+        if let Kind::Lifetime(name) = &self.token().kind {
+            return Err(self.error(format!("`{name}` is a lifetime, not a type: it is written after `&` (`&{name} T`) or among a type's arguments (`Span<{name}>`)")));
         }
         // `impl Show`: a parameter of any type with that trait (made a type parameter below).
         if self.keyword("impl") {
@@ -963,7 +1052,18 @@ impl Parser {
         }
         let recorded = self.uses.len();
         let args = if self.symbol("<") {
-            self.parameters(">", Self::ty)?
+            // `Span<'a>`, `Pair<'a, T>`: lifetimes first, then types.
+            let mut typed = false;
+            self.parameters(">", |parser| {
+                if let Kind::Lifetime(lifetime) = parser.token().kind.clone() {
+                    let at = parser.take().span.clone();
+                    if typed { return Err(Diagnostic::new("W0100", at, "lifetime arguments come before type arguments: `Pair<'a, T>`")); }
+                    parser.used_lifetime(&lifetime, &at)?;
+                    return Ok(Type::Lifetime(lifetime));
+                }
+                typed = true;
+                parser.ty()
+            })?
         } else {
             Vec::new()
         };
@@ -983,6 +1083,7 @@ impl Parser {
     fn declaration(&mut self) -> Result<Declaration, Diagnostic> { self.declaration_in(false,false) }
     fn declaration_in(&mut self, test_entry: bool, original: bool) -> Result<Declaration, Diagnostic> {
         self.generic_scope.clear();
+        self.lifetime_scope.clear();
         // `pub`: visible to other modules. Only functions and methods are private without it yet.
         let module = self.module();
         let start = self.token().span.clone();
@@ -1050,7 +1151,7 @@ impl Parser {
             let ty = self.ty()?;
             self.expect(Kind::Newline)?;
             self.capabilities.push(name.clone());
-            return Ok(Declaration::Record { name, generics: Vec::new(), fields: vec![("authority".into(), ty)], invariants: Vec::new(), conditions: Vec::new(), sealed: true, module, span });
+            return Ok(Declaration::Record { name, lifetimes: Vec::new(), generics: Vec::new(), fields: vec![("authority".into(), ty)], invariants: Vec::new(), conditions: Vec::new(), sealed: true, module, span });
         }
         if self.keyword("lemma") {
             let name = self.name()?;
@@ -1073,7 +1174,9 @@ impl Parser {
         if self.keyword("predicate") {
             let module = self.module();
             let name = self.name()?;
-            let generics = self.generics()?;
+            let at = self.token().span.clone();
+            let (lifetimes, generics) = self.generics()?;
+            if !lifetimes.is_empty() { return Err(Diagnostic::new("W0100", at, "a predicate takes no lifetime parameters: its references' lifetimes are left out")); }
             self.expect(Kind::Symbol("("))?;
             let parameters = self.parameters(")", Self::typed_name)?;
             self.open_block()?;
@@ -1130,7 +1233,9 @@ impl Parser {
             Self::language_name(&name, "trait", &span)?;
             // In scope as type parameters, so a program's own type of the same name (`type K`) is
             // not taken for a use of it (red-team review: `Equivalent<K>` met a private `K`).
-            let generics = self.generics()?;
+            let at = self.token().span.clone();
+            let (lifetimes, generics) = self.generics()?;
+            if !lifetimes.is_empty() { return Err(Diagnostic::new("W0100", at, "a trait takes no lifetime parameters: its methods declare their own (`fn find<'m>(self: &'m Self) -> &'m Self.Item`)")); }
             self.open_block()?;
             let mut methods = Vec::new();
             let mut outputs = Vec::new();
@@ -1166,9 +1271,7 @@ impl Parser {
                 method.pure = pure;
                 // A signature, or one with a contract its implementations prove and its callers
                 // rely on: clauses and no body.
-                // Or with `borrows` clauses, which say for every implementation what the result
-                // borrows from.
-                if !method.required && method.body.is_empty() && !(method.requires.is_empty() && method.ensures.is_empty() && method.borrows.is_empty()) { method.required = true; }
+                if !method.required && method.body.is_empty() && !(method.requires.is_empty() && method.ensures.is_empty()) { method.required = true; }
                 if !method.required { return Err(Diagnostic::new("W0100", method_span, "a trait method is a signature without a body")); }
                 methods.push((method, method_span));
             }
@@ -1177,7 +1280,8 @@ impl Parser {
         }
         if self.keyword("impl") {
             let span = self.read_token(self.cursor - 1).span.clone();
-            let (generics, any, bounds, nosuspend) = self.bounded_generics()?;
+            let mut lifetimes = Lifetimes::default();
+            let (generics, any, bounds, nosuspend) = self.bounded_generics(&mut lifetimes)?;
             let mut head_at = self.cursor;
             // `impl fn(U64) -> U64 for Type:`, `impl once fn() -> U64 for Type:` a call trait.
             let called = self.call_spelling()?;
@@ -1271,7 +1375,7 @@ impl Parser {
                 methods.push((method, method_span));
             }
             self.expect(Kind::Dedent)?;
-            return Ok(Declaration::Impl { generics, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
+            return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
         }
         let module = self.module();
         // `capability Table:` and its fields: a sealed type that holds authority and the
@@ -1285,7 +1389,7 @@ impl Parser {
             let name = self.name()?;
             Self::language_name(&name, "type", &span)?;
             if capability && grantable { self.grantable.push(name.clone()); } else if capability { self.capabilities.push(name.clone()); }
-            let generics = self.generics()?;
+            let (lifetimes, generics) = self.generics()?;
             // `type Score derive(Eq, Hash, Before):` (book: appendix-operators.md).
             // A recipe from a library (`keys.Key`, `keys.Key(by: id)`, parser/recipe.rs): the
             // recipe, its selection of fields (empty: all), and where it was named.
@@ -1342,7 +1446,7 @@ impl Parser {
             if !sealed && self.symbol("=") {
                 let ty = self.ty()?;
                 self.expect(Kind::Newline)?;
-                return Ok(Declaration::Alias { name, generics, ty });
+                return Ok(Declaration::Alias { name, lifetimes, generics, ty });
             }
             self.open_block()?;
             let mut fields = Vec::new();
@@ -1413,7 +1517,7 @@ impl Parser {
                     }
                     self.apply_recipe(recipe, &name, &generics, for_type.as_deref(), at, &span, recipe::Shape::Variants(&shape))?;
                 }
-                return Ok(Declaration::Sum { name, generics, variants, span: span.clone(), module });
+                return Ok(Declaration::Sum { name, lifetimes, generics, variants, span: span.clone(), module });
             }
             if generics.is_empty() { self.record_fields.insert(name.clone(), fields.iter().map(|(_, t)| t.clone()).collect()); }
             for (recipe, selection, for_type, at) in &recipes {
@@ -1455,6 +1559,7 @@ impl Parser {
                 self.extra.append(&mut written.extra);
             }
             return Ok(Declaration::Record {
+                lifetimes,
                 name,
                 generics,
                 fields,
@@ -1648,17 +1753,20 @@ impl Parser {
         self.modules.iter().filter(|start| **start <= at).count().saturating_sub(1) as u32
     }
     fn function(&mut self) -> Result<Function, Diagnostic> {
-        // A method's own type parameters are not in scope in the next method.
+        // A method's own type and lifetime parameters are not in scope in the next method.
         let outer = self.generic_scope.len();
+        let outer_lifetimes = self.lifetime_scope.len();
         let function = self.function_inner();
         self.generic_scope.truncate(outer);
+        self.lifetime_scope.truncate(outer_lifetimes);
         function
     }
     fn function_inner(&mut self) -> Result<Function, Diagnostic> {
         let start = self.token().span.clone();
         let module = self.module();
         let name = self.name()?;
-        let (mut generics, mut any, mut bounds, mut nosuspend) = self.bounded_generics()?;
+        let mut lifetimes = Lifetimes::default();
+        let (mut generics, mut any, mut bounds, mut nosuspend) = self.bounded_generics(&mut lifetimes)?;
         let outer_quiet = std::mem::take(&mut self.quiet);
         self.expect(Kind::Symbol("("))?;
         self.fn_types = true;
@@ -1703,7 +1811,7 @@ impl Parser {
                 let Type::Named(name, mark) = field else { unreachable!("a view lists names") };
                 if self.view.iter().any(|(n, _)| n == name) { return Err(Diagnostic::new("W0100", start.clone(), "a view receiver lists each field once")); }
                 self.view.push((name.clone(), !mark.is_empty()));
-                expanded.push((format!("self#{name}"), Type::Borrow { mutable: !mark.is_empty(), inner: Box::new(Type::Named("#FieldOf".into(), vec![Type::Named(name.clone(), Vec::new())])) }));
+                expanded.push((format!("self#{name}"), Type::borrow(!mark.is_empty(), Type::Named("#FieldOf".into(), vec![Type::Named(name.clone(), Vec::new())]))));
             }
             let added = expanded.len();
             parameters.splice(0..1, expanded);
@@ -1725,30 +1833,13 @@ impl Parser {
         nosuspend.resize(generics.len(), false);
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { name, generics, inherited: 0, any, bounds, required: true, module, public: true, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), borrows: Vec::new(), projections: Vec::new() });
+            return Ok(Function { name, generics, inherited: 0, any, bounds, required: true, module, public: true, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
         }
-        let (requires, ensures, borrows, body) = self.nested(|parser| {
+        let (requires, ensures, keeps, body) = self.nested(|parser| {
             parser.open_block()?;
-            let (mut requires, mut ensures, mut borrows) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut requires, mut ensures, mut keeps) = (Vec::new(), Vec::new(), Vec::new());
             loop {
-                if parser.keyword("borrows") {
-                    let span = parser.token().span.clone();
-                    // `borrows from x`: the whole result, whatever its type.
-                    let variant = if matches!(&parser.token().kind, Kind::Name(name) if name == "from") && !matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(name) if name == "from") { WHOLE.to_string() } else { parser.name()? };
-                    if !parser.keyword("from") { return Err(parser.error("`borrows Variant from parameter`, or `borrows from parameter` for the whole result")); }
-                    // `past self`: from what the value `self` refers to borrows, not from that value.
-                    let (mut from, mut past) = (Vec::new(), Vec::new());
-                    loop {
-                        let beyond = matches!(&parser.token().kind, Kind::Name(name) if name == "past") && matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(_));
-                        if beyond { parser.take(); }
-                        let name = parser.name()?;
-                        if beyond { past.push(name.clone()); }
-                        from.push(name);
-                        if !parser.eat(&Kind::Symbol(",")) { break; }
-                    }
-                    parser.expect(Kind::Newline)?;
-                    borrows.push(a_borrows(variant, from, past, span));
-                } else if parser.at(&Kind::Name("keeps".into())) && matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(_)) {
+                if parser.at(&Kind::Name("keeps".into())) && matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(_)) {
                     // `keeps lent`: the first parameter, a `&mut`, keeps what these lend until it
                     // is consumed (docs/wasm-borrowed-tasks.md).
                     parser.keyword("keeps");
@@ -1756,7 +1847,7 @@ impl Parser {
                     let mut from = vec![parser.name()?];
                     while parser.eat(&Kind::Symbol(",")) { from.push(parser.name()?); }
                     parser.expect(Kind::Newline)?;
-                    borrows.push(a_borrows(KEEPS.into(), from, Vec::new(), span));
+                    keeps.push(Keeps { from, span });
                 } else if parser.keyword("requires") {
                     requires.push(parser.spec_clause()?);
                 } else if parser.keyword("ensures") {
@@ -1774,12 +1865,12 @@ impl Parser {
             let mut body = Vec::new();
             while !parser.at(&Kind::Dedent) { body.push(parser.statement()?); }
             parser.expect(Kind::Dedent)?;
-            Ok((requires, ensures, borrows, body))
+            Ok((requires, ensures, keeps, body))
         })?;
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { name, generics, inherited: 0, any, bounds, required: false, module, public: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, borrows, projections: Vec::new() })
+        Ok(Function { name, generics, inherited: 0, any, bounds, required: false, module, public: false, pure: false, nopanic: None, span: start.clone(), suspends, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;
@@ -2453,11 +2544,6 @@ impl Parser {
     }
 }
 
-/// The variant name under which a `keeps` clause is carried among a function's `borrows`.
-pub(crate) const KEEPS: &str = "#keeps";
-/// The variant of a `borrows from x` clause, which speaks of the whole result.
-pub(crate) const WHOLE: &str = "#whole";
-fn a_borrows(variant: String, from: Vec<String>, past: Vec<String>, span: std::ops::Range<usize>) -> Borrows { Borrows { variant, from, past, implied: false, span } }
 
 /// A match whose arms have guards, as matches without: a guarded arm runs its body when the guard
 /// holds and otherwise matches the same value again by the arms after it. Later arms for a variant

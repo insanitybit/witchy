@@ -1,0 +1,23 @@
+// Bounds on lifetimes and type parameters, as Rust writes them: `T: 'a` (what a `T` borrows
+// outlives `'a`), `'a: 'b`, and `for<'x>` before a function type, whose lifetimes are its own at
+// each call.
+import console
+
+fn hold<'a, T: 'a>(x: &'a T) -> &'a T:
+    return x
+
+fn shorter<'long: 'short, 'short>(x: &'long U64, y: &'short U64) -> &'short U64:
+    if *x > *y:
+        return x
+    return y
+
+fn apply<F: for<'x> fn(&'x U64) -> U64>(f: F, value: &U64) -> U64:
+    return f(value)
+
+fn main(console: Console<Write>):
+    let a: U64 = 4
+    let b: U64 = 9
+    let held = hold(&a)
+    let most = shorter(&a, &b)
+    console.print_int(*held + *most)
+    console.print_int(apply(fn(n: &U64) -> U64: *n * 2, &a))

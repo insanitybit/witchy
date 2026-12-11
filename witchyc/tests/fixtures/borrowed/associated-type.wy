@@ -4,8 +4,8 @@ import console
 import vec
 
 // A view: it reads a Vec it does not own.
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 trait Step:
@@ -39,8 +39,8 @@ trait Source:
     type Out: Any + Borrowed
     fn out(self: &Self) -> Self.Out
 
-type Holder:
-    v: &Vec<U64>
+type Holder<'a>:
+    v: &'a Vec<U64>
 
 impl Seq for Holder:
     type Item = Peek

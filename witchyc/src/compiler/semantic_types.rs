@@ -249,7 +249,7 @@ impl Types {
         }
         *at = None;
         for d in &program.declarations {
-            if let a::Declaration::Alias { name, generics, ty } = d {
+            if let a::Declaration::Alias { name, generics, ty, .. } = d {
                 if reserved(name) || types.names.contains_key(name) || types.sum_names.contains_key(name) || types.variants.contains_key(name) || generics.len()>8 || types.aliases.insert(name.clone(),(generics.clone(),ty.clone())).is_some() {
                     return Err(error("duplicate or reserved type alias name"));
                 }
@@ -270,7 +270,7 @@ impl Types {
             }
         }
         for d in &program.declarations {
-            if let a::Declaration::Sum { name, generics, variants, span, module } = d {
+            if let a::Declaration::Sum { name, generics, variants, span, module, .. } = d {
                 *at = place(span);
                 let mut params = BTreeMap::new();
                 for (i, p) in generics.iter().enumerate() {
@@ -340,6 +340,12 @@ impl Types {
         use TemplateType as T;
         Ok(match source {
             a::Type::Unit => T::Base(Ty::Unit),
+            a::Type::Named(name, args) if args.iter().any(|a| matches!(a, a::Type::Lifetime(_))) => {
+                // Lifetimes are the lifetime check's (check/lifetimes.rs): the type is the same.
+                let args: Vec<a::Type> = args.iter().filter(|a| !matches!(a, a::Type::Lifetime(_))).cloned().collect();
+                return self.resolve_inner(&a::Type::Named(name.clone(), args), params, depth, visits);
+            }
+            a::Type::Lifetime(name) => return Err(error(format!("`{name}` is a lifetime, not a type"))),
             a::Type::Named(name, args) => {
                 if let Some(id) = params.get(name) {
                     if !args.is_empty() { return Err(error("type parameter cannot take arguments")); }
@@ -419,7 +425,7 @@ impl Types {
                 fields.sort_by(|a,b| a.0.cmp(&b.0)); T::Anonymous(fields) },
             a::Type::Union(variants) => { let mut variants=variants.iter().map(|(n,t)| Ok((n.clone(),match t { Some(t)=>self.resolve_inner(t,params,depth+1,visits)?, None=>T::Base(Ty::Unit) }))).collect::<Result<Vec<_>>>()?;
                 variants.sort_by(|a,b| a.0.cmp(&b.0)); T::Union(variants) },
-            a::Type::Borrow { mutable: false, inner } => T::Shared(Box::new(self.resolve_inner(inner,params,depth+1,visits)?)),
+            a::Type::Borrow { mutable: false, inner, .. } => T::Shared(Box::new(self.resolve_inner(inner,params,depth+1,visits)?)),
             a::Type::Borrow { inner, .. } => T::Unique(Box::new(self.resolve_inner(inner,params,depth+1,visits)?)),
             a::Type::Slice(element) => T::Slice(Box::new(self.resolve_inner(element,params,depth+1,visits)?)),
         })
@@ -745,35 +751,6 @@ impl Types {
         }
         out
     }
-    /// Whether a reference to a `part` can point into a value of type `whole`. It can when
-    /// `whole` is a `part` or has one as a field, a variant's value, or an array or buffer
-    /// element, at any depth. A type parameter is itself and nothing else. Stage 1 of
-    /// lifetimes reads an unannotated result by it (check/lifetimes.rs, `carries`), once per
-    /// signature, as today's default; Rust's elision replaces it in stage 2.
-    pub fn can_hold(&self, whole: Ty, part: Ty) -> bool {
-        let _loan_time = super::loan_time::span();
-        let mut pending = vec![whole];
-        let mut seen = Vec::new();
-        while let Some(t) = pending.pop() {
-            if seen.contains(&t) { continue; }
-            seen.push(t);
-            if self.same_inside(t, part, 0) { return true; }
-            match t {
-                // A type argument too, whether or not a field shows it: a handle's `Shared<T>`
-                // holds its `T` where no field says so.
-                Ty::Sum(i) => { pending.extend(self.sums[i as usize].arms.iter().copied()); pending.extend(self.sums[i as usize].origin.iter().flat_map(|(_, given)| given.iter().copied())); },
-                Ty::Aggregate(i) => { pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)); pending.extend(self.aggregates[i as usize].origin.iter().flat_map(|(_, given)| given.iter().copied())); },
-                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
-                // A reference field reaches what it points at: a view lent by `&` lends what it
-                // borrows (docs/design-references-to-views.md).
-                Ty::Borrow { pointee, .. } => pending.push(pointee.ty()),
-                // A slice holds its elements.
-                Ty::Slice(i) => pending.push(self.slice_element(i)),
-                _ => {}
-            }
-        }
-        false
-    }
     /// Every reference type a value of this type is or holds: whether it is `&mut`, and what it points at.
     pub fn references(&self, t: Ty) -> Vec<(bool, Ty)> {
         let mut pending = vec![t];
@@ -799,30 +776,6 @@ impl Types {
         }
         out
     }
-    /// Whether a reference to `pointee` (a `[T]` reaching its elements) could point into the
-    /// storage of a value of type `t` itself: its fields, elements and arms, and what its allocations
-    /// own, but not past a reference it holds, which points at another's storage. A type
-    /// parameter could be anything, so it could.
-    pub fn owns_storage_of(&self, t: Ty, pointee: Ty) -> bool {
-        let element = if let Ty::Slice(i) = pointee { Some(self.slice_element(i)) } else { None };
-        let mut pending = vec![t];
-        let mut seen = Vec::new();
-        while let Some(t) = pending.pop() {
-            if seen.contains(&t) { continue; }
-            seen.push(t);
-            if t == pointee || Some(t) == element { return true; }
-            match t {
-                Ty::Param { .. } => return true,
-                Ty::Borrow { .. } => {}
-                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => { let a = &self.aggregates[i as usize]; if let Kind::Array(e, _) = a.kind { pending.push(e); } pending.extend(a.fields.iter().map(|f| f.ty)); }
-                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
-                Ty::Slice(i) => pending.push(self.slice_element(i)),
-                _ => {}
-            }
-        }
-        false
-    }
     /// The fields of a record `pointee` (both types as a signature writes them, its type
     /// parameters opaque) that no reference in `result` can point at or into: a field that
     /// is a number or a Bool, of a type no reference in the result points at, when no reference
@@ -839,16 +792,6 @@ impl Types {
         record.fields.iter().enumerate()
             .filter(|(_, field)| matches!(field.ty, Ty::Unsigned(_) | Ty::I64 | Ty::Bool) && !parts.iter().any(|(_, part)| self.same_inside(field.ty, *part, 0)))
             .map(|(ordinal, _)| ordinal).collect()
-    }
-    /// Whether a reference in `result` can point into what the reference `parameter` borrows,
-    /// by the shape of the two types alone. A `&mut` comes only from a `&mut`; a reference to
-    /// an `A` points only into a value that can hold an `A`. Asked at a call only of a
-    /// position of a `Borrowed` type parameter, with the types given there
-    /// (check/calls/named.rs). A parameter that is not a reference is not judged here.
-    pub fn may_lend_to(&self, parameter: Ty, result: Ty) -> bool {
-        let _loan_time = super::loan_time::span();
-        let Ty::Borrow { mutable, pointee } = parameter else { return true };
-        self.references(result).into_iter().any(|(unique, part)| (mutable || !unique) && self.can_hold(pointee.ty(), part))
     }
     /// Whether `t` is the record a `gen fn` became: its arguments, its counters and where it
     /// stopped, with no invariant of its own.

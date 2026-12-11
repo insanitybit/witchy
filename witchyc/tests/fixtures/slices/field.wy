@@ -2,8 +2,8 @@
 // through a reference, where it is laid out in memory as an address and a count.
 import console
 
-type Window:
-    items: &[U64]
+type Window<'a>:
+    items: &'a [U64]
     start: U64
 
 fn sum(w: Window) -> U64:

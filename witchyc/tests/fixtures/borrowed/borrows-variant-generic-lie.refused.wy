@@ -3,8 +3,8 @@ import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -44,9 +44,7 @@ fn look(p: Peek) -> U64:
 
 trait Mk:
     fn mk(v: &Vec<U64>) -> Self
-fn pick<T: Borrowed + Mk>(a: T, b: &Vec<U64>) -> Result<T, &U64>:
-    borrows Ok from a
-    borrows Err from b
+fn pick<'b, T: Borrowed + Mk>(a: T, b: &'b Vec<U64>) -> Result<T, &'b U64>:
     return Ok(T.mk(b))
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(1)

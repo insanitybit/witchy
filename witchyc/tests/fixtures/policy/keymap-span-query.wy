@@ -15,9 +15,9 @@ type NameKey derive(keys.Key, keys.Fed, Discard):
     tenant: U32
     name: String
 
-type NameQuery derive(keys.Fed):
+type NameQuery<'a> derive(keys.Fed):
     tenant: U32
-    name: Span
+    name: Span<'a>
 
 impl Equivalent<NameKey> for NameQuery:
     fn equivalent(self: &NameQuery, key: &NameKey) -> Bool:

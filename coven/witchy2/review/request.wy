@@ -25,12 +25,12 @@ pub fn review_action_path(route: ReviewRoute) -> Text:
         _:
             return ""
 
-pub type ReviewRequest:
+pub type ReviewRequest<'a>:
     route: ReviewRoute
     length: U64
-    initial: Span
+    initial: Span<'a>
 
-pub fn review_request(bytes: Span, origin: Span) -> Result<ReviewRequest, U64>:
+pub fn review_request<'a>(bytes: Span<'a>, origin: Span<'a>) -> Result<ReviewRequest<'a>, U64>:
     let Ok(line): Halves = bytes.split(10) else Err(rest):
         return Err(400)
     if !line.head.ends_with_text(" HTTP/1.1\r"):
@@ -48,7 +48,7 @@ pub fn review_request(bytes: Span, origin: Span) -> Result<ReviewRequest, U64>:
         return action(head, origin)
     return Err(404)
 
-fn static_request(head: RequestHead) -> Result<ReviewRequest, U64>:
+fn static_request<'a>(head: RequestHead<'a>) -> Result<ReviewRequest<'a>, U64>:
     let length = optional_header(head.headers, "content-length")?
     if !head.body.is_empty() || (!length.is_empty() && !length.equals_text("0")):
         return Err(400)
@@ -68,7 +68,7 @@ fn static_request(head: RequestHead) -> Result<ReviewRequest, U64>:
         return Ok(ReviewRequest(Page, 0, head.body))
     return Err(404)
 
-fn action(head: RequestHead, origin: Span) -> Result<ReviewRequest, U64>:
+fn action<'a>(head: RequestHead<'a>, origin: Span<'a>) -> Result<ReviewRequest<'a>, U64>:
     let route = action_route(head.target)?
     let supplied_origin = optional_header(head.headers, "origin")?
     let site = optional_header(head.headers, "sec-fetch-site")?

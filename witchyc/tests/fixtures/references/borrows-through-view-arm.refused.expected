@@ -1,1 +1,1 @@
-this returns a reference that borrows from `y`
+lifetime may not live long enough: this returns a value borrowed from `y`, where the signature promises `'x`

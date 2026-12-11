@@ -1,4 +1,4 @@
-// Pending (LIFETIMES-DESIGN §3.3 rule 4, stage L2): a free function with two reference
+// LIFETIMES-DESIGN §3.3 rule 4: a free function with two reference
 // parameters and a reference result no longer compiles unannotated (today's default, that the
 // result borrows every reference parameter, is gone). The refusal opens as rustc's does.
 import console

@@ -9,9 +9,9 @@ fn bump(n: &mut U64, by: U64) -> U64:
     return *n
 
 // An owner that counts each time it is discarded: 100 a time.
-type Loud:
+type Loud<'a>:
     id: U64
-    count: &Shared<U64>
+    count: &'a Shared<U64>
     keep: Vec<U64>
 
 fn loud(id: U64, count: &Shared<U64>) -> Loud:
@@ -29,9 +29,9 @@ fn spend(a: Loud) -> U64:
     return n
 
 // An owning sequence that counts its own disposal: 1 a time.
-type Drain:
+type Drain<'a>:
     left: U64
-    count: &Shared<U64>
+    count: &'a Shared<U64>
     keep: Vec<U64>
 
 impl Iterator for Drain:

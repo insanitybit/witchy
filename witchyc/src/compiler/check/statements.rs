@@ -492,36 +492,31 @@ impl Checker<'_> {
                         },
                         None => return Err(error("missing return value")),
                     };
-                    // A variant whose clause names a `&mut` parameter may hand out a `&` into what it
-                    // points at (`return Decoded(&*scratch)`): its caller keeps that parameter's
-                    // argument lent uniquely while the reference is in use.
-                    let named_mut = match &value.kind {
-                        Value::Sum { arm, .. } => self.own.clauses.get(*arm as usize).cloned().flatten().unwrap_or_default().into_iter()
-                            .filter(|index| matches!(self.locals[*index].ty, Ty::Borrow { mutable: true, .. })).collect::<Vec<_>>(),
-                        // Not built here, so any variant: the `&mut` parameters every clause
-                        // that speaks of a reference names (`borrows from cursor` names one for all).
-                        _ if !self.own.clauses.is_empty() => (0..self.parameters as usize)
-                            .filter(|index| matches!(self.locals[*index].ty, Ty::Borrow { mutable: true, .. })
-                                && self.own.clauses.iter().all(|from| from.as_ref().is_some_and(|from| from.is_empty() || from.contains(index)))).collect(),
-                        _ => Vec::new(),
+                    // A position that names a `&mut` parameter's own lifetime may hand out a `&` into
+                    // what it points at (`return Decoded(&*scratch)`): its caller keeps that
+                    // parameter's argument lent uniquely while the reference is in use.
+                    let held_to: Vec<usize> = match &value.kind {
+                        Value::Sum { arm, .. } if self.own.by_variant => vec![*arm as usize],
+                        _ => (0..self.own.positions.len()).filter(|tag| !self.own.positions[*tag].is_empty()).collect(),
                     };
+                    let named_mut: Vec<usize> = (0..self.parameters as usize)
+                        .filter(|index| matches!(self.locals[*index].ty, Ty::Borrow { mutable: true, .. })
+                            && !held_to.is_empty() && held_to.iter().all(|tag| self.own.positions[*tag].contains(&Lifetime::Own(*index)))).collect();
                     let through_named = |this: &Self, root: u32| named_mut.contains(&(this.decode(root).0 as usize));
                     if self.layouts.lends(self.result) && let Some(root) = self.carried.iter().copied().find(|root| !self.external_origin(*root) && !through_named(self, *root)) {
                         // A `&` made from what a `&mut` parameter points at.
                         let (id, _) = self.decode(root);
                         if root & UNIQUE == 0 && id < self.parameters && matches!(self.locals[id as usize].ty, Ty::Borrow { mutable: true, .. }) {
                             let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
-                            return Err(error(format!("this returns a `&` reference into what the `&mut` parameter `{name}` points at: say so with a clause, `borrows from {name}` (or `borrows Variant from {name}`), and a caller keeps its argument lent while the result is in use")));
+                            return Err(error(format!("lifetime may not live long enough: this returns a `&` reference into what the `&mut` parameter `{name}` points at, and the result does not name `{name}`'s lifetime: write `{name}: &'a mut T` and `'a` in the result, and a caller keeps its argument lent while the result is in use")));
                         }
                         // What a `&mut` parameter gave (`lines.next()` of `lines: &mut I`): the
-                        // result borrows from it, or from past it, and only a clause says so.
+                        // result borrows from it, and only its lifetime in the result says so.
                         if id < self.parameters && matches!(self.locals[id as usize].ty, Ty::Borrow { mutable: true, .. }) {
                             let name = self.parameter_names.get(id as usize).cloned().unwrap_or_default();
-                            let variant = self.layouts.sum(self.result).and_then(|sum| sum.names.iter().zip(&sum.arms).find(|(_, arm)| self.layouts.lends(**arm)).map(|(name, _)| name.clone()));
-                            let clause = match variant { Some(variant) => format!("`borrows {variant} from {name}`"), None => format!("`borrows from {name}`") };
-                            return Err(error(format!("this returns a value that borrows from what the `&mut` parameter `{name}` gave: say so with a clause, {clause} (`from past {name}` when it only reads references the value holds), and a caller keeps its argument lent while the result is in use")));
+                            return Err(error(format!("lifetime may not live long enough: this returns a value that borrows from what the `&mut` parameter `{name}` gave, and the result does not name `{name}`'s lifetime: write `{name}: &'a mut T` and `'a` in the result (or the lifetime of what `{name}` borrows, when it only reads references the value holds), and a caller keeps its argument lent while the result is in use")));
                         }
-                        return Err(error("a returned reference must borrow from a reference parameter or a reference carried by a value parameter, not from a value this function owns"));
+                        return Err(error("borrowed value does not live long enough: a returned reference must borrow from a reference parameter or a reference carried by a value parameter, not from a value this function owns"));
                     }
                     self.returned_sources(&value)?;
                     returns = true;

@@ -1,7 +1,7 @@
-// Refused, saying why: Witchy names no lifetimes.
+// Refused, saying why: a lifetime is declared before it is used, as in Rust.
 import console
 
-fn first<'a>(xs: &[U64]) -> U64:
+fn first(xs: &'a [U64]) -> U64:
     return xs[0]
 
 fn main(console: Console<Write>):

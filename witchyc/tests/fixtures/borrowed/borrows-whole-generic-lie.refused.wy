@@ -1,10 +1,10 @@
-// Refused: a value of a `Borrowed` type parameter is followed as a view is, and the clause does not name `b`.
+// Refused: `Peek<'a>` names only `a`'s lifetime, and this returns `b`.
 import console
 import vec
 import option
 
-type Peek:
-    items: &Vec<U64>
+type Peek<'a>:
+    items: &'a Vec<U64>
     at: U64
 
 type Wrap<T>:
@@ -42,8 +42,7 @@ fn look(p: Peek) -> U64:
         Err(e):
             return 999
 
-fn pick<T: Borrowed>(a: T, b: T) -> T:
-    borrows from a
+fn pick<'a, 'b>(a: Peek<'a>, b: Peek<'b>) -> Peek<'a>:
     return b
 fn main(console: Console<Write>, allocator: Allocator):
     console.print_int(1)

@@ -127,10 +127,11 @@ the loop's sequence holds the reference, and is the program's again after it
 keeps the sequence lent, uniquely, until the item's last use, as any result of a
 `&mut self` method does, unless the iterator's `next` says where its items come from. So
 an item of a generic iterator (`I: Iterator`) is not kept across the next step and not
-returned from the function (`item-held.refused.wy`): `Iterator.next` has no clause, since
-an iterator may own what it gives out. An iterator that is a view over something else
-says `borrows Some from past self` (docs/wasm-references.md): `Words`, `Lines` and a
-generator that holds no owner do. Their items borrow from the text or the container, are
+returned from the function (`item-held.refused.wy`): `Iterator.next` names no lifetime,
+since an iterator may own what it gives out. An iterator that is a view over something else
+names the view's lifetime in its items, `fn next(self: &mut Words<'t>) -> Option<Span<'t>>`
+([wasm-references.md](wasm-references.md#what-was-read-out-of-a-view)): `Words`, `Lines` and
+a generator that holds no owner do. Their items borrow from the text or the container, are
 kept across steps and returned, and keep that source lent (`item-kept.wy`,
 `item-returned.wy`, `item-outlives-text.refused.wy`).
 

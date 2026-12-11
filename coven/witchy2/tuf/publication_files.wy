@@ -15,10 +15,10 @@ pub type PublicationError:
     ReleaseRejected
     StagingFailed
 
-pub type Repository:
-    incoming: &Dir<Read>
-    published: &Dir<Read>
-    spool: &Dir<Write>
+pub type Repository<'a>:
+    incoming: &'a Dir<Read>
+    published: &'a Dir<Read>
+    spool: &'a Dir<Write>
 
 pub fn prepare_spool(spool: &Dir<Write>) -> Result<(), PublicationError>:
     if let Err(error) = spool.make_dir("metadata"):

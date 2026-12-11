@@ -90,8 +90,8 @@ pub(super) struct Signature {
     /// A view receiver's fields, in order, with whether each is lent mutably
     /// (`self: Self { &mut count }`, docs/wasm-references.md).
     view: Vec<(String, bool)>,
-    /// Its lifetimes, as stage 1 reads them (lifetimes.rs): per position of the result, the
-    /// parameters' lifetimes a value there may carry, with the clauses that said so.
+    /// Its lifetimes, as its signature says them (lifetimes.rs): per position of the result, the
+    /// parameters' lifetimes a value there may carry.
     reading: Reading,
     /// `keeps lent`: the parameters whose loans the first parameter, a `&mut`, keeps until
     /// the value it points at is consumed (docs/wasm-borrowed-tasks.md).
@@ -396,8 +396,8 @@ struct Checker<'a> {
     split: Option<(std::ops::Range<usize>, FunctionId, Held)>,
     /// A `let` bound to such a call, before the statement ends: the local, and what it holds.
     pending_parts: Option<(u32, Held)>,
-    /// Where the value a `return` gives is written: a call there with `borrows` clauses is
-    /// forwarded variant by variant.
+    /// Where the value a `return` gives is written: a call there whose result's lifetimes differ
+    /// by variant is forwarded variant by variant.
     returned_at: std::ops::Range<usize>,
     /// The value inside `return Ok(value)`: a type with an invariant may be built there when the
     /// result is `Result<T, E>` (the synthesised `ensures` covers the `Ok` arm).
@@ -418,9 +418,6 @@ struct Checker<'a> {
     /// Owning values borrowed with no name, each in a hidden local: disposed of where the
     /// statement that made them ends.
     temporaries: Vec<String>,
-    /// What each owner with no name lent where it is made borrows: the loans its value took
-    /// (`calls/named.rs`, `past` through a reference a call gave).
-    temporary_lends: BTreeMap<u32, Vec<u32>>,
     /// Checking the statements a leaving statement was written out as (statements.rs).
     hoisting: bool,
     /// For each loop being checked, how many locals there were when it began.
@@ -463,14 +460,11 @@ struct Checker<'a> {
     clause_limit: std::cell::RefCell<Option<String>>,
 }
 
-/// `borrows Variant from a, b`: per variant of the result, the parameters the references it
-/// holds may borrow from. Each names a variant that holds a reference, at most once, and
-/// parameters that can lend (a reference, or a value that carries one).
 /// `keeps a, b`: the parameters whose loans the first parameter keeps. The first is a `&mut`,
 /// and each named one is a `&`.
 fn kept_parameters(f: &a::Function, params: &[Ty]) -> Result<Vec<usize>> {
     let mut kept = Vec::new();
-    for clause in f.borrows.iter().filter(|clause| clause.variant == crate::parser::KEEPS) {
+    for clause in &f.keeps {
         let refuse = |message: String| Diagnostic::new("W0401", clause.span.clone(), message);
         if !matches!(params.first(), Some(Ty::Borrow { mutable: true, .. })) { return Err(refuse("`keeps` says what the first parameter keeps lent, and it is a `&mut`".into())); }
         for name in &clause.from {
@@ -480,66 +474,6 @@ fn kept_parameters(f: &a::Function, params: &[Ty]) -> Result<Vec<usize>> {
         }
     }
     Ok(kept)
-}
-fn variant_sources(f: &a::Function, params: &[Ty], result: Ty, layouts: &Types) -> Result<(Vec<Option<Vec<usize>>>, Vec<usize>)> {
-    let clauses = f.borrows.iter().filter(|clause| clause.variant != crate::parser::KEEPS).collect::<Vec<_>>();
-    if clauses.is_empty() { return Ok((Vec::new(), Vec::new())); }
-    let refuse = |span: &std::ops::Range<usize>, message: String| Diagnostic::new("W0401", span.clone(), message);
-    // `past p`: `p` is a reference, and the result borrows from what the value it points at
-    // borrows. A parameter is named one way in all of a function's clauses.
-    let mut past: Vec<usize> = Vec::new();
-    let mut plain: Vec<usize> = Vec::new();
-    let mut named = |clause: &a::Borrows| -> Result<Vec<usize>> {
-        let mut from = Vec::new();
-        for name in &clause.from {
-            let Some(index) = f.parameters.iter().position(|(parameter, _)| parameter == name) else { return Err(refuse(&clause.span, format!("`{name}` is not a parameter"))); };
-            let beyond = clause.past.contains(name);
-            if beyond && !matches!(params[index], Ty::Borrow { .. }) { return Err(refuse(&clause.span, format!("`past {name}` is said of a reference parameter (`{name}: &T` or `&mut T`): a value given whole lends what it borrows, and is named alone"))); }
-            // The trait's clause, where this implementation's parameter holds no reference.
-            if !matches!(params[index], Ty::Borrow { .. }) && !layouts.lends(params[index]) {
-                if clause.implied { continue; }
-                return Err(refuse(&clause.span, format!("`{name}` lends nothing: it is not a reference and holds none")));
-            }
-            let (same, other) = if beyond { (&mut past, &plain) } else { (&mut plain, &past) };
-            if other.contains(&index) { return Err(refuse(&clause.span, format!("`{name}` is named `past {name}` in one clause and `{name}` in another: a parameter is named one way in a function's clauses"))); }
-            if !same.contains(&index) { same.push(index); }
-            if !from.contains(&index) { from.push(index); }
-        }
-        Ok(from)
-    };
-    // `borrows from x`: every reference the result holds, whatever its type and variant.
-    if let Some(whole) = clauses.iter().copied().find(|clause| clause.variant == crate::parser::WHOLE) {
-        if clauses.len() > 1 { return Err(refuse(&whole.span, "`borrows from` speaks of the whole result: it is the function's one `borrows` clause".into())); }
-        if !layouts.lends(result) {
-            if whole.implied { return Ok((Vec::new(), Vec::new())); }
-            return Err(refuse(&whole.span, "the result holds no reference: it borrows from nothing".into()));
-        }
-        let from = named(whole)?;
-        return Ok((match layouts.sum(result) {
-            Some(sum) => sum.arms.iter().map(|arm| Some(if layouts.lends(*arm) { from.clone() } else { Vec::new() })).collect(),
-            None => vec![Some(from)],
-        }, past));
-    }
-    let Some(sum) = layouts.sum(result) else { return Err(refuse(&clauses[0].span, "`borrows` names a variant of the result, which is not a sum type: `borrows from parameter` speaks of a whole result".into())); };
-    // A variant that holds no reference borrows from nothing. A value of a type parameter
-    // holds a reference only where the parameter is declared `Borrowed`, and then it is
-    // followed in this function as a view is: a clause may narrow it, and the function is
-    // held to the clause. (Before type parameters had that kind, any of them could be given
-    // a reference, and no clause could narrow such a variant.)
-    let mut sources = sum.arms.iter().map(|arm| if layouts.lends(*arm) { None } else { Some(Vec::new()) }).collect::<Vec<_>>();
-    let mut said = false;
-    for clause in clauses.iter().copied() {
-        let Some(tag) = sum.names.iter().position(|name| *name == clause.variant) else { return Err(refuse(&clause.span, format!("the result has no variant `{}`", clause.variant))); };
-        if !layouts.lends(sum.arms[tag]) {
-            if clause.implied { continue; }
-            return Err(refuse(&clause.span, format!("`{}` holds no reference: it borrows from nothing", clause.variant)));
-        }
-        if clauses.iter().filter(|other| other.variant == clause.variant).count() > 1 { return Err(refuse(&clause.span, format!("`borrows {}` is said twice", clause.variant))); }
-        sources[tag] = Some(named(clause)?);
-        said = true;
-    }
-    if !said { return Ok((Vec::new(), Vec::new())); }
-    Ok((sources, past))
 }
 /// Whether two lists hold the same loans, in any order.
 fn same_loans(a: &[u32], b: &[u32]) -> bool {
@@ -717,6 +651,7 @@ fn type_mentions(t: &crate::ast::Type, name: &str) -> bool {
         T::Array { element, .. } => type_mentions(element, name),
         T::Record(fields) => fields.iter().any(|(_, t)| type_mentions(t, name)),
         T::Union(tags) => tags.iter().any(|(_, t)| t.as_ref().is_some_and(|t| type_mentions(t, name))),
+        T::Lifetime(_) => false,
     }
 }
 

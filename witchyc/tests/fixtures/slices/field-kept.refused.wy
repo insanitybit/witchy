@@ -1,6 +1,6 @@
 // Refused: the window's slice keeps the array lent while the window is in use.
-type Window:
-    items: &[U64]
+type Window<'a>:
+    items: &'a [U64]
     start: U64
 
 fn main():

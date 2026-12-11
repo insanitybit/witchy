@@ -1,0 +1,1 @@
+lifetime may not live long enough: this returns a value borrowed from `other`, where the result's elided lifetime is `self`'s

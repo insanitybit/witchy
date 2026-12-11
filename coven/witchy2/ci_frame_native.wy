@@ -11,7 +11,7 @@ import string
 import text
 import vec
 
-type Request = .{stage: Bool, token: Span, nonce: Span, package: Span, digest: Span, proof: Span, body: Span}
+type Request<'a> = .{stage: Bool, token: Span<'a>, nonce: Span<'a>, package: Span<'a>, digest: Span<'a>, proof: Span<'a>, body: Span<'a>}
 
 fn main(snapshot: File<Read>, input: Console<Read>, out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
     let Ok(contents) = snapshot.read_text_bounded(&allocator, 525000) else Err(reason):
@@ -45,8 +45,7 @@ fn prepare_request(boot: Span, raw: &[U8], out: &Console<Write>, allocator: &All
         return Err(2)
     return Ok(())
 
-fn parse(raw: Span) -> Result<Request, U64>:
-    borrows Ok from raw
+fn parse<'raw>(raw: Span<'raw>) -> Result<Request<'raw>, U64>:
     let route = next(raw)?
     let stage = route.head.equals_text("S")
     if !stage && !route.head.equals_text("R"):
@@ -62,8 +61,7 @@ fn parse(raw: Span) -> Result<Request, U64>:
         return Err(1)
     return Ok(.{stage: stage, token: token.head, nonce: nonce.head, package: package.head, digest: digest.head, proof: proof.head, body: proof.tail})
 
-fn next(input: Span) -> Result<Halves, U64>:
-    borrows Ok from input
+fn next<'input>(input: Span<'input>) -> Result<Halves<'input>, U64>:
     let Ok(parts) = input.split(10) else Err(reason):
         return Err(1)
     return Ok(parts)

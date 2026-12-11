@@ -186,9 +186,9 @@ fn send_response(session: &mut SecureSession, head: String, payload: &[U8], plai
         return Err(ResponseTransportError(reason))
     return Ok(())
 
-type Method:
+type Method<'a>:
     Get
-    Post(&str)
+    Post(&'a str)
     HeadMethod
 
 // One exchange on a fresh session. The caller closes it on either result.

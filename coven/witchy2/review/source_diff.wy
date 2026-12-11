@@ -25,8 +25,7 @@ impl LineSet:
     fn count(self: &LineSet) -> U64:
         return self.lines.len()
 
-    fn line(self: &LineSet, at: U64) -> Result<Span, U64>:
-        borrows Ok from self
+    fn line<'s>(self: &'s LineSet, at: U64) -> Result<Span<'s>, U64>:
         let range = self.lines.at(at)?
         return Ok(self.wire.span().part((*range).start, (*range).end))
 
