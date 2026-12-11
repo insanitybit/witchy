@@ -1,0 +1,3 @@
+move_copy: refused: use of moved or uninitialized value `x`
+match_copy: refused: use of moved or uninitialized value `p`
+match_copy_borrowed: refused: cannot move out of `p` because it is borrowed: `p.a` is borrowed (line 21) and the loan is held by `r`, which is used later

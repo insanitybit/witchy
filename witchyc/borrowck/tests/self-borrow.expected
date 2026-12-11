@@ -1,0 +1,1 @@
+self_loan: refused: cannot assign to `x` because the value assigned to it borrows it

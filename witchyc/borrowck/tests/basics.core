@@ -1,0 +1,139 @@
+; Loans end at their last use; accesses conflict with loans of later-used holders.
+(struct P2 (a int) (b int))
+
+(fn shared_then_write (params) (result int)
+  (locals (x int) (r (& a int)) (v int))
+  (body
+    (let x 1)
+    (let r (& x))
+    (let v (copy (* r)))
+    (let x 2)
+    (return (copy v))))
+
+(fn write_while_shared (params) (result int)
+  (locals (x int) (r (& a int)) (v int))
+  (body
+    (let x 1)
+    (let r (& x))
+    (let x 2)
+    (let v (copy (* r)))
+    (return (copy v))))
+
+(fn two_mut (params) (result int)
+  (locals (x int) (r (&mut a int)) (s (&mut b int)))
+  (body
+    (let x 1)
+    (let r (&mut x))
+    (let s (&mut x))
+    (<- (* r) 2)
+    (return 0)))
+
+(fn disjoint_fields (params) (result int)
+  (locals (p P2) (ra (&mut a int)) (rb (&mut b int)) (v int))
+  (body
+    (let p (con P2 1 2))
+    (let ra (&mut (. p a)))
+    (let rb (&mut (. p b)))
+    (<- (* ra) 3)
+    (<- (* rb) 4)
+    (let v (copy (. p a)))
+    (return (copy v))))
+
+(fn whole_and_field (params) (result int)
+  (locals (p P2) (ra (&mut a int)) (rp (& b P2)) (v int))
+  (body
+    (let p (con P2 1 2))
+    (let ra (&mut (. p a)))
+    (let rp (& p))
+    (<- (* ra) 3)
+    (let v (copy (. (* rp) b)))
+    (return (copy v))))
+
+; Strong update: reassigning a holder ends its old loans.
+(fn reassign_holder (params) (result int)
+  (locals (x int) (y int) (r (& a int)) (v int))
+  (body
+    (let x 1) (let y 2)
+    (let r (& x))
+    (let r (& y))
+    (let x 5)
+    (let v (copy (* r)))
+    (return (copy v))))
+
+(fn use_after_move (params) (result int)
+  (locals (x int) (r (&mut a int)) (s (&mut b int)))
+  (body
+    (let x 1)
+    (let r (&mut x))
+    (let s (move r))
+    (<- (* r) 2)
+    (return 0)))
+
+(fn write_through_shared (params) (result int)
+  (locals (x int) (r (& a int)))
+  (body
+    (let x 1)
+    (let r (& x))
+    (<- (* r) 2)
+    (return 0)))
+
+; Backward liveness through a loop: a loan taken late in an iteration and dead by its
+; end does not block the next iteration's start.
+(fn loop_late_loan (params) (result int)
+  (locals (x int) (i int) (r (&mut a int)))
+  (body
+    (let x 0)
+    (let i 3)
+    (loop
+      (let x 1)
+      (let r (&mut x))
+      (<- (* r) 2)
+      (if (copy i) (then (let i 0)) (else (break))))
+    (return (copy x))))
+
+; The loan in `r` is used at the top of each iteration, but `r` is reassigned after `x`
+; is written, so no loan is live at the write: accepted, as in Rust.
+(fn loop_reassigned_loan (params) (result int)
+  (locals (x int) (i int) (r (& a int)) (v int))
+  (body
+    (let x 0)
+    (let i 3)
+    (let r (& x))
+    (loop
+      (let v (copy (* r)))
+      (let x 1)
+      (let r (& x))
+      (if (copy i) (then (let i 0)) (else (break))))
+    (return 0)))
+
+; A branch that leaves the function does not keep the loan alive on the other path.
+(fn return_in_branch (lt a) (params (v (&mut a int)) (flag int)) (result (&mut a int))
+  (locals (r (&mut b int)))
+  (body
+    (let r (&mut (* v)))
+    (if (copy flag) (then (return (move r))))
+    (<- (* v) 3)
+    (return (move v))))
+
+; Possibly moved on one path: refused at the use.
+(fn maybe_moved (params (flag int)) (result int)
+  (locals (x int) (r (&mut a int)) (s (&mut b int)))
+  (body
+    (let x 1)
+    (let r (&mut x))
+    (if (copy flag) (then (let s (move r))))
+    (<- (* r) 2)
+    (return 0)))
+
+; Without the reassignment the loan crosses the back edge to the read at the top: refused.
+(fn loop_carried_loan (params) (result int)
+  (locals (x int) (i int) (r (& a int)) (v int))
+  (body
+    (let x 0)
+    (let i 3)
+    (let r (& x))
+    (loop
+      (let v (copy (* r)))
+      (let x 1)
+      (if (copy i) (then (let i 0)) (else (break))))
+    (return 0)))

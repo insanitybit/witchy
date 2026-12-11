@@ -1,0 +1,382 @@
+import Borrowck.Proof.Cells
+
+/-! Operands: the checker's view, and reading them in the semantics. -/
+set_option linter.unusedSimpArgs false
+set_option linter.unusedVariables false
+
+namespace Borrowck.Proof
+open Sem
+
+variable {env : Env} {fr : Frame}
+
+/-! Reading the checker back. -/
+
+theorem requireInit_ok {st : AState} {x : Nat} {u} (h : requireInit env st x = .ok u) :
+    (getH st x).init = .yes := by
+  unfold requireInit at h
+  split at h <;> simp_all
+
+theorem pinfo_ok {p : Place} {pi} (h : pinfo env p = .ok pi) :
+    placeInfo env.adts env.locals p = some pi := by
+  unfold pinfo at h
+  split at h <;> simp_all
+
+theorem checkAccess_ok {st live p ak u} (h : checkAccess env st live p ak = .ok u) :
+    accessOK env st live p ak = true := by
+  unfold checkAccess at h
+  split at h
+  · assumption
+  · dsimp only at h
+    split at h <;> simp at h
+
+theorem evalOperand_copy {st live p av st1}
+    (h : Borrowck.evalOperand env st live (.copy p) = .ok (av, st1)) :
+    (getH st p.root).init = .yes ∧ ∃ pi, placeInfo env.adts env.locals p = some pi ∧
+      pi.ty.isCopy env.adts = true ∧ accessOK env st live p .read = true ∧
+      av = { ty := pi.ty, env := (getH st p.root).slots } ∧ st1 = st := by
+  simp only [Borrowck.evalOperand, ex_bind_ok] at h
+  obtain ⟨u, hi, pi, hpi, h⟩ := h
+  split at h
+  · simp at h
+  · rename_i hc
+    simp only [ex_bind_ok, ex_pure_ok, Prod.mk.injEq] at h
+    obtain ⟨u', ha, rfl, rfl⟩ := h
+    exact ⟨requireInit_ok hi, pi, pinfo_ok hpi, by simpa using hc, checkAccess_ok ha, rfl, rfl⟩
+
+theorem evalOperand_move {st live x av st1}
+    (h : Borrowck.evalOperand env st live (.move x) = .ok (av, st1)) :
+    (getH st x).init = .yes ∧ accessOK env st live { root := x } .move = true ∧
+      av = { ty := (env.local x).ty, env := (getH st x).slots } ∧
+      st1 = setH st x { getH st x with init := .no } := by
+  simp only [Borrowck.evalOperand, ex_bind_ok, ex_pure_ok, Prod.mk.injEq] at h
+  obtain ⟨u, hi, u', ha, rfl, rfl⟩ := h
+  exact ⟨requireInit_ok hi, checkAccess_ok ha, rfl, rfl⟩
+
+theorem evalOperand_const {st live n av st1}
+    (h : Borrowck.evalOperand env st live (.const n) = .ok (av, st1)) :
+    av = { ty := tInt, env := [] } ∧ st1 = st := by
+  simp only [Borrowck.evalOperand, ex_pure_ok, Prod.mk.injEq] at h
+  exact ⟨h.1.symm, h.2.symm⟩
+
+/-! Abstract states. -/
+
+@[simp] theorem getH_setH_same {st : AState} {x : Nat} {h : Holder} (hx : x < st.length) :
+    getH (setH st x h) x = h := by
+  simp [getH, setH, List.getD_eq_getElem?_getD, hx]
+
+@[simp] theorem getH_setH_other {st : AState} {x y : Nat} {h : Holder} (hxy : y ≠ x) :
+    getH (setH st x h) y = getH st y := by
+  simp [getH, setH, List.getD_eq_getElem?_getD, List.getElem?_set, Ne.symm hxy]
+
+@[simp] theorem setH_length {st : AState} {x : Nat} {h : Holder} : (setH st x h).length = st.length := by
+  simp [setH]
+
+/-- Two states with the same loan sets everywhere. -/
+def SameSlots (st st' : AState) : Prop := ∀ x, (getH st' x).slots = (getH st x).slots
+
+theorem StWF.same {st st'} (hw : StWF env st) (hl : st'.length = st.length)
+    (hs : SameSlots st st') : StWF env st' where
+  len := hl.trans hw.len
+  slen := fun x hx => by rw [hs x]; exact hw.slen x hx
+
+theorem SameSlots.refl (st : AState) : SameSlots st st := fun _ => rfl
+
+theorem SameSlots.trans {a b c : AState} (h1 : SameSlots a b) (h2 : SameSlots b c) : SameSlots a c :=
+  fun x => (h2 x).trans (h1 x)
+
+theorem sameSlots_setInit {st : AState} {x : Nat} {i : Init} :
+    SameSlots st (setH st x { getH st x with init := i }) := by
+  intro y
+  by_cases hy : y = x
+  · subst hy
+    by_cases hx : y < st.length
+    · simp [hx]
+    · simp [getH, setH, List.getD_eq_getElem?_getD, hx]
+  · simp [hy]
+
+theorem Covd.same {st st' live n} (hs : SameSlots st st') (h : Covd st live n) : Covd st' live n := by
+  obtain ⟨y, hy, s, hsl, hn⟩ := h
+  exact ⟨y, hy, s, by rw [hs]; exact hsl, hn⟩
+
+theorem KeepFor.same {C C' : Nat → Prop} {lo lo'} (hk : KeepFor env fr C lo lo')
+    (hc : ∀ n, C' n → C n) : KeepFor env fr C' lo lo' := hk.weaken hc
+
+/-! Reading cells. -/
+
+theorem readCell_ok {m : Mem} {a : Addr} {v : Val} (h : cellAt m a = some v) (hv : v ≠ .uninit) :
+    readCell m a = .ok v := by
+  unfold readCell; rw [h]
+  cases v <;> first | rfl | exact absurd rfl hv
+
+theorem PtVal_ne_uninit {adts pt v} (h : PtVal adts pt v) : v ≠ .uninit := by
+  cases pt with
+  | base b => obtain ⟨n, rfl⟩ := h; simp
+  | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
+
+theorem ValOK_ne_uninit {lo S t v} (h : ValOK env fr lo S t v) : v ≠ .uninit := by
+  cases t with
+  | leaf l => obtain ⟨_, rfl, _⟩ := h; simp
+  | adt a as => obtain ⟨_, _, _, _, _, _, rfl, _⟩ := h; simp
+
+theorem ValOK_of_PtVal {lo S} {pt : Pointee} {v : Val} (hok : ptOK env.adts pt = true)
+    (h : PtVal env.adts pt v) : ValOK env fr lo S pt.toTy v := by
+  cases pt with
+  | base b => obtain ⟨n, rfl⟩ := h; exact ⟨.int n, rfl, n, rfl⟩
+  | adt a as =>
+    obtain ⟨tag, fs, d, vr, h1, h2, rfl, h4, h5⟩ := h
+    refine ⟨tag, fs, d, vr, h1, h2, rfl, h4, fun i hi1 hi2 => ?_⟩
+    simp only [ptOK, Bool.and_eq_true, List.isEmpty_iff, h1, List.all_eq_true] at hok
+    have hfi : vr.fields[i] = .base .int := by
+      have := hok.2 vr (List.mem_of_getElem? h2) _ (List.getElem_mem hi1)
+      simpa using this
+    rw [hfi]
+    exact h5 _ (List.getElem_mem hi2)
+
+/-- The local's cell. -/
+theorem local_alloc {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) :
+    ∃ v, m.allocs (fr.addr x none).aid = some { live := true, cells := [v] } := by
+  have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
+  rw [addr_aid hx']
+  exact hm.la_alloc x hx'
+
+theorem addr_aid_pf {x : Nat} {pf pf' : Option Nat} : (fr.addr x pf).aid = (fr.addr x pf').aid := rfl
+
+/-- After the owner overwrites a whole local, no active loan is on it. -/
+theorem no_active_after_overwrite {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) :
+    ∀ l r, (revoke m none (fr.addr x none) true).loans l = some r → r.active = true →
+      r.addr.aid ≠ (fr.addr x none).aid := by
+  intro l r h hact haid
+  have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
+  rw [revoke_loans] at h
+  cases h0 : m.loans l with
+  | none => simp [h0] at h
+  | some r0 =>
+    simp only [h0, Option.map_some, Option.some.injEq] at h
+    split at h
+    · subst h; simp at hact
+    · rename_i hrv
+      subst h
+      apply hrv
+      rw [addr_aid hx'] at haid
+      obtain ⟨pi, pt, v, hidx, -⟩ := hm.targets l r0 h0 hact x hx' haid
+      simp [revokes, hact, Addr.overlap, Frame.addr, ovlF, haid, hidx, addr_aid hx',
+        List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hx']
+
+/-- Replacing a local's whole cell keeps the memory facts when no active loan is on it. -/
+theorem MemOK.store_whole {m : Mem} (hm : MemOK env fr m) {x : Nat} (hx : x < env.N) {v : Val}
+    (hno : ∀ l r, m.loans l = some r → r.active = true → r.addr.aid ≠ (fr.addr x none).aid) :
+    MemOK env fr { m with allocs := upd m.allocs (fr.addr x none).aid (some { live := true, cells := [v] }) } where
+  la_len := hm.la_len
+  la_nodup := hm.la_nodup
+  la_alloc := by
+    intro y hy
+    by_cases hxy : fr.la[y] = (fr.addr x none).aid
+    · exact ⟨v, by simp [hxy]⟩
+    · simp only [upd_other _ _ hxy]; exact hm.la_alloc y hy
+  la_lt := hm.la_lt
+  allocs_fresh := by
+    intro aid ha
+    have hx' : x < fr.la.length := by rw [hm.la_len]; exact hx
+    have : aid ≠ (fr.addr x none).aid := by
+      rw [addr_aid hx']; have := hm.la_lt x hx'; simp at ha; omega
+    simp only [upd_other _ _ this]; exact hm.allocs_fresh aid ha
+  loans_fresh := hm.loans_fresh
+  loans_wf := hm.loans_wf
+  disj := hm.disj
+  targets := by
+    intro l r h hact z hz hza
+    have hne := hno l r h hact
+    rw [cellAt_other hne]
+    exact hm.targets l r h hact z hz hza
+
+end Borrowck.Proof
+
+namespace Borrowck.Proof
+open Sem
+
+variable {env : Env} {fr : Frame}
+
+theorem Inv.anti {L live st m} (hI : Inv env L st fr m) (hl : ∀ x ∈ live, x ∈ L) :
+    Inv env live st fr m where
+  mem := hI.mem
+  wf := hI.wf
+  held := fun x hx hxl hy => hI.held x hx (hl x hxl) hy
+
+theorem placeInfo_qf {adts locals} {p : Place} {pi} (h : placeInfo adts locals p = some pi)
+    (hd : p.deref = false) : p.qf = none := by
+  cases hq : p.qf with
+  | none => rfl
+  | some j =>
+    exfalso
+    simp only [placeInfo, hd, hq, Option.bind_eq_bind] at h
+    cases hl : locals[p.root]? with
+    | none => simp [hl] at h
+    | some loc =>
+      cases hpf : p.pf with
+      | none => simp [hl, hpf] at h
+      | some i =>
+        cases hf : loc.ty.field adts i <;> simp [hl, hpf, hf] at h
+
+theorem place_eq_local {p : Place} (hd : p.deref = false) (hq : p.qf = none) :
+    p = { root := p.root, pf := p.pf } := by
+  cases p; simp_all
+
+theorem placeInfo_deref {adts locals} {p : Place} {pi} (h : placeInfo adts locals p = some pi)
+    (hd : p.deref = true) :
+    ∃ loc k l pt, locals[p.root]? = some loc ∧
+      ((p.pf = none ∧ loc.ty = .leaf (.ref k l pt)) ∨
+       (∃ i, p.pf = some i ∧ loc.ty.field adts i = some (.ref k l pt))) ∧
+      pi.derefKind = some k ∧ pi.derefLt = l ∧
+      ((p.qf = none ∧ pi.ty = pt.toTy) ∨
+       (∃ j f, p.qf = some j ∧ pt.toTy.field adts j = some f ∧ pi.ty = .leaf f)) := by
+  simp only [placeInfo, hd, Option.bind_eq_bind, ite_true] at h
+  cases hl : locals[p.root]? with
+  | none => simp [hl] at h
+  | some loc =>
+    simp only [hl, Option.bind_some] at h
+    cases hpf : p.pf with
+    | none =>
+      simp only [hpf] at h
+      split at h
+      · rename_i k l pt hty
+        refine ⟨loc, k, l, pt, rfl, Or.inl ⟨rfl, hty⟩, ?_⟩
+        cases hq : p.qf with
+        | none =>
+          simp [hq] at h; subst h; exact ⟨rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
+        | some j =>
+          cases hf : pt.toTy.field adts j with
+          | none => simp [hq, hf] at h
+          | some f =>
+            simp [hq, hf] at h; subst h; exact ⟨rfl, rfl, Or.inr ⟨j, f, rfl, hf, rfl⟩⟩
+      · simp at h
+    | some i =>
+      simp only [hpf] at h
+      cases hf0 : loc.ty.field adts i with
+      | none => simp [hf0] at h
+      | some f0 =>
+        simp only [hf0, Option.map_some, Option.bind_some] at h
+        split at h
+        · rename_i k l pt hty
+          simp only [Ty.leaf.injEq] at hty
+          subst hty
+          refine ⟨loc, k, l, pt, rfl, Or.inr ⟨i, rfl, hf0⟩, ?_⟩
+          cases hq : p.qf with
+          | none =>
+            simp [hq] at h; subst h; exact ⟨rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
+          | some j =>
+            cases hf : pt.toTy.field adts j with
+            | none => simp [hq, hf] at h
+            | some f =>
+              simp [hq, hf] at h; subst h; exact ⟨rfl, rfl, Or.inr ⟨j, f, rfl, hf, rfl⟩⟩
+        · simp at h
+
+/-- The value at a place of a local holding a well-typed value. -/
+theorem place_value {m : Mem} {x : Nat} {pf : Option Nat} {pi : PlaceInfo} {lo S} {v : Val}
+    (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
+    (hv : ValOK env fr lo S (env.local x).ty v)
+    (hpi : placeInfo env.adts env.locals { root := x, pf } = some pi) :
+    ∃ w, cellAt m (fr.addr x pf) = some w ∧ ValOK env fr lo S pi.ty w := by
+  obtain ⟨loc, hloc, hcase⟩ := placeInfo_local hpi
+  rw [local_eq hloc] at hv
+  simp only [Frame.addr] at hal ⊢
+  rcases hcase with ⟨rfl, hty⟩ | ⟨i, f, rfl, hf, hty⟩
+  · rw [hty]; exact ⟨v, cellAt_one_none hal, hv⟩
+  · rw [hty]
+    cases hlt : loc.ty with
+    | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
+    | adt a args =>
+      rw [hlt] at hf hv
+      obtain ⟨d, vr, g, hd, hvr, hg, hfg⟩ := field_some hf
+      obtain ⟨tag, fs, d', vr', h1, h2, h3, h4, h5⟩ := hv
+      rw [hd] at h1; cases h1
+      rw [hvr] at h2
+      have htag : tag = 0 := by
+        cases tag with
+        | zero => rfl
+        | succ n => simp at h2
+      subst htag
+      simp at h2; subst h2
+      obtain ⟨hi, rfl⟩ := List.getElem?_eq_some_iff.mp hg
+      have hf' := h5 i hi (h4 ▸ hi)
+      rw [← hfg] at hf'
+      rw [h3] at hal
+      refine ⟨.lf fs[i], ?_, fs[i], rfl, hf'⟩
+      rw [cellAt_one_con hal]
+      simp [List.getElem?_eq_getElem (h4 ▸ hi : i < fs.length)]
+
+/-- The reference held at a place of a local. -/
+theorem holder_cell {m : Mem} {x : Nat} {pf : Option Nat} {k l pt} {lo S} {v : Val}
+    (hal : m.allocs (fr.addr x none).aid = some { live := true, cells := [v] })
+    (hv : ValOK env fr lo S (env.local x).ty v)
+    (hty : (pf = none ∧ (env.local x).ty = .leaf (.ref k l pt)) ∨
+      (∃ i, pf = some i ∧ (env.local x).ty.field env.adts i = some (.ref k l pt))) :
+    ∃ a l0, cellAt m (fr.addr x pf) = some (.lf (.ref a l0)) ∧
+      LVOK env fr lo S (.ref k l pt) (.ref a l0) := by
+  simp only [Frame.addr] at hal ⊢
+  rcases hty with ⟨rfl, hty⟩ | ⟨i, rfl, hf⟩
+  · rw [hty] at hv
+    obtain ⟨lv, rfl, hlv⟩ := hv
+    obtain ⟨a, l0, r, rfl, -⟩ := id hlv
+    exact ⟨a, l0, cellAt_one_none hal, hlv⟩
+  · cases hlt : (env.local x).ty with
+    | leaf t => rw [hlt] at hf; simp [Ty.field] at hf
+    | adt a args =>
+      rw [hlt] at hf hv
+      obtain ⟨d, vr, g, hd, hvr, hg, hfg⟩ := field_some hf
+      obtain ⟨tag, fs, d', vr', h1, h2, h3, h4, h5⟩ := hv
+      rw [hd] at h1; cases h1
+      rw [hvr] at h2
+      have htag : tag = 0 := by
+        cases tag with
+        | zero => rfl
+        | succ n => simp at h2
+      subst htag
+      simp at h2; subst h2
+      obtain ⟨hi, rfl⟩ := List.getElem?_eq_some_iff.mp hg
+      have hf' := h5 i hi (h4 ▸ hi)
+      rw [← hfg] at hf'
+      obtain ⟨a', l0, r, hfs, -⟩ := id hf'
+      rw [hfs] at hf'
+      rw [h3] at hal
+      refine ⟨a', l0, ?_, hf'⟩
+      rw [cellAt_one_con hal]
+      simp [List.getElem?_eq_getElem (h4 ▸ hi : i < fs.length), hfs]
+
+/-- The target of a held reference: an initialized cell of its pointee type. -/
+theorem ref_target {m : Mem} (hm : MemOK env fr m) {S k l pt a l0}
+    (h : LVOK env fr m.loans S (.ref k l pt) (.ref a l0)) :
+    ∃ r0 w z, m.loans l0 = some r0 ∧ r0.active = true ∧ r0.kind = k ∧ r0.addr = a ∧
+      r0.parent = none ∧ cellAt m a = some w ∧ PtVal env.adts pt w ∧ ptOK env.adts pt = true ∧
+      z < env.N ∧ a = fr.addr z a.fld ∧ isLive m a.aid = true ∧ a.idx = 0 ∧
+      ∃ pi, placeInfo env.adts env.locals { root := z, pf := a.fld } = some pi ∧
+        pi.ty.toPointee = some pt := by
+  obtain ⟨a', l', r0, he, h1, h2, h3, h4, h5, n, hn, si, pi, hsi, hk, hd, hroot, hpi, hpt, hok, haddr⟩ := h
+  simp only [LV.ref.injEq] at he
+  obtain ⟨rfl, rfl⟩ := he
+  have hz : si.place.root < fr.la.length := by rw [hm.la_len]; exact hroot
+  have hza : r0.addr.aid = fr.la[si.place.root] := by rw [h4, haddr, addr_aid hz]
+  obtain ⟨pi', pt', w, hidx, hpi', hpt', -, hw, hpw⟩ := hm.targets _ r0 h1 h2 _ hz hza
+  have hq := placeInfo_qf hpi hd
+  have hplace : ({ root := si.place.root, pf := r0.addr.fld } : Place) = si.place := by
+    rw [h4, haddr]; exact (place_eq_local hd hq).symm
+  rw [hplace, hpi] at hpi'
+  cases hpi'
+  rw [hpt] at hpt'; cases hpt'
+  refine ⟨r0, w, si.place.root, h1, h2, h3, h4, h5, h4 ▸ hw, hpw, hok, hroot, ?_, ?_, h4 ▸ hidx,
+    pi, by rw [← h4, hplace]; exact hpi, hpt⟩
+  · rw [haddr]; rfl
+  · obtain ⟨v, hv⟩ := hm.la_alloc _ hz
+    simp [isLive, haddr, addr_aid hz, hv]
+
+theorem cellAt_field_of_whole {m : Mem} {a : Addr} {t : Nat} {fs : List LV} {j : Nat}
+    (ha : a.fld = none) (h : cellAt m a = some (.con t fs)) :
+    cellAt m { a with fld := some j } = (fs[j]?).map Val.lf := by
+  simp only [cellAt, ha, Option.bind_eq_bind] at h ⊢
+  cases hal : m.allocs a.aid with
+  | none => simp [hal] at h
+  | some al =>
+    cases hc : al.cells[a.idx]? with
+    | none => simp [hal, hc] at h
+    | some c => simp [hal, hc] at h ⊢; subst h; rfl
+
+end Borrowck.Proof

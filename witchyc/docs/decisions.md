@@ -5261,3 +5261,21 @@ is checked first with an empty body and its call edges kept (bounds, `nosuspend`
 `wasm-caps`); a source a call does not make is bound for the loop; where the rewrite is
 refused the loop as written is checked and used. 400M items of `map` over a range: 641 ms
 to 122 ms (by hand 121). Compile time within noise. [wasm-iteration.md](wasm-iteration.md#map-and-filter).
+
+## The loan checker in Lean (2026-12-10)
+
+OWNERSHIP-DESIGN §9, P3 and P4: `witchyc/borrowck/` is a Lake project with the core
+language, an executable checker (`witchy-borrowck`), an operational semantics over heap
+cells with loans read the Tree Borrows way, and a soundness proof against it. The concrete
+form is s-expressions, because the model needs a parser that cannot be wrong, not a
+syntax. A token operation whose `requires` fails ends in `contract`, not a bad state: the
+compiler proves those clauses, so the checker is not asked to. Three rules changed while
+writing it, each refusing more. At a join, a live `&mut` holder's invariant slots must
+carry equal loan sets; a union let a write through the joined reference give one referent
+a borrow its own set did not record. A returned value's own locals count as live while it
+is moved, so a record holding a loan taken through its own reference cannot leave by
+return. And overwriting a whole local checks the loans on it, which the model's first
+version missed. The proof covers loops, branches, matches, records with several
+lifetimes, `&mut`, strong update and `end`. It does not yet cover calls, and so not token
+operations or lifetime instantiation, and it does not cover reborrows through a reference.
+Those are checked, and run in the corpus, but are not proven. Counterexamples and the proven fragment: [borrowck/README.md](../borrowck/README.md).

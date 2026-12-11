@@ -1,0 +1,14 @@
+; Overwriting a local with a value that borrows one of its fields ends that loan. Refused.
+(struct W2 (lt a) (f (& a int)) (g int))
+(fn self_loan (params) (result int)
+  (locals (y int) (x (W2 b)) (r (& c int)) (s (& d int)) (v int))
+  (body
+    (let y 0)
+    (let r (& y))
+    (let x (con W2 (copy r) 1))
+    (let r (& (. x g)))
+    (<- (. x f) (copy r))
+    (let x (con W2 (copy (. x f)) 5))
+    (let s (copy (. x f)))
+    (let v (copy (* s)))
+    (return (copy v))))

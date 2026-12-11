@@ -1,0 +1,11 @@
+name = "witchy_borrowck"
+version = "0.1.0"
+defaultTargets = ["witchy-borrowck", "Borrowck"]
+moreLeanArgs = ["-DwarningAsError=true"]
+
+[[lean_lib]]
+name = "Borrowck"
+
+[[lean_exe]]
+name = "witchy-borrowck"
+root = "Main"

@@ -1,0 +1,4 @@
+next_mut: accepted
+last: accepted
+last_keep_first: refused: cannot borrow `*cur` as mutable, or write it, because it is also borrowed as mutable: `*cur` is borrowed (line 34) and the loan is held by `first`, which is used later
+main: accepted

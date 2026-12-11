@@ -1,0 +1,343 @@
+import Borrowck.Proof.Sound
+
+/-! Every statement the checker accepts runs safely: induction on fuel. -/
+set_option linter.unusedSimpArgs false
+set_option linter.unusedVariables false
+
+namespace Borrowck.Proof
+open Sem
+
+variable {env : Env} {fr : Frame}
+
+def StmtSound (P : Program) (env : Env) (n : Nat) : Prop :=
+  ∀ (s : Stmt) st after brk cnt o fr m, Good env s → checkStmt env env.N s st after brk cnt = .ok o →
+    Inv env (liveBefore env.N s after brk cnt) st fr m →
+    Safe (exec P n fr m s) (SPost env o after brk cnt)
+
+/-- What a loop's run promises: a loop ends normally (at a `break`) or returns. -/
+def LPost (env : Env) (b : Option AState) (after : List Nat) (r : Frame × Mem × Outcome) : Prop :=
+  match r.2.2 with
+  | .normal => ∃ st, b = some st ∧ Inv env after st r.1 r.2.1
+  | .ret _ => True
+  | _ => False
+
+def LoopSound (P : Program) (env : Env) (n : Nat) : Prop :=
+  ∀ (body : Stmt) h after stK o' fr m, Good env body → checkStmt env env.N body stK h after h = .ok o' →
+    (∀ t, o'.fall = some t → Weaker env t stK) → (∀ t, o'.cont = some t → Weaker env t stK) →
+    (∀ y ∈ liveBefore env.N body h after h, y ∈ h) → Inv env h stK fr m →
+    Safe (exec P n fr m (.loop body)) (LPost env o'.brk after)
+
+theorem exec_zero (P : Program) (fr : Frame) (m : Mem) (s : Stmt) : exec P 0 fr m s = .outOfFuel := by
+  rw [exec]
+
+theorem loop_step {P : Program} {n : Nat} (hS : StmtSound P env n) (hL : LoopSound P env n) :
+    LoopSound P env (n + 1) := by
+  intro body h after stK o' fr m hg hc hfall hcont hlive hI
+  rw [exec]
+  refine Safe.bind (hS body stK h after h o' fr m hg hc (hI.anti hlive)) ?_
+  rintro ⟨fr1, m1, out⟩ hp
+  cases out <;> dsimp only
+  case
+normal =>
+    obtain ⟨t, ht, hIt⟩ := hp
+    exact hL body h after stK o' fr1 m1 hg hc hfall hcont hlive (hIt.weaker (hfall t ht) hI.wf)
+  case cont =>
+    obtain ⟨t, ht, hIt⟩ := hp
+    exact hL body h after stK o' fr1 m1 hg hc hfall hcont hlive (hIt.weaker (hcont t ht) hI.wf)
+  case brk =>
+    obtain ⟨t, ht, hIt⟩ := hp
+    exact ⟨t, ht, hIt⟩
+  case ret v => trivial
+
+theorem loop_zero {P : Program} : LoopSound P env 0 := by
+  intro body h after stK o' fr m hg hc hfall hcont hlive hI
+  rw [exec_zero]; exact Safe.outOfFuel
+
+/-- A value of a number type is a number. -/
+theorem ValOK_int {lo S} {t : Ty} {v : Val} (ht : t.erase = tInt) (hv : ValOK env fr lo S t v) :
+    ∃ k, v = .lf (.int k) := by
+  cases t with
+  | adt a as => simp [Ty.erase, tInt] at ht
+  | leaf l =>
+    cases l with
+    | base b =>
+      obtain ⟨lv, rfl, k, rfl⟩ := hv
+      exact ⟨k, rfl⟩
+    | ref k l p => simp [Ty.erase, Leaf.erase, tInt] at ht
+
+
+section Cases
+variable {P : Program} {n : Nat} {st : AState} {after brk cnt : List Nat} {o : Out} {m : Mem}
+
+theorem sound_seq (hS : StmtSound P env n) {a b : Stmt} (hg : Good env (.seq a b))
+    (hc : checkStmt env env.N (.seq a b) st after brk cnt = .ok o)
+    (hI : Inv env (liveBefore env.N (.seq a b) after brk cnt) st fr m) :
+    Safe (exec P (n + 1) fr m (.seq a b)) (SPost env o after brk cnt) := by
+  obtain ⟨hs, hsites⟩ := hg
+  simp only [stmtOK, Bool.and_eq_true] at hs
+  have ga : Good env a := ⟨hs.1, fun p hp => hsites p (by simp [collectSites, hp])⟩
+  have gb : Good env b := ⟨hs.2, fun p hp => hsites p (by simp [collectSites, hp])⟩
+  rw [checkStmt] at hc
+  exsimp at hc
+  obtain ⟨oa, ha, hc⟩ := hc
+  rw [liveBefore] at hI
+  have wa := checkStmt_wf a hs.1 hI.wf ha
+  have hle : OptLE env oa.brk o.brk ∧ OptLE env oa.cont o.cont := by
+    cases hf : oa.fall with
+    | none =>
+      rw [hf] at hc; simp only [ex_pure_ok] at hc; subst hc
+      exact ⟨OptLE.refl wa.2.1, OptLE.refl wa.2.2⟩
+    | some st1 =>
+      rw [hf] at hc; exsimp at hc
+      obtain ⟨ob, hb, bk, hbk, ct, hct, rfl⟩ := hc
+      have wb := checkStmt_wf b hs.2 (wa.1 st1 hf) hb
+      exact ⟨(joinOpt_le hbk wa.2.1 wb.2.1).1, (joinOpt_le hct wa.2.2 wb.2.2).1⟩
+  rw [exec]
+  refine Safe.bind (hS a st _ brk cnt oa fr m ga ha hI) ?_
+  rintro ⟨fr1, m1, out⟩ hp
+  cases out <;> dsimp only
+  case normal =>
+    obtain ⟨st1, hst1, hI1⟩ := hp
+    rw [hst1] at hc; exsimp at hc
+    obtain ⟨ob, hb, bk, hbk, ct, hct, rfl⟩ := hc
+    have wb := checkStmt_wf b hs.2 (wa.1 st1 hst1) hb
+    refine Safe.mono (hS b st1 after brk cnt ob fr1 m1 gb hb hI1) (fun r hr => SPost.le ?_ hr)
+    exact ⟨OptLE.refl wb.1, (joinOpt_le hbk wa.2.1 wb.2.1).2, (joinOpt_le hct wa.2.2 wb.2.2).2⟩
+  case brk =>
+    obtain ⟨t, ht, hIt⟩ := hp
+    obtain ⟨t', ht', hw, hwf⟩ := hle.1 t ht
+    exact ⟨t', ht', hIt.weaker hw hwf⟩
+  case cont =>
+    obtain ⟨t, ht, hIt⟩ := hp
+    obtain ⟨t', ht', hw, hwf⟩ := hle.2 t ht
+    exact ⟨t', ht', hIt.weaker hw hwf⟩
+  case ret v => trivial
+
+theorem sound_ite (hS : StmtSound P env n) {c : Operand} {a b : Stmt} (hg : Good env (.ite c a b))
+    (hc : checkStmt env env.N (.ite c a b) st after brk cnt = .ok o)
+    (hI : Inv env (liveBefore env.N (.ite c a b) after brk cnt) st fr m) :
+    Safe (exec P (n + 1) fr m (.ite c a b)) (SPost env o after brk cnt) := by
+  obtain ⟨hs, hsites⟩ := hg
+  simp only [stmtOK, Bool.and_eq_true] at hs
+  have ga : Good env a := ⟨hs.1.2, fun p hp => hsites p (by simp [collectSites, hp])⟩
+  have gb : Good env b := ⟨hs.2, fun p hp => hsites p (by simp [collectSites, hp])⟩
+  rw [checkStmt] at hc
+  exsimp at hc
+  obtain ⟨⟨av, st1⟩, he, hint, oa, ha, ob, hb, f, hf, bk, hbk, ct, hct, rfl⟩ := hc
+  rw [liveBefore] at hI
+  simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hint
+  rw [exec]
+  refine Safe.bind (evalOperand_sound hI (fun y hy => hy) (fun y hy => by simp [hy]) hs.1.1 he) ?_
+  rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -⟩
+  obtain ⟨k, rfl⟩ := ValOK_int hint hv
+  have wa := checkStmt_wf a hs.1.2 hI1.wf ha
+  have wb := checkStmt_wf b hs.2 hI1.wf hb
+  obtain ⟨le1, le2⟩ := join_le wa wb hf hbk hct
+  simp only [asInt, res_bind_ok]
+  split
+  · exact Safe.mono (hS a st1 after brk cnt oa fr m1 ga ha (hI1.anti fun y hy => by simp [hy]))
+      (fun r hr => SPost.le le1 hr)
+  · exact Safe.mono (hS b st1 after brk cnt ob fr m1 gb hb (hI1.anti fun y hy => by simp [hy]))
+      (fun r hr => SPost.le le2 hr)
+
+
+theorem sound_loop (hL : LoopSound P env (n + 1)) {body : Stmt} (hg : Good env (.loop body))
+    (hc : checkStmt env env.N (.loop body) st after brk cnt = .ok o)
+    (hI : Inv env (liveBefore env.N (.loop body) after brk cnt) st fr m) :
+    Safe (exec P (n + 1) fr m (.loop body)) (SPost env o after brk cnt) := by
+  obtain ⟨hs, hsites⟩ := hg
+  simp only [stmtOK] at hs
+  have gb : Good env body := ⟨hs, fun p hp => hsites p (by simpa [collectSites] using hp)⟩
+  rw [checkStmt] at hc
+  exsimp at hc
+  obtain ⟨hsub, hc⟩ := hc
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at hsub
+  have hh : liveBefore env.N (.loop body) after brk cnt = liveBefore env.N (.loop body) after [] [] := by
+    simp only [liveBefore]
+  rw [hh] at hI
+  obtain ⟨stK, o', hw, hwfK, hb, hf, hcn, rfl⟩ := checkLoop_cert rfl hs 8 hI.wf hc
+  refine Safe.mono (hL body _ after stK o' fr m gb hb hf hcn (lsub_iff.mp (by simpa using hsub))
+    (hI.weaker hw hwfK)) ?_
+  rintro ⟨fr1, m1, out⟩ hp
+  cases out with
+  | normal => exact hp
+  | brk => exact hp.elim
+  | cont => exact hp.elim
+  | ret v => trivial
+
+theorem sound_mtch (henv : EnvOK env) (hS : StmtSound P env n) {x : Nat} {arms : Arms}
+    (hg : Good env (.mtch x arms))
+    (hc : checkStmt env env.N (.mtch x arms) st after brk cnt = .ok o)
+    (hI : Inv env (liveBefore env.N (.mtch x arms) after brk cnt) st fr m) :
+    Safe (exec P (n + 1) fr m (.mtch x arms)) (SPost env o after brk cnt) := by
+  obtain ⟨hs, hsites⟩ := hg
+  simp only [stmtOK, Bool.and_eq_true, decide_eq_true_eq] at hs
+  have ga : GoodA env arms := ⟨hs.2, fun p hp => hsites p (by simpa [collectSites] using hp)⟩
+  rw [checkStmt] at hc
+  simp only [bind, Except.bind] at hc
+  split at hc
+  · simp at hc
+  rename_i u hreq
+  split at hc
+  · rename_i a args hty
+    split at hc
+    · rename_i d hd
+      split at hc
+      · simp [throw, throwThe, MonadExceptOf.throw] at hc
+      rename_i hlen
+      split at hc
+      · simp at hc
+      rename_i u' hacc
+      rw [liveBefore] at hI
+      have heval : Borrowck.evalOperand env st (lunion (liveArms env.N arms after brk cnt) [x]) (.move x) =
+          .ok ({ ty := (env.local x).ty, env := (getH st x).slots },
+            setH st x { getH st x with init := .no }) := by
+        simp only [Borrowck.evalOperand, bind, Except.bind, hreq, hacc]; rfl
+      rw [exec]
+      refine Safe.bind (evalOperand_sound hI (fun y hy => by rw [mem_lunion] at hy ⊢; exact hy.symm) (by simp [Operand.uses])
+        (by simpa [opOK] using hs.1) heval) ?_
+      rintro ⟨m1, v⟩ ⟨hI1, hv, -, -, -⟩
+      simp only at hv hI1
+      rw [hty] at hv
+      obtain ⟨tag, fs, d', vr, hd', hvr, rfl, hlenfs, hfs⟩ := hv
+      rw [hd] at hd'; cases hd'
+      dsimp only
+      cases hget : arms.get tag with
+      | none => exact Safe.stuck
+      | some arm =>
+      obtain ⟨bs, body⟩ := arm
+      dsimp only
+      obtain ⟨gbody, hbs⟩ := ga.get hget
+      obtain ⟨vr', st2, o1, hvr', hbl, hbf, hbody, hle⟩ :=
+        checkArms_get rfl arms ga.1 hI1.wf hc hget
+      rw [Nat.zero_add, hvr] at hvr'; cases hvr'
+      have hbl' : bs.length = fs.length := by rw [hbl, hlenfs]
+      simp only [hbl', bne_self_eq_false, Bool.false_eq_true, ite_false]
+      rw [List.range_eq_range'] at hbf
+      refine Safe.bind (bindAll_sound henv bs 0 fs (hI1.anti ?_) hbs hbf (by omega) ?_) ?_
+      · intro y hy
+        simp only [List.mem_filter, Bool.not_eq_eq_eq_not, Bool.not_true, List.contains_eq_any_beq,
+          List.any_eq_false, beq_iff_eq] at hy
+        have := liveArms_get hget y hy.1 (fun h => hy.2 y h rfl)
+        simp [this]
+      · intro i hi
+        refine ⟨vr.fields[i], by simp [List.getElem?_eq_getElem (by omega : i < vr.fields.length)], ?_⟩
+        have := hfs i (by omega) hi
+        simpa using this
+      · intro m2 hI2
+        exact Safe.mono (hS body st2 after brk cnt o1 fr m2 gbody hbody hI2) (fun r hr => SPost.le hle hr)
+    · simp [throw, throwThe, MonadExceptOf.throw] at hc
+  · simp [throw, throwThe, MonadExceptOf.throw] at hc
+
+theorem sound_assign (henv : EnvOK env) {x : Nat} {rv : Rv} (hg : Good env (.assign x rv))
+    (hc : checkStmt env env.N (.assign x rv) st after brk cnt = .ok o)
+    (hI : Inv env (liveBefore env.N (.assign x rv) after brk cnt) st fr m) :
+    Safe (exec P (n + 1) fr m (.assign x rv)) (SPost env o after brk cnt) := by
+  obtain ⟨hs, hsites⟩ := hg
+  simp only [stmtOK, Bool.and_eq_true, decide_eq_true_eq] at hs
+  rw [checkStmt] at hc
+  exsimp at hc
+  obtain ⟨st', hca, rfl⟩ := hc
+  rw [liveBefore] at hI
+  have hpost : ∀ r : Frame × Mem × Outcome, (r.1 = fr ∧ r.2.2 = .normal ∧ Inv env after st' fr r.2.1) →
+      SPost env { fall := some st' } after brk cnt r := by
+    rintro ⟨fr', m', out⟩ ⟨h1, h2, h3⟩
+    simp only at h1 h2 h3; subst h1 h2
+    exact ⟨st', rfl, h3⟩
+  cases rv with
+  | use o' =>
+    simp only [Rv.uses] at hI
+    exact Safe.mono (assign_use_sound henv hI hs.1 (by simpa [rvOK] using hs.2) hca) hpost
+  | borrow site k p =>
+    simp only [Rv.uses] at hI
+    simp only [rvOK, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hs
+    have hsite : env.site site = some { place := p, kind := k } :=
+      hsites (site, { place := p, kind := k }) (by simp [collectSites])
+    exact Safe.mono (assign_borrow_sound henv hsite hI hs.1 hs.2.1 hs.2.2 hca) hpost
+  | con tag os =>
+    simp only [Rv.uses] at hI
+    simp only [rvOK, List.all_eq_true] at hs
+    exact Safe.mono (assign_con_sound henv hI hs.1 hs.2 hca) hpost
+  | call f os => simp [rvOK] at hs
+
+theorem sound_write (henv : EnvOK env) {p : Place} {o' : Operand} (hg : Good env (.write p o'))
+    (hc : checkStmt env env.N (.write p o') st after brk cnt = .ok o)
+    (hI : Inv env (liveBefore env.N (.write p o') after brk cnt) st fr m) :
+    Safe (exec P (n + 1) fr m (.write p o')) (SPost env o after brk cnt) := by
+  obtain ⟨hs, hsites⟩ := hg
+  simp only [stmtOK, Bool.and_eq_true, decide_eq_true_eq] at hs
+  rw [checkStmt] at hc
+  exsimp at hc
+  obtain ⟨st', hcw, rfl⟩ := hc
+  rw [liveBefore] at hI
+  have hpost : ∀ r : Frame × Mem × Outcome, (r.2.2 = .normal ∧ Inv env after st' r.1 r.2.1) →
+      SPost env { fall := some st' } after brk cnt r := by
+    rintro ⟨fr', m', out⟩ ⟨h2, h3⟩
+    simp only at h2 h3; subst h2
+    exact ⟨st', rfl, h3⟩
+  cases hd : p.deref with
+  | true => exact Safe.mono (write_deref_sound hI hs.1 hs.2 hd hcw) hpost
+  | false => exact Safe.mono (write_field_sound henv hI hs.1 hs.2 hd hcw) hpost
+
+theorem sound_kill {x : Nat} (hg : Good env (.kill x))
+    (hc : checkStmt env env.N (.kill x) st after brk cnt = .ok o)
+    (hI : Inv env (liveBefore env.N (.kill x) after brk cnt) st fr m) :
+    Safe (exec P (n + 1) fr m (.kill x)) (SPost env o after brk cnt) := by
+  obtain ⟨hs, hsites⟩ := hg
+  simp only [stmtOK, decide_eq_true_eq] at hs
+  rw [checkStmt] at hc
+  exsimp at hc
+  obtain ⟨hk, -, rfl⟩ := hc
+  simp only [Bool.not_eq_true', Bool.not_eq_false] at hk
+  rw [liveBefore] at hI
+  rw [exec_kill]
+  exact ⟨_, rfl, kill_sound hI hs (by simpa using hk)⟩
+
+theorem sound_ret {o' : Operand} (hg : Good env (.ret o'))
+    (hc : checkStmt env env.N (.ret o') st after brk cnt = .ok o)
+    (hI : Inv env (liveBefore env.N (.ret o') after brk cnt) st fr m) :
+    Safe (exec P (n + 1) fr m (.ret o')) (SPost env o after brk cnt) := by
+  obtain ⟨hs, hsites⟩ := hg
+  simp only [stmtOK] at hs
+  rw [checkStmt] at hc
+  exsimp at hc
+  obtain ⟨u, hret, rfl⟩ := hc
+  simp only [checkReturn] at hret
+  exsimp at hret
+  obtain ⟨⟨av, st1⟩, he, -⟩ := hret
+  rw [liveBefore] at hI
+  rw [exec]
+  exact Safe.bind (evalOperand_sound hI (fun y hy => hy) (fun y hy => hy) hs he) (fun _ _ => trivial)
+
+end Cases
+
+theorem sound_all {P : Program} (henv : EnvOK env) : ∀ n, StmtSound P env n ∧ LoopSound P env n
+  | 0 => ⟨fun s st after brk cnt o fr m _ _ _ => by rw [exec_zero]; exact Safe.outOfFuel, loop_zero⟩
+  | n + 1 => by
+    obtain ⟨hS, hL⟩ := sound_all henv n
+    have hL1 := loop_step hS hL
+    refine ⟨?_, hL1⟩
+    intro s st after brk cnt o fr m hg hc hI
+    cases s with
+    | skip =>
+      rw [checkStmt] at hc; simp only [ex_pure_ok] at hc; subst hc
+      rw [exec]; rw [liveBefore] at hI
+      exact ⟨st, rfl, hI⟩
+    | seq a b => exact sound_seq hS hg hc hI
+    | assign x rv => exact sound_assign henv hg hc hI
+    | write p o' => exact sound_write henv hg hc hI
+    | ite c a b => exact sound_ite hS hg hc hI
+    | mtch x arms => exact sound_mtch henv hS hg hc hI
+    | loop body => exact sound_loop hL1 hg hc hI
+    | brk =>
+      rw [checkStmt] at hc; simp only [ex_pure_ok] at hc; subst hc
+      rw [exec]; rw [liveBefore] at hI
+      exact ⟨st, rfl, hI⟩
+    | cont =>
+      rw [checkStmt] at hc; simp only [ex_pure_ok] at hc; subst hc
+      rw [exec]; rw [liveBefore] at hI
+      exact ⟨st, rfl, hI⟩
+    | ret o' => exact sound_ret hg hc hI
+    | kill x => exact sound_kill hg hc hI
+
+end Borrowck.Proof
