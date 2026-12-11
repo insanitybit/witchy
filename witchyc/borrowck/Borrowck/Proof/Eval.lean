@@ -18,11 +18,12 @@ structure Unpinned (env : Env) (stk : List SFrame) (fr : Frame) (live : List Nat
   self : ∀ p ∈ mutLoans m vs, NoEdge m (· ∈ vs.flatMap Val.loans) p
   held : ∀ p ∈ mutLoans m vs, NoEdge m (HeldIn env live st fr m) p
   outer : OuterFree stk m (· ∈ mutLoans m vs)
+  heap : ∀ p ∈ mutLoans m vs, ¬ HeapKid m p
 
 theorem Unpinned.nil {stk live st m} {vs : List Val} (h : mutLoans m vs = []) :
     Unpinned env stk fr live st m vs :=
   ⟨by rw [h]; exact List.nodup_nil, by simp [h], by simp [h], by simp [h],
-    fun _ _ _ hp => by simp [h] at hp⟩
+    fun _ _ _ hp => by simp [h] at hp, by simp [h]⟩
 
 theorem chainOf_deact {m m' : Mem} (hd : Deact m.loans m'.loans) : chainOf m' = chainOf m := by
   funext l
@@ -398,7 +399,7 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         fun _ => KeepFor.setCell hs (by simp [Val.loans])
       have hz := Frozen.setCell hI.las (local_mem hm hx none) hs
       have hrefs : RefInv m2 :=
-        hI1.refs.setCell hs (by simp [Val.loans]) (by simp [Val.loans]) (by simp [Val.loans])
+        hI1.refs.setCell hs (by simp [Val.loans]) (by simp [Val.loans]) (by simp [Val.loans]) (by simp [Val.loans])
       have hlo2 : m2.loans = (revoke m none (fr.addr x none) true).loans := by
         obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h]
       have hmem : ∀ p, p ∈ mutLoans m2 [v0] → p ∈ v0.loans ∧ MutL m p := by
@@ -465,7 +466,8 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
         exact noEdge_of_pins (fun l' hl' => ⟨W, hl' ▸ hc, fun L rp rd hL => no_local_pin hm hW hx hacc pf L rp rd hL⟩)
           hra hpm
       have hunp : Unpinned env stk fr live (setH st x { getH st x with init := .no }) m2 [v0] := by
-        refine ⟨?_, ?_, fun p hp => hedge p hp _ ?_, fun p hp => hedge p hp _ ?_, fun F hF p hp => hedge p hp _ ?_⟩
+        refine ⟨?_, ?_, fun p hp => hedge p hp _ ?_, fun p hp => hedge p hp _ ?_, fun F hF p hp => hedge p hp _ ?_,
+          fun p hp hk => ?_⟩
         · have := local_mut_nodup hI.refs hal
           simp only [mutLoans, List.flatMap_cons, List.flatMap_nil, List.append_nil]
           have he : ∀ q, isMutB m2 q = isMutB m q := by
@@ -513,6 +515,9 @@ theorem evalOperand_sound {stk L st live o av st1 m} (hI : Inv env ext stk L st 
           obtain ⟨lt, hc⟩ := hwok.chain hlw
           exact ⟨F.env, F.fr, F.ext, _, hc, fun pf L rp rd _ hpw =>
             hxK (by rw [addr_aid_pf (pf' := pf)]; exact stack_pin hI.sground hmF F hF L rp rd _ hpw)⟩
+        · obtain ⟨hpl, hpm⟩ := hmem p hp
+          obtain ⟨pf, hra⟩ := refAt_local hal hpl
+          exact hI.refs.heap _ p hra hpm (hk.deact (by rw [hlo2]; exact deact_revoke _ _ _ _))
       have hvok2 : ValOK env fr ext m2 (getH st x).set (env.local x).ty v0 :=
         ValOK_keep hm.loans (hk.trans hm.loans (hk2 _)) (sitesIn_holder hxl) hvok
           (TokKeep.of_eq (by obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h]; rfl))

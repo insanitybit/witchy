@@ -41,14 +41,15 @@ theorem killTok_some {m : Mem} {t i : Nat} {r' : TokR} (h : (Sem.killTok m t).to
 theorem killTok_other {m : Mem} {t i : Nat} (h : i ≠ t) : (Sem.killTok m t).toks i = m.toks i := by
   rw [killTok_toks]; simp [h]
 
-theorem TokBase.killTok {K : List Nat} {m : Mem} (h : TokBase K m) (t : Nat) : TokBase K (Sem.killTok m t) where
+theorem TokBase.killTok {K : List Nat} {m : Mem} (h : TokBase K m) (t : Nat) (ht : ¬ InCells K m t) :
+    TokBase K (Sem.killTok m t) where
   homes := by
     intro aid hK al hal w hw
     obtain ⟨hnd, hall⟩ := h.homes aid hK al hal w hw
     refine ⟨hnd, fun i hi => ?_⟩
     obtain ⟨r, hr, hh⟩ := hall i hi
     by_cases hit : i = t
-    · subst hit; exact ⟨{ r with alive := false }, by rw [killTok_toks]; simp [hr], hh⟩
+    · subst hit; exact absurd ⟨aid, hK, al, hal, w, hw, hi⟩ ht
     · exact ⟨r, by rw [killTok_other hit]; exact hr, hh⟩
   fresh := by
     intro i hi; rw [killTok_toks]; simp [h.fresh i hi]
@@ -429,6 +430,8 @@ theorem RefInv.tokStep {K : List Nat} {m m' : Mem} (hr : RefInv m) (h : TokStep 
   ex := fun pos l hp => by rw [h.loans]; exact hr.ex pos l (h.refs pos l hp)
   uniq := fun pos pos' l h1 h2 hm => hr.uniq pos pos' l (h.refs pos l h1) (h.refs pos' l h2)
     (by unfold MutL at hm ⊢; rw [h.loans] at hm; exact hm)
+  heap := fun pos p hp hm hk => hr.heap pos p (h.refs pos p hp)
+    (by unfold MutL at hm ⊢; rw [h.loans] at hm; exact hm) (hk.congr h.loans)
 
 theorem InCells_of_cellAt {K : List Nat} {m : Mem} {b : Addr} {t : Nat} (hK : b.aid ∈ K)
     (hc : cellAt m b = some (.lf (.tok t))) : InCells K m t := by
@@ -809,7 +812,7 @@ theorem step_free (hargs : All2 (ArgOK m.toks) (builtinSig .free).params vs) :
   simp only [builtinStep, asTok, getTok_ok hr ha hk, res_bind_ok, h.live t r hr ha hw]
   have hK := (h.aid t r hr ha).2
   exact ⟨(TokStep.killTok (hfl.2 t (by simp [Val.toks]))).trans (TokStep.freeAlloc hK),
-    ⟨(h.killTok t).freeAlloc hK (h.killTok_whole hr ha hw),
+    ⟨(h.killTok t (hfl.2 t (by simp [Val.toks]))).freeAlloc hK (h.killTok_whole hr ha hw),
       h.ivl.killWhole hr (h.noPart_owner ⟨hr, ha⟩ hk),
       (h.heap.toks_eq (m' := Sem.killTok m t) rfl).freeAlloc r.aid⟩, Flight.nil, ResOK.int 0⟩
 
@@ -819,7 +822,7 @@ theorem step_intoParts (hargs : All2 (ArgOK m.toks) (builtinSig .intoParts).para
   have hw : Whole r.kind := by rw [hk]; exact whole_owner
   simp only [builtinStep, asTok, getTok_ok hr ha hk, res_bind_ok]
   obtain ⟨hA, hK⟩ := h.aid t r hr ha
-  have h1 := h.killTok t
+  have h1 := h.killTok t (hfl.2 t (by simp [Val.toks]))
   have h2 := h1.newTok (k := .atok) (lo := 0) (hi := r.hi) hA hK fun _ => ⟨h.live t r hr ha hw, h.killTok_whole hr ha hw⟩
   have h3 := h2.newPart not_whole_range' hA hK 0 r.hi
   have hs := (TokStep.killTok (hfl.2 t (by simp [Val.toks]))).trans
@@ -854,7 +857,7 @@ theorem step_fromParts (hargs : All2 (ArgOK m.toks) (builtinSig .fromParts).para
     have hwh : Whole rw.kind := by rw [hw3]; exact whole_atok
     obtain ⟨hA, hK⟩ := h.aid tw rw hw1 hw2
     have hv1 := h.ivl_whole_range hw1 hw2 hw3 hp1 hp2 hp3 hpa hplo hphi
-    have h1 := (h.killTok tw).killTok tp
+    have h1 := (h.killTok tw (hfl.2 tw (by simp [Val.toks]))).killTok tp (hfl.2 tp (by simp [Val.toks]))
     have hnw : NoWhole (Sem.killTok (Sem.killTok m tw) tp) rw.aid :=
       (show NoWhole _ rw.aid from h.killTok_whole hw1 hw2 hwh).killTok tp
     have h2 := h1.newTok (k := .owner) (lo := 0) (hi := rw.hi) hA hK fun _ => ⟨h.live tw rw hw1 hw2 hwh, hnw⟩
@@ -878,7 +881,7 @@ theorem step_release (hargs : All2 (ArgOK m.toks) (builtinSig .release).params v
     obtain ⟨hA, hK⟩ := h.aid tw rw hw1 hw2
     have hv1 := h.ivl_whole_range hw1 hw2 hw3 hp1 hp2 hp3 hpa hplo hphi
     simp only [h.live tw rw hw1 hw2 hwh, Bool.not_true, Bool.false_eq_true, ite_false]
-    have h1 := (h.killTok tw).killTok tp
+    have h1 := (h.killTok tw (hfl.2 tw (by simp [Val.toks]))).killTok tp (hfl.2 tp (by simp [Val.toks]))
     have hnw : NoWhole (Sem.killTok (Sem.killTok m tw) tp) rw.aid :=
       (show NoWhole _ rw.aid from h.killTok_whole hw1 hw2 hwh).killTok tp
     have hs := ((TokStep.killTok (hfl.2 tw (by simp [Val.toks]))).trans
@@ -901,7 +904,7 @@ theorem step_split (hargs : All2 (ArgOK m.toks) (builtinSig .split).params vs) :
     obtain ⟨hA, hK⟩ := h.aid tp rp hp1 hp2
     have hpw : ¬ Whole rp.kind := by rw [hp3]; exact not_whole_range'
     have hkp : ∀ r, m.toks tp = some r → ¬ Whole r.kind := fun r e => by rw [hp1] at e; cases e; exact hpw
-    have h1 := h.killTok tp
+    have h1 := h.killTok tp (hfl.2 tp (by simp [Val.toks]))
     have h2 := h1.newPart not_whole_range' hA hK rp.lo (rp.lo + n.toNat)
     have h3 := h2.newPart not_whole_range' hA hK (rp.lo + n.toNat) rp.hi
     have hr : Room (Sem.killTok m tp).toks rp.aid rp.lo rp.hi :=
@@ -944,9 +947,9 @@ theorem step_join (hargs : All2 (ArgOK m.toks) (builtinSig .join).params vs) :
     have hla := h.ivl.le ta ra ⟨ha1, ha2⟩ haw
     have hlc := h.ivl.le tc rc ⟨hc1, hc2⟩ hcw
     rw [← hac, ← hadj] at hrc
-    have hv := ((h.ivl.killPart hka).killPart hkc').newPart' ((h.killTok ta).killTok tc) not_whole_range'
+    have hv := ((h.ivl.killPart hka).killPart hkc').newPart' ((h.killTok ta (hfl.2 ta (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))) not_whole_range'
       (k := .range) (by omega) (hra.join hrc hla (by omega))
-    have h1 := (h.killTok ta).killTok tc
+    have h1 := (h.killTok ta (hfl.2 ta (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))
     have hs := ((TokStep.killTok (hfl.2 ta (by simp [Val.toks]))).trans
       (TokStep.killTok (m := Sem.killTok m ta) (hfl.2 tc (by simp [Val.toks])))).trans
       (TokStep.newTok h1 .range ra.aid ra.lo rc.hi)
@@ -967,7 +970,7 @@ theorem step_cell (hargs : All2 (ArgOK m.toks) (builtinSig .cell).params vs) :
     have hkp : ∀ r, m.toks tp = some r → ¬ Whole r.kind := fun r e => by rw [hp1] at e; cases e; exact hpw
     have hr : Room (Sem.killTok m tp).toks rp.aid rp.lo rp.hi :=
       h.room ⟨hp1, hp2⟩ hpw (fun i r hl => live_killTok hl) fun w rw hl hk => live_killTok_atok hl hk hkp
-    have h1 := h.killTok tp
+    have h1 := h.killTok tp (hfl.2 tp (by simp [Val.toks]))
     have h2 := h1.newPart not_whole_range' hA hK rp.lo (rp.lo + n.toNat)
     have h3 := h2.newPart hpt hA hK (rp.lo + n.toNat) (rp.lo + n.toNat + 1)
     have h4 := h3.newPart not_whole_range' hA hK (rp.lo + n.toNat + 1) rp.hi
@@ -1028,9 +1031,9 @@ theorem step_unsplit (hargs : All2 (ArgOK m.toks) (builtinSig .unsplit).params v
     rw [← hlc, ← hadj1] at hrc
     rw [← hch, ← hlc, ← hadj2] at hrh
     have hv := (((h.ivl.killPart hkl).killPart hkc).killPart hkh).newPart'
-      (((h.killTok tl).killTok tc).killTok th) not_whole_range' (k := .range) (by omega)
+      (((h.killTok tl (hfl.2 tl (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))).killTok th (hfl.2 th (by simp [Val.toks]))) not_whole_range' (k := .range) (by omega)
       ((hrl.join hrc e1 (by omega)).join hrh (by omega) (by omega))
-    have h1 := ((h.killTok tl).killTok tc).killTok th
+    have h1 := ((h.killTok tl (hfl.2 tl (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))).killTok th (hfl.2 th (by simp [Val.toks]))
     have hs := (((TokStep.killTok (hfl.2 tl (by simp [Val.toks]))).trans
       (TokStep.killTok (m := Sem.killTok m tl) (hfl.2 tc (by simp [Val.toks])))).trans
       (TokStep.killTok (m := Sem.killTok (Sem.killTok m tl) tc) (hfl.2 th (by simp [Val.toks])))).trans

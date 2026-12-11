@@ -92,6 +92,13 @@ theorem LoanTree.congr {m m' : Mem} (ht : LoanTree m) (h : m'.loans = m.loans) (
     intro i j ri rj hij hi hj vi vj hov hk
     rw [h] at hi hj; rw [validLoan_congr h] at vi vj; rw [chainOf_congr h, chainOf_congr h]
     exact ht.tree i j ri rj hij hi hj vi vj hov hk
+  heap := by
+    intro p rp hp hk hkid j rj hj vj hpj hne
+    rw [h] at hp hj; rw [validLoan_congr h] at vj; rw [chainOf_congr h] at hpj
+    refine ht.heap p rp hp hk ?_ j rj hj vj hpj hne
+    obtain ⟨d, rd, rp', h1, h2, h3, hw, hv⟩ := hkid
+    rw [h] at h1 h3; rw [validLoan_congr h] at hv
+    exact ⟨d, rd, rp', h1, h2, h3, hw, hv⟩
 
 
 /-! Facts the loan forest gives. -/

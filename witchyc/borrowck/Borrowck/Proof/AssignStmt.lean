@@ -24,7 +24,8 @@ theorem loans_con_leaves (tag : Nat) (lvs : List LV) :
 theorem Unpinned.congr {stk live st m} {vs ws : List Val} (h : ws.flatMap Val.loans = vs.flatMap Val.loans)
     (hu : Unpinned env stk fr live st m vs) : Unpinned env stk fr live st m ws := by
   have hm : mutLoans m ws = mutLoans m vs := by simp only [mutLoans, h]
-  exact ⟨hm ▸ hu.nodup, hm ▸ hu.free, by rw [hm, h]; exact hu.self, hm ▸ hu.held, by rw [hm]; exact hu.outer⟩
+  exact ⟨hm ▸ hu.nodup, hm ▸ hu.free, by rw [hm, h]; exact hu.self, hm ▸ hu.held, by rw [hm]; exact hu.outer,
+    hm ▸ hu.heap⟩
 
 theorem noEdge_newLoan {m : Mem} (hm : MemOK env fr m) {k a par} (hpar : ∀ q, par = some q → q < m.nextL)
     (C : Nat → Prop) : NoEdge (Sem.newLoan m k a par).1 C m.nextL := by
@@ -37,6 +38,17 @@ theorem noEdge_newLoan {m : Mem} (hm : MemOK env fr m) {k a par} (hpar : ∀ q, 
     obtain ⟨-, rp, hrp, -⟩ := hpo _ hpe
     rw [hm.loans_fresh _ (Nat.le_refl _)] at hrp; cases hrp
 
+theorem not_heapKid_newLoan {m : Mem} (hm : MemOK env fr m) {k a par} (hpar : ∀ q, par = some q → q < m.nextL) :
+    ¬ HeapKid (Sem.newLoan m k a par).1 m.nextL := by
+  rintro ⟨d, rd, rp, hre, hpe, -⟩
+  simp only [newLoan_fst] at hre
+  by_cases he' : d = m.nextL
+  · subst he'; simp at hre; subst hre; simp at hpe; have := hpar _ hpe; omega
+  · rw [upd_other _ _ he'] at hre
+    obtain ⟨-, hpo⟩ := hm.loans.wf d rd hre
+    obtain ⟨-, rp, hrp, -⟩ := hpo _ hpe
+    rw [hm.loans_fresh _ (Nat.le_refl _)] at hrp; cases hrp
+
 /-- A fresh loan is held nowhere and no chain goes through it. -/
 theorem unpinned_newLoan {stk live st m} (hm : MemOK env fr m) (hr : RefInv m) {k a par}
     (hpar : ∀ q, par = some q → q < m.nextL) :
@@ -45,7 +57,8 @@ theorem unpinned_newLoan {stk live st m} (hm : MemOK env fr m) (hr : RefInv m) {
     intro p hp; simp [mutLoans, Val.loans] at hp; exact hp.1
   refine ⟨?_, fun p hp pos hra => ?_, fun p hp => by rw [hsub p hp]; exact noEdge_newLoan hm hpar _,
     fun p hp => by rw [hsub p hp]; exact noEdge_newLoan hm hpar _,
-    fun F _ p hp => by rw [hsub p hp]; exact noEdge_newLoan hm hpar _⟩
+    fun F _ p hp => by rw [hsub p hp]; exact noEdge_newLoan hm hpar _,
+    fun p hp => by rw [hsub p hp]; exact not_heapKid_newLoan hm hpar⟩
   · exact List.Nodup.sublist List.filter_sublist (by simp [Val.loans])
   · obtain ⟨r, h⟩ := hr.ex pos p hra
     rw [hsub p hp, hm.loans_fresh _ (Nat.le_refl _)] at h; cases h
@@ -133,7 +146,8 @@ theorem assign_borrow_sound {P n after st st' m x site k p} (henv : EnvOK env)
       obtain ⟨u, hu, huok⟩ := hI1.held y hy hyl hyi
       exact ⟨u, hu, ValOK_keep hI1.mem.loans (keepFor_newLoan hI1.mem) (sitesIn_holder hyl) huok⟩⟩
       (Frozen.newLoan hI1.las hI1.mem (local_mem hm hp p.pf)) (OuterFree.none _ _)
-      (hI1.tok.congr rfl rfl rfl rfl) (hI1.refs.congr (fun _ _ h => h) fun l r h => ⟨r, newLoan_keep hI1.mem h, rfl⟩)
+      (hI1.tok.congr rfl rfl rfl rfl) (hI1.refs.congr (fun _ _ h => h) (fun l r h => ⟨r, newLoan_keep hI1.mem h, rfl⟩)
+        fun _ h => HeapKid.of_newLoan hI1.mem.loans hI1.mem.loans_fresh (fun q hq => by cases hq) h)
       (hI1.hinv.newLoan hI1.mem.loans hI1.mem.loans_fresh fun q rq hq => by cases hq)
   -- the value
   have hval : ValOK env fr ext (Sem.newLoan (revoke m none (fr.addr p.root p.pf) (k == .mut)) k

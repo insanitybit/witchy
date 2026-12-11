@@ -101,7 +101,8 @@ theorem RefAt_freeAll : ∀ (la : List Nat) {m : Mem} {pos p}, RefAt (freeAll m 
     · exact h2 hin
 
 theorem RefInv.freeAll {m : Mem} {la : List Nat} (h : RefInv m) : RefInv (Sem.freeAll m la) :=
-  h.congr (fun _ _ hr => (RefAt_freeAll la hr).1) fun l r hl => ⟨r, by rw [(freeAll_spec la m).1]; exact hl, rfl⟩
+  h.congr (fun _ _ hr => (RefAt_freeAll la hr).1) (fun l r hl => ⟨r, by rw [(freeAll_spec la m).1]; exact hl, rfl⟩)
+    fun _ hk => hk.congr (freeAll_spec la m).1
 
 theorem cellAt_freeAll : ∀ (la : List Nat) (m : Mem) (a : Addr), cellAt (Sem.freeAll m la) a = cellAt m a
   | [], m, a => rfl
@@ -127,7 +128,7 @@ theorem Unpinned.freeAll {stk live st m vs} {env' : Env} {fr' : Frame} {st' : AS
   have hmb : isMutB (Sem.freeAll m la) = isMutB m := by funext p; simp only [isMutB, f1]
   have hml : mutLoans (Sem.freeAll m la) vs = mutLoans m vs := by simp only [mutLoans, hmb]
   have hd : Deact m.loans (Sem.freeAll m la).loans := by rw [f1]; exact Deact.refl _
-  refine ⟨hml ▸ h.nodup, ?_, ?_, ?_, ?_⟩
+  refine ⟨hml ▸ h.nodup, ?_, ?_, ?_, ?_, fun p hp hk => h.heap p (hml ▸ hp) (hk.deact hd)⟩
   · intro p hp pos hr
     exact h.free p (hml ▸ hp) pos (RefAt_freeAll la hr).1
   · intro p hp
@@ -138,7 +139,7 @@ theorem Unpinned.freeAll {stk live st m vs} {env' : Env} {fr' : Frame} {st' : AS
 
 theorem Unpinned.reframe {stk st m vs} {env' : Env} {fr' : Frame} {st' : AState}
     (h : Unpinned env stk fr [] st m vs) : Unpinned env' stk fr' [] st' m vs :=
-  ⟨h.nodup, h.free, h.self, fun p _ l ⟨x, hx, _⟩ => by simp at hx, h.outer⟩
+  ⟨h.nodup, h.free, h.self, fun p _ l ⟨x, hx, _⟩ => by simp at hx, h.outer, h.heap⟩
 
 theorem ret_value {m} {av : AV} {v : Val} {pairs : List (Lt × Lt)} (hla : fr.la.length = env.N)
     (hfree : ∀ pos p, RefAt m pos p → pos.aid ∉ fr.la)
@@ -471,11 +472,12 @@ theorem TokInv.perm {K K' : List Nat} {m : Mem} (h : TokInv K m) (hK : ∀ b, b 
 /-- A new local's storage, holding a value in flight. -/
 theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : TokInv K m)
     (hfl : Flight K m (v.toks ++ vs.flatMap Val.toks))
-    (hex : ∀ t ∈ v.toks ++ vs.flatMap Val.toks, ∃ r, m.toks t = some r)
+    (hex : ∀ t ∈ v.toks ++ vs.flatMap Val.toks, ∃ r, m.toks t = some r ∧ r.alive = true)
     (hlt : ∀ b ∈ K, b < m.nextA) :
     TokInv (m.nextA :: K) (setHomes (newAlloc m [v]).1 v m.nextA) ∧
       Flight (m.nextA :: K) (setHomes (newAlloc m [v]).1 v m.nextA) (vs.flatMap Val.toks) ∧
-      (∀ t ∈ vs.flatMap Val.toks, ∃ r, (setHomes (newAlloc m [v]).1 v m.nextA).toks t = some r) ∧
+      (∀ t ∈ vs.flatMap Val.toks, ∃ r, (setHomes (newAlloc m [v]).1 v m.nextA).toks t = some r ∧
+        r.alive = true) ∧
       (∀ b ∈ m.nextA :: K, b < (setHomes (newAlloc m [v]).1 v m.nextA).nextA) := by
   have hal : ∀ aid, (setHomes (newAlloc m [v]).1 v m.nextA).allocs aid =
       if aid = m.nextA then some { live := true, cells := [v] } else m.allocs aid := by
@@ -493,8 +495,8 @@ theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : 
       simp only [Option.some.injEq] at hal'; subst hal'
       simp at hw; subst hw
       refine ⟨hnd.1, fun t ht => ?_⟩
-      obtain ⟨r, hr⟩ := hex t (List.mem_append_left _ ht)
-      exact ⟨{ r with home := m.nextA }, by rw [setHomes_toks_eq]; simp [hr, ht], rfl⟩
+      obtain ⟨r, hr, hra⟩ := hex t (List.mem_append_left _ ht)
+      exact ⟨{ r with home := m.nextA }, by rw [setHomes_toks_eq]; simp [hr, ht], rfl, hra⟩
     · rename_i hne
       have hK0 : aid ∈ K := by
         rcases List.mem_cons.mp hK with h | h
@@ -543,8 +545,9 @@ theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : 
         · exact h
       exact hfl.2 t (List.mem_append_right _ ht) ⟨aid, hK0, al, hal', w, hw, htw⟩
   · intro t ht
-    obtain ⟨r, hr⟩ := hex t (List.mem_append_right _ ht)
-    rw [htk, setHomes_toks_eq, hr]; exact ⟨_, rfl⟩
+    obtain ⟨r, hr, hra⟩ := hex t (List.mem_append_right _ ht)
+    have htv : t ∉ v.toks := fun htv => hnd.2.2 t htv t ht rfl
+    exact ⟨r, by rw [htk, setHomes_toks_eq]; simp [hr, htv], hra⟩
   · intro b hb
     show b < m.nextA + 1
     rcases List.mem_cons.mp hb with h' | h'
@@ -552,7 +555,7 @@ theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : 
     · have := hlt b h'; omega
 
 theorem TokInv.allocLocals : ∀ (vals : List Val) {K : List Nat} {m : Mem}, TokInv K m →
-    Flight K m (vals.flatMap Val.toks) → (∀ t ∈ vals.flatMap Val.toks, ∃ r, m.toks t = some r) →
+    Flight K m (vals.flatMap Val.toks) → (∀ t ∈ vals.flatMap Val.toks, ∃ r, m.toks t = some r ∧ r.alive = true) →
     (∀ b ∈ K, b < m.nextA) → TokInv ((allocLocals m vals).2 ++ K) (allocLocals m vals).1
   | [], K, m, h, _, _, _ => by simpa [Sem.allocLocals] using h
   | v :: vs, K, m, h, hfl, hex, hlt => by
@@ -801,6 +804,12 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
         simp only at ea1 ei1 ea2 ei2 this
         simp only [Addr.mk.injEq]
         exact ⟨ea1.trans ea2.symm, ei1.trans ei2.symm, this⟩
+    · intro pos p hr hmut hk
+      have hm := hmutM p hmut
+      have hk' : HeapKid m p := hk.congr h3
+      rcases hRA pos p hr with a1 | ⟨hl1, -⟩
+      · exact hpre.refs.heap pos p a1 hm hk'
+      · exact hpre.unp.heap p (hmutvs p hl1 hm) hk'
   have hz : Frozen (keepLa stk) (· ∈ mutLoans m vs) m (allocLocals m vals).1 :=
     { nextA := by rw [h2]; omega
       allocs := fun aid hK => h6 aid (Or.inl (hpre.lt aid hK))
@@ -826,8 +835,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
     rw [hflat, List.mem_flatMap] at ht
     obtain ⟨v, hv, htv⟩ := ht
     obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hv
-    obtain ⟨r, hr, -⟩ := ValOK_toks_alive (hpre.args i hi (by rw [← hpre.len]; exact hi)) t htv
-    exact ⟨r, hr⟩
+    exact ValOK_toks_alive (hpre.args i hi (by rw [← hpre.len]; exact hi)) t htv
   have hhi : HeapInv (allocLocals m vals).1 := by
     have hcl : ∀ b : Addr, b.aid < m.nextA → cellAt (allocLocals m vals).1 b = cellAt m b := fun b hb => by
       simp only [cellAt, h6 _ (Or.inl hb)]
@@ -1014,7 +1022,7 @@ theorem call_pre {P : Program} {stk L st1 m1} (hI : Inv env ext stk L st1 fr m1)
     ⟨hU.nodup, hU.free, hU.self, fun p _ l ⟨x, hx, _⟩ => by simp at hx, fun F hF p hp => by
       rcases List.mem_cons.mp hF with rfl | hF
       · exact hU.held p hp
-      · exact hU.outer F hF p hp⟩, hI.hinv⟩
+      · exact hU.outer F hF p hp, hU.heap⟩, hI.hinv⟩
   · intro F hF
     rcases List.mem_cons.mp hF with rfl | hF
     · exact hI.toFInv
@@ -1088,7 +1096,7 @@ theorem call_post {P : Program} {stk L st1 m1 m3} (hI : Inv env ext stk L st1 fr
   refine ⟨Inv.mk (hout _ List.mem_cons_self) (fun F hF => hout F (List.mem_cons_of_mem _ hF)) hI.las
     hI.ground hI.sground hI.adts htok hrefs hhi, ?_, hfl,
     ⟨hun.nodup, hun.free, hun.self, fun p hp => hun.outer _ List.mem_cons_self p hp,
-      fun F hF p hp => hun.outer F (List.mem_cons_of_mem _ hF) p hp⟩⟩
+      fun F hF p hp => hun.outer F (List.mem_cons_of_mem _ hF) p hp, hun.heap⟩⟩
   refine ValOK_rewit (env := sigEnv P fd) henvP.symm ?_ ?_ hv
   rotate_right
   · intro lt L rp rd pos q hL hr hpw

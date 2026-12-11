@@ -37,7 +37,7 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
   · refine soundness P hfrag hcheck fuel main f [] ⟨fun _ _ _ _ => False, fun _ _ _ _ => False⟩ {} _ hmain
       ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ b
     · simp
-    · exact ⟨fun _ _ => rfl, fun _ _ => rfl, { wf := fun _ _ h => (by cases h), tree := fun _ _ _ _ _ h => (by cases h) }⟩
+    · exact ⟨fun _ _ => rfl, fun _ _ => rfl, { wf := fun _ _ h => (by cases h), tree := fun _ _ _ _ _ h => (by cases h), heap := fun _ _ h => (by cases h) }⟩
     · simp [keepLa]
     · simp [keepLa]
     · exact ⟨fun _ _ _ _ h => h.elim, fun _ _ _ _ h => h.elim⟩
@@ -61,7 +61,7 @@ theorem soundness_run (P : Program) (hfrag : inFragment P = true)
         rw [List.flatMap_eq_nil_iff]; intro v hv; simp only [List.mem_map] at hv
         obtain ⟨n, -, rfl⟩ := hv; rfl
       rw [this]; exact ⟨List.nodup_nil, fun _ h => by cases h⟩
-    · refine ⟨fun _ _ h => ?_, fun _ _ _ h => ?_⟩ <;> exact absurd h.1 (by simp [isLive])
+    · refine ⟨fun _ _ h => ?_, fun _ _ _ h => ?_, fun _ _ h => ?_⟩ <;> exact absurd h.1 (by simp [isLive])
     · refine Unpinned.nil ?_
       rw [mutLoans, List.filter_eq_nil_iff]; intro p hp; simp only [List.mem_flatMap, List.mem_map] at hp
       obtain ⟨_, ⟨n, -, rfl⟩, hp⟩ := hp; simp [Val.loans] at hp

@@ -135,6 +135,16 @@ theorem validLoan_deact {m m' : Mem} (hd : Deact m.loans m'.loans) {l} (h : vali
     chainOf m' l = chainOf m l ∧ validLoan m l = true :=
   chain_deact hd _ _ h
 
+/-- Ending loans makes no heap edge valid. -/
+theorem HeapKid.deact {m m' : Mem} (hd : Deact m.loans m'.loans) {p} (h : HeapKid m' p) : HeapKid m p := by
+  obtain ⟨d, rd, rp, h1, h2, h3, hw, hv⟩ := h
+  obtain ⟨r0, h0, -, hda, hp, -⟩ := hd.1 d rd h1
+  obtain ⟨rp0, hp0, -, hpa, -, -⟩ := hd.1 p rp h3
+  exact ⟨d, r0, rp0, h0, hp ▸ h2, hp0, by rw [← hda, ← hpa]; exact hw, (validLoan_deact hd hv).2⟩
+
+theorem HeapKid.congr {m m' : Mem} (hlo : m'.loans = m.loans) {p} (h : HeapKid m' p) : HeapKid m p :=
+  h.deact (by rw [hlo]; exact Deact.refl _)
+
 /-- Ending loans keeps the heap edges' facts. -/
 theorem HeapInv.deact {m m' : Mem} (h : HeapInv m) (ha : m'.allocs = m.allocs) (ht : m'.toks = m.toks)
     (hd : Deact m.loans m'.loans) : HeapInv m' := by
@@ -171,6 +181,13 @@ theorem LoanTree.deact {m m' : Mem} (ht : LoanTree m) (hd : Deact m.loans m'.loa
     rw [ci, cj]
     exact ht.tree i j ri0 rj0 hij hi0 hj0 vi' vj' (by rw [← a1, ← a2]; exact hov)
       (by rw [← k1, ← k2]; exact hk)
+  heap := by
+    intro p rp hp hk hkid j rj hj vj hpj hne
+    obtain ⟨rp0, hp0, k1, a1, -, -⟩ := hd.1 p rp hp
+    obtain ⟨rj0, hj0, -, a2, -, -⟩ := hd.1 j rj hj
+    obtain ⟨cj, vj'⟩ := validLoan_deact hd vj
+    rw [a1, a2]
+    exact ht.heap p rp0 hp0 (k1 ▸ hk) (hkid.deact hd) j rj0 hj0 vj' (cj ▸ hpj) hne
 
 
 theorem MemOK.deact {m m'} (hm : MemOK env fr m) (ha : m'.allocs = m.allocs)
@@ -522,7 +539,8 @@ theorem Frozen.revoke {K : List Nat} {m : Mem} {via a w}
   toks := fun t r h ha => ⟨r, h, ha, rfl⟩
 
 theorem RefInv.revoke {m : Mem} (h : RefInv m) {via a w} : RefInv (Sem.revoke m via a w) :=
-  h.congr (fun _ _ hr => RefAt_revoke.mp hr) fun _ _ hl => (deact_revoke m via a w).kind hl
+  h.congr (fun _ _ hr => RefAt_revoke.mp hr) (fun _ _ hl => (deact_revoke m via a w).kind hl)
+    fun _ hk => hk.deact (deact_revoke m via a w)
 
 /-- After an access that spares the chains `live` protects, the invariant holds for `live`. -/
 theorem Inv.access {stk L st m m' live} (hI : Inv env ext stk L st fr m) (hl : ∀ x ∈ live, x ∈ L)
@@ -538,7 +556,8 @@ theorem Inv.access {stk L st m m' live} (hI : Inv env ext stk L st fr m) (hl : �
   sground := hI.sground
   adts := hI.adts
   tok := hI.tok.congr ha hA htk hT
-  refs := hI.refs.congr (fun pos p h => (RefAt.loans_congr ha).mp h) fun _ _ hl => hd.kind hl
+  refs := hI.refs.congr (fun pos p h => (RefAt.loans_congr ha).mp h) (fun _ _ hl => hd.kind hl)
+    fun _ hk => hk.deact hd
   hinv := hI.hinv.deact ha htk hd
 
 /-! The revocations. -/

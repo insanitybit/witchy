@@ -278,11 +278,12 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
     have hKx : (fr.addr x none).aid ∈ allLa fr stk := List.mem_append_left _ (local_mem hm hx none)
     have htok : TokInv (allLa fr stk) (setHomes m2 v (fr.addr x none).aid) :=
       (hI.tok.congr (m' := revoke m none (fr.addr x none) true) rfl rfl rfl rfl).store hKx rfl hs hfl
-        (fun t ht => by obtain ⟨r, hr, -⟩ := ValOK_toks_alive hv t ht; exact ⟨r, hr⟩)
+        (fun t ht => by obtain ⟨r, hr, ha⟩ := ValOK_toks_alive hv t ht; exact ⟨r, hr, ha⟩)
     have hback : ∀ t, InCells (allLa fr stk) (setHomes m2 v (fr.addr x none).aid) t →
         InCells (allLa fr stk) m t ∨ t ∈ v.toks := fun t ht => InCells_setCell hs ht
     have hrefs : RefInv (setHomes m2 v (fr.addr x none).aid) := by
-      refine (hI.refs.revoke.setCell hs ?_ ?_ ?_).congr (fun _ _ h => h) fun l r h => ⟨r, h, rfl⟩
+      refine (hI.refs.revoke.setCell hs ?_ ?_ ?_ ?_).congr (fun _ _ h => h) (fun l r h => ⟨r, h, rfl⟩)
+        fun _ h => h.congr (setHomes_loans _ _ _)
       · intro p hp
         obtain ⟨lt, hc⟩ := hv.chain hp
         obtain ⟨rd, hrd, -⟩ := hc p (mem_chainOf_self m p)
@@ -292,6 +293,8 @@ theorem storeLocal_sound {stk L live st slots st' m v x} {extra : List LSet} (hI
       · have := hU.nodup
         simp only [mutLoans, List.flatMap_cons, List.flatMap_nil, List.append_nil] at this
         rw [isMutB_revoke]; exact this
+      · intro p hp hmp hk
+        exact hU.heap p (mem_mutLoans_one.mpr ⟨hp, hmp.of_revoke⟩) (hk.deact (deact_revoke _ _ _ _))
     have hRA : ∀ pos p, RefAt (setHomes m2 v (fr.addr x none).aid) pos p →
         (RefAt m pos p ∧ ¬ ∃ pf', pos = fr.addr x pf' ∧ ((none : Option Nat) = none ∨ pf' = none)) ∨ p ∈ v.loans := by
       intro pos p hr

@@ -224,12 +224,15 @@ theorem assign_borrow_deref_sound {P n after st st' m x site k p} (henv : EnvOK 
         (fun j r hj hv hov hk => by
           rw [hM2def] at hj hv ⊢
           exact revoke_conf hj hv hov (hk.elim (fun h => Or.inl (by simp [h])) Or.inr))
+        (fun hmu => hI2.refs.heap _ l0 (by rw [hM2def]; exact RefAt_revoke.mpr hpos) ⟨r0, h0', hmu⟩)
     have hI3 : Inv env ext stk (lerase after x) st fr (Sem.newLoan M2 k t (some l0)).1 :=
       hI2.lift ⟨hm3, hI2.wf, fun y hy hyl hyi => by
         obtain ⟨u, hu, huok⟩ := hI2.held y hy hyl hyi
         exact ⟨u, hu, ValOK_keep hm2.loans (keepFor_newLoan hm2) (sitesIn_holder hyl) huok⟩⟩
         (Frozen.newLoan_child hm2 h0' hwi0) (OuterFree.none _ _)
-        (hI2.tok.congr rfl rfl rfl rfl) (hI2.refs.congr (fun _ _ h => h) fun l r h => ⟨r, newLoan_keep hm2 h, rfl⟩)
+        (hI2.tok.congr rfl rfl rfl rfl) (hI2.refs.congr (fun _ _ h => h) (fun l r h => ⟨r, newLoan_keep hm2 h, rfl⟩)
+          fun _ h => HeapKid.of_newLoan hm2.loans hm2.loans_fresh (fun q hq => by
+            simp only [Option.some.injEq] at hq; subst hq; exact ⟨newLoan_lt hm2.loans_fresh h0', r0, h0', hwi0⟩) h)
         (hI2.hinv.newLoan hm2.loans hm2.loans_fresh fun q rq hq hrq => by
           simp only [Option.some.injEq] at hq; subst hq; rw [h0'] at hrq; cases hrq; exact hwi0)
     have hl2lt : l0 < M2.nextL := newLoan_lt hm2.loans_fresh h0'

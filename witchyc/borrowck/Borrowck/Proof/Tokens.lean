@@ -186,7 +186,7 @@ theorem Ivl.setHomes {m : Mem} (h : Ivl m.toks) (v : Val) (aid : Nat) : Ivl (set
 /-- Storing a value in flight into a cell of frame storage, and homing its tokens there. -/
 theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
     (hK : a.aid ∈ K) (hf : a.fld = none) (hs : Sem.setCell m a v = some m2) (hfl : Flight K m v.toks)
-    (hex : ∀ t ∈ v.toks, ∃ r, m.toks t = some r) : TokInv K (setHomes m2 v a.aid) := by
+    (hex : ∀ t ∈ v.toks, ∃ r, m.toks t = some r ∧ r.alive = true) : TokInv K (setHomes m2 v a.aid) := by
   obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some hs
   have hnv' : nv = v := by
     rcases hnv with ⟨-, h⟩ | ⟨i, _, _, _, h, -⟩
@@ -219,8 +219,8 @@ theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokIn
       rcases List.mem_or_eq_of_mem_set hw with hw | rfl
       · exact hold_home _ hK al hal w hw
       · refine ⟨hfl.1, fun t ht => ?_⟩
-        obtain ⟨r, hr⟩ := hex t ht
-        exact ⟨{ r with home := a.aid }, by rw [setHomes_toks_eq]; simp [hr, ht], rfl⟩
+        obtain ⟨r, hr, hal⟩ := hex t ht
+        exact ⟨{ r with home := a.aid }, by rw [setHomes_toks_eq]; simp [hr, ht], rfl, hal⟩
     · simp only [upd_other _ _ ha] at hal'
       exact hold_home aid hK' al' hal' w hw
   · intro t ht
@@ -431,6 +431,6 @@ theorem TokMove.take {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} {live : Bo
     obtain ⟨r, hr, hh⟩ := hw' t htw
     obtain ⟨r', hr', hh'⟩ := hv.2 t ht
     rw [hr] at hr'; cases hr'
-    exact ha (hh.symm.trans hh')
+    exact ha (hh.1.symm.trans hh'.1)
 
 end Borrowck.Proof

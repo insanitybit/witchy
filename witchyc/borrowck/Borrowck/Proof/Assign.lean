@@ -117,7 +117,7 @@ theorem Unpinned.cons {stk live st2 st3 m1 m2 v1 vs}
   have h1 : ∀ p, p ∈ mutLoans m2 [v1] → p ∈ mutLoans m1 [v1] := fun p hp => by rwa [ht] at hp
   have hcons : ∀ l, l ∈ (v1 :: vs).flatMap Val.loans ↔ l ∈ v1.loans ∨ l ∈ vs.flatMap Val.loans := by
     intro l; simp
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · have : mutLoans m2 (v1 :: vs) = mutLoans m2 [v1] ++ mutLoans m2 vs := by
       simp [mutLoans, List.filter_append]
     rw [this, List.nodup_append]
@@ -148,6 +148,10 @@ theorem Unpinned.cons {stk live st2 st3 m1 m2 v1 vs}
     rcases mem_mutLoans_cons.mp hp with hp | hp
     · exact (U1.outer F hF p (h1 p hp)).deact M2.deact l (M2.oback F hF l hl)
     · exact U2.outer F hF p hp l hl
+  · intro p hp hk
+    rcases mem_mutLoans_cons.mp hp with hp | hp
+    · exact U1.heap p (h1 p hp) (hk.deact M2.deact)
+    · exact U2.heap p hp hk
 
 theorem OpMore.cons {stk live st st2 st3 m m1 m2 v1 vs}
     (M1 : OpMore env ext stk fr st live m st2 m1 [v1]) (M2 : OpMore env ext stk fr st2 live m1 st3 m2 vs)
@@ -356,13 +360,54 @@ theorem Pure.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.loan
   rw [newLoan_old hfresh (by omega)] at hrq
   exact h e he re q' rq hre hpe hrq
 
+theorem overlap_of_aid_ne {a b : Addr} (h : a.aid ≠ b.aid) : a.overlap b = false := by
+  simp [Addr.overlap, h]
+
+/-- The parent's chain of a valid new loan is valid. -/
+theorem validLoan_newLoan_parent (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.loans l = none)
+    {q : Nat} (hq : q < m.nextL) (hv : validLoan (Sem.newLoan m k a (some q)).1 m.nextL = true) :
+    validLoan m q = true := by
+  have hc := chainOf_newLoan_self (k := k) (a := a) (p := some q) ht hfresh
+    (fun q' h => by injection h with h; subst h; exact hq)
+  rw [← validLoan_newLoan (k := k) (a := a) (p := some q) ht hfresh hq]
+  simp only [validLoan] at hv ⊢
+  rw [hc] at hv
+  rw [chainOf_newLoan ht hfresh hq]
+  simp only [ancOf, List.all_cons, Bool.and_eq_true] at hv
+  exact hv.2
+
+/-- A new loan inside its parent's target (or a root) makes no heap edge. -/
+theorem HeapKid.of_newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.loans l = none)
+    (hpar : ∀ q, p = some q → q < m.nextL ∧ ∃ rq, m.loans q = some rq ∧ Within a rq.addr) {q : Nat}
+    (h : HeapKid (Sem.newLoan m k a p).1 q) : HeapKid m q := by
+  obtain ⟨d, rd, rq, h1, h2, h3, hw, hv⟩ := h
+  have hlt : ∀ l r, (Sem.newLoan m k a p).1.loans l = some r → l ≤ m.nextL := by
+    intro l r h
+    false_or_by_contra
+    rw [newLoan_none hfresh (by omega)] at h; cases h
+  rcases Nat.lt_or_eq_of_le (hlt d rd h1) with hd | rfl
+  · rw [newLoan_old hfresh hd] at h1
+    have hq : q < m.nextL := Nat.lt_trans (ht.parentLt d rd q h1 h2) hd
+    rw [newLoan_old hfresh hq] at h3
+    rw [validLoan_newLoan ht hfresh hd] at hv
+    exact ⟨d, rd, rq, h1, h2, h3, hw, hv⟩
+  · simp only [newLoan_fst, upd_same, Option.some.injEq] at h1; subst h1
+    obtain ⟨hq, rq', hrq', hwi⟩ := hpar q h2
+    rw [newLoan_old hfresh hq, hrq'] at h3; cases h3
+    exact absurd hwi hw
+
 /-- A new loan whose access revoked every valid conflicting loan off its parent's chain keeps
 the loan table a forest. -/
 theorem LoanTree.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.loans l = none)
     (haid : a.aid < m.nextA)
     (hpar : ParentOK m m.nextL { kind := k, addr := a, parent := p, active := true })
     (hconf : ∀ j r, m.loans j = some r → validLoan m j = true → r.addr.overlap a = true →
-      (k = .mut ∨ r.kind = .mut) → j ∈ ancOf m p) :
+      (k = .mut ∨ r.kind = .mut) → j ∈ ancOf m p)
+    (hkid : ∀ q rq, p = some q → m.loans q = some rq → rq.kind = .mut → Within a rq.addr →
+      ¬ HeapKid m q)
+    (hnew : ∀ q rq, p = some q → m.loans q = some rq → rq.kind = .mut → ¬ Within a rq.addr →
+      ∀ j rj, m.loans j = some rj → validLoan m j = true → q ∈ chainOf m j → j ≠ q →
+        rj.addr.overlap rq.addr = false) :
     LoanTree (Sem.newLoan m k a p).1 where
   wf := by
     intro l r h
@@ -412,6 +457,72 @@ theorem LoanTree.newLoan (ht : LoanTree m) (hfresh : ∀ l, m.nextL ≤ l → m.
         rw [chainOf_newLoan_self ht hfresh hp]
         exact List.mem_cons_of_mem _ (hconf j rj hj vj (by rw [overlap_comm]; exact hov) hk)
       · exact absurd rfl hij
+  heap := by
+    have hp : ∀ q, p = some q → q < m.nextL := fun q hq => (hpar q hq).1
+    have hlt : ∀ l r, (Sem.newLoan m k a p).1.loans l = some r → l ≤ m.nextL := by
+      intro l r h
+      false_or_by_contra
+      rw [newLoan_none hfresh (by omega)] at h; cases h
+    have hnew' : (Sem.newLoan m k a p).1.loans m.nextL =
+        some { kind := k, addr := a, parent := p, active := true } := by simp [newLoan_fst]
+    intro q rq hq hk hkid' j rj hj vj hqj hne
+    obtain ⟨d, rd, rq', h1, h2, h3, hw, hv⟩ := hkid'
+    rw [hq] at h3; cases h3
+    have hqd : q < d := by
+      rcases Nat.lt_or_eq_of_le (hlt d rd h1) with hd | rfl
+      · rw [newLoan_old hfresh hd] at h1; exact ht.parentLt d rd q h1 h2
+      · rw [hnew'] at h1; cases h1; exact hp q h2
+    have hqn : q < m.nextL := Nat.lt_of_lt_of_le hqd (hlt d rd h1)
+    rw [newLoan_old hfresh hqn] at hq
+    -- The old facts about `j`, when `j` is old.
+    have hold : j < m.nextL → (j < m.nextL → HeapKid m q) → rj.addr.overlap rq.addr = false := by
+      intro hj' hk'
+      rw [newLoan_old hfresh hj'] at hj
+      rw [validLoan_newLoan ht hfresh hj'] at vj
+      rw [chainOf_newLoan ht hfresh hj'] at hqj
+      exact ht.heap q rq hq hk (hk' hj') j rj hj vj hqj hne
+    rcases Nat.lt_or_eq_of_le (hlt d rd h1) with hd | rfl
+    · -- an old heap edge
+      rw [newLoan_old hfresh hd] at h1
+      rw [validLoan_newLoan ht hfresh hd] at hv
+      have hK : HeapKid m q := ⟨d, rd, rq, h1, h2, hq, hw, hv⟩
+      rcases Nat.lt_or_eq_of_le (hlt j rj hj) with hj' | rfl
+      · exact hold hj' fun _ => hK
+      · rw [hnew'] at hj; cases hj
+        rw [chainOf_newLoan_self ht hfresh hp] at hqj
+        rcases List.mem_cons.mp hqj with h | hqj
+        · exact absurd h.symm hne
+        cases hpp : p with
+        | none => rw [hpp] at hqj; cases hqj
+        | some p' =>
+          rw [hpp] at hqj vj
+          have hp' := hp p' hpp
+          have vp := validLoan_newLoan_parent ht hfresh hp' vj
+          obtain ⟨-, rp', hrp', -, hwp⟩ := hpar p' hpp
+          rcases hwp with hwp | ⟨hne', hpure⟩
+          · by_cases he : p' = q
+            · subst he; rw [hrp'] at hq; cases hq
+              exact absurd hK (hkid _ _ hpp hrp' hk hwp)
+            · have := ht.heap q rq hq hk hK p' rp' hrp' vp hqj he
+              cases hov : a.overlap rq.addr
+              · rfl
+              · rw [hwp.overlap hov] at this; cases this
+          · have hwq := (chain_within ht hpure hrp' hqj hq).1
+            exact overlap_of_aid_ne (by rw [← hwq.aid]; exact hne')
+    · -- the new loan is the heap edge
+      rw [hnew'] at h1; cases h1
+      simp only at h2 hw
+      rcases Nat.lt_or_eq_of_le (hlt j rj hj) with hj' | rfl
+      · rw [newLoan_old hfresh hj'] at hj
+        rw [validLoan_newLoan ht hfresh hj'] at vj
+        rw [chainOf_newLoan ht hfresh hj'] at hqj
+        exact hnew q rq h2 hq hk hw j rj hj vj hqj hne
+      · rw [hnew'] at hj; cases hj
+        obtain ⟨-, rq2, hrq2, -, hwq⟩ := hpar q h2
+        rw [hrq2] at hq; cases hq
+        rcases hwq with hwq | ⟨hne', -⟩
+        · exact absurd hwq hw
+        · exact overlap_of_aid_ne hne'
 
 
 end newLoan
@@ -474,7 +585,8 @@ theorem MemOK.newLoan {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr}
     rw [upd_other _ _ (by omega)]
     exact hm.loans_fresh l (by omega)
   loans := by
-    refine hm.loans.newLoan hm.loans_fresh haid (fun q hq => by cases hq) ?_
+    refine hm.loans.newLoan (p := none) hm.loans_fresh haid (fun q hq => by cases hq) ?_
+      (fun q rq hq => by cases hq) (fun q rq hq => by cases hq)
     intro j r hj vj hov hk
     obtain ⟨h1, h2⟩ := hdisj j r hj (validLoan_active hj vj) hov
     rw [h1, h2] at hk; simp at hk
@@ -521,7 +633,8 @@ loan off `l0`'s chain, so the loan table stays a forest. The new loan is not a r
 theorem MemOK.newLoan_child {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr} {l0 : Nat} {r0 : LoanR}
     (h0 : m.loans l0 = some r0) (hk : k = .mut → r0.kind = .mut) (hwi : Within a r0.addr)
     (hconf : ∀ j r, m.loans j = some r → validLoan m j = true → r.addr.overlap a = true →
-      (k = .mut ∨ r.kind = .mut) → j ∈ chainOf m l0) :
+      (k = .mut ∨ r.kind = .mut) → j ∈ chainOf m l0)
+    (hkid : r0.kind = .mut → ¬ HeapKid m l0) :
     MemOK env fr (Sem.newLoan m k a (some l0)).1 where
   la_len := hm.la_len
   la_nodup := hm.la_nodup
@@ -534,10 +647,14 @@ theorem MemOK.newLoan_child {m : Mem} (hm : MemOK env fr m) {k : RK} {a : Addr} 
     rw [upd_other _ _ (by omega)]
     exact hm.loans_fresh l (by omega)
   loans := by
-    refine hm.loans.newLoan hm.loans_fresh (by rw [hwi.1]; exact (hm.loans.wf l0 r0 h0).1) ?_ hconf
-    intro q hq
-    simp only [Option.some.injEq] at hq; subst hq
-    exact ⟨newLoan_lt hm.loans_fresh h0, r0, h0, hk, Or.inl hwi⟩
+    refine hm.loans.newLoan hm.loans_fresh (by rw [hwi.1]; exact (hm.loans.wf l0 r0 h0).1) ?_ hconf ?_ ?_
+    · intro q hq
+      simp only [Option.some.injEq] at hq; subst hq
+      exact ⟨newLoan_lt hm.loans_fresh h0, r0, h0, hk, Or.inl hwi⟩
+    · intro q rq hq hrq hm' _
+      simp only [Option.some.injEq] at hq; subst hq; rw [h0] at hrq; cases hrq; exact hkid hm'
+    · intro q rq hq hrq _ hn
+      simp only [Option.some.injEq] at hq; subst hq; rw [h0] at hrq; cases hrq; exact absurd hwi hn
   haid := hm.haid.newLoan hm.loans hm.loans_fresh fun q rq hq hrq hn => by
     simp only [Option.some.injEq] at hq; subst hq; rw [h0] at hrq; cases hrq; exact absurd hwi hn
   targets := by

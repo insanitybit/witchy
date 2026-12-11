@@ -11,14 +11,14 @@ variable {env : Env} {fr : Frame} {ext : Ext}
 
 theorem Unpinned.anti {stk L L' st m vs} (h : Unpinned env stk fr L st m vs) (hl : ∀ y ∈ L', y ∈ L) :
     Unpinned env stk fr L' st m vs :=
-  ⟨h.nodup, h.free, h.self, fun p hp => (h.held p hp).mono fun _ ⟨y, hy, r⟩ => ⟨y, hl y hy, r⟩, h.outer⟩
+  ⟨h.nodup, h.free, h.self, fun p hp => (h.held p hp).mono fun _ ⟨y, hy, r⟩ => ⟨y, hl y hy, r⟩, h.outer, h.heap⟩
 
 theorem Unpinned.head {stk L st m v vs} (h : Unpinned env stk fr L st m (v :: vs)) :
     Unpinned env stk fr L st m [v] := by
   have hsub : ∀ p, p ∈ mutLoans m [v] → p ∈ mutLoans m (v :: vs) :=
     fun p hp => mem_mutLoans_cons.mpr (Or.inl hp)
   refine ⟨?_, fun p hp => h.free p (hsub p hp), fun p hp => (h.self p (hsub p hp)).mono ?_,
-    fun p hp => h.held p (hsub p hp), fun F hF p hp => h.outer F hF p (hsub p hp)⟩
+    fun p hp => h.held p (hsub p hp), fun F hF p hp => h.outer F hF p (hsub p hp), fun p hp => h.heap p (hsub p hp)⟩
   · have hnd := h.nodup
     simp only [mutLoans, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.filter_append] at hnd ⊢
     exact (List.nodup_append.mp hnd).1
@@ -46,7 +46,7 @@ theorem Unpinned.store {stk L L' st st' m m' x v vs} (hI : Inv env ext stk L st 
     have hp1 : p ∈ v.loans.filter (isMutB m) := List.mem_filter.mpr ⟨hpv, (List.mem_filter.mp hp).2⟩
     exact (List.nodup_append.mp hnd).2.2 p hp1 p hp rfl
   have hxm := local_mem hm hx none
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, fun p hp hk => h.heap p (hsub p (by rw [← hml]; exact hp)) (hk.deact hd)⟩
   · rw [hml]; exact (List.nodup_append.mp hnd).2.1
   · intro p hp pos hr
     rw [hml] at hp

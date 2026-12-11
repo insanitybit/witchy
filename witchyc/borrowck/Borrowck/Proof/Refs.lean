@@ -92,7 +92,8 @@ theorem LoanIn.unique {m : Mem} {v : Val} {tf pf1 pf2 : Option Nat} {p : Nat}
 theorem RefInv.setCell {m m' : Mem} {t : Addr} {v : Val} (h : RefInv m) (hs : setCell m t v = some m')
     (hex : ∀ p ∈ v.loans, ∃ r, m.loans p = some r)
     (hfree : ∀ p ∈ v.loans, MutL m p → ∀ pos, ¬ RefAt m pos p)
-    (hnd : (v.loans.filter (isMutB m)).Nodup) : RefInv m' := by
+    (hnd : (v.loans.filter (isMutB m)).Nodup)
+    (hheap : ∀ p ∈ v.loans, MutL m p → ¬ HeapKid m p) : RefInv m' := by
   have hlo : m'.loans = m.loans := by
     obtain ⟨al, old, nv, -, -, rfl, -⟩ := setCell_some hs; rfl
   constructor
@@ -113,6 +114,15 @@ theorem RefInv.setCell {m m' : Mem} {t : Addr} {v : Val} (h : RefInv m) (hs : se
       simp only at ea1 ei1 ea2 ei2 this
       simp only [Addr.mk.injEq]
       exact ⟨ea1.trans ea2.symm, ei1.trans ei2.symm, this⟩
+  · intro pos p hr hmut hk
+    have hmut' : MutL m p := by unfold MutL at hmut ⊢; rw [← hlo]; exact hmut
+    have hk' : HeapKid m p := by
+      obtain ⟨d, rd, rp, h1, h2, h3, hw, hv⟩ := hk
+      rw [hlo] at h1 h3; rw [validLoan_congr hlo] at hv
+      exact ⟨d, rd, rp, h1, h2, h3, hw, hv⟩
+    rcases RefAt_setCell hs hr with ⟨hr0, -⟩ | ⟨-, -, hin⟩
+    · exact h.heap pos p hr0 hmut' hk'
+    · exact hheap p hin.mem hmut' hk'
 
 /-- A step that adds no holder and keeps every loan with its kind. -/
 theorem RefAt_freeAlloc {m : Mem} {aid pos p} (h : RefAt (freeAlloc m aid) pos p) : RefAt m pos p := by

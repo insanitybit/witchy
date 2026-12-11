@@ -137,10 +137,17 @@ def _root_.Borrowck.Sem.Val.loans : Val → List Nat
 /-- A mutable loan. -/
 def MutL (m : Mem) (p : Nat) : Prop := ∃ r, m.loans p = some r ∧ r.kind = .mut
 
-/-- Each mutable loan is held by at most one cell, and a held loan exists. -/
+/-- Loan `p` has a valid heap edge below it: a child that is not inside `p`'s target. -/
+def HeapKid (m : Mem) (p : Nat) : Prop :=
+  ∃ d rd rp, m.loans d = some rd ∧ rd.parent = some p ∧ m.loans p = some rp ∧
+    ¬ Within rd.addr rp.addr ∧ validLoan m d = true
+
+/-- Each mutable loan is held by at most one cell, and a held loan exists. A held `&mut` loan
+has no valid heap edge below it: `borrow_mut` takes its edge through a reference it consumes. -/
 structure RefInv (m : Mem) : Prop where
   ex : ∀ pos l, RefAt m pos l → ∃ r, m.loans l = some r
   uniq : ∀ pos pos' l, RefAt m pos l → RefAt m pos' l → MutL m l → pos = pos'
+  heap : ∀ pos p, RefAt m pos p → MutL m p → ¬ HeapKid m p
 
 /-- No loan of the chains of `C` was taken through `p`. -/
 def NoEdge (m : Mem) (C : Nat → Prop) (p : Nat) : Prop :=
@@ -187,6 +194,11 @@ structure LoanTree (m : Mem) : Prop where
   tree : ∀ i j ri rj, i ≠ j → m.loans i = some ri → m.loans j = some rj → validLoan m i = true →
     validLoan m j = true → ri.addr.overlap rj.addr = true → (ri.kind = .mut ∨ rj.kind = .mut) →
     i ∈ chainOf m j ∨ j ∈ chainOf m i
+  /-- A `&mut` loan with a valid heap edge below it has no other valid descendant on its own
+  target: `borrow_mut` revoked them, and the loan is held nowhere after. -/
+  heap : ∀ p rp, m.loans p = some rp → rp.kind = .mut → HeapKid m p →
+    ∀ j rj, m.loans j = some rj → validLoan m j = true → p ∈ chainOf m j → j ≠ p →
+      rj.addr.overlap rp.addr = false
 
 /-- The child of a heap edge is off the storage `K` of every frame. -/
 def HeapAid (K : List Nat) (m : Mem) : Prop :=
@@ -252,9 +264,10 @@ def allLa (fr : Frame) (stk : List SFrame) : List Nat := fr.la ++ (stk.map fun F
 /-! Tokens. The token invariant is physical: it speaks of the cells of the frames' storage and
 the token table, not of the checker's states. -/
 
-/-- The tokens a cell of allocation `aid` holds are distinct and record `aid` as their home. -/
+/-- The tokens a cell of allocation `aid` holds are distinct, alive, and record `aid` as their
+home. -/
 def HomeOK (tk : Toks) (aid : Nat) (v : Val) : Prop :=
-  v.toks.Nodup ∧ ∀ t ∈ v.toks, ∃ r, tk t = some r ∧ r.home = aid
+  v.toks.Nodup ∧ ∀ t ∈ v.toks, ∃ r, tk t = some r ∧ r.home = aid ∧ r.alive = true
 
 /-- Token `t` sits in a cell of an allocation of `K`. -/
 def InCells (K : List Nat) (m : Mem) (t : Nat) : Prop :=

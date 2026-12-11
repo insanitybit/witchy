@@ -172,7 +172,7 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
   have hun : ∀ (la : List Nat), aid ∉ la → ∀ x (h : x < la.length), M3.allocs la[x] = M2.allocs la[x] :=
     fun la hn x h => ha _ (fun he => hn (he ▸ List.getElem_mem h))
   refine Inv.mk ?_ ?_ hI.las hI.ground hI.sground hI.adts htok
-    (hI.refs.congr hpos fun l r h => ⟨r, by rw [hlo]; exact h, rfl⟩) hhi
+    (hI.refs.congr hpos (fun l r h => ⟨r, by rw [hlo]; exact h, rfl⟩) fun _ h => h.congr hlo) hhi
   · by_cases h : aid ∈ fr.la
     · exact htop h
     · exact hI.toFInv.untouched (hun _ h) hlo hA hL htk hpos hfresh

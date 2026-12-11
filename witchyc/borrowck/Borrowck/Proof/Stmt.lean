@@ -1,4 +1,4 @@
-import Borrowck.Proof.Builtin
+import Borrowck.Proof.HeapOps
 
 /-! Every statement the checker accepts runs safely: induction on fuel. -/
 set_option linter.unusedSimpArgs false

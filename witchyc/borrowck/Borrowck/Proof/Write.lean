@@ -243,13 +243,15 @@ theorem write_field_sound {P n after st st' m p o} (henv : EnvOK env)
     obtain ⟨_, _, _, _, _, h, -⟩ := setCell_some hs; rw [h, hM2]; rfl)
   have hrefs : RefInv M3 := by
     have h2 : RefInv M2 := by rw [hM2]; exact hI1.refs.revoke
-    refine h2.setCell hs ?_ ?_ (List.Nodup.sublist List.filter_sublist (by cases x <;> simp [loans_lf, refOf]))
+    refine h2.setCell hs ?_ ?_ (List.Nodup.sublist List.filter_sublist (by cases x <;> simp [loans_lf, refOf])) ?_
     · intro q hq
       obtain ⟨lt, hc⟩ := hv.chain hq
       obtain ⟨rd, hrd, -⟩ := hc q (mem_chainOf_self m1 q)
       exact hd2.2 q rd hrd
     · intro q hq hmq pos hr
       exact hun.free q (mem_mutLoans_one.mpr ⟨hq, MutL.of_deact hd2 hmq⟩) pos (by rw [hM2] at hr; exact RefAt_revoke.mp hr)
+    · intro q hq hmq hk
+      exact hun.heap q (mem_mutLoans_one.mpr ⟨hq, MutL.of_deact hd2 hmq⟩) (hk.deact hd2)
   have hRA : ∀ pos q, RefAt M3 pos q →
       (RefAt m1 pos q ∧ ¬ ∃ pf', pos = fr.addr p.root pf' ∧ (p.pf = none ∨ pf' = p.pf)) ∨ q ∈ (Val.lf x).loans := by
     intro pos q hr

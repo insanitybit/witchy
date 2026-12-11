@@ -299,7 +299,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
         hm.haid d rd q rq h1 h2 h3 hw (by rw [h]; exact List.getElem_mem hx')
       exact ⟨hcell _ hq1 hq2, Or.inl (hcell _ hd1 hd2)⟩
   refine Inv.mk ⟨hM, ?_, ?_⟩ (outer_frozen hI.outer hI.sground hz (OuterFree.none _ _) hM.global) ?_ hI.ground
-    hI.sground hI.adts htok (hI.refs.congr (fun pos l h => (hRA pos l h).1) fun l r h => ⟨r, h, rfl⟩) hhi
+    hI.sground hI.adts htok (hI.refs.congr (fun pos l h => (hRA pos l h).1) (fun l r h => ⟨r, h, rfl⟩) fun _ h => h.congr (by rfl)) hhi
   · exact (hI.wf.set (by simp)).killThrough _ _
   · intro y hy hyl hyi
     have hys : y < (setH st x { init := .no, slots := List.replicate (env.local x).nslots [] }).length := by
