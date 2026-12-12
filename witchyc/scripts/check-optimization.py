@@ -1,6 +1,7 @@
 """Check optimized native IR and verified effects. Supply a release compiler
 and the same proof environment as native-checked.py. Uses no timing thresholds.
 """
+import csv
 import os
 import platform
 from pathlib import Path
@@ -411,7 +412,20 @@ fn main(console: Console<Write>):
 """)
     expected_call = local_call.with_suffix(".expected")
     expected_call.write_bytes(b"35\n46\n")
-    ir = body(local_call, "adjust", **isolate)
+    def check_call_report(source, function, field):
+        path = source.with_suffix(".tsv")
+        ir = body(source, function, WITCHY_NATIVE_OPT_REPORT=str(path), **isolate)
+        image = exe.read_bytes()
+        with path.open() as report:
+            rows = list(csv.DictReader(report, delimiter="\t"))
+        assert any(row["pass"] == "calls" and row["status"] == "applied"
+                   and int(row[field]) for row in rows)
+        assert not any("disabled-or-budget" in row["status"] for row in rows)
+        assert body(source, function, **isolate) == ir
+        assert exe.read_bytes() == image
+        return ir
+
+    ir = check_call_report(local_call, "adjust", "forwarded")
     assert "(i64) -> i64" in ir and "brif" not in ir, ir
     ir = body(local_call, "adjust", WITCHY_NATIVE_OPT_DISABLE="calls", **isolate)
     assert "(i64, i64, i64) -> i64" in ir and "brif" in ir, ir
@@ -438,7 +452,7 @@ fn main(console: Console<Write>):
         console.print_int(row.high)
 """)
     projected.with_suffix(".expected").write_bytes(b"6\n7\n8\n")
-    ir = body(projected, "stats", **isolate)
+    ir = check_call_report(projected, "stats", "folded")
     assert "(i64) -> i64" in ir and "store" not in ir and "udiv" in ir, ir
     full = body(projected, "stats", WITCHY_NATIVE_OPT_DISABLE="calls", **isolate)
     assert "(i64, i64)" in full and "store" in full, full
@@ -752,7 +766,15 @@ fn main(console: Console<Write>):
     report = Path(tmp) / "literal.tsv"
     fast = body(literal, "main", WITCHY_NATIVE_OPT_REPORT=str(report))
     assert "literals\t0\tapplied\t" in report.read_text()
-    slow = body(literal, "main", WITCHY_NATIVE_OPT="off")
+    disabled = Path(tmp) / "off.tsv"
+    slow = body(literal, "main", WITCHY_NATIVE_OPT="off", WITCHY_NATIVE_OPT_REPORT=str(disabled))
+    with disabled.open() as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    assert {row["status"] for row in rows} == {"disabled"}
+    passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
+              "specialize", "captures", "edges", "scalar", "guards"}
+    for instance in {row["instance"] for row in rows}:
+        assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
     # Tag threading also simplifies this caller independently of literal folding.
     without_literals = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals")

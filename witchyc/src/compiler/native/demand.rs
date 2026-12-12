@@ -92,6 +92,7 @@ pub(super) fn inputs(
     marker: bool,
     layout: &super::layout::Layout,
     calls: bool,
+    mut trace: Option<&mut Vec<(usize, u128)>>,
 ) -> super::Result<Private> {
     let mut records = vec![];
     let mut constants = vec![];
@@ -157,6 +158,7 @@ pub(super) fn inputs(
                 .is_empty()
         );
         for (i, instance) in plan.instances.iter().enumerate() {
+            let start_time = trace.as_ref().map(|_| std::time::Instant::now());
             d.caller = i;
             let f = &instance.function;
             let start = d.constants.len();
@@ -187,6 +189,9 @@ pub(super) fn inputs(
                     } else {
                         d.reads[local]
                     };
+            }
+            if let (Some(rows), Some(start_time)) = (&mut trace, start_time) {
+                rows.push((d.locals.len(), start_time.elapsed().as_nanos()));
             }
         }
         for target in std::mem::take(&mut d.tasks) {

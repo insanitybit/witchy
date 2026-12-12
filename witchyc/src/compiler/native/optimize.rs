@@ -16,7 +16,12 @@ pub(super) struct Pipeline {
     pair_budget: usize,
     scan: bool,
     aggregate_budget: usize,
-    pub(super) calls: bool,
+    calls: bool,
+    aggregates: bool,
+    pairs: bool,
+    captures: bool,
+    specialize: bool,
+    edges: bool,
     literals: bool,
     guards: bool,
     scalar: bool,
@@ -102,7 +107,7 @@ impl Pipeline {
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
             aggregate_budget: if aggregates { 1 << 20 } else { 0 },
-            calls,
+            calls, aggregates, pairs, captures, specialize, edges,
             literals,
             guards,
             scalar,
@@ -113,6 +118,45 @@ impl Pipeline {
         })
     }
 
+    pub(super) fn demand(
+        &mut self,
+        plan: &crate::compiler::instances::Plan,
+        marker: bool,
+        layout: &super::layout::Layout<'_>,
+    ) -> super::Result<super::demand::Private> {
+        use super::demand::inputs;
+        let Some(report) = &mut self.report else {
+            return inputs(plan, marker, layout, self.calls, None);
+        };
+        let mut trace = Vec::new();
+        let decisions = inputs(plan, marker, layout, self.calls, Some(&mut trace))?;
+        // Compare the two ABI plans only for a diagnostic run. A constant
+        // already inferred by parameter consensus is not a new rewrite.
+        let baseline = if self.calls && !trace.is_empty() {
+            Some(inputs(plan, marker, layout, false, None)?)
+        } else {
+            None
+        };
+        for (index, instance) in plan.instances.iter().enumerate() {
+            let (nodes, ns) = trace.get(index).copied().unwrap_or_default();
+            let mut changed = 0;
+            let mut projected = 0;
+            if let Some(old) = &baseline {
+                changed = decisions.inputs[index].iter().zip(&old.inputs[index])
+                    .filter(|(a,b)| a != b).count();
+                projected = usize::from(decisions.results[index] != old.results[index]);
+            }
+            let status = if !self.calls { "disabled" }
+                else if trace.is_empty() { "arguments-off" }
+                else if changed + projected > 0 { "applied" }
+                else if nodes == 0 && !instance.function.locals.is_empty() { "budget" }
+                else { "unchanged" };
+            writeln!(report, "calls\t{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0")
+                .map_err(error)?;
+        }
+        Ok(decisions)
+    }
+
     pub(super) fn aggregates(
         &mut self,
         index: usize,
@@ -120,10 +164,13 @@ impl Pipeline {
         layout: &super::layout::Layout<'_>,
     ) -> Result<super::body::aggregates::Plan, Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.aggregate_budget;
         let plan = super::body::aggregates::analyze(function, layout, &mut self.aggregate_budget)?;
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if plan.split + plan.reused > 0 { "applied" }
-                else if self.aggregate_budget == 0 { "disabled-or-budget" }
+                else if !self.aggregates { "disabled" }
+                else if function.locals.len() > 1024 || function.checked_nodes.saturating_add(function.locals.len()) > before.min(8192) { "budget" }
+                else if plan.refused > 0 { "ineligible" }
                 else { "no-candidate" };
             writeln!(report, "aggregates\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
                 plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused).map_err(error)?;
@@ -139,7 +186,8 @@ impl Pipeline {
         self.pair_budget -= state.visits;
         if let Some(report) = &mut self.report {
             let status = if state.packed > 0 { "applied" }
-                else if state.visits == state.limit { "disabled-or-budget" }
+                else if !self.pairs { "disabled" }
+                else if state.visits == state.limit { "budget" }
                 else if state.declined > 0 { "incompatible" }
                 else { "no-pairs" };
             writeln!(report, "pairs\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
@@ -303,7 +351,7 @@ impl Pipeline {
         self.special_budget -= work.visits;
         self.special_clones -= work.clones;
         if let Some(report) = &mut self.report {
-            let status = if work.clones > 0 { "applied" } else if work.budget == 0 { "disabled-or-budget" }
+            let status = if work.clones > 0 { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 { "budget" }
                 else if work.attempts > 0 { "unknown-or-large" } else { "no-large-call" };
             writeln!(report, "specialize\t{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
                 work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts-work.clones).map_err(error)?;
@@ -312,7 +360,7 @@ impl Pipeline {
         let f = &mut context.func;
         let cost = f.dfg.num_insts();
         let (status, visits, removed) = if self.capture_budget == 0 {
-            ("disabled-or-budget", 0, 0)
+            (if self.captures { "budget" } else { "disabled" }, 0, 0)
         } else if !stats.capture_candidate || f.sized_stack_slots.is_empty() {
             ("no-environment", 0, 0)
         } else if cost > 2048 || cost > self.capture_budget {
@@ -329,7 +377,7 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let (visits, changed) = super::edges::run(f, &mut self.edge_budget);
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let status = if changed > 0 { "applied" } else if visits == 0 { "disabled-or-budget" } else { "no-dispatch" };
+            let status = if changed > 0 { "applied" } else if !self.edges { "disabled" } else if cost < 5 { "tiny" } else if visits == 0 { "budget" } else { "no-dispatch" };
             writeln!(report, "edges\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos()).map_err(error)?;
         }

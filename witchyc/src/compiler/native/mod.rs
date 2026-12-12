@@ -407,7 +407,7 @@ fn object(
     let allocator_marker = grants & 2 != 0 && !checked()
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
     let mut optimizer = optimize::Pipeline::new()?;
-    let mut demanded = demand::inputs(&plan, allocator_marker, &layout, optimizer.calls)?;
+    let mut demanded = optimizer.demand(&plan, allocator_marker, &layout)?;
     let functions = plan
         .instances
         .iter()
