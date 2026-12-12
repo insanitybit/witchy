@@ -6,6 +6,9 @@ use cranelift_module::FuncId;
 use std::{fs::File, io::Write, time::Instant};
 
 pub(super) struct Pipeline {
+    unroll: Option<usize>,
+    expansion: usize,
+    loop_visits: usize,
     literals: bool,
     guards: bool,
     scalar: bool,
@@ -36,12 +39,23 @@ impl Pipeline {
             "off" => false,
             _ => return Err(error("expected WITCHY_NATIVE_OPT=on or off")),
         };
+        let mut unroll = match setting("WITCHY_NATIVE_UNROLL")?.as_str() {
+            "" | "auto" => None,
+            "1" => Some(1),
+            "2" => Some(2),
+            "4" => Some(4),
+            _ => return Err(error("expected WITCHY_NATIVE_UNROLL=auto, 1, 2 or 4")),
+        };
+        if !literals {
+            unroll = Some(1);
+        }
         let mut guards = literals;
         let mut scalar = literals;
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
                 "scalar" => scalar = false,
+                "unroll" => unroll = Some(1),
                 "guards" => guards = false,
                 "literals" => literals = false,
                 _ => return Err(error(format!("unknown native optimization {name}"))),
@@ -51,9 +65,12 @@ impl Pipeline {
             .map(|path| File::create_new(path).map_err(error))
             .transpose()?;
         if let Some(file) = &mut report {
-            writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved\tfolded").map_err(error)?;
+            writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved\tfolded\tfull\tpartial\tdeclined").map_err(error)?;
         }
         Ok(Self {
+            unroll,
+            expansion: 8192,
+            loop_visits: 16384,
             literals,
             guards,
             scalar,
@@ -62,6 +79,45 @@ impl Pipeline {
             remaining: 1 << 20,
             report,
         })
+    }
+
+    pub(super) fn loops(&self) -> super::body::unroll::State {
+        super::body::unroll::State {
+            measure: self.report.is_some(),
+            factor: self.unroll,
+            available: self.expansion.min(256),
+            visit_limit: self.loop_visits.min(128),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn finish_loops(
+        &mut self,
+        index: usize,
+        state: super::body::unroll::State,
+    ) -> Result<(), Diagnostic> {
+        self.expansion -= state.growth;
+        self.loop_visits -= state.visits;
+        if let Some(report) = &mut self.report {
+            let status = if self.unroll == Some(1) {
+                "disabled"
+            } else if state.exhausted || state.available == 0 {
+                "budget"
+            } else if state.partial + state.full > 0 {
+                "applied"
+            } else if state.declined > 0 {
+                "cost"
+            } else {
+                "no-counted-loop"
+            };
+            writeln!(
+                report,
+                "unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
+                state.visits, state.growth, state.ns, state.full, state.partial, state.declined
+            )
+            .map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn simplify(
@@ -80,7 +136,7 @@ impl Pipeline {
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             writeln!(
                 report,
-                "scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t{}",
+                "scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t0",
                 values.visits,
                 values.reused,
                 start.elapsed().as_nanos(),
@@ -100,7 +156,7 @@ impl Pipeline {
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             writeln!(
                 report,
-                "guards\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0",
+                "guards\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
                 counts.visits,
                 start.elapsed().as_nanos(),
                 counts.branches,
@@ -151,7 +207,7 @@ impl Pipeline {
             };
             writeln!(
                 report,
-                "literals\t{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0",
+                "literals\t{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t0",
                 stats.visits,
                 stats.loads,
                 stats.prepared,

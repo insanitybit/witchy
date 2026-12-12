@@ -8,6 +8,7 @@ mod memory;
 mod numbers;
 mod packed;
 mod shared;
+pub(super) mod unroll;
 mod slices;
 mod storage;
 mod boxes;
@@ -54,6 +55,8 @@ enum Location {
 
 struct Body<'a, 'b> {
     fb: FunctionBuilder<'a>,
+    loops: &'b mut unroll::State,
+    reuse: unroll::Reuse,
     module: &'b mut ObjectModule,
     literals: &'b mut BTreeMap<std::sync::Arc<str>, DataId>,
     functions: &'b [Function],
@@ -91,6 +94,7 @@ pub(super) fn lower(
     function: &LogicalFunction,
     abi: &Function,
     entry_function: bool,
+    loops: &mut unroll::State,
 ) -> Result<Lowered> {
     let entry = fb.create_block();
     fb.append_block_params_for_function_params(entry);
@@ -103,6 +107,8 @@ pub(super) fn lower(
     };
     let mut body = Body {
         fb,
+        loops,
+        reuse: Default::default(),
         module,
         literals,
         functions,
@@ -566,7 +572,7 @@ impl Body<'_, '_> {
                     self.switch_to(join);
                 }
                 Stmt::While(condition, statements, _) => {
-                    if self.shared_loop(condition, statements)? {
+                    if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
                         continue;
                     }
                     let (head, run, exit) = (

@@ -5,6 +5,13 @@ use cranelift_module::Module;
 
 impl Body<'_, '_> {
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Vec<Value>> {
+        if (self.reuse.offset.is_some() || self.reuse.invariant.is_some())
+            && let Some(op) = super::unroll::Operation::of(expr)
+            && let Some((_, v)) = self.reuse.offset.filter(|(key, _)| *key == op)
+                .or_else(|| self.reuse.invariant.filter(|(key, _)| *key == op))
+        {
+            return Ok(vec![v]);
+        }
         let lanes = self.layout.lanes(expr.ty)?;
         use crate::compiler::host::HostOp;
         // A permission token, a reference to one, or a tuple of tokens, read or lent from a

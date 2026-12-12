@@ -355,6 +355,41 @@ fn main(out: Console<Write>):
     assert b"write slice local 0 via ready (Poll)" in report, report
     run(compiler, "wasm-effects", "--check", "ready", "noblock", poll,
         reject=b"implicit Poll")
+    counted = Path(tmp) / "counted.wy"
+    counted.write_text("""import console
+
+fn fixed(seed: U64) -> U64:
+    let mut value = seed
+    for i in 0..5:
+        value = (value * 3 + i) % 997
+    return value
+
+fn range_sum(start: U64, stop: U64) -> U64:
+    let mut total: U64 = 0
+    let mut i = start
+    while i < stop:
+        total += i % 17
+        i += 1
+    return total
+
+fn main(console: Console<Write>):
+    console.print_int(fixed(2))
+    for n in 0..16:
+        console.print_int(range_sum(0, n))
+    console.print_int(range_sum(8, 3))
+    console.print_int(range_sum(18446744073709551608, 18446744073709551615))
+""")
+    expected = [544] + [n * (n - 1) // 2 for n in range(16)] + [0, 91]
+    counted.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+    isolate = {"WITCHY_NATIVE_INLINING": "off"}
+    assert "brif" not in body(counted, "fixed", **isolate)
+    assert "brif" in body(counted, "fixed", WITCHY_NATIVE_OPT_DISABLE="unroll", **isolate)
+    for factor in ("1", "2", "4"):
+        ir = body(counted, "range_sum", WITCHY_NATIVE_UNROLL=factor, **isolate)
+        assert ir.count("brif") == (1 if factor == "1" else 2), ir
+    run(compiler, "build", counted, "-o", exe, "--target=native",
+        WITCHY_NATIVE_UNROLL="3", reject=b"expected WITCHY_NATIVE_UNROLL")
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 
