@@ -12,7 +12,7 @@
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:ece77e765f2746bd5d5a89a297be802fead61869e2e3bdf2b4f8d5839494b264a182076e03040e3593a043a62ed42770
 @toml: Allocator ; no unchecked ; digest sha384:21c4e6c63e35c4f717bf2159d88278f4eb2ad8d00171e57c65a4b17f94294f214448452fb869fe7d5e5c38f9f1108416
 read_package_manifest.wy: Allocator, Console<Write>, File<Read> ; no unchecked ; digest sha384:f1271d2919107b5ae62b3c7df124ce637aacaacf5840ca5254e3740cc57f6e3832db3561228b2b5d1b4641550bdd7fd0
-<standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:d488927a663ace8e9fc50a979653d5a5d0345e5670c006ac06e255f2f8c0cc068daa6f4816b4c1636bbfd02fd780bb26
+<standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:9b1ebc16235839085f2f78648a878b6948fa5cf407f0d106e4ea464bed1be18390e9a38ae1920ed2805042d0ea3cb5ed
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:ee695e6ce18baeadd4c8d253c7fe8d5681759c80255cdf41a00ae0b4dd214b9db4f8e0848279deaa7463f2db5f3bae5f
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62

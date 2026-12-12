@@ -1559,6 +1559,15 @@ unsigned min/max, lane lookup, reversal, and wrapping horizontal sum.
 `load` and `store` use a slice of the lane type and check the entire range.
 `load_words` and `store_words` use two U64 elements.
 
+`U8x32` and `U8x64` hold two ordered halves. All three byte widths offer
+`chunks(input)` for complete vectors and `remainder()` for the final slice.
+`load_partial(input)` reads at most one vector, zero-fills missing bytes and
+returns the vector in `data` with a `valid` mask. Call `matches(byte)` on
+the partial value to exclude padding even when searching for zero. Calling
+it on `data` includes the padding. A `ByteMask` iterates matching offsets
+in increasing order. Its `all()` tests only active lanes and returns true
+for an empty input.
+
 `import word` provides scalar `a.widening_mul(b)`, returning both U64 halves
 of the product. `import foldhash` provides `foldhash(bytes: &[U8])`. It uses
 the existing checked `read_le64` byte-slice operation and matches a single

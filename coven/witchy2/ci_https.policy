@@ -9,7 +9,7 @@
 <standard>/wasm-console.wy: nothing ; no unchecked ; digest sha384:0db45cc4c30422aa1b0a5b26974fc596e7318cab7cdeff20ddb5d5ba9947239f54a3aeb31cb084c7f712405372baf329
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
-<standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:d488927a663ace8e9fc50a979653d5a5d0345e5670c006ac06e255f2f8c0cc068daa6f4816b4c1636bbfd02fd780bb26
+<standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:9b1ebc16235839085f2f78648a878b6948fa5cf407f0d106e4ea464bed1be18390e9a38ae1920ed2805042d0ea3cb5ed
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:ee695e6ce18baeadd4c8d253c7fe8d5681759c80255cdf41a00ae0b4dd214b9db4f8e0848279deaa7463f2db5f3bae5f
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:87fe105407376345d26de345ca6c4afd30f737cb6303176fde1354369b9547bc04a77236ecd91846db309ce863961b60

@@ -1,0 +1,76 @@
+import simd
+import console
+
+fn check32(input: &[U8]) -> Bool:
+    let chunks = U8x32.chunks(input)
+    let mut total: U64 = 0
+    for chunk in chunks:
+        if !chunk.matches(7).all():
+            return false
+        total += 32
+    let tail = U8x32.load_partial(chunks.remainder())
+    if total + tail.valid.count() != input.len() || tail.matches(0).any():
+        return false
+    let partial = U8x32.load_partial(input)
+    let mut copy: [U8; 32] = [9; 32]
+    partial.data.store(copy.slice_mut(), 0)
+    let mut count: U64 = 0
+    for i in 0..32:
+        if i < input.len():
+            if copy[i] != 7:
+                return false
+            count += 1
+        else:
+            if copy[i] != 0:
+                return false
+    let hits = partial.matches(7)
+    if !hits.all() || hits.count() != count || partial.matches(0).any():
+        return false
+    let mut next: U64 = 0
+    for lane in hits:
+        if lane != next:
+            return false
+        next += 1
+    return next == count
+
+fn check64(input: &[U8]) -> Bool:
+    let chunks = U8x64.chunks(input)
+    let mut total: U64 = 0
+    for chunk in chunks:
+        if !chunk.matches(7).all():
+            return false
+        total += 64
+    let tail = U8x64.load_partial(chunks.remainder())
+    if total + tail.valid.count() != input.len() || tail.matches(0).any():
+        return false
+    let partial = U8x64.load_partial(input)
+    let mut copy: [U8; 64] = [9; 64]
+    partial.data.store(copy.slice_mut(), 0)
+    let mut count: U64 = 0
+    for i in 0..64:
+        if i < input.len():
+            if copy[i] != 7:
+                return false
+            count += 1
+        else:
+            if copy[i] != 0:
+                return false
+    let hits = partial.matches(7)
+    if !hits.all() || hits.count() != count || partial.matches(0).any():
+        return false
+    let mut next: U64 = 0
+    for lane in hits:
+        if lane != next:
+            return false
+        next += 1
+    return next == count
+
+fn main(console: Console<Write>):
+    let bytes: [U8; 193] = [7; 193]
+    for n in 0..131:
+        let offset = 193 - n
+        let input = bytes.slice().part(offset, 193)
+        if !check32(input) || !check64(input):
+            console.print_int(n)
+            return
+    console.print_int(131)

@@ -1,0 +1,5 @@
+import simd
+
+fn main():
+    let mut short: [U8; 32] = [0; 32]
+    U8x32.splat(1).store(short.slice_mut(), 1)

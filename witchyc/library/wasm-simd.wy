@@ -643,3 +643,89 @@ impl U8x64:
 
     pub fn cmp_gt(self: U8x64, other: U8x64) -> U8x64:
         return U8x64(self.front.cmp_gt(other.front), self.back.cmp_gt(other.back))
+
+pub sealed type PartialBytes32:
+    data: U8x32
+    valid: ByteMask
+
+impl PartialBytes32:
+    pub fn matches(self: PartialBytes32, needle: U8) -> ByteMask:
+        let bits = self.data.matches(needle).bits
+        return ByteMask(bits & self.valid.bits, self.valid.bits)
+
+pub sealed type ByteChunks32<'a>:
+    data: &'a [U8]
+    offset: U64
+    end: U64
+
+impl<'a> Iterator for ByteChunks32<'a>:
+    type Item = U8x32
+    pub fn next(self: &mut ByteChunks32<'a>) -> Option<U8x32>:
+        let offset = (*self).offset
+        if offset >= (*self).end:
+            return None
+        let value = U8x32.load((*self).data, offset)
+        (*self).offset = offset + 32
+        return Some(value)
+
+impl<'a> ByteChunks32<'a>:
+    pub fn remainder(self: ByteChunks32<'a>) -> &'a [U8]:
+        return self.data.part(self.end, self.data.len())
+
+impl U8x32:
+    pub fn chunks<'a>(input: &'a [U8]) -> ByteChunks32<'a>:
+        return ByteChunks32(input, 0, input.len() - input.len() % 32)
+
+    pub fn load_partial(input: &[U8]) -> PartialBytes32:
+        if input.len() >= 32:
+            return PartialBytes32(U8x32.load(input, 0), ByteMask(4294967295, 4294967295))
+        let mut split = input.len()
+        if split > 16:
+            split = 16
+        let front = U8x16.load_partial(input.part(0, split))
+        let back = U8x16.load_partial(input.part(split, input.len()))
+        let active = front.valid.bits | (back.valid.bits << 16)
+        return PartialBytes32(U8x32(front.data, back.data), ByteMask(active, active))
+
+pub sealed type PartialBytes64:
+    data: U8x64
+    valid: ByteMask
+
+impl PartialBytes64:
+    pub fn matches(self: PartialBytes64, needle: U8) -> ByteMask:
+        let bits = self.data.matches(needle).bits
+        return ByteMask(bits & self.valid.bits, self.valid.bits)
+
+pub sealed type ByteChunks64<'a>:
+    data: &'a [U8]
+    offset: U64
+    end: U64
+
+impl<'a> Iterator for ByteChunks64<'a>:
+    type Item = U8x64
+    pub fn next(self: &mut ByteChunks64<'a>) -> Option<U8x64>:
+        let offset = (*self).offset
+        if offset >= (*self).end:
+            return None
+        let value = U8x64.load((*self).data, offset)
+        (*self).offset = offset + 64
+        return Some(value)
+
+impl<'a> ByteChunks64<'a>:
+    pub fn remainder(self: ByteChunks64<'a>) -> &'a [U8]:
+        return self.data.part(self.end, self.data.len())
+
+impl U8x64:
+    pub fn chunks<'a>(input: &'a [U8]) -> ByteChunks64<'a>:
+        return ByteChunks64(input, 0, input.len() - input.len() % 64)
+
+    pub fn load_partial(input: &[U8]) -> PartialBytes64:
+        if input.len() >= 64:
+            return PartialBytes64(U8x64.load(input, 0), ByteMask(18446744073709551615, 18446744073709551615))
+        let mut split = input.len()
+        if split > 32:
+            split = 32
+        let front = U8x32.load_partial(input.part(0, split))
+        let back = U8x32.load_partial(input.part(split, input.len()))
+        let active = front.valid.bits | (back.valid.bits << 32)
+        return PartialBytes64(U8x64(front.data, back.data), ByteMask(active, active))
