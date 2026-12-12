@@ -15,10 +15,18 @@ fn linked_pair_add_wraps_each_lane_and_uses_packed_arithmetic() {
         format!(
             "static if target.backend == .Native:\n{}\n{}",
             include_str!("../../examples/native-simd-object.wy")
-                .lines().map(|line| format!("    {line}\n")).collect::<String>(),
+                .lines()
+                .map(|line| format!("    {line}\n"))
+                .collect::<String>(),
             r#"
 fn classify(a: U8x16, cutoff: U8x16) -> U8x16:
     return a.cmp_gt(cutoff).bit_and(a)
+
+fn classify32(a: U8x32, b: U8x32) -> U8x32:
+    return a.cmp_gt(b).bit_and(a)
+
+fn classify64(a: U8x64, b: U8x64) -> U8x64:
+    return a.cmp_gt(b).bit_and(a)
 
 fn scale(a: U16x8, b: U16x8) -> U16x8:
     return a.wrapping_mul(b)
@@ -42,7 +50,9 @@ fn delta(a: U32x4, b: U32x4) -> U32x4:
     let caller = dir.join("caller.c");
     fs::write(
         &caller,
-        r#"
+        concat!(
+            include_str!("vector_batch.c"),
+            r#"
 typedef unsigned long long V __attribute__((vector_size(16)));
 extern V add_pair(V, V);
 extern V classify(V, V), scale(V, V), delta(V, V);
@@ -51,12 +61,13 @@ int main(void) {
     V bytes = classify((V){0x807fff01, 0xf0}, (V){0x7f807f00, 0xff});
     V halves = scale((V){0x8000ffff, 3}, (V){0x00020002, 9});
     V words = delta((V){0, 3}, (V){1, 5});
-    return result[0] != 0 || result[1] != 14
+    return check_batch() || result[0] != 0 || result[1] != 14
         || bytes[0] != 0x8000ff01 || bytes[1] != 0
         || halves[0] != 0xfffe || halves[1] != 27
         || words[0] != 0xffffffff || words[1] != 0xfffffffe;
 }
-"#,
+"#
+        ),
     )
     .unwrap();
     assert!(

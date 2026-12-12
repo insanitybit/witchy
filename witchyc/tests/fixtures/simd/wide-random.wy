@@ -1,0 +1,35 @@
+import console
+import simd
+
+// Adjacent windows overlap. The last window ends at the final byte.
+fn main(console: Console<Write>):
+    let mut input: [U8; 127] = [0; 127]
+    let mut output: [U8; 129] = [37; 129]
+    let mut seed: U64 = 997
+    let mut errors: U64 = 0
+    for trial in 0..16:
+        for index in 0..127:
+            seed = (seed * 1664525 + 1013904223) % 4294967296
+            input[index] = U8.truncate(seed / 16777216)
+        for start in 0..64:
+            let other = (start + trial) % 64
+            let a = U8x64.load(input.slice(), start)
+            let b = U8x64.load(input.slice(), other)
+            let selected = a.cmp_gt(b).bit_and(a)
+            selected.store(output.slice_mut(), start + 1)
+            let mut mask: U64 = 0
+            for lane in 0..64:
+                let x = input[start + lane]
+                let y = input[other + lane]
+                let mut expected: U8 = 0
+                if x > y:
+                    expected = x
+                if output[start + 1 + lane] != expected:
+                    errors += 1
+                if expected >= 128:
+                    mask = mask | (1 << lane)
+            if selected.bitmask() != mask:
+                errors += 1
+            if output[0] != 37 || output[128] != 37:
+                errors += 1
+    console.print_int(errors)

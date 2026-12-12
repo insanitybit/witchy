@@ -21,6 +21,21 @@ fn expression(expr: &Expr, params: &[(String, Type)], width: &str) -> Result<Str
             {
                 let a = expression(lhs, params, width)?;
                 let b = expression(rhs, params, width)?;
+                if width == "WIDE" {
+                    let operator = match op.as_str() {
+                        "bit_and" => "&",
+                        "bit_or" => "|",
+                        "bit_xor" => "^",
+                        "cmp_gt" => ">",
+                        "cmp_eq" => "==",
+                        _ => {
+                            return Err(format!("unsupported vector operation at {:?}", expr.span));
+                        }
+                    };
+                    // Comparison results are signed masks. Convert back to
+                    // unsigned bytes before a subsequent ordered comparison.
+                    return Ok(format!("((Bytes)({a} {operator} {b}))"));
+                }
                 return Ok(match op.as_str() {
                     "bit_and" | "bit_or" | "bit_xor" => format!("{op}({a}, {b})"),
                     _ => {
@@ -47,6 +62,61 @@ fn expression(expr: &Expr, params: &[(String, Type)], width: &str) -> Result<Str
     }
 }
 
+// Only the pointer ABI crosses a feature boundary. Each input and output
+// contains count adjacent logical vectors. Byte-local operators commute with
+// splitting a logical vector into any number of physical registers.
+fn batch(id: usize, bytes: usize, arity: usize, value: &str, symbol: &str) -> String {
+    let mut signature = String::from("unsigned char *out, __SIZE_TYPE__ count");
+    let mut args = String::from("out, count");
+    let mut loads = String::new();
+    for i in 0..arity {
+        signature.push_str(&format!(", const unsigned char *in{i}"));
+        args.push_str(&format!(", in{i}"));
+        loads.push_str(&format!(
+            "Bytes p{i}; __builtin_memcpy(&p{i}, in{i} + offset, sizeof(Bytes));\n"
+        ));
+    }
+    let step = (0..arity)
+        .map(|i| format!("in{i} += {bytes};"))
+        .collect::<String>();
+    let body = format!(
+        r#"
+        while (count--) {{
+            for (unsigned offset = 0; offset < {bytes}; offset += sizeof(Bytes)) {{
+                {loads}
+                Bytes result = {value};
+                __builtin_memcpy(out + offset, &result, sizeof(Bytes));
+            }}
+            out += {bytes};
+            {step}
+        }}
+    "#
+    );
+    format!(
+        r#"
+#if defined(__x86_64__)
+__attribute__((target("avx2"), noinline))
+static void wide{id}({signature}) __asm__("witchy.avx2.{id}");
+static void wide{id}({signature}) {{
+    typedef unsigned char Bytes __attribute__((vector_size(32)));
+    {body}
+}}
+#endif
+void fn{id}({signature}) __asm__("{symbol}");
+void fn{id}({signature}) {{
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("avx2")) {{
+        wide{id}({args});
+        return;
+    }}
+#endif
+    typedef unsigned char Bytes __attribute__((vector_size(16)));
+    {body}
+}}
+"#
+    )
+}
+
 fn source(program: &Program) -> Result<String, String> {
     let mut code = String::from(include_str!("vector_object.h"));
     let mut names = HashSet::new();
@@ -61,6 +131,7 @@ fn source(program: &Program) -> Result<String, String> {
             return Err("expected vector result".into());
         };
         let width = match name.as_str() {
+            "U8x32" | "U8x64" => "WIDE",
             "U8x16" => "BYTE",
             "U16x8" => "HALF",
             "U32x4" => "WORD",
@@ -108,6 +179,17 @@ fn source(program: &Program) -> Result<String, String> {
         } else {
             ""
         };
+        if width == "WIDE" {
+            let bytes = if name == "U8x32" { 32 } else { 64 };
+            code.push_str(&batch(
+                index,
+                bytes,
+                f.parameters.len(),
+                &value,
+                &format!("{prefix}{}", f.name),
+            ));
+            continue;
+        }
         code.push_str(&format!("V fn{index}({signature}) __asm__(\"{prefix}{}\");\nV fn{index}({signature}) {{ return {value}; }}\n", f.name));
     }
     if names.is_empty() {

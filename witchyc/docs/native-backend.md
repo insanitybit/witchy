@@ -1559,6 +1559,38 @@ single return expression using binary vector operations. It selects native
 source branches for the host before invoking Clang for ARM64 Advanced SIMD
 or x86-64 SSE2. Full native guest executables use the targets documented above.
 
+#### Wide byte batches in standalone objects
+
+The original 128-bit functions retain their by-value vector ABI. A standalone
+function over `U8x32` or `U8x64` uses a batch ABI so the caller can amortize
+CPU selection over the whole array. For example,
+
+```witchy
+fn classify32(a: U8x32, b: U8x32) -> U8x32:
+    return a.cmp_gt(b).bit_and(a)
+```
+
+exports the following C interface.
+
+```c
+void classify32(unsigned char *out, size_t count,
+                const unsigned char *a, const unsigned char *b);
+```
+
+Each pointer covers `count` consecutive vectors of the declared width in
+bytes. No alignment is required. The caller provides valid readable inputs
+and writable output. Exact in-place operation is supported. Otherwise output
+must be disjoint from each input. Zero count permits null pointers. The
+supported operations are unsigned `cmp_gt`, `cmp_eq`, `bit_and`, `bit_or`
+and `bit_xor`. A true comparison sets every bit of its byte.
+
+On x86-64 the entry point queries Clang's CPU feature support once per
+batch and selects an AVX2 function with 32-byte registers when available.
+Link with the normal C compiler driver for its CPU support library.
+The baseline x86-64 and ARM64 paths use 16-byte pieces. Ordinary Witchy
+executables and Wasm still use the portable split representation for wide
+vectors. They have no dependency on the batch ABI.
+
 ### Packed binary64
 
 `import simd` exposes `F64x2(low, high)`, `F64x2.splat(value)`, and the
