@@ -61,6 +61,9 @@ enum Promise {
 // must have distinct witnesses even when both are reached from one caller.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Effect {
+    // The stepped task can run arbitrary work, but a pause there
+    // returns a token to the stepping task on its own stack.
+    SteppedTask,
     Allocate,
     RuntimeAllocation,
     HostMemory,
@@ -74,6 +77,7 @@ enum Effect {
 impl Effect {
     fn label(&self) -> &str {
         match self {
+            Self::SteppedTask => "unknown effects of stepped task",
             Self::Allocate => "allocate",
             Self::RuntimeAllocation => "unknown runtime allocation",
             Self::HostMemory => "unknown host memory and allocation",
@@ -94,6 +98,8 @@ impl Promise {
             Block => matches!(self, Self::NoBlock),
             Suspend => matches!(self, Self::NoSuspend),
             Reenter => matches!(self, Self::NoReentry),
+            // Reentry is recorded separately, with a witness at the step.
+            SteppedTask => matches!(self, Self::NoAlloc | Self::NoBlock),
             Region(..) | Detail(_) => false,
         }
     }
@@ -332,7 +338,7 @@ impl Visit for Local<'_> {
             }
             TaskStep(..) => {
                 self.record(Effect::Reenter, "step");
-                self.record(Effect::Unknown, "dynamic task body");
+                self.record(Effect::SteppedTask, "dynamic task body");
             }
             TaskStatus(_) | InTask | TaskWord => self.add("read scheduler state", "task state"),
             TaskFinish(_) => self.add("release", "task storage"),

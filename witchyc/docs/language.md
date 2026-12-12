@@ -471,9 +471,16 @@ witchyc wasm-effects --check halves noalloc tests/fixtures/tokens/returned-halve
 | `nosuspend` | A possible pause of the current task |
 | `noreentry` | Running another task through a step |
 
-An unknown dynamic call prevents all four promises. A spawn evaluates its
-arguments now and lists its entry separately. The body runs later. Stepping
-a dynamic task reports unknown effects. Ordinary statically resolved callbacks
+An unresolved call prevents all four promises. A spawn evaluates its
+arguments now and lists its entry separately. The body runs later.
+Stepping a task runs other code that can block or allocate. Its pause
+returns a token to the caller. This permits `nosuspend` on `Task.step`
+while ruling out `noreentry`, `noblock` and `noalloc`. In the
+[nested example](../tests/fixtures/tasks/nested.wy), `main` can step
+the outer task without pausing itself. The outer task explicitly calls
+`pause` and therefore fails the same check.
+
+Ordinary statically resolved callbacks
 contribute their own effects, as does cleanup on scope exit. A release alone
 is compatible with `noalloc`. That check covers modeled guest and runtime
 requests and conservatively refuses host calls. It gives no bound on stack

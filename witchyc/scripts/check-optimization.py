@@ -265,6 +265,20 @@ fn main(out: Console<Write>):
         reject=b"remote_part -> pause")
     run(compiler, "wasm-effects", "--check", "main", "noblock",
         fixtures / "closures/authority.wy", reject=b"main -> run_steps<Closure")
+    # The child may pause. The parent has to pause explicitly to
+    # propagate the token, as outer does in the nested task example.
+    nested = fixtures / "tasks/nested.wy"
+    for target in ("wasm-effects", "native-effects"):
+        for caller in ("Task.step", "main"):
+            report = run(compiler, target, "--check", caller, "nosuspend", nested).stdout
+            assert b"unknown effects of stepped task" in report, report
+            assert b"run other code" in report, report
+        run(compiler, target, "--check", "outer", "nosuspend", nested, reject=b"outer -> pause")
+        for promise in ("noblock", "noalloc"):
+            run(compiler, target, "--check", "Task.step", promise, nested,
+                reject=b"dynamic task body")
+        run(compiler, target, "--check", "Task.step", "noreentry", nested,
+            reject=b"run other code")
     cleanup = fixtures / "discard/own-at-scope-end.wy"
     report = run(compiler, "wasm-effects", cleanup).stdout
     assert b"host console write via main -> Both.discard" in report, report
