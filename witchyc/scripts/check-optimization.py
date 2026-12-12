@@ -556,6 +556,53 @@ fn main(console: Console<Write>):
         scan.with_suffix(".expected").write_text(f"31\n100\n65\n{66 + sum(range(65)) - 94}\n")
         assert "vhigh_bits" not in body(scan, "count", **isolate)
 
+    pairs = Path(tmp) / "pairs.wy"
+    pairs.write_text("""import console
+
+type Point:
+    x: F64
+    y: F64
+
+type Words:
+    low: U64
+    high: U64
+
+fn affine(p: Point, scale: Point, bias: Point) -> Point:
+    return Point(p.x * scale.x + bias.x, p.y * scale.y + bias.y)
+
+fn divide(p: Point, q: Point) -> Point:
+    return Point(p.x / q.x, p.y / q.y)
+
+fn cross(p: Point, q: Point) -> Point:
+    return Point(p.x - q.y, p.y - q.x)
+
+fn mix(a: Words, b: Words) -> Words:
+    return Words(U64.wrapping_add(a.low, b.low), U64.wrapping_add(a.high, b.high))
+
+fn main(console: Console<Write>):
+    let rounded = affine(Point(1.0000000000000002, 0.0), Point(0.9999999999999999, -1.0), Point(-1.0, -0.0))
+    console.print_int(F64.bits(rounded.x))
+    console.print_int(F64.bits(rounded.y))
+    let special = divide(Point(0.0, -1.0), Point(0.0, 0.0))
+    console.print_int(F64.bits(special.x))
+    console.print_int(F64.bits(special.y))
+    let swapped = cross(Point(3.0, 4.0), Point(5.0, 7.0))
+    console.print_int(F64.bits(swapped.x))
+    console.print_int(F64.bits(swapped.y))
+    let sum = mix(Words(18446744073709551615, 3), Words(2, 5))
+    console.print_int(sum.low)
+    console.print_int(sum.high)
+""")
+    pairs.with_suffix(".expected").write_text("".join(f"{n}\n" for n in (
+        0, 1 << 63, 0x7ff8000000000000, 0xfff0000000000000,
+        0xc010000000000000, 0xbff0000000000000, 1, 8)))
+    for fn, op in [("affine", "fmul"), ("divide", "fdiv"), ("mix", "iadd")]:
+        ir = body(pairs, fn, **isolate)
+        assert ir.count(" = " + op + " ") == 1 and "extractlane" not in ir and "fma" not in ir, ir
+        ir = body(pairs, fn, WITCHY_NATIVE_OPT_DISABLE="pairs", **isolate)
+        assert ir.count(" = " + op + " ") == 2 and "extractlane" in ir, ir
+    assert body(pairs, "cross", **isolate).count(" = fsub ") == 2
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 

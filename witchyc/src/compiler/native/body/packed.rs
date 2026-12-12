@@ -116,6 +116,9 @@ impl Body<'_, '_> {
     }
 
     fn packed_pair(&mut self, operands: &[Expr], ty: Type) -> Result<Value> {
+        if let Some(result) = self.pack_scalars(operands, ty) {
+            return Ok(result);
+        }
         if ty == I64X2
             && let Some(window) = self.byte_window(operands)?
         {
@@ -136,7 +139,7 @@ impl Body<'_, '_> {
         })
     }
 
-    fn vector_pair_lane(&self, expr: &Expr, lane: u32) -> Option<cranelift_frontend::Variable> {
+    pub(super) fn vector_pair_lane(&self, expr: &Expr, lane: u32) -> Option<cranelift_frontend::Variable> {
         let place = match &expr.kind {
             Logical::ReadPlace(place)
                 if matches!(place.projections.as_slice(),

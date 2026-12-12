@@ -504,6 +504,7 @@ fn object(
         context.func.signature = function.signature.clone();
         let builder = FunctionBuilder::new(&mut context.func, &mut builder);
         let choices = optimizer.aggregates(i, &instance.function, &layout)?;
+        let mut pairs = optimizer.pairs();
         let mut loops = optimizer.loops();
         let lowered = body::lower(
             builder,
@@ -516,8 +517,10 @@ fn object(
             function,
             i == plan.main as usize,
             &choices,
+            &mut pairs,
             &mut loops,
         )?;
+        optimizer.finish_pairs(i, pairs)?;
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
         let frame = lowered.frame_bytes;

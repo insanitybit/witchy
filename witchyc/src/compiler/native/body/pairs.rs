@@ -1,0 +1,123 @@
+//! Pack two isomorphic, independent scalar trees into an existing private
+//! vector carrier. Build the complete recipe before emitting anything.
+//! Leaves are aligned lanes from an SSA pair. No memory, checked integer
+//! arithmetic, cross-lane dependency or effectful operand is admitted.
+use super::{Body, Expr, InstBuilder, Logical, Ty, Value};
+use crate::compiler::logical_body::{Bits, Float};
+use cranelift_codegen::ir::{
+    Type,
+    types::{F64X2, I64X2},
+};
+use cranelift_frontend::Variable;
+
+#[derive(Default)]
+pub(in crate::compiler::native) struct Pairs {
+    pub limit: usize,
+    pub visits: usize,
+    pub packed: usize,
+    pub declined: usize,
+    pub elapsed: u128,
+}
+
+enum Step {
+    Input(Variable),
+    Float(Float),
+    Integer(Bits),
+}
+
+impl Body<'_, '_> {
+    fn pair_recipe(
+        &mut self,
+        a: &Expr,
+        b: &Expr,
+        carrier: Type,
+        recipe: &mut Vec<Step>,
+        depth: usize,
+    ) -> Option<()> {
+        if depth >= 8 || self.pairs.visits >= self.pairs.limit || a.ty != b.ty {
+            return None;
+        }
+        self.pairs.visits += 1;
+        if let Some(low) = self.vector_pair_lane(a, 0)
+            && self.vector_pair_lane(b, 1) == Some(low)
+        {
+            recipe.push(Step::Input(low));
+            return Some(());
+        }
+        let (op, left, right) = match (&a.kind, &b.kind) {
+            (Logical::Float(x, l), Logical::Float(y, r))
+                if carrier == F64X2
+                    && a.ty == Ty::F64
+                    && x == y
+                    && matches!(x, Float::Add | Float::Sub | Float::Mul | Float::Div) =>
+            {
+                (Step::Float(*x), l, r)
+            }
+            (Logical::Bits(x, l), Logical::Bits(y, r))
+                if carrier == I64X2
+                    && a.ty == Ty::U64
+                    && x == y
+                    && matches!(
+                        x,
+                        Bits::And | Bits::Or | Bits::Xor | Bits::WrapAdd | Bits::WrapSub
+                    ) =>
+            {
+                (Step::Integer(*x), l, r)
+            }
+            _ => return None,
+        };
+        let ([a0, a1], [b0, b1]) = (left.as_slice(), right.as_slice()) else {
+            return None;
+        };
+        self.pair_recipe(a0, b0, carrier, recipe, depth + 1)?;
+        self.pair_recipe(a1, b1, carrier, recipe, depth + 1)?;
+        recipe.push(op);
+        Some(())
+    }
+
+    pub(super) fn pack_scalars(&mut self, fields: &[Expr], carrier: Type) -> Option<Value> {
+        let [a, b] = fields else { return None };
+        if self.pairs.visits >= self.pairs.limit
+            || !matches!(a.kind, Logical::Float(..) | Logical::Bits(..))
+        {
+            return None;
+        }
+        let start = self.loops.measure.then(std::time::Instant::now);
+        let mut recipe = Vec::new();
+        if self.pair_recipe(a, b, carrier, &mut recipe, 0).is_none() {
+            self.pairs.declined += 1;
+            if let Some(t) = start {
+                self.pairs.elapsed += t.elapsed().as_nanos();
+            }
+            return None;
+        }
+        let mut stack = Vec::with_capacity(8);
+        for step in recipe {
+            if let Step::Input(var) = step {
+                stack.push(self.fb.use_var(var));
+                continue;
+            }
+            let rhs = stack.pop().expect("right lane operand");
+            let lhs = stack.pop().expect("left lane operand");
+            let value = match step {
+                Step::Float(Float::Add) => self.fb.ins().fadd(lhs, rhs),
+                Step::Float(Float::Sub) => self.fb.ins().fsub(lhs, rhs),
+                Step::Float(Float::Mul) => self.fb.ins().fmul(lhs, rhs),
+                Step::Float(Float::Div) => self.fb.ins().fdiv(lhs, rhs),
+                Step::Integer(Bits::WrapAdd) => self.fb.ins().iadd(lhs, rhs),
+                Step::Integer(Bits::WrapSub) => self.fb.ins().isub(lhs, rhs),
+                Step::Integer(Bits::And) => self.fb.ins().band(lhs, rhs),
+                Step::Integer(Bits::Or) => self.fb.ins().bor(lhs, rhs),
+                Step::Integer(Bits::Xor) => self.fb.ins().bxor(lhs, rhs),
+                _ => unreachable!("only admitted scalar operators reach emission"),
+            };
+            stack.push(value);
+            self.pairs.packed += 1;
+        }
+        debug_assert_eq!(stack.len(), 1);
+        if let Some(t) = start {
+            self.pairs.elapsed += t.elapsed().as_nanos();
+        }
+        stack.pop()
+    }
+}

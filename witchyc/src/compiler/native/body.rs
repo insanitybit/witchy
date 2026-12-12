@@ -8,6 +8,7 @@ mod expression;
 mod memory;
 mod numbers;
 mod packed;
+pub(super) mod pairs;
 mod shared;
 mod scan;
 pub(super) mod unroll;
@@ -57,6 +58,7 @@ enum Location {
 
 struct Body<'a, 'b> {
     fb: FunctionBuilder<'a>,
+    pairs: &'b mut pairs::Pairs,
     loops: &'b mut unroll::State,
     reuse: unroll::Reuse,
     module: &'b mut ObjectModule,
@@ -97,6 +99,7 @@ pub(super) fn lower(
     abi: &Function,
     entry_function: bool,
     choices: &aggregates::Plan,
+    pairs: &mut pairs::Pairs,
     loops: &mut unroll::State,
 ) -> Result<Lowered> {
     let entry = fb.create_block();
@@ -110,6 +113,7 @@ pub(super) fn lower(
     };
     let mut body = Body {
         fb,
+        pairs,
         loops,
         reuse: Default::default(),
         module,

@@ -9,6 +9,7 @@ pub(super) struct Pipeline {
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
+    pair_budget: usize,
     scan: bool,
     aggregate_budget: usize,
     pub(super) calls: bool,
@@ -53,6 +54,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut pairs = scan;
         let mut aggregates = literals;
         let mut calls = literals;
         let mut guards = literals;
@@ -60,6 +62,7 @@ impl Pipeline {
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
+                "pairs" => pairs = false,
                 "scan" => scan = false,
                 "aggregates" => aggregates = false,
                 "calls" => calls = false,
@@ -80,6 +83,7 @@ impl Pipeline {
             unroll,
             expansion: 8192,
             loop_visits: 16384,
+            pair_budget: if pairs { 65536 } else { 0 },
             scan,
             aggregate_budget: if aggregates { 1 << 20 } else { 0 },
             calls,
@@ -109,6 +113,23 @@ impl Pipeline {
                 plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused).map_err(error)?;
         }
         Ok(plan)
+    }
+
+    pub(super) fn pairs(&self) -> super::body::pairs::Pairs {
+        super::body::pairs::Pairs { limit: self.pair_budget.min(256), ..Default::default() }
+    }
+
+    pub(super) fn finish_pairs(&mut self, index: usize, state: super::body::pairs::Pairs) -> Result<(), Diagnostic> {
+        self.pair_budget -= state.visits;
+        if let Some(report) = &mut self.report {
+            let status = if state.packed > 0 { "applied" }
+                else if state.visits == state.limit { "disabled-or-budget" }
+                else if state.declined > 0 { "incompatible" }
+                else { "no-pairs" };
+            writeln!(report, "pairs\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+                state.visits, state.elapsed, state.packed, state.declined).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn loops(&self) -> super::body::unroll::State {
