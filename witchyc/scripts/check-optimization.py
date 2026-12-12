@@ -355,4 +355,44 @@ fn main(out: Console<Write>):
     assert b"write slice local 0 via ready (Poll)" in report, report
     run(compiler, "wasm-effects", "--check", "ready", "noblock", poll,
         reject=b"implicit Poll")
+    repeated = Path(tmp) / "repeated.wy"
+    repeated.write_text("""import console
+
+fn classify(x: U64, limit: U64, extra: U64) -> U64:
+    if x >= limit:
+        return 4
+    if extra == 0:
+        return 5
+    if limit > x:
+        return 6
+    return 7
+
+fn main(console: Console<Write>):
+    console.print_int(classify(9, 7, 1))
+    console.print_int(classify(3, 7, 0))
+    console.print_int(classify(3, 7, 1))
+""")
+    repeated.with_suffix(".expected").write_bytes(b"4\n5\n6\n")
+    for settings in ({}, {"WITCHY_NATIVE_INLINING": "off"}):
+        fast = body(repeated, "classify", **settings)
+        slow = body(repeated, "classify", WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
+        assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
+
+    literal = Path(tmp) / "literal.wy"
+    sample = fixtures.parents[1] / "benchmarks/witchy/parts/literal-read.wy"
+    literal.write_text(sample.read_text().replace("1000000", "3"))
+    literal.with_suffix(".expected").write_bytes(b"2727\n")
+    report = Path(tmp) / "literal.tsv"
+    fast = body(literal, "main", WITCHY_NATIVE_OPT_REPORT=str(report))
+    assert "literals\t0\tapplied\t" in report.read_text()
+    slow = body(literal, "main", WITCHY_NATIVE_OPT="off")
+    assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
+    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals")
+    assert fast == body(literal, "main")
+    for options, reason in [
+        (dict(WITCHY_NATIVE_OPT="typo"), b"expected WITCHY_NATIVE_OPT"),
+        (dict(WITCHY_NATIVE_OPT_DISABLE="typo"), b"unknown native optimization"),
+    ]:
+        run(compiler, "build", literal, "-o", exe, "--target=native",
+            reject=reason, **options)
     print("Optimization checks passed")

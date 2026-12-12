@@ -10,6 +10,7 @@ use cranelift_module::FuncId;
 use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 mod stack;
+mod literals;
 use stack::{forward_stack_loads, remove_unobserved_stack_stores, stack_address};
 
 // A checked accessor (`Vec.at`: bounds test, lookup, a Result of a reference) is 47
@@ -89,8 +90,7 @@ impl Candidates {
         } else {
             SMALL_WRAPPER
         };
-        // A global value is the runtime heap's symbol alone (body.rs makes it each function's
-        // first name); `Caller::inline` checks the caller names the same symbol at that index.
+        // Heap and literal symbols must be checked or remapped at each call site.
         let symbols_only = body.global_values.values().all(|gv| {
             matches!(
                 gv,
@@ -160,13 +160,19 @@ impl Candidates {
         .map(|name| FuncId::from_u32(name.index))
     }
 
-    pub(super) fn inline(&self, context: &mut Context, frame: u32, function: FuncId) -> Result<()> {
+    pub(super) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(super) fn inline(&self, context: &mut Context, frame: u32, function: FuncId,
+        prepared: &BTreeMap<FuncId, ir::Function>, stats: &mut super::optimize::Stats) -> Result<()> {
         if !self.bodies.is_empty() && !context.func.dfg.ext_funcs.is_empty() {
             let mut exposed_stack = false;
             context
                 .inline(Caller {
                     exposed_stack: &mut exposed_stack,
                     candidates: self,
+                    prepared, stats,
                     function,
                     instructions: CALLER_BUDGET,
                     // Copied stack slots now live in the caller. Charge each
@@ -185,6 +191,8 @@ impl Candidates {
 }
 
 struct Caller<'a> {
+    stats: &'a mut super::optimize::Stats,
+    prepared: &'a BTreeMap<FuncId, ir::Function>,
     candidates: &'a Candidates,
     exposed_stack: &'a mut bool,
     function: FuncId,
@@ -222,21 +230,15 @@ impl Inline for Caller<'_> {
         else {
             return InlineCommand::KeepCall;
         };
-        // The inliner copies a symbol's name reference unchanged: it must name the same symbol
-        // in the caller.
-        for gv in body.global_values.values() {
-            let ir::GlobalValueData::Symbol {
-                name: ExternalName::User(reference),
-                ..
-            } = gv
-            else {
-                return InlineCommand::KeepCall;
-            };
-            let wanted = body.params.user_named_funcs().get(*reference);
-            if wanted.is_none() || caller.params.user_named_funcs().get(*reference) != wanted {
-                return InlineCommand::KeepCall;
-            }
+        // The inliner copies symbol references verbatim. Only a prepared
+        // constant call may use a body remapped into the caller's namespace.
+        let remapped = self.prepared.get(&callee).filter(|_| {
+            arguments.len() == 1 && literals::constant(&caller.dfg, arguments[0])
+        });
+        if remapped.is_none() && !literals::same_names(caller, body) {
+            return InlineCommand::KeepCall;
         }
+        let body = remapped.unwrap_or(body);
         let cost = body.dfg.num_insts();
         if cost > self.instructions || *frame > self.frame {
             return InlineCommand::KeepCall;
@@ -256,6 +258,11 @@ impl Inline for Caller<'_> {
         let exposes_stack = self.candidates.selective && (*indirect_result || stack_argument);
         if cost > *limit && !exposes_stack {
             return InlineCommand::KeepCall;
+        }
+        if remapped.is_some() {
+            self.stats.inlined += 1;
+            self.stats.expansion += cost;
+            *self.exposed_stack = true;
         }
         *self.exposed_stack |= exposes_stack || *limit == VECTOR_WRAPPER;
         self.instructions -= cost;
@@ -394,7 +401,7 @@ mod tests {
         }
         pos.ins().return_(&[sum]);
         let mut context = Context::for_function(caller);
-        candidates.inline(&mut context, 0, FuncId::from_u32(0)).expect("inlines");
+        candidates.inline(&mut context, 0, FuncId::from_u32(0), &BTreeMap::new(), &mut Default::default()).expect("inlines");
 
         let named = |function: &ir::Function| -> BTreeSet<ir::GlobalValue> {
             function.layout.blocks().flat_map(|block| function.layout.block_insts(block)).filter_map(|inst| match function.dfg.insts[inst] {

@@ -1,0 +1,238 @@
+//! Simplify branches after range and alias analysis. All flow facts expire
+//! when pending edits commit. No instruction preceding a branch is moved.
+use super::alias::Flow;
+use cranelift_codegen::ir::{
+    Function, InstructionData as Data, Opcode as Op, ValueDef, condcodes::CondCode,
+};
+#[derive(Default)]
+pub(super) struct Counts {
+    pub visits: usize,
+    pub branches: usize,
+    pub removed: usize,
+}
+
+pub(super) fn simplify(
+    f: &mut Function,
+    flow: &Flow,
+    counts: &mut Counts,
+    remaining: &mut usize,
+) -> &'static str {
+    // No memory equality across writes, calls, atomics or reentry. Keep both
+    // loads and their possible faults. Only the second branch is redundant.
+    let mut read_only = true;
+    let mut pending = Vec::new();
+    for b in f.layout.blocks() {
+        for i in f.layout.block_insts(b) {
+            if *remaining == 0 || counts.visits == 8192 {
+                return "budget";
+            }
+            *remaining -= 1;
+            counts.visits += 1;
+            let op = f.dfg.insts[i].opcode();
+            if op.can_store() || op.is_call() || op == Op::AtomicLoad || op == Op::Fence {
+                read_only = false;
+            }
+            if op == Op::Brif {
+                counts.branches += 1;
+            }
+        }
+    }
+    if counts.branches < 2 {
+        return "few-branches";
+    }
+    let canonical = |v| flow.invariant(f.dfg.resolve_aliases(v));
+    let def = |v| match f.dfg.value_def(canonical(v)) {
+        ValueDef::Result(i, 0) => Some(&f.dfg.insts[i]),
+        _ => None,
+    };
+    let comparison = |mut v| {
+        if let Some(Data::Unary {
+            opcode: Op::Uextend,
+            arg,
+        }) = def(v)
+        {
+            v = *arg;
+        }
+        match def(v)? {
+            Data::IntCompare {
+                cond, args: [a, b], ..
+            } if f.dfg.value_type(*a).is_int() => Some((*cond, canonical(*a), canonical(*b))),
+            _ => None,
+        }
+    };
+    let address = |v| {
+        let Data::Load {
+            opcode: Op::Load,
+            arg,
+            offset,
+            flags,
+        } = def(v)?
+        else {
+            return None;
+        };
+        let mut base = canonical(*arg);
+        let mut delta = i64::from(i32::from(*offset));
+        if let Some(Data::Binary {
+            opcode: Op::Iadd,
+            args: [a, b],
+        }) = def(base)
+            && let Some(Data::UnaryImm {
+                opcode: Op::Iconst,
+                imm,
+            }) = def(*b)
+        {
+            base = canonical(*a);
+            delta = delta.checked_add(imm.bits())?;
+        }
+        Some((base, delta, *flags))
+    };
+    let literal = |v| match def(v)? {
+        Data::UnaryImm {
+            opcode: Op::Iconst,
+            imm,
+        } => Some(imm.bits()),
+        _ => None,
+    };
+    let equal = |a, b| {
+        a == b
+            || (f.dfg.value_type(a) == f.dfg.value_type(b)
+                && (literal(a).is_some_and(|x| Some(x) == literal(b))
+                    || (read_only && address(a).is_some_and(|x| Some(x) == address(b)))))
+    };
+    for block in f.layout.blocks() {
+        let Some(i) = f.layout.last_inst(block) else {
+            continue;
+        };
+        let Data::Brif { arg, blocks, .. } = f.dfg.insts[i] else {
+            continue;
+        };
+        let Some(test) = comparison(arg) else {
+            continue;
+        };
+        // A single incoming edge determines the previous branch outcome.
+        // Never carry facts around a join or infer a loop invariant here.
+        let mut child = block;
+        for _ in 0..8 {
+            let mut preds = flow.cfg.pred_iter(child);
+            let Some(pred) = preds.next() else { break };
+            if preds.next().is_some() || pred.block == block {
+                break;
+            }
+            match f.dfg.insts[pred.inst] {
+                Data::Jump { .. } => child = pred.block,
+                Data::Brif {
+                    arg, blocks: arms, ..
+                } => {
+                    let [yes, no] = arms.map(|a| a.block(&f.dfg.value_lists));
+                    if yes == no {
+                        break;
+                    }
+                    if let Some((cc, a, b)) = comparison(arg) {
+                        let cc = if equal(a, test.1) && equal(b, test.2) {
+                            Some(cc)
+                        } else if equal(a, test.2) && equal(b, test.1) {
+                            Some(cc.swap_args())
+                        } else {
+                            None
+                        };
+                        if let Some(cc) = cc {
+                            let known = if child == yes { cc } else { cc.complement() };
+                            if test.0 == known || test.0 == known.complement() {
+                                pending.push((i, blocks[usize::from(test.0 != known)]));
+                                break;
+                            }
+                        }
+                    }
+                    child = pred.block;
+                }
+                _ => break,
+            }
+        }
+    }
+    counts.removed = pending.len();
+    for (i, destination) in pending {
+        f.dfg.insts[i] = Data::Jump {
+            opcode: Op::Jump,
+            destination,
+        };
+    }
+    if counts.removed > 0 {
+        "applied"
+    } else if !read_only {
+        "no-match-with-barrier"
+    } else {
+        "no-match"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor},
+        ir::{InstBuilder, MemFlagsData, condcodes::IntCC::UnsignedLessThan, types::I64},
+    };
+
+    #[test]
+    fn repeat_requires_the_same_edge_and_stable_operands() {
+        for truth in [false, true] {
+            for case in [
+                "same", "inverse", "swapped", "write", "other", "join", "budget",
+            ] {
+                let mut f = Function::new();
+                let [entry, next, hit, miss] = [(); 4].map(|_| f.dfg.make_block());
+                for b in [entry, next, hit, miss] {
+                    f.layout.append_block(b);
+                }
+                let [index, base, other] = [(); 3].map(|_| f.dfg.append_block_param(entry, I64));
+                let mut pos = FuncCursor::new(&mut f);
+                pos.goto_bottom(entry);
+                let length = pos.ins().load(I64, MemFlagsData::new(), base, 8);
+                let first = pos.ins().icmp(UnsignedLessThan, index, length);
+                let fallback = if case == "join" { next } else { miss };
+                let (yes, no) = if truth {
+                    (next, fallback)
+                } else {
+                    (fallback, next)
+                };
+                pos.ins().brif(first, yes, &[], no, &[]);
+                pos.goto_bottom(next);
+                if case == "write" {
+                    pos.ins().store(MemFlagsData::new(), index, base, 8);
+                }
+                let pointer = if case == "other" { other } else { base };
+                let again = pos.ins().load(I64, MemFlagsData::new(), pointer, 8);
+                let second = match case {
+                    "inverse" => pos.ins().icmp(UnsignedLessThan.complement(), index, again),
+                    "swapped" => pos.ins().icmp(UnsignedLessThan.swap_args(), again, index),
+                    _ => pos.ins().icmp(UnsignedLessThan, index, again),
+                };
+                let branch = pos.ins().brif(second, hit, &[], miss, &[]);
+                for exit in [hit, miss] {
+                    pos.goto_bottom(exit);
+                    pos.ins().return_(&[]);
+                }
+                let flow = Flow::new(&f);
+                let mut counts = Counts::default();
+                let mut budget = if case == "budget" { 4 } else { 100 };
+                let status = simplify(&mut f, &flow, &mut counts, &mut budget);
+                assert_eq!(status == "budget", case == "budget");
+                match f.dfg.insts[branch] {
+                    Data::Jump { destination, .. } => {
+                        assert!(matches!(case, "same" | "inverse" | "swapped"));
+                        assert_eq!(
+                            destination.block(&f.dfg.value_lists),
+                            if truth != (case == "inverse") {
+                                hit
+                            } else {
+                                miss
+                            }
+                        );
+                    }
+                    Data::Brif { .. } => assert!(!matches!(case, "same" | "inverse" | "swapped")),
+                    _ => panic!("unexpected terminator"),
+                }
+            }
+        }
+    }
+}

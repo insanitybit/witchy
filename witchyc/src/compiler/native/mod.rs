@@ -2,6 +2,8 @@
 mod alias;
 mod demand;
 mod ranges;
+mod optimize;
+mod guards;
 mod body;
 pub(super) mod build;
 mod inline;
@@ -480,6 +482,7 @@ fn object(
 
     let mut builder = FunctionBuilderContext::new();
     let mut candidates = inline::Candidates::default();
+    let mut optimizer = optimize::Pipeline::new()?;
     let mut literals = std::collections::BTreeMap::new();
     let mut context = module.make_context();
     let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();
@@ -514,7 +517,7 @@ fn object(
         times.lower_ns += phase.elapsed().as_nanos();
 
         let phase = Instant::now();
-        candidates.inline(&mut context, frame, function.id)?;
+        optimizer.inline(&candidates, &mut context, frame, function.id, i)?;
         let alias_enabled = alias::enabled();
         let flow = (alias_enabled || infer_ranges).then(|| alias::Flow::new(&context.func));
         // Removing a conditional trap preserves the CFG and block arguments.
@@ -525,6 +528,7 @@ fn object(
                 eprintln!("alias regions\t{}\t{outcome:?}", instance.function.name);
             }
         }
+        optimizer.simplify(&mut context.func, flow.as_ref(), i)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {
