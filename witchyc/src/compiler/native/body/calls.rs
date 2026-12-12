@@ -60,9 +60,12 @@ impl Body<'_, '_> {
             }
             match keep {
                 Input::Omit | Input::Constant(_) => args.truncate(start),
-                Input::Field(field) => {
-                    args[start] = args[start + field as usize];
-                    args.truncate(start + 1);
+                Input::Fields(bits) => {
+                    // Ascending indices make compaction safe in place.
+                    for (to, from) in super::super::demand::fields(bits).enumerate() {
+                        args[start + to] = args[start + from];
+                    }
+                    args.truncate(start + bits.count_ones() as usize);
                 }
                 Input::All => {}
             }

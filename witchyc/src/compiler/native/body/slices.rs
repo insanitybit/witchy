@@ -159,7 +159,7 @@ impl Body<'_, '_> {
     pub(super) fn slice_word(&mut self, expr: &Expr, word: usize) -> Result<Value> {
         if let Logical::ReadPlace(place) = &expr.kind {
             match self.locate(place)? {
-                Location::Words(words, None) => return Ok(self.fb.use_var(words[word])),
+                Location::Words(start, end) if end - start == 2 => return Ok(self.fb.use_var(self.words[start + word])),
                 Location::Address(address, _) => {
                     return Ok(self.fb.ins().load(super::I64, super::MemFlagsData::new(), address, (word * 8) as i32));
                 }

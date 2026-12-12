@@ -41,7 +41,7 @@ enum Local {
     Stack(StackSlot, Ty),
     Scalar(Variable, Type),
     VectorPair(Variable, Type),
-    Words([Variable; 2]),
+    Words(usize, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -49,7 +49,7 @@ enum Location {
     Address(Value, Ty),
     Scalar(Variable, Type),
     VectorPair(Variable, Type, Option<u8>),
-    Words([Variable; 2], Option<usize>),
+    Words(usize, usize),
 }
 
 struct Body<'a, 'b> {
@@ -61,6 +61,7 @@ struct Body<'a, 'b> {
     print: FuncId,
     layout: &'b Layout<'b>,
     locals: Vec<Local>,
+    words: Vec<Variable>,
     return_slot: Option<Value>,
     entry_grants: Option<Value>,
     frame_bytes: u32,
@@ -109,6 +110,7 @@ pub(super) fn lower(
         print,
         layout,
         locals: Vec::with_capacity(function.locals.len()),
+        words: Vec::new(),
         return_slot,
         entry_grants: None,
         frame_bytes: 0,
@@ -150,10 +152,13 @@ pub(super) fn lower(
             Local::VectorPair(body.fb.declare_var(carrier), carrier)
         } else if !function.addressed.contains(&local.id)
             && (matches!(local.ty, Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Slice(_), .. })
-                || layout.scalar_pair(local.ty)?)
+                || layout.scalar_pair(local.ty)?
+                || matches!(abi.inputs.get(local.id as usize), Some(super::demand::Input::Fields(_))))
         {
             body.charge_frame(count)?;
-            Local::Words([body.fb.declare_var(I64), body.fb.declare_var(I64)])
+            let start = body.words.len();
+            body.words.extend((0..count).map(|_| body.fb.declare_var(I64)));
+            Local::Words(start, body.words.len())
         } else {
             Local::Stack(body.slot(local.ty)?, local.ty)
         };
@@ -168,10 +173,12 @@ pub(super) fn lower(
                 body.set(i as u32, &[value])?;
                 continue;
             }
-            super::demand::Input::Field(field) => {
-                let mut pair = [body.constant(0); 2];
-                pair[field as usize] = args.next().ok_or_else(|| error("missing pair field"))?;
-                body.set(i as u32, &pair)?;
+            super::demand::Input::Fields(bits) => {
+                let mut words = vec![body.constant(0); layout.lanes(*ty)? as usize];
+                for field in super::demand::fields(bits) {
+                    words[field] = args.next().ok_or_else(|| error("missing record field"))?;
+                }
+                body.set(i as u32, &words)?;
                 continue;
             }
             super::demand::Input::All => {}
@@ -299,10 +306,8 @@ impl Body<'_, '_> {
         match location {
             Location::Address(addr, ty) => self.load_expression(addr, ty),
             Location::Scalar(var, _) => Ok(vec![self.fb.use_var(var)]),
-            Location::Words(words, field) => Ok(match field {
-                Some(field) => vec![self.fb.use_var(words[field])],
-                None => words.map(|word| self.fb.use_var(word)).to_vec(),
-            }),
+            Location::Words(start, end) => Ok(self.words[start..end].iter()
+                .map(|&word| self.fb.use_var(word)).collect()),
             Location::VectorPair(var, _, lane) => {
                 let vector = self.fb.use_var(var);
                 Ok(match lane {
@@ -316,12 +321,9 @@ impl Body<'_, '_> {
     fn write_location(&mut self, location: Location, values: &[Value]) -> Result<()> {
         match location {
             Location::Address(addr, ty) => self.store_typed(addr, ty, values),
-            Location::Words(words, field) => {
-                let words: &[Variable] = match field {
-                    Some(field) => &words[field..=field],
-                    None => &words,
-                };
-                for (&word, &value) in words.iter().zip(values) {
+            Location::Words(start, end) => {
+                for (index, &value) in (start..end).zip(values) {
+                    let word = self.words[index];
                     let bits = self.bitcast_to(value, I64);
                     self.fb.def_var(word, bits);
                 }
@@ -355,7 +357,7 @@ impl Body<'_, '_> {
             Local::Stack(_, ty) => Location::Address(self.local_address(local)?, ty),
             Local::Scalar(var, ty) => Location::Scalar(var, ty),
             Local::VectorPair(var, ty) => Location::VectorPair(var, ty, None),
-            Local::Words(words) => Location::Words(words, None),
+            Local::Words(start, end) => Location::Words(start, end),
         };
         self.write_location(location, values)
     }
@@ -367,13 +369,15 @@ impl Body<'_, '_> {
         {
             return Ok(Location::Scalar(var, ty));
         }
-        if !place.pointer && let Local::Words(words) = self.locals[place.root as usize] {
-            let field = match place.projections.as_slice() {
-                [] => None,
-                [Projection::Field { ordinal }] => Some(*ordinal as usize),
-                _ => return Err(error("invalid projection from a native word pair")),
+        if !place.pointer && let Local::Words(start, end) = self.locals[place.root as usize] {
+            return match place.projections.as_slice() {
+                [] => Ok(Location::Words(start, end)),
+                [Projection::Field { ordinal }] if (*ordinal as usize) < end - start => {
+                    let at = start + *ordinal as usize;
+                    Ok(Location::Words(at, at + 1))
+                }
+                _ => Err(error("invalid projection from a native word record")),
             };
-            return Ok(Location::Words(words, field));
         }
         if !place.pointer && let Local::VectorPair(var, ty) = self.locals[place.root as usize] {
             let lane = match place.projections.as_slice() {

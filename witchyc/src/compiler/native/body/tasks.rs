@@ -75,9 +75,13 @@ impl Body<'_, '_> {
         // consumes only one field. The error arm returns all of it.
         use super::super::demand::Input;
         self.charge_frame(values.len() as u32)?;
+        let selected;
         let payload = match demand {
             Input::All => values.as_slice(),
-            Input::Field(field) => std::slice::from_ref(&values[field as usize]),
+            Input::Fields(bits) => {
+                selected = super::super::demand::fields(bits).map(|i| values[i]).collect::<Vec<_>>();
+                selected.as_slice()
+            }
             Input::Omit => &[],
             Input::Constant(_) => return Err(error("task inputs cannot use private call constants")),
         };

@@ -21,8 +21,22 @@ pub(super) fn forwarded(arg: &Expr) -> Option<usize> {
 pub(super) enum Input {
     Omit,
     Constant(u64),
-    Field(u32),
+    Fields(u64),
     All,
+}
+
+// Use the same low-to-high order for direct calls, task payloads and
+// parameter reconstruction. Only scalar records with at most 64 fields
+// can reach this path, so every bit corresponds to exactly one ABI word.
+pub(super) fn fields(mut bits: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if bits == 0 {
+            return None;
+        }
+        let field = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        Some(field)
+    })
 }
 
 // Only a simple, typed allocator operand at a runtime grant use may
@@ -53,7 +67,7 @@ struct Demand {
     changed: Vec<usize>,
     marker: bool,
     tasks: BTreeSet<usize>,
-    pairs: Vec<bool>,
+    records: Vec<bool>,
     offsets: Vec<usize>,
     live: Vec<Input>,
     users: Vec<Vec<usize>>,
@@ -66,7 +80,7 @@ pub(super) fn inputs(
     marker: bool,
     layout: &super::layout::Layout,
 ) -> super::Result<Vec<Vec<Input>>> {
-    let mut pairs = vec![];
+    let mut records = vec![];
     let mut constants = vec![];
     let mut offsets = vec![0];
     for (i, instance) in plan.instances.iter().enumerate() {
@@ -88,14 +102,14 @@ pub(super) fn inputs(
                     Consensus::Dynamic
                 },
             );
-            pairs.push(
+            records.push(
                 !f.addressed.contains(&(j as u32))
-                    && layout.scalar_pair(*ty)?
+                    && layout.scalar_record(*ty)?
                     && layout.vector_pair(*ty)?.is_none(),
             );
         }
         constants.resize(offsets.last().unwrap() + count, Consensus::Dynamic);
-        pairs.resize(offsets.last().unwrap() + count, false);
+        records.resize(offsets.last().unwrap() + count, false);
         offsets.push(offsets.last().unwrap() + count);
     }
     let n = *offsets.last().unwrap();
@@ -106,7 +120,7 @@ pub(super) fn inputs(
         tasks: BTreeSet::new(),
         marker,
         offsets,
-        pairs,
+        records,
         live: vec![Input::Omit; n],
         users: vec![vec![]; n],
         work: vec![],
@@ -186,10 +200,10 @@ impl Demand {
 
     fn mark(&mut self, id: usize, need: Input) {
         let old = self.live[id];
-        let merged = if self.pairs[id] && (old == Input::Omit || old == need) {
-            need
-        } else {
-            Input::All
+        let merged = match (self.records[id], old, need) {
+            (true, Input::Omit, fields) => fields,
+            (true, Input::Fields(a), Input::Fields(b)) => Input::Fields(a | b),
+            _ => Input::All,
         };
         if old != merged {
             self.live[id] = merged;
@@ -213,7 +227,7 @@ impl Visit for Demand {
         if id < self.offsets[self.caller + 1] {
             let need = match p.projections.as_slice() {
                 [crate::compiler::logical_place::Projection::Field { ordinal }] if !p.pointer => {
-                    Input::Field(*ordinal)
+                    1u64.checked_shl(*ordinal).map_or(Input::All, Input::Fields)
                 }
                 _ => Input::All,
             };

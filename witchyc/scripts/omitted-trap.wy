@@ -1,0 +1,11 @@
+import console
+
+fn ignore(x: U64, y: U64) -> U64:
+    return y
+
+fn read(bytes: &[U8], offset: U64) -> U64:
+    return ignore(U8.to_u64(bytes[offset]), 17)
+
+fn main(console: Console<Write>):
+    let bytes: [U8; 2] = [2, 3]
+    console.print_int(read(&bytes, 2))

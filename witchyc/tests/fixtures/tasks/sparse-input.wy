@@ -1,0 +1,38 @@
+import console
+import tasks
+
+type Packet:
+    unused: U64
+    start: U64
+    gap: U64
+    stop: U64
+
+fn observe(console: &Console<Write>, value: U64) -> U64:
+    console.print_int(value)
+    return value
+
+fn select(packet: Packet, n: U64) -> U64:
+    if n == 0:
+        return packet.stop
+    return packet.start + select(packet, n - 1)
+
+fn forward(packet: Packet) -> U64:
+    return select(packet, 2)
+
+fn consume(packet: Packet) suspends:
+    pause(packet.start)
+    pause(packet.stop)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(forward(Packet(observe(&console, 1), observe(&console, 2), observe(&console, 3), observe(&console, 4))))
+    let Ok(first): Task = Task.spawn(&allocator, 4096, consume, Packet(11, 12, 13, 14)) else Err(given):
+        console.print_int(given.gap)
+        return
+    let mut task = first
+    while true:
+        match task.step():
+            Ok:
+                break
+            Err(token):
+                console.print_int(token)
+    task.close()

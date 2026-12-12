@@ -1,0 +1,32 @@
+// Fill all native task slots. The refused spawn returns both omitted fields.
+import console
+import tasks
+
+type Packet:
+    unused: U64
+    start: U64
+    gap: U64
+    stop: U64
+
+fn consume(packet: Packet) suspends:
+    pause(packet.start)
+    pause(packet.stop)
+
+fn fill(allocator: &Allocator, depth: U64) -> U64:
+    if depth > 256:
+        return 0
+    let Ok(first): Task = Task.spawn(allocator, 4096, consume, Packet(11, 12, 13, 14)) else Err(given):
+        return given.unused * 100 + given.gap
+    let result = fill(allocator, depth + 1)
+    let mut task = first
+    while true:
+        match task.step():
+            Ok:
+                break
+            Err(token):
+                continue
+    task.close()
+    return result
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(fill(&allocator, 0))

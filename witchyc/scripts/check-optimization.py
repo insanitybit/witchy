@@ -108,8 +108,34 @@ fn main(console: Console<Write>):
     assert "(i64, i64, i64, i64)" in ir.splitlines()[0], ir
     consensus = fixtures / "functions/consensus.wy"
     roots = fixtures / "fs/forward-roots.wy"
+    # The largest accepted scalar record exercises the highest field bit.
+    wide = Path(tmp) / "wide.wy"
+    wide.write_text("import console\n\ntype Packet:\n"
+                    + "".join(f"    x{i}: U64\n" for i in range(32))
+                    + "\nfn project(p: Packet) -> U64:\n    return p.x31 * 100 + p.x1\n"
+                    + "\nfn main(console: Console<Write>):\n    console.print_int(project(Packet("
+                    + ", ".join(map(str, range(32))) + ")))\n")
+    wide.with_suffix(".expected").write_bytes(b"3101\n")
+    traps = []
     for mode in ("on", "off"):
         settings = isolated | {"WITCHY_NATIVE_ARGUMENTS": mode}
+        ir = body(wide, "project", **settings)
+        assert ir.splitlines()[0].split("->")[0].count("i64") == (2 if mode == "on" else 32), ir
+        trap = Path(__file__).with_name("omitted-trap.wy")
+        run(compiler, "build", trap, "-o", exe, "--target=native", "--profile=release", **settings)
+        result = subprocess.run([exe, "--output"], env=env, capture_output=True, timeout=10)
+        assert result.returncode != 0 and not result.stdout, result
+        traps.append(result.returncode)
+        sparse = fixtures / "tasks/sparse-input.wy"
+        for name in ("forward", "select", "consume"):
+            ir = body(sparse, name, "--allocator", **settings)
+            count = (2 if mode == "on" else 4) + int(name == "select")
+            assert ir.splitlines()[0].split("->")[0].count("i64") == count, ir
+            if mode == "on" and name == "forward":
+                assert "explicit_slot" not in ir, ir
+        full = Path(__file__).with_name("sparse-full.wy")
+        run(compiler, "build", full, "-o", exe, "--target=native", "--profile=release", **settings)
+        assert run(exe, "--output", "--allocator").stdout == b"1113\n"
         # The indirect result pointer stays first. Only depth varies.
         ir = body(consensus, "repeat_value", **settings)
         count = 2 if mode == "on" else 5
@@ -120,11 +146,13 @@ fn main(console: Console<Write>):
         count = 2 if mode == "on" else 3
         assert ir.splitlines()[0].split("->")[0].count("i64") == count, ir
         for name, flags in (("functions/consensus", []), ("closures/authority", []),
+                            ("tasks/sparse-input", ["--allocator"]),
                             ("tasks/array-large-task", ["--allocator"])):
             src = fixtures / (name + ".wy")
             run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
                 WITCHY_NATIVE_CHECKED="1", **settings)
             assert run(exe, "--output", *flags).stdout == src.with_suffix(".expected").read_bytes()
+    assert traps[0] == traps[1], traps
     for promise in ("noalloc", "noblock", "noreentry", "nosuspend"):
         run(compiler, "wasm-effects", "--check", "inner", promise, args)
     run(compiler, "wasm-effects", "--check", "forward", "noblock", args,
