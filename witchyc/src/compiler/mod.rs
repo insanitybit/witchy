@@ -12,7 +12,7 @@ mod host;
 mod effects;
 mod logical_visit;
 mod execution;
-pub use execution::{effects_file,check_effect};
+pub use execution::{effects_file,check_effect,native_effects_file};
 mod traps;
 mod caps;
 mod grant_document;

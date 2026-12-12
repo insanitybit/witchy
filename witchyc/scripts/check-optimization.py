@@ -191,6 +191,29 @@ fn main(console: Console<Write>):
                 WITCHY_NATIVE_CHECKED="1", **settings)
             assert run(exe, "--output", *flags).stdout == src.with_suffix(".expected").read_bytes()
     assert traps[0] == traps[1], traps
+    chosen = Path(tmp) / "target.wy"
+    chosen.write_text("""import console
+
+fn chosen(out: &Console<Write>):
+    static if target.backend == .Native:
+        out.print_int(1)
+    else:
+        return
+
+fn main(out: Console<Write>):
+    chosen(&out)
+""")
+    for native in (True, False):
+        chosen.write_text(chosen.read_text().replace(".Native", ".Native" if native else ".Wasm"))
+        for target in ("native-effects", "wasm-effects"):
+            blocks = native == (target == "native-effects")
+            result = run(compiler, target, "--check", "chosen", "noblock", chosen,
+                         reject=b"console write" if blocks else None)
+            if not blocks:
+                assert b"no modeled effects" in result.stdout
+    for target in ("native-effects", "wasm-effects"):
+        run(compiler, target, "--check", "inner", "noalloc", args)
+        run(compiler, target, invalid, reject=b"eight bytes read")
     for promise in ("noalloc", "noblock", "noreentry", "nosuspend"):
         run(compiler, "wasm-effects", "--check", "inner", promise, args)
     run(compiler, "wasm-effects", "--check", "forward", "noblock", args,

@@ -15,10 +15,30 @@ use std::{
 };
 
 pub fn effects_file(input: &std::path::Path) -> Result<String, String> {
-    inspect_file(input, None)
+    inspect_file(input, None, crate::parser::Target::Wasm)
 }
 
 pub fn check_effect(input: &std::path::Path, name: &str, promise: &str) -> Result<String, String> {
+    inspect_file(
+        input,
+        Some((name, parse_promise(promise)?)),
+        crate::parser::Target::Wasm,
+    )
+}
+
+pub fn native_effects_file(
+    input: &std::path::Path,
+    check: Option<(&str, &str)>,
+) -> Result<String, String> {
+    let target = crate::parser::Target::native_host().ok_or("unsupported native host")?;
+    let check = match check {
+        Some((name, promise)) => Some((name, parse_promise(promise)?)),
+        None => None,
+    };
+    inspect_file(input, check, target)
+}
+
+fn parse_promise(promise: &str) -> Result<Promise, String> {
     let promise = match promise {
         "noalloc" => Promise::NoAlloc,
         "noblock" => Promise::NoBlock,
@@ -26,7 +46,7 @@ pub fn check_effect(input: &std::path::Path, name: &str, promise: &str) -> Resul
         "noreentry" => Promise::NoReentry,
         _ => return Err(format!("unknown effect promise {promise}")),
     };
-    inspect_file(input, Some((name, promise)))
+    Ok(promise)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,13 +99,17 @@ impl Promise {
     }
 }
 
-fn inspect_file(input: &std::path::Path, check: Option<(&str, Promise)>) -> Result<String, String> {
+fn inspect_file(
+    input: &std::path::Path,
+    check: Option<(&str, Promise)>,
+    target: crate::parser::Target,
+) -> Result<String, String> {
     let (source, parts) = files::read_bundle(input)?;
     let render = |e| files::render(&source, &parts, &e);
     let mut session = super::proof_session::Session::publishing().map_err(render)?;
     let result = (|| {
         let (checked, _) = super::analyze_gated(&source, session.as_mut(), None, || {
-            super::wasm::analyze(&source, &files::starts(&parts))
+            super::compiler_session::cached_analysis(&source, &files::starts(&parts), target)
         })?;
         let (syntax, logical) = checked.into_parts();
         let held = caps::footprint(&logical, caps::main_grant(&syntax));

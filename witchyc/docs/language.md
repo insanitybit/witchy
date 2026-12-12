@@ -448,10 +448,11 @@ operations always require proof of their memory obligations.
 
 ### Checking execution effects
 
-Run `witchyc wasm-effects FILE` to list each reachable specialization, the
+Run `witchyc native-effects FILE` for the local native target or
+`witchyc wasm-effects FILE` for Wasm. Both commands list each reachable specialization, the
 authority its parameters can carry, and a shortest call path to each modeled
-effect. This command checks source permissions, selected proofs, purity and
-trap promises for the Wasm target. The report describes possible execution
+effect. They select the corresponding `static if` branches and pointer width
+before checking source permissions, selected proofs, purity and trap promises. The report describes possible execution
 before native argument elimination. For example, a function can hold an
 allocator without requesting storage.
 
