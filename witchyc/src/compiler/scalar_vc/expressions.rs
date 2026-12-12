@@ -1,5 +1,13 @@
 use super::*;
 
+fn fixed_offset(x: &Math) -> (Option<&Math>, u64) {
+    match x {
+        Math::Literal(n) => (None, *n),
+        Math::Add(a, b) => match **b { Math::Literal(n) => (Some(a), n), _ => (Some(x), 0) },
+        _ => (Some(x), 0),
+    }
+}
+
 impl Context<'_> {
     pub(super) fn number(&mut self, e: &Expr) -> Result<Math> {
         self.count()?;
@@ -155,7 +163,9 @@ impl Context<'_> {
             Value::SliceLen(s) => self.slice_length(s).is_some(),
             _ => false,
         };
-        if !self.proving || (!required && !(simple(from) && simple(to))) {
+        let endpoint = |e: &Expr| simple(e) || matches!(&e.kind,
+            Value::Binary(_, Binary::Add, base, amount) if simple(base) && matches!(amount.kind, Value::U64(_)));
+        if !self.proving || (!required && !(endpoint(from) && endpoint(to))) {
             self.effects(from)?;
             return self.effects(to);
         }
@@ -174,7 +184,13 @@ impl Context<'_> {
                     },
                     _ => false,
                 });
-            if !ordered(&first, &last) || !ordered(&last, &length) { return Ok(()); }
+            // A positive fixed window fits when a guard proves there is
+            // enough space from the very same base. Both inequalities still
+            // become kernel obligations, as does checked offset addition.
+            let (base, start) = fixed_offset(&first);
+            let (other, end) = fixed_offset(&last);
+            let window = base == other && start < end && self.extent_guard(&first, end - start, &length);
+            if !window && !(ordered(&first, &last) && ordered(&last, &length)) { return Ok(()); }
         }
         self.body("a part of a slice that may start after it ends", Prop::Compare("≤", first, last.clone()))?;
         self.body("a part of a slice that may end past the slice", Prop::Compare("≤", last, length))?;
@@ -184,14 +200,7 @@ impl Context<'_> {
     // Look for a guard on the same base and slice. This only nominates
     // a goal. Lean still has to prove the exact extent at this operation.
     // A larger guard can cover both halves of a vector load.
-    fn word_guard(&self, index: &Math, length: &Math) -> bool {
-        fn offset(x: &Math) -> (Option<&Math>, u64) {
-            match x {
-                Math::Literal(n) => (None, *n),
-                Math::Add(a, b) => match **b { Math::Literal(n) => (Some(a), n), _ => (Some(x), 0) },
-                _ => (Some(x), 0),
-            }
-        }
+    fn extent_guard(&self, index: &Math, width: u64, length: &Math) -> bool {
         fn fact(p: &Prop, neg: bool, base: Option<&Math>, end: u64, length: &Math) -> bool {
             let (low, high) = match p {
                 Prop::Not(inner) => return fact(inner, !neg, base, end, length),
@@ -204,7 +213,7 @@ impl Context<'_> {
                 _ => return false,
             };
             if high == length {
-                let (start, amount) = offset(low);
+                let (start, amount) = fixed_offset(low);
                 return start == base && amount >= end;
             }
             // end is positive. Even truncated Nat subtraction can satisfy
@@ -212,8 +221,8 @@ impl Context<'_> {
             matches!((low, high), (Math::Literal(n), Math::Sub(len, i))
                 if **len == *length && Some(i.as_ref()) == base && *n >= end)
         }
-        let (base, start) = offset(index);
-        start.checked_add(8).is_some_and(|end|
+        let (base, start) = fixed_offset(index);
+        start.checked_add(width).is_some_and(|end|
             self.hypotheses.iter().any(|p| fact(p, false, base, end, length)))
     }
 
@@ -224,7 +233,7 @@ impl Context<'_> {
         let index = self.number(at)?;
         let Some(key) = self.slice_length(slice) else { return Ok(()) };
         let length = self.leaf(key, Ty::Unsigned(crate::compiler::scalar::Scalar::U64));
-        if self.function.nopanic.is_none() && !self.word_guard(&index, &length) {
+        if self.function.nopanic.is_none() && !self.extent_guard(&index, 8, &length) {
             return Ok(());
         }
         self.body("eight bytes read that may run past the end of a slice", Prop::Compare("≤", Math::Add(Box::new(index), Box::new(Math::Literal(8))), length))?;

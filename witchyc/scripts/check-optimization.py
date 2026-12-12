@@ -106,6 +106,36 @@ fn main(console: Console<Write>):
     mixed = fixtures / "slices/mixed-proof.wy"
     ir = body(mixed, "mixed", WITCHY_NATIVE_RANGES="off", **isolated)
     assert ir.count("trapnz") == 1, ir
+    # A fixed offset range belongs to the slice whose length guarded
+    # the addition. Change just the receiver, then reverse the endpoints.
+    parts = fixtures / "slices/mixed-parts.wy"
+    guarded = fixtures / "slices/guarded-offset-part.wy"
+    assert "trapnz" not in body(guarded, "view", WITCHY_NATIVE_RANGES="off", **isolated)
+    assert b"main: never traps" in run(compiler, "wasm-traps", guarded).stdout
+    assert b"lengths: index out of range" in run(compiler, "wasm-traps", parts).stdout
+    probe = Path(tmp) / "parts.wy"
+    module = probe.with_suffix(".wasm")
+    original = parts.read_text()
+    same = original.replace("other.part", "data.part")
+    reversed_part = same.replace("at + 8, at + 16", "at + 16, at + 8")
+    for source, checks in ((original, 1), (same, 0), (reversed_part, 1), (original, 1)):
+        probe.write_text(source)
+        result = run(compiler, "build", probe, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="lengths", WITCHY_NATIVE_RANGES="off", **isolated)
+        code = result.stderr.decode().split("; lengths after Cranelift's mid-end\n")[1].split("}", 1)[0]
+        assert code.count("trapnz") == checks, code
+        run(compiler, "build", probe, "-o", module)
+        # Each dynamic part has two reason-8 checks per emitted copy.
+        count = module.read_bytes().count(bytes.fromhex("04 40 41 08 1a 00 0b"))
+        assert count % 2 == 0 and bool(count) == bool(checks), count
+        if source == reversed_part:
+            stopped = subprocess.run([exe, "--output"], env=env, capture_output=True, timeout=10)
+            assert stopped.returncode != 0 and not stopped.stdout, stopped
+        else:
+            assert run(exe, "--output").stdout == parts.with_suffix(".expected").read_bytes()
+    probe.write_text(original.replace("fn lengths(", "nopanic fn lengths("))
+    for target in ([], ["--target=native"]):
+        run(compiler, "build", probe, "-o", exe, *target, reject=b"index out of range")
     # A guarded word load needs neither the offset nor the remaining-length
     # test. The dynamic second load must retain both, even after inlining.
     words = fixtures / "slices/mixed-words.wy"

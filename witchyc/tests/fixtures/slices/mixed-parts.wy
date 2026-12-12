@@ -1,0 +1,19 @@
+import console
+
+fn lengths(data: &[U8], other: &[U8], at: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if at > data.len() || data.len() - at < 16:
+        return 0
+    let front = data.part(at, at + 8)
+    let back = other.part(at + 8, at + 16)
+    if front.len() != 8:
+        return 1
+    return back.len()
+
+fn main(console: Console<Write>):
+    let bytes: [U8; 17] = [1; 17]
+    let short: [U8; 15] = [1; 15]
+    console.print_int(lengths(bytes.slice(), bytes.slice(), 1))
+    console.print_int(lengths(bytes.slice(), short.slice(), 2))

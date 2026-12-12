@@ -597,14 +597,17 @@ fn function(
                 // With where it was written, for `proof::body_parts` (used for diagnostics).
                 let what = if split_diagnostics { part_label(&what, obligation.site, &obligation.note) } else { what };
                 let direct = match &obligation.goal {
-                    Prop::Bool(true) => Some("  intros\n  exact True.intro\n"),
+                    Prop::Compare("≤", left, right @ Math::Add(base, _))
+                        if left == base.as_ref() && !context.is_integer(right) =>
+                        Some("Nat.le_add_right _ _"),
+                    Prop::Bool(true) => Some("True.intro"),
                     Prop::Compare("=", left, right) if left == right =>
-                        Some("  intros\n  exact Eq.refl _\n"),
+                        Some("Eq.refl _"),
                     Prop::Compare("≤" | "≥", left, right) if left == right =>
                         Some(if context.is_integer(left) {
-                            "  intros\n  exact Int.le_refl _\n"
+                            "Int.le_refl _"
                         } else {
-                            "  intros\n  exact Nat.le_refl _\n"
+                            "Nat.le_refl _"
                         }),
                     _ => None,
                 };
@@ -643,6 +646,7 @@ fn function(
             goals.insert(index, Goal { source_name: function.name.clone(), statement, nodes: context.nodes, source: Some(identity("function_body_part", Some(what), None)), prover: None });
         }
     } else if contract.is_some() {
+        let standalone = |term: &str| format!("  intros\n  exact {term}\n");
         // Large conjunctions spend the kernel's per-declaration heartbeat
         // budget unfolding sibling goals. Check each sequent independently.
         if body.iter().map(|(statement, _, _, _)| statement.len()).sum::<usize>() > 16_384 {
@@ -650,10 +654,11 @@ fn function(
             for (statement, _, direct, case_split) in &body {
                 // The original sites are still checked for coverage below. Equal closed
                 // statements with equal tactics require one kernel theorem.
-                let prover = direct.or(case_split.as_deref());
-                if sequents.insert((statement.as_str(), prover)) {
+                let split = if direct.is_none() { case_split.as_deref() } else { None };
+                if sequents.insert((statement.as_str(), *direct, split)) {
+                    let prover = direct.map(standalone).or_else(|| split.map(str::to_owned));
                     goals.push(Goal { source_name: function.name.clone(), statement: statement.clone(), nodes: context.nodes,
-                        source: Some(identity("function_body_sequent", None, None)), prover: prover.map(str::to_owned) });
+                        source: Some(identity("function_body_sequent", None, None)), prover });
                 }
             }
         } else {
@@ -661,10 +666,21 @@ fn function(
                 0 => ("True".to_owned(), None),
                 1 => {
                     let (statement, _, direct, _) = body.pop().unwrap();
-                    (statement, direct.map(str::to_owned))
+                    (statement, direct.map(standalone))
                 },
-                parts => (body.iter().map(|(part, _, _, _)| format!("({part})")).collect::<Vec<_>>().join(" ∧ "),
-                    Some(format!("  refine ⟨{}⟩ <;> {CLOSE}\n", vec!["?_"; parts].join(", ")))),
+                _ => {
+                    // Solve direct conjuncts with the same proofs as standalone
+                    // sequents. Leave only the remaining holes to arithmetic search.
+                    let mut terms = Vec::with_capacity(body.len());
+                    for (_, _, direct, _) in &body {
+                        terms.push(match direct {
+                            Some(term) => format!("(by intros; exact {term})"),
+                            None => "?_".to_owned(),
+                        });
+                    }
+                    let statement = body.iter().map(|(part, _, _, _)| format!("({part})")).collect::<Vec<_>>().join(" ∧ ");
+                    (statement, Some(format!("  refine ⟨{}⟩ <;> {CLOSE}\n", terms.join(", "))))
+                }
             };
             goals.insert(0, Goal { source_name: function.name.clone(), statement, nodes: context.nodes, source: Some(identity("function_body", None, None)), prover });
         }

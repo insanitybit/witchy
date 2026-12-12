@@ -237,7 +237,8 @@ undone, and that draining leaves `len() == 0`.
 
 ## What is shown
 
-For a function with a contract, one goal, a conjunction of:
+A contracted function has the following body obligations. The compiler usually
+groups them into one conjunction and checks large bodies in separate sequents.
 
 - every `+` and `*` stays in the range of its type, every `-` has `right <= left`,
   every `/` and `%` has a nonzero divisor (so the body cannot trap on arithmetic);
@@ -252,6 +253,22 @@ to the call: enclosing `if` and `while` conditions, earlier assignments, earlier
 Each of these is a sequent: the facts known at that point, then the claim. Facts that
 share no name with the claim, directly or through other facts, are left out; that can
 only make the statement harder to prove.
+
+### Fixed windows in a slice
+
+The [guarded window](../tests/fixtures/slices/guarded-offset-part.wy) checks
+`at > data.len() || data.len() - at < 16` and returns early on failure.
+The remaining path has room for both `data.part(at, at + 16)` and
+`data.part(at + 8, at + 16)`. The compiler asks Lean to prove the order
+of each pair of endpoints and the upper bound against the length of the
+actual slice. Each offset addition has its own overflow obligation.
+A direct proof of `at ≤ at + 16` uses `Nat.le_add_right`.
+
+Changing the second receiver to another slice leaves its bounds check
+in place unless that slice also has sufficient evidence. See the
+[mixed example](../tests/fixtures/slices/mixed-parts.wy). Such a check
+can still trap, so a `nopanic` promise requires further evidence.
+A string slice separately checks UTF-8 boundaries.
 
 ## What is assumed
 
