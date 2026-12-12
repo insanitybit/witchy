@@ -181,14 +181,52 @@ impl Context<'_> {
         self.covered.insert(from as *const Expr as usize | SLICE_NODE);
         Ok(())
     }
-    /// `s.read_le64(i)`: the goal that the eight bytes from `i` are inside the slice. The word
-    /// read is not followed. Where the slice's length is not followed nothing is asked, and the
-    /// read keeps its test.
+    // Look for a guard on the same base and slice. This only nominates
+    // a goal. Lean still has to prove the exact extent at this operation.
+    // A larger guard can cover both halves of a vector load.
+    fn word_guard(&self, index: &Math, length: &Math) -> bool {
+        fn offset(x: &Math) -> (Option<&Math>, u64) {
+            match x {
+                Math::Literal(n) => (None, *n),
+                Math::Add(a, b) => match **b { Math::Literal(n) => (Some(a), n), _ => (Some(x), 0) },
+                _ => (Some(x), 0),
+            }
+        }
+        fn fact(p: &Prop, neg: bool, base: Option<&Math>, end: u64, length: &Math) -> bool {
+            let (low, high) = match p {
+                Prop::Not(inner) => return fact(inner, !neg, base, end, length),
+                Prop::Binary(op, a, b) if *op == (if neg { "∨" } else { "∧" }) => {
+                    return fact(a, neg, base, end, length) || fact(b, neg, base, end, length);
+                }
+                Prop::Compare("≤" | "<", a, b) | Prop::Compare("≥" | ">", b, a) => {
+                    if neg { (b, a) } else { (a, b) }
+                }
+                _ => return false,
+            };
+            if high == length {
+                let (start, amount) = offset(low);
+                return start == base && amount >= end;
+            }
+            // end is positive. Even truncated Nat subtraction can satisfy
+            // len - i >= end only if i + end <= len.
+            matches!((low, high), (Math::Literal(n), Math::Sub(len, i))
+                if **len == *length && Some(i.as_ref()) == base && *n >= end)
+        }
+        let (base, start) = offset(index);
+        start.checked_add(8).is_some_and(|end|
+            self.hypotheses.iter().any(|p| fact(p, false, base, end, length)))
+    }
+
+    /// An ordinary checked word read keeps both tests without an extent
+    /// guard. A nopanic promise always needs the proof.
     fn slice_word(&mut self, slice: &Expr, at: &Expr) -> Result<()> {
         if !self.proving { return self.effects(at); }
         let index = self.number(at)?;
         let Some(key) = self.slice_length(slice) else { return Ok(()) };
         let length = self.leaf(key, Ty::Unsigned(crate::compiler::scalar::Scalar::U64));
+        if self.function.nopanic.is_none() && !self.word_guard(&index, &length) {
+            return Ok(());
+        }
         self.body("eight bytes read that may run past the end of a slice", Prop::Compare("≤", Math::Add(Box::new(index), Box::new(Math::Literal(8))), length))?;
         self.covered.insert(at as *const Expr as usize | SLICE_NODE);
         Ok(())

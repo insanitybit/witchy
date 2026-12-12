@@ -1,0 +1,18 @@
+import console
+
+fn pick(data: &[U8], first: U64, second: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if first > data.len() || data.len() - first < 8:
+        return 0
+    let a = data.read_le64(first)
+    if a == 0:
+        return 1
+    return data.read_le64(second)
+
+fn main(console: Console<Write>):
+    let bytes: [U8; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 7]
+    console.print_int(pick(&bytes, 1, 0))
+    console.print_int(pick(&bytes, 0, 2))
+    console.print_int(pick(&bytes, 2, 2))

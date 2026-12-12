@@ -439,6 +439,11 @@ Proof models support different forms of state and control flow.
 When a scalar proof covers the relevant operations, the Wasm emitter can omit
 overflow or bounds checks. The native emitter can omit proved bounds checks
 and checks on slice accesses that the source checker establishes are in range.
+For example, after rejecting `i > bytes.len() || bytes.len() - i < 8`,
+a scalar proof can cover `bytes.read_le64(i)`. A second word read at an
+independent offset keeps its runtime checks unless it has its own evidence.
+A `nopanic` promise requires both reads to be safe. Unchecked allocation
+operations always require proof of their memory obligations.
 [Native lowering rules](native-backend.md#supported-operations-and-trust-boundary)
 
 ### Checking execution effects

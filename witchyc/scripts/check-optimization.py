@@ -99,6 +99,44 @@ fn main(console: Console<Write>):
     mixed = fixtures / "slices/mixed-proof.wy"
     ir = body(mixed, "mixed", WITCHY_NATIVE_RANGES="off", **isolated)
     assert ir.count("trapnz") == 1, ir
+    # A guarded word load needs neither the offset nor the remaining-length
+    # test. The dynamic second load must retain both, even after inlining.
+    words = fixtures / "slices/mixed-words.wy"
+    ir = body(words, "pick", WITCHY_NATIVE_RANGES="off", **isolated)
+    first, between, last = ir.split("load.i64")
+    assert "trapnz" not in first + last and between.count("trapnz") == 2, ir
+    assert b"pick: index out of range" in run(compiler, "wasm-traps", words).stdout
+    wasm = Path(tmp) / "words.wasm"
+    # The emitter uses reason 6 for bounds traps. This fixture has just
+    # two unaligned i64 loads per copy of pick, including inlined copies.
+    # Move the guard to the second offset at the same path, weaken it to
+    # seven bytes and restore it. Only the applicable site may lose checks.
+    probe = Path(tmp) / "words.wy"
+    original = words.read_text()
+    guard = "first > data.len() || data.len() - first < 8"
+    for condition, tests in ((guard, (0, 2)), (guard.replace("first", "second"), (2, 0)),
+                             (guard.replace("< 8", "< 7"), (2, 2)), (guard, (0, 2))):
+        probe.write_text(original.replace(guard, condition))
+        result = run(compiler, "build", probe, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="pick", WITCHY_NATIVE_RANGES="off", **isolated)
+        code = result.stderr.decode().split("; pick after Cranelift's mid-end\n")[1].split("}", 1)[0]
+        before, middle, after = code.split("load.i64")
+        assert (before.count("trapnz"), middle.count("trapnz")) == tests, code
+        assert "trapnz" not in after, code
+        run(compiler, "build", probe, "-o", wasm)
+        emitted = wasm.read_bytes()
+        chunks = emitted.split(bytes.fromhex("29 00 00"))
+        counts = [chunk.count(bytes.fromhex("04 40 41 06 1a 00 0b")) for chunk in chunks]
+        assert len(counts) >= 3 and counts == list(tests) * (len(counts) // 2) + [0], counts
+    invalid = Path(tmp) / "promise.wy"
+    invalid.write_text(words.read_text().replace("fn pick(", "nopanic fn pick("))
+    for target in ([], ["--target=native"]):
+        run(compiler, "build", invalid, "-o", exe, *target, reject=b"eight bytes read")
+    short = fixtures / "slices/mixed-words.traps.wy"
+    for settings in (isolated, {"WITCHY_NATIVE_CHECKED": "1"}):
+        run(compiler, "build", short, "-o", exe, "--target=native", "--profile=release", **settings)
+        stopped = subprocess.run([exe, "--output"], env=env, capture_output=True, timeout=10)
+        assert stopped.returncode != 0 and not stopped.stdout, stopped
     args = fixtures / "functions/forward-arguments.wy"
     for name in ("inner", "relay", "second"):
         ir = body(args, name, "--allocator", **isolated)
