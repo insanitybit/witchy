@@ -9,6 +9,7 @@ mod memory;
 mod numbers;
 mod packed;
 mod shared;
+mod scan;
 pub(super) mod unroll;
 mod slices;
 mod storage;
@@ -590,6 +591,7 @@ impl Body<'_, '_> {
                     self.switch_to(join);
                 }
                 Stmt::While(condition, statements, _) => {
+                    self.scan_prefix(condition, statements)?;
                     if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
                         continue;
                     }

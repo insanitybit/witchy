@@ -9,6 +9,7 @@ pub(super) struct Pipeline {
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
+    scan: bool,
     aggregate_budget: usize,
     pub(super) calls: bool,
     literals: bool,
@@ -51,6 +52,7 @@ impl Pipeline {
         if !literals {
             unroll = Some(1);
         }
+        let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut aggregates = literals;
         let mut calls = literals;
         let mut guards = literals;
@@ -58,6 +60,7 @@ impl Pipeline {
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
+                "scan" => scan = false,
                 "aggregates" => aggregates = false,
                 "calls" => calls = false,
                 "scalar" => scalar = false,
@@ -77,6 +80,7 @@ impl Pipeline {
             unroll,
             expansion: 8192,
             loop_visits: 16384,
+            scan,
             aggregate_budget: if aggregates { 1 << 20 } else { 0 },
             calls,
             literals,
@@ -110,6 +114,7 @@ impl Pipeline {
     pub(super) fn loops(&self) -> super::body::unroll::State {
         super::body::unroll::State {
             measure: self.report.is_some(),
+            scan: self.scan,
             factor: self.unroll,
             available: self.expansion.min(256),
             visit_limit: self.loop_visits.min(128),
@@ -125,6 +130,9 @@ impl Pipeline {
         self.expansion -= state.growth;
         self.loop_visits -= state.visits;
         if let Some(report) = &mut self.report {
+            let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" } else { "no-scan" };
+            writeln!(report, "scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
+                state.scan_visits, state.scans * 40, state.scan_ns, state.scans).map_err(error)?;
             let status = if self.unroll == Some(1) {
                 "disabled"
             } else if state.exhausted || state.available == 0 {
@@ -139,7 +147,7 @@ impl Pipeline {
             writeln!(
                 report,
                 "unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
-                state.visits, state.growth, state.ns, state.full, state.partial, state.declined
+                state.visits - state.scan_visits, state.growth - state.scans * 40, state.ns, state.full, state.partial, state.declined
             )
             .map_err(error)?;
         }

@@ -516,6 +516,46 @@ fn main(console: Console<Write>):
     original = body(aggregate, "select", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolate)
     assert ir.count("explicit_slot 32") == original.count("explicit_slot 32") == 2, ir
 
+    scan = Path(tmp) / "scan.wy"
+    scan.write_text("""import console
+
+fn first(bytes: &[U8], needle: U8) -> U64:
+    let mut i: U64 = 0
+    while i < bytes.len():
+        if bytes[i] == needle:
+            return i
+        i += 1
+    return bytes.len()
+
+fn count(bytes: &[U8], needle: U8, initial: U64) -> U64:
+    let mut total = initial
+    let mut i: U64 = 0
+    while i < bytes.len():
+        if bytes[i] == needle:
+            total += 1
+        i += 1
+    return total
+
+fn main(console: Console<Write>):
+    let mut values: [U8; 65] = [0; 65]
+    values[31] = 7
+    values[63] = 7
+    console.print_int(first(values.slice(), 7))
+    console.print_int(count(values.slice(), 7, 4))
+    console.print_int(first(values.slice(), 2))
+    console.print_int(count(values.slice(), 0, 3))
+""")
+    scan.with_suffix(".expected").write_bytes(b"31\n6\n65\n66\n")
+    if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
+        for name, operation in [("first", "ctz"), ("count", "popcnt")]:
+            ir = body(scan, name, **isolate)
+            assert "vhigh_bits" in ir and operation in ir, ir
+            assert "vhigh_bits" not in body(scan, name, WITCHY_NATIVE_OPT_DISABLE="scan", **isolate)
+        # Conditional updates to another live value invalidate the scan.
+        scan.write_text(scan.read_text().replace("total += 1", "total += 1\n            total += i"))
+        scan.with_suffix(".expected").write_text(f"31\n100\n65\n{66 + sum(range(65)) - 94}\n")
+        assert "vhigh_bits" not in body(scan, "count", **isolate)
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 

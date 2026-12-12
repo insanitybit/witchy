@@ -5,6 +5,10 @@ use super::{Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, Result,
 
 #[derive(Default)]
 pub(in crate::compiler::native) struct State {
+    pub scan: bool,
+    pub scans: usize,
+    pub scan_visits: usize,
+    pub scan_ns: u128,
     pub factor: Option<usize>,
     pub available: usize,
     pub visit_limit: usize,
