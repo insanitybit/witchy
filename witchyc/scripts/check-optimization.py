@@ -152,6 +152,25 @@ fn main(console: Console<Write>):
         fixtures / "tokens/returned-halves.wy")
     run(compiler, "wasm-effects", "--check", "main", "noreentry", readers,
         reject=b"main -> Task.step")
+    # A move invalidates its source. An ordinary copy only reads it.
+    bulk_append = fixtures / "vec-string/bulk-append.wy"
+    report = run(compiler, "wasm-effects", bulk_append).stdout
+    for name, operation, accesses in (
+        ("memory_move_prefix<U64>", "MovePrefixUnchecked",
+         {"read heap local 0", "write heap local 0", "write heap local 1"}),
+        ("memory_copy_prefix<U64>", "CopyIntoUnchecked",
+         {"read heap local 0", "write heap local 1"}),
+        ("Vec.append_spare_utf8", "InitSliceUnchecked",
+         {"read slice local 1", "write heap local 0.0"}),
+    ):
+        suffix = f" via {name} ({operation})"
+        found = {line.removesuffix(suffix).strip() for line in report.decode().splitlines()
+                 if line.endswith(suffix)}
+        assert found == accesses, (name, found)
+    text = fixtures / "borrowed-str/literal-part.wy"
+    report = run(compiler, "wasm-effects", text).stdout
+    assert b"read slice local 0 via greeting (text boundary check)" in report, report
+    assert b"boundary check" not in run(compiler, "wasm-effects", split).stdout
     bulk = fixtures / "fs/bulk.wy"
     read = "File<Read>.read_some"
     report = run(compiler, "wasm-effects", "--check", read, "nosuspend", bulk).stdout

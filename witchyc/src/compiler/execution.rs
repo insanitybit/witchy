@@ -132,19 +132,22 @@ fn base(e: &Expr) -> String {
         | Value::Address(p)
         | Value::SliceOf(p, _)
         | Value::Move { place: p, .. } => region(p),
-        Value::SlicePart(a, ..) | Value::SliceWithin(a, ..) => base(a),
+        Value::SlicePart(a, ..)
+        | Value::SliceWithin(a, ..)
+        | Value::Widen(a)
+        | Value::ProofUtf8(a) => base(a),
         _ => "unknown region".to_owned(),
     }
 }
 
-#[derive(Default)]
-struct Local {
+struct Local<'a> {
+    types: &'a super::semantic_types::Types,
     instance: usize,
     direct: BTreeMap<Effect, String>,
     calls: BTreeSet<usize>,
     deferred: BTreeSet<usize>,
 }
-impl Local {
+impl Local<'_> {
     fn add(&mut self, key: impl Into<String>, op: impl Into<String>) {
         self.record(Effect::Detail(key.into()), op);
     }
@@ -160,7 +163,7 @@ impl Local {
         self.record(Effect::HostMemory, &name);
     }
 }
-impl Visit for Local {
+impl Visit for Local<'_> {
     fn call(&mut self, c: &InstanceCall, task: bool) {
         for arg in &c.args {
             self.expr(arg);
@@ -187,28 +190,59 @@ impl Visit for Local {
         use Value::*;
         match &e.kind {
             TryAlloc { .. } => self.record(Effect::Allocate, "try_alloc"),
-            Storage { op, .. } => match op {
-                StorageOp::ReleaseAllocation => self.add("release", "release allocation"),
-                StorageOp::GetUnchecked | StorageOp::ReadWordUnchecked => {
-                    self.add("read heap", format!("{op:?}"))
+            Storage {
+                op,
+                receiver,
+                value,
+                ..
+            } => {
+                // Track logical initialization as well as byte accesses. Moving a
+                // prefix consumes its source, whereas copying leaves it intact.
+                let heap = |this: &mut Self, access: &str, root: &Expr| {
+                    this.memory(format!("{access} heap {}", base(root)), format!("{op:?}"));
+                };
+                use StorageOp::*;
+                match op {
+                    ReleaseAllocation => self.add("release", "release allocation"),
+                    GetUnchecked | ReadWordUnchecked => heap(self, "read", receiver),
+                    RefUnchecked | MutUnchecked | SliceUnchecked => {}
+                    InitUnchecked
+                    | FillUnchecked
+                    | InitWordUnchecked
+                    | DiscardRangeUnchecked
+                    | TakePrefixUnchecked => heap(self, "write", receiver),
+                    TakeUnchecked | ReplaceUnchecked => {
+                        heap(self, "read", receiver);
+                        heap(self, "write", receiver);
+                    }
+                    MovePrefixUnchecked | CopyIntoUnchecked => {
+                        heap(self, "read", receiver);
+                        let target = if *op == MovePrefixUnchecked {
+                            heap(self, "write", receiver);
+                            value.as_deref()
+                        } else {
+                            // CopyInto bundles its destination with the offset.
+                            value.as_deref().and_then(|v| match &v.kind {
+                                Aggregate(parts) => parts.first(),
+                                _ => None,
+                            })
+                        };
+                        if let Some(target) = target {
+                            heap(self, "write", target);
+                        } else {
+                            self.record(Effect::Unknown, "missing copy destination");
+                        }
+                    }
+                    InitSliceUnchecked => {
+                        heap(self, "write", receiver);
+                        if let Some(source) = value {
+                            self.memory(format!("read slice {}", base(source)), format!("{op:?}"));
+                        } else {
+                            self.record(Effect::Unknown, "missing source slice");
+                        }
+                    }
                 }
-                StorageOp::RefUnchecked | StorageOp::MutUnchecked | StorageOp::SliceUnchecked => {}
-                StorageOp::InitUnchecked
-                | StorageOp::FillUnchecked
-                | StorageOp::InitWordUnchecked
-                | StorageOp::DiscardRangeUnchecked
-                | StorageOp::TakePrefixUnchecked => {
-                    self.add("write heap", format!("{op:?}"));
-                }
-                StorageOp::TakeUnchecked
-                | StorageOp::ReplaceUnchecked
-                | StorageOp::MovePrefixUnchecked
-                | StorageOp::CopyIntoUnchecked
-                | StorageOp::InitSliceUnchecked => {
-                    self.add("write heap", format!("{op:?}"));
-                    self.add("read heap", format!("{op:?}"));
-                }
-            },
+            }
             BoxOp(op, ..) => match op {
                 B::AllocateOwned | B::AllocateWith => {
                     self.record(Effect::Allocate, format!("{op:?}"));
@@ -319,8 +353,15 @@ impl Visit for Local {
                 self.memory(format!("read slice {}", base(source)), "copy");
                 self.memory(format!("write slice {}", base(target)), "copy");
             }
-            SlicePart(..) | SliceWithin(..) => {
-                self.add("read slice", "possible text boundary check")
+            SlicePart(slice, ..) | SliceWithin(slice, ..) => {
+                if let Ty::Borrow {
+                    pointee: Pointee::Slice(id),
+                    ..
+                } = slice.ty
+                    && self.types.is_str(id)
+                {
+                    self.memory(format!("read slice {}", base(slice)), "text boundary check");
+                }
             }
             Exchange(left, right) => {
                 for p in [left, right] {
@@ -387,7 +428,10 @@ fn report(
         .map(|(instance, i)| {
             let mut l = Local {
                 instance,
-                ..Default::default()
+                types: &plan.types,
+                direct: BTreeMap::new(),
+                calls: BTreeSet::new(),
+                deferred: BTreeSet::new(),
             };
             l.block(&i.function.body);
             let reasons = traps::local_reasons(i, proved, sites);

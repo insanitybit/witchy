@@ -475,8 +475,12 @@ space, startup costs, allocator internals or OS bookkeeping. None of these
 checks establishes termination.
 
 A region name such as `local 0` belongs to the last function in its witness
-path. A mutable buffer passed to the host can be read or written. Region
-names are diagnostic and establish no alias guarantees.
+path. A mutable buffer passed to the host can be read or written. Heap writes
+include changes to initialization. Moving a prefix reads and invalidates the
+source and writes the destination. Copying it leaves the source initialized.
+A byte view of borrowed text keeps the source region. Forming a substring
+can read bytes to check UTF-8 boundaries. Region names are diagnostic and
+establish no alias guarantees.
 
 ## Sealed types and invariants
 
