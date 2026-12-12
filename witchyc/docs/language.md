@@ -441,6 +441,43 @@ overflow or bounds checks. The native emitter can omit proved bounds checks
 and checks on slice accesses that the source checker establishes are in range.
 [Native lowering rules](native-backend.md#supported-operations-and-trust-boundary)
 
+### Checking execution effects
+
+Run `witchyc wasm-effects FILE` to list each reachable specialization, the
+authority its parameters can carry, and a shortest call path to each modeled
+effect. This command checks source permissions, selected proofs, purity and
+trap promises for the Wasm target. The report describes possible execution
+before native argument elimination. For example, a function can hold an
+allocator without requesting storage.
+
+Use the instance name printed in the report to check one promise. Quote
+generic names in the shell.
+
+```sh
+witchyc wasm-effects --check 'two<Memory>' nosuspend tests/fixtures/effects/readers.wy
+witchyc wasm-effects --check halves noalloc tests/fixtures/tokens/returned-halves.wy
+```
+
+| Promise | What prevents acceptance |
+|---|---|
+| `noalloc` | A possible allocation request, task storage creation or unknown runtime or host allocation |
+| `noblock` | A potentially blocking host operation, including synchronous file reads and polling |
+| `nosuspend` | A possible pause of the current task |
+| `noreentry` | Running another task through a step |
+
+An unknown dynamic call prevents all four promises. A spawn evaluates its
+arguments now and lists its entry separately. The body runs later. Stepping
+a dynamic task reports unknown effects. Ordinary statically resolved callbacks
+contribute their own effects, as does cleanup on scope exit. A release alone
+is compatible with `noalloc`. That check covers modeled guest and runtime
+requests and conservatively refuses host calls. It gives no bound on stack
+space, startup costs, allocator internals or OS bookkeeping. None of these
+checks establishes termination.
+
+A region name such as `local 0` belongs to the last function in its witness
+path. A mutable buffer passed to the host can be read or written. Region
+names are diagnostic and establish no alias guarantees.
+
 ## Sealed types and invariants
 
 ```

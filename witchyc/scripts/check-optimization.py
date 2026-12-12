@@ -69,19 +69,22 @@ fn main(console: Console<Write>):
     let a: [U8; 1] = [7]
     console.print_int(caller(a.slice(), 0))
 """
+    specialized = (fixtures / "nopanic/specialized-read.wy").read_text()
     for good, bad in (
+        (specialized, specialized.replace("reader = Safe", "reader = Risk")),
         (proved.read_text(), (fixtures / "simd/past-window.refused.wy").read_text()),
         (proved.read_text(), proved.read_text().replace("offset < 16", "offset < 15")),
         (stride.read_text(), stride.read_text().replace("pos += 16", "pos += 17", 1)),
         (contract, contract.replace("requires pos <", "requires pos == 0 && pos <")),
     ):
         assert good != bad
+        refusal = b"`pass<Risk>` is `nopanic`" if good == specialized else b"W0402"
         for target in ((), ("--target=native",)):
             output = exe if target else exe.with_suffix(".wasm")
             for source in (good, bad, good):
                 edit.write_text(source)
                 run(compiler, "build", edit, "-o", output, *target,
-                    reject=b"W0402" if source == bad else None)
+                    reject=refusal if source == bad else None)
                 if source == bad:
                     assert output.read_bytes() == previous
                 else:
@@ -115,4 +118,27 @@ fn main(console: Console<Write>):
     report = run(compiler, "wasm-effects", cleanup).stdout
     assert b"host console write via main -> Both.discard" in report, report
     run(compiler, "wasm-effects", "--check", "Vec.close<U64>", "noalloc", cleanup)
+    recursive = fixtures / "effects/cleanup-recursion.wy"
+    run(compiler, "wasm-effects", "--check", "finish", "noalloc", recursive,
+        reject=b"finish -> Guard.discard -> Vec.push_mut")
+    run(compiler, "wasm-effects", "--check", "recurse<ActionLog>", "noblock", recursive,
+        reject=b"recurse<ActionLog> -> ActionLog.run")
+    run(compiler, "wasm-effects", "--check", "halves", "noalloc",
+        fixtures / "tokens/returned-halves.wy")
+    run(compiler, "wasm-effects", "--check", "main", "noreentry", readers,
+        reject=b"main -> Task.step")
+    bulk = fixtures / "fs/bulk.wy"
+    read = "File<Read>.read_some"
+    report = run(compiler, "wasm-effects", "--check", read, "nosuspend", bulk).stdout
+    assert b"write slice local 1 via File<Read>.read_some (ReadBulk)" in report, report
+    run(compiler, "wasm-effects", "--check", read, "noblock", bulk,
+        reject=b"File<Read> ReadBulk")
+    poll = Path(tmp) / "poll.wy"
+    poll.write_text((fixtures / "pure/poll-direct.refused.wy").read_text().replace(
+        "pure fn ready", "fn ready"))
+    report = run(compiler, "wasm-effects", poll).stdout
+    assert b"read slice local 0 via ready (Poll)" in report, report
+    assert b"write slice local 0 via ready (Poll)" in report, report
+    run(compiler, "wasm-effects", "--check", "ready", "noblock", poll,
+        reject=b"implicit Poll")
     print("Optimization checks passed")

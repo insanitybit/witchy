@@ -1,0 +1,30 @@
+import console
+
+trait Read:
+    fn read(self: &Self, n: U64) -> U64
+
+type Safe:
+    x: U64
+
+type Risk:
+    x: U64
+
+impl Read for Safe:
+    fn read(self: &Safe, n: U64) -> U64:
+        ensures true
+        proof:
+            auto
+        if n == 18446744073709551615:
+            return n
+        return n + 1
+
+impl Read for Risk:
+    fn read(self: &Risk, n: U64) -> U64:
+        return n + self.x
+
+nopanic fn pass<T: Read>(t: &T, n: U64) -> U64:
+    return t.read(n)
+
+fn main(console: Console<Write>):
+    let reader = Safe(1)
+    console.print_int(pass(&reader, 42))

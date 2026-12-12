@@ -1,0 +1,36 @@
+import console
+import vec
+
+type Guard:
+    allocator: Allocator
+
+impl Discard for Guard:
+    fn discard(self: Guard):
+        let Guard(a) = self
+        let mut items: Vec<U64> = Vec.new()
+        let _ = items.push_mut(&a, 7)
+        items.close()
+
+trait Action:
+    fn run(self: &Self, out: &Console<Write>, n: U64)
+
+type ActionLog:
+    value: U64
+
+impl Action for ActionLog:
+    fn run(self: &ActionLog, out: &Console<Write>, n: U64):
+        if n == 0:
+            out.print_int(self.value)
+        else:
+            recurse(self, out, n - 1)
+
+fn recurse<A: Action>(a: &A, out: &Console<Write>, n: U64):
+    a.run(out, n)
+
+fn finish(a: Allocator):
+    let guard = Guard(a)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let log = ActionLog(7)
+    recurse(&log, &console, 2)
+    finish(allocator)

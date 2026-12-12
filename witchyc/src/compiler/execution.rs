@@ -36,22 +36,45 @@ enum Promise {
     NoSuspend,
     NoReentry,
 }
-impl Promise {
-    fn excludes(self, effect: &str) -> bool {
-        if effect == "unknown effects" {
-            return true;
-        }
+// Keep the obligations independent of the spelling of the diagnostics.
+// Local numbers belong to a specialized body. Two callees' "local 0"
+// must have distinct witnesses even when both are reached from one caller.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Effect {
+    Allocate,
+    RuntimeAllocation,
+    HostMemory,
+    Block,
+    Suspend,
+    Reenter,
+    Unknown,
+    Region(usize, String),
+    Detail(String),
+}
+impl Effect {
+    fn label(&self) -> &str {
         match self {
-            Self::NoAlloc => matches!(
-                effect,
-                "allocate"
-                    | "unknown runtime allocation"
-                    | "unknown host memory and allocation"
-                    | "unknown pointer memory effects"
-            ),
-            Self::NoBlock => effect == "may block",
-            Self::NoSuspend => effect == "suspend",
-            Self::NoReentry => effect == "run other code",
+            Self::Allocate => "allocate",
+            Self::RuntimeAllocation => "unknown runtime allocation",
+            Self::HostMemory => "unknown host memory and allocation",
+            Self::Block => "may block",
+            Self::Suspend => "suspend",
+            Self::Reenter => "run other code",
+            Self::Unknown => "unknown effects",
+            Self::Region(_, name) | Self::Detail(name) => name,
+        }
+    }
+}
+impl Promise {
+    fn excludes(self, effect: &Effect) -> bool {
+        use Effect::*;
+        match effect {
+            Unknown => true,
+            Allocate | RuntimeAllocation | HostMemory => matches!(self, Self::NoAlloc),
+            Block => matches!(self, Self::NoBlock),
+            Suspend => matches!(self, Self::NoSuspend),
+            Reenter => matches!(self, Self::NoReentry),
+            Region(..) | Detail(_) => false,
         }
     }
 }
@@ -116,18 +139,25 @@ fn base(e: &Expr) -> String {
 
 #[derive(Default)]
 struct Local {
-    direct: BTreeMap<String, String>,
+    instance: usize,
+    direct: BTreeMap<Effect, String>,
     calls: BTreeSet<usize>,
     deferred: BTreeSet<usize>,
 }
 impl Local {
     fn add(&mut self, key: impl Into<String>, op: impl Into<String>) {
-        self.direct.entry(key.into()).or_insert_with(|| op.into());
+        self.record(Effect::Detail(key.into()), op);
+    }
+    fn memory(&mut self, key: String, op: impl Into<String>) {
+        self.record(Effect::Region(self.instance, key), op);
+    }
+    fn record(&mut self, key: Effect, op: impl Into<String>) {
+        self.direct.entry(key).or_insert_with(|| op.into());
     }
     fn host(&mut self, name: String) {
         self.add(format!("host {name}"), &name);
-        self.add("may block", &name);
-        self.add("unknown host memory and allocation", &name);
+        self.record(Effect::Block, &name);
+        self.record(Effect::HostMemory, &name);
     }
 }
 impl Visit for Local {
@@ -142,59 +172,128 @@ impl Visit for Local {
                 self.calls.insert(i as usize);
             }
         } else {
-            self.add("unknown effects", "unresolved call");
+            self.record(Effect::Unknown, "unresolved call");
         }
     }
     fn statement(&mut self, s: &Stmt) {
         if let Stmt::StorePlace(_, p, _, _) | Stmt::Replace(_, p, _) = s {
-            self.add(format!("write place {}", region(p)), "assignment");
+            self.memory(format!("write place {}", region(p)), "assignment");
             if matches!(s, Stmt::StorePlace(_, _, Some(_), _)) {
-                self.add(
-                    "read place",
-                    format!("compound assignment through {}", region(p)),
-                );
+                self.memory(format!("read place {}", region(p)), "compound assignment");
             }
         }
     }
     fn operation(&mut self, e: &Expr) {
         use Value::*;
         match &e.kind {
-            TryAlloc { .. } => self.add("allocate", "try_alloc"),
+            TryAlloc { .. } => self.record(Effect::Allocate, "try_alloc"),
             Storage { op, .. } => match op {
                 StorageOp::ReleaseAllocation => self.add("release", "release allocation"),
                 StorageOp::GetUnchecked | StorageOp::ReadWordUnchecked => {
                     self.add("read heap", format!("{op:?}"))
                 }
                 StorageOp::RefUnchecked | StorageOp::MutUnchecked | StorageOp::SliceUnchecked => {}
-                _ => {
+                StorageOp::InitUnchecked
+                | StorageOp::FillUnchecked
+                | StorageOp::InitWordUnchecked
+                | StorageOp::DiscardRangeUnchecked
+                | StorageOp::TakePrefixUnchecked => {
+                    self.add("write heap", format!("{op:?}"));
+                }
+                StorageOp::TakeUnchecked
+                | StorageOp::ReplaceUnchecked
+                | StorageOp::MovePrefixUnchecked
+                | StorageOp::CopyIntoUnchecked
+                | StorageOp::InitSliceUnchecked => {
                     self.add("write heap", format!("{op:?}"));
                     self.add("read heap", format!("{op:?}"));
                 }
             },
             BoxOp(op, ..) => match op {
-                B::AllocateOwned | B::AllocateWith => self.add("allocate", format!("{op:?}")),
-                B::Release | B::IntoInner => self.add("release", format!("{op:?}")),
-                B::TokenInit | B::CellSet => self.add("write heap", format!("{op:?}")),
+                B::AllocateOwned | B::AllocateWith => {
+                    self.record(Effect::Allocate, format!("{op:?}"));
+                    self.add("write heap", "initialize box");
+                }
+                B::Release => self.add("release", "release allocation"),
+                B::IntoInner => {
+                    self.add("read heap", "move out of box");
+                    self.add("release", "release box");
+                }
+                B::TokenInit | B::CellSet | B::PoolClaim | B::ChunkClaim => {
+                    self.add("write heap", format!("{op:?}"))
+                }
                 B::CellGet => self.add("read heap", format!("{op:?}")),
                 B::TokenTake => {
                     self.add("write heap", "take");
                     self.add("read heap", "take");
                 }
-                _ => self.add("unknown pointer memory effects", format!("{op:?}")),
+                B::FreshPosition => self.add("update position counter", "fresh position"),
+                // All operands are visited separately. These primitives only
+                // form addresses, transform handle bits or rearrange tokens.
+                B::BorrowOwned
+                | B::BorrowOwnedMut
+                | B::FromBox
+                | B::FromAllocation
+                | B::FromLoan
+                | B::WrappingAdd
+                | B::PointerAddress
+                | B::Follow
+                | B::FollowMut
+                | B::FollowLoan
+                | B::FollowLoanMut
+                | B::Enclosing
+                | B::IntoWord
+                | B::FromWord
+                | B::AddressOf
+                | B::AskToken
+                | B::PauseToken
+                | B::IntoParts
+                | B::FromParts
+                | B::Split
+                | B::Join
+                | B::Cell
+                | B::Unsplit
+                | B::TokenBorrow
+                | B::TokenBorrowMut
+                | B::TokenSlice
+                | B::TokenSliceMut
+                | B::PoolNew
+                | B::PoolAdd
+                | B::PoolParts
+                | B::ChunksNew
+                | B::ChunkPush
+                | B::ChunkHeader
+                | B::ChunkPop
+                | B::ChunksEnd
+                | B::GhostMut => {}
             },
             TaskSpawn { .. } => {
                 self.add("create task", "spawn");
-                self.add("allocate", "task storage");
-                self.add("unknown runtime allocation", "task creation");
+                self.record(Effect::Allocate, "task storage");
+                self.record(Effect::RuntimeAllocation, "task creation");
             }
             TaskStep(..) => {
-                self.add("run other code", "step");
-                self.add("unknown effects", "dynamic task body");
+                self.record(Effect::Reenter, "step");
+                self.record(Effect::Unknown, "dynamic task body");
             }
             TaskStatus(_) | InTask | TaskWord => self.add("read scheduler state", "task state"),
             TaskFinish(_) => self.add("release", "task storage"),
-            Pause(_) => self.add("suspend", "pause"),
+            Pause(_) => self.record(Effect::Suspend, "pause"),
             Host(op, place, args) => {
+                // A host may inspect any slice passed to it and may fill
+                // mutable buffers. Keep the host's own allocation unknown.
+                for arg in args {
+                    if let Ty::Borrow {
+                        mutable,
+                        pointee: Pointee::Slice(_),
+                    } = arg.ty
+                    {
+                        self.memory(format!("read slice {}", base(arg)), format!("{op:?}"));
+                        if mutable {
+                            self.memory(format!("write slice {}", base(arg)), format!("{op:?}"));
+                        }
+                    }
+                }
                 let ty = place
                     .as_ref()
                     .map(|p| p.ty)
@@ -214,23 +313,58 @@ impl Visit for Local {
             Print(..) => self.host("console write".into()),
             Read(..) => self.host("console read".into()),
             SliceAt(a, ..) | SliceIndex(a, ..) | SliceReadLe64(a, ..) => {
-                self.add(format!("read slice {}", base(a)), "load")
+                self.memory(format!("read slice {}", base(a)), "load")
             }
             SliceCopy(target, source) => {
-                self.add(format!("read slice {}", base(source)), "copy");
-                self.add(format!("write slice {}", base(target)), "copy");
+                self.memory(format!("read slice {}", base(source)), "copy");
+                self.memory(format!("write slice {}", base(target)), "copy");
             }
             SlicePart(..) | SliceWithin(..) => {
                 self.add("read slice", "possible text boundary check")
             }
-            Exchange(..) => {
-                self.add("read place", "exchange");
-                self.add("write place", "exchange");
+            Exchange(left, right) => {
+                for p in [left, right] {
+                    self.memory(format!("read place {}", region(p)), "exchange");
+                    self.memory(format!("write place {}", region(p)), "exchange");
+                }
             }
             ReadPlace(p) | Move { place: p, .. } | Extract { place: p, .. } if p.pointer => {
-                self.add(format!("read place {}", region(p)), "dereference")
+                self.memory(format!("read place {}", region(p)), "dereference")
             }
-            _ => {}
+            // The visitor handles operands and calls, and trap analysis
+            // handles checked arithmetic. Require a decision for new primitives.
+            HostArgument(_)
+            | StaticStr(_)
+            | Unit
+            | U64(_)
+            | Bool(_)
+            | ReadPlace(_)
+            | EntryConsole
+            | EntryInput
+            | EntryAllocator
+            | EntryHost(..)
+            | EmptyAlloc { .. }
+            | Move { .. }
+            | Extract { .. }
+            | Discard(_)
+            | Address(_)
+            | Stored(..)
+            | Aggregate(_)
+            | Sum { .. }
+            | Repeat(..)
+            | Retag(..)
+            | Project(..)
+            | Index(..)
+            | SliceOf(..)
+            | SliceLen(_)
+            | Widen(_)
+            | ProofUtf8(_)
+            | Signed(..)
+            | Float(..)
+            | Bits(..)
+            | Not(_)
+            | Binary(..)
+            | Call(_) => {}
         }
     }
 }
@@ -249,8 +383,12 @@ fn report(
     let locals: Vec<_> = plan
         .instances
         .iter()
-        .map(|i| {
-            let mut l = Local::default();
+        .enumerate()
+        .map(|(instance, i)| {
+            let mut l = Local {
+                instance,
+                ..Default::default()
+            };
             l.block(&i.function.body);
             let reasons = traps::local_reasons(i, proved, sites);
             for r in reasons.split(", ").filter(|s| !s.is_empty()) {
@@ -268,11 +406,11 @@ fn report(
     for (i, &g) in groups.iter().enumerate() {
         members[g].push(i);
     }
-    let mut all = Vec::<BTreeSet<&str>>::new();
+    let mut all = Vec::<BTreeSet<&Effect>>::new();
     for (g, ids) in members.iter().enumerate() {
         let mut effects = BTreeSet::new();
         for &i in ids {
-            effects.extend(locals[i].direct.keys().map(String::as_str));
+            effects.extend(locals[i].direct.keys());
             for &j in &edges[i] {
                 if groups[j] != g {
                     effects.extend(all[groups[j]].iter().copied());
@@ -321,7 +459,7 @@ fn report(
         let mut prev = BTreeMap::from([(i, i)]);
         while let Some(j) = queue.pop_front() {
             for (effect, op) in &locals[j].direct {
-                if !remaining.remove(effect.as_str()) {
+                if !remaining.remove(effect) {
                     continue;
                 }
                 let mut path = vec![names[j].as_str()];
@@ -331,15 +469,16 @@ fn report(
                     path.push(&names[k]);
                 }
                 path.reverse();
+                let label = effect.label();
                 if let Some((target, promise)) = check
                     && promise.excludes(effect)
                 {
                     return Err(format!(
-                        "{target} cannot establish {promise:?}, {effect} via {} ({op})",
+                        "{target} cannot establish {promise:?}, {label} via {} ({op})",
                         path.join(" -> ")
                     ));
                 }
-                writeln!(out, "  {effect} via {} ({op})", path.join(" -> ")).unwrap();
+                writeln!(out, "  {label} via {} ({op})", path.join(" -> ")).unwrap();
             }
             if remaining.is_empty() {
                 break;
@@ -394,6 +533,19 @@ mod tests {
     }
 
     #[test]
+    fn local_numbers_are_scoped_to_each_witness() {
+        let report = inspect(
+            "fn left(a: &mut U64):\n    *a = 1\n\nfn right(b: &mut U64):\n    *b = 2\n\nfn main(console: Console<Write>):\n    let mut a: U64 = 0\n    let mut b: U64 = 0\n    left(&mut a)\n    right(&mut b)\n    console.print_int(a + b)\n",
+        );
+        for callee in ["left", "right"] {
+            assert!(
+                report.contains(&format!("write place local 0 via main -> {callee}")),
+                "{report}"
+            );
+        }
+    }
+
+    #[test]
     fn recursive_witness_takes_shortest_path() {
         let report = inspect(
             "fn leaf(x: U64) -> U64:\n    return x * x\n\nfn again(x: U64) -> U64:\n    if x == 0:\n        return leaf(x)\n    return again(0)\n\nfn main(console: Console<Write>):\n    console.print_int(again(1))\n    console.print_int(leaf(2))\n",
@@ -420,8 +572,8 @@ mod tests {
         assert!(checked(source, Some(("main", NoSuspend))).is_ok());
         assert!(checked(source, Some(("missing", NoReentry))).is_err());
         for promise in [NoAlloc, NoBlock, NoSuspend, NoReentry] {
-            assert!(promise.excludes("unknown effects"));
+            assert!(promise.excludes(&super::Effect::Unknown));
         }
-        assert!(!NoAlloc.excludes("release"));
+        assert!(!NoAlloc.excludes(&super::Effect::Detail("release".into())));
     }
 }
