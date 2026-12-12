@@ -1556,6 +1556,10 @@ byte vectors, `group.eq_mask(U8x16.splat(tag))` compares the lanes and
 returns a U64 whose low 16 bits identify matching byte positions. `select` selects bits from two
 vectors. Other operations include wrapping add/sub/mul, bitwise operations,
 unsigned min/max, lane lookup, reversal, and wrapping horizontal sum.
+For `table.swizzle(indices)` on `U8x16`, each output lane reads the table
+at the corresponding unsigned byte index. Indices 16 through 255 produce
+zero. A lane can be selected more than once. For example, a table containing
+the ASCII hexadecimal digits can encode 16 low nibbles at once.
 `load` and `store` use a slice of the lane type and check the entire range.
 `load_words` and `store_words` use two U64 elements.
 

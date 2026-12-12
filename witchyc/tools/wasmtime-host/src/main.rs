@@ -3187,7 +3187,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                         | Op::I64Add | Op::I64Sub | Op::I64Mul | Op::I64DivU | Op::I64RemU
                         | Op::I64And | Op::I64Or | Op::I64Xor | Op::I64Shl | Op::I64ShrU | Op::I64Ctz | Op::I64Popcnt
                         // Integer SIMD on the value stack, also checked by profile::inspect.
-                        | Op::V128Const { .. } | Op::I8x16Shuffle { .. } | Op::I64x2Splat
+                        | Op::V128Const { .. } | Op::I8x16Shuffle { .. } | Op::I8x16Swizzle | Op::I64x2Splat
                         | Op::I64x2ExtractLane { .. } | Op::I64x2ReplaceLane { .. } | Op::I8x16Bitmask
                         | Op::V128And | Op::V128Or | Op::V128Xor
                         | Op::I8x16Add | Op::I16x8Add | Op::I32x4Add | Op::I64x2Add

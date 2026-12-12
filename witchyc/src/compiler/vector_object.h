@@ -8,6 +8,11 @@ enum Width { BYTE, HALF, WORD, DOUBLE };
 #define INLINE static inline __attribute__((always_inline))
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
+INLINE V byte_swizzle(V table, V indices) {
+    V result;
+    __asm__("tbl %0.16b, { %1.16b }, %2.16b" : "=w"(result) : "w"(table), "w"(indices));
+    return result;
+}
 #define NEON(op, suffix)                                                                           \
     do {                                                                                           \
         V r;                                                                                       \
@@ -61,6 +66,16 @@ INLINE V multiply(enum Width w, V a, V b) {
 
 #elif defined(__x86_64__) && defined(__SSE2__)
 #include <emmintrin.h>
+
+/* SSE2 has no variable byte shuffle. Keep the portable object runnable
+   without SSSE3, including for indices 16..127 which pshufb would wrap. */
+INLINE V byte_swizzle(V table, V indices) {
+    typedef unsigned char Bytes16 __attribute__((vector_size(16)));
+    Bytes16 result, data = (Bytes16)table, index = (Bytes16)indices;
+    for (unsigned i = 0; i < 16; i++)
+        result[i] = index[i] < 16 ? data[index[i]] : 0;
+    return (V)result;
+}
 #define SSE(op)                                                                                    \
     do {                                                                                           \
         __asm__(op " %1, %0" : "+x"(a) : "x"(b));                                                  \

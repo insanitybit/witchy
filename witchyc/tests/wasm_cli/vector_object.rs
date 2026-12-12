@@ -22,6 +22,9 @@ fn linked_pair_add_wraps_each_lane_and_uses_packed_arithmetic() {
 fn classify(a: U8x16, cutoff: U8x16) -> U8x16:
     return a.cmp_gt(cutoff).bit_and(a)
 
+fn lookup(a: U8x16, index: U8x16) -> U8x16:
+    return a.swizzle(index)
+
 fn classify32(a: U8x32, b: U8x32) -> U8x32:
     return a.cmp_gt(b).bit_and(a)
 
@@ -55,10 +58,13 @@ fn delta(a: U32x4, b: U32x4) -> U32x4:
             r#"
 typedef unsigned long long V __attribute__((vector_size(16)));
 extern V add_pair(V, V);
-extern V classify(V, V), scale(V, V), delta(V, V);
+extern V lookup(V, V), classify(V, V), scale(V, V), delta(V, V);
 int main(void) {
     V result = add_pair((V){~0ULL, 10}, (V){1, 4});
     V bytes = classify((V){0x807fff01, 0xf0}, (V){0x7f807f00, 0xff});
+    V selected = lookup((V){0x0807060504030201ULL, 0x100f0e0d0c0b0a09ULL},
+                        (V){0xff807f20100f0100ULL, 0x0909090909090909ULL});
+    if (selected[0] != 0x100201 || selected[1] != 0x0a0a0a0a0a0a0a0aULL) return 8;
     V halves = scale((V){0x8000ffff, 3}, (V){0x00020002, 9});
     V words = delta((V){0, 3}, (V){1, 5});
     return check_batch() || result[0] != 0 || result[1] != 14

@@ -37,6 +37,7 @@ fn expression(expr: &Expr, params: &[(String, Type)], width: &str) -> Result<Str
                     return Ok(format!("((Bytes)({a} {operator} {b}))"));
                 }
                 return Ok(match op.as_str() {
+                    "swizzle" if width == "BYTE" => format!("byte_swizzle({a}, {b})"),
                     "bit_and" | "bit_or" | "bit_xor" => format!("{op}({a}, {b})"),
                     _ => {
                         let function = match op.as_str() {

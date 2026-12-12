@@ -382,7 +382,7 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
                                     instruction_count += 1;
                                     if instruction_count > instruction_limit { return Err("instruction limit".into()); }
                                 }
-                                0x12 | 0x23 | 0x28 | 0x2d | 0x32 | 0x37 | 0x3c
+                                0x0e | 0x12 | 0x23 | 0x28 | 0x2d | 0x32 | 0x37 | 0x3c
                                 | 0x4e | 0x50 | 0x51 | 0x6e | 0x71 | 0x8e | 0x91 | 0x95 | 0x9e | 0x9f
                                 | 0xae | 0xb1 | 0xb5 | 0xce | 0xd1 | 0xd5 | 0xd6 | 0xd9 => {}
                                 _ => return Err("SIMD instruction outside integer profile".into()),
@@ -909,6 +909,9 @@ mod tests {
         // i64.const 0, i64x2.splat, i8x16.bitmask, i64.extend_i32_u, drop.
         let body = [0, 0x42, 0, 0xfd, 0x12, 0xfd, 0x64, 0xad, 0x1a, 0x0b];
         inspect(&module(&[(&[], &[])], &[], &[0], &[&body], &[]), &granted()).unwrap();
+        // Two splats, i8x16.swizzle, drop.
+        let lookup = [0, 0x42, 0, 0xfd, 0x12, 0x42, 1, 0xfd, 0x12, 0xfd, 0x0e, 0x1a, 0x0b];
+        inspect(&module(&[(&[], &[])], &[], &[0], &[&lookup], &[]), &granted()).unwrap();
         for opcode in [0, 0x0b, 0x67] { // v128.load, v128.store, f32x4.ceil
             let body = [0, 0xfd, opcode, 0x0b];
             refused(&module(&[(&[], &[])], &[], &[0], &[&body], &[]), &granted(), "SIMD instruction outside integer profile");

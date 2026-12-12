@@ -1,0 +1,29 @@
+import simd
+import console
+
+fn hex(data: U8x16, digits: U8x16) -> U8x16:
+    return digits.swizzle(data.bit_and(U8x16.splat(15)))
+
+fn main(console: Console<Write>):
+    let digits = U8x16.from_lanes(48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102)
+    let mut bytes: [U8; 16] = [0; 16]
+    for block in 0..16:
+        for lane in 0..16:
+            bytes[lane] = U8.truncate(block * 16 + lane)
+        let data = U8x16.load(bytes.slice(), 0)
+        let raw = digits.swizzle(data)
+        let low = hex(data, digits)
+        let high = hex(data.shift_right(4), digits)
+        for j in 0..16:
+            if low.lane(j) != digits.lane(j) || high.lane(j) != digits.lane(block):
+                console.print_int(1)
+                return
+            if block == 0:
+                if raw.lane(j) != digits.lane(j):
+                    console.print_int(2)
+                    return
+            else:
+                if raw.lane(j) != 0:
+                    console.print_int(3)
+                    return
+    console.print_int(256)

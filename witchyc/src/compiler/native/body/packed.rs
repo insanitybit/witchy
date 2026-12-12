@@ -217,6 +217,26 @@ impl Body<'_, '_> {
             LaneOp::Mul => self.fb.ins().imul(a, b),
             LaneOp::Eq | LaneOp::EqMask => self.fb.ins().icmp(IntCC::Equal, a, b),
             LaneOp::Gt => self.fb.ins().icmp(IntCC::UnsignedGreaterThan, a, b),
+            #[cfg(not(target_arch = "x86_64"))]
+            LaneOp::Swizzle => self.fb.ins().swizzle(a, b),
+            // The portable x86 target has SSE2. Cranelift lowers swizzle
+            // there to an external pshufb helper. Broadcast each table byte
+            // into its selected lanes instead. No match leaves zero.
+            #[cfg(target_arch = "x86_64")]
+            LaneOp::Swizzle => {
+                let zero = self.fb.ins().iconst(I8, 0);
+                let mut result = self.fb.ins().splat(I8X16, zero);
+                for lane in 0..16 {
+                    let index = self.fb.ins().iconst(I8, i64::from(lane));
+                    let indices = self.fb.ins().splat(I8X16, index);
+                    let mask = self.fb.ins().icmp(IntCC::Equal, b, indices);
+                    let byte = self.fb.ins().extractlane(a, lane);
+                    let broadcast = self.fb.ins().splat(I8X16, byte);
+                    let selected = self.fb.ins().band(mask, broadcast);
+                    result = self.fb.ins().bor(result, selected);
+                }
+                result
+            }
             LaneOp::And => self.fb.ins().band(a, b),
             LaneOp::Or => self.fb.ins().bor(a, b),
             LaneOp::Xor => self.fb.ins().bxor(a, b),

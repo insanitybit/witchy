@@ -2,6 +2,7 @@
 and the same proof environment as native-checked.py. Uses no timing thresholds.
 """
 import os
+import platform
 from pathlib import Path
 import re
 import subprocess
@@ -38,6 +39,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ir.count("vhigh_bits") == 1 and ir.count("icmp eq") == 2, ir
     assert not re.search(r"\b(trapnz|insertlane|extractlane|call)\b", ir), ir
     assert "trapnz" in body(window, "window", WITCHY_NATIVE_RANGES="off")
+    ir = body(fixtures / "simd/swizzle.wy", "hex")
+    if platform.machine() in ("x86_64", "AMD64"):
+        assert not re.search(r"\b(trapnz|call)\b", ir), ir
+    else:
+        assert ir.count(" = swizzle ") == 1, ir
+        assert not re.search(r"\b(trapnz|insertlane|extractlane|call)\b", ir), ir
     split = fixtures / "simd/split-window.wy"
     ir = body(split, "candidates")
     assert len(re.findall(r"\bload\.(?:i64x2|i8x16)\b", ir)) == 4, ir

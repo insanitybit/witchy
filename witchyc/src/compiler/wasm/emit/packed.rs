@@ -95,6 +95,7 @@ impl Emitter<'_> {
                 LaneOp::Mul => [0, 0x95, 0xb5, 0xd5],
                 LaneOp::Eq => [0x23, 0x2d, 0x37, 0xd6],
                 LaneOp::Gt => [0x28, 0x32, 0x3c, 0xd9],
+                LaneOp::Swizzle => [0x0e; 4], // i8x16.swizzle
                 LaneOp::And => [0x4e; 4],
                 LaneOp::Or => [0x50; 4],
                 LaneOp::Xor => [0x51; 4],

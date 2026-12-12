@@ -5,6 +5,11 @@ pub type U8x16:
     high: U64
 
 impl U8x16:
+    // Each byte selects a lane of self. Indices 16 through 255 give zero.
+    pub fn swizzle(self: U8x16, indices: U8x16) -> U8x16:
+        let result = U64.packed_swizzle_8_pair(self.low, self.high, indices.low, indices.high)
+        return U8x16(result.first, result.second)
+
     // Compare the two's-complement interpretations of each byte.
     pub fn signed_gt(self: U8x16, other: U8x16) -> U8x16:
         let sign = U8x16.splat(128)
