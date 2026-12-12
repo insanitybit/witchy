@@ -85,12 +85,19 @@ impl Candidates {
 // Only an ordinary, unaliased word initialized once in the entry block.
 // Reject other uses of its address including passing it as a block argument.
 fn promote(f: &mut ir::Function) -> usize {
+    promote_words(f, 8)
+}
+
+// A capture record may contain several words. Each must be initialized
+// separately, and any escape or overlapping access rejects the entire slot.
+pub(super) fn promote_words(f: &mut ir::Function, max_bytes: u32) -> usize {
     let Some(entry) = f.layout.entry_block() else {
         return 0;
     };
     let mut refused = BTreeSet::new();
     let mut stores = BTreeMap::new();
     let mut loads = Vec::new();
+    let mut updates = BTreeMap::<_, BTreeMap<_, _>>::new();
     let dfg = &f.dfg;
     for b in f.layout.blocks() {
         for i in f.layout.block_insts(b) {
@@ -104,9 +111,15 @@ fn promote(f: &mut ir::Function) -> usize {
                 let Some((slot, base)) = stack_address(dfg, v) else {
                     continue;
                 };
-                if f.sized_stack_slots[slot].size != 8 {
+                let size = f.sized_stack_slots[slot].size;
+                if size > max_bytes || size % 8 != 0 {
                     continue;
                 }
+                let word = |offset: ir::immediates::Offset32| {
+                    let start =
+                        u32::try_from(base.checked_add(i64::from(i32::from(offset)))?).ok()?;
+                    (start % 8 == 0 && start.checked_add(8)? <= size).then_some((slot, start))
+                };
                 match data {
                     Data::Binary {
                         opcode: Op::Iadd, ..
@@ -116,30 +129,35 @@ fn promote(f: &mut ir::Function) -> usize {
                         flags,
                         offset,
                         args,
-                    } if b == entry
-                        && j == 1
-                        && base == 0
-                        && i32::from(offset) == 0
+                    } if j == 1
                         && dfg.value_type(args[0]) == I64
-                        && dfg.mem_flags[flags] == ir::MemFlagsData::new()
-                        && !stores.contains_key(&slot) =>
+                        && dfg.mem_flags[flags] == ir::MemFlagsData::new() =>
                     {
-                        stores.insert(slot, args[0]);
-                        continue;
+                        if let Some(key) = word(offset) {
+                            if b == entry {
+                                if stores.insert(key, args[0]).is_none() {
+                                    continue;
+                                }
+                            } else if max_bytes > 8 && stores.contains_key(&key) {
+                                updates.entry(key).or_default().insert(i, args[0]);
+                                continue;
+                            }
+                        }
                     }
                     Data::Load {
                         opcode: Op::Load,
                         flags,
                         offset,
                         ..
-                    } if base == 0
-                        && i32::from(offset) == 0
-                        && dfg.value_type(dfg.first_result(i)) == I64
-                        && dfg.mem_flags[flags] == ir::MemFlagsData::new()
-                        && stores.contains_key(&slot) =>
+                    } if dfg.value_type(dfg.first_result(i)) == I64
+                        && dfg.mem_flags[flags] == ir::MemFlagsData::new() =>
                     {
-                        loads.push((slot, i));
-                        continue;
+                        if let Some(key) = word(offset)
+                            && let Some(&value) = stores.get(&key)
+                        {
+                            loads.push((key, i, value));
+                            continue;
+                        }
                     }
                     _ => {}
                 }
@@ -147,18 +165,109 @@ fn promote(f: &mut ir::Function) -> usize {
             }
         }
     }
+    // A changing field needs a value at every control-flow join. Bound
+    // growth independently of the number of possible environment fields.
+    updates.retain(|(slot, _), _| !refused.contains(slot));
     let mut count = 0;
-    for (slot, i) in loads {
-        if refused.contains(&slot) {
+    if !updates.is_empty() {
+        let mut incoming = BTreeMap::<_, usize>::new();
+        let mut edges = 0;
+        for block in f.layout.blocks() {
+            for inst in f.layout.block_insts(block) {
+                let data = dfg.insts[inst];
+                let targets = data.branch_destination(&dfg.jump_tables, &dfg.exception_tables);
+                if !targets.is_empty() && !matches!(data, Data::Jump { .. } | Data::Brif { .. }) {
+                    return 0;
+                }
+                for target in targets {
+                    *incoming.entry(target.block(&dfg.value_lists)).or_default() += 1;
+                    edges += 1;
+                }
+            }
+        }
+        if incoming.contains_key(&entry) || updates.len() > 4 || edges * updates.len() > 128 {
+            return 0;
+        }
+        for (&key, writes) in &updates {
+            let reads: BTreeSet<_> = loads
+                .iter()
+                .filter_map(|&(k, i, _)| (k == key).then_some(i))
+                .collect();
+            if reads.is_empty() {
+                continue;
+            }
+            carry_word(f, entry, stores[&key], &incoming, writes, &reads);
+            count += reads.len();
+        }
+    }
+    for (key, i, value) in loads {
+        if refused.contains(&key.0) || updates.contains_key(&key) {
             continue;
         }
-        let result = f.dfg.first_result(i);
-        f.dfg.clear_results(i);
-        f.dfg.change_to_alias(result, stores[&slot]);
-        f.layout.remove_inst(i);
+        replace_read(f, i, value);
         count += 1;
     }
     count
+}
+
+fn replace_read(f: &mut ir::Function, i: ir::Inst, value: ir::Value) {
+    let result = f.dfg.first_result(i);
+    f.dfg.clear_results(i);
+    f.dfg.change_to_alias(result, value);
+    f.layout.remove_inst(i);
+}
+
+// Thread the latest assignment along each edge. A forward edge to a
+// single-predecessor block can use the assignment directly. Joins and
+// backwards edges receive a block parameter, filled after the walk.
+fn carry_word(
+    f: &mut ir::Function,
+    entry: ir::Block,
+    initial: ir::Value,
+    incoming: &BTreeMap<ir::Block, usize>,
+    writes: &BTreeMap<ir::Inst, ir::Value>,
+    reads: &BTreeSet<ir::Inst>,
+) {
+    let mut known = BTreeMap::from([(entry, initial)]);
+    let mut parameters = BTreeSet::new();
+    let mut branches = Vec::new();
+    let mut replacements = Vec::new();
+    let dfg = &mut f.stencil.dfg;
+    for block in f.stencil.layout.blocks() {
+        let mut current = known.get(&block).copied().unwrap_or_else(|| {
+            parameters.insert(block);
+            dfg.append_block_param(block, I64)
+        });
+        for i in f.stencil.layout.block_insts(block) {
+            if let Some(&value) = writes.get(&i) {
+                current = value;
+            } else if reads.contains(&i) {
+                replacements.push((i, current));
+            }
+            let targets = dfg.insts[i].branch_destination(&dfg.jump_tables, &dfg.exception_tables);
+            if !targets.is_empty() {
+                branches.push((i, current));
+                for target in targets {
+                    let dest = target.block(&dfg.value_lists);
+                    if incoming[&dest] == 1 {
+                        known.insert(dest, current);
+                    }
+                }
+            }
+        }
+    }
+    for (i, value) in branches {
+        for target in
+            dfg.insts[i].branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables)
+        {
+            if parameters.contains(&target.block(&dfg.value_lists)) {
+                target.append_argument(value, &mut dfg.value_lists);
+            }
+        }
+    }
+    for (i, value) in replacements {
+        replace_read(f, i, value);
+    }
 }
 
 #[test]

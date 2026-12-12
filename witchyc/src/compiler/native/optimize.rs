@@ -9,6 +9,7 @@ pub(super) struct Pipeline {
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
+    capture_budget: usize,
     pair_budget: usize,
     scan: bool,
     aggregate_budget: usize,
@@ -25,6 +26,7 @@ pub(super) struct Pipeline {
 #[derive(Default)]
 pub(super) struct Stats {
     pub visits: usize,
+    pub capture_candidate: bool,
     pub loads: usize,
     pub prepared: usize,
     pub inlined: usize,
@@ -54,6 +56,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut captures = literals;
         let mut pairs = scan;
         let mut aggregates = literals;
         let mut calls = literals;
@@ -62,6 +65,7 @@ impl Pipeline {
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
+                "captures" => captures = false,
                 "pairs" => pairs = false,
                 "scan" => scan = false,
                 "aggregates" => aggregates = false,
@@ -83,6 +87,7 @@ impl Pipeline {
             unroll,
             expansion: 8192,
             loop_visits: 16384,
+            capture_budget: if captures { 1 << 18 } else { 0 },
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
             aggregate_budget: if aggregates { 1 << 20 } else { 0 },
@@ -271,6 +276,24 @@ impl Pipeline {
                 start.elapsed().as_nanos()
             )
             .map_err(error)?;
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let f = &mut context.func;
+        let cost = f.dfg.num_insts();
+        let (status, visits, removed) = if self.capture_budget == 0 {
+            ("disabled-or-budget", 0, 0)
+        } else if !stats.capture_candidate || f.sized_stack_slots.is_empty() {
+            ("no-environment", 0, 0)
+        } else if cost > 2048 || cost > self.capture_budget {
+            ("budget", 0, 0)
+        } else {
+            self.capture_budget -= cost;
+            let removed = super::inline::captures(f);
+            (if removed > 0 { "applied" } else { "no-private-word" }, cost, removed)
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            writeln!(report, "captures\t{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos()).map_err(error)?;
         }
         Ok(())
     }

@@ -265,6 +265,7 @@ impl Inline for Caller<'_> {
             *self.exposed_stack = true;
         }
         *self.exposed_stack |= exposes_stack || *limit == VECTOR_WRAPPER;
+        self.stats.capture_candidate |= exposes_stack;
         self.instructions -= cost;
         self.frame -= frame;
         InlineCommand::Inline {
@@ -441,4 +442,14 @@ mod tests {
         assert_eq!(named[0], named[1], "the same name at the same offset is one global value");
         assert_ne!(named[1], named[2], "an offset of 8 is another address");
     }
+}
+
+// Once direct callbacks have been inlined their private environment can
+// become visible across loop back edges. Keep the original call order.
+pub(super) fn captures(f: &mut ir::Function) -> usize {
+    let loads = literals::promote_words(f, 64);
+    if loads != 0 {
+        remove_unobserved_stack_stores(f);
+    }
+    loads
 }

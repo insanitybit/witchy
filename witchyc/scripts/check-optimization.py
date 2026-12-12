@@ -556,6 +556,67 @@ fn main(console: Console<Write>):
         scan.with_suffix(".expected").write_text(f"31\n100\n65\n{66 + sum(range(65)) - 94}\n")
         assert "vhigh_bits" not in body(scan, "count", **isolate)
 
+    pipeline = Path(tmp) / "text.wy"
+    pipeline.write_text("""import console
+import iter
+
+fn digits(data: &[U8], offset: U64, ceiling: U64) -> U64:
+    let mut total: U64 = 0
+    for value in filter(map(0..data.len(), fn(i: U64) -> U64: U8.to_u64(data[i]) + offset), fn(n: U64) -> Bool: n >= 48 && n <= ceiling):
+        total += value - 48
+    return total
+
+fn main(console: Console<Write>):
+    let row: [U8; 8] = [99, 49, 44, 50, 51, 46, 57, 10]
+    console.print_int(digits(row.slice(), 0, 57))
+    console.print_int(digits(row.slice(), 1, 56))
+""")
+    pipeline.with_suffix(".expected").write_text('15\n9\n')
+    fast = body(pipeline, "digits")
+    slow = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="captures")
+    assert "load.i64" in slow and "store " in slow, slow
+    assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
+    assert fast.count("load.i8") == 1, fast
+
+    pipeline = Path(tmp) / "fold.wy"
+    pipeline.write_text("""import console
+import iter
+
+fn fold(start: U64, stop: U64, factor: U64, limit: U64) -> U64:
+    let mut total: U64 = 0
+    for item in filter(map(start..stop, fn(n: U64) -> U64: n * factor), fn(v: U64) -> Bool: v > limit):
+        total += item
+    return total
+
+fn main(console: Console<Write>):
+    console.print_int(fold(3, 19, 7, 41))
+    console.print_int(fold(0, 0, 0, 0))
+""")
+    pipeline.with_suffix(".expected").write_text('1092\n0\n')
+    fast = body(pipeline, "fold")
+    slow = body(pipeline, "fold", WITCHY_NATIVE_OPT_DISABLE="captures")
+    assert "load.i64" in slow and "store " in slow, slow
+    assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
+
+    pipeline = Path(tmp) / "early.wy"
+    pipeline.write_text("""import console
+import iter
+
+fn pick(start: U64, stop: U64, by: U64, min: U64) -> U64:
+    for value in filter(map(start..stop, fn(n: U64) -> U64: 40 / (by - n)), fn(v: U64) -> Bool: v > min):
+        return value
+    return 0
+
+fn main(console: Console<Write>):
+    console.print_int(pick(0, 10, 3, 15))
+    console.print_int(pick(2, 2, 0, 0))
+""")
+    pipeline.with_suffix(".expected").write_text('20\n0\n')
+    fast = body(pipeline, "pick")
+    slow = body(pipeline, "pick", WITCHY_NATIVE_OPT_DISABLE="captures")
+    assert "load.i64" in slow and "store " in slow, slow
+    assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
+
     pairs = Path(tmp) / "pairs.wy"
     pairs.write_text("""import console
 
