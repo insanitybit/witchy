@@ -1,0 +1,37 @@
+import console
+
+type Triple:
+    first: U64
+    middle: U64
+    last: U64
+
+// A hidden result pointer, two invariant arguments, a changing depth
+// and one dead input forwarded through the recursive edge.
+fn repeat_value(depth: U64, flag: Bool, word: U64, spare: U64) -> Triple:
+    if depth == 0:
+        if flag:
+            return Triple(word, word, word)
+        return Triple(0, 0, 0)
+    return repeat_value(depth - 1, flag, word, spare)
+
+fn wrapper(word: U64, count: U64) -> Triple:
+    return repeat_value(count, true, word, 100)
+
+fn identity(value: U64) -> U64:
+    return value
+
+fn relay(value: U64) -> U64:
+    return identity(value)
+
+fn observe(out: &Console<Write>, value: U64) -> U64:
+    out.print_int(value)
+    return value
+
+fn main(console: Console<Write>):
+    let first = wrapper(42, 2)
+    let second = wrapper(42, 3)
+    console.print_int(first.first)
+    console.print_int(second.last)
+    console.print_int(relay(7))
+    console.print_int(relay(9))
+    console.print_int(identity(observe(&console, 11)))

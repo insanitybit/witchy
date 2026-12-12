@@ -100,6 +100,25 @@ fn main(console: Console<Write>):
         run(exe, "--output", reject=b"Allocator requires --allocator")
     ir = body(args, "inner", "--allocator", WITCHY_NATIVE_ARGUMENTS="off", **isolated)
     assert "(i64, i64, i64, i64)" in ir.splitlines()[0], ir
+    consensus = fixtures / "functions/consensus.wy"
+    roots = fixtures / "fs/forward-roots.wy"
+    for mode in ("on", "off"):
+        settings = isolated | {"WITCHY_NATIVE_ARGUMENTS": mode}
+        # The indirect result pointer stays first. Only depth varies.
+        ir = body(consensus, "repeat_value", **settings)
+        count = 2 if mode == "on" else 5
+        assert ir.splitlines()[0].count("i64") == count, ir
+        ir = body(consensus, "relay", **settings)
+        assert "(i64) -> i64" in ir.splitlines()[0], ir
+        ir = body(roots, "contains", "--dir=" + str(fixtures / "fs/root"), **settings)
+        count = 2 if mode == "on" else 3
+        assert ir.splitlines()[0].split("->")[0].count("i64") == count, ir
+        for name, flags in (("functions/consensus", []), ("closures/authority", []),
+                            ("tasks/array-large-task", ["--allocator"])):
+            src = fixtures / (name + ".wy")
+            run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_CHECKED="1", **settings)
+            assert run(exe, "--output", *flags).stdout == src.with_suffix(".expected").read_bytes()
     for promise in ("noalloc", "noblock", "noreentry", "nosuspend"):
         run(compiler, "wasm-effects", "--check", "inner", promise, args)
     run(compiler, "wasm-effects", "--check", "forward", "noblock", args,

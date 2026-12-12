@@ -163,6 +163,11 @@ pub(super) fn lower(
     for (i, ty) in function.params.iter().enumerate() {
         match abi.inputs[i] {
             super::demand::Input::Omit => continue,
+            super::demand::Input::Constant(word) => {
+                let value = body.constant(word);
+                body.set(i as u32, &[value])?;
+                continue;
+            }
             super::demand::Input::Field(field) => {
                 let mut pair = [body.constant(0); 2];
                 pair[field as usize] = args.next().ok_or_else(|| error("missing pair field"))?;

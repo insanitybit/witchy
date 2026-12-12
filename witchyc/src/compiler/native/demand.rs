@@ -3,7 +3,7 @@
 //! trap, so they and all other producers still execute at the call site.
 use crate::compiler::{
     instances::Plan,
-    logical_body::{Expr, Value},
+    logical_body::{Expr, Ty, Value},
     logical_place::Place,
 };
 use crate::compiler::{logical_body::InstanceCall, logical_visit::Visit};
@@ -20,6 +20,7 @@ pub(super) fn forwarded(arg: &Expr) -> Option<usize> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Input {
     Omit,
+    Constant(u64),
     Field(u32),
     All,
 }
@@ -37,7 +38,19 @@ pub(super) fn marker(arg: &Expr) -> bool {
     ) && forwarded(arg).is_some()
 }
 
+// Meet over all incoming calls. A recursive edge can propagate a literal
+// from outside its component, but a cycle alone establishes no constant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Consensus {
+    Unseen,
+    Literal(u64),
+    Dynamic,
+}
+
 struct Demand {
+    constants: Vec<Consensus>,
+    forwards: Vec<Vec<usize>>,
+    changed: Vec<usize>,
     marker: bool,
     tasks: BTreeSet<usize>,
     pairs: Vec<bool>,
@@ -54,6 +67,7 @@ pub(super) fn inputs(
     layout: &super::layout::Layout,
 ) -> super::Result<Vec<Vec<Input>>> {
     let mut pairs = vec![];
+    let mut constants = vec![];
     let mut offsets = vec![0];
     for (i, instance) in plan.instances.iter().enumerate() {
         // Entry grants are synthesized locals instead of ABI parameters.
@@ -64,17 +78,31 @@ pub(super) fn inputs(
             f.params.len()
         };
         for (j, ty) in f.params.iter().enumerate() {
+            constants.push(
+                if matches!(*ty, Ty::U64 | Ty::Bool)
+                    && !f.locals[j].mutable
+                    && !f.addressed.contains(&(j as u32))
+                {
+                    Consensus::Unseen
+                } else {
+                    Consensus::Dynamic
+                },
+            );
             pairs.push(
                 !f.addressed.contains(&(j as u32))
                     && layout.scalar_pair(*ty)?
                     && layout.vector_pair(*ty)?.is_none(),
             );
         }
+        constants.resize(offsets.last().unwrap() + count, Consensus::Dynamic);
         pairs.resize(offsets.last().unwrap() + count, false);
         offsets.push(offsets.last().unwrap() + count);
     }
     let n = *offsets.last().unwrap();
     let mut d = Demand {
+        constants,
+        forwards: vec![vec![]; n],
+        changed: vec![],
         tasks: BTreeSet::new(),
         marker,
         offsets,
@@ -108,6 +136,7 @@ pub(super) fn inputs(
                 d.mark(d.users[id][j], d.live[id]);
             }
         }
+        d.resolve_constants();
     }
     Ok(d.offsets
         .windows(2)
@@ -116,6 +145,45 @@ pub(super) fn inputs(
 }
 
 impl Demand {
+    fn incoming(&mut self, id: usize, value: Consensus) {
+        let old = self.constants[id];
+        if old == Consensus::Dynamic || old == value || value == Consensus::Unseen {
+            return;
+        }
+        self.constants[id] = if old == Consensus::Unseen {
+            value
+        } else {
+            Consensus::Dynamic
+        };
+        self.changed.push(id);
+    }
+
+    fn resolve_constants(&mut self) {
+        // Each node changes at most twice. Any root without a literal
+        // reaching it must poison downstream candidates too.
+        for finalize in [false, true] {
+            if finalize {
+                for id in 0..self.constants.len() {
+                    if self.constants[id] == Consensus::Unseen {
+                        self.incoming(id, Consensus::Dynamic);
+                    }
+                }
+            }
+            while let Some(id) = self.changed.pop() {
+                for j in 0..self.forwards[id].len() {
+                    self.incoming(self.forwards[id][j], self.constants[id]);
+                }
+            }
+        }
+        for (id, value) in self.constants.iter().enumerate() {
+            if let Consensus::Literal(word) = *value
+                && self.live[id] == Input::All
+            {
+                self.live[id] = Input::Constant(word);
+            }
+        }
+    }
+
     fn mark(&mut self, id: usize, need: Input) {
         let old = self.live[id];
         let merged = if self.pairs[id] && (old == Input::Omit || old == need) {
@@ -154,7 +222,11 @@ impl Visit for Demand {
     }
     fn call(&mut self, c: &InstanceCall, task: bool) {
         if task {
-            self.tasks.insert(c.instance.expect("task entry") as usize);
+            let target = c.instance.expect("task entry") as usize;
+            self.tasks.insert(target);
+            for id in self.offsets[target]..self.offsets[target + 1] {
+                self.incoming(id, Consensus::Dynamic);
+            }
             // Spawn failure hands the whole original argument back.
             for arg in &c.args {
                 self.expr(arg);
@@ -163,10 +235,28 @@ impl Visit for Demand {
         }
         let target = c.instance.expect("specialized call") as usize;
         for (i, arg) in c.args.iter().enumerate() {
+            let dest = self.offsets[target] + i;
+            if self.constants[dest] != Consensus::Dynamic {
+                match &arg.kind {
+                    Value::U64(n) => self.incoming(dest, Consensus::Literal(*n)),
+                    Value::Bool(b) => self.incoming(dest, Consensus::Literal(u64::from(*b))),
+                    Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
+                        let src = self.offsets[self.caller] + p.root as usize;
+                        if src < self.offsets[self.caller + 1]
+                            && self.constants[src] != Consensus::Dynamic
+                        {
+                            self.forwards[src].push(dest);
+                        } else {
+                            self.incoming(dest, Consensus::Dynamic);
+                        }
+                    }
+                    _ => self.incoming(dest, Consensus::Dynamic),
+                }
+            }
             if let Some(root) = forwarded(arg) {
                 let id = self.offsets[self.caller] + root;
                 if id < self.offsets[self.caller + 1] {
-                    self.users[self.offsets[target] + i].push(id);
+                    self.users[dest].push(id);
                 }
             } else {
                 self.expr(arg);

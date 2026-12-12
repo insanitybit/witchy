@@ -432,7 +432,7 @@ fn object(
                 }
                 for (index, ty) in function.params.iter().enumerate() {
                     match demanded[i][index] {
-                        demand::Input::Omit => continue,
+                        demand::Input::Omit | demand::Input::Constant(_) => continue,
                         demand::Input::Field(_) => { signature.params.push(AbiParam::new(I64)); continue; }
                         demand::Input::All => {}
                     }

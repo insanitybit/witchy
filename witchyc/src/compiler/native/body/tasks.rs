@@ -79,6 +79,7 @@ impl Body<'_, '_> {
             Input::All => values.as_slice(),
             Input::Field(field) => std::slice::from_ref(&values[field as usize]),
             Input::Omit => &[],
+            Input::Constant(_) => return Err(error("task inputs cannot use private call constants")),
         };
         let lanes = payload.len() as u32;
         let count = self.constant(u64::from(lanes));

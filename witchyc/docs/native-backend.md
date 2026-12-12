@@ -64,14 +64,28 @@ typed pointer storage and `Allocation<T>`. The internal calling convention carri
 64-bit registers. Addressable values have a separate memory layout. Unsigned integers
 occupy their declared width, Bool occupies one byte, records align each field, and
 arrays and allocations use the element's padded size as their stride. Slices carry an
-address and a count and use this same stride for indexing and copying. Multi-lane
-results use caller-owned storage. A sum reserves a word for its tag and whole-word
+address and a count and use this same stride for indexing and copying. Results
+larger than two lanes use caller-owned storage. A sum reserves a word for its
+tag and whole-word
 space for its largest flattened payload. Within that space the selected variant
 has its ordinary memory layout, including when borrowed across a call. Native
 uses the checker's bounds facts for counted walks and guarded slice reads. It
-also uses admitted proofs for array indexes and slice reads when the proof
-covers all accesses of that kind in the function. Other indexed accesses
-keep their bounds checks.
+also uses admitted proofs for individual array indexes and slice reads.
+A dynamic access in the same function retains its own check.
+
+Private calls share one physical signature per specialization. The compiler
+omits unused parameters, can carry a single live field of a two-scalar record,
+and reconstructs immutable U64 and Bool literals when all incoming calls
+agree. It propagates agreement through recursive forwarding. Conflicting
+literals and computed values keep the original parameter when used.
+A task entry takes its input from the task adapter, so a literal at a
+spawn site cannot establish agreement. Caller evaluation order, result
+storage, logical frame limits, and grant checks are independent of these
+choices. Descriptor values are never inferred from their types.
+
+Set `WITCHY_NATIVE_ARGUMENTS=off` during compilation to compare the original
+private signatures. Use `WITCHY_NATIVE_INLINING=off` to inspect calls in
+isolation. Wasm keeps its full parameter list and suspension frames.
 
 Native and WebAssembly use the same source graph and policy gate, checker for ownership
 and borrowing, suspension checker, instance selection, and proof admission.

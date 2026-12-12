@@ -1,0 +1,20 @@
+import console
+import fs
+
+fn contains(left: &Dir<Read>, right: &Dir<Read>, unused: &Dir<Read>) -> U64:
+    if left.exists("one.txt"):
+        if right.exists("one.txt"):
+            return 3
+        return 1
+    if right.exists("one.txt"):
+        return 2
+    return 0
+
+fn main(console: Console<Write>, root: Dir<Read>):
+    let Ok(left) = root.dir("notes") else Err(error):
+        root.close()
+        return
+    console.print_int(contains(&left, &root, &root))
+    console.print_int(contains(&root, &left, &root))
+    left.close()
+    root.close()

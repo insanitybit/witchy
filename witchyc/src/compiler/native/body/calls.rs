@@ -48,6 +48,9 @@ impl Body<'_, '_> {
         for (i, arg) in call.args.iter().enumerate() {
             use super::super::demand::Input;
             let keep = callee.inputs[i];
+            // Consensus accepts only literal operands or bare immutable
+            // scalar parameters. Both are free of observable evaluation.
+            if matches!(keep, Input::Constant(_)) { continue; }
             if keep == Input::Omit && super::super::demand::forwarded(arg).is_some() { continue; }
             let start = args.len();
             if self.layout.vector_pair(arg.ty)?.is_some() {
@@ -56,7 +59,7 @@ impl Body<'_, '_> {
                 args.extend(self.abi_lanes(arg)?);
             }
             match keep {
-                Input::Omit => args.truncate(start),
+                Input::Omit | Input::Constant(_) => args.truncate(start),
                 Input::Field(field) => {
                     args[start] = args[start + field as usize];
                     args.truncate(start + 1);
