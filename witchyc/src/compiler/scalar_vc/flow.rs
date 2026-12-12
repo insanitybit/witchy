@@ -247,6 +247,35 @@ impl Context<'_> {
     fn walked(&self) -> usize { self.diagnosis.as_ref().map_or(0, |d| d.passed.len()) }
     fn rewind(&mut self, walked: usize) -> Vec<LoopNote> { self.diagnosis.as_mut().map(|d| d.passed.split_off(walked.min(d.passed.len()))).unwrap_or_default() }
     fn passed(&mut self, loops: Vec<LoopNote>) { if let Some(d) = self.diagnosis.as_mut() { d.passed.extend(loops); } }
+    // A checked subtraction at the start of the condition must be defined
+    // on first entry and every back edge. Propose exactly this requirement
+    // as an invariant. Leave short-circuit RHSs alone: they may be skipped.
+    fn remaining_extent(&self, condition: &Expr, assigned: &BTreeSet<u32>) -> Option<Prop> {
+        let mut test = condition;
+        while let Value::Binary(_, Binary::And | Binary::Or, left, _) = &test.kind {
+            test = left;
+        }
+        let Value::Binary(_, Binary::Ge | Binary::Gt | Binary::Le | Binary::Lt, lhs, rhs) = &test.kind else { return None };
+        let diff = if matches!(lhs.kind, Value::U64(_)) { rhs } else { lhs };
+        let Value::Binary(_, Binary::Sub, end, cursor) = &diff.kind else { return None };
+        let local = |e: &Expr| match &e.kind {
+            Value::ReadPlace(p) if e.ty == Ty::U64 && !p.pointer && p.projections.is_empty()
+                && !self.lent.contains(&p.root) => Some(p.root),
+            _ => None,
+        };
+        let pos = local(cursor)?;
+        if !assigned.contains(&pos) { return None; }
+        let limit = if let Value::SliceLen(slice) = &end.kind {
+            let (root, path) = self.slice_length(slice)?;
+            if assigned.contains(&root) || path != [SLICE_LENGTH] { return None; }
+            Math::Field { root, path, ty: Ty::U64, before: false }
+        } else {
+            let id = local(end)?;
+            if assigned.contains(&id) { return None; }
+            Math::Binding(id)
+        };
+        Some(Prop::Compare("≤", Math::Binding(pos), limit))
+    }
     /// A loop: the invariants hold on entry, each pass keeps them, and after the loop they hold
     /// with the condition false. Locals the body assigns are unknown at the head. A loop that
     /// `break` can leave is left with the invariants alone: the condition may still be true.
@@ -257,6 +286,15 @@ impl Context<'_> {
         if self.tokens {
             for local in &self.function.locals { if self.shared_changes(local.ty) { assigned.insert(local.id); } }
         }
+        // A break does not retest the subtraction. Avoid imposing a new
+        // condition on that exit or assuming it after the loop.
+        let inferred;
+        let invariants = if self.proving && !jumps && invariants.scalar.is_empty()
+            && let Some(extent) = self.remaining_extent(condition, &assigned)
+        {
+            inferred = Invariants { scalar: vec![extent], ..invariants.clone() };
+            &inferred
+        } else { invariants };
         let noted = self.diagnosis.is_some().then(|| invariants.at.map(|at| LoopNote { at, invariants: !invariants.scalar.is_empty(),
             names: assigned.iter().filter_map(|id| self.function.local_names.get(id).cloned()).collect() })).flatten();
         if let (Some(d), Some(note)) = (self.diagnosis.as_mut(), &noted) { d.enclosing.push(note.clone()); }

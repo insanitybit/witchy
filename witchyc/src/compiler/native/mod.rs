@@ -479,7 +479,8 @@ fn object(
     let mut candidates = inline::Candidates::default();
     let mut literals = std::collections::BTreeMap::new();
     let mut context = module.make_context();
-    let infer_ranges = !checked() && !std::env::var_os("WITCHY_NATIVE_RANGES").is_some_and(|s|s=="off");
+    let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();
+    let infer_ranges = !checked() && range_mode != "off";
     let (first, rest): (Vec<_>, Vec<_>) = plan.instances
         .iter()
         .enumerate()
@@ -514,7 +515,7 @@ fn object(
         let alias_enabled = alias::enabled();
         let flow = (alias_enabled || infer_ranges).then(|| alias::Flow::new(&context.func));
         // Removing a conditional trap preserves the CFG and block arguments.
-        if infer_ranges { ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap()); }
+        if infer_ranges { ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap(), &range_mode); }
         if alias_enabled {
             let outcome = alias::annotate_with(&mut context.func, &lowered.roots, flow.as_ref().unwrap());
             if std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some() {

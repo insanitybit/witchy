@@ -60,11 +60,12 @@ struct Facts {
     forms: BTreeMap<Value, Form>,
     bounds: Vec<Form>,
     safe: BTreeSet<Value>,
+    single_fact: bool,
 }
 
 impl Facts {
     fn proves(&self, goal: &Form) -> bool {
-        self.derive(goal, 3, &mut 32)
+        self.derive(goal, if self.single_fact { 1 } else { 3 }, &mut 32)
     }
 
     // Each step subtracts a known nonnegative expression. Prefer facts
@@ -285,10 +286,10 @@ impl Facts {
 #[cfg(test)]
 fn eliminate(f: &mut Function) {
     let flow = super::alias::Flow::new(f);
-    eliminate_with(f, &flow);
+    eliminate_with(f, &flow, "");
 }
 
-pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
+pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow, mode: &str) {
     let dfg = &f.dfg;
     if !f.layout.blocks().any(|b| {
         f.layout
@@ -298,9 +299,19 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
         return;
     }
     let explain = std::env::var_os("WITCHY_NATIVE_RANGE_REPORT").is_some();
+    // Bound both the number of snapshots and the number of proof
+    // searches. Skip before mutating the function on budget exhaustion.
+    let mut remaining = 65536usize;
     let mut incoming = BTreeMap::new();
-    for b in f.layout.blocks() {
-        for i in f.layout.block_insts(b) {
+    for (index, b) in f.layout.blocks().enumerate() {
+        for (local, i) in f.layout.block_insts(b).enumerate() {
+            if index >= 4096 || local >= 8192 || remaining == 0 {
+                if explain {
+                    eprintln!("{} range budget exceeded at {b} {i}", f.name);
+                }
+                return;
+            }
+            remaining -= 1;
             for call in dfg.insts[i].branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
                 *incoming
                     .entry(call.block(&dfg.value_lists))
@@ -312,7 +323,7 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
     // predecessor-specific fact as a loop invariant.
     let mut joins = BTreeMap::new();
     let mut save = BTreeSet::new();
-    if incoming.values().any(|n| *n > 1) {
+    if mode != "no-joins" && incoming.values().any(|n| *n > 1) {
         let tree = &flow.domtree;
         for (&block, &count) in &incoming {
             if count > 1
@@ -329,7 +340,7 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
     // following a successful check are legitimate induction hypotheses:
     // on a first failing execution all earlier checks succeeded.
     let mut candidates = BTreeMap::new();
-    for &b in joins.keys() {
+    for &b in joins.keys().filter(|_| mode != "no-induction") {
         if Some(b) == f.layout.entry_block() {
             continue;
         }
@@ -366,8 +377,9 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
             .remove(&b)
             .or_else(|| joins.get(&b).and_then(|p| snapshots.get(p)).cloned())
             .unwrap_or_default();
+        facts.single_fact = mode == "no-combination";
         for &param in dfg.block_params(b) {
-            if facts.forms.len() >= 48 {
+            if mode == "no-forwarding" || facts.forms.len() >= 48 {
                 break;
             }
             if dfg.value_type(param) == I64 {
@@ -383,7 +395,7 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
                 Op::UaddOverflow | Op::UsubOverflow | Op::Isub | Op::Iadd => {
                     facts.arithmetic(f, i, false)
                 }
-                Op::Ctz => facts.trailing(f, i, flow),
+                Op::Ctz if mode != "no-masks" => facts.trailing(f, i, flow),
                 Op::Trapnz => {
                     let flag = dfg.resolve_aliases(dfg.inst_args(i)[0]);
                     let needed = facts.condition(f, flag, false);
@@ -400,11 +412,39 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
                                         f.name
                                     )
                                 }
-                                None => eprintln!(
-                                    "{} {i} locally unresolved, no range certificate for {flag}",
-                                    f.name
-                                ),
+                                None => {
+                                    if let ValueDef::Result(op, 1) = dfg.value_def(flag)
+                                        && matches!(
+                                            dfg.insts[op].opcode(),
+                                            Op::UaddOverflow | Op::UsubOverflow
+                                        )
+                                    {
+                                        let args = dfg.inst_args(op);
+                                        let a = args[0];
+                                        let b = args[1];
+                                        if dfg.insts[op].opcode() == Op::UsubOverflow {
+                                            eprintln!(
+                                                "{} {i} locally unresolved, need {b} <= {a}",
+                                                f.name
+                                            );
+                                        } else {
+                                            eprintln!(
+                                                "{} {i} locally unresolved, need {a} + {b} <= max unsigned {}",
+                                                f.name,
+                                                dfg.value_type(a)
+                                            );
+                                        }
+                                    } else {
+                                        eprintln!(
+                                            "{} {i} locally unresolved, no range certificate for {flag}",
+                                            f.name
+                                        );
+                                    }
+                                }
                             }
+                        }
+                        if mode == "no-continuation" {
+                            continue;
                         }
                         // A checked add/sub result agrees with mathematical
                         // arithmetic on the continuation of its flag check.
@@ -445,7 +485,8 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
                             continue;
                         }
                         let mut next = facts.clone();
-                        if let Data::Brif { arg, .. } = *data
+                        if mode != "no-guards"
+                            && let Data::Brif { arg, .. } = *data
                             && next.bounds.len() < 24
                             && let Some(bound) = facts.condition(f, arg, index == 0)
                         {

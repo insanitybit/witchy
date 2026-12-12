@@ -1,0 +1,24 @@
+import console
+import simd
+
+nopanic fn scan(data: &[U8], start: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if start > data.len():
+        return 0
+    let mut pos = start
+    while data.len() - pos >= 16:
+        let mask = U8x16.load_proved(data, pos).bitmask()
+        pos += 17
+        if mask == 0:
+            continue
+        return pos
+    return pos
+
+fn main(console: Console<Write>):
+    let mut a: [U8; 49] = [1; 49]
+    a[48] = 255
+    console.print_int(scan(a.slice(), 1))
+    console.print_int(scan(a.slice(), 0))
+    console.print_int(scan(a.slice(), 50))
