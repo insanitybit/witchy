@@ -9,6 +9,7 @@ pub(super) struct Pipeline {
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
+    aggregate_budget: usize,
     pub(super) calls: bool,
     literals: bool,
     guards: bool,
@@ -50,12 +51,14 @@ impl Pipeline {
         if !literals {
             unroll = Some(1);
         }
+        let mut aggregates = literals;
         let mut calls = literals;
         let mut guards = literals;
         let mut scalar = literals;
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
+                "aggregates" => aggregates = false,
                 "calls" => calls = false,
                 "scalar" => scalar = false,
                 "unroll" => unroll = Some(1),
@@ -74,6 +77,7 @@ impl Pipeline {
             unroll,
             expansion: 8192,
             loop_visits: 16384,
+            aggregate_budget: if aggregates { 1 << 20 } else { 0 },
             calls,
             literals,
             guards,
@@ -83,6 +87,24 @@ impl Pipeline {
             remaining: 1 << 20,
             report,
         })
+    }
+
+    pub(super) fn aggregates(
+        &mut self,
+        index: usize,
+        function: &crate::compiler::logical_body::Function,
+        layout: &super::layout::Layout<'_>,
+    ) -> Result<super::body::aggregates::Plan, Diagnostic> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let plan = super::body::aggregates::analyze(function, layout, &mut self.aggregate_budget)?;
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if plan.split + plan.reused > 0 { "applied" }
+                else if self.aggregate_budget == 0 { "disabled-or-budget" }
+                else { "no-candidate" };
+            writeln!(report, "aggregates\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
+                plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused).map_err(error)?;
+        }
+        Ok(plan)
     }
 
     pub(super) fn loops(&self) -> super::body::unroll::State {

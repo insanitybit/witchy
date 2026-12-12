@@ -1,0 +1,167 @@
+//! Local scalar replacement and stack coloring. Compute lifetimes in units
+//! of top-level statements. A loop and all of its back edges occupy one
+//! unit, so two values used in the same loop always interfere.
+use super::{Layout, Logical, LogicalFunction, Place, Projection, Result, Stmt, Ty};
+use crate::compiler::{
+    logical_body::{Expr, InstanceCall},
+    logical_visit::Visit,
+    semantic_types::Kind,
+};
+
+#[derive(Clone, Copy, Default)]
+struct Range {
+    first: usize,
+    last: usize,
+    indexed: bool,
+    exposed: bool,
+}
+
+#[derive(Default)]
+pub(in crate::compiler::native) struct Plan {
+    pub visits: usize,
+    pub split: usize,
+    pub reused: usize,
+    pub refused: usize,
+    choices: Vec<Choice>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum Choice {
+    #[default]
+    Stack,
+    Words,
+    Share(usize),
+}
+
+impl Plan {
+    pub(super) fn choice(&self, index: u32) -> Choice {
+        self.choices
+            .get(index as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+struct Survey {
+    ranges: Vec<Range>,
+    position: usize,
+}
+
+impl Survey {
+    fn touch(&mut self, id: u32) -> &mut Range {
+        let range = &mut self.ranges[id as usize];
+        if range.first == 0 {
+            range.first = self.position;
+        }
+        range.last = self.position;
+        range
+    }
+}
+
+impl Visit for Survey {
+    fn statement(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Set(id, _) => {
+                self.touch(*id);
+            }
+            Stmt::Match { arms, .. } => {
+                for id in arms.iter().filter_map(|a| a.binding) {
+                    self.touch(id).exposed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    fn operation(&mut self, e: &Expr) {
+        match &e.kind {
+            Logical::Address(p) | Logical::SliceOf(p, _) | Logical::Stored(p, _) => {
+                self.touch(p.root).exposed = true;
+            }
+            _ => {}
+        }
+    }
+    fn root(&mut self, p: &Place) {
+        let range = self.touch(p.root);
+        match p.projections.as_slice() {
+            [] | [Projection::Field { .. }] if !p.pointer => {}
+            [Projection::Index { value, length, .. }] if !p.pointer => {
+                range.indexed |= !matches!(value.kind, Logical::U64(n) if n < u64::from(*length));
+            }
+            _ => range.exposed = true,
+        }
+    }
+    fn call(&mut self, c: &InstanceCall, _: bool) {
+        for e in &c.args {
+            self.expr(e);
+        }
+    }
+}
+
+pub(in crate::compiler::native) fn analyze(
+    f: &LogicalFunction,
+    layout: &Layout<'_>,
+    budget: &mut usize,
+) -> Result<Plan> {
+    let mut plan = Plan::default();
+    let cost = f.checked_nodes.saturating_add(f.locals.len());
+    if cost > *budget
+        || cost > 8192
+        || f.locals.len() > 1024
+        || !f
+            .locals
+            .iter()
+            .skip(f.params.len())
+            .any(|l| matches!(l.ty, Ty::Aggregate(_)) && !f.addressed.contains(&l.id))
+    {
+        return Ok(plan);
+    }
+    *budget -= cost;
+    plan.visits = cost;
+    let mut scan = Survey {
+        ranges: vec![Range::default(); f.locals.len()],
+        position: 0,
+    };
+    for (i, statement) in f.body.iter().enumerate() {
+        scan.position = i + 1;
+        scan.block(std::slice::from_ref(statement));
+    }
+    plan.choices.resize(f.locals.len(), Choice::Stack);
+    let mut slots: Vec<(usize, Ty, usize)> = vec![];
+    let mut remaining = 64;
+    for (id, l) in f.locals.iter().enumerate().skip(f.params.len()) {
+        let r = scan.ranges[id];
+        if !matches!(l.ty, Ty::Aggregate(_))
+            || r.first == 0
+            || r.exposed
+            || f.addressed.contains(&l.id)
+        {
+            continue;
+        }
+        let lanes = layout.lanes(l.ty)?;
+        match layout.aggregate(l.ty)?.kind {
+            Kind::Record(_) if lanes > 2 && layout.scalar_record(l.ty)? => {}
+            Kind::Array(Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64, _) if lanes > 0 => {}
+            _ => continue,
+        }
+        // Every field is one scalar. No owners, pointers, padding reads
+        // or user cleanup can observe an earlier inhabitant of this slot.
+        if !r.indexed && lanes <= 8 && lanes <= remaining {
+            remaining -= lanes;
+            plan.choices[id] = Choice::Words;
+            plan.split += 1;
+        } else if let Some((owner, _, last)) = slots
+            .iter_mut()
+            .find(|(_, ty, last)| *ty == l.ty && *last < r.first)
+        {
+            plan.choices[id] = Choice::Share(*owner);
+            *last = r.last;
+            plan.reused += 1;
+        } else {
+            if slots.len() < 32 {
+                slots.push((id, l.ty, r.last));
+            }
+            plan.refused += 1;
+        }
+    }
+    Ok(plan)
+}

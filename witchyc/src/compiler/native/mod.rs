@@ -503,6 +503,7 @@ fn object(
         let function = &functions[i];
         context.func.signature = function.signature.clone();
         let builder = FunctionBuilder::new(&mut context.func, &mut builder);
+        let choices = optimizer.aggregates(i, &instance.function, &layout)?;
         let mut loops = optimizer.loops();
         let lowered = body::lower(
             builder,
@@ -514,6 +515,7 @@ fn object(
             &instance.function,
             function,
             i == plan.main as usize,
+            &choices,
             &mut loops,
         )?;
         optimizer.finish_loops(i, loops)?;

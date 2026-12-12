@@ -453,6 +453,69 @@ fn main(console: Console<Write>):
         failures.append(result.returncode)
     assert failures[0] == failures[1], failures
 
+    aggregate = Path(tmp) / "local-array.wy"
+    aggregate.write_text("""import console
+
+fn rotate(seed: U64, reverse: Bool) -> U64:
+    let mut cells: [U64; 4] = [seed; 4]
+    cells[0] = seed + 1
+    cells[1] = seed + 2
+    if reverse:
+        cells[2] = cells[0]
+    else:
+        cells[2] = cells[1]
+    return cells[2] + cells[3]
+
+fn main(console: Console<Write>):
+    console.print_int(rotate(4, true))
+    console.print_int(rotate(5, false))
+""")
+    aggregate.with_suffix(".expected").write_bytes(b"9\n12\n")
+    ir = body(aggregate, "rotate", **isolate)
+    original = body(aggregate, "rotate", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolate)
+    assert "explicit_slot 32" in original and "explicit_slot" not in ir, ir
+    aggregate = Path(tmp) / "local-slots.wy"
+    aggregate.write_text("""import console
+
+fn pick(x: U64, offset: U64) -> U64:
+    let mut a: [U64; 12] = [x; 12]
+    a[2] = x + 1
+    let first = a[offset]
+    let mut b: [U64; 12] = [first; 12]
+    b[1] = first + 3
+    return b[offset]
+
+fn main(console: Console<Write>):
+    console.print_int(pick(11, 2))
+    console.print_int(pick(12, 1))
+""")
+    aggregate.with_suffix(".expected").write_bytes(b"12\n15\n")
+    ir = body(aggregate, "pick", **isolate)
+    original = body(aggregate, "pick", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolate)
+    assert original.count("explicit_slot 96") == 2, original
+    assert ir.count("explicit_slot 96") == 1 and "trapnz" in ir, ir
+    aggregate = Path(tmp) / "array-loan.wy"
+    aggregate.write_text("""import console
+
+fn consume(data: &[U64], i: U64) -> U64:
+    return data[i]
+
+fn select(seed: U64, i: U64) -> U64:
+    let mut a: [U64; 4] = [seed; 4]
+    a[1] += 7
+    let mut b: [U64; 4] = [seed; 4]
+    b[2] += 5
+    return consume(a.slice(), i) + b[i]
+
+fn main(console: Console<Write>):
+    for i in 0..4:
+        console.print_int(select(3, i))
+""")
+    aggregate.with_suffix(".expected").write_bytes(b"6\n13\n11\n6\n")
+    ir = body(aggregate, "select", **isolate)
+    original = body(aggregate, "select", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolate)
+    assert ir.count("explicit_slot 32") == original.count("explicit_slot 32") == 2, ir
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 

@@ -1,6 +1,7 @@
 use crate::compiler::scalar_vc::CheckSite;
 #[cfg(witchy_native_aws_lc)]
 mod agreement;
+pub(super) mod aggregates;
 mod calls;
 mod const_div;
 mod expression;
@@ -94,6 +95,7 @@ pub(super) fn lower(
     function: &LogicalFunction,
     abi: &Function,
     entry_function: bool,
+    choices: &aggregates::Plan,
     loops: &mut unroll::State,
 ) -> Result<Lowered> {
     let entry = fb.create_block();
@@ -158,6 +160,7 @@ pub(super) fn lower(
             Local::VectorPair(body.fb.declare_var(carrier), carrier)
         } else if !function.addressed.contains(&local.id)
             && (matches!(local.ty, Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Slice(_), .. })
+                || matches!(choices.choice(local.id), aggregates::Choice::Words)
                 || layout.scalar_pair(local.ty)?
                 || matches!(abi.inputs.get(local.id as usize), Some(super::demand::Input::Fields(_))))
         {
@@ -166,7 +169,15 @@ pub(super) fn lower(
             body.words.extend((0..count).map(|_| body.fb.declare_var(I64)));
             Local::Words(start, body.words.len())
         } else {
-            Local::Stack(body.slot(local.ty)?, local.ty)
+            if let aggregates::Choice::Share(owner) = choices.choice(local.id)
+                && let Local::Stack(slot, ty) = body.locals[owner]
+                && ty == local.ty
+            {
+                body.charge_frame(count)?;
+                Local::Stack(slot, ty)
+            } else {
+                Local::Stack(body.slot(local.ty)?, local.ty)
+            }
         };
         body.locals.push(storage);
     }
@@ -380,6 +391,12 @@ impl Body<'_, '_> {
                 [] => Ok(Location::Words(start, end)),
                 [Projection::Field { ordinal }] if (*ordinal as usize) < end - start => {
                     let at = start + *ordinal as usize;
+                    Ok(Location::Words(at, at + 1))
+                }
+                [Projection::Index { value, length, .. }]
+                    if let Logical::U64(i) = value.kind
+                        && i < u64::from(*length) && *length as usize == end - start => {
+                    let at = start + i as usize;
                     Ok(Location::Words(at, at + 1))
                 }
                 _ => Err(error("invalid projection from a native word record")),
