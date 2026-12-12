@@ -4,6 +4,7 @@ mod demand;
 mod ranges;
 mod optimize;
 mod guards;
+mod scalar;
 mod body;
 pub(super) mod build;
 mod inline;

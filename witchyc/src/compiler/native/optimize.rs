@@ -8,6 +8,8 @@ use std::{fs::File, io::Write, time::Instant};
 pub(super) struct Pipeline {
     literals: bool,
     guards: bool,
+    scalar: bool,
+    scalar_budget: usize,
     guard_budget: usize,
     remaining: usize,
     report: Option<File>,
@@ -35,9 +37,11 @@ impl Pipeline {
             _ => return Err(error("expected WITCHY_NATIVE_OPT=on or off")),
         };
         let mut guards = literals;
+        let mut scalar = literals;
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
+                "scalar" => scalar = false,
                 "guards" => guards = false,
                 "literals" => literals = false,
                 _ => return Err(error(format!("unknown native optimization {name}"))),
@@ -47,11 +51,13 @@ impl Pipeline {
             .map(|path| File::create_new(path).map_err(error))
             .transpose()?;
         if let Some(file) = &mut report {
-            writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved").map_err(error)?;
+            writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved\tfolded").map_err(error)?;
         }
         Ok(Self {
             literals,
             guards,
+            scalar,
+            scalar_budget: 1 << 22,
             guard_budget: 1 << 22,
             remaining: 1 << 20,
             report,
@@ -65,6 +71,25 @@ impl Pipeline {
         index: usize,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
+        let mut values = super::scalar::Counts::default();
+        let status = match flow {
+            _ if !self.scalar => "disabled",
+            None => "no-flow",
+            Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            writeln!(
+                report,
+                "scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t{}",
+                values.visits,
+                values.reused,
+                start.elapsed().as_nanos(),
+                values.dead,
+                values.folded
+            )
+            .map_err(error)?;
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
         let mut counts = super::guards::Counts::default();
         let status = match flow {
             _ if !self.guards => "disabled",
@@ -75,7 +100,7 @@ impl Pipeline {
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             writeln!(
                 report,
-                "guards\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}",
+                "guards\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0",
                 counts.visits,
                 start.elapsed().as_nanos(),
                 counts.branches,
@@ -126,7 +151,7 @@ impl Pipeline {
             };
             writeln!(
                 report,
-                "literals\t{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0",
+                "literals\t{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0",
                 stats.visits,
                 stats.loads,
                 stats.prepared,
