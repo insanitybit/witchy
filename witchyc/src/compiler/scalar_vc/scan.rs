@@ -324,3 +324,29 @@ impl Scan<'_> {
         }
     }
 }
+
+#[test]
+fn every_copy_of_a_site_needs_its_own_evidence() {
+    let one = || Box::new(Expr { ty: Ty::U64, kind: Value::U64(1) });
+    let add = |id| Stmt::Eval(Expr {
+        ty: Ty::U64,
+        kind: Value::Binary(id, Binary::Add, one(), one()),
+    });
+    let original = add(7);
+    let body = [original.clone(), add(8), original];
+    let nodes = body.each_ref().map(|stmt| {
+        let Stmt::Eval(e) = stmt else { unreachable!() };
+        e as *const Expr as usize
+    });
+    for mask in 0..8 {
+        let covered = (0..3).filter(|i| mask & (1 << i) != 0).map(|i| nodes[i]).collect();
+        let facts = coverage(&body, &covered);
+        assert_eq!(facts.arithmetic, mask == 7);
+        assert_eq!(facts.proved_sites[&CheckSite::Arithmetic(7)], mask & 5 == 5);
+        assert_eq!(facts.proved_sites[&CheckSite::Arithmetic(8)], mask & 2 != 0);
+        // Rebuilding the body preserves ordinals but invalidates the local scan.
+        let rebuilt = coverage(&body.clone(), &covered);
+        assert_eq!(rebuilt.proved_sites.len(), 2);
+        assert!(rebuilt.proved_sites.values().all(|proved| !proved));
+    }
+}
