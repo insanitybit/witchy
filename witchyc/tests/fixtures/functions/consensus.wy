@@ -27,6 +27,12 @@ fn observe(out: &Console<Write>, value: U64) -> U64:
     out.print_int(value)
     return value
 
+fn pack(a: U8, b: U16, c: U32, varying: U8) -> U64:
+    return U8.to_u64(a) + U16.to_u64(b) + U32.to_u64(c) + U8.to_u64(varying)
+
+fn relay_bytes(a: U8, b: U16, c: U32, varying: U8) -> U64:
+    return pack(a, b, c, varying)
+
 fn main(console: Console<Write>):
     let first = wrapper(42, 2)
     let second = wrapper(42, 3)
@@ -35,3 +41,5 @@ fn main(console: Console<Write>):
     console.print_int(relay(7))
     console.print_int(relay(9))
     console.print_int(identity(observe(&console, 11)))
+    console.print_int(relay_bytes(255, 65535, 4294967295, 0))
+    console.print_int(relay_bytes(255, 65535, 4294967295, 255))

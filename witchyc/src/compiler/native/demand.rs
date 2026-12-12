@@ -93,7 +93,9 @@ pub(super) fn inputs(
         };
         for (j, ty) in f.params.iter().enumerate() {
             constants.push(
-                if matches!(*ty, Ty::U64 | Ty::Bool)
+                // Unsigned literals of every width have already passed the
+                // source range check and share the I64 private carrier.
+                if matches!(*ty, Ty::Unsigned(_) | Ty::Bool)
                     && !f.locals[j].mutable
                     && !f.addressed.contains(&(j as u32))
                 {

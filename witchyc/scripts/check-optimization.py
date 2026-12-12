@@ -215,6 +215,14 @@ fn main(console: Console<Write>):
         ir = body(consensus, "repeat_value", **settings)
         count = 2 if mode == "on" else 5
         assert ir.splitlines()[0].count("i64") == count, ir
+        # All callers agree on three unsigned maxima. The fourth
+        # parameter varies, including across the forwarding edge.
+        for name in ("pack", "relay_bytes"):
+            ir = body(consensus, name, **settings)
+            count = 1 if mode == "on" else 4
+            assert ir.splitlines()[0].split("->")[0].count("i64") == count, ir
+            if name == "pack":
+                assert ir.count("uadd_overflow") == (1 if mode == "on" else 3), ir
         ir = body(consensus, "relay", **settings)
         assert "(i64) -> i64" in ir.splitlines()[0], ir
         ir = body(roots, "contains", "--dir=" + str(fixtures / "fs/root"), **settings)
@@ -227,6 +235,28 @@ fn main(console: Console<Write>):
             run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
                 WITCHY_NATIVE_CHECKED="1", **settings)
             assert run(exe, "--output", *flags).stdout == src.with_suffix(".expected").read_bytes()
+    # Reconstructing a known input must preserve both narrow overflow
+    # and machine-word overflow, including when the result is discarded.
+    limits = Path(tmp) / "limits.wy"
+    for ty, left, op, right in (("U8", 255, "+", 1), ("U16", 0, "-", 1),
+                                ("U32", 65536, "*", 65536), ("U64", 2**64-1, "+", 1)):
+        limits.write_text(f"""import console
+
+fn compute(a: {ty}, b: {ty}) -> {ty}:
+    return a {op} b
+
+fn main(console: Console<Write>):
+    let unused = compute({left}, {right})
+    console.print_int(1)
+""")
+        failures = []
+        for mode in ("off", "on"):
+            run(compiler, "build", limits, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_ARGUMENTS=mode, **isolated)
+            stopped = subprocess.run([exe, "--output"], env=env, capture_output=True, timeout=10)
+            assert stopped.returncode and not stopped.stdout, stopped
+            failures.append(stopped.returncode)
+        assert failures[0] == failures[1], failures
     assert traps[0] == traps[1], traps
     chosen = Path(tmp) / "target.wy"
     chosen.write_text("""import console

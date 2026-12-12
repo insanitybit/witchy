@@ -617,8 +617,38 @@ impl Body<'_, '_> {
                 _ => {}
             }
         }
+        // Private calls can reconstruct literals in the callee. Cranelift
+        // leaves checked operations in place even if the overflow flag is
+        // dead. Both operands have already been evaluated in source order.
+        if let Ty::Unsigned(scalar) = ty
+            && matches!(op, Binary::Add | Binary::Sub | Binary::Mul)
+            && let Some(a) = self.literal_word(left)
+            && let Some(b) = self.literal_word(right)
+        {
+            let result = match op {
+                Binary::Add => a.checked_add(b),
+                Binary::Sub => a.checked_sub(b),
+                Binary::Mul => a.checked_mul(b),
+                _ => unreachable!(),
+            };
+            if let Some(word) = result.filter(|n| *n <= scalar.layout().maximum()) {
+                return self.constant(word);
+            }
+        }
         let value = self.binary(op, left, right);
         self.narrow(value, ty)
+    }
+
+    fn literal_word(&self, value: Value) -> Option<u64> {
+        use cranelift_codegen::ir::{InstructionData, Opcode, ValueDef};
+        let dfg = &self.fb.func.dfg;
+        let ValueDef::Result(inst, 0) = dfg.value_def(dfg.resolve_aliases(value)) else {
+            return None;
+        };
+        match dfg.insts[inst] {
+            InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(imm.bits() as u64),
+            _ => None,
+        }
     }
 
     fn binary(&mut self, op: Binary, left: Value, right: Value) -> Value {

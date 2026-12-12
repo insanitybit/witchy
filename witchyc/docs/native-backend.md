@@ -74,9 +74,9 @@ also uses admitted proofs for individual array indexes and slice reads.
 A dynamic access in the same function retains its own check.
 
 Private calls share one physical signature per specialization. The compiler
-omits unused parameters, can carry a single live field of a two-scalar record,
-and reconstructs immutable U64 and Bool literals when all incoming calls
-agree. It propagates agreement through recursive forwarding. Conflicting
+omits unused parameters and can carry only the live fields of a plain
+scalar record. It reconstructs immutable unsigned integer and Bool
+literals when all incoming calls agree. It propagates agreement through recursive forwarding. Conflicting
 literals and computed values keep the original parameter when used.
 A task entry takes its input from the task adapter, so a literal at a
 spawn site cannot establish agreement. Caller evaluation order, result
