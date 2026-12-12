@@ -9,6 +9,7 @@ pub(super) struct Pipeline {
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
+    pub(super) calls: bool,
     literals: bool,
     guards: bool,
     scalar: bool,
@@ -49,11 +50,13 @@ impl Pipeline {
         if !literals {
             unroll = Some(1);
         }
+        let mut calls = literals;
         let mut guards = literals;
         let mut scalar = literals;
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
+                "calls" => calls = false,
                 "scalar" => scalar = false,
                 "unroll" => unroll = Some(1),
                 "guards" => guards = false,
@@ -71,6 +74,7 @@ impl Pipeline {
             unroll,
             expansion: 8192,
             loop_visits: 16384,
+            calls,
             literals,
             guards,
             scalar,

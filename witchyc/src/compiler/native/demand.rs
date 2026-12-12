@@ -3,7 +3,7 @@
 //! trap, so they and all other producers still execute at the call site.
 use crate::compiler::{
     instances::Plan,
-    logical_body::{Expr, Ty, Value},
+    logical_body::{Expr, Stmt, Ty, Value},
     logical_place::Place,
 };
 use crate::compiler::{logical_body::InstanceCall, logical_visit::Visit};
@@ -61,7 +61,18 @@ enum Consensus {
     Dynamic,
 }
 
+pub(super) struct Private {
+    pub inputs: Vec<Vec<Input>>,
+    pub results: Vec<Option<u64>>,
+}
+
 struct Demand {
+    results: Vec<u64>,
+    reads: Vec<u64>,
+    captures: Vec<(usize, usize)>,
+    assignment: Option<usize>,
+    // Extra nodes participate only in the constant meet, never in ABI liveness.
+    locals: std::ops::Range<usize>,
     constants: Vec<Consensus>,
     forwards: Vec<Vec<usize>>,
     changed: Vec<usize>,
@@ -72,6 +83,7 @@ struct Demand {
     live: Vec<Input>,
     users: Vec<Vec<usize>>,
     work: Vec<usize>,
+    main: usize,
     caller: usize,
 }
 
@@ -79,7 +91,8 @@ pub(super) fn inputs(
     plan: &Plan,
     marker: bool,
     layout: &super::layout::Layout,
-) -> super::Result<Vec<Vec<Input>>> {
+    calls: bool,
+) -> super::Result<Private> {
     let mut records = vec![];
     let mut constants = vec![];
     let mut offsets = vec![0];
@@ -116,6 +129,11 @@ pub(super) fn inputs(
     }
     let n = *offsets.last().unwrap();
     let mut d = Demand {
+        results: vec![0; plan.instances.len()],
+        reads: vec![],
+        captures: vec![],
+        assignment: None,
+        locals: 0..0,
         constants,
         forwards: vec![vec![]; n],
         changed: vec![],
@@ -126,6 +144,7 @@ pub(super) fn inputs(
         live: vec![Input::Omit; n],
         users: vec![vec![]; n],
         work: vec![],
+        main: plan.main as usize,
         caller: 0,
     };
     if std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off") {
@@ -139,7 +158,36 @@ pub(super) fn inputs(
         );
         for (i, instance) in plan.instances.iter().enumerate() {
             d.caller = i;
-            d.block(&instance.function.body);
+            let f = &instance.function;
+            let start = d.constants.len();
+            d.locals = start..start;
+            // Limit the total number of extra nodes. A local outside this
+            // budget is an unknown source, as in parameter-only propagation.
+            if calls && f.locals.len() <= 4096 && start - n + f.locals.len() <= 65536 {
+                d.locals = start..start + f.locals.len();
+                for local in &f.locals {
+                    let stable = !local.mutable
+                        && matches!(local.ty, Ty::Unsigned(_) | Ty::Bool)
+                        && !f.addressed.contains(&local.id);
+                    d.constants.push(if stable {
+                        Consensus::Unseen
+                    } else {
+                        Consensus::Dynamic
+                    });
+                    d.forwards.push(vec![]);
+                }
+            }
+            d.reads.clear();
+            d.reads.resize(d.locals.len(), 0);
+            d.block(&f.body);
+            for (target, local) in d.captures.drain(..) {
+                d.results[target] |=
+                    if f.locals[local].mutable || f.addressed.contains(&(local as u32)) {
+                        u64::MAX
+                    } else {
+                        d.reads[local]
+                    };
+            }
         }
         for target in std::mem::take(&mut d.tasks) {
             // Preserve the runtime's rejection of oversized task inputs.
@@ -154,13 +202,63 @@ pub(super) fn inputs(
         }
         d.resolve_constants();
     }
-    Ok(d.offsets
-        .windows(2)
-        .map(|w| d.live[w[0]..w[1]].to_vec())
-        .collect())
+    let mut results = vec![None; plan.instances.len()];
+    for (i, bits) in d.results.into_iter().enumerate() {
+        let ty = plan.instances[i].function.result;
+        if i != d.main
+            && (1..=super::DIRECT_RESULT_WORDS).contains(&bits.count_ones())
+            && layout.scalar_record(ty)?
+            && layout.vector_pair(ty)?.is_none()
+            && bits.count_ones() < layout.lanes(ty)?
+        {
+            results[i] = Some(bits);
+        }
+    }
+    Ok(Private {
+        results,
+        inputs: d
+            .offsets
+            .windows(2)
+            .map(|w| d.live[w[0]..w[1]].to_vec())
+            .collect(),
+    })
 }
 
 impl Demand {
+    fn source(&self, root: u32) -> Option<usize> {
+        let index = root as usize;
+        let param = self.offsets[self.caller] + index;
+        // main has a live slot for each local to track grant use. Its
+        // constants have separate nodes, just like those in a helper.
+        if param < self.offsets[self.caller + 1] && self.caller != self.main {
+            Some(param)
+        } else if index < self.locals.len() {
+            Some(self.locals.start + index)
+        } else {
+            None
+        }
+    }
+
+    fn connect(&mut self, dest: usize, arg: &Expr) {
+        if self.constants[dest] == Consensus::Dynamic {
+            return;
+        }
+        match &arg.kind {
+            Value::U64(n) => self.incoming(dest, Consensus::Literal(*n)),
+            Value::Bool(b) => self.incoming(dest, Consensus::Literal(u64::from(*b))),
+            Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
+                if let Some(src) = self.source(p.root)
+                    && self.constants[src] != Consensus::Dynamic
+                {
+                    self.forwards[src].push(dest);
+                } else {
+                    self.incoming(dest, Consensus::Dynamic);
+                }
+            }
+            _ => self.incoming(dest, Consensus::Dynamic),
+        }
+    }
+
     fn incoming(&mut self, id: usize, value: Consensus) {
         let old = self.constants[id];
         if old == Consensus::Dynamic || old == value || value == Consensus::Unseen {
@@ -191,7 +289,7 @@ impl Demand {
                 }
             }
         }
-        for (id, value) in self.constants.iter().enumerate() {
+        for (id, value) in self.constants[..self.live.len()].iter().enumerate() {
             if let Consensus::Literal(word) = *value
                 && self.live[id] == Input::All
             {
@@ -219,12 +317,44 @@ impl Demand {
     }
 }
 impl Visit for Demand {
+    fn statement(&mut self, stmt: &Stmt) {
+        if self.locals.is_empty() {
+            return;
+        }
+        match stmt {
+            Stmt::Set(id, e) => {
+                // Visit enters a direct call before any of its arguments.
+                // Only this outermost call can inherit the binding's demand.
+                if matches!(e.kind, Value::Call(_)) {
+                    self.assignment = Some(*id as usize);
+                }
+                self.connect(self.locals.start + *id as usize, e);
+            }
+            Stmt::StorePlace(_, p, _, _) | Stmt::Replace(_, p, _) => {
+                self.incoming(self.locals.start + p.root as usize, Consensus::Dynamic);
+            }
+            Stmt::Match { arms, .. } => {
+                for id in arms.iter().filter_map(|a| a.binding) {
+                    self.incoming(self.locals.start + id as usize, Consensus::Dynamic);
+                }
+            }
+            _ => {}
+        }
+    }
     fn allocator(&mut self, arg: &Expr) {
         if !(self.marker && marker(arg)) {
             self.expr(arg);
         }
     }
     fn root(&mut self, p: &Place) {
+        if let Some(bits) = self.reads.get_mut(p.root as usize) {
+            *bits |= match p.projections.as_slice() {
+                [crate::compiler::logical_place::Projection::Field { ordinal }] if !p.pointer => {
+                    1u64.checked_shl(*ordinal).unwrap_or(u64::MAX)
+                }
+                _ => u64::MAX,
+            };
+        }
         let id = self.offsets[self.caller] + p.root as usize;
         if id < self.offsets[self.caller + 1] {
             let need = match p.projections.as_slice() {
@@ -239,6 +369,7 @@ impl Visit for Demand {
     fn call(&mut self, c: &InstanceCall, task: bool) {
         if task {
             let target = c.instance.expect("task entry") as usize;
+            self.results[target] = u64::MAX;
             self.tasks.insert(target);
             for id in self.offsets[target]..self.offsets[target + 1] {
                 self.incoming(id, Consensus::Dynamic);
@@ -250,26 +381,18 @@ impl Visit for Demand {
             return;
         }
         let target = c.instance.expect("specialized call") as usize;
+        if let Some(local) = self.assignment.take() {
+            self.captures.push((target, local));
+        } else {
+            self.results[target] = u64::MAX;
+        }
         for (i, arg) in c.args.iter().enumerate() {
             let dest = self.offsets[target] + i;
-            if self.constants[dest] != Consensus::Dynamic {
-                match &arg.kind {
-                    Value::U64(n) => self.incoming(dest, Consensus::Literal(*n)),
-                    Value::Bool(b) => self.incoming(dest, Consensus::Literal(u64::from(*b))),
-                    Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
-                        let src = self.offsets[self.caller] + p.root as usize;
-                        if src < self.offsets[self.caller + 1]
-                            && self.constants[src] != Consensus::Dynamic
-                        {
-                            self.forwards[src].push(dest);
-                        } else {
-                            self.incoming(dest, Consensus::Dynamic);
-                        }
-                    }
-                    _ => self.incoming(dest, Consensus::Dynamic),
-                }
-            }
+            self.connect(dest, arg);
             if let Some(root) = forwarded(arg) {
+                if let Some(bits) = self.reads.get_mut(root) {
+                    *bits = u64::MAX;
+                }
                 let id = self.offsets[self.caller] + root;
                 if id < self.offsets[self.caller + 1] {
                     self.users[dest].push(id);

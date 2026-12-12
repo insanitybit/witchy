@@ -232,6 +232,7 @@ struct Function {
     id: FuncId,
     signature: Signature,
     output_lanes: u32,
+    result_fields: Option<u64>,
     vector_pair_result: bool,
     result: super::logical_body::Ty,
     proved_arithmetic: bool,
@@ -242,7 +243,7 @@ struct Function {
 
 impl Function {
     fn indirect_result(&self) -> bool {
-        self.output_lanes > DIRECT_RESULT_WORDS && !self.vector_pair_result
+        self.output_lanes > DIRECT_RESULT_WORDS && !self.vector_pair_result && self.result_fields.is_none()
     }
 }
 
@@ -404,7 +405,8 @@ fn object(
     let layout = layout::Layout::new(&plan.types);
     let allocator_marker = grants & 2 != 0 && !checked()
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
-    let mut demanded = demand::inputs(&plan, allocator_marker, &layout)?;
+    let mut optimizer = optimize::Pipeline::new()?;
+    let mut demanded = demand::inputs(&plan, allocator_marker, &layout, optimizer.calls)?;
     let functions = plan
         .instances
         .iter()
@@ -417,6 +419,8 @@ fn object(
                 inputs += layout.lanes(*ty)?;
             }
             let output_lanes = layout.lanes(function.result)?;
+            let result_fields = demanded.results[i];
+            let carriers = result_fields.map_or(output_lanes, u64::count_ones);
             if inputs > body::MAX_FRAME_BYTES / body::LANE_BYTES {
                 return Err(error(
                     "function arguments exceed the 64 KiB native frame limit",
@@ -430,11 +434,11 @@ fn object(
                 signature.returns.push(AbiParam::new(I64));
                 ("witchy_entry_status".into(), Linkage::Export)
             } else {
-                if output_lanes > DIRECT_RESULT_WORDS && !vector_pair_result {
+                if carriers > DIRECT_RESULT_WORDS && !vector_pair_result {
                     signature.params.push(AbiParam::new(I64));
                 }
                 for (index, ty) in function.params.iter().enumerate() {
-                    match demanded[i][index] {
+                    match demanded.inputs[i][index] {
                         demand::Input::Omit | demand::Input::Constant(_) => continue,
                         demand::Input::Fields(bits) => {
                             signature.params.extend(demand::fields(bits).map(|_| AbiParam::new(I64)));
@@ -457,8 +461,8 @@ fn object(
             if i != plan.main as usize {
                 if let Some(carrier) = pair {
                     signature.returns.push(AbiParam::new(carrier));
-                } else if output_lanes <= DIRECT_RESULT_WORDS {
-                    signature.returns.resize(output_lanes as usize, AbiParam::new(I64));
+                } else if carriers <= DIRECT_RESULT_WORDS {
+                    signature.returns.resize(carriers as usize, AbiParam::new(I64));
                 }
             }
             let id = module
@@ -466,10 +470,11 @@ fn object(
                 .map_err(error)?;
             Ok(Function {
                 allocator_marker,
-                inputs: std::mem::take(&mut demanded[i]),
+                inputs: std::mem::take(&mut demanded.inputs[i]),
                 id,
                 signature,
                 output_lanes,
+                result_fields,
                 vector_pair_result,
                 result: function.result,
                 proved_arithmetic: !checked() && proved.contains(&instance.definition.0),
@@ -483,7 +488,6 @@ fn object(
 
     let mut builder = FunctionBuilderContext::new();
     let mut candidates = inline::Candidates::default();
-    let mut optimizer = optimize::Pipeline::new()?;
     let mut literals = std::collections::BTreeMap::new();
     let mut context = module.make_context();
     let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();

@@ -390,6 +390,69 @@ fn main(console: Console<Write>):
     run(compiler, "build", counted, "-o", exe, "--target=native",
         WITCHY_NATIVE_UNROLL="3", reject=b"expected WITCHY_NATIVE_UNROLL")
 
+    local_call = Path(tmp) / "local-call.wy"
+    local_call.write_text("""import console
+
+fn adjust(value: U64, fast: Bool, shift: U64) -> U64:
+    if fast:
+        return value + shift
+    return value / shift
+
+fn relay(value: U64, fast: Bool) -> U64:
+    let flag = fast
+    let delta: U64 = 5
+    let offset = delta
+    return adjust(value, flag, offset)
+
+fn main(console: Console<Write>):
+    let enabled = true
+    console.print_int(relay(30, enabled))
+    console.print_int(relay(41, true))
+""")
+    expected_call = local_call.with_suffix(".expected")
+    expected_call.write_bytes(b"35\n46\n")
+    ir = body(local_call, "adjust", **isolate)
+    assert "(i64) -> i64" in ir and "brif" not in ir, ir
+    ir = body(local_call, "adjust", WITCHY_NATIVE_OPT_DISABLE="calls", **isolate)
+    assert "(i64, i64, i64) -> i64" in ir and "brif" in ir, ir
+    # Disagreement must reach the leaf even across immutable copies.
+    local_call.write_text(local_call.read_text().replace("relay(41, true)", "relay(41, false)"))
+    expected_call.write_bytes(b"35\n8\n")
+    ir = body(local_call, "adjust", **isolate)
+    assert "(i64, i64) -> i64" in ir and "brif" in ir, ir
+
+    projected = Path(tmp) / "project-call.wy"
+    projected.write_text("""import console
+
+type Stats:
+    low: U64
+    middle: U64
+    high: U64
+
+fn stats(x: U64) -> Stats:
+    return Stats(low: x + 1, middle: 77 / x, high: x + 5)
+
+fn main(console: Console<Write>):
+    for n in 1..4:
+        let row = stats(n)
+        console.print_int(row.high)
+""")
+    projected.with_suffix(".expected").write_bytes(b"6\n7\n8\n")
+    ir = body(projected, "stats", **isolate)
+    assert "(i64) -> i64" in ir and "store" not in ir and "udiv" in ir, ir
+    full = body(projected, "stats", WITCHY_NATIVE_OPT_DISABLE="calls", **isolate)
+    assert "(i64, i64)" in full and "store" in full, full
+    # The discarded quotient must still trap before returning the selected field.
+    projected.write_text(projected.read_text().replace("1..4", "0..4"))
+    failures = []
+    for disabled in ("calls", ""):
+        run(compiler, "build", projected, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=disabled, **isolate)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode and not result.stdout, result
+        failures.append(result.returncode)
+    assert failures[0] == failures[1], failures
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 

@@ -36,6 +36,10 @@ impl Body<'_, '_> {
         let result_ty = callee.result;
         let mut args = Vec::new();
         let mut temporary = None;
+        if callee.result_fields.is_some() && result_lanes > super::super::DIRECT_RESULT_WORDS {
+            // Eliminating the physical return area preserves the logical charge.
+            self.charge_frame(result_lanes)?;
+        }
         if let Some(addr) = destination {
             // A forwarded result still counts toward the caller's logical frame limit.
             self.charge_frame(result_lanes)?;
@@ -49,7 +53,7 @@ impl Body<'_, '_> {
             use super::super::demand::Input;
             let keep = callee.inputs[i];
             // Consensus accepts only literal operands or bare immutable
-            // scalar parameters. Both are free of observable evaluation.
+            // scalar reads. Both are free of observable evaluation.
             if matches!(keep, Input::Constant(_)) { continue; }
             if keep == Input::Omit && super::super::demand::forwarded(arg).is_some() { continue; }
             let start = args.len();
@@ -75,6 +79,15 @@ impl Body<'_, '_> {
             self.reads.clear();
         }
         let inst = self.fb.ins().call(reference, &args);
+        if let Some(bits) = callee.result_fields {
+            // Only immutable, unaddressed scalar records with exclusively
+            // projected uses qualify. Restore logical positions for set().
+            let mut words = vec![self.constant(0); result_lanes as usize];
+            for (index, &word) in super::super::demand::fields(bits).zip(self.fb.inst_results(inst)) {
+                words[index] = word;
+            }
+            return Ok(words);
+        }
         Ok(match temporary {
             Some(addr) => self.load_typed(addr, result_ty)?,
             None => self.fb.inst_results(inst).to_vec(),
@@ -108,6 +121,13 @@ impl Body<'_, '_> {
     pub(super) fn emit_return(&mut self, expr: &Expr) -> Result<()> {
         if self.entry_grants.is_some() {
             return self.emit_entry_return(Some(expr));
+        }
+        if let Some(bits) = self.abi.result_fields {
+            // Evaluate every field, including trapping or effectful producers.
+            let words = self.abi_lanes(expr)?;
+            let kept: Vec<_> = super::super::demand::fields(bits).map(|i| words[i]).collect();
+            self.fb.ins().return_(&kept);
+            return Ok(());
         }
         if self.abi.vector_pair_result {
             let vector = self.vector_pair_expr(expr)?;

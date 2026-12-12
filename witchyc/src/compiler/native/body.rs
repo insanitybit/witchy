@@ -492,6 +492,7 @@ impl Body<'_, '_> {
                         && matches!(value.ty, Ty::Aggregate(_))
                         && self.layout.lanes(value.ty)? > super::DIRECT_RESULT_WORDS
                         && let Logical::Call(call) = &value.kind
+                        && self.functions[call.instance.expect("specialized call") as usize].indirect_result()
                         && self.has_plain_arguments(call)
                     {
                         // All inputs are flattened values. The internal callee can reach
