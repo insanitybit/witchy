@@ -19,7 +19,6 @@ pub struct Granted {
     pub secret: bool,
     pub grant: bool,
     pub args: bool,
-    pub sqlite: bool,
     pub local_service: bool,
     pub memory_pages: u64,
     pub module_bytes: u64,
@@ -61,7 +60,6 @@ const HOST_FAMILIES: &[(&str, &[&str], fn(&Granted) -> bool)] = &[
     ("grant_authorize", &["grant_name_byte", "grant_lookup"], |g| g.grant),
     // The words of the launch (`--args`, `--arg=`): read-only.
     ("args_authorize", &["args_count", "args_select", "args_byte"], |g| g.args),
-    ("sqlite_authorize", &["sqlite_run"], |g| g.sqlite),
     ("local_service_authorize", &["local_service_exchange"], |g| g.local_service),
 ];
 /// Where the signer's operations start in the secret family's list: a module built before
@@ -471,7 +469,6 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
             if !granted.dir || !same(&types, *ty, &[I64, I64], &[I64]) { return Err("ungranted or invalid host import".into()); }
         } else if let Some((_, _, grant)) = HOST_FAMILIES.iter().find(|(_, operations, _)| operations.contains(&name)) {
             let params: &[u8] = match name {
-                "sqlite_run" => &[I64; 5],
                 "rand_p384_agree" => &[I64; 4],
                 _ if THREE_IMPORTS.contains(&name) => &[I64; 3],
                 _ => &[I64; 2],
@@ -618,21 +615,6 @@ mod tests {
         refused(&args, &granted(), "ungranted or invalid host authorizer import");
         refused(&args, &Granted { env: true, grant: true, input: true, ..granted() }, "ungranted or invalid host authorizer import");
         inspect(&args, &Granted { args: true, ..granted() }).unwrap();
-    }
-
-    #[test]
-    fn sqlite_requires_its_grant_and_exact_signature() {
-        let authorizer: (&[u8], &[u8]) = (&[I64], &[I64]);
-        let transaction: (&[u8], &[u8]) = (&[I64; 5], &[I64]);
-        let types = [authorizer, transaction, (&[], &[])];
-        let build = |arity| module(&types, &[
-            ("witchy.scalar.v1", "sqlite_authorize", 0),
-            ("witchy.scalar.v1", "sqlite_run", arity),
-        ], &[2], &[EMPTY], &[]);
-        let sqlite = Granted { sqlite: true, ..granted() };
-        inspect(&build(1), &sqlite).unwrap();
-        refused(&build(1), &granted(), "ungranted or invalid host authorizer import");
-        refused(&build(0), &sqlite, "ungranted or invalid host import");
     }
 
     #[test]

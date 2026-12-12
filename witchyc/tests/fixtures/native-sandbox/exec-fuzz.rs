@@ -9,7 +9,6 @@ unsafe extern "C" {
         directory: c_int,
         names: *const *const c_char,
         count: u32,
-        budget: u64,
     ) -> bool;
     fn witchy_exec_request(
         channel: c_int,
@@ -48,7 +47,7 @@ fn main() {
     const DIRECTORY: c_int = 0o200000;
     let directory = unsafe { open(c".".as_ptr(), DIRECTORY) };
     let names = [c"absent-program".as_ptr()];
-    assert!(directory >= 0 && unsafe { witchy_exec_setup(directory, names.as_ptr(), 1, 4096) });
+    assert!(directory >= 0 && unsafe { witchy_exec_setup(directory, names.as_ptr(), 1) });
     assert!(!unsafe { witchy_exec_program(1, 1) });
     // Keep input bytes and request parameters on separate deterministic streams.
     let mut parameters = 0x9e3779b97f4a7c15u64;

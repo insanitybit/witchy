@@ -265,7 +265,7 @@ GRIMOIRE_DATA = ("coven.css", "glamour-browser.mjs", "glamour-worker.mjs", "glam
 COVEN_DATA = ("*.wy", "*.policy", "*.packages", "ci/*.wy", "review/*.wy", "tuf/*.wy",
               "mirror/identity.wy", "mirror/paths.wy", "mirror/routes.wy", "mirror/web_*.wy",
               "tls13/*.wy",
-              "vendor/sqlite/sqlite.wy", "vendor/toml/toml.wy",
+              "vendor/toml/toml.wy",
               "vendor/oidc/oidc.wy", "vendor/oidc/jwk_fields.wy", "vendor/oidc/rs256_keys.wy", "vendor/oidc/compact.wy",
               "vendor/webauthn/webauthn.wy", "vendor/webauthn/cose.wy",
               "web/render.wy", "web/render.grants.toml", "web/browser/filter.wy", "web/browser/filter.grants.toml")

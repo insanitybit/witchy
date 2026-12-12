@@ -88,7 +88,8 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
         launch.as_ref().map(|(text, digest)| super::Manifest { text, digest }),
     ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?;
     times.read_ns = read.as_nanos();
-    let image = super::link(output, &object, &mut times)?;
+    let c = super::super::files::c_directories(&snapshot.parts)?;
+    let image = super::link(output, &object, &c, &mut times)?;
     let start = std::time::Instant::now();
     if let Some(checker) = &mut session {
         checker.validate_publication().map_err(|e| display(&e))?;
@@ -141,7 +142,8 @@ pub(in crate::compiler) fn build_test_image(
             selected,
         )
         .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
-        let image = output.map(|output| super::link(output, &object, &mut times)).transpose()?;
+        let c = super::super::files::c_directories(&snapshot.parts)?;
+        let image = output.map(|output| super::link(output, &object, &c, &mut times)).transpose()?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|error| display(&error))?;
             checker.finish().map_err(|error| display(&error))?;

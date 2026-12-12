@@ -40,7 +40,8 @@ fn main(console: Console<Write>, allocator: Allocator, exec: Exec):
     show(&console, &allocator, exec.command("answer").input(&bytes).run())
     // Each command starts with nothing from another.
     show(&console, &allocator, exec.command("answer").run())
-    // A longer time limit than a program's own, or a larger output than the run grants: refused.
+    // Any time or output limit a command asks for is its own: the grant sets no ceiling, as a
+    // spawned process has none (docs/design-native-runtime.md).
     show(&console, &allocator, exec.command("answer").deadline_ms(2001).run())
     show(&console, &allocator, exec.command("answer").output_limit(4097).run())
     // No time at all is not a limit.

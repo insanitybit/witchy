@@ -20,17 +20,9 @@
 use super::{Document, Parameter, Source, Value, absolute_path, launch_version, listener, secret_use, source, SIGN_PREFIX, TLS_SIGN};
 use std::collections::BTreeMap;
 
-#[path = "../../../runtime/native/exec_deadline_limits.rs"]
-mod exec_deadline;
-
-#[path = "../../../runtime/native/exec_request_limits.rs"]
-mod exec_request_limits;
-
 #[path = "../../../runtime/native/file_limits.rs"]
+#[allow(dead_code)]
 mod file_limits;
-
-#[path = "../../../runtime/native/heap_limit.rs"]
-mod heap_limit;
 
 /// The wire format's version, the first line's second field.
 pub(in crate::compiler) const PLAN_VERSION: u32 = 1;
@@ -56,7 +48,7 @@ const RESERVED: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum FlagType { Path, Fd, Object, Endpoint, ByteLimit }
+enum FlagType { Path, Fd, Object, Endpoint }
 struct Flag { ty: FlagType, secret: bool, used_by: Option<String>, default: Option<(String, String, String)> }
 
 /// What a source is asked for.
@@ -84,7 +76,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut review = vec![format!("manifest sha256 {digest}, launch plan version {PLAN_VERSION}")];
     for section in document.keys() {
-        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "sqlite" | "stderr") {
+        if !matches!(section.as_str(), "launch" | "flags" | "limits" | "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "stderr") {
             errors.push(format!("[{section}] is not a grant section"));
         }
     }
@@ -121,8 +113,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             // `DEVICE:INODE` of a file a launcher read a secret from: it only restricts.
             Some(Value::Text(t)) if t == "object" => FlagType::Object,
             Some(Value::Text(t)) if t == "endpoint" => FlagType::Endpoint,
-            Some(Value::Text(t)) if t == "byte-limit" => FlagType::ByteLimit,
-            _ => { wrong("an argument's `type` is \"path\", \"fd\", \"object\", \"endpoint\" or \"byte-limit\""); continue }
+            _ => { wrong("an argument's `type` is \"path\", \"fd\", \"object\" or \"endpoint\""); continue }
         };
         // An optional argument names what it is when absent: a fixed path, home or cwd source,
         // so a missing argument never silently grants less or other than reviewed.
@@ -149,16 +140,12 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             wrong("a network endpoint cannot be secret");
             continue;
         }
-        if secret && ty == FlagType::ByteLimit {
-            wrong("a byte limit cannot be secret");
-            continue;
-        }
         flags.insert(name.clone(), Flag { ty, secret, used_by: None, default });
     }
     for (name, flag) in &flags {
         let (kind, value) = flag.default.as_ref().map(|(k, v, _)| (k.clone(), v.clone())).unwrap_or(("-".into(), "-".into()));
         if value.is_empty() || value.chars().any(char::is_control) { errors.push(format!("[flags].{name}: its default cannot be carried")); continue; }
-        records.push(vec!["flag".into(), name.clone(), match flag.ty { FlagType::Path => "path", FlagType::Fd => "fd", FlagType::Object => "object", FlagType::Endpoint => "endpoint", FlagType::ByteLimit => "byte-limit" }.into(), if flag.secret { "1" } else { "0" }.into(), kind, value]);
+        records.push(vec!["flag".into(), name.clone(), match flag.ty { FlagType::Path => "path", FlagType::Fd => "fd", FlagType::Object => "object", FlagType::Endpoint => "endpoint" }.into(), if flag.secret { "1" } else { "0" }.into(), kind, value]);
     }
 
     // A source, encoded as its kind and value, with a review phrase.
@@ -197,11 +184,10 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     (FlagType::Path, _) => return Err(format!("--{name} is a path; a secret comes from a descriptor (`type = \"fd\"`)")),
                     (FlagType::Object, _) => return Err(format!("--{name} is an object identity; it is a secret's `object`")),
                     (FlagType::Endpoint, _) => return Err(format!("--{name} is a network endpoint; it is a Net grant's source")),
-                    (FlagType::ByteLimit, _) => return Err(format!("--{name} is a byte limit; it is a limit's source")),
                 }
                 flag.used_by = Some(owner.to_owned());
                 let shown = match flag.ty {
-                    FlagType::Object | FlagType::Endpoint | FlagType::ByteLimit => unreachable!(),
+                    FlagType::Object | FlagType::Endpoint => unreachable!(),
                     FlagType::Path if flag.default.is_some() => format!("the path given as --{name} (unrestricted: any path the operator can open), or when absent {}", flag.default.as_ref().unwrap().2),
                     FlagType::Path => format!("the path given as --{name} (unrestricted: any path the operator can open)"),
                     FlagType::Fd => format!("the descriptor numbered by --{name}"),
@@ -236,7 +222,6 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     let mut secret_sources: Vec<(String, String, String)> = Vec::new();
     let mut store_names: Vec<String> = Vec::new();
     let mut locks_directory = false;
-    let mut publishes_snapshot = false;
     for parameter in parameters {
         let (name, ty) = (parameter.name.as_str(), parameter.ty.as_str());
         kinds.entry(if parameter.grantable { "grantable" } else { ty }).or_default().push(name);
@@ -248,7 +233,6 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             "Console<Read>" => "input", "Args" => "args",
             "Exec" => "exec",
             "LocalService" => "local_service",
-            "Sqlite" => "sqlite",
             "Stderr" => "stderr",
             other => { errors.push(format!("{name}: {other} cannot be granted by a launch manifest")); continue }
         } };
@@ -516,75 +500,6 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 records.push(vec!["net-arg".into(), argument.clone()]);
                 review.push(format!("{name}: Net, dialing only the single endpoint given as --{argument}"));
             }
-            ("sqlite", Value::Table(table)) => {
-                let Some(file) = table.get("file") else {
-                    wrong("SQLite needs a database file");
-                    continue;
-                };
-                let Some(rights) = super::sqlite_rights(table.iter().filter(|(name, _)| *name != "publish")) else {
-                    wrong("SQLite needs read, insert, or delete lists of table names, or a separate create list");
-                    continue;
-                };
-                let reply = match table.get("reply_bytes") {
-                    None => 16_384,
-                    Some(Value::Number(limit)) if (1..=2_097_152).contains(limit) => *limit,
-                    _ => {
-                        wrong("SQLite reply_bytes must be between 1 and 2097152");
-                        continue;
-                    }
-                };
-                let (kind, path, shown) = match resolve(&mut flags, name, file, Want::Path) {
-                    Ok(source) => source,
-                    Err(message) => {
-                        wrong(&message);
-                        continue;
-                    }
-                };
-                if kind == "fd" || kind == "arg" && flags.get(&path).is_some_and(|flag| flag.ty == FlagType::Fd) {
-                    wrong("SQLite needs a file path for the database and its journals");
-                    continue;
-                }
-                if let Some(publish) = table.get("publish") {
-                    let Value::Table(publish) = publish else {
-                        wrong("`publish` needs `receipt` and `output` file paths");
-                        continue;
-                    };
-                    if rights.len() != 1 || rights[0].0 != "read" || publishes_snapshot {
-                        wrong("`publish` needs one read-only SQLite grant");
-                        continue;
-                    }
-                    if publish.len() != 2 {
-                        wrong("`publish` takes exactly `receipt` and `output`");
-                        continue;
-                    }
-                    let sources: Result<Vec<_>, String> = ["receipt", "output"].into_iter().map(|role| {
-                        let source = publish.get(role).ok_or_else(|| format!("`publish` is missing `{role}`"))?;
-                        let (kind, path, shown) = resolve(&mut flags, name, source, Want::Path)?;
-                        if kind == "fd" || kind == "arg" && flags.get(&path).is_some_and(|flag| flag.ty == FlagType::Fd) {
-                            return Err(format!("`publish.{role}` needs a file path"));
-                        }
-                        Ok((kind, path, shown))
-                    }).collect();
-                    let sources = match sources {
-                        Ok(sources) => sources,
-                        Err(reason) => { wrong(&reason); continue; }
-                    };
-                    review.push(format!("{name}: create {} from the receipt at {} only while its snapshot matches the selected row",
-                        sources[1].2, sources[0].2));
-                    let mut publication = vec!["sqlite-publish".into()];
-                    for (kind, path, _) in sources { publication.extend([kind, path]); }
-                    records.push(publication);
-                    publishes_snapshot = true;
-                }
-                review.push(format!("{name}: Sqlite, one transaction on {shown} with {rights:?}, at most {reply} reply bytes"));
-                let mut record = vec!["sqlite".into(), kind, path];
-                for role in ["read", "insert", "delete", "create"] {
-                    record.push(rights.iter().find(|(name, _)| *name == role)
-                        .map_or_else(|| "-".into(), |(_, tables)| tables.clone()));
-                }
-                record.push(reply.to_string());
-                records.push(record);
-            }
             ("local_service", Value::Text(endpoint)) => {
                 let Some(fd) = endpoint.strip_prefix("fd:").and_then(|n| n.parse::<u32>().ok())
                     .filter(|fd| (3..=1023).contains(fd) && *endpoint == format!("fd:{fd}")) else {
@@ -740,102 +655,19 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
             _ => wrong(&format!("this is not how [{section}] grants a {ty}")),
         }
     }
-    // Launch limits: each the development flag of that name, only for a grant main takes.
+    // A native program runs without launch limits, as any other program does.
+    // The one entry here is the LocalService protocol's reply size.
     let takes = |kinds_: &[&str]| kinds_.iter().any(|k| kinds.contains_key(k));
-    let mut shown_limits = Vec::new();
-    for (key, value) in document.get("limits").into_iter().flatten() {
+    for (key, _) in document.get("limits").into_iter().flatten() {
         if key == "local-service-reply-bytes" {
             if !takes(&["LocalService"]) { errors.push(format!("[limits].{key} requires a LocalService")); }
             continue;
         }
-        let (applies, most): (bool, u64) = match key.as_str() {
-            "deadline-ms" => (true, u64::from(u32::MAX)),
-            "heap-bytes" => (takes(&["Allocator"]), heap_limit::MAX_HEAP_BYTES as u64),
-            "output-bytes" => (takes(&["Console<Write>"]) || takes(&["Stderr"]), 1 << 40),
-            "input-bytes" => (takes(&["Console<Read>"]), 1 << 40),
-            "fs-bytes" => (takes(&["File<Read>", "File<Write>", "Dir", "Dir<Read>", "Dir<Write>"]), 1 << 40),
-            "file-bytes" => (takes(&["File<Read>"]), file_limits::MAX_BYTES),
-            "directory-write-file-bytes" => (takes(&["Dir", "Dir<Write>"]), file_limits::MAX_DIRECTORY_WRITE_BYTES),
-            "write-file-bytes" => (takes(&["File<Write>"]), file_limits::MAX_ROOT_WRITE_BYTES),
-            "fs-entries" => (takes(&["File<Write>", "Dir", "Dir<Write>"]), 1 << 40),
-            "net-bytes" => (takes(&["Net", "Listener"]), 1 << 40),
-            "exec-bytes" => (takes(&["Exec"]), 256 << 20),
-            "exec-request-bytes" => (takes(&["Exec"]), exec_request_limits::MAX_BYTES as u64),
-            "exec-deadline-ms" => (takes(&["Exec"]), u64::from(exec_deadline::MAX_MS)),
-            // Linux: each program's RLIMIT_NPROC is the user's process count when it starts plus
-            // this (not enforced for root, which the kernel exempts).
-            "exec-processes" => (takes(&["Exec"]), 65_536),
-            _ => { errors.push(format!("[limits].{key} is not a launch limit (deadline-ms, heap-bytes, output-bytes, input-bytes, fs-bytes, file-bytes, write-file-bytes, directory-write-file-bytes, fs-entries, net-bytes, exec-bytes, exec-request-bytes, exec-deadline-ms, exec-processes)")); continue }
-        };
-        if !applies { errors.push(format!("[limits].{key} limits a grant main does not take")); continue; }
-        let positive = matches!(key.as_str(), "deadline-ms" | "exec-deadline-ms" | "exec-processes" | "file-bytes" | "write-file-bytes" | "directory-write-file-bytes");
-        match value {
-            Value::Number(n) if *n <= most && (!positive || *n > 0) => {
-                records.push(vec!["limit".into(), key.clone(), n.to_string()]);
-                shown_limits.push(format!("{key} = {n}"));
-            }
-            Value::Table(fields) if matches!(key.as_str(), "fs-bytes" | "output-bytes") => {
-                let (Some(Value::Text(from)), Some(Value::Text(argument)), Some(Value::Number(max))) =
-                    (fields.get("from"), fields.get("name"), fields.get("max"))
-                else {
-                    errors.push(format!("[limits].{key}: expected `{{ from = \"arg\", name = \"...\", max = NUMBER }}`"));
-                    continue;
-                };
-                if fields.len() != 3 || from != "arg" || *max > most {
-                    errors.push(format!("[limits].{key}: expected an argument source with a maximum from 0 to {most} bytes"));
-                    continue;
-                }
-                let Some(flag) = flags.get_mut(argument)
-                    .filter(|flag| flag.ty == FlagType::ByteLimit && flag.used_by.is_none())
-                else {
-                    errors.push(format!("[limits].{key}: --{argument} must be an unused argument of `type = \"byte-limit\"`"));
-                    continue;
-                };
-                flag.used_by = Some(key.clone());
-                records.push(vec!["limit-arg".into(), key.clone(), argument.clone(), max.to_string()]);
-                shown_limits.push(format!("{key} = --{argument} (0 to {max} bytes)"));
-            }
-            _ => errors.push(format!("[limits].{key} is a number from {} to {most}", u8::from(positive))),
-        }
+        errors.push(format!("[limits].{key}: native launches have no limits; use the operating system's (ulimit, cgroups, a container)"));
     }
-    if takes(&["Exec"]) && !shown_limits.iter().any(|l| l.starts_with("exec-deadline-ms ")) {
-        shown_limits.push(format!("exec-deadline-ms = {} (default)", exec_deadline::DEFAULT_MS));
-    }
-    if takes(&["Exec"]) && !shown_limits.iter().any(|l| l.starts_with("exec-processes ")) { shown_limits.push("exec-processes = 256 (default)".into()); }
-    if takes(&["Exec"]) && !shown_limits.iter().any(|l| l.starts_with("exec-request-bytes ")) {
-        shown_limits.push(format!("exec-request-bytes = {} (default)", exec_request_limits::DEFAULT_BYTES));
-    }
-    if !shown_limits.is_empty() { review.push(format!("limits: {}", shown_limits.join(", "))); }
     // One exchange for each connection the program accepts.
     if kinds.contains_key("LocalService") && !kinds.contains_key("Listener") {
         errors.push("a LocalService requires a Listener entry".into());
-    }
-    if let Some(sqlite) = records.iter().find(|record| record[0] == "sqlite") {
-        let provision = sqlite[6] != "-";
-        let one_sealed_descriptor = matches!(&secret_sources[..], [(_, kind, _)] if matches!(kind.as_str(), "arg" | "fd"))
-            && kinds.get("Secret<Seal>").is_some_and(|params| params.len() == 1);
-        if kinds.keys().any(|kind| match *kind {
-            "Dir" | "Dir<Read>" | "Dir<Write>" | "File<Read>" | "File<Write>" |
-            "Net" | "Listener" | "LocalService" | "Exec" | "Stderr" |
-            "Secret<Reveal>" | "Signer" | "TlsSigner" | "Mldsa87Signer" | "SecretStore" => true,
-            "Secret<Seal>" => !one_sealed_descriptor || provision,
-            _ => false,
-        }) {
-            errors.push("SQLite requires a one-shot run with at most one descriptor-backed sealed secret. Table creation takes no secrets.".into());
-        }
-        if takes(&["Console<Read>"]) {
-            let bounded = records.iter().any(|r| r[0] == "limit" && r[1] == "input-bytes"
-                && r[2].parse::<u64>().is_ok_and(|bytes| bytes <= 16 << 20));
-            let deadline = records.iter().any(|r| r[0] == "limit" && r[1] == "deadline-ms");
-            let stdin = records.iter().any(|r| r[0] == "input" && r[1] == "stdin");
-            if provision || !stdin || !bounded || !deadline {
-                errors.push("SQLite request input requires standard input, a finite deadline and an input limit of at most 16777216 bytes. Table creation takes no input.".into());
-            }
-        }
-        if publishes_snapshot && (!secret_sources.is_empty()
-            || !records.iter().any(|r| r[0] == "limit" && r[1] == "deadline-ms")) {
-            errors.push("SQLite publication requires a finite deadline and no secrets".into());
-        }
     }
     // The native runtime binds one grant of each of these kinds, so two parameters of one kind
     // would share one resource.
@@ -908,7 +740,7 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
 #[cfg(test)]
 mod tests {
     use super::super::{parse, Parameter};
-    use super::{heap_limit, plan};
+    use super::plan;
     fn parameter(name: &str, ty: &str) -> Parameter { Parameter { name: name.into(), ty: ty.into(), grantable: false } }
     const DIGEST: &str = "00";
     fn planned(text: &str, parameters: &[Parameter]) -> Result<String, String> {
@@ -917,68 +749,18 @@ mod tests {
     }
 
     #[test]
+    fn native_launches_have_no_limits() {
+        let text = "[launch]\nversion = 1\n[limits]\nheap-bytes = 1024\n";
+        let refused = planned(text, &[parameter("allocator", "Allocator")]).unwrap_err();
+        assert!(refused.contains("native launches have no limits"), "{refused}");
+    }
+
+    #[test]
     fn hello_needs_no_entry_and_no_flag() {
         let wire = planned("[launch]\nversion = 1\n", &[parameter("out", "Console<Write>")]).unwrap();
         assert_eq!(wire, "witchy-launch-plan\t1\t00\noutput\nend\n");
         assert!(planned("", &[parameter("out", "Console<Write>")]).unwrap_err().contains("starts with `[launch]`"));
         assert!(planned("[launch]\nversion = 2\n", &[]).unwrap_err().contains("version = 2 is not known"));
-    }
-
-    #[test]
-    fn heap_budget_applies_to_the_allocator_grant() {
-        let text = "[launch]\nversion = 1\n[limits]\nheap-bytes = 1024\n";
-        let entry = [parameter("memory", "Allocator")];
-        let wire = planned(text, &entry).unwrap();
-        assert!(wire.contains("limit\theap-bytes\t1024\n"));
-        assert!(planned(text, &[]).unwrap_err().contains("limits a grant main does not take"));
-        let beyond = text.replace("1024", &(heap_limit::MAX_HEAP_BYTES + 1).to_string());
-        assert!(planned(&beyond, &entry).unwrap_err().contains("is a number from 0"));
-    }
-
-    #[test]
-    fn snapshot_limit_applies_only_to_a_read_file_grant() {
-        let text = "[launch]\nversion = 1\n[files]\ntarget = \"/tmp/release\"\n[limits]\nfile-bytes = 2097152\n";
-        let entry = [parameter("target", "File<Read>")];
-        let wire = planned(text, &entry).unwrap();
-        assert!(wire.contains("limit\tfile-bytes\t2097152\n"));
-        let wrong_grant = planned(text, &[parameter("target", "File<Write>")]).unwrap_err();
-        assert!(wrong_grant.contains("limits a grant main does not take"));
-        for invalid in ["0", "2097153"] {
-            let error = planned(&text.replace("2097152", invalid), &entry).unwrap_err();
-            assert!(error.contains("from 1 to 2097152"), "{error}");
-        }
-    }
-
-    #[test]
-    fn staged_write_limit_applies_only_to_a_direct_write_file_grant() {
-        let text = "[launch]\nversion = 1\n[files]\ntarget = { path = \"/tmp/release\", sync = true }\n[limits]\nwrite-file-bytes = 3162304\n";
-        let entry = [parameter("target", "File<Write>")];
-        let wire = planned(text, &entry).unwrap();
-        assert!(wire.contains("limit\twrite-file-bytes\t3162304\n"));
-        assert!(wire.contains("write-file-sync\treplace\tliteral\t/tmp/release\t-\t-\n"));
-        let directory = text.replace("[files]", "[dirs]").replace(
-            "target = { path = \"/tmp/release\", sync = true }", "target = { root = \"/tmp\", rights = [\"Write\"] }",
-        );
-        let wrong_grant = planned(&directory, &[parameter("target", "Dir<Write>")]).unwrap_err();
-        assert!(wrong_grant.contains("limits a grant main does not take"));
-        for invalid in ["0", "3162305"] {
-            let error = planned(&text.replace("3162304", invalid), &entry).unwrap_err();
-            assert!(error.contains("from 1 to 3162304"), "{error}");
-        }
-    }
-
-    #[test]
-    fn directory_write_limit_requires_a_writable_directory() {
-        let text = "[launch]\nversion = 1\n[dirs]\nspool = { root = \"/tmp\", rights = [\"Write\"] }\n[limits]\ndirectory-write-file-bytes = 2097152\n";
-        let entry = [parameter("spool", "Dir<Write>")];
-        assert!(planned(text, &entry).unwrap().contains("limit\tdirectory-write-file-bytes\t2097152\n"));
-        let read = text.replace("\"Write\"", "\"Read\"");
-        let wrong_grant = planned(&read, &[parameter("spool", "Dir<Read>")]).unwrap_err();
-        assert!(wrong_grant.contains("limits a grant main does not take"));
-        for invalid in ["0", "2113729"] {
-            let error = planned(&text.replace("2097152", invalid), &entry).unwrap_err();
-            assert!(error.contains("from 1 to 2113728"), "{error}");
-        }
     }
 
     #[test]
@@ -993,20 +775,6 @@ mod tests {
         let file = text.replace("[net]", "[files]");
         let error = planned(&file, &[parameter("api", "File<Read>")]).unwrap_err();
         assert!(error.contains("network endpoint"), "{error}");
-    }
-
-    #[test]
-    fn an_argument_supplies_a_bounded_byte_limit_for_one_grant() {
-        let text = "[launch]\nversion = 1\n[flags]\nbudget = { type = \"byte-limit\" }\n[limits]\noutput-bytes = { from = \"arg\", name = \"budget\", max = 768 }\n";
-        let entry = [parameter("output", "Console<Write>")];
-        let wire = planned(text, &entry).unwrap();
-        assert!(wire.contains("flag\tbudget\tbyte-limit\t0\t-\t-\n"));
-        assert!(wire.contains("limit-arg\toutput-bytes\tbudget\t768\n"));
-        assert!(planned(text, &[]).unwrap_err().contains("limits a grant main does not take"));
-        let wrong_type = text.replace("type = \"byte-limit\"", "type = \"path\"");
-        assert!(planned(&wrong_type, &entry).unwrap_err().contains("unused argument"));
-        let too_large = text.replace("768", "1099511627777");
-        assert!(planned(&too_large, &entry).unwrap_err().contains("with a maximum"));
     }
 
     #[test]
@@ -1107,94 +875,6 @@ cursor = { path = { from = "cwd", path = "root.json" }, mode = "replace-link" }
     }
 
     #[test]
-    fn exec_request_budget_applies_only_to_an_exec_grant() {
-        let text = "[launch]\nversion = 1\n[exec]\nexec = { dir = \"/tmp/exec\", programs = [\"worker\"] }\n[limits]\nexec-request-bytes = 4194304\n";
-        let entry = [parameter("exec", "Exec")];
-        let wire = planned(text, &entry).unwrap();
-        assert!(wire.contains("limit\texec-request-bytes\t4194304\n"));
-        assert!(planned(text, &[]).unwrap_err().contains("limits a grant main does not take"));
-        assert!(planned(&text.replace("4194304", "4194305"), &entry).unwrap_err().contains("from 0 to 4194304"));
-    }
-
-    #[test]
-    fn sqlite_plan_keeps_the_database_and_its_rights_in_one_record() {
-        let text = r#"[launch]
-version = 1
-[flags]
-database = { type = "path", required = true }
-[limits]
-input-bytes = 1024
-deadline-ms = 5000
-[sqlite]
-db = { file = { from = "arg", name = "database" }, read = ["items"], insert = ["items"], reply_bytes = 64 }
-[secrets]
-key = { use = "seal", from = "fd:3" }
-[input]
-request = { stdin = true }
-"#;
-        let entry = [
-            parameter("db", "Sqlite"),
-            parameter("request", "Console<Read>"),
-            parameter("key", "Secret<Seal>"),
-        ];
-        let wire = planned(text, &entry).unwrap();
-        assert!(wire.contains("sqlite\targ\tdatabase\titems\titems\t-\t-\t64\n"));
-        assert!(wire.contains("secret\tkey\tseal\tfd\t3\n"));
-        for (before, after, reason) in [
-            ("input-bytes = 1024", "input-bytes = 16777217", "an input limit"),
-            ("deadline-ms = 5000", "", "a finite deadline"),
-            ("fd:3", "env:KEY", "descriptor-backed sealed secret"),
-            ("read = [\"items\"], insert = [\"items\"]", "create = [\"items\"]", "Table creation takes no input"),
-        ] {
-            let diagnostic = planned(&text.replace(before, after), &entry).unwrap_err();
-            assert!(diagnostic.contains(reason), "{diagnostic}");
-        }
-        let provision = "[launch]\nversion = 1\n[sqlite]\ndb = { file = \"/srv/coven/items.db\", create = [\"items\"] }\n";
-        let wire = planned(provision, &entry[..1]).unwrap();
-        assert!(wire.contains("sqlite\tliteral\t/srv/coven/items.db\t-\t-\t-\titems\t16384\n"));
-    }
-
-    #[test]
-    fn sqlite_schema_metadata_requires_an_explicit_read_grant() {
-        let manifest = r#"[launch]
-version = 1
-[sqlite]
-db = { file = "/srv/coven/items.db", read = ["sqlite_master"] }
-"#;
-        let entry = [parameter("db", "Sqlite")];
-        let wire = planned(manifest, &entry).unwrap();
-        assert!(wire.contains("sqlite\tliteral\t/srv/coven/items.db\tsqlite_master\t-\t-\t-\t16384\n"));
-        for verb in ["insert", "delete", "create"] {
-            assert!(planned(&manifest.replace("read =", &format!("{verb} =")), &entry).is_err());
-        }
-        assert!(planned(&manifest.replace("sqlite_master", "sqlite_sequence"), &entry).is_err());
-    }
-
-    #[test]
-    fn sqlite_publication_pins_a_read_only_snapshot_and_exclusive_output() {
-        let manifest = r#"[launch]
-version = 1
-[flags]
-db-file = { type = "path" }
-receipt = { type = "path" }
-out = { type = "path" }
-[sqlite]
-db = { file = { from = "arg", name = "db-file" }, read = ["items"], publish = { receipt = { from = "arg", name = "receipt" }, output = { from = "arg", name = "out" } } }
-[limits]
-deadline-ms = 5000
-"#;
-        let entry = [parameter("db", "Sqlite")];
-        let plan = planned(manifest, &entry).unwrap();
-        assert!(plan.contains("sqlite-publish\targ\treceipt\targ\tout\n"));
-        let write = manifest.replace("read = [\"items\"]", "read = [\"items\"], insert = [\"items\"]");
-        assert!(planned(&write, &entry).unwrap_err().contains("read-only SQLite grant"));
-        let no_deadline = manifest.replace("deadline-ms = 5000\n", "");
-        assert!(planned(&no_deadline, &entry).unwrap_err().contains("finite deadline"));
-        let alias = manifest.replace("name = \"out\"", "name = \"receipt\"");
-        assert!(planned(&alias, &entry).unwrap_err().contains("one argument reaches one grant"));
-    }
-
-    #[test]
     fn a_directory_argument_binds_one_declared_flag() {
         let text = "[launch]\nversion = 1\n[flags]\nproject = { type = \"path\", required = true }\n[dirs]\nproject = { root = { from = \"arg\", name = \"project\" }, rights = [\"Read\"] }\n";
         let parameters = [parameter("project", "Dir<Read>"), parameter("out", "Console<Write>")];
@@ -1237,12 +917,8 @@ deadline-ms = 5000
         assert!(refused("[flags]\nx = { type = \"fd\", required = false, default = \"/srv\" }\n[dirs]\ndata = { root = { from = \"arg\", name = \"x\" } }\n", &dir).contains("only a path argument has a default"));
         let optional = planned(&format!("{head}[flags]\nx = {{ type = \"path\", required = false, default = {{ from = \"home\", path = \"notes\" }} }}\n[dirs]\ndata = {{ root = {{ from = \"arg\", name = \"x\" }} }}\n"), &dir).unwrap();
         assert!(optional.contains("flag\tx\tpath\t0\thome\tnotes\n"), "{optional}");
-        // Limits name what main takes.
-        let limited = planned(&format!("{head}[limits]\ndeadline-ms = 5000\nfs-bytes = 64\n[dirs]\ndata = {{ root = \"/srv\" }}\n"), &dir).unwrap();
-        assert!(limited.contains("limit\tdeadline-ms\t5000\n") && limited.contains("limit\tfs-bytes\t64\n"), "{limited}");
-        assert!(refused("[limits]\nnet-bytes = 64\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("limits a grant main does not take"));
-        assert!(refused("[limits]\nfuel = 64\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("not a launch limit"));
-        assert!(refused("[limits]\ndeadline-ms = 0\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("deadline-ms"));
+        // A native launch has no limits.
+        assert!(refused("[limits]\ndeadline-ms = 5000\n[dirs]\ndata = { root = \"/srv\" }\n", &dir).contains("native launches have no limits"));
         assert!(refused("[flags]\nx = { type = \"path\", secret = true }\n[dirs]\ndata = { root = { from = \"arg\", name = \"x\" } }\n", &dir).contains("a secret argument is a descriptor"));
         // Kinds the runtime cannot bind or keep apart.
         assert!(refused("", &[parameter("server", "Listener")]).contains("grants none"));
@@ -1344,21 +1020,6 @@ publisher = { use = "sign/ml-dsa-87/coven%20publisher", from = { from = "arg", n
 
         let invalid = manifest.replace("coven%20publisher", "coven%20%20publisher");
         assert!(planned(&invalid, &signer).unwrap_err().contains("requires a domain"));
-    }
-
-    /// The shared document still renders the engine's flags, and refuses what only a launch
-    /// can resolve.
-    #[test]
-    fn exec_processes_is_the_documents_and_shown() {
-        let exec = [parameter("exec", "Exec")];
-        let default = planned("[launch]\nversion = 1\n[exec]\nexec = { dir = \"/usr/bin\", programs = [\"true\"] }\n", &exec).unwrap();
-        assert!(!default.contains("exec-processes"), "{default}");
-        let plan = super::plan(&super::super::parse("[launch]\nversion = 1\n[exec]\nexec = { dir = \"/usr/bin\", programs = [\"true\"] }\n").unwrap(), &exec, "d").unwrap();
-        assert!(plan.review.iter().any(|l| l.contains("exec-processes = 256 (default)")), "{:?}", plan.review);
-        let set = planned("[launch]\nversion = 1\n[exec]\nexec = { dir = \"/usr/bin\", programs = [\"true\"] }\n[limits]\nexec-processes = 20\n", &exec).unwrap();
-        assert!(set.contains("limit\texec-processes\t20"), "{set}");
-        assert!(planned("[launch]\nversion = 1\n[exec]\nexec = { dir = \"/usr/bin\", programs = [\"true\"] }\n[limits]\nexec-processes = 0\n", &exec).is_err());
-        assert!(planned("[launch]\nversion = 1\n[limits]\nexec-processes = 20\n", &[]).is_err(), "only beside an Exec");
     }
 
     #[test]

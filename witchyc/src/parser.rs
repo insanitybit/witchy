@@ -1221,7 +1221,7 @@ impl Parser {
         Ok(declaration)
     }
     fn declaration_after(&mut self, public: bool) -> Result<Declaration, Diagnostic> {
-        if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "pure" | "nopanic" | "gen" | "type" | "sealed" | "trait" | "capability" | "grantable" | "predicate")) {
+        if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "pure" | "nopanic" | "gen" | "type" | "sealed" | "trait" | "capability" | "grantable" | "predicate" | "trusted")) {
             return Err(self.error("`pub` goes before `fn`, `type`, `trait` or `capability`"));
         }
         // `grantable capability UiRoot:`: policy data `main` may take, granted by the run.
@@ -1309,6 +1309,28 @@ impl Parser {
             self.extra.push(record);
             self.extra.extend(methods);
             return Ok(Declaration::Function(constructor));
+        }
+        // `trusted extern fn f(a: U64, b: &[U8]) -> U64`, with no body: a C function its
+        // package's `c/` directory defines (docs/c-bindings.md). `trusted` marks where the
+        // compiler's checks stop. Its body passes its parameters to the symbol of its name.
+        if matches!(&self.token().kind, Kind::Name(n) if n == "trusted")
+            && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "extern")
+        {
+            self.take();
+            self.take();
+            if !self.keyword("fn") { return Err(self.error("`trusted extern` goes before `fn`")); }
+            let at = self.token().span.clone();
+            let mut function = self.function()?;
+            if !function.required || !function.generics.is_empty() || function.suspends {
+                return Err(Diagnostic::new("W0100", at, "a `trusted extern fn` has no body, no type parameters and does not pause: its C code is in its package's `c/` directory"));
+            }
+            let span = function.span.clone();
+            let expr = |kind| Expr { kind, span: span.clone() };
+            let callee = expr(Expression::Field(Box::new(expr(Expression::Name("memory".into()))), format!("extern {}", function.name)));
+            let args = function.parameters.iter().map(|(name, _)| expr(Expression::Name(name.clone()))).collect();
+            function.body = vec![Statement::Return(Some(expr(Expression::Call(Box::new(callee), args))), span.clone())];
+            function.required = false;
+            return Ok(Declaration::Function(function));
         }
         // `pub sealed fn`: offered to the files of its own package only (the standard library's
         // own interface between its files: docs/wasm-modules.md).

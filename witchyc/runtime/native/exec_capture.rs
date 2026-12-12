@@ -1,29 +1,23 @@
 //! Bounded I/O and process lifetime for an Exec child.
 use super::exec_pending::Buffer;
-#[cfg(target_os = "macos")]
-use super::exec_supervision::{stop_live, stop_session};
 pub(super) use super::sys::SignalInfo;
 use super::sys::{self, PollFd};
 use core::ffi::c_int;
 
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
-    #[cfg(target_os = "macos")]
     safe fn kill(pid: c_int, signal: c_int) -> c_int;
 }
 
-#[cfg(target_os = "linux")]
+/// Stop the program and its process group: it started in a session of its own.
 fn stop_live(child: c_int) {
-    if !super::exec_linux_children::sweep_descendants(child) {
-        unsafe extern "C" {
-            safe fn _exit(code: c_int) -> !;
-        }
-        _exit(3)
-    }
+    kill(-child, 9);
+    kill(child, 9);
 }
-#[cfg(target_os = "linux")]
+
+/// Stop what is left in the program's group once it has exited.
 fn stop_session(child: c_int) {
-    stop_live(child);
+    kill(-child, 9);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -89,8 +83,6 @@ pub(super) fn collect(
             if sys::waitid(1, child as u32, &mut seen, 4 | 1 | WNOWAIT) == 0 && seen.pid == child {
                 exited = true;
                 stop_session(child);
-                #[cfg(target_os = "macos")]
-                kill(-child, 9);
                 reap(child, &mut wait_status);
                 after_exit = now().saturating_add(200);
                 if *stdin >= 0 {
@@ -113,8 +105,9 @@ pub(super) fn collect(
             break;
         }
         let mut ready = [
+            // The in-process channel has no descriptor: the program is never gone.
             PollFd {
-                fd: channel,
+                fd: if channel == super::io_state::GUEST { -1 } else { channel },
                 events: 1,
                 returned: 0,
             },
@@ -136,7 +129,7 @@ pub(super) fn collect(
         ];
         let limit = if exited { after_exit } else { deadline };
         let wait = if ended[0] && ended[1] && exited {
-            // Check the broker channel once without waiting after reaping a fully drained child.
+            // Check once without waiting after reaping a fully drained child.
             0
         } else if ended[0] && ended[1] {
             2

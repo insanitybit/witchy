@@ -20,6 +20,9 @@ pub(super) enum Runtime {
     CopySlice,
     Net,
     ReadInput,
+    ReadInputBulk,
+    ReadSmall,
+    DirectoryPath,
     ClockNow,
     ClockTimer,
     ClockTimerEnd,
@@ -35,6 +38,7 @@ pub(super) enum Runtime {
     #[cfg(witchy_native_aws_lc)]
     P384Agree,
     ArgsCount,
+    SeekFile,
     ArgsSelect,
     ArgsByte,
     EnvNameByte,
@@ -77,8 +81,6 @@ pub(super) enum Runtime {
     FileByte,
     FileSnapshotRemaining,
     LocalExchange,
-    #[cfg(witchy_native_sqlite)]
-    SqliteRun,
     FileRead,
     WriteFile,
     Directory,
@@ -91,9 +93,26 @@ pub(super) enum Runtime {
     TaskActive,
     TaskPause,
     TaskFinish,
+    ThreadSpawn,
+    ThreadJoin,
+    RuntimeEnter,
+    RuntimeLeave,
 }
 
 impl Runtime {
+    /// Whether a call takes the runtime lock (runtime/native/threads.rs). Not those that
+    /// run the program's own code (a task's step and pause), wait for a thread, or touch
+    /// only memory the caller owns and atomic counters.
+    fn locked(self) -> bool {
+        !matches!(
+            self,
+            Self::TaskStep | Self::TaskPause | Self::ThreadSpawn | Self::ThreadJoin
+                | Self::RuntimeEnter | Self::RuntimeLeave | Self::AllocateArray
+                | Self::AllocateBytes | Self::ReleaseBytes | Self::FillArray
+                | Self::FreshPosition | Self::CopySlice | Self::ClockNow
+        )
+    }
+
     fn signature(self) -> (&'static str, usize, bool, bool) {
         let base = |name, count, returns| (name, count, returns, false);
         let platform_crypto = |name, count, returns| (name, count, returns, cfg!(witchy_native_aws_lc));
@@ -107,6 +126,10 @@ impl Runtime {
             Self::TaskActive => base("witchy_task_active", 0, true),
             Self::TaskPause => base("witchy_task_pause", 1, true),
             Self::TaskFinish => base("witchy_task_finish", 1, false),
+            Self::ThreadSpawn => base("witchy_thread_spawn", 5, true),
+            Self::ThreadJoin => base("witchy_thread_join", 3, false),
+            Self::RuntimeEnter => base("witchy_runtime_enter", 0, false),
+            Self::RuntimeLeave => base("witchy_runtime_leave", 0, false),
             Self::CheckedAllocateArray => base("witchy_checked_allocate_array", 4, true),
             Self::CheckedArrayRange => base("witchy_checked_array_range", 4, true),
             Self::CheckedReleaseArray => base("witchy_checked_release_array", 3, false),
@@ -151,8 +174,6 @@ impl Runtime {
             Self::FileByte => base("witchy_file_byte", 1, true),
             Self::FileSnapshotRemaining => base("witchy_file_snapshot_remaining", 1, true),
             Self::LocalExchange => base("witchy_local_service_exchange", 5, true),
-            #[cfg(witchy_native_sqlite)]
-            Self::SqliteRun => base("witchy_sqlite_run", 9, true),
             Self::Directory => base("witchy_directory", 3, true),
             Self::Exec => base("witchy_exec", 3, true),
             Self::WriteFile => base("witchy_write_file", 4, true),
@@ -163,6 +184,7 @@ impl Runtime {
             Self::EnvNameByte => base("witchy_env_name_byte", 2, false),
             Self::EnvLookup => base("witchy_env_lookup", 1, true),
             Self::EnvValueByte => base("witchy_env_value_byte", 2, true),
+            Self::SeekFile => base("witchy_file_seek", 2, true),
             Self::ArgsCount => base("witchy_args_count", 1, true),
             Self::ArgsSelect => base("witchy_args_select", 2, true),
             Self::ArgsByte => base("witchy_args_byte", 2, true),
@@ -181,6 +203,9 @@ impl Runtime {
             Self::ClockTimer => base("witchy_clock_timer", 2, true),
             Self::ClockTimerEnd => base("witchy_clock_timer_end", 2, false),
             Self::ReadInput => base("witchy_read", 2, true),
+            Self::ReadSmall => base("witchy_directory_read_small", 3, true),
+            Self::DirectoryPath => base("witchy_directory_path", 3, false),
+            Self::ReadInputBulk => base("witchy_read_input_bulk", 3, true),
             Self::Net => base("witchy_native_net", 4, true),
             Self::CopySlice => base("witchy_copy_slice", 3, false),
         }
@@ -209,8 +234,72 @@ impl Body<'_, '_> {
             .map_err(error)?;
         let reference = self.module.declare_func_in_func(id, self.fb.func);
         self.reads.clear();
+        let locked = function.locked();
+        if locked {
+            self.runtime(Runtime::RuntimeEnter, &[])?;
+        }
         let call = self.fb.ins().call(reference, arguments);
-        Ok(self.fb.inst_results(call).first().copied())
+        let result = self.fb.inst_results(call).first().copied();
+        if locked {
+            self.runtime(Runtime::RuntimeLeave, &[])?;
+        }
+        Ok(result)
+    }
+
+    /// Call a package's C function (`trusted extern fn`, docs/c-bindings.md): a slice passes as
+    /// its address and length, a `&Dir` as its handle, a scalar as itself, each a 64-bit word.
+    /// The result is narrowed to its type: C leaves the high bits of a narrow result unset.
+    pub(super) fn foreign(&mut self, ty: Ty, symbol: &str, args: &[Expr]) -> Result<Vec<Value>> {
+        use crate::compiler::logical_body::Pointee;
+        use cranelift_codegen::ir::condcodes::IntCC;
+        let mut words = Vec::new();
+        for arg in args {
+            match arg.ty {
+                Ty::Borrow { pointee: Pointee::Slice(_), .. } => {
+                    let (address, length) = self.slice(arg)?;
+                    words.extend([address, length]);
+                }
+                Ty::Borrow { pointee: Pointee::Host(_), .. } => {
+                    let handle = self.handle(arg)?;
+                    words.push(handle);
+                }
+                _ => {
+                    let word = self.one(arg)?;
+                    words.push(word);
+                }
+            }
+        }
+        let mut signature = self.module.make_signature();
+        signature.params.resize(words.len(), AbiParam::new(I64));
+        if ty != Ty::Unit {
+            signature.returns.push(AbiParam::new(I64));
+        }
+        let id = self
+            .module
+            .declare_function(symbol, Linkage::Import, &signature)
+            .map_err(error)?;
+        let reference = self.module.declare_func_in_func(id, self.fb.func);
+        self.reads.clear();
+        self.foreign = true;
+        let call = self.fb.ins().call(reference, &words);
+        let Some(&result) = self.fb.inst_results(call).first() else {
+            return Ok(vec![]);
+        };
+        let mask = match ty {
+            Ty::Unsigned(crate::compiler::scalar::Scalar::U8) => Some(0xff),
+            Ty::Unsigned(crate::compiler::scalar::Scalar::U16) => Some(0xffff),
+            Ty::Unsigned(crate::compiler::scalar::Scalar::U32 | crate::compiler::scalar::Scalar::Size32) => Some(0xffff_ffff),
+            _ => None,
+        };
+        let value = if ty == Ty::Bool {
+            let set = self.fb.ins().icmp_imm_u(IntCC::NotEqual, result, 0);
+            self.fb.ins().uextend(I64, set)
+        } else if let Some(mask) = mask {
+            self.fb.ins().band_imm_u(result, mask)
+        } else {
+            result
+        };
+        Ok(vec![value])
     }
 
     pub(super) fn runtime_value(&mut self, function: Runtime, arguments: &[Value]) -> Result<Value> {

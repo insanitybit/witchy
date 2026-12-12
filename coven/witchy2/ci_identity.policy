@@ -9,7 +9,7 @@ tuf/base64url.wy: Allocator ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-rand.wy: nothing ; no unchecked ; digest sha384:f84c52788d927289d3b5dbc393fac643cb7c16c14b58ee62330335310b9459996d7bfa0338268bfd27cbbfe6f8ec38b5
 <standard>/wasm-secret.wy: Secret<Seal> ; no unchecked ; digest sha384:49bcaf070d27576be0cb6be8a52804b5b0fa963cf9643e7547bca386c858c9132f99f68f77ed764818cb36fdc2584cff
-<standard>/wasm-console.wy: Allocator, Console<Read>, Console<Write> ; no unchecked ; digest sha384:0db45cc4c30422aa1b0a5b26974fc596e7318cab7cdeff20ddb5d5ba9947239f54a3aeb31cb084c7f712405372baf329
+<standard>/wasm-console.wy: Allocator, Console<Read>, Console<Write> ; no unchecked ; digest sha384:7418dc835d36ec74f4477eeb427e2225b96c91a182fe810d63fe4f45e824d001918a3b8daa8ea7aa88c452c90b40b6d3
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:1551fbf2a8798f92e48dbe1f65ea2ef11d78edf24658f1e200b7f244a21f019080b0bfe8b906d22e0413ca6fea883152
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548

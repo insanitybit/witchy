@@ -1,0 +1,187 @@
+// SQLite, linked into the program: the vendored amalgamation in c/sqlite3.c and
+// the shim in c/shim.c (docs/c-bindings.md). The runtime knows nothing of it.
+//
+// A database lives in a directory the program was given (`Dir`): SQLite opens
+// the database and its journal, WAL and shared-memory files there and nowhere
+// else. Handles are checked by the shim, so a closed one is refused, not used.
+// Errors are SQLite's result codes (https://sqlite.org/rescode.html), or 1001
+// for a refused handle, 1002 for a name that is not one file name, and 1003 for
+// a directory the program does not hold.
+
+trusted extern fn witchy_sqlite3_error() -> U64
+trusted extern fn witchy_sqlite3_open(dir: &Dir<Write>, name: &[U8]) -> U64
+trusted extern fn witchy_sqlite3_open_existing(dir: &Dir<Write>, name: &[U8]) -> U64
+trusted extern fn witchy_sqlite3_open_read(dir: &Dir<Read>, name: &[U8]) -> U64
+trusted extern fn witchy_sqlite3_close(database: U64) -> U64
+trusted extern fn witchy_sqlite3_execute(database: U64, sql: &[U8]) -> U64
+trusted extern fn witchy_sqlite3_changes(database: U64) -> U64
+trusted extern fn witchy_sqlite3_last_insert_rowid(database: U64) -> I64
+trusted extern fn witchy_sqlite3_message(database: U64, out: &mut [U8]) -> U64
+trusted extern fn witchy_sqlite3_prepare(database: U64, sql: &[U8]) -> U64
+trusted extern fn witchy_sqlite3_finalize(statement: U64) -> U64
+trusted extern fn witchy_sqlite3_step(statement: U64) -> U64
+trusted extern fn witchy_sqlite3_reset(statement: U64) -> U64
+trusted extern fn witchy_sqlite3_bind_i64(statement: U64, index: U64, value: I64) -> U64
+trusted extern fn witchy_sqlite3_bind_null(statement: U64, index: U64) -> U64
+trusted extern fn witchy_sqlite3_bind_text(statement: U64, index: U64, text: &[U8]) -> U64
+trusted extern fn witchy_sqlite3_bind_blob(statement: U64, index: U64, bytes: &[U8]) -> U64
+trusted extern fn witchy_sqlite3_column_count(statement: U64) -> U64
+trusted extern fn witchy_sqlite3_column_type(statement: U64, column: U64) -> U64
+trusted extern fn witchy_sqlite3_column_i64(statement: U64, column: U64) -> I64
+trusted extern fn witchy_sqlite3_column_bytes(statement: U64, column: U64, out: &mut [U8]) -> U64
+trusted extern fn witchy_sqlite3_parameter_count(statement: U64) -> U64
+trusted extern fn witchy_sqlite3_parameter_name(statement: U64, index: U64, out: &mut [U8]) -> U64
+trusted extern fn witchy_sqlite3_busy_timeout(database: U64, milliseconds: U64) -> U64
+trusted extern fn witchy_sqlite3_autocommit(database: U64) -> U64
+trusted extern fn witchy_sqlite3_read_only(statement: U64) -> U64
+
+// SQLITE_OK, SQLITE_ROW and SQLITE_DONE.
+fn done(code: U64) -> Result<(), U64>:
+    if code == 0:
+        return Ok(())
+    return Err(code)
+
+// An open database.
+pub sealed type Database:
+    handle: U64
+
+// A prepared statement of a database. Parameters count from 1 (`?1`), columns from 0.
+pub sealed type Statement:
+    handle: U64
+
+// What a step of a statement found.
+pub type Step:
+    Row
+    Done
+
+// A column's type: 1 integer, 2 float, 3 text, 4 blob, 5 null.
+pub fn column_null() -> U64:
+    return 5
+
+impl Database:
+    // Open the database `name`, one file name, in `dir`, creating it if it is missing.
+    pub fn open(dir: &Dir<Write>, name: &[U8]) -> Result<Database, U64>:
+        let handle = witchy_sqlite3_open(dir, name)
+        if handle == 0:
+            return Err(witchy_sqlite3_error())
+        return Ok(Database(handle))
+
+    // Open the database `name` in `dir` to read and write; it must exist (SQLITE_CANTOPEN, 14).
+    pub fn open_existing(dir: &Dir<Write>, name: &[U8]) -> Result<Database, U64>:
+        let handle = witchy_sqlite3_open_existing(dir, name)
+        if handle == 0:
+            return Err(witchy_sqlite3_error())
+        return Ok(Database(handle))
+
+    // Open the database `name` in `dir` to read only.
+    pub fn open_read(dir: &Dir<Read>, name: &[U8]) -> Result<Database, U64>:
+        let handle = witchy_sqlite3_open_read(dir, name)
+        if handle == 0:
+            return Err(witchy_sqlite3_error())
+        return Ok(Database(handle))
+
+    // Close the database, finalizing its statements.
+    pub fn close(self: Database) -> Result<(), U64>:
+        let Database(handle) = self
+        return done(witchy_sqlite3_close(handle))
+
+    // Run SQL that gives no rows: one statement or several.
+    pub fn execute(self: &Database, sql: &[U8]) -> Result<(), U64>:
+        return done(witchy_sqlite3_execute(self.handle, sql))
+
+    // Wait up to `milliseconds` for another connection's lock before failing with SQLITE_BUSY (5).
+    pub fn busy_timeout(self: &Database, milliseconds: U64) -> Result<(), U64>:
+        return done(witchy_sqlite3_busy_timeout(self.handle, milliseconds))
+
+    // Whether a transaction is open.
+    pub fn in_transaction(self: &Database) -> Bool:
+        return witchy_sqlite3_autocommit(self.handle) == 0
+
+    // Start a transaction that takes the write lock at once.
+    pub fn begin(self: &Database) -> Result<(), U64>:
+        return done(witchy_sqlite3_execute(self.handle, "BEGIN IMMEDIATE".as_bytes()))
+
+    // Start a transaction that takes no lock until its first read, and never waits on a writer
+    // in WAL mode.
+    pub fn begin_read(self: &Database) -> Result<(), U64>:
+        return done(witchy_sqlite3_execute(self.handle, "BEGIN DEFERRED".as_bytes()))
+
+    pub fn commit(self: &Database) -> Result<(), U64>:
+        return done(witchy_sqlite3_execute(self.handle, "COMMIT".as_bytes()))
+
+    pub fn rollback(self: &Database) -> Result<(), U64>:
+        return done(witchy_sqlite3_execute(self.handle, "ROLLBACK".as_bytes()))
+
+    // Rows the last INSERT, UPDATE or DELETE changed.
+    pub fn changes(self: &Database) -> U64:
+        return witchy_sqlite3_changes(self.handle)
+
+    pub fn last_insert_rowid(self: &Database) -> I64:
+        return witchy_sqlite3_last_insert_rowid(self.handle)
+
+    // The last error's message, copied into `out` as far as it fits; its full length.
+    pub fn message(self: &Database, out: &mut [U8]) -> U64:
+        return witchy_sqlite3_message(self.handle, out)
+
+    // Prepare one statement.
+    pub fn prepare(self: &Database, sql: &[U8]) -> Result<Statement, U64>:
+        let handle = witchy_sqlite3_prepare(self.handle, sql)
+        if handle == 0:
+            return Err(witchy_sqlite3_error())
+        return Ok(Statement(handle))
+
+impl Statement:
+    pub fn finalize(self: Statement) -> Result<(), U64>:
+        let Statement(handle) = self
+        return done(witchy_sqlite3_finalize(handle))
+
+    // Run to the next row, or to the end.
+    pub fn step(self: &Statement) -> Result<Step, U64>:
+        let code = witchy_sqlite3_step(self.handle)
+        if code == 100:
+            return Ok(Row)
+        if code == 101:
+            return Ok(Done)
+        return Err(code)
+
+    // How many parameters the statement has: the largest index.
+    pub fn parameter_count(self: &Statement) -> U64:
+        return witchy_sqlite3_parameter_count(self.handle)
+
+    // Parameter `index`'s name with its prefix (`:name`), copied into `out` as far as it fits;
+    // its full length, or 0 for a nameless (`?`) parameter.
+    pub fn parameter_name(self: &Statement, index: U64, out: &mut [U8]) -> U64:
+        return witchy_sqlite3_parameter_name(self.handle, index, out)
+
+    // Whether the statement leaves the database unchanged.
+    pub fn read_only(self: &Statement) -> Bool:
+        return witchy_sqlite3_read_only(self.handle) != 0
+
+    // Start again from the first row, with no parameters bound.
+    pub fn reset(self: &Statement) -> Result<(), U64>:
+        return done(witchy_sqlite3_reset(self.handle))
+
+    pub fn bind_i64(self: &Statement, index: U64, value: I64) -> Result<(), U64>:
+        return done(witchy_sqlite3_bind_i64(self.handle, index, value))
+
+    pub fn bind_null(self: &Statement, index: U64) -> Result<(), U64>:
+        return done(witchy_sqlite3_bind_null(self.handle, index))
+
+    pub fn bind_text(self: &Statement, index: U64, text: &[U8]) -> Result<(), U64>:
+        return done(witchy_sqlite3_bind_text(self.handle, index, text))
+
+    pub fn bind_blob(self: &Statement, index: U64, bytes: &[U8]) -> Result<(), U64>:
+        return done(witchy_sqlite3_bind_blob(self.handle, index, bytes))
+
+    pub fn column_count(self: &Statement) -> U64:
+        return witchy_sqlite3_column_count(self.handle)
+
+    pub fn column_type(self: &Statement, column: U64) -> U64:
+        return witchy_sqlite3_column_type(self.handle, column)
+
+    pub fn column_i64(self: &Statement, column: U64) -> I64:
+        return witchy_sqlite3_column_i64(self.handle, column)
+
+    // A text or blob column, copied into `out` as far as it fits; its full length.
+    pub fn column_bytes(self: &Statement, column: U64, out: &mut [U8]) -> U64:
+        return witchy_sqlite3_column_bytes(self.handle, column, out)

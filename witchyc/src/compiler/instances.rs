@@ -174,7 +174,16 @@ impl Builder {
             // The entry call is planned like any call: its instance is the task's first function.
             Value::TaskSpawn{allocator,bytes,entry}=>Value::TaskSpawn{allocator:Box::new(self.expr(*allocator,owner,args)?),bytes:Box::new(self.expr(*bytes,owner,args)?),entry:Box::new(self.expr(*entry,owner,args)?)},
             Value::TaskStatus(v)=>Value::TaskStatus(Box::new(self.expr(*v,owner,args)?)),
-            Value::TaskStep(v,w)=>Value::TaskStep(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*w,owner,args)?)),Value::TaskFinish(v)=>Value::TaskFinish(Box::new(self.expr(*v,owner,args)?)),
+            Value::TaskStep(v,w)=>Value::TaskStep(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*w,owner,args)?)),Value::TaskFinish(v)=>Value::TaskFinish(Box::new(self.expr(*v,owner,args)?)),Value::ThreadSpawn{allocator,entry}=>{
+                let entry=self.expr(*entry,owner,args)?;
+                // What moves to the thread and back, as each instance has it: no references
+                // (the library bounds both `'static`) and no raw pointers.
+                let input=match &entry.kind { Value::Call(call)=>call.args.first().map(|a| a.ty), _=>None };
+                if input.into_iter().chain([entry.ty]).any(|t| self.types.lends(t) || self.types.holds_raw_pointer(t)) {
+                    return Err(error("what a thread takes over and gives back holds no references and no raw pointers: a value shared through a word (an exchange's port, a task group) stays on the thread that made it"));
+                }
+                Value::ThreadSpawn{allocator:Box::new(self.expr(*allocator,owner,args)?),entry:Box::new(entry)}
+            },Value::ThreadJoin(v)=>Value::ThreadJoin(Box::new(self.expr(*v,owner,args)?)),Value::Foreign(symbol,vs)=>Value::Foreign(symbol,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::Pause(v)=>Value::Pause(Box::new(self.expr(*v,owner,args)?)),
             Value::Call(mut call)=>{
                 call.result=self.types.substitute(call.result,owner,args)?;

@@ -19,8 +19,6 @@ pub(super) use link::configure_qualification;
 #[cfg(witchy_native_aws_lc)]
 #[path = "../../../runtime/native/tls_grant.rs"]
 mod tls_grant;
-#[path = "../../../runtime/native/sqlite_grant.rs"]
-mod sqlite_grant;
 #[path = "../../../runtime/native/stderr_grant.rs"]
 mod stderr_grant;
 
@@ -116,7 +114,8 @@ pub(super) struct Manifest<'a> { pub text: &'a str, pub digest: &'a str }
 pub(super) struct NativeObject {
     bytes: Vec<u8>,
     requires_aws_lc: bool,
-    requires_sqlite: bool,
+    /// It calls C code of a package (`trusted extern fn`), linked from the package's `c/`.
+    foreign: bool,
 }
 
 pub(super) fn compile(
@@ -157,7 +156,7 @@ fn compile_checked(
                     // linked only into a compiler built with it (WITCHY_NATIVE_AWS_LC_ROOT).
                     let secrets = cfg!(witchy_native_aws_lc) && matches!(tag, "secret" | "private-seed" | "private-tls-key" | "private-tls-key-id" | "store" | "object");
                     if !secrets && !matches!(tag, "flag" | "output" | "stderr" | "allocator" | "clock" | "rand" | "env" | "args" | "cli-args" | "grant" | "net" | "net-arg"
-                        | "listen" | "listen-loopback-arg" | "listen-loopback-ready-arg" | "dir" | "locked-dir" | "locked-public-dir" | "read-alias" | "locked-link" | "locked-owner-file" | "file" | "input" | "exec" | "exec-env" | "write-file" | "write-file-sync" | "limit" | "limit-arg" | "identity" | "local-service" | "sqlite" | "sqlite-publish" | "end") {
+                        | "listen" | "listen-loopback-arg" | "listen-loopback-ready-arg" | "dir" | "locked-dir" | "locked-public-dir" | "read-alias" | "locked-link" | "locked-owner-file" | "file" | "input" | "exec" | "exec-env" | "write-file" | "write-file-sync" | "limit" | "limit-arg" | "identity" | "local-service" | "end") {
                         return Err(error(format_args!("a launch plan's `{tag}` grant is not implemented for {TARGET} (native secrets need a compiler built with the AWS-LC FIPS module)")));
                     }
                 }
@@ -182,9 +181,6 @@ fn compile_checked(
     let phase = Instant::now();
     let plan = instances::prepare(logical)?;
     let grants = entry_grants(&plan)?;
-    if grants & sqlite_grant::GRANT != 0 && launch.is_none() {
-        return Err(error("native SQLite requires an embedded launch manifest"));
-    }
     if grants & stderr_grant::GRANT != 0 && launch.is_none() {
         return Err(error("Stderr requires an embedded launch manifest"));
     }
@@ -215,7 +211,7 @@ fn compile_checked(
 
 // Internal ARM64 calls can return a pair directly. Larger flattened results
 // keep the caller-owned result area to limit live registers across call sites.
-const DIRECT_RESULT_WORDS: u32 = 2;
+pub(super) const DIRECT_RESULT_WORDS: u32 = 2;
 
 /// Checked mode (`WITCHY_NATIVE_CHECKED=1` when compiling): the executable keeps every test a
 /// proof lets the default one leave out, so the two can be run against each other
@@ -267,8 +263,6 @@ fn host_grant(host: super::host::Host) -> Option<u64> {
         Host::Listener => 512,
         Host::LocalService => 1 << 20,
         Host::Stderr => stderr_grant::GRANT,
-        #[cfg(witchy_native_sqlite)]
-        Host::Sqlite => sqlite_grant::GRANT,
         Host::Dir(Right::Read) => 1024,
         Host::Dir(Right::Write) => 4096,
         Host::Dir(Right::All) => 8192,
@@ -337,6 +331,7 @@ fn object(
     times: &mut Times,
 ) -> Result<NativeObject> {
     let mut requires_aws_lc = !secrets.is_empty() || launch.is_some_and(|plan| plan.requires_aws_lc);
+    let mut foreign = false;
     #[cfg(witchy_native_aws_lc)]
     {
         let provider_grants = SIGNER_OR_SECRET_GRANT | SECRET_STORE_GRANT | tls_grant::TLS_SIGNER | RAND_GRANT;
@@ -399,7 +394,7 @@ fn object(
     }
 
     let mut print = module.make_signature();
-    print.params.resize(3, AbiParam::new(I64));
+    print.params.resize(4, AbiParam::new(I64));
     let print = module
         .declare_function("witchy_print", Linkage::Import, &print)
         .map_err(error)?;
@@ -524,6 +519,7 @@ fn object(
         optimizer.finish_pairs(i, pairs)?;
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
+        foreign |= lowered.foreign;
         let frame = lowered.frame_bytes;
         let calls = optimizer.prepare_calls(&candidates, &mut context.func);
         if i != plan.main as usize {
@@ -560,6 +556,14 @@ fn object(
         times.functions += 1;
     }
     let phase = Instant::now();
+    {
+        let flag = module
+            .declare_data("witchy_foreign_code", Linkage::Export, false, false)
+            .map_err(error)?;
+        let mut data = DataDescription::new();
+        data.define(Box::new([u8::from(foreign)]));
+        module.define_data(flag, &data).map_err(error)?;
+    }
     #[cfg(witchy_native_aws_lc)]
     {
         use crypto_flags::{HMAC_SHA384, ML_DSA_VERIFY, PUBLIC_VERIFY, TLS_AEAD};
@@ -581,7 +585,7 @@ fn object(
     }
     let bytes = module.finish().emit().map_err(error)?;
     times.object_ns = phase.elapsed().as_nanos();
-    Ok(NativeObject { bytes, requires_aws_lc, requires_sqlite: grants & sqlite_grant::GRANT != 0 })
+    Ok(NativeObject { bytes, requires_aws_lc, foreign })
 }
 
 #[cfg(test)]

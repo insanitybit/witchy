@@ -18,16 +18,3 @@ args = { count = 1, max-bytes = 4096 }
 
 [input]
 input = { stdin = true }
-
-[limits]
-deadline-ms = 13000
-exec-deadline-ms = 11000
-exec-request-bytes = 2888896
-exec-bytes = 256
-exec-processes = 1
-heap-bytes = 12582912
-input-bytes = 775168
-output-bytes = 256
-fs-bytes = 7390000
-fs-entries = 1
-write-file-bytes = 2113728

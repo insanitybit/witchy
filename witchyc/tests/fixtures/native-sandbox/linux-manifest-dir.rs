@@ -10,6 +10,9 @@ static witchy_launch_plan: [u8; PLAN.len()] = *PLAN;
 // An empty secret-slot table, as emitted for guests without fixed secrets.
 #[unsafe(no_mangle)]
 static witchy_secret_slots: u8 = 0;
+// The compiler marks a program that links package C code; this one links none.
+#[unsafe(no_mangle)]
+static witchy_foreign_code: u8 = 0;
 
 unsafe extern "C" {
     fn witchy_directory(op: u64, handle: u64, value: u64) -> u64;

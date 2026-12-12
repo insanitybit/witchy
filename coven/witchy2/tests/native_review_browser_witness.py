@@ -36,7 +36,7 @@ def exercise(coven, workers, framer, root):
         return result.stdout
 
     def transaction(worker, data):
-        return success(call(workers / worker, "--database", database, data=data))
+        return success(call(workers / worker, "--store", stage, data=data))
 
     def frame(operation, document):
         packet = bytes([operation]) + canonical(document)

@@ -18,9 +18,11 @@ t/build-coven-sqlite-workers /path/to/witchyc /path/to/new-workers staging-schem
 
 The build checks each source against its reviewed capability policy and writes
 the executable and its embedded grant manifest into the new private directory.
-Each role fixes its table permissions and its input, output, heap and time
-limits. The launcher supplies the database with `--database` and, for CI
-roles, supplies the sealed nonce key using `--nonce-key-fd`. Use a pipe for
+Each worker runs SQLite itself, through the `@sqlite3` package
+(`witchyc/packages/sqlite3`) and `sqlite_transaction.wy`. Its one grant is the
+staging directory, `--store DIR`, where it opens `coven-staging.sqlite3`; the
+runtime has no SQLite grant. CI roles also take the sealed nonce key with
+`--nonce-key-fd`. Use a pipe for
 worker request input. These worker binaries can be exercised directly during
 the native runtime qualification.
 

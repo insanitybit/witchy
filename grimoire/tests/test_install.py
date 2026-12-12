@@ -123,7 +123,7 @@ class Install(unittest.TestCase):
             self.assertTrue({"coven_http.py", "witchy_compiler.py", "witchy_release.py"} <= names["coven"], names)
             if (coven.parent / "staging_schema.packages").is_file():
                 installed = self.root / "prefix" / "libexec" / "coven"
-                for name in ("staging_schema.packages", "vendor/sqlite/sqlite.wy", "review/snapshot.wy",
+                for name in ("staging_schema.packages", "review/snapshot.wy",
                              "response_fields.wy", "https_reply.wy",
                              "legacy_http_reply.wy", "legacy_http_reply.policy",
                              "mirror/identity.wy", "mirror/paths.wy", "mirror/routes.wy",

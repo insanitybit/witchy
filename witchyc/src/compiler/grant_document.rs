@@ -178,7 +178,7 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
     let mut review = Vec::new();
     let mut used: BTreeMap<(&str, &str), bool> = BTreeMap::new();
     for (section, entries) in document {
-        if !matches!(section.as_str(), "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "sqlite" | "local_service" | "launch" | "flags" | "limits") {
+        if !matches!(section.as_str(), "dirs" | "files" | "net" | "listen" | "env" | "exec" | "secrets" | "clock" | "rand" | "input" | "args" | "user_caps" | "paths" | "local_service" | "launch" | "flags" | "limits") {
             errors.push(format!("[{section}] is not a grant section"));
         }
         for key in entries.keys() { used.insert((section.as_str(), key.as_str()), false); }
@@ -233,7 +233,6 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
         let section = if parameter.grantable { "user_caps" } else { match ty {
             "Dir" | "Dir<Read>" | "Dir<Write>" => "dirs", "File<Read>" | "File<Write>" => "files", "Net" => "net", "Listener" => "listen",
             "Env" => "env", "Exec" => "exec", "SecretStore" | "Secret<Seal>" | "Secret<Reveal>" | "Signer" | "TlsSigner" | "Mldsa87Signer" => "secrets", "Clock" => "clock", "Rand" => "rand", "Console<Read>" => "input", "Args" => "args",
-            "Sqlite" => "sqlite",
             "LocalService" => "local_service",
             other => { errors.push(format!("{name}: {other} cannot be granted by a document")); continue; }
         } };
@@ -283,21 +282,6 @@ pub(super) fn check(document: &Document, parameters: &[Parameter], base: &std::p
                 let endpoints: Vec<String> = items.iter().map(|i| if let Value::Text(t) = i { t.clone() } else { unreachable!() }).collect();
                 flags.push(format!("--net={}", endpoints.join(",")));
                 review.push(format!("{name}: Net, dialing only {}", endpoints.join(", ")));
-            }
-            ("sqlite", Value::Table(table)) => {
-                let Some(Value::Text(file)) = table.get("file") else { wrong("SQLite needs a database file"); continue };
-                let Some(rights) = sqlite_rights(table.iter()) else { wrong("SQLite needs read, insert, or delete lists of table names, or a separate create list"); continue };
-                if let Some(reply) = table.get("reply_bytes") {
-                    let Value::Number(bytes) = reply else { wrong("SQLite reply_bytes must be an integer"); continue };
-                    if !(1..=2_097_152).contains(bytes) { wrong("SQLite reply_bytes must be between 1 and 2097152"); continue; }
-                    flags.push(format!("--sqlite-reply-bytes={bytes}"));
-                    review.push(format!("{name}: SQLite reply at most {bytes} bytes"));
-                }
-                flags.push(format!("--sqlite={}", path(file)));
-                for (right, names) in &rights {
-                    flags.push(format!("--sqlite-{right}={names}"));
-                }
-                review.push(format!("{name}: Sqlite, one transaction on {} with {rights:?}", path(file)));
             }
             // One exchange for each connection the program accepts.
             ("local_service", Value::Text(endpoint)) => {
@@ -543,28 +527,6 @@ fn listener(address: &str) -> Option<(String, String)> {
     }
     if host.is_empty() || host.contains([':', '[', ']', ',']) { return None; }
     Some((address.to_owned(), address.to_owned()))
-}
-
-fn sqlite_rights<'a>(entries: impl Iterator<Item = (&'a String, &'a Value)>) -> Option<Vec<(&'a str, String)>> {
-    let mut rights = Vec::new();
-    for (right, value) in entries {
-        if matches!(right.as_str(), "file" | "reply_bytes") { continue; }
-        if !matches!(right.as_str(), "read" | "insert" | "delete" | "create") { return None; }
-        let Value::List(names) = value else { return None };
-        let names: Option<Vec<&str>> = names.iter().map(|item| {
-            let Value::Text(name) = item else { return None };
-            let plain = name.len() <= 64
-                && (!name.starts_with("sqlite_") || (right == "read" && name == "sqlite_master"))
-                && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-            plain.then_some(name.as_str())
-        }).collect();
-        let names = names?;
-        if names.is_empty() || names.len() > 16 || names.iter().collect::<std::collections::BTreeSet<_>>().len() != names.len() { return None; }
-        rights.push((right.as_str(), names.join(",")));
-    }
-    if rights.len() > 1 && rights.iter().any(|(right, _)| *right == "create") { return None; }
-    (!rights.is_empty()).then_some(rights)
 }
 
 fn plain_role(role: &str) -> bool { !role.is_empty() && role.len() <= 32 && role.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') }

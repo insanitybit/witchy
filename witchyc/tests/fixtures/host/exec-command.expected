@@ -7,8 +7,12 @@ warned 0
 read [] args 
 warned 0
 3
-wider than granted
-wider than granted
+read [] args 
+warned 0
+3
+read [] args 
+warned 0
+3
 invalid
 too large
 timed out

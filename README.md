@@ -71,7 +71,7 @@ still run in isolation. Grimoire uses the checker for its compiler subprocesses.
 For direct native compiler builds on macOS arm64, Linux arm64, and Linux
 x86-64, run `t/bootstrap --native`. It uses the Rust, Cargo, and MBX versions
 pinned in `mise.toml` from your PATH, or provisions them with mise.
-It builds the scoped SQLite runtime and `witchyc` and prints the pinned Lean
+It builds `witchyc` and prints the pinned Lean
 SDK's `bin` directory. Set `WITCHY_WASM_LEAN_ROOT` to that directory's parent
 for standalone proof checking and [native Grimoire installation](grimoire/native/README.md).
 The Grimoire installer records the SDK path for subsequent shells.
@@ -94,7 +94,5 @@ PATH="$PWD/grimoire:$PWD/witchyc/target/release:$PATH" \
 ```
 
 See [compiler development](witchyc/docs/development.md) for the proof checker setup and compiler test commands, and [Coven's test setup](coven/witchy2/README.md) for the crypto provider and resident host used by the timed suite.
-
-Coven's SQLite workers declare `@sqlite` in their adjacent `.packages` files. The checkout's `coven/witchy2/vendor/sqlite` points to the canonical package under `witchyc/packages/`. The installer copies the package source into the same relative location beside the installed guests.
 
 Coven's approval and release workers use the capability-free [WebAuthn verification package](witchyc/packages/webauthn/README.md) through pinned `@webauthn` imports. Coven owns enrollment, challenge and origin checks, and the SQLite counter transaction.

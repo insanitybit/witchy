@@ -21,6 +21,3 @@ issuer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "key" }
 
 [local_service]
 transactions = "fd:9"
-
-[limits]
-heap-bytes = 3000000

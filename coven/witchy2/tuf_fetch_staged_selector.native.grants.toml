@@ -2,8 +2,6 @@
 version = 1
 
 [flags]
-cache-budget = { type = "byte-limit" }
-receipt-budget = { type = "byte-limit" }
 
 [dirs]
 cache = { root = { from = "cwd" }, rights = ["Read"], policy = "data-only" }
@@ -13,10 +11,3 @@ input = { stdin = true }
 
 [clock]
 clock = true
-
-[limits]
-deadline-ms = 20000
-heap-bytes = 50331648
-input-bytes = 775170
-fs-bytes = { from = "arg", name = "cache-budget", max = 1099511627776 }
-output-bytes = { from = "arg", name = "receipt-budget", max = 885760 }

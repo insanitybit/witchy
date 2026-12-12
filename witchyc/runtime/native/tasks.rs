@@ -1,5 +1,6 @@
-//! Cooperative tasks on guarded stacks. Only the launching thread may
-//! access these globals. No Rust reference spans a context switch.
+//! Cooperative tasks on guarded stacks. The task table is used under the
+//! runtime lock; each thread has its own running task. No Rust reference
+//! spans a context switch.
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
@@ -86,7 +87,48 @@ unsafe extern "C" {
 }
 
 static mut TASKS: [*mut Task; SLOTS] = [ptr::null_mut(); SLOTS];
+/// The running task until a second thread starts; after that, each thread's
+/// own, under `KEY`.
 static mut CURRENT: *mut Task = ptr::null_mut();
+#[cfg(target_os = "macos")]
+type Key = usize;
+#[cfg(target_os = "linux")]
+type Key = u32;
+static mut KEY: Key = 0;
+
+unsafe extern "C" {
+    fn pthread_key_create(key: *mut Key, destructor: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int;
+    fn pthread_getspecific(key: Key) -> *mut c_void;
+    fn pthread_setspecific(key: Key, value: *const c_void) -> c_int;
+}
+
+/// Called once, before the first thread starts: the launching thread's
+/// running task moves to its own thread's place.
+pub(super) fn before_threads() {
+    unsafe {
+        if pthread_key_create(&raw mut KEY, None) != 0 || pthread_setspecific(KEY, CURRENT.cast()) != 0 {
+            trap();
+        }
+    }
+}
+
+fn current() -> *mut Task {
+    if super::threads::threaded() {
+        unsafe { pthread_getspecific(KEY).cast() }
+    } else {
+        unsafe { CURRENT }
+    }
+}
+
+fn set_current(task: *mut Task) {
+    if super::threads::threaded() {
+        if unsafe { pthread_setspecific(KEY, task.cast()) } != 0 {
+            trap();
+        }
+    } else {
+        unsafe { CURRENT = task };
+    }
+}
 static NEXT: Global<u64> = Global::new(SLOTS as u64);
 
 fn trap() -> ! {
@@ -208,7 +250,7 @@ unsafe extern "C" fn witchy_task_spawn(
 unsafe fn yield_task(task: *mut Task, status: Status) {
     unsafe {
         (*task).status = status;
-        CURRENT = (*task).parent;
+        set_current((*task).parent);
         witchy_task_switch(&raw mut (*task).task, &raw mut (*task).caller);
     }
 }
@@ -224,7 +266,7 @@ unsafe extern "C" fn witchy_task_enter(task: *mut Task) -> ! {
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_task_pause(token: u64) -> u64 {
-    let task = unsafe { CURRENT };
+    let task = current();
     if task.is_null() {
         trap();
     }
@@ -237,15 +279,17 @@ extern "C" fn witchy_task_pause(token: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_task_step(handle: u64, word: u64) -> u64 {
-    let task = lookup(handle);
+    // A step runs the task's code, which calls into the runtime itself, so
+    // the step holds the lock only to find the task.
+    let task = super::threads::locked(|| lookup(handle));
     unsafe {
         if !matches!((*task).status, Status::New | Status::Paused) {
             trap();
         }
-        (*task).parent = CURRENT;
+        (*task).parent = current();
         (*task).word = word;
         (*task).status = Status::Running;
-        CURRENT = task;
+        set_current(task);
         witchy_task_switch(&raw mut (*task).caller, &raw mut (*task).task);
         (*task).word
     }
@@ -258,7 +302,7 @@ extern "C" fn witchy_task_status(handle: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_task_word() -> u64 {
-    let task = unsafe { CURRENT };
+    let task = current();
     if task.is_null() {
         0
     } else {
@@ -268,7 +312,7 @@ extern "C" fn witchy_task_word() -> u64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_task_active() -> u64 {
-    u64::from(!unsafe { CURRENT }.is_null())
+    u64::from(!current().is_null())
 }
 
 #[unsafe(no_mangle)]

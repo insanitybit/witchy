@@ -106,6 +106,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-scheduler.wy", include_str!("../../library/wasm-scheduler.wy")),
     ("wasm-task-group.wy", include_str!("../../library/wasm-task-group.wy")),
     ("wasm-shared.wy", include_str!("../../library/wasm-shared.wy")),
+    ("wasm-thread.wy", include_str!("../../library/wasm-thread.wy")),
     ("wasm-interior.wy", include_str!("../../library/wasm-interior.wy")),
     ("wasm-ghost.wy", include_str!("../../library/wasm-ghost.wy")),
     ("wasm-arena.wy", include_str!("../../library/wasm-arena.wy")),
@@ -305,6 +306,25 @@ impl Part {
     pub(super) fn package_name(&self) -> Option<&str> { self.package.as_ref().map(|p| p.name.as_str()) }
     pub(super) fn local(&self) -> bool { self.package.is_none() && standard(&self.path).is_none() }
 }
+/// The C code a build links (docs/c-bindings.md): for each package with a file that declares a
+/// `trusted extern fn`, its `c/` directory. A file outside a package may not declare one.
+pub(super) fn c_directories(parts: &[Part]) -> Result<Vec<PathBuf>, String> {
+    let mut directories = Vec::new();
+    for part in parts {
+        let declares = part.raw.lines().any(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("pub ").unwrap_or(line).starts_with("trusted extern fn ")
+        });
+        if !declares { continue; }
+        let Some(package) = &part.package else {
+            return Err(format!("{}: a `trusted extern fn` is declared in a package, whose `c/` directory holds its C code", part.path.display()));
+        };
+        let directory = package.root.join("c");
+        if !directories.contains(&directory) { directories.push(directory); }
+    }
+    Ok(directories)
+}
+
 fn library_part(part: &Part) -> bool {
     if standard(&part.path).is_some() { return true; }
     let Some(name) = part.identity.file_name().and_then(|n| n.to_str()) else { return false };

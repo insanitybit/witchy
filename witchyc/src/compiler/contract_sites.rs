@@ -17,7 +17,9 @@ impl Walk<'_>{
             Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v);},Value::Print(p,v,_)=>{self.place(p);self.value(v);},Value::Read(p,_)=>self.place(p),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p);}for v in vs{self.value(v);}},Value::Exchange(a,b)=>{self.place(a);self.place(b);}
             Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator);self.value(bytes);self.value(entry);}
             Value::TaskStep(v,w)=>{self.value(v);self.value(w);}
-            Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)=>self.value(v),
+            Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)|Value::ThreadJoin(v)=>self.value(v),
+            Value::ThreadSpawn{allocator,entry}=>{self.value(allocator);self.value(entry);}
+            Value::Foreign(_,vs)=>for v in vs{self.value(v);},
             Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
         }}
         fn body(&mut self,body:&[Stmt]){for s in body{match s{

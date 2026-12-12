@@ -97,9 +97,8 @@ capture_bundles() {
     done
 }
 capture_bundles "$@"
-budget=$(((bundles + 4) * 2097152))
 run tuf_delegate_records_native --stage "$work" -- prepare "$role" "$parent_pin" "$trust_pin" "$version" "$days" "$bundles" > "$work/request.json"
-run tuf_delegate_prepare --stage "$work" --stage-bytes "$budget" > "$work/prepared"
+run tuf_delegate_prepare --stage "$work" > "$work/prepared"
 if ! run tuf_delegate_records_native --stage "$work" -- unsigned > "$work/unsigned.json"; then
     IFS= read -r verdict < "$work/prepared" || verdict=refused
     case "$verdict" in
@@ -117,7 +116,7 @@ run tuf_delegate_records_native --stage "$work" -- sign "$role" "$parent_pin" "$
 : > "$work/signatures.raw"
 while [ "$#" -ne 0 ]; do
     if [ "$1" = key ]; then
-        run tuf_delegate_sign --stage "$work" --stage-bytes "$budget" --key "$2" > "$work/signer-reply"
+        run tuf_delegate_sign --stage "$work" --key "$2" > "$work/signer-reply"
         IFS= read -r verdict < "$work/signer-reply" || verdict=refused
         case "$verdict" in
             'refused independent key') message='the delegated signing key must be independent of publisher and approval keys' ;;

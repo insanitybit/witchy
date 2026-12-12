@@ -1,11 +1,17 @@
 //! Miri exercises the same runtime core modules used by native programs.
 
-#[path = "../../../runtime/native/broker_path.rs"]
-mod broker_path;
-#[path = "../../../runtime/native/budget.rs"]
-mod budget;
+#[path = "../../../runtime/native/grant_path.rs"]
+mod grant_path;
+#[path = "../../../runtime/native/plan_number.rs"]
+mod plan_number;
 #[path = "../../../runtime/native/console.rs"]
 mod console;
+#[path = "../../../runtime/native/errno.rs"]
+mod errno;
+#[path = "../../../runtime/native/stderr_grant.rs"]
+mod stderr_grant;
+#[path = "../../../runtime/native/sys.rs"]
+mod sys;
 #[path = "../../../runtime/native/env_names.rs"]
 mod env_names;
 #[path = "../../../runtime/native/file_identity.rs"]

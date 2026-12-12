@@ -14,12 +14,3 @@ input = { stdin = true }
 
 [clock]
 clock = true
-
-[limits]
-deadline-ms = 10000
-heap-bytes = 67108864
-input-bytes = 263170
-file-bytes = 2097152
-fs-bytes = 3145984
-fs-entries = 1
-output-bytes = 384

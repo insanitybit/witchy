@@ -1,14 +1,20 @@
 // Check the archived staging schema or clear pending challenges on its private copy.
 import console
-import "@sqlite"
+import "sqlite_transaction.wy"
 import string
 
-fn main(db: Sqlite, input: Console<Read>, output: Console<Write>, allocator: Allocator):
+fn main(store: Dir<Write>, input: Console<Read>, output: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let db = Sqlite.open(&store)?
+    serve(&db, input, output, allocator)
+    db.close()
+    return Ok(())
+
+fn serve(db: &Sqlite, input: Console<Read>, output: Console<Write>, allocator: Allocator):
     let mode = input.next_byte()
     if input.next_byte() != 256 || (mode != U8.to_u64('C') && mode != U8.to_u64('R')):
         output.line("recovery database refused")
         return
-    if let Err(code) = recover(&db, mode == U8.to_u64('R'), &allocator):
+    if let Err(code) = recover(db, mode == U8.to_u64('R'), &allocator):
         output.line("recovery database refused")
     else:
         output.line("recovery database ready")

@@ -20,11 +20,3 @@ clock = true
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 120000
-heap-bytes = 16777216
-output-bytes = 512
-fs-bytes = 268435456
-fs-entries = 65536
-directory-write-file-bytes = 2097152

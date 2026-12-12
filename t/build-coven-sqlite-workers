@@ -52,41 +52,30 @@ for worker in "$@"; do
     manifest="$destination/$worker.grants.toml"
     source=$(awk -F '|' -v name="$worker" '$1 == name { print $2; exit }' "$workers")
     awk -F '|' -v name="$worker" '
-        function right(kind, names, tables, i, n) {
-            if (names == "-") return
-            n = split(names, tables, ",")
-            printf ", %s = [", kind
-            for (i = 1; i <= n; i++) printf "%s\"%s\"", (i == 1 ? "" : ", "), tables[i]
-            printf "]"
-        }
         $1 == name {
             print "[launch]\nversion = 1\n[flags]"
-            print "database = { type = \"path\", required = true }"
-            if ($11 == "ci") print "nonce-key-fd = { type = \"fd\", secret = true, required = true }"
-            if ($11 == "publication") print "receipt = { type = \"path\" }\nout = { type = \"path\" }"
-            print "[sqlite]"
-            printf "db = { file = { from = \"arg\", name = \"database\" }, reply_bytes = %s", $7
-            right("read", $3)
-            right("insert", $4)
-            right("delete", $5)
-            right("create", $6)
-            if ($11 == "publication") printf ", publish = { receipt = { from = \"arg\", name = \"receipt\" }, output = { from = \"arg\", name = \"out\" } }"
-            print " }"
-            if ($8 > 0) print "[input]\ninput = { stdin = true }"
-            if ($11 == "ci") {
+            print "store = { type = \"path\", required = true }"
+            if ($4 == "ci") print "nonce-key-fd = { type = \"fd\", secret = true, required = true }"
+            if ($4 == "publication") print "receipt = { type = \"path\", required = true }\nout = { type = \"path\", required = true }"
+            # SQLite runs in the worker (@sqlite3) on the staging database in this directory.
+            print "[dirs]\nstore = { root = { from = \"arg\", name = \"store\" }, rights = [\"Write\"] }"
+            if ($4 == "publication") {
+                print "[files]"
+                print "receipt = { path = { from = \"arg\", name = \"receipt\" } }"
+                print "out = { path = { from = \"arg\", name = \"out\" }, mode = \"create\", sync = true }"
+            }
+            if ($3 == "stdin") print "[input]\ninput = { stdin = true }"
+            if ($4 == "ci") {
                 print "[secrets]"
                 print "nonce_key = { use = \"seal\", from = { from = \"arg\", name = \"nonce-key-fd\" } }"
             }
-            if ($11 == "ci" || $11 == "random") print "[clock]\nclock = true"
-            if ($11 == "random") print "[rand]\nrandom = true"
-            print "[limits]\ndeadline-ms = 5000"
-            if ($8 > 0) printf "input-bytes = %s\n", $8
-            printf "output-bytes = %s\nheap-bytes = %d\n", $9, $10 * 65536
+            if ($4 == "ci" || $4 == "random") print "[clock]\nclock = true"
+            if ($4 == "random") print "[rand]\nrandom = true"
             exit
         }
     ' "$workers" >"$manifest"
-    "$compiler" wasm-caps --policy "$root/$source.policy" "$root/$source.wy"
-    "$compiler" build "$root/$source.wy" -o "$destination/$worker" \
-        "--target=$target" "--manifest=$manifest"
+    printf '%s\0%s\0%s\0%s\0' "$root/$source.wy" "$destination/$worker" "$manifest" "$root/$source.policy" >>"$destination/.builds"
 done
+"$root/../../t/build-witchy-programs" "$compiler" "$target" <"$destination/.builds"
+rm -- "$destination/.builds"
 complete=true

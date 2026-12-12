@@ -1,0 +1,4 @@
+[package]
+name = "sqlite3"
+version = "0.1.0"
+source = "sqlite3.wy"

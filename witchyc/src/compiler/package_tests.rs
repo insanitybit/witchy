@@ -551,7 +551,7 @@ fn execute_native_cases(
     if cancelled.stopped() { return Err("package test execution interrupted".into()); }
     for (index, case) in run.cases.iter().enumerate() {
         if !case.enabled { continue; }
-        let result = run_native_case(output, index, case, &run.assertions);
+        let result = run_native_case(output, index, case, &run.assertions, run.case_deadline);
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         result?;
         println!("ok {}", case.name);
@@ -569,8 +569,18 @@ fn private_case_input(output: &Path, bytes: &[u8]) -> std::io::Result<std::fs::F
     std::fs::File::open(path)
 }
 
-fn run_native_case(output: &Path, index: usize, case: &RunCase, assertions: &native_assertions::AssertionSource) -> Result<(), String> {
+/// Run one case, as `cargo test` runs a test: the runner, not the case,
+/// enforces the case deadline, and stops a case that passes it.
+fn run_native_case(
+    output: &Path,
+    index: usize,
+    case: &RunCase,
+    assertions: &native_assertions::AssertionSource,
+    deadline_ms: u32,
+) -> Result<(), String> {
+    use std::io::Read;
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     let name = &case.name;
     let problem = |error: std::io::Error| format!("{name}: {error}");
@@ -582,16 +592,36 @@ fn run_native_case(output: &Path, index: usize, case: &RunCase, assertions: &nat
     let mut command = Command::new(image);
     let (_scratch, directories) = case_directories(output, &case.directories).map_err(problem)?;
     inherit_case_directories(&mut command, &directories);
-    let result = command
+    let mut child = command
         .env_clear()
         .stdin(Stdio::from(input))
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
-        .output()
+        .spawn()
         .map_err(problem)?;
-    if !result.status.success() { return Err(format!("test {name} failed during execution")); }
-    if result.stdout != [0; 8] {
+    // The answer is at most a few dozen bytes: read it beside the wait, so a
+    // case that writes more cannot stall on a full pipe.
+    let mut stdout = child.stdout.take().expect("piped standard output");
+    let reader = std::thread::spawn(move || {
+        let mut answer = Vec::new();
+        stdout.by_ref().take(4096).read_to_end(&mut answer).map(|_| answer)
+    });
+    // Starting the process and its sandbox gets a second, as in package_tests.py.
+    let limit = Instant::now() + Duration::from_millis(1000 + u64::from(deadline_ms));
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(problem)? { break status; }
+        if Instant::now() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("test {name} passed its {deadline_ms} ms deadline"));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let answer = reader.join().map_err(|_| format!("{name}: could not read the answer"))?.map_err(problem)?;
+    if !status.success() { return Err(format!("test {name} failed during execution")); }
+    if answer != [0; 8] {
         let sensitive = case.directories.iter().any(|dir| matches!(dir, TestDirectory::Explicit(_)));
-        let detail = assertions.explain(&result.stdout, sensitive)
+        let detail = assertions.explain(&answer, sensitive)
             .ok_or_else(|| format!("invalid assertion result in {name}"))?;
         return Err(format!("assertion failed in {name} at {detail}"));
     }
@@ -1370,10 +1400,6 @@ fn build_snapshot(
         }
         let catalog = group_catalog.join(",");
         if target == SuiteTarget::Native {
-            let input_limit = selected.iter()
-                .map(|&index| native_case_input_limit(&cases[index]))
-                .max().unwrap_or(1);
-            let deadline = run.as_ref().map_or(DEFAULT_CASE_DEADLINE, |run| run.case_deadline);
             let inspect = run.as_ref().is_some_and(|run| run.selection.list || run.proofs.is_some());
             if !inspect && let Some(run) = run.as_deref_mut() {
                 run.assertions.record(checked.logical.assertion_sites.iter()
@@ -1381,7 +1407,7 @@ fn build_snapshot(
                     .map(|(&span, _)| span));
             }
             let proof_selection = run.as_deref_mut().and_then(|run| run.proofs.as_mut());
-            build_native_image(&input, (!inspect).then_some(output), group, &snapshot, &source, checked, dirs, input_limit, deadline, releases, proof_selection)?;
+            build_native_image(&input, (!inspect).then_some(output), group, &snapshot, &source, checked, dirs, releases, proof_selection)?;
             if inspect { continue; }
             for &index in selected {
                 let case = &cases[index];
@@ -1454,14 +1480,6 @@ fn build_snapshot(
         catalogs.join(","),
         images.join(",")
     ))
-}
-
-fn native_case_input_limit(case: &Case) -> usize {
-    1 + case.slots.iter().map(|(_, kind)| match kind {
-        Slot::Word => 8,
-        Slot::Input => MAX_FIXTURE_BYTES,
-        _ => 0,
-    }).sum::<usize>()
 }
 
 fn fixture_bytes(value: &str, slot: &str) -> Result<Vec<u8>, String> {
@@ -1601,19 +1619,12 @@ fn build_native_image(
     source: &str,
     checked: std::sync::Arc<CheckedSource>,
     slots: &[Slot],
-    input_limit: usize,
-    case_deadline: u32,
     releases: Option<&[(String, String)]>,
     selected: Option<&mut SelectedProofs<'_>>,
 ) -> Result<(), String> {
     // Each invocation starts with a case selector and may carry bound fixture data.
-    // It has no ambient I/O and receives a fresh native heap when needed.
-    let heap = if slots.iter().any(|slot| matches!(slot, Slot::Allocator | Slot::OwnedAllocator)) {
-        "heap-bytes = 196608\n"
-    } else {
-        ""
-    };
-    let mut manifest = format!("[launch]\nversion = 1\n[input]\ncontrol = {{ stdin = true }}\n[limits]\ninput-bytes = {input_limit}\noutput-bytes = 32\ndeadline-ms = {case_deadline}\n{heap}");
+    // It has no ambient I/O. The runner bounds its time, as `cargo test` does.
+    let mut manifest = String::from("[launch]\nversion = 1\n[input]\ncontrol = { stdin = true }\n");
     let dirs: Vec<_> = slots.iter().enumerate().filter_map(|(at, slot)| {
         slot.directory_right().map(|right| (at, right))
     }).collect();
@@ -1636,7 +1647,7 @@ fn build_native_image(
 #[cfg(not(witchy_native_host))]
 fn build_native_image(
     _: &Path, _: Option<&Path>, _: usize, _: &files::BuildInput, _: &str,
-    _: std::sync::Arc<CheckedSource>, _: &[Slot], _: usize, _: u32, _: Option<&[(String, String)]>,
+    _: std::sync::Arc<CheckedSource>, _: &[Slot], _: Option<&[(String, String)]>,
     _: Option<&mut SelectedProofs<'_>>,
 ) -> Result<(), String> {
     Err("native package tests need a supported native compiler host".into())

@@ -20,6 +20,3 @@ random = true
 
 [secrets]
 issuer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "tls-key" }, private_tls_key = true, identity = { from = "arg", name = "tls-key-id" } }
-
-[limits]
-heap-bytes = 589824

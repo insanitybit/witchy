@@ -9,12 +9,3 @@ destination = { path = { from = "arg", name = "destination" }, within = { from =
 
 [input]
 input = { stdin = true }
-
-[limits]
-deadline-ms = 3000
-heap-bytes = 1048576
-input-bytes = 512008
-output-bytes = 32
-fs-bytes = 512000
-fs-entries = 1
-write-file-bytes = 512000

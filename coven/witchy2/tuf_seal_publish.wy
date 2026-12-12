@@ -1,0 +1,71 @@
+// Publish a seal only while its snapshot still matches the staged row. The worker holds the
+// database's write lock from the query until the output file is in place, so no review can
+// change the candidate, policy or approval in between. It reports the checked snapshot only
+// when the output was created.
+import console
+import fs
+import "sqlite_transaction.wy"
+import "tuf/seal_snapshot.wy"
+import vec
+
+fn main(store: Dir<Write>, receipt: File<Read>, out: File<Write>, input: Console<Read>, output: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let Ok(db): Sqlite = Sqlite.open(&store) else Err(code):
+        receipt.close()
+        out.abandon()
+        return Err(code)
+    let Ok(empty): Vec<U8> = Vec.filled(&allocator, snapshot_capacity(), 0) else Err(code):
+        db.close()
+        receipt.close()
+        out.abandon()
+        return Err(code)
+    let mut reply = empty
+    let checked = publish(&db, &receipt, &out, &input, reply.as_mut_slice(), &allocator)
+    receipt.close()
+    let Ok(size): U64 = checked else Err(code):
+        out.abandon()
+        db.release()
+        db.close()
+        reply.close()
+        output.line("unavailable")
+        return Ok(())
+    // Created while the lock is still held: a path already in use refuses it.
+    let created = out.finish()
+    db.release()
+    db.close()
+    if let Err(reason) = created:
+        output.line("unavailable")
+    else if let Err(code) = emit_snapshot(Ok(size), reply.as_slice(), &output):
+        output.line("unavailable")
+    reply.close()
+    return Ok(())
+
+// The receipt: a 4-byte big-endian length, the snapshot it was made from (the reply after
+// its tag byte), and then the file to publish. Ok: the reply's length, with the file written.
+fn publish(db: &Sqlite, receipt: &File<Read>, out: &File<Write>, input: &Console<Read>, reply: &mut [U8], allocator: &Allocator) -> Result<U64, U64>:
+    let capacity = snapshot_capacity() + 4 + 2097152
+    let empty: Vec<U8> = Vec.filled(allocator, capacity + 1, 0)?
+    let mut evidence = empty
+    let checked = compare(db, receipt, out, input, evidence.as_mut_slice(), reply, allocator)
+    evidence.close()
+    return checked
+
+fn compare(db: &Sqlite, receipt: &File<Read>, out: &File<Write>, input: &Console<Read>, evidence: &mut [U8], reply: &mut [U8], allocator: &Allocator) -> Result<U64, U64>:
+    let Ok(length): U64 = receipt.read_to_end_into(evidence) else Err(reason):
+        return Err(1)
+    if length < 5 || length == evidence.len():
+        return Err(1)
+    return verify(db, out, input, evidence, length, reply, allocator)
+
+fn verify(db: &Sqlite, out: &File<Write>, input: &Console<Read>, evidence: &[U8], length: U64, reply: &mut [U8], allocator: &Allocator) -> Result<U64, U64>:
+    let expected = (U8.to_u64(evidence[0]) << 24) | (U8.to_u64(evidence[1]) << 16) | (U8.to_u64(evidence[2]) << 8) | U8.to_u64(evidence[3])
+    if expected == 0 || expected >= snapshot_capacity() || 4 + expected >= length:
+        return Err(1)
+    let size = hold_snapshot(db, input, reply, allocator)?
+    if size != expected + 1 || reply[0] != 0:
+        return Err(1)
+    for index in 0..expected:
+        if reply[index + 1] != evidence[4 + index]:
+            return Err(1)
+    if let Err(reason) = out.write_bytes(evidence.part(4 + expected, length)):
+        return Err(1)
+    return Ok(size)

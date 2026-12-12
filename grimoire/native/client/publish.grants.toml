@@ -10,8 +10,3 @@ parent = { root = { from = "arg", name = "parent" }, rights = ["Write"], identit
 
 [args]
 args = { count = 2, max-bytes = 278 }
-
-[limits]
-deadline-ms = 3000
-heap-bytes = 1048576
-fs-entries = 1

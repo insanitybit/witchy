@@ -32,7 +32,7 @@ esac
 
 # SQLite takes a bounded request on an anonymous pipe. The frame worker
 # already checked the exact request body and writes the commit worker's header.
-if ! /usr/bin/tail -c +2 "$work/frame" | "$bin/$worker" --database "$database" --nonce-key-fd "$nonce_fd" > "$work/transaction"; then
+if ! /usr/bin/tail -c +2 "$work/frame" | "$bin/$worker" --store "${database%/*}" --nonce-key-fd "$nonce_fd" > "$work/transaction"; then
     printf '\002'
     exit 0
 fi

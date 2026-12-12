@@ -56,16 +56,14 @@ def check_delegation(workers, extractor, library, coven):
                                     env={}, capture_output=True, timeout=15)
             assert result.returncode == 0 and not result.stderr, result
             return result.stdout
-        budget = ('--stage-bytes', str(len(target) + len(parent) + len(trust) + (32 << 10)))
-        assert run('prepare', dict(request, count=1, version=1, valid_days=1, parent_pin=pin(b'other parent')),
-                   *budget) == b'refused pin\n'
-        prepared = run('prepare', dict(request, count=1, version=1, valid_days=1), *budget)
+        assert run('prepare', dict(request, count=1, version=1, valid_days=1, parent_pin=pin(b'other parent'))) == b'refused pin\n'
+        prepared = run('prepare', dict(request, count=1, version=1, valid_days=1))
         assert prepared.startswith(b'prepared\n'), prepared[:100]
         unsigned = prepared.split(b'\n', 1)[1]
         (stage / 'unsigned.json').write_bytes(unsigned)
         signatures = []
         for expected, seed in sorted(seeds.items()):
-            signed = run('sign', request, *budget, '--key', seed).splitlines()
+            signed = run('sign', request, '--key', seed).splitlines()
             assert len(signed) == 2, signed
             key, signature = signed
             assert key.decode() == expected and len(signature) == 9254, (key, signature[:20])

@@ -9,9 +9,3 @@ spool = { root = { from = "arg", name = "spool" }, rights = ["Read"], policy = "
 
 [args]
 args = { count = 1, max-bytes = 128 }
-
-[limits]
-deadline-ms = 120000
-heap-bytes = 33554432
-fs-bytes = 268435456
-output-bytes = 285212672

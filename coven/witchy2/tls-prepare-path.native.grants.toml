@@ -23,11 +23,3 @@ clock = true
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 4000
-heap-bytes = 4194304
-file-bytes = 524288
-input-bytes = 524289
-fs-bytes = 1048832
-output-bytes = 65664

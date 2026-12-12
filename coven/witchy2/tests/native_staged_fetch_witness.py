@@ -148,15 +148,15 @@ def check(coordinator, fixture, work):
         cursor.symlink_to(invalid)
         run(cache, b"refused rollback\n" if invalid == "root_history/4.root.json" else b"refused\n")
         cursor.unlink()
-    for target in (None, "x" * 40):
-        if target is None:
-            cursor.write_bytes(b"root_history/2.root.json")
-        else:
-            cursor.symlink_to(target)
-        refusal = subprocess.run([coordinator], cwd=cache, input=request(), env={},
-                                 capture_output=True, timeout=5)
-        assert refusal.returncode == 2 and not refusal.stdout and b"symbolic link" in refusal.stderr, refusal
-        cursor.unlink()
+    cursor.write_bytes(b"root_history/2.root.json")
+    refusal = subprocess.run([coordinator], cwd=cache, input=request(), env={},
+                             capture_output=True, timeout=5)
+    assert refusal.returncode == 2 and not refusal.stdout and b"symbolic link" in refusal.stderr, refusal
+    cursor.unlink()
+    # A link that names no root version is the program's to refuse.
+    cursor.symlink_to("x" * 40)
+    run(cache, b"refused\n")
+    cursor.unlink()
     assert (history.stat().st_ino, history.read_bytes()) == (inode, expected_history)
 
     # The cursor is sampled after obtaining the lock, even when the holder

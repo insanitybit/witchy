@@ -18,15 +18,3 @@ args = { count = 7, max-bytes = 12288 }
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 29000
-exec-deadline-ms = 12000
-exec-processes = 3
-exec-bytes = 45056
-exec-request-bytes = 1081344
-heap-bytes = 6291456
-file-bytes = 1048576
-fs-bytes = 1048577
-input-bytes = 8195
-output-bytes = 16385

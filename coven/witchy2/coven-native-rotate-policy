@@ -79,6 +79,5 @@ for bundle in "$@"; do
     run tuf_delegate_capture_native --source "$bundle" --stage "$work" -- parent > "$work/target-$index"
     index=$((index + 1))
 done
-budget=$(((index + 2) * 2097152))
-run tuf_rotate_policy --stage "$work" --stage-bytes "$budget" > "$work/result"
+run tuf_rotate_policy --stage "$work" > "$work/result"
 run tuf_rotate_publish_native --stage "$work" --out "$output"

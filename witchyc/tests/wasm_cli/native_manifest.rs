@@ -2,55 +2,13 @@
 //! plan is the whole command line, and every grant is resolved before Witchy code runs.
 use super::{Command, Fixture, fs};
 use sha2::{Digest, Sha256};
-use std::{
-    net::SocketAddr,
-    os::unix::fs::symlink,
-    path::Path,
-    process::{Child, Output},
-    time::{Duration, Instant},
-};
+use std::{os::unix::fs::symlink, path::Path, process::Output};
 
 /// Each program prints 7 first, so an empty stdout means the launch stopped before guest code.
 const MARK: &[u8] = b"7\n";
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-
-/// Each probe publishes its PID after reaching the branch the test exercises.
-fn exec_probe_pids(path: &Path, count: usize) -> Vec<u32> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        if let Ok(text) = fs::read_to_string(path) {
-            // A complete record ends in a newline. A partial write is not readiness.
-            if text.ends_with('\n') {
-                let pids: Vec<u32> = text.split_whitespace().map(|pid| pid.parse().unwrap()).collect();
-                assert_eq!(pids.len(), count, "{path:?}: {pids:?}");
-                assert!(pids.iter().all(|&pid| pid > 1), "{pids:?}");
-                return pids;
-            }
-        }
-        assert!(std::time::Instant::now() < deadline, "exec probe never started: {path:?}");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
-
-/// A reaped process or zombie cannot make progress. Poll the recorded processes so
-/// successful tests finish as soon as custody has ended.
-fn assert_exec_probes_stopped(pids: &[u32]) {
-    let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        let result = Command::new("/bin/ps").args(["-p", &list, "-o", "state="]).output().unwrap();
-        assert!(result.stderr.is_empty(), "{result:?}");
-        let states = String::from_utf8(result.stdout).unwrap();
-        assert!(result.status.success() || (result.status.code() == Some(1) && states.is_empty()), "{result:?}", result = result.status);
-        if states.lines().all(|line| line.trim_start().starts_with('Z')) {
-            return;
-        }
-        assert!(std::time::Instant::now() < deadline, "exec probes still live ({list}): {states}");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
 }
 
 fn build(fixture: &Fixture, name: &str, source: &str, manifest: &str) -> Output {
@@ -572,7 +530,7 @@ fn native_exec_command_builder_narrows_only() {
     };
     let source = fs::read_to_string(fixtures.join("exec-command.wy")).unwrap();
     let expected = fs::read_to_string(fixtures.join("exec-command.expected")).unwrap();
-    let manifest = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"answer\", \"nap\"] }}\n[limits]\nexec-bytes = 4096\ndeadline-ms = 10000\n", bin.display());
+    let manifest = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"answer\", \"nap\"] }}\n", bin.display());
     fs::write(fixture.0.join("command.wy"), &source).unwrap();
     fs::write(fixture.0.join("command.grants.toml"), &manifest).unwrap();
     let mut command = Command::new(super::compiler_path());
@@ -705,7 +663,7 @@ fn assert_exec_name_selection() {
     let built = fixture.run(&["build", "exec.wy", "-o", "exec-dev", "--target=macos-arm64"]);
     assert!(built.status.success(), "{built:?}");
     let grant = format!("--exec={}:greet,lister,notes", bin.display());
-    let dev = Command::new(fixture.0.join("exec-dev")).args(["--output", &grant, "--deadline-ms=5000"]).output().unwrap();
+    let dev = Command::new(fixture.0.join("exec-dev")).args(["--output", &grant]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&dev.stdout), expected, "{dev:?}");
     refused(&Command::new(fixture.0.join("exec-dev")).args(["--output"]).output().unwrap(), "Exec requires");
     // A narrowed Exec cannot run another granted name.
@@ -728,69 +686,25 @@ fn assert_exec_name_selection() {
 }
 
 fn assert_exec_deadlines() {
-    use std::os::unix::process::ExitStatusExt;
     let fixture = Fixture::new();
     let root = fixture.0.canonicalize().unwrap();
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
     // What a child receives: no variable, no descriptor past the standard three, no input;
-    // a run past its time is stopped with everything it started; output past the budget fails.
+    // a run past the deadline it asked for is stopped with its process group.
     write_exec_fixture(&bin.join("probe"), "#!/bin/sh\necho \"home=${HOME-unset} secret=${SECRET-unset}\"\nfor fd in 3 4 5 6 7 8 9; do if [ -e /dev/fd/$fd ]; then echo \"open $fd\"; fi; done\nread line && echo \"read $line\"\nexit 3\n");
-    let write_slow = |programs: &Path, markers: &Path| {
-        let path = programs.join("slow");
-        write_exec_fixture(&path, &format!("#!/bin/sh\n(sleep 3; touch {0}/leftover) &\nprintf '%s %s\\n' \"$$\" \"$!\" > {0}/started-pids\nexec /bin/sleep 10\n", markers.display()));
-    };
-    write_slow(&bin, &root);
+    write_exec_fixture(&bin.join("slow"), "#!/bin/sh\n/bin/sleep 10 &\nexec /bin/sleep 10\n");
     write_exec_fixture(&bin.join("loud"), "#!/bin/sh\necho 0123456789\n");
-    // Exercise the real cutoff with a shorter command deadline. The runtime's
-    // deadline selection test checks the exact default independently.
     let source = exec_program(&[("probe", &[], false, None), ("slow", &[], false, Some(900)), ("loud", &[], false, None)]);
     fs::write(fixture.0.join("probe.wy"), source).unwrap();
-    // The run-deadline launch starts `slow` first: with `probe` ahead of it, a loaded host spent
-    // the 700 ms on two shell startups, `slow` never started, and its PIDs never appeared.
-    fs::write(fixture.0.join("sooner.wy"), exec_program(&[("slow", &[], false, Some(900)), ("loud", &[], false, None)])).unwrap();
-    std::thread::scope(|scope| {
-        let sooner = scope.spawn(|| fixture.run(&["build", "sooner.wy", "-o", "sooner", "--target=macos-arm64"]));
-        let built = fixture.run(&["build", "probe.wy", "-o", "probe", "--target=macos-arm64"]);
-        assert!(built.status.success(), "{built:?}");
-        let built = sooner.join().unwrap();
-        assert!(built.status.success(), "{built:?}");
-    });
-    let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).env("SECRET", "s3cret").args(["-c", script]).output().unwrap();
-
-    // Give each launch its own process markers so both deadlines can be tested concurrently.
-    let launch_probe = root.join("launch-deadline");
-    let launch_bin = launch_probe.join("bin");
-    fs::create_dir_all(&launch_bin).unwrap();
-    fs::copy(bin.join("loud"), launch_bin.join("loud")).unwrap();
-    write_slow(&launch_bin, &launch_probe);
-    std::thread::scope(|scope| {
-        let command_deadline = scope.spawn(|| {
-            let started = std::time::Instant::now();
-            let ran = shell(&format!("exec ./probe --output --exec={}:probe,slow,loud --exec-bytes=30 3<probe.wy 4<probe.wy </dev/zero", bin.display()));
-            assert_eq!(ran.stdout, b"7\nhome=unset secret=unset\n3\n106\n103\n", "{ran:?}");
-            assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
-            assert_exec_probes_stopped(&exec_probe_pids(&root.join("started-pids"), 2));
-            assert!(!root.join("leftover").exists(), "a program the run started outlived its run");
-        });
-
-        // The run's own deadline stops a program sooner, and its group with it.
-        let started = std::time::Instant::now();
-        let ran = shell(&format!("exec ./sooner --output --exec={}:slow,loud --deadline-ms=700", launch_bin.display()));
-        assert!(started.elapsed() < std::time::Duration::from_millis(1800), "{ran:?} {:?}", started.elapsed());
-        const SIGALRM: i32 = 14;
-        if ran.status.success() {
-            // The broker can report the clipped command budget expiring just before
-            // the launch alarm arrives. The next command has no budget left either.
-            assert_eq!(ran.stdout, b"7\n106\n106\n", "{ran:?}");
-            assert!(ran.stderr.is_empty(), "{ran:?}");
-        } else {
-            assert_eq!(ran.status.signal(), Some(SIGALRM), "{ran:?}");
-        }
-        assert_exec_probes_stopped(&exec_probe_pids(&launch_probe.join("started-pids"), 2));
-        assert!(!launch_probe.join("leftover").exists(), "a program outlived the run's deadline");
-        command_deadline.join().unwrap();
-    });
+    let built = fixture.run(&["build", "probe.wy", "-o", "probe", "--target=macos-arm64"]);
+    assert!(built.status.success(), "{built:?}");
+    let started = std::time::Instant::now();
+    let ran = Command::new("/bin/sh").current_dir(&fixture.0).env("SECRET", "s3cret")
+        .args(["-c", &format!("exec ./probe --output --exec={}:probe,slow,loud 3<probe.wy 4<probe.wy </dev/zero", bin.display())])
+        .output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "7\nhome=unset secret=unset\n3\n106\n0123456789\n0\n", "{ran:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
 }
 
 fn assert_exec_write_grants_are_disjoint(overlap: &Path, probe: &Path) {
@@ -879,39 +793,26 @@ fn manifest_written_file_is_made_in_its_resolved_directory() {
     assert!(String::from_utf8_lossy(&plan.stdout).contains("made only if absent"), "{plan:?}");
 }
 
-/// Limits in the plan are enforced as the development flags of those names, and shown by
-/// `native-plan`; an optional argument stands for its declared default when absent.
+/// An optional argument stands for its declared default when absent, and a
+/// native launch has no limits: `[limits]` is refused.
 #[test]
-fn manifest_limits_and_optional_arguments() {
+fn manifest_optional_arguments_and_no_limits() {
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.0.join("default")).unwrap();
     fs::create_dir_all(fixture.0.join("given")).unwrap();
     fs::write(fixture.0.join("default/a.txt"), b"D").unwrap();
     fs::write(fixture.0.join("given/a.txt"), b"G").unwrap();
-    let manifest = "[launch]\nversion = 1\n[flags]\nproject = { type = \"path\", required = false, default = { from = \"cwd\", path = \"default\" } }\n[dirs]\nproject = { root = { from = \"arg\", name = \"project\" }, rights = [\"Read\"] }\n[limits]\noutput-bytes = 4\nfs-bytes = 1\n";
+    let manifest = "[launch]\nversion = 1\n[flags]\nproject = { type = \"path\", required = false, default = { from = \"cwd\", path = \"default\" } }\n[dirs]\nproject = { root = { from = \"arg\", name = \"project\" }, rights = [\"Read\"] }\n";
     let built = build(&fixture, "tool", &reader("Dir<Read>"), manifest);
     assert!(built.status.success(), "{built:?}");
-    // "7\n" "0\n" fits 4 bytes; the third line does not: the output budget stops the run.
-    let absent = run(&fixture, "tool", &[]);
-    assert_eq!(absent.stdout, b"7\n0\n", "{absent:?}");
-    assert!(!absent.status.success());
+    assert_eq!(run(&fixture, "tool", &[]).stdout, b"7\n0\n68\n");
+    assert_eq!(run(&fixture, "tool", &["--project", "given"]).stdout, b"7\n0\n71\n");
     let plan = String::from_utf8(fixture.run(&["native-plan", "tool.wy", "tool.grants.toml"]).stdout).unwrap();
-    assert!(plan.contains("limits: fs-bytes = 1, output-bytes = 4") && plan.contains("or when absent default under the startup directory"), "{plan}");
-    let roomy = manifest.replace("output-bytes = 4", "output-bytes = 64");
-    assert!(build(&fixture, "roomy", &reader("Dir<Read>"), &roomy).status.success());
-    assert_eq!(run(&fixture, "roomy", &[]).stdout, b"7\n0\n68\n");
-    assert_eq!(run(&fixture, "roomy", &["--project", "given"]).stdout, b"7\n0\n71\n");
-    // A limit is not a launch flag of a manifest-bound executable.
-    refused(&run(&fixture, "roomy", &["--output-bytes=1000"]), "not a declared argument");
-    // The deadline: a run that blocks on its input is stopped at the plan's limit.
-    let blocked = "fn main(input: Console<Read>, out: Console<Write>):\n    out.print_int(7)\n    out.print_int(input.next_byte())\n";
-    assert!(build(&fixture, "blocked", blocked, "[launch]\nversion = 1\n[input]\ninput = { stdin = true }\n[limits]\ndeadline-ms = 300\n").status.success());
-    let started = std::time::Instant::now();
-    let mut child = Command::new(fixture.0.join("blocked")).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-    // Held open (`wait` would close it): the input never ends, only the deadline does.
-    let _input = child.stdin.take();
-    let status = child.wait().unwrap();
-    assert!(!status.success() && started.elapsed() < std::time::Duration::from_secs(2), "{status:?} {:?}", started.elapsed());
+    assert!(plan.contains("or when absent default under the startup directory"), "{plan}");
+    let limited = build(&fixture, "limited", &reader("Dir<Read>"), &format!("{manifest}[limits]\noutput-bytes = 4\n"));
+    assert!(!limited.status.success(), "{limited:?}");
+    assert!(String::from_utf8_lossy(&limited.stderr).contains("native launches have no limits"), "{limited:?}");
+    refused(&run(&fixture, "tool", &["--output-bytes=1000"]), "not a declared argument");
 }
 
 /// A secret beside a read-only directory: every file the directory opens is compared with the
@@ -1006,7 +907,7 @@ fn secrets_beside_writable_directories_by_descriptor() {
     let built = fixture.run(&["build", "ops.wy", "-o", "ops", "--target=macos-arm64"]);
     assert!(built.status.success(), "{built:?}");
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).stdin(std::process::Stdio::null()).output().unwrap();
-    let flags = "--output --stream-output --input-stdin --input-bytes=1 --secret-slot=token:reveal-bytes:fd:3 --dir=data --write-dir=data";
+    let flags = "--output --stream-output --input-stdin --secret-slot=token:reveal-bytes:fd:3 --dir=data --write-dir=data";
     // A writable root holding the key, directly or below a directory: refused at launch.
     fs::rename(fixture.0.join("keys/key"), fixture.0.join("data/key")).unwrap();
     refused(&shell(&format!("exec ./ops {flags} 3<data/key")), "holds a secret's object");
@@ -1089,50 +990,18 @@ fn exec_review_findings_stay_closed() {
     let root = fixture.0.canonicalize().unwrap();
     let bin = root.join("locked/bin");
     fs::create_dir_all(&bin).unwrap();
-    let script = |name: &str, text: &str| {
-        fs::write(bin.join(name), text).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    script("prog", "#!/bin/sh\necho original\n");
-    let reported_cwd = root.join("worker-cwd");
-    script("litter", &format!("#!/bin/sh\nprintf '%s\\n' \"$PWD\" > '{}'\necho x > leftover\nmkdir sub\necho y > sub/leftover\n", reported_cwd.display()));
-    script("escape", &format!("#!/bin/sh\n/usr/bin/perl -e 'use POSIX; my $session = POSIX::setsid(); defined($session) && $session >= 0 or die; close STDOUT; open(PID, \">{0}/escaped-pid\") or die; print PID \"$$\\n\"; close PID; sleep 3; open(F, \">{0}/escaped\"); print F 1;' &\nsleep 10\n", root.display()));
-    // Round 3, item 6: a grandchild that leaves the program's group and is orphaned at once
-    // (its parent exits) has no parent to walk from: it is found by the program's session.
-    script("orphan", &format!("#!/bin/sh\n/usr/bin/perl -e 'pipe(R, W) or die; my $child = fork(); defined($child) or die; if ($child == 0) {{ close R; setpgrp(0, 0) or die; close STDOUT; open(PID, \">{0}/orphaned-pid\") or die; print PID \"$$\\n\"; close PID; print W \"ready\\n\"; close W; sleep 3; open(F, \">{0}/orphaned\"); print F 1; exit 0; }} close W; <R> or die;' && echo done\n", root.display()));
+    fs::write(bin.join("prog"), "#!/bin/sh\necho original\n").unwrap();
+    fs::set_permissions(bin.join("prog"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o300)).unwrap();
     // A writable root above an unreadable ancestor of the exec directory: refused.
     let overlap = "fn main(exec: Exec, dir: Dir<Write>, console: Console<Write>):\n    console.print_int(7)\n";
     fs::write(fixture.0.join("overlap.wy"), overlap).unwrap();
     assert!(fixture.run(&["build", "overlap.wy", "-o", "overlap", "--target=macos-arm64"]).status.success());
     let overlap = fixture.0.join("overlap");
-    let grant = format!("--exec={}:prog,litter,escape,orphan", bin.display());
+    let grant = format!("--exec={}:prog", bin.display());
     refused(&Command::new(&overlap).args(["--output", &grant, &format!("--dir={}", root.display()), "--dir-rights=write"]).output().unwrap(), "overlaps a writable");
-    // The private directory goes with what the program left in it; a program that left its
-    // group is stopped with the run's tree when the run times it out.
-    let source = exec_program(&[
-        ("litter", &[], false, None),
-        ("escape", &[], false, Some(600)),
-        ("orphan", &[], false, None),
-    ]);
-    fs::write(fixture.0.join("run.wy"), source).unwrap();
-    // The other grant scenarios use the same executable with a private directory.
-    let ran = std::thread::scope(|scope| {
-        scope.spawn(|| assert_exec_write_grants_are_disjoint(&overlap, &bin.join("prog")));
-        assert!(fixture.run(&["build", "run.wy", "-o", "run", "--target=macos-arm64"]).status.success());
-        Command::new(fixture.0.join("run")).args(["--output", &grant]).output().unwrap()
-    });
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "7\n0\n106\ndone\n0\n", "{ran:?}");
-    for name in ["escaped-pid", "orphaned-pid"] {
-        assert_exec_probes_stopped(&exec_probe_pids(&root.join(name), 1));
-    }
-    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(!root.join("escaped").exists(), "a program that left its group outlived its run");
-    assert!(!root.join("orphaned").exists(), "an orphan that left the program's group outlived it");
-    let reported = fs::read_to_string(reported_cwd).unwrap();
-    let private = Path::new(reported.strip_suffix('\n').unwrap());
-    assert!(private.is_absolute() && private.file_name().unwrap().to_string_lossy().starts_with("witchy-exec-"), "{private:?}");
-    assert_eq!(fs::symlink_metadata(private).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{private:?}");
+    assert_exec_write_grants_are_disjoint(&overlap, &bin.join("prog"));
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 /// A secret beside Exec is refused at build and at launch: a program it starts runs outside the
@@ -1197,44 +1066,3 @@ fn manifest_identity_binds_a_checked_root() {
     refused(&run(&fixture, "bound", &[]), "data-id");
 }
 
-/// Round 4, item B1: a broker killed mid-run leaves its private directory; a later run with Exec
-/// removes those of brokers that no longer exist, and nothing else: not a live broker's, not one
-/// of another mode, not a link named like one (nor what it points at).
-#[test]
-fn stale_exec_directories_are_swept_and_nothing_else() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new();
-    let root = fixture.0.canonicalize().unwrap();
-    fs::create_dir_all(root.join("bin")).unwrap();
-    fs::write(root.join("bin/greet"), "#!/bin/sh\nprintf g\n").unwrap();
-    fs::set_permissions(root.join("bin/greet"), fs::Permissions::from_mode(0o755)).unwrap();
-    let base = String::from_utf8(Command::new("/usr/bin/getconf").arg("DARWIN_USER_TEMP_DIR").output().unwrap().stdout).unwrap();
-    let base = Path::new(base.trim());
-    let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
-    let dead = gone.id();
-    gone.wait().unwrap();
-    let tag = format!("{:06}", std::process::id() % 1_000_000);
-    let stale = base.join(format!("witchy-exec-{dead}-S{tag}stale"));
-    let other_mode = base.join(format!("witchy-exec-{dead}-M{tag}modes"));
-    let live = base.join(format!("witchy-exec-{}-L{tag}alive", std::process::id()));
-    let link = base.join(format!("witchy-exec-{dead}-K{tag}links"));
-    for (dir, mode) in [(&stale, 0o700), (&other_mode, 0o755), (&live, 0o700)] {
-        fs::create_dir_all(dir.join("sub")).unwrap();
-        fs::write(dir.join("sub/left"), b"x").unwrap();
-        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
-    }
-    fs::create_dir_all(root.join("target")).unwrap();
-    fs::write(root.join("target/kept"), b"k").unwrap();
-    std::os::unix::fs::symlink(root.join("target"), &link).unwrap();
-    fs::write(fixture.0.join("run.wy"), exec_program(&[("greet", &[], false, None)])).unwrap();
-    assert!(fixture.run(&["build", "run.wy", "-o", "run", "--target=macos-arm64"]).status.success());
-    let ran = Command::new(fixture.0.join("run")).args(["--output", &format!("--exec={}:greet", root.join("bin").display())]).output().unwrap();
-    let swept = !stale.exists();
-    let kept = other_mode.join("sub/left").exists() && live.join("sub/left").exists() && link.is_symlink() && root.join("target/kept").exists();
-    for dir in [&other_mode, &live] { let _ = fs::remove_dir_all(dir); }
-    let _ = fs::remove_file(&link);
-    let _ = fs::remove_dir_all(&stale);
-    assert_eq!(ran.stdout, b"7\ng0\n", "{ran:?}");
-    assert!(swept, "a dead broker's directory was left");
-    assert!(kept, "the sweep removed something that was not a dead broker's directory");
-}

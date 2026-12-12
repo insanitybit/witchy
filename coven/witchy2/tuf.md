@@ -421,9 +421,8 @@ whose bytes differ from its pin is refused.
 
 Build `tuf_fetch_select.wy` with `tuf_fetch_select.native.grants.toml`.
 The worker reads the request and pinned root and trust documents on standard
-input. Pass `--cache-dir` for the metadata cache and choose
-`--cache-budget` and `--receipt-budget` in bytes for the request. The
-manifest grants read access to the cache and caps both budgets.
+input. Pass `--cache-dir` for the metadata cache. The manifest grants read access
+to the cache.
 
 The optional witness generates a signed fixture with the AWS-LC FIPS
 shared library, then checks the native worker using just the public fixture.

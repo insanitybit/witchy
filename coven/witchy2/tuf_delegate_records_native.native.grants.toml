@@ -9,9 +9,3 @@ stage = { root = { from = "arg", name = "stage" }, rights = ["Read"], policy = "
 
 [args]
 args = { count = 7, max-bytes = 1024 }
-
-[limits]
-deadline-ms = 10000
-heap-bytes = 16777216
-fs-bytes = 2097161
-output-bytes = 2097152

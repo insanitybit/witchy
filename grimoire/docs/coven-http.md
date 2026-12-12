@@ -173,7 +173,7 @@ for JSON publications. It reads exactly that many bytes under the
 intake deadline and commits them to a private file. Coven dispatches
 only a completed request to the existing SQLite transaction and
 signature checks. The worker can write that one staging file and has
-no dial, listen, or database grant. Package publication stages only the
+no dial or listen grant. Package publication stages only the
 target package, the signed snapshot, and dependency digest markers.
 The commit is limited to the requested version's standard files and
 its package index. Operator snapshots still stage the entire registry.

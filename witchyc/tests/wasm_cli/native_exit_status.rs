@@ -104,7 +104,7 @@ fn native_stderr_has_its_own_stream_grant() {
     let missing = fixture.run(&["native-plan", "tool.wy", "tool.toml"]);
     assert!(!missing.status.success(), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("[stderr].error"), "{missing:?}");
-    fs::write(fixture.0.join("tool.toml"), format!("{manifest}[stderr]\nerror = true\n[limits]\noutput-bytes = 4\n")).unwrap();
+    fs::write(fixture.0.join("tool.toml"), format!("{manifest}[stderr]\nerror = true\n")).unwrap();
     let built = Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
@@ -135,7 +135,7 @@ fn native_stderr_has_its_own_stream_grant() {
 }
 
 #[test]
-fn native_exec_obeys_the_manifest_command_deadline_ceiling() {
+fn native_exec_takes_the_command_deadline_it_asks_for() {
     let fixture = Fixture::new();
     let bin = fixture.0.join("bin");
     fs::create_dir(&bin).unwrap();
@@ -153,7 +153,7 @@ fn native_exec_obeys_the_manifest_command_deadline_ceiling() {
         out.print_int(run.raw_status())
 "#).unwrap();
     fs::write(fixture.0.join("launch.toml"), format!(
-        "[launch]\nversion = 1\n[stderr]\nerr = true\n[exec]\nexec = {{ dir = \"{}\", programs = [\"true\"] }}\n[limits]\nexec-deadline-ms = 3000\n",
+        "[launch]\nversion = 1\n[stderr]\nerr = true\n[exec]\nexec = {{ dir = \"{}\", programs = [\"true\"] }}\n",
         bin.canonicalize().unwrap().display(),
     )).unwrap();
     let built = Command::new(super::compiler_path())
@@ -172,7 +172,8 @@ fn native_exec_obeys_the_manifest_command_deadline_ceiling() {
         .output()
         .unwrap();
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(run.stdout, b"0\n7\n", "{run:?}");
+    // A command's deadline is the program's own: the launch sets no ceiling.
+    assert_eq!(run.stdout, b"0\n0\n", "{run:?}");
     assert_eq!(fs::read(&diagnostics).unwrap(), b"9\n");
 
     let program = bin.join("true");

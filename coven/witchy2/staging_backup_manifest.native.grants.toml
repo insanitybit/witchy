@@ -3,9 +3,3 @@ version = 1
 
 [input]
 input = { stdin = true }
-
-[limits]
-deadline-ms = 2000
-heap-bytes = 1048576
-input-bytes = 8192
-output-bytes = 1024

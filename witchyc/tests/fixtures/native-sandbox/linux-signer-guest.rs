@@ -11,6 +11,9 @@ const PLAN: &[u8; 150] = b"witchy-launch-plan\t1\t0123456789abcdef0123456789abcd
 static witchy_launch_plan: [u8; PLAN.len()] = *PLAN;
 #[unsafe(no_mangle)]
 static witchy_secret_slots: [u8; 10] = *b"\x03targets\0\0";
+// The compiler marks a program that links package C code; this one links none.
+#[unsafe(no_mangle)]
+static witchy_foreign_code: u8 = 0;
 
 unsafe extern "C" {
     fn witchy_signer_sign(handle: u64, message: u64, length: u64, output: u64, capacity: u64) -> u64;

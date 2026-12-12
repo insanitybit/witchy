@@ -207,7 +207,7 @@ impl std::fmt::Debug for Walked { fn fmt(&self, f: &mut std::fmt::Formatter<'_>)
 /// The questions `Walked` keeps answers to.
 #[derive(Clone, Copy)]
 enum Walk { Lends = 0, Carries = 1, Unique = 2 }
-fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Sqlite" | "LocalService" | "Stderr" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
+fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "LocalService" | "Stderr" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
 pub(super) fn reserved_intrinsic_name(name: &str) -> bool {
     matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator")
 }
@@ -491,13 +491,12 @@ impl Types {
                 } else if name == "I64" {
                     if !args.is_empty() { return Err(error("scalar type cannot take arguments")); } T::Base(Ty::I64)
                 } else { match name.as_str() {
-                    "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Group" | "Task" | "Exec" | "Run" => { if !args.is_empty() { return Err(error("scalar/capability type cannot take arguments")); }
+                    "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "Group" | "Task" | "RawThread" | "Exec" | "Run" => { if !args.is_empty() { return Err(error("scalar/capability type cannot take arguments")); }
                         T::Base(Ty::Host(match name.as_str() { "Clock" => super::host::Host::Clock, "Rand" => super::host::Host::Rand, "Env" => super::host::Host::Env, "Args" => super::host::Host::Args,
-                            "Net" => super::host::Host::Net, "Listener" => super::host::Host::Listener, "Group" => super::host::Host::Group, "Task" => super::host::Host::Task, "Exec" => super::host::Host::Exec, "Run" => super::host::Host::Run, _ => super::host::Host::Socket })) },
+                            "Net" => super::host::Host::Net, "Listener" => super::host::Host::Listener, "Group" => super::host::Host::Group, "Task" => super::host::Host::Task, "RawThread" => super::host::Host::Thread, "Exec" => super::host::Host::Exec, "Run" => super::host::Host::Run, _ => super::host::Host::Socket })) },
                     "P384Key" if args.is_empty() => T::Base(Ty::Host(super::host::Host::P384Key)),
                     "LocalService" if args.is_empty() => T::Base(Ty::Host(super::host::Host::LocalService)),
                     "Stderr" if args.is_empty() => T::Base(Ty::Host(super::host::Host::Stderr)),
-                    "Sqlite" if args.is_empty() => T::Base(Ty::Host(super::host::Host::Sqlite)),
                     "#Grants" if args.is_empty() => T::Base(Ty::Host(super::host::Host::Grants)),
                     "Bool" | "Allocator" => { if !args.is_empty() { return Err(error("scalar/capability type cannot take arguments")); }
                         T::Base(if name == "Bool" { Ty::Bool } else { Ty::Allocator }) },
@@ -1388,6 +1387,27 @@ impl Types {
     /// of a type parameter counts only where it is held as a view (`borrowed`): what an
     /// instance gives any other is admitted where the instance is made.
     pub fn lends(&self, t: Ty) -> bool { self.lends_by(t, false) }
+    /// Whether a value of this type holds a raw pointer anywhere it owns: what may not move
+    /// to another thread (library/wasm-thread.wy), as Rust's raw pointers are not `Send`.
+    /// The libraries that share state between tasks through words keep a pointer in each
+    /// type that does (`Exchange`, `Port`, a task group's members).
+    pub fn holds_raw_pointer(&self, t: Ty) -> bool {
+        let mut pending = vec![t];
+        let mut seen = Vec::new();
+        while let Some(t) = pending.pop() {
+            if seen.contains(&t) { continue; }
+            seen.push(t);
+            match t {
+                Ty::Pointer(..) => return true,
+                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
+                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
+                Ty::Token(_, i) => pending.extend(self.token_holds(i)),
+                _ => {}
+            }
+        }
+        false
+    }
     /// Whether a value of this type may carry loans in generic code: `lends`, or it is or holds
     /// a value of a type parameter not bounded `'static`, which may be given a reference
     /// (LIFETIMES-DESIGN.md §3.2). The loan flow follows such a value as it follows a view's.
@@ -2071,7 +2091,7 @@ impl Types {
             // `Task.step`, which no trait offers, so a `Vec<Task>` moves tasks and never uses
             // what they hold. `wasm-caps` still lists a function holding one, and a `pure fn`
             // takes none (caps.rs).
-            Ty::Host(super::host::Host::Task)=>false,
+            Ty::Host(super::host::Host::Task|super::host::Host::Thread)=>false,
             Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)=>true,
             // A library's own authority, granted by the run: not a type argument, not in heap
             // cells, held only where `wasm-caps` sees it (found by an adversarial review).
@@ -2199,7 +2219,7 @@ impl Types {
     }
     pub fn supported_linear(&self,t:Ty)->bool { match t { Ty::OwnedBox(_) | Ty::Allocation(_) | Ty::Token(..)=>true,
         // A file being written: it must be finished or abandoned, never dropped.
-        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t)||self.unique(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
+        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::Thread|super::host::Host::P384Key)=>true,Ty::Param{owner,index}=>self.any.contains(&(owner.0,index)),Ty::Aggregate(i)=>self.aggregates[i as usize].building||self.owner_field(t).is_some()||self.discards_itself(t)||self.unique(t),Ty::Sum(i)=>self.sums[i as usize].building||self.sums[i as usize].arms.iter().any(|t| self.supported_linear(*t))||self.discards_itself(t),_=>false } }
     /// Whether the type is the standard library's `GhostToken` or `GhostCell` (`Definition`).
     pub fn unique(&self,t:Ty)->bool { self.get(t).and_then(|a| a.origin.as_ref()).is_some_and(|(id,_)| self.definitions[*id].unique) }
     /// Whether values of the type are made in their final place and never moved: a record that
@@ -2238,7 +2258,7 @@ impl Types {
         // A `?Move` parameter's values are never copied, and are only held behind references.
         Ty::Param{owner,index} if !self.unmoved_params.is_empty()&&self.unmoved_params.contains(&(owner.0,index))=>Properties{copy:false,implicit_discard:false},
         Ty::Param{..}=>Properties{copy:true,implicit_discard:true},
-        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::P384Key)=>Properties{copy:false,implicit_discard:false},
+        Ty::Host(super::host::Host::File(super::host::Right::Write)|super::host::Host::Task|super::host::Host::Thread|super::host::Host::P384Key)=>Properties{copy:false,implicit_discard:false},
         Ty::Console|Ty::Input|Ty::Allocator|Ty::Host(_)=>Properties{copy:false,implicit_discard:true},Ty::Borrow{mutable:false,..}=>Properties{copy:true,implicit_discard:true},
         // A unique reference is not copied; dropping one loses nothing.
         Ty::Borrow{..}=>Properties{copy:false,implicit_discard:true},

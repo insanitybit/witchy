@@ -18,17 +18,6 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     println!("cargo:rustc-check-cfg=cfg(witchy_native_aws_lc)");
     println!("cargo:rerun-if-env-changed=WITCHY_NATIVE_AWS_LC_ROOT");
-    println!("cargo:rustc-check-cfg=cfg(witchy_native_sqlite)");
-    println!("cargo:rerun-if-env-changed=WITCHY_NATIVE_SQLITE_ARCHIVE");
-    let sqlite_archive = env::var_os("WITCHY_NATIVE_SQLITE_ARCHIVE").map(|archive| {
-        let archive = PathBuf::from(archive);
-        assert!(archive.is_absolute(), "native SQLite archive must be an absolute path");
-        let archive = archive.canonicalize().expect("native SQLite archive");
-        assert!(archive.is_file(), "missing native SQLite archive");
-        println!("cargo:rerun-if-changed={}", archive.display());
-        println!("cargo:rustc-cfg=witchy_native_sqlite");
-        archive
-    });
     let aws_lc = env::var_os("WITCHY_NATIVE_AWS_LC_ROOT").map(|root| {
         let root = PathBuf::from(root);
         assert!(
@@ -109,20 +98,6 @@ fn main() {
     // runtime itself was compiled without debug info. Keep sanitizer builds
     // symbolizable and use the SDK strip tool on ordinary macOS builds.
     let strip_debug = cfg!(target_os = "macos") && macos && sanitizer_clang.is_none();
-    if let Some(archive) = sqlite_archive {
-        let staged = out.join("libwitchy_runtime_sqlite.a");
-        std::fs::copy(archive, &staged).expect("stage the native SQLite runtime archive");
-        if strip_debug {
-            strip_macos_archive(&staged);
-        } else if cfg!(target_os = "linux") && !macos {
-            let status = Command::new("strip")
-                .args(["--strip-debug", "--enable-deterministic-archives"])
-                .arg(&staged)
-                .status()
-                .expect("run GNU strip on the native SQLite runtime archive");
-            assert!(status.success(), "strip native SQLite runtime debug sections failed");
-        }
-    }
     let plain_path = if macos && aws_lc.is_some() {
         let mut plain = Command::new(rustc.get_program());
         plain.args(rustc.get_args());

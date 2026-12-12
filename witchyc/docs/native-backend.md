@@ -122,50 +122,52 @@ Grantable capability fields use `--grant=Type.field=VALUE`. The launcher
 rejects malformed and duplicate bindings. Constructing the entry capability
 requires a binding for each field.
 
-On macOS, a positive `--deadline-ms=N` arms a wall-clock timer before
-sandbox installation and Witchy entry. Expiry terminates the process with
-`SIGALRM`, including when it is waiting for input.
+A native program is one process. Every I/O operation (`Dir`, `File`, the
+console, standard input, `Net`, `Listener`, `LocalService`, `Exec`) is a
+direct call into the runtime's I/O state, which calls the kernel. No helper
+process runs beside the program. A run has no deadline and no byte, entry or
+heap budget; operators limit a run with the operating system's tools. See
+"A native program is one process that calls the kernel itself" in
+[decisions](decisions.md).
 
 ### Endpoint-scoped networking
 
 The [Redis example](../examples/redis/README.md) uses shared `Net` and owned
 `Socket` on Wasmtime and macOS ARM64. Native launch accepts up to 16 comma-separated
-endpoints with `--net=HOST:PORT,...` when `main` declares `Net`. The guest
-retains its deny-default Seatbelt profile and sends bounded requests over a
-private channel. The broker owns the TCP stream. It dials lazily using the endpoint index selected from the launch grant.
-Guest requests carry no address. The launcher resolves names once before
-sandbox entry and retains up to eight numeric answers per grant.
+endpoints with `--net=HOST:PORT,...` when `main` declares `Net`. The program
+holds its TCP streams. It dials lazily using the endpoint index selected from the launch grant.
+A dial carries no address. The launcher resolves names once before the
+sandbox is installed and retains up to eight numeric answers per grant.
 
 macOS also accepts `--listen=IP:PORT` for a declared `Listener`.
-The broker binds on startup. Port zero selects an available port, and
+The runtime binds on startup. Port zero selects an available port, and
 accepted sockets report the bound port. Blocking accept waits up to five seconds.
 Nonblocking try_accept returns WouldBlock if no connection is ready.
 Native networking supports blocking and nonblocking TCP with up to 16 live streams per process
 across both grants. Listener endpoints are explicit numeric IPv4 or IPv6 addresses. `Net.only` succeeds only for the exact granted
 endpoint. Closing an owned socket invalidates its handle. A later connection
 gets a fresh handle. Linux ARM64 also supports outbound `Net` and `Listener`
-in launch manifests. The confined broker handles the network operations.
-Landlock restricts TCP ports and the guest's seccomp profile denies direct
-networking.
+in launch manifests. Landlock restricts TCP connect to the granted ports.
 
 Native `File<Read>` uses an explicit `--file=PATH` startup grant on macOS.
-Startup snapshots at most 1 MiB from a regular file, rejecting symlinks in
-any path component, and closes the descriptor before entering Witchy.
-The guest can read only the snapshot. Closing the capability releases it.
+Startup opens a regular file, rejecting symlinks in any path component, and
+keeps the descriptor. The program reads it through an 8 KiB read-ahead
+buffer, with no size cap. Closing the capability closes the descriptor.
 
-Native `File<Write>` uses `--write-file=PATH` on macOS. Write operations
-buffer up to 1 MiB per launch. Closing commits via a broker-owned
-descriptor-relative rename within the destination directory. Abandoning
-the handle discards its contents. Existing nonregular targets are refused.
+Native `File<Write>` uses `--write-file=PATH` on macOS. Writes stream
+through an 8 KiB buffer to a staged temporary file, with no size cap.
+Closing fsyncs the staged file and renames it into place, relative to the
+destination directory's descriptor. Abandoning the handle discards its
+contents. Existing nonregular targets are refused.
 
-macOS `Dir<Read>` accepts a single `--dir=PATH` grant. The broker
-retains the root descriptor and opens regular files relative to it.
+macOS `Dir<Read>` accepts a single `--dir=PATH` grant. The runtime
+holds the root descriptor and opens regular files relative to it.
 It rejects absolute paths, dot components, traversal and symlinks.
 It refuses a regular file with more than one link (status `InvalidPath`), for reads,
 replacement, append and either side of a rename, as `--file` and `--input` do: a hard
 link planted in a granted directory may name a file outside it.
 Opened files support byte and bulk reads and can be closed independently.
-Child directories can be opened and closed independently. Listings are sorted and capped at 1 MiB and 65,536 entries. A separate `--write-dir=PATH` grant supports rooted directory creation, writable child directories, buffered file replacement, exclusive creation, append, removal and rename.
+Child directories can be opened and closed independently. Listings are sorted and grow as needed. A separate `--write-dir=PATH` grant supports rooted directory creation, writable child directories, buffered file replacement, exclusive creation, append, removal and rename.
 
 A combined `Dir` uses `--dir=PATH --dir-rights=read,write`. Both rights
 are backed by the same opened directory, and a combined child keeps
@@ -175,9 +177,11 @@ Keep monotonic time distinct from the wall-clock observation exposed by Clock.no
 should identify requirements, launcher-supplied grants, effective authority,
 and startup refusals.
 
-An `Allocation<T>` or `Box<T>` owns a pointer to its payload. The native
-allocator charges payload bytes to the allocator grant and can also refuse a
-request when the system allocator runs out of memory. Ordinary builds emit
+An `Allocation<T>` or `Box<T>` owns a pointer to its payload. Code
+allocates only through the `Allocator` capability it was given. The native
+`Allocator` is backed by the system `malloc`, and refuses a request when
+`malloc` fails. Its heap counters are atomics; there is no heap byte
+ceiling and no custom heap. Ordinary builds emit
 proved storage operations as pointer accesses. Diagnostic checked builds track
 live extents and initialized ranges by payload address.
 
@@ -194,11 +198,24 @@ linear-memory confinement, fuel, deadlines, and output limits.
 On both native targets, tasks keep their frames on a separate guarded stack.
 Spawn copies the flattened task input, and a compiler-generated entry
 adapter passes it to the selected Witchy function. Step and pause exchange
-words on the launching thread. Close releases a finished task. Native
+words on the calling thread. Close releases a finished task. Native
 stacks have a 64 KiB minimum and a 1 MiB maximum, and the runtime supports
 up to 256 live tasks. On Linux, the guest seccomp filter permits an
 allocator-enabled program to remove access with `mprotect(PROT_NONE)` for these
 guards. Adding access with `mprotect` is denied.
+
+`import thread` gives `Thread.spawn(allocator, work)`, where `work` is a
+`once fn() -> R`, and `join`, which waits and gives back what it made
+([library/wasm-thread.wy](../library/wasm-thread.wy)). Native threads are OS
+threads (pthread, 8 MiB stack). A thread's input and result may not hold
+references or raw pointers. The runtime's own state is guarded by one lock,
+taken around each runtime call only once a second thread exists, and let go
+around the system calls of reading a file, `read_small`, and opening, listing or
+probing a directory. Threads share standard output through `Console.share`
+(each write whole) and directories through `Dir.try_clone`; the handle table
+holds 255 directories and files at once across all threads. On Wasm the
+work runs in place at spawn. See "Threads: `Thread.spawn` over a runtime
+lock" in [decisions](decisions.md).
 
 Native qualification compiled and ran all 25 successful fixtures under
 `tests/fixtures/tasks` with expected output, including nested tasks,
@@ -216,23 +233,18 @@ rename validates both paths and refuses directory trees containing protected
 names, links, or entries on another device. The tree scan is bounded and
 assumes the granted data root is not concurrently modified by an unrestricted writer.
 
-A native server takes the `Listener` and accepts its own connections in one
-sandboxed process. The broker binds the address before the program starts and
-performs each accept, and each accepted `Socket` is a stream the broker holds
-for the program. `--deadline-ms` bounds the whole run, including idle accepts.
-The `--net-bytes`, `--output-bytes`, `--fs-bytes` and `--fs-entries` budgets
-are the run's: serving another connection never spends a fresh budget. A trap
-ends the service.
+A native server takes the `Listener` and accepts its own connections in its
+one sandboxed process. The runtime binds the address before `main` and
+performs each accept, and each accepted `Socket` is a descriptor the program
+holds. A trap ends the service.
 
 With `--output --stream-output --plain-output`, native output prefixes every
 line with `| ` and escapes bytes outside printable ASCII other than tabs and
 newlines. Wasmtime preserves safe Unicode and marks only host-like lines.
-Output budgets count guest bytes before escaping.
 
 Native launches accept explicit `--unmetered` for manifests that select
-unmetered execution. Native execution uses wall-clock deadlines and
-capability-specific I/O limits. Numeric instruction fuel remains a Wasmtime
-feature and is outside native parity scope.
+unmetered execution. Numeric instruction fuel remains a Wasmtime feature and
+is outside native parity scope; a native launch refuses `--fuel`.
 
 Public SHA-256, SHA-384 and SHA-512 use macOS CommonCrypto by default. A compiler
 built with `WITCHY_NATIVE_AWS_LC_ROOT=/absolute/install` uses AWS-LC for
@@ -248,7 +260,7 @@ TLS record framing on both macOS ARM64 and Wasmtime.
 
 `import key_agreement` uses the same provider for ephemeral P-384
 agreement. Generating a key requires `Rand`. The runtime holds up to
-16 unfinished keys per guest process. An application can publish a
+16 unfinished keys per process. An application can publish a
 key share, then consume the opaque key by finishing agreement or
 closing it. A rejected peer point leaves the shared-secret output
 intact.
@@ -275,7 +287,7 @@ The compiler emits the checked parameter names, and the runtime refuses
 missing, duplicate or unknown bindings. The seed is cleansed after key
 construction. The handle can export the public key and sign messages
 beginning with the granted role's NUL-terminated domain. Native signing
-admits descriptor sources only. Beside any `--dir` or `--write-file`, the broker
+admits descriptor sources only. Beside any `--dir` or `--write-file`, the runtime
 compares every file it opens to read or to append with the secrets' objects on the opened
 descriptor, before a byte moves, and stops the run on a match; replaces and creates write
 new files, and a replace, rename or remove of a name that is a secret's object is refused
@@ -289,7 +301,7 @@ pipe must not also grant that file, since the runtime sees only the pipe.
 
 Fixed `Secret<Reveal>` parameters can bind descriptor sources with
 `--secret-slot=PARAM:reveal-bytes:fd:N`. Reveal slots and signers share the
-source identity checks and startup read deadline. The same directory, file
+source identity checks. The same directory, file
 and console input rules apply.
 
 Fixed `Secret<Seal>` parameters can bind a descriptor with
@@ -305,48 +317,23 @@ using environment, explicit descriptor, or inline sources. Each successful
 lookup has independent HMAC state. The store admits up to 64 bound names and
 128 successful lookups per run.
 
-Native `Exec` uses `--exec=DIR:name,name` (and `--exec-bytes=N`, default 1 MiB of
-program output per run) on macOS, with the Wasmtime host as the reference. The broker
-opens the directory and each granted program in it when it starts, without following a
-link; a program that is missing then, not a regular executable file, or over 256 MiB is
-`NotFound`. A run executes a private copy of exactly that opened file from a fresh
-mode-0700 directory under the user's temporary directory, with the arguments as given
-(at most 64 of 4096 bytes), an empty environment, `/dev/null` as input and error output,
-no other descriptor, and its own session and process group (`setsid`). It is stopped
-after two seconds or at the run's deadline, whichever is sooner, and whenever it exits, so
-nothing it left holds the output open. Stopping it stops, in this order: every process still
-its descendant (walked by parent pid while the program is unreaped, each checked to still
-have the parent it was listed under), every live process in its session (all pids listed,
-`getsid` equal to the program's pid; each round stops every member before killing any, and
-repeats until a round finds none), its group, then the program; only then is it reaped.
-While the program is unreaped (alive, or a zombie the broker has not collected) its pid, so
-its session and group number, cannot be reused: nothing is signalled by number after
-reaping. This catches a descendant that leaves the group (`setpgid`) and is orphaned at once.
-Each process is signalled only while it is
-listed under its parent; one that exits and whose pid is reused between that check and SIGSTOP
-receives SIGSTOP and then SIGCONT (an owner's own stopped process would be resumed): macOS gives
-no pid handle that would close this, and it needs a pid reused within microseconds.
-What is not caught, precisely: a descendant that starts a session of its own (`setsid`) and
-whose parent exits before the program is stopped. macOS gives an unprivileged process no
-handle that follows it: `EVFILT_PROC` `NOTE_TRACK`/`NOTE_CHILD` are unsupported since 10.5
-(`sys/event.h`), `NOTE_FORK` reports a fork without the child's pid, there is no
-subreaper, and `proc_listchildpids` of a dead parent is empty. Re-checked (round 4): spawning
-with `POSIX_SPAWN_SETSID` only makes the program itself a session leader, and a watch of
-`EVFILT_PROC` `NOTE_FORK` on each process, adding children as forks are reported, still has to
-list a forking parent's children after the event arrives; a parent that forks and exits first
-has already handed its child to launchd, where nothing identifies it once it has left the
-session. The gap is narrowed by no unprivileged mechanism, so the limit stays documented. The same residue as the
-Wasmtime host; a process leaving its session is also outside every check a later run makes.
-A broker killed after its grace period cannot remove its private directory: its launcher
-removes it while the broker is unreaped, and every run with Exec removes, at start, those left by
-brokers that no longer exist (only directories of this user, mode 0700, no link, named exactly as
-a broker names them; a live pid's is left alone). The private directory is removed with
-whatever the program left in it. The broker refuses any write through a directory or file
-grant that would touch a granted program's opened file, and a secret refuses `Exec` (a
-program runs outside the sandbox with the user's authority). When the guest stops (its
-deadline, a trap), its channel closes and the broker stops the running program as above. The exec directory may
-not contain, or be inside, a writable directory grant. `only` narrows an `Exec` to one
-granted name.
+Native `Exec` uses `--exec=DIR:name,name` on macOS, with the Wasmtime host as the
+reference. At launch the runtime opens the directory and each granted program in it,
+without following a link, and keeps the descriptors; a program that is missing then, not a
+regular executable file, or over 256 MiB is `NotFound`. A run starts exactly that program
+with `posix_spawn`, by its own path, on both macOS and Linux: arguments as given (at most
+64 of 4096 bytes), an empty environment unless the command gives one, `/dev/null` as input
+unless the command gives input bytes, its output and error output captured, no other
+descriptor, and a session and process group of its own. It runs in the caller's directory
+unless the command names a granted one. A program granted `Exec` installs no OS sandbox,
+since every program it starts would inherit it (and macOS refuses a second Seatbelt profile);
+a Witchy program it starts installs its own. A command has
+the deadline and output limit it asks for, or none, as a timeout on a spawned process
+would; when it is stopped, its process group is stopped with it. There is no per-run Exec
+budget. The runtime refuses any write through a directory or file grant that would touch a
+granted program's opened file, and a secret refuses `Exec`. The exec directory may not
+contain, or be inside, a writable directory grant. `only` narrows an `Exec` to one granted
+name.
 
 Native Linux currently implements a smaller subset.
 
@@ -396,13 +383,19 @@ witchyc="$COMPILER_TARGET/release/witchyc"
 ./scalar --output
 ```
 
-- Landlock ABI 3 or newer denies new filesystem access covered by its rights.
-  The ruleset grants no paths.
-- Seccomp permits process exit. `Console<Write>` adds writes to inherited stdout.
+- Landlock ABI 3 or newer (4 for network grants) denies new filesystem access
+  covered by its rights. The ruleset allows only the granted roots and files,
+  held as descriptors opened at launch, and TCP connect to the granted ports.
+  With `Exec`, it also allows the granted programs and the system paths a
+  started program runs from.
+- Seccomp allows the calls the runtime makes for its own file and network I/O,
+  and process exit. `Console<Write>` adds writes to inherited stdout.
   `Allocator` adds heap growth, unmapping, and private anonymous read-write
-  mappings, and removing memory access for task stack guards. Filesystem
-  syscalls, executable mappings, new sockets, and process or thread creation
-  are denied in the guest.
+  mappings, and removing memory access for task stack guards. `clone` is
+  allowed only with `CLONE_THREAD`, so a program can start threads but not
+  processes; `clone3` answers `ENOSYS`. Executable mappings are denied. A
+  program granted `Exec` installs neither Landlock nor seccomp, since every
+  program it starts would inherit them.
   Inherited descriptors above stderr and stdin are closed before Witchy starts.
   Stderr is used for startup diagnostics. The caller chooses the stdout sink.
 
@@ -415,10 +408,15 @@ and [seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html).
 
 ### macOS ARM64
 
-The linked executable installs a deny-by-default Seatbelt profile in process.
-It blocks opening files, using network endpoints, and creating child processes.
+The linked executable installs a deny-by-default Seatbelt profile in process,
+built from the grants. It allows the granted roots and files (paths taken
+from the held descriptors), outbound connections when `Net` is granted (the
+endpoint list is checked in-process at connect), and binding when `Listener` is
+granted. Everything else is denied. A program granted `Exec` installs no
+profile: a program it starts would inherit it, and macOS refuses a second
+profile to a Witchy program, which installs its own.
 The runtime closes inherited descriptors, retaining only stdout for a granted
-`Console<Write>`. It accepts a write-only sink, or reopens a read-write
+`Console<Write>` and the descriptors it opened for grants. It accepts a write-only sink, or reopens a read-write
 terminal for writing and verifies that it is the same terminal. For a duplex
 redirection, use a write-only pipe such as `./scalar --output | cat`.
 
@@ -445,19 +443,15 @@ for existing access, so the transition must close relinquished handles and
 exclude live borrows or copies. The policy also has to allow cleanup of retained
 values. For example, a buffer may need to free its storage after setup completes.
 The setup profile would permit installing the final layer, which can revoke
-that permission. A threaded implementation has to enforce the transition across
-the participating threads. The current runtime installs the startup policy on
-its only thread and denies thread creation. The typed handoff and native file
-grants are future work.
+that permission. A threaded program has to enforce the transition across
+the participating threads. The current runtime installs the startup policy
+before `main`, before a second thread can exist. The typed handoff is future
+work.
 [Landlock kernel API](https://docs.kernel.org/userspace-api/landlock.html),
 [seccomp kernel API](https://docs.kernel.org/userspace-api/seccomp_filter.html).
 
 The macOS probe could install a setup profile but a later call with a different
-profile returned `EPERM`. A trusted launcher could start a separate worker
-under the final profile and let it wait for the setup result and retained
-handles. The transition would close setup-only handles and end the setup
-process. Passing state across that boundary and exposing the source-level
-transition remain open.
+profile returned `EPERM`, so macOS has no in-process tightening after setup.
 
 ## Timing and test commands
 
@@ -672,7 +666,7 @@ export WITCHY_NATIVE_SANITIZER_CLANG="$(brew --prefix llvm)/bin/clang"
 mbx test --locked --offline --target-dir "$SANITIZER_TARGET" --test wasm_cli macos_native_
 "$SANITIZER_TARGET/debug/witchyc" build examples/native-scalar.wy \
   -o "$work/scalar-asan" --target=macos-arm64
-"$work/scalar-asan" --output --output-bytes=3
+"$work/scalar-asan" --output
 ```
 
 This instruments the embedded Rust runtime with ASan. The linker uses the
@@ -714,7 +708,7 @@ and external cryptographic libraries still require separate testing.
 
 The standalone fuzz target runs the allocator's pointer ABI and its
 checked range operations, comparing values and initialization against an
-independent model. It also exercises budget arithmetic.
+independent model.
 Build with coverage instrumentation on the harness crate, then run the driver.
 
 ```sh
@@ -725,8 +719,8 @@ mbx rustc --locked --offline --manifest-path tools/native-core-fuzz/Cargo.toml -
 tools/native-core-fuzz/target/debug/witchy-native-core-fuzz -runs=10000 -max_len=1024
 ```
 
-The heap harnesses check allocation layout arithmetic, rejection on invalid
-grant or layout, and byte-budget debits. The OS adapters and generated
+The heap harnesses check allocation layout arithmetic and rejection on an
+invalid grant or layout. The OS adapters and generated
 machine code are outside the core harnesses.
 
 With Kani 0.68.0 installed:
@@ -857,10 +851,6 @@ Build it with `mbx exec rustc --edition=2024 -C opt-level=2 -C panic=abort`
 and run the executable on the target. For a macOS-to-musl cross build,
 add `--target=aarch64-unknown-linux-musl -C linker-flavor=ld -C linker=ld.lld`
 with an equipped Rust toolchain and LLVM linker.
-The Linux transport module's three tests also passed in the VM with musl.
-They cover descriptor transfer with close-on-exec, malformed multi-descriptor
-cleanup, and partial framing and EOF. The glibc header checks independently
-cover the transport record layouts.
 
 The macOS SDK declarations for `pollfd`, `timespec`, `rlimit`, `siginfo_t`,
 and `nfds_t` can be checked without running a program:
@@ -879,13 +869,11 @@ startup test exercises inherited-descriptor cleanup. It leaves malformed
 or partial foreign replies outside its coverage.
 
 Both header probes check the directory-stream signatures and the offsets of
-the name and kind fields returned by `readdir`. The four broker callers close
+the name and kind fields returned by `readdir`. The directory callers close
 their descriptor when `fdopendir` fails. On success the stream owns it and
 `Entries::drop` calls `closedir`. The entry borrows the mutable stream until
 the caller finishes with the name, so a second read cannot invalidate it
-while borrowed. The temporary-directory cleanup and Linux child scan also
-close their input descriptor on failure and close the stream on success.
-These checks rely on libc preserving descriptor ownership on failure and
+while borrowed. These checks rely on libc preserving descriptor ownership on failure and
 providing a live NUL-terminated name until the next read or close.
 
 Both probes check the resolver record and function signatures. The Rust
@@ -908,13 +896,6 @@ The Linux probe also checks the `openat2` argument layout, syscall number
 and resolve flags against the Linux headers. The Rust layout assertions
 compiled for ARM64 musl. The optimized `open_no_symlinks` wrapper emitted
 identical instructions before and after the assertions.
-The two Linux process-enumeration loops check the `readdir` result for
-null, take a raw pointer to `d_name`, and copy the bytes they need into
-a local path buffer before advancing or closing the directory stream.
-Neither loop takes a reference to the full fixed-size Rust `Dirent`.
-The offset checks establish where the name starts. The borrow relies
-on libc supplying a readable NUL-terminated name for each non-null entry
-and retaining that storage until the next read or close of the stream.
 The clock and randomness adapter uses a second Rust timespec declaration
 with compile-time size, alignment, and offset assertions. The C probes
 check the realtime clock selector and the `arc4random_buf`, `getrandom`,
@@ -927,12 +908,11 @@ and GNU linker option `--wrap=getrandom` also passed. It forces an
 `EINTR` followed by three- and five-byte reads, and checks the exact
 returned bytes and requested lengths. Unscripted calls delegate to libc.
 
-The deadline adapter checks its signal action, signal set and timer
-record layouts against the Rust assertions and both platforms' C
-headers. The standalone Linux ARM64 musl deadline fixture passed with
-live libc calls.
+The signal action and signal set layouts (`deadline.rs`, used to give an
+`Exec` child default signal handling) are checked against the Rust
+assertions.
 
-The broker resolver's `Address` and `AddrInfo` layouts are checked in
+The resolver's `Address` and `AddrInfo` layouts are checked in
 Rust and against both C headers. The existing endpoint fixture passed
 numeric and localhost resolution on macOS ARM64 and Linux ARM64 musl.
 The Rust loop skips null, oversized and unsupported address records,
@@ -942,7 +922,7 @@ the advertised address bytes readable until `freeaddrinfo`.
 
 The socket timeout fixture ran on macOS ARM64 and Linux ARM64 musl.
 It reads back both five-second timeout values using the standard library
-after the broker sets them through the runtime's C wrapper. Passing an
+after the runtime sets them through its C wrapper. Passing an
 invalid descriptor also returned failure on both platforms.
 
 The same fixture verified the byte I/O wrappers with a pipe, a file,
@@ -1063,16 +1043,15 @@ Neither pair showed a regression to offset.
 
 ### Native runtime verification scope
 
-Completed Kani runs verified 23 core harnesses, five global-state
-harnesses, 26 runtime-logic harnesses and three Linux sandbox harnesses.
-The combined logic run includes both timer ABI proofs. The argv bounds
-proof was added afterward and passed separately.
+Kani harnesses cover the core, the global state, runtime logic and the
+Linux sandbox; the crates are described below.
+
 | Boundary | Current evidence | Remaining obligation |
 |---|---|---|
 | Heap allocation and raw copies | Core harnesses cover allocation layout, checked ranges and overlapping copies. | Establish raw-pointer preconditions at each ABI caller and cover cases outside the modeled bounds. |
-| Global state | Kani exercises the table and in-place state operations sequentially. | Establish single-threaded use and exclude access from signal handlers or while an exclusive borrow spans a switch. |
+| Global state | Kani exercises the table and in-place state operations sequentially. | Establish that every runtime call holds the runtime lock once a second thread exists, and exclude access from signal handlers or while an exclusive borrow spans a switch. |
 | Task stacks | Kani verifies stack layout arithmetic. The macOS and Linux musl fixtures check register preservation, guard protection and overflow fault location, stack reclamation, slot exhaustion, and injected setup and cleanup failures. | The switching and overflow checks exercise selected call sequences. They do not prove all task interleavings or OS failure combinations. |
-| OS and broker adapters | Selected Darwin and Linux layouts and signatures are compared against C headers. Runtime fixtures exercise child waits, Linux metadata and descriptor transfer. Kani logic and sandbox harnesses cover bounded parsing and state transitions. | Check remaining C signatures and layouts, Linux ABI behavior, initialized return lengths, and descriptor ownership through failure and cleanup paths. |
+| OS adapters | Selected Darwin and Linux layouts and signatures are compared against C headers. Runtime fixtures exercise child waits and Linux metadata. Kani logic and sandbox harnesses cover bounded parsing and state transitions. | Check remaining C signatures and layouts, Linux ABI behavior, initialized return lengths, and descriptor ownership through failure and cleanup paths. |
 | Crypto | Kani proves digest length admission and early rejection. CommonCrypto and pinned AWS-LC fixtures exercise selected calls on macOS and Linux ARM64. | Check the remaining Rust pointer, buffer, ownership and callback contracts against the linked provider on each supported platform. |
 
 The two direct task-switch call sites are `witchy_task_step` and
@@ -1083,53 +1062,32 @@ entry call. The task status gates protect the mapping from reclamation
 while a caller can still switch into it. This trace covers the references
 created by the switch and bootstrap code itself.
 
-The installed runtime signal handlers have separate state paths.
-`request_stop` sets an atomic flag. `stop_serving` reads the atomic
-child identifiers, performs child cleanup through libc, and exits.
-`setup_expired` exits directly. These handler paths do not touch
-`Global` or `State`. The runtime's other signal dispositions install
-SIG_IGN or SIG_DFL, or restore a previous action in the broker. The
-source inventory found no explicit thread creation in shipped Rust
-under `runtime/native/`. Task switching occurs on the calling thread.
-The process-wide single-thread assumption still depends on the linked
-code and entrypoint. The shipped C-ABI `main` is defined in Rust and
-enters the generated guest synchronously. An undefined-symbol scan of the tested ARM64
-runtime objects and pinned AWS-LC artifacts found no direct imports
-of pthread, C11, Mach, dispatch or clone thread creation entrypoints.
-This checks those direct imports only. Indirect calls and the behavior
-of system libraries remain assumptions. Tracing every `State::with`
-closure through its callees also remains open.
+The installed runtime signal handler has its own state path.
+`request_stop`, installed while an `Exec` child runs, sets an atomic flag.
+It does not touch `Global` or `State`. The runtime's other signal
+dispositions install SIG_IGN or SIG_DFL. The runtime starts OS threads only
+for `Thread.spawn` (`threads.rs`). Its state cells are reached under the
+runtime lock once a second thread exists; allocation, slice copies and the
+clock use atomics or caller-owned memory and take no lock. Task switching
+occurs on the calling thread. Tracing every `State::with` closure through
+its callees remains open.
 
 The timer ABI confines its `TIMERS` borrows to table lookup, insertion
 or retirement. It copies the deadline before writing to the ABI output.
 The socket close and transfer paths retain a `SOCKETS`
-borrow during synchronous broker I/O and budget accounting. Those
-callee paths use the broker transport and libc I/O, with no task switch
+borrow during synchronous libc I/O, with no task switch
 or guest callback. Group membership edits nest the
 `SOCKETS` borrow inside `GROUPS`, and address assembly returns owned
-copies of its temporary data. The Exec broker moves its state out of
-`BROKER` before dispatch, so a fork during dispatch does not inherit
+copies of its temporary data. The Exec state is moved out of its cell
+before a request is served, so a spawn during the request does not find
 an active borrow of that cell.
-
-The Linux child sweeps borrow their scratch arrays for one round.
-The direct sweep borrows `PIDS` and takes `INPUT` during the proc-file
-read, then takes `HANDLES` after the read ends. The descendant sweep
-borrows `TREE`, `PIDS` and `BELOW` and uses `INPUT` during each
-individual proc-file read. The nested cells are distinct. These
-rounds use synchronous process queries, signals, waits and descriptor
-cleanup, then release the borrows before sleeping. The macOS session
-sweep holds `ALL_PIDS` during synchronous process queries and signals.
-These paths issue no fork, task switch or guest callback with a
-borrow live. The source trace relies on the foreign calls returning
-through their documented interfaces and on the separate signal paths
-described above.
 
 Launch argument and policy grant helpers return copied bytes, scalar
 results or failure. Manifest loading borrows `PLAN` while it reads
 and binds launch data, including calls into separate argument and
 grant cells, then returns the launch value before guest entry.
 The directory dispatcher keeps its path borrow through synchronous
-file and broker calls. The output opener uses the path as a readable
+file calls. The output opener uses the path as a readable
 slice for that call and returns a handle. Exec program setup keeps its
 borrow through descriptor operations and metadata queries. The guest
 Exec dispatcher takes its owned mutable entry out of `HANDLES` before
@@ -1140,8 +1098,7 @@ returning without re-entering the runtime.
 The Exec environment cell returns only validation results. Its closures
 call the name policy and inspect or copy bytes. The program cell returns
 copies of its records or scalar metadata. Its descriptor export copies
-descriptor numbers to caller-owned output. Budget reads and writes
-copy one scalar. No reference into either cell travels
+descriptor numbers to caller-owned output. No reference into either cell travels
 with these results. The mutable Exec entry moved out by
 `Option::take` points to a separate allocation.
 
@@ -1189,28 +1146,6 @@ on macOS ARM64 and Linux ARM64 musl, using the real `strdup`. The
 extended descriptor test also verifies that the copy is close-on-exec
 and can read from the pipe after closing the original. That extension
 passed on macOS ARM64 and Linux ARM64 musl against libc, and under Miri.
-
-The file snapshot loader admits at most one MiB from the metadata and
-allocates one extra byte to detect growth. Its cursor advances only by
-positive libc read counts, which must be at most the remaining capacity.
-It publishes only the bytes filled before EOF and frees the allocation
-on failure. The snapshot ABI caps copies by the initialized bytes
-remaining and the connection budget. A nonempty output must be writable
-and disjoint from the runtime-owned allocation. This is a source trace
-of the loader and snapshot copy. The live byte-I/O fixture checks a
-short read and EOF on each target. The macOS native integration tests
-also passed for an explicit read grant and a buffered snapshot copy.
-The copy test checks binary payload preservation and refusal to commit
-when the filesystem budget cannot cover the output. The standalone
-Linux musl fixture exercises the Rust loader and snapshot ABI with a
-real file. It checks successive partial and end-of-file reads, leaves
-bytes beyond the returned count intact, accepts null output for empty
-or EOF reads, and closes the snapshot. With a two-byte connection
-budget and an eight-byte request, the first read touches only two
-bytes. After replenishing the budget, the next read resumes at byte
-two. All ten tests in the
-`tests/fixtures/native-sandbox/linux-file.rs` harness passed together,
-including the existing hard-link rejection and metadata tests.
 
 The P-384 adapter gives AWS-LC a 97-byte output for the public point
 and a 48-byte output for the shared secret. Both arrays are initialized
@@ -1467,10 +1402,10 @@ leaves the entire record intact, and on success it replaces only the
 plaintext prefix. Use the same dylib link procedure as the P-384 fixture with
 `_witchy_tls13_aead` and `_witchy_verify_tag48` exported.
 
-The inventory covers the 54 files under `runtime/native/` with explicit
+The inventory covers the files under `runtime/native/` with explicit
 unsafe blocks, unsafe functions or foreign declarations, or global
-assembly. The two additional files that use only unsafe symbol export
-attributes are `broker_transport.rs` and `signer_binding.rs`. Their
+assembly. Files that use only unsafe symbol export attributes, such as
+`io_calls.rs` and `signer_binding.rs`, are also in scope: their
 exported names and calling conventions still form part of the runtime
 ABI. The AWS-LC-enabled runtime also includes `src/compiler/pkix.rs`
 directly. Its provider calls and ownership wrappers are in scope with
@@ -1478,23 +1413,23 @@ the cryptographic providers below.
 
 | Boundary | Files in `runtime/native/` | Safety obligations |
 |---|---|---|
-| Heap, runtime entry, and global state | `global.rs`, `heap.rs`, `runtime_abi.rs` | Raw payload pointer provenance and lifetime, occupancy, handle generation, and exclusive process-state access. |
+| Heap, runtime entry, global state and threads | `global.rs`, `heap.rs`, `runtime_abi.rs`, `threads.rs` | Raw payload pointer provenance and lifetime, occupancy, handle generation, process-state access under the runtime lock, and thread start and join. |
 | Task contexts | `task_switch.rs`, `tasks.rs` | Live stack and context ownership across switches and reclamation, including abnormal termination. |
 | Libc and platform setup | `sys.rs`, `errno.rs`, `linux_stat.rs`, `linux_sandbox.rs`, `seatbelt.rs`, `seatbelt_fds.rs`, `secret_guard.rs`, `deadline.rs`, `clock_random.rs` | FFI argument layout, initialized kernel outputs, signal behavior, and lifetime of process resources. |
-| Launcher and grants | `launch_args.rs`, `launch_env.rs`, `launch_flags.rs`, `launch_plan.rs`, `launch_walk.rs`, `policy_grants_abi.rs` | Bounds and lifetimes for argv, environment and launch-plan buffers, plus grant ownership. |
-| Broker, network, and timers | `broker_directory.rs`, `broker_endpoint.rs`, `broker_loop.rs`, `broker_socket.rs`, `net_guest.rs`, `socket_primitives.rs`, `timers.rs` | Socket address lengths, descriptor ownership, and buffer and state lifetimes across broker operations. |
-| File and console I/O | `console.rs`, `directory.rs`, `file_reader.rs`, `file_snapshot.rs`, `file_writer.rs`, `input_stream.rs`, `io_budget.rs` | Initialized counts from reads, writable output ranges, and file and descriptor ownership on cleanup. |
-| Child processes and transport | `exec_broker.rs`, `exec_capture.rs`, `exec_grant.rs`, `exec_guest.rs`, `exec_linux_children.rs`, `exec_linux_limits.rs`, `exec_linux_runner.rs`, `exec_linux_security.rs`, `exec_linux_transport.rs`, `exec_pending.rs`, `exec_programs.rs`, `exec_supervision.rs`, `exec_temp.rs` | Child and descriptor lifetime across fork, wait, transfer, cancellation, and partial I/O. |
+| Launcher and grants | `launch_args.rs`, `launch_env.rs`, `launch_flags.rs`, `launch_lock.rs`, `launch_plan.rs`, `launch_walk.rs`, `file_grant.rs`, `read_aliases.rs`, `policy_grants_abi.rs` | Bounds and lifetimes for argv, environment and launch-plan buffers, plus grant ownership. |
+| I/O state, network, and timers | `dir_access.rs`, `endpoint_resolve.rs`, `io_state.rs`, `net_access.rs`, `local_service.rs`, `net_guest.rs`, `socket_primitives.rs`, `timers.rs` | Socket address lengths, descriptor ownership, and buffer and state lifetimes across I/O calls. |
+| File and console I/O | `console.rs`, `directory.rs`, `file_reader.rs`, `file_writer.rs`, `input_stream.rs` | Initialized counts from reads, writable output ranges, and file and descriptor ownership on cleanup. |
+| Child processes | `exec_spawn.rs`, `exec_capture.rs`, `exec_grant.rs`, `exec_handles.rs`, `exec_pending.rs`, `exec_programs.rs` | Child and descriptor lifetime across `posix_spawn`, wait, cancellation, and partial I/O. |
 | Cryptographic providers | `digest.rs`, `p384.rs`, `p384_slots.rs`, `pkix_abi.rs`, `signer_crypto.rs`, `tls_record.rs`, `tls_signer.rs` | Provider-specific pointer ranges, initialization, ownership, and callback lifetime. |
 
 The runtime's process-state cells (`runtime/native/global.rs`) have their own harness crate,
 `tools/native-global-kani` (run the same way). It checks that a `Table` agrees with a plain array
 and count over any six pushes and clears of four places, and that the pointer handed to C reaches
 every item in use; and that a `State`, the cell for a value changed in place, keeps what a use
-writes and stops the process on a second use inside a first. It does not check the claim the cells rest on: that the runtime has one thread.
+writes and stops the process on a second use inside a first. It does not check the claim the cells rest on: that one thread at a time reaches them, under the runtime lock.
 
-`tools/native-logic-kani` checks pure logic the launcher and the guest's broker
-client rest on (24 harnesses; proofs of a file's private functions sit in that file under
+`tools/native-logic-kani` checks pure logic the launcher and the runtime's I/O
+state rest on (proofs of a file's private functions sit in that file under
 `cfg(kani)`). Each holds for every input up to the bound given, and each `kani::cover!` in it is
 satisfied:
 
@@ -1504,22 +1439,18 @@ satisfied:
   colon, digits, at most twenty a side (43 bytes).
 - launch arguments: the stated limits are at most 256 words and 65536 bytes (12 bytes); one limit
   is its digits' value and no more than its bound, for every bound (11 bytes); the runtime's UTF-8
-  check agrees with `core::str::from_utf8` (5 bytes); a limit label belongs to a known flag and is
-  1 to 48 plain bytes after the first `=` (61 bytes).
+  check agrees with `core::str::from_utf8` (5 bytes).
 - listener address: it is written whole or not at all, with the port's digits and brackets round
   a bare IPv6 host (host text to 5 bytes, buffer to 12, every port).
-- broker: a reply's payload is never longer than the request asked for, for every header; a DNS
-  endpoint that is accepted is a host of letters, digits, dots and inner hyphens, a colon and a
+- I/O state: a DNS endpoint that is accepted is a host of letters, digits, dots and inner hyphens, a colon and a
   port that is not zero (10 bytes); a staged file's name is digits, a hyphen, digits (43 bytes); a
   directory path's length stays inside its 4096-byte array for every push.
-- Exec: a command's deadline never passes the launch's; accepted argument offsets are exactly
-  `count` zero-ended texts that are the whole buffer (7 bytes); a swept directory's name gives a
-  process number from 2 to 999,999,999 (35 bytes).
+- Exec: accepted argument offsets are exactly `count` zero-ended texts that are the whole buffer
+  (7 bytes).
 - timers, on a table cut to eight places for the proof (`SLOTS` under `cfg(kani)`): a handle finds
   only the timer that holds it; a new timer takes the first free place from `next`, changes no
   other, and is found by its handle.
-- an accepted environment name is plain; a file identity is two decimal numbers; a budget debit
-  matches its policy (the harness `budget.rs` carries).
+- an accepted environment name is plain; a file identity is two decimal numbers.
 
 They bound input length, and say nothing of the code that calls these functions. The crate
 includes most of the runtime's files to reach these functions, so a file that gains a dependency

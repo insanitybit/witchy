@@ -196,23 +196,9 @@ Package suites start at `test.wy`. Run `grimoire test .` to check and execute th
 
 ## SQLite
 
-A Wasm project whose `main` takes `db: Sqlite` can grant an existing
-database from its grant document.
-
-```toml
-[sqlite]
-db = { file = "data/items.db", read = ["items"], insert = ["items"] }
-```
-
-Keep the database in a private directory inside the project. Paths are
-relative to the grant document. Use `read`, `insert`, and `delete` to name
-specific tables. Use a separate launch with `create` to provision tables.
-Each launch grants one transaction. `reply_bytes` sets the reply bound,
-including the status byte, up to 2 MiB.
-
-`grimoire run` shows the database, operation and table grants before
-launch. The Wasmtime host checks the database and its sidecars and enforces
-the table rights. SQLite runs use the host's one-shot grant profile.
+Grimoire grants no database. A native project uses SQLite through the
+`@sqlite3` package (Witchy's docs/c-bindings.md), with the file access its
+launch grants.
 
 ## Fixed secrets
 

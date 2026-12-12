@@ -9,10 +9,3 @@ err = true
 
 [dirs]
 workspace = { root = { from = "cwd" }, rights = ["Write"] }
-
-[limits]
-deadline-ms = 2000
-heap-bytes = 65536
-fs-bytes = 16384
-fs-entries = 8
-output-bytes = 4096

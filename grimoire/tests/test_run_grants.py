@@ -72,51 +72,6 @@ class RunGrants(unittest.TestCase):
         with self.assertRaisesRegex(self.cli.ProjectError, r"\[dirs\] data: a directory is"):
             read(self.document, {"dirs": {"data": "data"}})
 
-    def test_sqlite_authority_matches_the_document(self):
-        self.manifest.write_text('[run]\nentry = "main.wy"\n[grants]\ndocument = "main.grants.toml"\n')
-        self.document.write_text('[sqlite]\ndb = {file = "data/items.db", read = ["items"], reply_bytes = 32}\n')
-        db = self.app / "data/items.db"
-        db.touch()
-        declared = [f"--sqlite={db}", "--sqlite-read=items", "--sqlite-reply-bytes=32"]
-
-        @contextlib.contextmanager
-        def review(*args, **kwargs):
-            yield subprocess.CompletedProcess(["witchyc"], 0, "\n".join(proposed), ""), build
-
-        def build(module):
-            module.write_bytes(b"built")
-
-        compiler = self.cli.compiler_client()
-        output = self.root / "built.wasm"
-        with patch.object(compiler, "reviewed_build", review), patch.object(self.cli, "tool", return_value=str(self.tools["the compiler"])):
-            for proposed in (declared[:-1], declared + ["--sqlite-delete=items"], declared + declared[:1],
-                             [f"--sqlite={self.app / 'data/other.db'}", *declared[1:]]):
-                with self.subTest(proposed=proposed), self.assertRaisesRegex(self.cli.ProjectError, "SQLite grant disagrees"):
-                    self.cli.run_project(self.manifest, build_only=True, output=output)
-                self.assertFalse(output.exists())
-            proposed = declared[::-1]
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as report:
-                self.cli.run_project(self.manifest, build_only=True, output=output)
-            self.assertEqual(output.read_bytes(), b"built")
-            self.assertIn("grant: SQLite tables: read items", report.getvalue())
-            self.assertIn("limit: SQLite reply: 32 bytes", report.getvalue())
-
-    def test_sqlite_files_and_sidecars_stay_inside_the_project(self):
-        db = self.app / "data/items.db"
-        db.touch()
-        protected = {"the executable's grant document": self.document}
-        self.cli.check_sqlite_files(str(db), self.manifest, protected, {})
-        with self.assertRaisesRegex(self.cli.ProjectError, "must be inside the project"):
-            self.cli.check_sqlite_files(str(self.root / "outside.db"), self.manifest, protected, {})
-        sidecar = db.with_suffix(".db-wal")
-        sidecar.symlink_to(self.document)
-        with self.assertRaisesRegex(self.cli.ProjectError, "without links or aliases"):
-            self.cli.check_sqlite_files(str(db), self.manifest, protected, {})
-        sidecar.unlink()
-        sidecar.hardlink_to(self.document)
-        with self.assertRaisesRegex(self.cli.ProjectError, "is the executable's grant document"):
-            self.cli.check_sqlite_files(str(db), self.manifest, protected, {})
-
     def test_a_writable_root_holds_nothing_that_decides_the_next_runs_authority(self):
         # Its own data directory, and one below it: granted.
         self.writable(self.app / "data")

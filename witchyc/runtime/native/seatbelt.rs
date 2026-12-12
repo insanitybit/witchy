@@ -1,6 +1,5 @@
 //! macOS ARM64 Seatbelt startup adapter.
 
-use super::seatbelt_fds::witchy_close_inherited_descriptors;
 use super::sys::{self, Stream};
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr;
@@ -13,7 +12,6 @@ const NONBLOCK: c_int = 4;
 const NOFOLLOW: c_int = 0x100;
 const NOCTTY: c_int = 0x20000;
 const CLOEXEC: c_int = 0x1000000;
-const EBADF: c_int = 9;
 
 // Darwin's 64-bit inode stat layout.
 #[repr(C)]
@@ -61,7 +59,13 @@ unsafe extern "C" {
     safe fn dup2(from: c_int, to: c_int) -> c_int;
     fn fstat(fd: c_int, stat: *mut Stat) -> c_int;
     fn fstatat(fd: c_int, name: *const c_char, info: *mut Stat, flags: c_int) -> c_int;
-    fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
+    fn sandbox_init_with_parameters(
+        profile: *const c_char,
+        flags: u64,
+        parameters: *const *const c_char,
+        error: *mut *mut c_char,
+    ) -> c_int;
+    fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn sandbox_free_error(error: *mut c_char);
     fn fprintf(stream: *mut c_void, format: *const c_char, ...) -> c_int;
 }
@@ -127,13 +131,15 @@ fn restrict_stream(stream: c_int, mode: c_int) -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_install_sandbox_with_relay(
+extern "C" fn witchy_confine(
     output: bool,
     _allocator: bool,
     input: bool,
-    relay: c_int,
+    channel: c_int,
 ) -> bool {
-    if relay >= 0 && (relay <= 2 || sys::descriptor_flags(relay) < 0) {
+    // Every launch confines itself in process: the channel is the in-process
+    // one, or -1 for a launch whose grants opened nothing.
+    if channel != super::io_state::GUEST && channel != -1 {
         return false;
     }
     if output && !restrict_stream(1, WRITE_ONLY) {
@@ -148,9 +154,75 @@ extern "C" fn witchy_install_sandbox_with_relay(
         return false;
     }
 
+    // After the checks above, which report on the caller's stderr.
+    if !sys::reserve_standard_streams(output, input) {
+        Stream::stderr().put(c"native sandbox could not reserve the standard streams\n");
+        return false;
+    }
+    // A program that may start others installs no profile, because each
+    // program it starts would inherit it, and macOS refuses a second profile
+    // to the Witchy programs among them, which install their own. Like a Rust
+    // program, it is confined by the capabilities it holds.
+    if !super::exec_programs::configured() && !install_profile() {
+        return false;
+    }
+    let mut kept = [-1; KEPT];
+    let held = held_descriptors(&mut kept);
+    if !super::seatbelt_fds::witchy_close_inherited_keeping(output, input, &kept[..held]) {
+        Stream::stderr().put(c"native sandbox descriptor cleanup failed\n");
+        return false;
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn witchy_install_sandbox(output: bool, allocator: bool) -> bool {
+    witchy_confine(output, allocator, false, -1)
+}
+
+const PATH_MAX: usize = 1024;
+const PARAMETERS: usize = 24;
+const PARAMETER_NAMES: [&CStr; PARAMETERS] = [
+    c"P0", c"P1", c"P2", c"P3", c"P4", c"P5", c"P6", c"P7", c"P8", c"P9", c"P10", c"P11",
+    c"P12", c"P13", c"P14", c"P15", c"P16", c"P17", c"P18", c"P19", c"P20", c"P21", c"P22",
+    c"P23",
+];
+const KEPT: usize = 13 + super::read_aliases::CAPACITY + super::exec_programs::MAX_PROGRAMS;
+
+/// The descriptors the program keeps through confinement: what the
+/// I/O state holds, the launch lock, the service, the granted file, read
+/// aliases and granted programs.
+fn held_descriptors(out: &mut [c_int; KEPT]) -> usize {
+    let io = super::net_access::grant_descriptors();
+    out[..5].copy_from_slice(&io);
+    out[5] = super::launch_lock::descriptor();
+    out[6] = super::net_access::local_service::descriptor();
+    out[7] = super::file_grant::descriptor();
+    let aliases = super::read_aliases::descriptors();
+    out[8..8 + aliases.len()].copy_from_slice(&aliases);
+    let used = 8 + aliases.len()
+        + super::exec_programs::witchy_exec_descriptors(&mut out[8 + aliases.len()..]);
+    used
+}
+
+/// Build the profile of the launch's grants and apply it to this process.
+fn install_profile() -> bool {
+    let mut profile = Profile::new();
+    if !profile.allow_grants() {
+        Stream::stderr().put(c"native sandbox could not describe its grants\n");
+        return false;
+    }
+    let mut parameters = [ptr::null(); 2 * PARAMETERS + 1];
+    for (index, value) in profile.values[..profile.count].iter().enumerate() {
+        parameters[2 * index] = PARAMETER_NAMES[index].as_ptr();
+        parameters[2 * index + 1] = value.as_ptr().cast();
+    }
     let mut error = ptr::null_mut();
-    let installed =
-        unsafe { sandbox_init(c"(version 1)\n(deny default)\n".as_ptr(), 0, &mut error) };
+    // SAFETY: the profile is a C string, and `parameters` holds name and
+    // value pairs of C strings that outlive the call, then a null.
+    let installed = unsafe {
+        sandbox_init_with_parameters(profile.text.as_ptr().cast(), 0, parameters.as_ptr(), &mut error)
+    };
     if installed != 0 {
         let message = if error.is_null() {
             c"failed".as_ptr()
@@ -168,17 +240,78 @@ extern "C" fn witchy_install_sandbox_with_relay(
         };
     }
     unsafe { sandbox_free_error(error) };
-    if installed != 0 {
-        return false;
-    }
-    if !witchy_close_inherited_descriptors(output, input, relay) {
-        Stream::stderr().put(c"native sandbox descriptor cleanup failed\n");
-        return false;
-    }
-    sys::stderr_enabled() || close(2) == 0 || super::errno::get() == EBADF
+    installed == 0
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn witchy_install_sandbox(output: bool, allocator: bool) -> bool {
-    witchy_install_sandbox_with_relay(output, allocator, false, -1)
+/// A Seatbelt profile that allows what the launch granted, and nothing else.
+/// Paths travel as parameters, so no path text is ever parsed as profile.
+struct Profile {
+    text: [u8; 8192],
+    length: usize,
+    values: [[u8; PATH_MAX + 1]; PARAMETERS],
+    count: usize,
+}
+
+impl Profile {
+    fn new() -> Self {
+        let mut profile = Self {
+            text: [0; 8192],
+            length: 0,
+            values: [[0; PATH_MAX + 1]; PARAMETERS],
+            count: 0,
+        };
+        profile.push(b"(version 1)\n(deny default)\n");
+        profile
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> bool {
+        // Keep a NUL after the text.
+        let Some(place) = self.text.get_mut(self.length..self.length + bytes.len() + 1) else {
+            return false;
+        };
+        place[..bytes.len()].copy_from_slice(bytes);
+        place[bytes.len()] = 0;
+        self.length += bytes.len();
+        true
+    }
+
+    /// A new parameter holding the path `fd` was opened at.
+    fn path_of(&mut self, fd: c_int) -> Option<&'static [u8]> {
+        const F_GETPATH: c_int = 50;
+        let index = self.count;
+        let value = self.values.get_mut(index)?;
+        // SAFETY: F_GETPATH writes at most PATH_MAX bytes and a NUL.
+        if fd < 0 || unsafe { fcntl(fd, F_GETPATH, value.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        self.count += 1;
+        PARAMETER_NAMES[index].to_bytes().into()
+    }
+
+    fn allow_path(&mut self, operations: &[u8], fd: c_int, subpath: bool) -> bool {
+        let Some(name) = self.path_of(fd) else {
+            return false;
+        };
+        let filter: &[u8] = if subpath { b"subpath" } else { b"literal" };
+        self.push(b"(allow ")
+            && self.push(operations)
+            && self.push(b" (")
+            && self.push(filter)
+            && self.push(b" (param \"")
+            && self.push(name)
+            && self.push(b"\")))\n")
+    }
+
+    fn allow_grants(&mut self) -> bool {
+        let [listener, read, write, output, staging] = super::net_access::grant_descriptors();
+        const READ: &[u8] = b"file-read*";
+        const BOTH: &[u8] = b"file-read* file-write*";
+        (read < 0 || self.allow_path(READ, read, true))
+            && (write < 0 || self.allow_path(BOTH, write, true))
+            && (output < 0 || self.allow_path(BOTH, output, true))
+            && (staging < 0 || self.allow_path(BOTH, staging, true))
+            && (listener < 0 || self.push(b"(allow network-inbound network-bind (local ip))\n"))
+            && (super::net_access::dial_ports().1 == 0
+                || self.push(b"(allow network-outbound (remote ip))\n"))
+    }
 }

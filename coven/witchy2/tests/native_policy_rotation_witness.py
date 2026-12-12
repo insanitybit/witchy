@@ -24,7 +24,7 @@ def check_rotation(worker, extractor, library, coven=None):
         (stage / 'policy.json').write_bytes(next_policy)
         (stage / 'target-0').write_bytes(target)
         (stage / 'target-1').write_bytes(target)
-        command = [worker, '--stage', stage, '--stage-bytes', str(len(target) * 2 + len(trust) + len(next_policy))]
+        command = [worker, '--stage', stage]
 
         def rotate(parent_pin):
             result = subprocess.run(command, input=wire({'trust': parent_pin, 'count': 2}) + b'\n',

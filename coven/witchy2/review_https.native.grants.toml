@@ -24,4 +24,3 @@ actions = "fd:9"
 
 [limits]
 local-service-reply-bytes = 20971520
-heap-bytes = 28311552

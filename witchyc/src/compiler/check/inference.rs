@@ -721,14 +721,14 @@ impl Checker<'_> {
                     },
                 a::Expression::Field(_,method) if method=="to_u64"=>Some(Ty::U64),
                 a::Expression::Field(receiver,method) if method=="truncate"=>match &receiver.kind{a::Expression::Name(name)=>self.layouts.unsigned(name).map(Ty::Unsigned),_=>None},
-                a::Expression::Field(_,method) if method=="print_int"||method=="print_byte"||method=="print_word"=>Some(Ty::Unit),
+                a::Expression::Field(_,method) if method=="print_int"||method=="print_byte"||method=="print_word"||method=="print_bytes"=>Some(Ty::Unit),
                 a::Expression::Field(receiver,method) if matches!(&receiver.kind,a::Expression::Name(n) if n=="provider")&&!self.scope.contains_key("provider")&&crate::compiler::host::HostOp::public(method).is_some()=>Some(Ty::U64),
                 a::Expression::Field(receiver,method) if method.starts_with("raw_")||matches!(method.as_str(),"now_ms"|"next_u64")=>{
                     let on=match self.infer_hint(receiver,None,depth+1,visits)? { Some(Ty::Host(h)|Ty::Borrow{pointee:Pointee::Host(h),..})=>Some(h), _=>None };
                     on.and_then(|h|crate::compiler::host::HostOp::method(method,h)).map(|(_,_,out)|match out {
                         crate::compiler::host::Out::Nothing=>Ty::Unit, crate::compiler::host::Out::Number=>Ty::U64, crate::compiler::host::Out::Handle(h)=>Ty::Host(h) })
                 },
-                a::Expression::Field(_,method) if (method=="next_byte"||method=="next_run")&&args.is_empty()=>Some(Ty::U64),_=>None,
+                a::Expression::Field(_,method) if (method=="next_byte"||method=="next_run")&&args.is_empty() || method=="next_bytes"&&args.len()==1=>Some(Ty::U64),_=>None,
             },
             a::Expression::Record(fields)=>{let mut found=vec![];
                 for(label,value)in fields{

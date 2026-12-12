@@ -16,10 +16,3 @@ folder = { root = { from = "arg", name = "stage-root" }, rights = ["Write"] }
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 30000
-heap-bytes = 16777216
-fs-bytes = 2097152
-fs-entries = 576
-output-bytes = 65536

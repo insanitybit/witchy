@@ -1096,16 +1096,17 @@ impl<'e, 'p> Body<'e, 'p> {
                 let rv = self.expr(receiver, None)?;
                 let rt = self.val_ty(&rv);
                 // `console.print_int(n)`: the console lent for the call (calls.rs).
-                if matches!(method.as_str(), "print_int" | "print_byte" | "print_word") && let [arg] = args {
+                if matches!(method.as_str(), "print_int" | "print_byte" | "print_word" | "print_bytes") && let [arg] = args {
                     let lent = match (&rv, rt) {
                         (Val::Place(p, _), Ty::Console | Ty::Host(_)) => { let ty = self.borrow_ty(false, rt)?; let s = format!("(& {})", self.place_text(p)); self.temp(s, ty)? }
                         (Val::Place(..), Ty::Borrow { mutable: false, .. }) => rv,
                         _ => return out("receiver", format!("{method} on {}", self.e.show(rt))),
                     };
                     let c = self.operand(lent, Use::Pass)?;
-                    let v = self.expr(arg, Some(Ty::U64))?;
+                    let bulk = method == "print_bytes";
+                    let v = self.expr(arg, if bulk { None } else { Some(Ty::U64) })?;
                     let o = self.operand(v, Use::Pass)?;
-                    let f = self.e.op("print");
+                    let f = self.e.op(if bulk { "print-bytes" } else { "print" });
                     return self.temp(format!("(call {f} {c} {o})"), Ty::Unit);
                 }
                 if let Ty::Borrow { mutable, pointee: Pointee::Slice(id) } = rt { return self.slice_method(rv, mutable, id, method, args); }
@@ -1424,6 +1425,7 @@ impl Emitter<'_> {
         let (name, params, result) = match which {
             "neg" => ("op-unary", "(params (x int))", "int"),
             "text" => ("text-literal", "(params)", "(& static int)"),
+            "print-bytes" => ("console-print-bytes", "(lt a b) (params (console (& a int)) (bytes (& b int)))", "int"),
             "print" => ("console-print", "(lt a) (params (console (& a int)) (x int))", "int"),
             // A slice's own operations (calls.rs): what is lent is lent from the slice.
             "slice-len" => ("slice-len", "(lt a) (params (s (& a int)))", "int"),

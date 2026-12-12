@@ -77,7 +77,7 @@ coven ci serve --listen 127.0.0.1:8443 \
 ```
 
 The listener gets the TLS signing grant. A bounded private Unix stream carries
-each accepted request to workers with separate challenge and SQLite grants.
+each accepted request to workers with separate challenge and staging-directory grants.
 The service binds loopback and reports readiness after it checks the pinned
 configuration and the staging schema. Restart after an approved key,
 configuration, or certificate replacement. For the Linux deployment archive,

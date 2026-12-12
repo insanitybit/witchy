@@ -27,15 +27,6 @@ pub(super) fn descriptors() -> [c_int; CAPACITY] {
     ALIASES.get().map(|alias| alias.fd)
 }
 
-pub(super) fn close_launcher_copy() {
-    for fd in descriptors() {
-        if fd >= 0 {
-            close(fd);
-        }
-    }
-    ALIASES.set([EMPTY; CAPACITY]);
-}
-
 /// Transfer ownership of `fd` only after storing a distinct plain name.
 pub(super) fn bind(name: &CStr, fd: c_int) -> bool {
     let name = name.to_bytes();

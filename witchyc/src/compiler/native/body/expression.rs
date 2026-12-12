@@ -26,6 +26,8 @@ impl Body<'_, '_> {
             Logical::HostArgument(_) => return Err(error("implicit host argument outside its native call")),
             Logical::U64(n) => self.fb.ins().iconst(I64, *n as i64),
             Logical::Bool(b) => self.fb.ins().iconst(I64, i64::from(*b)),
+            // `Console.share` outside `main` (the checker required a borrow of the grant).
+            Logical::EntryConsole if self.entry_grants.is_none() => self.constant(1),
             Logical::EntryConsole => self.entry_grant(1)?,
             // The checked memory.share form uses these singleton operations
             // after requiring a borrow of the corresponding grant.
@@ -172,8 +174,15 @@ impl Body<'_, '_> {
             Logical::Print(receiver, value, word) => {
                 let addr = self.place(receiver)?;
                 let token = self.load_word(addr);
-                let number = self.one(value)?;
-                let mode = if *word {
+                let bulk = matches!(value.ty, Ty::Borrow { .. });
+                let (number, count) = if bulk {
+                    self.slice(value)?
+                } else {
+                    (self.one(value)?, self.constant(0))
+                };
+                let mode = if bulk {
+                    3
+                } else if *word {
                     1
                 } else if value.ty == Ty::Unsigned(crate::compiler::scalar::Scalar::U8) {
                     0
@@ -183,7 +192,9 @@ impl Body<'_, '_> {
                 let mode = self.fb.ins().iconst(I64, mode);
                 let print = self.module.declare_func_in_func(self.print, self.fb.func);
                 self.reads.clear();
-                self.fb.ins().call(print, &[token, number, mode]);
+                self.runtime(super::storage::Runtime::RuntimeEnter, &[])?;
+                self.fb.ins().call(print, &[token, number, mode, count]);
+                self.runtime(super::storage::Runtime::RuntimeLeave, &[])?;
                 return Ok(vec![]);
             }
             Logical::Not(inner) => {
@@ -259,6 +270,13 @@ impl Body<'_, '_> {
                 self.slice_copy(target, source)?;
                 return Ok(vec![]);
             }
+            Logical::Host(crate::compiler::host::HostOp::InputBulk, Some(receiver), operands)
+                if super::super::BROKERED && receiver.ty == Ty::Input => {
+                let location = self.locate(receiver)?;
+                let grant = self.read_location(location)?[0];
+                let (address, count) = self.slice(&operands[0])?;
+                self.runtime_value(super::storage::Runtime::ReadInputBulk, &[grant, address, count])?
+            }
             Logical::EntryInput if super::super::BROKERED => self.entry_grant(8)?,
             Logical::Read(receiver, run) if super::super::BROKERED => {
                 let location = self.locate(receiver)?;
@@ -273,6 +291,19 @@ impl Body<'_, '_> {
                 if super::super::BROKERED && matches!(receiver.ty, Ty::Host(crate::compiler::host::Host::Dir(_))) =>
             {
                 use crate::compiler::host::{Host, HostOp, Right};
+                if *op == HostOp::ReadSmall {
+                    let location = self.locate(receiver)?;
+                    let handle = self.read_location(location)?[0];
+                    let (address, count) = self.slice(&operands[0])?;
+                    return Ok(vec![self.runtime_value(super::storage::Runtime::ReadSmall, &[handle, address, count])?]);
+                }
+                if *op == HostOp::PathBytes {
+                    let location = self.locate(receiver)?;
+                    let handle = self.read_location(location)?[0];
+                    let (address, count) = self.slice(&operands[0])?;
+                    self.runtime(super::storage::Runtime::DirectoryPath, &[handle, address, count])?;
+                    return Ok(vec![]);
+                }
                 let mode = match op {
                     HostOp::PathByte => 0,
                     HostOp::OpenFile if expr.ty == Ty::Host(Host::File(Right::Write)) => 8,
@@ -284,6 +315,7 @@ impl Body<'_, '_> {
                     HostOp::OpenDir if expr.ty == Ty::Host(Host::Dir(Right::Write)) => 15,
                     HostOp::OpenDir => 5,
                     HostOp::OpenList => 6,
+                    HostOp::OpenPlainList => 19,
                     HostOp::MakeDir => 7,
                     HostOp::OpenNew => 9,
                     HostOp::Remove => 10,
@@ -550,7 +582,7 @@ impl Body<'_, '_> {
                 let (digest, capacity) = self.slice(&operands[1])?;
                 self.runtime_value(super::storage::Runtime::PublicDigest, &[mode, data, length, digest, capacity])?
             }
-            Logical::Host(op @ (crate::compiler::host::HostOp::ReadByte | crate::compiler::host::HostOp::ReadBulk | crate::compiler::host::HostOp::SnapshotRemaining | crate::compiler::host::HostOp::Status), Some(receiver), operands)
+            Logical::Host(op @ (crate::compiler::host::HostOp::SeekFile | crate::compiler::host::HostOp::ReadByte | crate::compiler::host::HostOp::ReadBulk | crate::compiler::host::HostOp::SnapshotRemaining | crate::compiler::host::HostOp::Status), Some(receiver), operands)
                 if super::super::BROKERED && receiver.ty == Ty::Host(crate::compiler::host::Host::File(crate::compiler::host::Right::Read)) => {
                 use crate::compiler::host::HostOp;
                 use super::storage::Runtime;
@@ -558,6 +590,10 @@ impl Body<'_, '_> {
                 let handle = self.read_location(location)?[0];
                 match op {
                     HostOp::Status => self.runtime_value(Runtime::FileStatus, &[handle])?,
+                    HostOp::SeekFile => {
+                        let offset = self.one(&operands[0])?;
+                        self.runtime_value(Runtime::SeekFile, &[handle, offset])?
+                    }
                     HostOp::ReadByte => self.runtime_value(Runtime::FileByte, &[handle])?,
                     HostOp::SnapshotRemaining => self.runtime_value(Runtime::FileSnapshotRemaining, &[handle])?,
                     _ => {
@@ -684,18 +720,6 @@ impl Body<'_, '_> {
                 let (reply, capacity) = self.slice(&operands[1])?;
                 self.runtime_value(super::storage::Runtime::LocalExchange, &[handle, request, length, reply, capacity])?
             }
-            #[cfg(witchy_native_sqlite)]
-            Logical::Host(HostOp::SqliteRun, Some(receiver), operands) => {
-                let location = self.locate(receiver)?;
-                let handle = self.read_location(location)?[0];
-                let (plan, plan_len) = self.slice(&operands[0])?;
-                let (bindings, bindings_len) = self.slice(&operands[1])?;
-                let (blob, blob_len) = self.slice(&operands[2])?;
-                let (reply, reply_len) = self.slice(&operands[3])?;
-                self.runtime_value(super::storage::Runtime::SqliteRun, &[
-                    handle, plan, plan_len, bindings, bindings_len, blob, blob_len, reply, reply_len,
-                ])?
-            }
             Logical::Host(op, receiver, operands) if super::super::BROKERED => {
                 use crate::compiler::host::HostOp;
                 use super::storage::Runtime;
@@ -767,6 +791,12 @@ impl Body<'_, '_> {
                 return self.spawn_task(expr.ty, allocator, bytes, entry),
             Logical::TaskStep(task, word) =>
                 return self.step_task(expr.ty, task, word),
+            Logical::ThreadSpawn { allocator, entry } =>
+                return self.spawn_thread(expr.ty, allocator, entry),
+            Logical::ThreadJoin(thread) =>
+                return self.join_thread(expr.ty, thread),
+            Logical::Foreign(symbol, args) =>
+                return self.foreign(expr.ty, symbol, args),
             Logical::TaskStatus(task) => {
                 let handle = self.handle(task)?;
                 self.runtime_value(super::storage::Runtime::TaskStatus, &[handle])?

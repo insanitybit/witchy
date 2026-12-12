@@ -15,14 +15,3 @@ tools = { dir = { from = "home", path = ".local/witchy/bin" }, programs = ["witc
 
 [args]
 args = { count = 2, max-bytes = 8192 }
-
-[limits]
-deadline-ms = 630000
-exec-deadline-ms = 600000
-exec-bytes = 512
-exec-processes = 1
-heap-bytes = 12582912
-output-bytes = 32
-fs-bytes = 4227500
-fs-entries = 1
-write-file-bytes = 2113728

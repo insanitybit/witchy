@@ -12,9 +12,3 @@ args = { count = 1, max-bytes = 32 }
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 2000
-heap-bytes = 8388608
-fs-bytes = 590000
-output-bytes = 262144

@@ -487,9 +487,6 @@ notes-id = { type = "object" }
 
 [dirs]
 notes = { root = { from = "arg", name = "notes" }, rights = ["Read"], identity = { from = "arg", name = "notes-id" } }
-
-[limits]
-output-bytes = 100
 """)
         source = "fn main(out: Console<Write>, notes: Dir<Read>):\n"
         source += "".join(f"    notes.raw_path_byte(U8.truncate({b}))\n" for b in b"a.txt")
@@ -499,7 +496,6 @@ output-bytes = 100
         (app / "main.policy").write_text("main.wy: Console<Write>, Dir<Read> ; no unchecked\n")
         grimoire = Path(__file__).resolve().parent.parent / "grimoire"
         review = subprocess.run([sys.executable, grimoire, "review", app], capture_output=True, text=True)
-        self.assertIn("limit: output-bytes = 100", review.stdout, review)
         self.assertIn("grant: notes: opened only if it is the object given as --notes-id", review.stdout, review)
         pins = ["sha384:" + hashlib.sha384((app / name).read_bytes()).hexdigest()
                 for name in ("witchy.toml", "main.grants.toml")]

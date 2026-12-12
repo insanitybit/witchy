@@ -19,12 +19,3 @@ clock = true
 
 [rand]
 rng = true
-
-[limits]
-deadline-ms = 10000
-heap-bytes = 4194304
-input-bytes = 1064961
-file-bytes = 524288
-fs-bytes = 524289
-net-bytes = 2097152
-output-bytes = 16512

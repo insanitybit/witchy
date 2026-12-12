@@ -1,21 +1,7 @@
-//! The process deadline.
+//! Monotonic time and signal dispositions.
 
-use super::global::Global;
-use core::{ffi::c_int, ptr};
+use core::ffi::c_int;
 
-const SIGALRM: c_int = 14;
-#[cfg(target_os = "macos")]
-const SIG_UNBLOCK: c_int = 2;
-#[cfg(target_os = "linux")]
-const SIG_UNBLOCK: c_int = 1;
-const ITIMER_REAL: c_int = 0;
-
-static DEADLINE_MS: Global<u64> = Global::new(0);
-
-pub(super) fn left_ms() -> Option<u64> {
-    let end = DEADLINE_MS.get();
-    (end != 0).then(|| end.saturating_sub(monotonic_ms().unwrap_or(u64::MAX)))
-}
 
 #[cfg(target_os = "macos")]
 pub(super) fn monotonic_ms() -> Option<u64> {
@@ -87,27 +73,8 @@ impl SignalAction {
     }
 }
 
-#[repr(C)]
-struct Timeval {
-    seconds: i64,
-    #[cfg(target_os = "macos")]
-    micros: i32,
-    #[cfg(target_os = "linux")]
-    micros: i64,
-}
-
-#[repr(C)]
-struct Timer {
-    interval: Timeval,
-    value: Timeval,
-}
-
 const _: () = {
     use core::mem::offset_of;
-    assert!(size_of::<Timeval>() == 16 && align_of::<Timeval>() == 8);
-    assert!(offset_of!(Timeval, micros) == 8);
-    assert!(size_of::<Timer>() == 32 && align_of::<Timer>() == 8);
-    assert!(offset_of!(Timer, value) == 16);
     assert!(offset_of!(SignalAction, handler) == 0);
     assert!(offset_of!(SignalAction, mask) == 8);
     assert!(align_of::<SignalAction>() == 8);
@@ -126,70 +93,5 @@ const _: () = {
     }
 };
 
-unsafe extern "C" {
-    fn sigaction(signal: c_int, action: *const SignalAction, old: *mut SignalAction) -> c_int;
-    fn sigemptyset(set: *mut SignalSet) -> c_int;
-    fn sigaddset(set: *mut SignalSet, signal: c_int) -> c_int;
-    fn sigprocmask(how: c_int, set: *const SignalSet, old: *mut SignalSet) -> c_int;
-    fn setitimer(which: c_int, value: *const Timer, old: *mut Timer) -> c_int;
-}
 
-#[unsafe(no_mangle)]
-pub(super) extern "C" fn witchy_arm_deadline(milliseconds: u64) -> bool {
-    const SIG_IGN: usize = 1;
-    const SIG_DFL: usize = 0;
-    let mut action = SignalAction::new(SIG_DFL);
-    let mut ignore = SignalAction::new(SIG_IGN);
-    let mut alarm = empty_signal_set();
-    let off = Timer {
-        interval: Timeval {
-            seconds: 0,
-            micros: 0,
-        },
-        value: Timeval {
-            seconds: 0,
-            micros: 0,
-        },
-    };
-    // Replace an earlier timer with no window in which its signal meets the default action:
-    // stop the earlier timer, discard a signal it left pending (ignoring a signal discards
-    // it), restore the default action, and only then start the new timer.
-    if unsafe {
-        setitimer(ITIMER_REAL, &off, ptr::null_mut()) != 0
-            || sigemptyset(&mut ignore.mask) != 0
-            || sigaction(SIGALRM, &ignore, ptr::null_mut()) != 0
-            || sigemptyset(&mut action.mask) != 0
-            || sigaction(SIGALRM, &action, ptr::null_mut()) != 0
-            || sigemptyset(&mut alarm) != 0
-            || sigaddset(&mut alarm, SIGALRM) != 0
-            || sigprocmask(SIG_UNBLOCK, &alarm, ptr::null_mut()) != 0
-    } {
-        return false;
-    }
-    let timer = Timer {
-        interval: Timeval {
-            seconds: 0,
-            micros: 0,
-        },
-        value: Timeval {
-            seconds: (milliseconds / 1000) as i64,
-            micros: ((milliseconds % 1000) * 1000) as _,
-        },
-    };
-    let armed = unsafe { setitimer(ITIMER_REAL, &timer, ptr::null_mut()) == 0 };
-    if armed {
-        let now = if milliseconds == 0 {
-            0
-        } else if let Some(now) = monotonic_ms() {
-            now
-        } else {
-            return false;
-        };
-        DEADLINE_MS.set(if milliseconds == 0 {
-            0
-        } else {
-            now.saturating_add(milliseconds)
-        });
-    }
-    armed
-}
+

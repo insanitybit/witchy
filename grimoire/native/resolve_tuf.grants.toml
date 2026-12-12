@@ -20,12 +20,3 @@ clock = true
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 2147483647
-exec-deadline-ms = 600000
-exec-processes = 65536
-exec-bytes = 67108864
-fs-bytes = 67108864
-heap-bytes = 268435456
-output-bytes = 67108864

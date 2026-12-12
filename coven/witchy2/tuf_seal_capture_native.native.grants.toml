@@ -6,10 +6,3 @@ source = { type = "path" }
 
 [files]
 input = { from = "arg", name = "source" }
-
-[limits]
-deadline-ms = 5000
-heap-bytes = 524288
-file-bytes = 262144
-fs-bytes = 262144
-output-bytes = 262144

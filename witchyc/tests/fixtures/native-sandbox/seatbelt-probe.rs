@@ -76,8 +76,12 @@ extern "C" fn witchy_entry_status(grants: u64) -> u64 {
     let mut error = null_mut();
     unsafe {
         expect_error(fcntl(177, GET_FD) as isize, BAD_FD, 31);
-        expect_error(fcntl(0, GET_FD) as isize, BAD_FD, 32);
-        expect_error(fcntl(2, GET_FD) as isize, BAD_FD, 33);
+        // An ungranted standard stream is the null device, read-only: it reads
+        // nothing and writes nowhere, and its number stays in use.
+        if read(0, (&raw mut byte).cast(), 1) != 0 {
+            _exit(32);
+        }
+        expect_error(write(2, b"x".as_ptr(), 1), BAD_FD, 33);
         // A second profile must not restore filesystem access.
         sandbox_init(c"(version 1)(allow default)".as_ptr(), 0, &mut error);
         sandbox_free_error(error);
@@ -106,8 +110,9 @@ extern "C" fn witchy_entry_status(grants: u64) -> u64 {
             _exit(0);
         }
         expect_error(child as isize, DENIED, 38);
-        expect_error(read(1, (&raw mut byte).cast(), 1), BAD_FD, 39);
         if grants & 1 != 0 {
+            // Granted stdout is write-only; an ungranted one is the null device, read-only.
+            expect_error(read(1, (&raw mut byte).cast(), 1), BAD_FD, 39);
             if write(1, b"output\n".as_ptr(), 7) != 7 {
                 _exit(40);
             }

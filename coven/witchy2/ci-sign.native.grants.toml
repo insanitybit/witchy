@@ -9,9 +9,3 @@ input = { stdin = true }
 
 [secrets]
 signer = { use = "sign/ml-dsa-87/coven-ci-request-1-ml-dsa-87", from = { from = "arg", name = "key" }, private_seed = true }
-
-[limits]
-deadline-ms = 3000
-heap-bytes = 3145728
-input-bytes = 1057792
-output-bytes = 8192

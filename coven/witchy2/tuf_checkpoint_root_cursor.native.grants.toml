@@ -9,12 +9,3 @@ cursor = { path = { from = "cwd", path = "root.json" }, mode = "replace-link" }
 
 [input]
 input = { stdin = true }
-
-[limits]
-deadline-ms = 3000
-heap-bytes = 8388608
-input-bytes = 127
-output-bytes = 32
-fs-bytes = 524288
-fs-entries = 1
-write-file-bytes = 39

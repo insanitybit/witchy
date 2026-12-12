@@ -33,9 +33,6 @@ ready = { path = { from = "arg", name = "ready-file" }, mode = "create" }
 [input]
 input = { stdin = true }
 
-[limits]
-deadline-ms = 5000
-fs-entries = 1
 """
 
 

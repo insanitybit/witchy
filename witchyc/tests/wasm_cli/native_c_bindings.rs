@@ -1,0 +1,182 @@
+//! A package's C code (docs/c-bindings.md): declared `trusted extern fn`, compiled from the
+//! package's `c/` directory and linked in; refused on Wasm and outside a package.
+
+use super::{Command, Fixture, fs};
+
+/// Build `main.wy` in the fixture; objects are cached in the fixture, not the user's cache.
+fn build(fixture: &Fixture, output: &str, target: &[&str]) -> std::process::Output {
+    Command::new(super::compiler_path())
+        .current_dir(&fixture.0)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("XDG_CACHE_HOME", fixture.0.join("cache"))
+        .args(["build", "main.wy", "-o", output])
+        .args(target)
+        .output()
+        .unwrap()
+}
+
+const ADDER: &str = r#"pub trusted extern fn adder_sum(bytes: &[U8]) -> U64
+pub trusted extern fn adder_fill(out: &mut [U8], value: U8)
+pub trusted extern fn adder_low(value: U64) -> U8
+pub trusted extern fn adder_odd(value: U64) -> Bool
+"#;
+
+const ADDER_C: &str = r#"#include <stdint.h>
+uint64_t adder_sum(const uint8_t *bytes, uint64_t length) {
+    uint64_t sum = 0;
+    for (uint64_t i = 0; i < length; i++) sum += bytes[i];
+    return sum;
+}
+void adder_fill(uint8_t *out, uint64_t length, uint64_t value) {
+    for (uint64_t i = 0; i < length; i++) out[i] = (uint8_t)value;
+}
+/* The high bits are left set: the compiler narrows the result to a U8. */
+uint64_t adder_low(uint64_t value) { return value; }
+uint64_t adder_odd(uint64_t value) { return (value & 1) << 40; }
+"#;
+
+const PROGRAM: &str = r#"import "@adder"
+
+fn main(out: Console<Write>):
+    let mut buffer: [U8; 4] = [1, 2, 3, 4]
+    out.print_int(adder.adder_sum(buffer.slice()))
+    adder.adder_fill(buffer.slice_mut(), U8.truncate(9))
+    out.print_int(adder.adder_sum(buffer.slice()))
+    out.print_int(U8.to_u64(adder.adder_low(1000)))
+    if adder.adder_odd(1):
+        out.print_int(1)
+    if !adder.adder_odd(2):
+        out.print_int(0)
+"#;
+
+fn adder(fixture: &Fixture, flags: &str) {
+    fs::create_dir_all(fixture.0.join("adder/c")).unwrap();
+    fs::write(fixture.0.join("adder/witchy.toml"), "[package]\nname = \"adder\"\nversion = \"0.1.0\"\nsource = \"adder.wy\"\n").unwrap();
+    fs::write(fixture.0.join("adder/adder.wy"), ADDER).unwrap();
+    fs::write(fixture.0.join("adder/c/adder.c"), ADDER_C).unwrap();
+    fs::write(fixture.0.join("adder/c/flags"), flags).unwrap();
+    fs::write(fixture.0.join("main.packages"), "adder: adder/adder.wy\n").unwrap();
+    fs::write(fixture.0.join("main.wy"), PROGRAM).unwrap();
+}
+
+#[test]
+fn a_package_calls_its_own_c_code() {
+    let fixture = Fixture::new();
+    adder(&fixture, "# none needed\n-DUNUSED=1\n");
+    let built = build(&fixture, "adder-run", &["--target=native"]);
+    assert!(built.status.success(), "{built:?}");
+    let run = Command::new(fixture.0.join("adder-run")).arg("--output").output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "10\n36\n232\n1\n0\n");
+    // The second build takes the compiled object from the cache.
+    let cached = fs::read_dir(fixture.0.join("cache/witchy/c")).unwrap().count();
+    assert!(build(&fixture, "adder-again", &["--target=native"]).status.success());
+    assert_eq!(fs::read_dir(fixture.0.join("cache/witchy/c")).unwrap().count(), cached);
+}
+
+#[test]
+fn c_code_needs_a_native_target() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    let built = build(&fixture, "adder.wasm", &[]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("requires a native target"), "{built:?}");
+}
+
+#[test]
+fn c_code_that_does_not_compile_is_reported() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    fs::write(fixture.0.join("adder/c/broken.c"), "this is not C\n").unwrap();
+    let built = build(&fixture, "adder-run", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("the C compiler refused it"), "{built:?}");
+}
+
+#[test]
+fn only_a_package_declares_c_functions() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("main.wy"), "trusted extern fn getpid() -> U64\n\nfn main(out: Console<Write>):\n    out.print_int(getpid())\n").unwrap();
+    let built = build(&fixture, "local", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("declared in a package"), "{built:?}");
+}
+
+#[test]
+fn a_c_function_takes_no_body() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("main.wy"), "trusted extern fn getpid() -> U64:\n    return 1\n\nfn main(out: Console<Write>):\n    out.print_int(getpid())\n").unwrap();
+    let built = build(&fixture, "local", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("has no body"), "{built:?}");
+}
+
+const NOTES: &str = r#"import "@sqlite3"
+
+fn run(dir: &Dir<Write>, out: &Console<Write>) -> Result<(), U64>:
+    let db = sqlite3.Database.open(dir, "notes.db".as_bytes())?
+    db.execute("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT)".as_bytes())?
+    db.begin()?
+    let insert = db.prepare("INSERT INTO notes(body) VALUES (?1)".as_bytes())?
+    insert.bind_text(1, "hello".as_bytes())?
+    insert.step()?
+    insert.reset()?
+    insert.bind_text(1, "witchy".as_bytes())?
+    insert.step()?
+    insert.finalize()?
+    db.commit()?
+    let query = db.prepare("SELECT length(body), body FROM notes ORDER BY id".as_bytes())?
+    let mut text: [U8; 16] = [U8.truncate(0); 16]
+    let mut more = true
+    while more:
+        match query.step()?:
+            sqlite3.Row:
+                out.print_int(I64.bits(query.column_i64(0)))
+                let length = query.column_bytes(1, text.slice_mut())
+                out.print_int(length)
+            sqlite3.Done:
+                more = false
+    query.finalize()?
+    // A closed statement's handle is refused, not used.
+    if let Err(code) = query.step():
+        out.print_int(code)
+    // So is a name that is not one file in the directory.
+    if let Err(code) = sqlite3.Database.open(dir, "../escape.db".as_bytes()):
+        out.print_int(code)
+    // Parameters by name, and a database that must already exist.
+    let named = db.prepare("SELECT :who".as_bytes())?
+    let mut name: [U8; 8] = [U8.truncate(0); 8]
+    out.print_int(named.parameter_count())
+    out.print_int(named.parameter_name(1, name.slice_mut()))
+    named.finalize()?
+    if let Err(code) = sqlite3.Database.open_existing(dir, "missing.db".as_bytes()):
+        out.print_int(code)
+    db.close()?
+    return Ok(())
+
+fn main(dir: Dir<Write>, out: Console<Write>):
+    if let Err(code) = run(&dir, &out):
+        out.print_int(code)
+"#;
+
+#[test]
+fn sqlite_is_a_package_that_keeps_its_files_in_a_granted_directory() {
+    let fixture = Fixture::new();
+    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/sqlite3/sqlite3.wy");
+    fs::write(fixture.0.join("main.packages"), format!("sqlite3: {}\n", package.display())).unwrap();
+    fs::write(fixture.0.join("main.wy"), NOTES).unwrap();
+    fs::create_dir(fixture.0.join("data")).unwrap();
+    let built = build(&fixture, "notes", &["--target=native"]);
+    assert!(built.status.success(), "{built:?}");
+    let run = Command::new(fixture.0.join("notes"))
+        .current_dir(&fixture.0)
+        .args(["--output", "--write-dir=data"])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "5\n5\n6\n6\n1001\n1002\n1\n4\n14\n", "{run:?}");
+    assert!(fixture.0.join("data/notes.db").is_file());
+    assert!(!fixture.0.join("escape.db").exists());
+    assert!(!fixture.0.join("data/missing.db").exists());
+}

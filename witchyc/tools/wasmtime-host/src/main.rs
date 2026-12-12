@@ -1,7 +1,7 @@
 //! The Witchy runtime: runs one module under the grants given on the command line.
 //!
 //!   witchy-wasmtime-host (MODULE.wasm | --module-fd=N) [--output] [--allocator] [--fuel=N] [--memory-pages=N]
-//!       [--module-bytes=N] [--module-pin=sha384:HEX] [--deadline-ms=N] [--input=FILE | --input-stdin | --sqlite-request-stdin] [--dir=DIR] ...
+//!       [--module-bytes=N] [--module-pin=sha384:HEX] [--deadline-ms=N] [--input=FILE | --input-stdin] [--dir=DIR] ...
 //!       (docs/wasm-memory-sizes.md, docs/wasm-capabilities.md)
 //!
 //! The module is checked against the closed profile (profile.rs) before Wasmtime compiles
@@ -37,7 +37,6 @@ mod aead;
 mod key_agreement;
 mod x509;
 mod tls_signer;
-mod sqlite;
 mod exec_child;
 use std::io::{Read, Write};
 // Files and directories: every path a program uses is resolved through a granted `Dir` (`Files`).
@@ -50,7 +49,6 @@ struct State { edge_limit: usize, hits: std::collections::BTreeSet<u16>, test_co
     interval: u64, interval_started: bool, output: Vec<u8>, output_limit: usize, streamed: Option<usize>, refill: Option<u64>, active: bool, input: Vec<u8>, taken: usize,
     /// `source`: standard input as a stream (`InputSource`).
     source: Option<InputSource>, files: Files, network: Network, programs: Programs, secrets: Secrets,
-    sqlite: Option<sqlite::Invocation>,
     local_service: Option<local_service::Grant>,
     agreements: key_agreement::Pending,
     env_variables: std::collections::BTreeMap<Vec<u8>, Vec<u8>>, env_name: Vec<u8>, env_value: Option<Vec<u8>>,
@@ -2516,9 +2514,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     // `--time`: startup (reading, admission, engine compilation, instantiation) and the run, apart.
     let started = std::time::Instant::now();
     let mut timed = false;
-    let mut sqlite_path = None;
-    let mut sqlite_reply_bytes = None;
-    let mut sqlite_rights = sqlite::Rights::default();
     let mut local_service_fd = None;
     let mut local_service_reply = None;
     let mut output = false;
@@ -2567,7 +2562,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     let (mut args_grant, mut words) = (None::<(u64, u64)>, Vec::<Vec<u8>>::new());
     // The file a program may take bytes from, and how large it may be. No file: no input import.
     let (mut input, mut input_bytes) = (None::<String>, 65_536u64);
-    let mut sqlite_request = false;
     // `--input-id=DEVICE:INODE`: the input file the launcher examined (`open_input`).
     let mut input_id = None::<(u64, u64)>;
     // The directory, its rights (read unless said otherwise), and the bytes a run may read and write there.
@@ -2694,21 +2688,11 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                     if write_dir.is_some() || !std::path::Path::new(path).is_absolute() { return Err(reject("invalid grant")); }
                     write_dir = Some(granted_dir(path)?);
                 }
-                else if let Some(path) = other.strip_prefix("--sqlite=") {
-                    if sqlite_path.replace(path.to_owned()).is_some() { return Err(reject("duplicate SQLite grant")); }
-                }
                 else if let Some(text) = other.strip_prefix("--local-service-fd=") {
                     once(&mut local_service_fd, number(text, 3, 1023)?)?;
                 }
                 else if let Some(text) = other.strip_prefix("--local-service-reply-bytes=") {
                     once(&mut local_service_reply, number(text, 1, local_service::MAX_REPLY_LIMIT as u64)?)?;
-                }
-                else if let Some(text) = other.strip_prefix("--sqlite-reply-bytes=") {
-                    once(&mut sqlite_reply_bytes, number(text, 1, sqlite::MAX_REPLY_BYTES as u64)?)?;
-                }
-                else if let Some((verb, tables)) = other.strip_prefix("--sqlite-").and_then(|text| text.split_once('='))
-                    && matches!(verb, "read" | "insert" | "delete" | "create") {
-                    sqlite_rights.add(verb, tables).map_err(reject)?;
                 }
                 else if let Some(path) = other.strip_prefix("--file=") {
                     if read_file.is_some() || !std::path::Path::new(path).is_absolute() { return Err(reject("invalid grant")); }
@@ -2850,11 +2834,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
                     if input.is_some() { return Err(reject("invalid grant")); }
                     input = Some(STANDARD_INPUT.to_owned());
                 }
-                else if other == "--sqlite-request-stdin" {
-                    if input.is_some() { return Err(reject("invalid grant: only one input source")); }
-                    sqlite_request = true;
-                    input = Some(STANDARD_INPUT.to_owned());
-                }
                 else { return Err(reject("invalid grant")); }
             }
         } Ok(()) };
@@ -2943,40 +2922,11 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         return Err(reject("TLS signers require a launch without Exec or writable file and directory grants"));
     }
     let streamed_input = input.as_deref() == Some(STANDARD_INPUT)
-        && test.is_none() && !secret_granted && !sqlite_request;
-    if sqlite_request && args.iter().any(|arg| arg == "--deadline-ms=none") {
-        return Err(reject("invalid grant: SQLite request input needs a finite deadline"));
-    }
+        && test.is_none() && !secret_granted;
     if (input_unlimited || input_bytes > 16_777_216) && !streamed_input {
-        return Err(reject(if sqlite_request { "invalid grant: SQLite request input is limited to 16777216 bytes" }
-            else if secret_granted { "invalid grant: --input-bytes above 16777216, or unlimited, is for a standard input read as a stream, which is never granted beside a secret" }
+        return Err(reject(if secret_granted { "invalid grant: --input-bytes above 16777216, or unlimited, is for a standard input read as a stream, which is never granted beside a secret" }
             else { "invalid grant: --input-bytes above 16777216, or unlimited, is for --input-stdin (an input file is read whole before the program starts)" }));
     }
-    let sqlite = match sqlite_path {
-        Some(path) => {
-            let sealed_slot = secrets.granted.is_empty() && secrets.slots.len() == 1
-                && secrets.slots[0].kind == 1 && matches!(secrets.slots[0].source, Some(SecretSource::Fd(..)));
-            if sqlite_rights.provision() && secret_granted {
-                return Err(reject("SQLite table creation requires a separate grant without secrets"));
-            }
-            if sqlite_request && (sqlite_rights.provision() || input_id.is_some()) {
-                return Err(reject("SQLite request input is for data transactions on a pipe"));
-            }
-            if test.is_some() || (secret_granted && !sealed_slot) || net.is_some() || listen.is_some()
-                || dir.is_some() || write_dir.is_some() || read_file.is_some() || write_file.is_some() || exec.is_some()
-                || (input.is_some() && !sqlite_request)
-            {
-                return Err(reject("SQLite requires a one-shot run with console and at most one descriptor-backed sealed secret"));
-            }
-            let grant = witchy_sqlite_scope::Grant::new(&path, sqlite_rights, &secrets.objects)
-                .and_then(|grant| grant.with_reply_bytes(sqlite_reply_bytes.map(|size| size as usize)))
-                .map_err(reject)?;
-            Some(sqlite::Invocation::new(grant))
-        }
-        None if sqlite_request => return Err(reject("SQLite request input requires a database grant")),
-        None if sqlite_rights.empty() && sqlite_reply_bytes.is_none() => None,
-        None => return Err(reject("SQLite rights and reply limits require a database file")),
-    };
     if !stream && output_bytes > 268_435_456 { return Err(reject("invalid grant: --output-bytes above 268435456 without --stream-output")); }
     if stream && (partial || test.is_some()) { return Err(reject("invalid grant: --stream-output with --partial-output")); }
     if plain && !stream { return Err(reject("invalid grant: --plain-output without --stream-output")); }
@@ -3030,7 +2980,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         test.as_ref().is_some_and(|t| !t.dirs.is_empty());
     let layout = profile::inspect_slots(&bytes, &profile::Granted { output, allocator, input: granted_input, dir: granted_dir, clock, rand, env,
         net: net.is_some() || listen.is_some(), exec: exec.is_some(), secret: !secrets.granted.is_empty() || !secrets.slots.is_empty(), grant: !grants.is_empty(), args: args_grant.is_some(),
-        sqlite: sqlite.is_some(), local_service: local_service.is_some(), memory_pages: pages, module_bytes }).map_err(|why| reject(&format!("rejected: {why}")))?;
+        local_service: local_service.is_some(), memory_pages: pages, module_bytes }).map_err(|why| reject(&format!("rejected: {why}")))?;
     // `main`'s fixed secrets, each bound by name and read now: a run that cannot have them all
     // stops before the program starts.
     // The input is never the object a secret is read from (the same pipe or file reached again
@@ -3042,12 +2992,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         None if input_id.is_some() => return Err(reject("invalid grant: --input-id is for an --input file")),
         None => None,
     };
-    if sqlite_request {
-        use std::os::unix::fs::FileTypeExt;
-        if !input.as_ref().and_then(|file| file.metadata().ok()).is_some_and(|meta| meta.file_type().is_fifo()) {
-            return Err(reject("SQLite request input needs a pipe on standard input"));
-        }
-    }
     secrets.bind(&layout)?;
     // An input file is read whole before the program starts, up to its grant. Standard input
     // is a stream (`InputSource`): nothing of it is read until the program asks.
@@ -3055,14 +2999,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     let mut source = None;
     let input_granted = if input_unlimited { u64::MAX } else { input_bytes };
     if let Some(file) = input {
-        if sqlite_request {
-            let until = DEADLINE_AT.get().copied().unwrap_or_else(|| std::time::Instant::now() + SECRET_READ);
-            input_data = sys::read_until(file.into(), input_bytes as usize, until).map_err(|failure| match failure {
-                sys::ReadFailure::Unreadable => reject("SQLite request input cannot be read"),
-                sys::ReadFailure::TooLarge => reject(&input_over(input_bytes, limit::named("--input-bytes").as_deref(), false)),
-                sys::ReadFailure::NotClosed => reject("SQLite request input did not close before the deadline"),
-            })?;
-        } else if streamed_input { source = Some(InputSource { file, granted: input_granted, left: input_granted, taken: 0, ended: false }); }
+        if streamed_input { source = Some(InputSource { file, granted: input_granted, left: input_granted, taken: 0, ended: false }); }
         else { input_data = read_input(file, input_bytes, limit::named("--input-bytes").as_deref())?; }
     }
     // Again, independently: only the closed profile's section kinds.
@@ -3487,7 +3424,6 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     for namespace in ["witchy.scalar.v1", "witchy.frame.v1", profile::POINTER_HEAP] {
         // Public computation (src/compiler/host.rs `Family::Crypto`): no handle and no grant, every
         // run has it. Each range is checked against the program's memory before any is read.
-        if sqlite.is_some() { sqlite::register(&mut linker, namespace)?; }
         if local_service.is_some() { local_service::register(&mut linker, namespace)?; }
         x509::register(&mut linker, namespace)?;
         aead::register(&mut linker, namespace)?;
@@ -3987,7 +3923,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     let state = State { interval: budget, interval_started: false, hits: Default::default(), edge_limit: test.as_ref().map_or(0, |t| t.edges), test_control: test.is_some() && input_data.first()==Some(&255), limits, output: Vec::new(), output_limit: output_bytes as usize, streamed: stream.then_some(0), refill: fuel_per_accept, active: false, input: input_data, taken: 0,
         source, files,
         network: Network { allowed: net.clone().unwrap_or_default(), budget: net_bytes, listening, authority, ..Network::default() },
-        programs, secrets, sqlite, local_service, agreements: Default::default(),
+        programs, secrets, local_service, agreements: Default::default(),
         env_variables: variables, env_name: Vec::new(), env_value: None, grants: grants.clone(), grant_name: Vec::new(), words: words.clone(), word: None,
         #[cfg(feature = "guest-profile")] samples: profile_guest::Samples::default() };
     // The address is bound: a program that accepts its own connections is ready to be reached.
@@ -5099,7 +5035,7 @@ mod tests {
     }
     fn listening_state(listening: std::net::TcpListener, authority: String, net_bytes: u64) -> State {
         State { hits: Default::default(), edge_limit: 0, test_control: false, limits: Counted::new(65536), interval: 0, interval_started: false, output: Vec::new(), output_limit: 0, streamed: None, refill: None, active: false, input: Vec::new(), taken: 0,
-            source: None, files: Files::default(), network: Network { budget: net_bytes, listening: Some(listening), authority: Some(authority), ..Network::default() }, programs: Programs::default(), secrets: Secrets::default(), sqlite: None, local_service: None, agreements: Default::default(),
+            source: None, files: Files::default(), network: Network { budget: net_bytes, listening: Some(listening), authority: Some(authority), ..Network::default() }, programs: Programs::default(), secrets: Secrets::default(), local_service: None, agreements: Default::default(),
             env_variables: Default::default(), env_name: Vec::new(), env_value: None, grants: Default::default(), grant_name: Vec::new(), words: Vec::new(), word: None,
             #[cfg(feature = "guest-profile")] samples: profile_guest::Samples::default() }
     }

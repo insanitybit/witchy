@@ -342,6 +342,20 @@ impl Visit for Local<'_> {
             }
             TaskStatus(_) | InTask | TaskWord => self.add("read scheduler state", "task state"),
             TaskFinish(_) => self.add("release", "task storage"),
+            ThreadSpawn { .. } => {
+                self.add("create thread", "thread spawn");
+                self.record(Effect::Allocate, "thread storage");
+                self.record(Effect::RuntimeAllocation, "thread creation");
+            }
+            ThreadJoin(_) => {
+                self.record(Effect::Block, "thread join");
+                self.add("release", "thread storage");
+            }
+            // A trusted C function: nothing is known of what it does.
+            Foreign(symbol, _) => {
+                self.host(format!("extern {symbol}"));
+                self.record(Effect::Unknown, "trusted extern call");
+            }
             Pause(_) => self.record(Effect::Suspend, "pause"),
             Host(op, place, args) => {
                 // A host may inspect any slice passed to it and may fill

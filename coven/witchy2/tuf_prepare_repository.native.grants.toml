@@ -14,12 +14,3 @@ pins = { stdin = true }
 
 [clock]
 clock = true
-
-[limits]
-deadline-ms = 120000
-heap-bytes = 16777216
-input-bytes = 97
-output-bytes = 512
-fs-bytes = 268435456
-fs-entries = 65536
-directory-write-file-bytes = 2097152

@@ -111,7 +111,7 @@ schema() {
     starting=yes
     printf '%s' "$1" > "$work/channel" &
     feeder=$!
-    run "$work/channel" "$work/schema" "$bin/$worker" --database "$2" ||
+    run "$work/channel" "$work/schema" "$bin/$worker" --store "${2%/*}" ||
         refuse 'staging schema check or challenge cleanup stopped'
     wait "$feeder" || refuse 'staging schema request stopped'
     feeder=

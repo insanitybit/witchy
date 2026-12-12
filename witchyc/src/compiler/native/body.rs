@@ -74,6 +74,8 @@ struct Body<'a, 'b> {
     frame_bytes: u32,
     check_allocations: bool,
     requires_aws_lc: bool,
+    /// Whether it calls a package's C code (`trusted extern fn`).
+    foreign: bool,
     steps: &'b BTreeSet<u32>,
     shared_params: BTreeSet<u32>,
     reads: BTreeMap<shared::Field, Value>,
@@ -84,6 +86,7 @@ struct Body<'a, 'b> {
 pub(super) struct Lowered {
     pub frame_bytes: u32,
     pub requires_aws_lc: bool,
+    pub foreign: bool,
     /// Parameters the loan rule describes, for `alias.rs`.
     pub roots: Vec<(Value, super::alias::Root)>,
 }
@@ -129,6 +132,7 @@ pub(super) fn lower(
         frame_bytes: 0,
         check_allocations: super::checked() || std::env::var_os("WITCHY_NATIVE_OBSERVED").is_some(),
         requires_aws_lc: false,
+        foreign: false,
         steps: &function.steps,
         shared_params: function
             .locals
@@ -241,7 +245,7 @@ pub(super) fn lower(
     }
     body.fb.seal_all_blocks();
     body.fb.finalize(config);
-    Ok(Lowered { frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, roots })
+    Ok(Lowered { frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, foreign: body.foreign, roots })
 }
 
 /// A parameter `alias.rs` may trust: a borrow of a record or fixed array whose fields are plain

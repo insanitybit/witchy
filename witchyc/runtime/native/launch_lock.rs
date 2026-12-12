@@ -1,4 +1,4 @@
-//! Hold the existing whole-directory state lock in the launch broker.
+//! Hold the existing whole-directory state lock at launch.
 
 use super::{deadline, errno, global::Global, sys};
 #[cfg(target_os = "linux")]
@@ -15,14 +15,6 @@ pub(super) const MAX_WAIT_MS: u64 = 30_000;
 
 pub(super) fn descriptor() -> c_int {
     LOCK.get()
-}
-
-pub(super) fn release_launcher_copy() {
-    let fd = LOCK.get();
-    if fd >= 0 {
-        LOCK.set(-1);
-        close(fd);
-    }
 }
 
 #[cfg(target_os = "macos")]

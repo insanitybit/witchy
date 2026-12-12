@@ -149,6 +149,22 @@ impl Effects {
                 self.always |= TASK;
                 self.expr(task);
             }
+            // A thread runs its work's own body, checked where it is defined; a join may trap
+            // on a handle the runtime does not know.
+            Value::ThreadSpawn { allocator, entry } => {
+                self.always |= TASK;
+                self.expr(allocator);
+                if let Value::Call(call) = &entry.kind { self.args(&call.args); }
+            }
+            Value::ThreadJoin(thread) => {
+                self.always |= TASK;
+                self.expr(thread);
+            }
+            // Trusted C code: nothing here says it does not trap.
+            Value::Foreign(_, args) => {
+                self.always |= HOST;
+                self.args(args);
+            }
             Value::Host(op, place, args) => {
                 if matches!(op, super::host::HostOp::GroupTake | super::host::HostOp::NetWait | super::host::HostOp::Poll) {
                     self.always |= HOST;

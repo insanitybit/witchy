@@ -12,8 +12,3 @@ target = { root = { from = "arg", name = "target-root" }, rights = ["Write"] }
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 5000
-fs-entries = 4
-output-bytes = 4096

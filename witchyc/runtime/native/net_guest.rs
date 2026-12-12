@@ -1,5 +1,5 @@
-//! The guest's network ABI: its sockets, groups and readiness polls, carried over the
-//! broker channel.
+//! The program's network ABI: its sockets, groups and readiness polls, made as
+//! direct socket calls.
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
@@ -41,7 +41,7 @@ impl NativeSocket {
         if self.queued_length > self.queued.len() {
             return SOCKET_IO_ERROR;
         }
-        super::broker_transport::witchy_net_flush_queue(
+        super::io_calls::witchy_net_flush_queue(
             channel,
             slot,
             &self.queued,
@@ -50,8 +50,7 @@ impl NativeSocket {
     }
 }
 
-// A use of the table may wait on the broker channel, which is a blocking read
-// or write: no task is switched and no guest code runs inside one. No signal or
+// A use of the table may wait in a blocking socket call: no task is switched and no guest code runs inside one. No signal or
 // exit handler reaches the table.
 static SOCKETS: State<[NativeSocket; SOCKET_SLOTS]> =
     State::new([NativeSocket::EMPTY; SOCKET_SLOTS]);
@@ -107,27 +106,17 @@ unsafe fn transfer(
     operand: u64,
     count: u64,
 ) -> u64 {
-    unsafe extern "C" {
-        safe fn witchy_network_remaining() -> u64;
-        safe fn witchy_network_charge(bytes: usize);
-    }
-    use super::broker_transport::{
+    use super::io_calls::{
         witchy_net_receive, witchy_net_send, witchy_net_try_receive, witchy_net_try_send,
     };
-    const TOO_LARGE: u64 = 3;
     const IO: u64 = SOCKET_IO_ERROR as u64;
     const WOULD_BLOCK: u64 = 7;
 
-    let remaining = || witchy_network_remaining();
-    let charge = |size| witchy_network_charge(size);
     let transfer_error = |status| (if status == -4 { WOULD_BLOCK } else { IO }) << 32;
     if op == 4 {
         let Ok(byte) = u8::try_from(operand) else {
             socket_trap()
         };
-        if remaining() == 0 {
-            return TOO_LARGE;
-        }
         if socket.queued_length == SOCKET_CHUNK && socket.flush(channel, slot) != 0 {
             return IO;
         }
@@ -136,11 +125,10 @@ unsafe fn transfer(
         };
         *out = byte;
         socket.queued_length += 1;
-        charge(1);
         return 0;
     }
     if op == 5 {
-        if remaining() == 0 || socket.flush(channel, slot) != 0 {
+        if socket.flush(channel, slot) != 0 {
             return 257;
         }
         let mut byte = 0;
@@ -148,10 +136,7 @@ unsafe fn transfer(
         return match size {
             ..0 => 257,
             0 => 256,
-            _ => {
-                charge(size as usize);
-                u64::from(byte)
-            }
+            _ => u64::from(byte),
         };
     }
 
@@ -179,12 +164,7 @@ unsafe fn transfer(
         return IO << 32;
     }
 
-    let budget = remaining();
-    // Blocking sends can produce a partial write followed by budget exhaustion.
-    if op != 7 && budget == 0 {
-        return TOO_LARGE << 32;
-    }
-    let len = count.min(budget).min(SOCKET_CHUNK as u64) as usize;
+    let len = count.min(SOCKET_CHUNK as u64) as usize;
     let bytes = operand as usize as *mut u8;
     let missing = bytes.is_null() && len != 0;
     // An empty span needs no guest memory, and its address may be null.
@@ -215,15 +195,7 @@ unsafe fn transfer(
             IO << 32
         };
     }
-    if size > 0 || op == 7 {
-        charge(size as usize);
-    }
-    let status = if op == 7 && count > budget && remaining() == 0 {
-        TOO_LARGE << 32
-    } else {
-        0
-    };
-    size as u64 | status
+    size as u64
 }
 
 #[derive(Clone, Copy)]
@@ -420,7 +392,7 @@ unsafe fn socket_poll(
             .min(timeout.into()) as u32;
     }
     if channel < 0 {
-        // No broker, so no socket: `memory.poll` in a program with no network
+        // No network grant, so no socket: `memory.poll` in a program with no network
         // waits here, and only for a timer.
         if has_socket {
             socket_trap();
@@ -432,7 +404,7 @@ unsafe fn socket_poll(
             });
         }
     } else if (has_socket || soonest.is_some())
-        && super::broker_transport::witchy_net_poll(channel, &mut request, timeout) < 0
+        && super::io_calls::witchy_net_poll(channel, &mut request, timeout) < 0
     {
         socket_trap();
     }
@@ -472,7 +444,7 @@ fn socket_open(channel: c_int, op: u64, endpoint: u32) -> u64 {
     const REFUSED: u64 = 4;
     const TIMED_OUT: u64 = 6;
     const WOULD_BLOCK: u64 = 7;
-    const BROKER_TIMED_OUT: c_int = -3;
+    const IO_TIMED_OUT: c_int = -3;
 
     for _ in 0..SOCKET_SLOTS {
         let token = NEXT_SOCKET.get();
@@ -493,7 +465,7 @@ fn socket_open(channel: c_int, op: u64, endpoint: u32) -> u64 {
         };
         let error = match result {
             0 => {
-                // The broker call is over, so the table is used only here.
+                // The socket call is over, so the table is used only here.
                 SOCKETS.with(|sockets| {
                     let socket = &mut sockets[slot];
                     socket.handle = token;
@@ -501,8 +473,8 @@ fn socket_open(channel: c_int, op: u64, endpoint: u32) -> u64 {
                 });
                 return token;
             }
-            BROKER_TIMED_OUT if op == 9 => TIMED_OUT,
-            BROKER_TIMED_OUT => WOULD_BLOCK,
+            IO_TIMED_OUT if op == 9 => TIMED_OUT,
+            IO_TIMED_OUT => WOULD_BLOCK,
             _ if op == 2 => REFUSED,
             _ => SOCKET_IO_ERROR as u64,
         };
@@ -628,8 +600,8 @@ pub(super) fn configure_network(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count: u64) -> u64 {
-    use super::broker_endpoint::witchy_net_same_endpoint;
-    use super::broker_socket::launch_endpoint;
+    use super::endpoint_resolve::witchy_net_same_endpoint;
+    use super::net_access::launch_endpoint;
     let NetworkConfig {
         channel,
         endpoint_count,

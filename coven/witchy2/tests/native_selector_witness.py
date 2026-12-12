@@ -16,7 +16,6 @@ from native_extract_witness import SigningOracle, b64, pin, wire
 COORDINATE = "lib/1.0.0.coven"
 SPKI = bytes.fromhex("30820a32300b060960864801650304031303820a2100")
 CATALOG_BYTES = 4096 * 216 + 1024
-FS_LIMIT = 1 << 40
 
 
 def generate(directory, library, signed_release=None, additional_versions=()):
@@ -118,16 +117,10 @@ def exercise(executable, fixture, scratch):
     route = f"/targets/lib/{pin(target)[7:]}.1.0.0.coven"
     expected = f"verified\n{selected[0]}\n{selected[1]}\n{selected[2]}\n{route}\n2\n{pin(timestamp)}\n{pin(latest_root)}\n".encode()
 
-    def request(*, coordinate=COORDINATE, mode="select", fs_budget=None, receipt_budget=768):
-        if fs_budget is None:
-            # Match the legacy launcher's budget for a cache with two root versions.
-            fs_budget = 512000 + (5 << 21) + 32768 + (2 << 20) + 16384 + 192 + 16401
-            if coordinate is None:
-                fs_budget += 32 << 20
+    def request(*, coordinate=COORDINATE, mode="select"):
         body = {"coordinate": coordinate, "registry": "test", "root": pin(root), "trust": pin(trust),
                 "root_version": 2, "root_size": len(root), "trust_size": len(trust), "mode": mode}
-        return subprocess.run([executable, "--cache-dir", cache, "--cache-budget", str(fs_budget),
-                               "--receipt-budget", str(receipt_budget)], input=wire(body) + b"\n" + root + trust,
+        return subprocess.run([executable, "--cache-dir", cache], input=wire(body) + b"\n" + root + trust,
                               env={}, capture_output=True, timeout=22)
 
     def expect(wanted, **kwargs):
@@ -146,12 +139,7 @@ def exercise(executable, fixture, scratch):
     absent = f"absent\n{pin(snapshot)}\n{pin(timestamp)}\n{pin(latest_root)}\n".encode()
     expect(absent, coordinate="lib/8.0.0.coven")
     catalog = f"catalog\n2\n{pin(snapshot)}\n{COORDINATE} {pin(target)} {len(target)}\n{pin(timestamp)}\n{pin(latest_root)}\n"
-    expect(catalog.encode(), coordinate=None, receipt_budget=CATALOG_BYTES)
-    for kwargs in ({"fs_budget": FS_LIMIT + 1}, {"receipt_budget": CATALOG_BYTES + 1}, {"fs_budget": "unlimited"}):
-        rejected = request(**kwargs)
-        assert rejected.returncode == 2 and not rejected.stdout, rejected
-    assert request(fs_budget=0).stdout != expected
-    assert request(receipt_budget=10).stdout != expected
+    expect(catalog.encode(), coordinate=None)
 
     root_next.write_bytes((fixture / "root-insufficient").read_bytes())
     expect(b"refused\n")

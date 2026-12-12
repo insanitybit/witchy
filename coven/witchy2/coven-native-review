@@ -107,7 +107,7 @@ exchange() {
     starting=yes
     /bin/cat -- "$request" > "$work/channel" &
     feeder=$!
-    run "$work/channel" "$reply" "$bin/$worker" --database "$database" || refuse 'native policy transaction stopped'
+    run "$work/channel" "$reply" "$bin/$worker" --store "${database%/*}" || refuse 'native policy transaction stopped'
     code=0
     wait "$feeder" || code=$?
     feeder=

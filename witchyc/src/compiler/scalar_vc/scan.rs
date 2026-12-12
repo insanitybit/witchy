@@ -318,8 +318,15 @@ impl Scan<'_> {
                 self.expression(value);
                 self.expression(word);
             }
-            Value::TaskFinish(value) | Value::TaskStatus(value) | Value::Pause(value) => {
+            Value::TaskFinish(value) | Value::TaskStatus(value) | Value::Pause(value) | Value::ThreadJoin(value) => {
                 self.expression(value)
+            }
+            Value::ThreadSpawn { allocator, entry } => {
+                self.expression(allocator);
+                self.expression(entry);
+            }
+            Value::Foreign(_, args) => {
+                for arg in args { self.expression(arg); }
             }
         }
     }

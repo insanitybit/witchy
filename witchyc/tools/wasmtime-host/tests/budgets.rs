@@ -78,44 +78,6 @@ fn ends(child: &mut Child, within: Duration) -> Option<i32> {
 fn all_said(said: &str) { assert!(said.lines().all(|line| line.starts_with("witchy: ")), "{said}"); }
 
 #[test]
-fn sqlite_request_is_a_bounded_pipe_snapshot() {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let root = std::env::temp_dir().canonicalize().unwrap().join(format!("witchy-sqlite-request-{}", std::process::id()));
-    std::fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-    let database = root.join("db");
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&database).unwrap();
-    let guest = root.join("count.wasm");
-    std::fs::write(&guest, module(COUNT)).unwrap();
-    let grant = format!("--sqlite={}", database.display());
-    let run = |flag, limit, bytes: &[u8]| {
-        let mut child = engine(&guest).args([&grant, "--sqlite-read=items", "--output", flag, limit])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        if let Err(error) = child.stdin.take().unwrap().write_all(bytes) {
-            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
-        }
-        child.wait_with_output().unwrap()
-    };
-    let accepted = run("--sqlite-request-stdin", "--input-bytes=3", b"abc");
-    assert!(accepted.status.success(), "{accepted:?}");
-    assert_eq!(accepted.stdout, b"3\n");
-    for (flag, limit, bytes, refused) in [
-        ("--sqlite-request-stdin", "--input-bytes=2", b"abc".as_slice(), "input-bytes"),
-        ("--sqlite-request-stdin", "--input-bytes=unlimited", b"".as_slice(), "16777216 bytes"),
-        ("--input-stdin", "--input-bytes=3", b"abc".as_slice(), "SQLite requires a one-shot run"),
-    ] {
-        let result = run(flag, limit, bytes);
-        assert!(!result.status.success());
-        assert!(result.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&result.stderr).contains(refused), "{result:?}");
-    }
-    let result = engine(&guest).args([&grant, "--sqlite-read=items", "--output", "--sqlite-request-stdin"])
-        .stdin(std::fs::File::open(&database).unwrap()).output().unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("needs a pipe"), "{result:?}");
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn standard_input_longer_than_16_mib_is_read_as_a_stream() {
     let path = written("count", &module(COUNT));
     let size = 20 * 1024 * 1024 + 7;

@@ -9,9 +9,3 @@ directory = { root = { from = "arg", name = "project-root" }, rights = ["Read"] 
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 30000
-fs-bytes = 67108864
-heap-bytes = 268435456
-output-bytes = 67108864

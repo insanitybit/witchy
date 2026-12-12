@@ -44,8 +44,7 @@ case "$action" in
     *) invalid ;;
 esac
 directory=$(physical_path "$directory") || refuse 'cannot locate the staging parent'
-work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/coven-staging.XXXXXX")
-child= feeder= starting=no cancelled=
+work= child= feeder= starting=yes cancelled=
 cleanup() {
     if [ -n "$feeder" ]; then kill -TERM "$feeder" 2>/dev/null || :; fi
     if [ -n "$child" ]; then
@@ -53,7 +52,7 @@ cleanup() {
         wait "$child" 2>/dev/null || :
     fi
     if [ -n "$feeder" ]; then wait "$feeder" 2>/dev/null || :; fi
-    /bin/rm -rf -- "$work"
+    if [ -n "$work" ]; then /bin/rm -rf -- "$work"; fi
 }
 cancel() {
     if [ "$starting" = yes ]; then
@@ -66,6 +65,10 @@ trap cleanup EXIT
 trap 'cancel 129' HUP
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
+# A signal while the directory is made waits until $work names it, so cleanup removes it.
+work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/coven-staging.XXXXXX")
+starting=no
+if [ -n "$cancelled" ]; then exit "$cancelled"; fi
 work=$(CDPATH='' cd -- "$work" && pwd -P)
 
 run() {
@@ -83,7 +86,7 @@ run() {
     return "$code"
 }
 schema() {
-    run staging-schema "$work/schema" --database "$1" || refuse 'native staging schema worker stopped'
+    run staging-schema "$work/schema" --store "${1%/*}" || refuse 'native staging schema worker stopped'
     [ "$(/bin/cat -- "$work/schema")" = 'staging schema ready' ] || refuse 'native staging schema refused'
 }
 if [ "$action" = stage ]; then
@@ -104,10 +107,11 @@ if [ ! -e "$database" ] && [ ! -L "$database" ]; then
     if ! directory_id=$(/usr/bin/stat -c '%d:%i' -- "$directory" 2>/dev/null); then
         directory_id=$(/usr/bin/stat -f '%d:%i' -- "$directory") || refuse 'cannot identify the staging directory'
     fi
-    : > "$work/prepared.sqlite3"
-    schema "$work/prepared.sqlite3"
+    /bin/mkdir -m 700 -- "$work/prepared"
+    : > "$work/prepared/coven-staging.sqlite3"
+    schema "$work/prepared/coven-staging.sqlite3"
     run staging_install_native "$work/installed" --directory "$directory" --directory-id "$directory_id" \
-        --prepared "$work/prepared.sqlite3" || refuse 'cannot install the private staging database'
+        --prepared "$work/prepared/coven-staging.sqlite3" || refuse 'cannot install the private staging database'
     case "$(/bin/cat -- "$work/installed")" in
         installed) ;;
         existing) schema "$database" ;;
@@ -122,7 +126,7 @@ if [ "$action" = stage ]; then
     starting=yes
     /bin/cat -- "$work/request" > "$work/channel" 2> "$work/feeder-error" &
     feeder=$!
-    "$bin/stage-candidate" --database "$database" < "$work/channel" > "$work/staged" 2> "$work/candidate-error" &
+    "$bin/stage-candidate" --store "$directory" < "$work/channel" > "$work/staged" 2> "$work/candidate-error" &
     child=$!
     starting=no
     if [ -n "$cancelled" ]; then exit "$cancelled"; fi

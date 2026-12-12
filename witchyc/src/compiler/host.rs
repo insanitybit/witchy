@@ -20,11 +20,14 @@ pub(super) enum Host { Dir(Right), File(Right), Clock, Rand, Env,
     Group,
     /// A computation that may pause, on its own stack (library/wasm-tasks.wy). No host
     /// function sees it: it is a block of the program's memory, and is never `main`'s.
-    Task, Exec, Run, Secret(Right), SecretStore, Grants,
+    Task,
+    /// A thread started by `memory.thread_spawn` (library/wasm-thread.wy): joined once,
+    /// never dropped. Like a task, it holds what its work took over and no host authority.
+    Thread, Exec, Run, Secret(Right), SecretStore, Grants,
     /// `main(targets: Signer)`: a fixed ML-DSA-65 signing key for one `witchy-2` role, bound by
     /// name like a fixed secret. It signs messages that begin with its role's domain and gives
     /// its public key; it has no operation that reads the key, and no `Secret` narrows to it.
-    Signer, TlsSigner, Mldsa87Signer, Sqlite, LocalService, Stderr, P384Key }
+    Signer, TlsSigner, Mldsa87Signer, LocalService, Stderr, P384Key }
 
 /// The authority requested by a named, fixed launch parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +63,9 @@ impl Host {
         match self {
             Self::Dir(Right::Read) => "Dir<Read>", Self::Dir(Right::Write) => "Dir<Write>", Self::Dir(Right::All) => "Dir",
             Self::File(Right::Read) => "File<Read>", Self::File(Right::Write) => "File<Write>", Self::File(Right::All) => "File",
-            Self::Clock => "Clock", Self::Rand => "Rand", Self::Env => "Env", Self::Args => "Args", Self::Net => "Net", Self::Socket => "Socket", Self::Listener => "Listener", Self::Group => "Group", Self::Task => "Task", Self::Exec => "Exec", Self::Run => "Run",
+            Self::Clock => "Clock", Self::Rand => "Rand", Self::Env => "Env", Self::Args => "Args", Self::Net => "Net", Self::Socket => "Socket", Self::Listener => "Listener", Self::Group => "Group", Self::Task => "Task", Self::Thread => "RawThread", Self::Exec => "Exec", Self::Run => "Run",
             Self::Secret(Right::Read) => "Secret<Reveal>", Self::Secret(Right::Write) => "Secret<Seal>", Self::Secret(Right::All) => "Secret", Self::SecretStore => "SecretStore", Self::Grants => "#Grants",
-            Self::Signer => "Signer", Self::TlsSigner => "TlsSigner", Self::Mldsa87Signer => "Mldsa87Signer", Self::Sqlite => "Sqlite", Self::LocalService => "LocalService", Self::Stderr => "Stderr", Self::P384Key => "P384Key",
+            Self::Signer => "Signer", Self::TlsSigner => "TlsSigner", Self::Mldsa87Signer => "Mldsa87Signer", Self::LocalService => "LocalService", Self::Stderr => "Stderr", Self::P384Key => "P384Key",
         }
     }
     pub fn named(name: &str, right: &str) -> Option<Self> {
@@ -81,7 +84,7 @@ impl Host {
     /// too (`--file`, `--write-file`): the least authority for a program that needs one file.
     /// A fixed secret is a root too (`main(signing: Secret<Seal>)`), with exactly one right:
     /// each such parameter is its own slot, bound by its name (`secret_slot`).
-    pub fn root(self) -> bool { matches!(self, Self::Dir(_) | Self::File(Right::Read | Right::Write) | Self::Clock | Self::Rand | Self::Env | Self::Args | Self::Net | Self::Listener | Self::Socket | Self::Exec | Self::SecretStore | Self::Grants | Self::Secret(Right::Read | Right::Write) | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer | Self::Sqlite | Self::LocalService | Self::Stderr) }
+    pub fn root(self) -> bool { matches!(self, Self::Dir(_) | Self::File(Right::Read | Right::Write) | Self::Clock | Self::Rand | Self::Env | Self::Args | Self::Net | Self::Listener | Self::Socket | Self::Exec | Self::SecretStore | Self::Grants | Self::Secret(Right::Read | Right::Write) | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer | Self::LocalService | Self::Stderr) }
     /// The authority of a fixed parameter, excluding secret stores and their results.
     pub fn slot_kind(self) -> Option<SlotKind> {
         Some(match self {
@@ -146,6 +149,10 @@ pub(super) enum HostOp {
     /// The names in this directory, sorted, each followed by a newline (a directory's with `/`
     /// before it), as a file to read. Names that are not UTF-8 or hold a newline are left out.
     OpenList,
+    OpenPlainList,
+    /// A whole path staged in one call (native): `raw_path_byte` for each of its bytes.
+    PathBytes,
+    ReadSmall,
     /// Remove the file at the path built so far. An error code, or 0.
     Remove,
     /// Remove an empty directory. An error code, or 0.
@@ -164,6 +171,7 @@ pub(super) enum HostOp {
     RenameNew,
     /// Up to the slice's length from a file being read, into the slice: the count, 0 at the end.
     ReadBulk,
+    InputBulk,
     /// Unread bytes in the Wasmtime host's admitted read snapshot.
     SnapshotRemaining,
     /// The slice added to a file being written: `count | error << 32`.
@@ -195,6 +203,7 @@ pub(super) enum HostOp {
     EnvValueByte,
     /// How many words the launch gave.
     ArgsCount,
+    SeekFile,
     /// Choose the word at an index: its length in bytes, or 2^64 - 1 when there is none there.
     ArgsSelect,
     /// The byte at an index of the word last chosen, or 256 past its end.
@@ -335,7 +344,6 @@ pub(super) enum HostOp {
     X509P384Verify,
     P256Verify,
     RsaPkcs1Sha256Verify,
-    SqliteRun,
     LocalExchange,
 }
 
@@ -370,6 +378,7 @@ impl HostOp {
         let (reads, writes) = match on { Host::Dir(right) => (right.reads(), right.writes()), _ => (false, false) };
         Some(match (name, on) {
             ("raw_path_byte", Host::Dir(_)) => (Self::PathByte, Operand::Given(Scalar::U8), Out::Nothing),
+            ("raw_path", Host::Dir(_)) => (Self::PathBytes, Operand::Bytes(false), Out::Nothing),
             // A file has one right: a full `Dir` opens through its `Dir<Read>` or `Dir<Write>` view.
             ("raw_open_file", Host::Dir(right @ (Right::Read | Right::Write))) => (Self::OpenFile, Operand::Implicit(ImplicitArgument::OpenRight(right)), Out::Handle(Host::File(right))),
             ("raw_open_snapshot", Host::Dir(Right::Read)) => (Self::OpenSnapshot, Operand::Implicit(ImplicitArgument::OpenRight(Right::Read)), Out::Handle(Host::File(Right::Read))),
@@ -379,11 +388,13 @@ impl HostOp {
             ("raw_read_byte", Host::File(Right::Read)) => (Self::ReadByte, Operand::None, Out::Number),
             ("raw_write_byte", Host::File(Right::Write)) => (Self::WriteByte, Operand::Given(Scalar::U8), Out::Number),
             ("raw_snapshot_remaining", Host::File(Right::Read)) => (Self::SnapshotRemaining, Operand::None, Out::Number),
+            ("raw_read_small", Host::Dir(Right::Read)) => (Self::ReadSmall, Operand::Bytes(true), Out::Number),
             ("raw_read", Host::File(Right::Read)) => (Self::ReadBulk, Operand::Bytes(true), Out::Number),
             ("raw_write", Host::File(Right::Write)) => (Self::WriteBulk, Operand::Bytes(false), Out::Number),
             ("raw_close", _) if files => (Self::Close, Operand::None, Out::Number),
             ("raw_abandon", _) if files => (Self::Abandon, Operand::None, Out::Nothing),
             ("raw_probe", Host::Dir(_)) if reads => (Self::Probe, Operand::None, Out::Number),
+            ("raw_open_plain_list", Host::Dir(_)) if reads => (Self::OpenPlainList, Operand::None, Out::Handle(Host::File(Right::Read))),
             ("raw_open_list", Host::Dir(_)) if reads => (Self::OpenList, Operand::None, Out::Handle(Host::File(Right::Read))),
             ("raw_remove", Host::Dir(_)) if writes => (Self::Remove, Operand::None, Out::Number),
             ("raw_remove_empty_dir", Host::Dir(_)) if writes => (Self::RemoveEmptyDir, Operand::None, Out::Number),
@@ -406,6 +417,7 @@ impl HostOp {
             ("raw_name_byte", Host::Env) => (Self::EnvNameByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_lookup", Host::Env) => (Self::EnvLookup, Operand::None, Out::Number),
             ("raw_value_byte", Host::Env) => (Self::EnvValueByte, Operand::Given(Scalar::U64), Out::Number),
+            ("raw_seek", Host::File(Right::Read)) => (Self::SeekFile, Operand::Given(Scalar::U64), Out::Number),
             ("raw_count", Host::Args) => (Self::ArgsCount, Operand::None, Out::Number),
             ("raw_select", Host::Args) => (Self::ArgsSelect, Operand::Given(Scalar::U64), Out::Number),
             ("raw_byte", Host::Args) => (Self::ArgsByte, Operand::Given(Scalar::U64), Out::Number),
@@ -445,7 +457,6 @@ impl HostOp {
             ("raw_digest_byte", Host::Secret(Right::Write | Right::All)) => (Self::SecretDigestByte, Operand::Given(Scalar::U64), Out::Number),
             // A signer gives its public key and signs; nothing reads its key.
             ("raw_exchange", Host::LocalService) => (Self::LocalExchange, Operand::Slices(&[false, true]), Out::Number),
-            ("raw_transact", Host::Sqlite) => (Self::SqliteRun, Operand::Slices(&[false, false, false, true]), Out::Number),
             ("raw_public_key", Host::Signer) => (Self::SignerPublicKey, Operand::Bytes(true), Out::Number),
             ("raw_sign", Host::Signer) => (Self::SignerSign, Operand::Slices(&[false, true]), Out::Number),
             ("raw_public_key", Host::Mldsa87Signer) => (Self::Mldsa87SignerPublicKey, Operand::Bytes(true), Out::Number),

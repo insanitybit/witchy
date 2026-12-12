@@ -392,6 +392,30 @@ impl Checker<'_> {
             let source = self.argument(source, Ty::Borrow { mutable: false, pointee: Pointee::Slice(bytes) })?;
             return Ok((self.layouts.str_borrow(), Value::ProofUtf8(Box::new(source))));
         }
+        // `extern SYMBOL`: the body the parser gives a `trusted extern fn` (docs/c-bindings.md),
+        // which source cannot write (a method name has no space). Its parameters, passed on.
+        if let Some(symbol) = method.strip_prefix("extern ") {
+            let Ty::Slice(bytes) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                let value = self.expr(arg)?;
+                let passed = match value.ty {
+                    Ty::Unsigned(_) | Ty::I64 | Ty::Bool => true,
+                    Ty::Borrow { pointee: Pointee::Slice(id), .. } => id == bytes,
+                    Ty::Borrow { mutable: false, pointee: Pointee::Host(crate::compiler::host::Host::Dir(_)) } => true,
+                    _ => false,
+                };
+                if !passed {
+                    return Err(error(format!("`{symbol}` is a C function: its parameters are unsigned integers, `I64`, `Bool`, byte slices (`&[U8]`, `&mut [U8]`) and `&Dir<…>`")));
+                }
+                values.push(value);
+            }
+            let ty = expected.unwrap_or(Ty::Unit);
+            if !matches!(ty, Ty::Unit | Ty::Unsigned(_) | Ty::I64 | Ty::Bool) {
+                return Err(error(format!("`{symbol}` is a C function: it gives back an unsigned integer, `I64`, `Bool` or nothing")));
+            }
+            return Ok((ty, Value::Foreign(symbol.into(), values)));
+        }
         Ok(match method {
             "fresh_position" => {
                 let [allocator] = args else { return Err(error("memory.fresh_position takes an allocator borrow")); };
@@ -505,6 +529,45 @@ impl Checker<'_> {
                 let owner = self.expr(arg)?;
                 let Ty::OwnedBox(id) = owner.ty else { return Err(error("box_into_word takes an owning Box<T>")); };
                 (Ty::U64, Value::BoxOp(crate::compiler::operations::BoxOp::IntoWord, id, vec![owner]))
+            }
+            // `memory.thread_spawn(&allocator, work)`: start an OS thread that runs the closure
+            // `work` (`once fn() -> R`, which does not pause), moved to it. `Ok(RawThread)`,
+            // or `Err(work)` when no thread starts (on Wasm, always). Used by
+            // library/wasm-thread.wy, which keeps the handle with its result type.
+            "thread_spawn" => {
+                if self.contracted { return Err(error("a function with a contract cannot start a thread")); }
+                let [allocator, work] = args else { return Err(error("memory.thread_spawn takes an allocator and a closure")); };
+                let saved = (self.lent(), self.carried.len());
+                let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
+                self.unlend(saved);
+                let allocator = allocator?;
+                // The call is checked as written, `work.call_once()`, and counts as a call of
+                // this function: one that is not `suspends` can start only work that never
+                // pauses, since a thread runs outside every task.
+                let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(Box::new(work.clone()), "call_once".into()), span: work.span.clone() }), vec![]), span: work.span.clone() };
+                let entry = self.expr(&call)?;
+                let Value::Call(ref instance) = entry.kind else { return Err(error("memory.thread_spawn runs a closure that takes over what it needs: `fn() -> U64: count(file)`")) };
+                let [given] = instance.args.as_slice() else { return Err(error("memory.thread_spawn runs a closure with no arguments")) };
+                let input_ty = given.ty;
+                for (ty, what) in [(input_ty, "takes over"), (entry.ty, "gives back")] {
+                    if self.layouts.lends(ty) || matches!(ty, Ty::Borrow { .. }) {
+                        return Err(error(format!("what a thread {what} moves to another thread, so it holds no references")));
+                    }
+                    if let Some(shown) = self.unbounded_parameter(ty) {
+                        return Err(error(format!("the parameter type `{shown}` may not live long enough: what a thread {what} moves to another thread, which may outlive this call; bound it `{shown}: 'static`")));
+                    }
+                }
+                let ty = self.layouts.result([Ty::Host(crate::compiler::host::Host::Thread), input_ty])?;
+                (ty, Value::ThreadSpawn { allocator: Box::new(allocator), entry: Box::new(entry) })
+            }
+            // `memory.thread_join(thread)`: wait for the thread and take what its work gave back,
+            // of the type the context names (`let result: R = memory.thread_join(raw)`).
+            // Unchecked: nothing ties that type to the work but the code that keeps the handle.
+            "thread_join" => {
+                let Some(ty) = expected else { return Err(error("memory.thread_join requires a typed context, as in `let result: R = memory.thread_join(thread)`")); };
+                let [arg] = args else { return Err(error("memory.thread_join takes one thread")); };
+                let thread = self.expect(arg, Ty::Host(crate::compiler::host::Host::Thread))?;
+                (ty, Value::ThreadJoin(Box::new(thread)))
             }
             "box_from_word" => {
                 let Some(ty @ Ty::OwnedBox(id)) = expected else { return Err(error("box_from_word requires a Box<T> context, as in `let owner: Box<T> = memory.box_from_word(word)`")); };
@@ -720,13 +783,16 @@ impl Checker<'_> {
             // that must own one (a task's input). It adds no authority: whoever lends
             // `&Allocator` already lets the borrower allocate.
             "share" if self.contracted => return Err(error("a function with a contract cannot share an allocator")),
-            // The clock and randomness too: each has one value per run, and a task given its
-            // own learns nothing a lent `&Clock` or `&Rand` would not tell it.
+            // The clock, randomness and standard output too: each has one value per run, and a
+            // task or thread given its own learns nothing a lent reference would not tell it.
             "share" => {
-                let [given] = args else { return Err(error("memory.share takes one `&Allocator`, `&Clock` or `&Rand`")); };
+                let [given] = args else { return Err(error("memory.share takes one `&Allocator`, `&Clock`, `&Rand` or `&Console<Write>`")); };
                 use crate::compiler::host::Host;
                 let (ty, pointee, value) = match self.hint(given) {
                     Some(Ty::Borrow { pointee: Pointee::Host(host @ (Host::Clock | Host::Rand)), .. }) => (Ty::Host(host), Pointee::Host(host), Value::EntryHost(host, EntryGrant::Default)),
+                    // Standard output: one stream per run, which a thread's own handle writes to
+                    // as a lent `&Console<Write>` would.
+                    Some(Ty::Borrow { pointee: Pointee::Console, .. }) => (Ty::Console, Pointee::Console, Value::EntryConsole),
                     _ => (Ty::Allocator, Pointee::Allocator, Value::EntryAllocator),
                 };
                 let saved = (self.lent(), self.carried.len());

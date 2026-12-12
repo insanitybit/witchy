@@ -177,6 +177,18 @@ pub(super) enum Value {
     TaskFinish(Box<Expr>),
     /// End this step of the running task, waiting for `token`.
     Pause(Box<Expr>),
+    /// Threads (library/wasm-thread.wy). `ThreadSpawn` starts an OS thread that runs `entry`,
+    /// a call `work.call_once(input)` whose argument is evaluated here and moved to the thread.
+    /// `Result<RawThread, A>`: the argument handed back when no thread starts (always, on Wasm).
+    ThreadSpawn { allocator: Box<Expr>, entry: Box<Expr> },
+    /// Wait for a thread (`RawThread`, moved) and take what its work gave back, of this
+    /// expression's type. Unchecked: nothing ties the type to the thread's work but the code
+    /// that passes the handle (library/wasm-thread.wy keeps them together in `Thread<R>`).
+    ThreadJoin(Box<Expr>),
+    /// A call of a C function a package declares `trusted extern fn` (docs/c-bindings.md): its
+    /// symbol, then its arguments. A slice passes as its address and length, a `Dir` as its
+    /// handle, a scalar as itself; the result is a scalar or nothing. Native only.
+    Foreign(std::sync::Arc<str>, Vec<Expr>),
 }
 
 /// Authored loop invariants, resolved for whichever proof model checks the function.

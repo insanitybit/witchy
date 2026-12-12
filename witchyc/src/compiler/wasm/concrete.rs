@@ -255,9 +255,21 @@ impl Lower<'_> {
                 c::Value::Call(call.instance.expect("registered concrete call instance"),call.args.into_iter().map(|a|self.expr(a,locals)).collect::<Result<_>>()?)},
             s::Value::Read(p,r)=>c::Value::Read(self.place(p,locals)?,r),
             s::Value::HostArgument(argument)=>c::Value::U64(super::imports::argument(argument)),
+            s::Value::Host(crate::compiler::host::HostOp::SeekFile, ..) =>
+                return Err(error("file positioning requires a native target")),
+            s::Value::Host(crate::compiler::host::HostOp::InputBulk, ..) =>
+                return Err(error("next_bytes requires a native target")),
+            s::Value::Host(crate::compiler::host::HostOp::ReadSmall, ..) =>
+                return Err(error("read_small requires a native target")),
+            s::Value::Host(crate::compiler::host::HostOp::PathBytes, ..) =>
+                return Err(error("staging a whole path requires a native target")),
+            s::Value::Host(crate::compiler::host::HostOp::OpenPlainList, ..) =>
+                return Err(error("plain directory listings require a native target")),
             s::Value::Host(crate::compiler::host::HostOp::RemoveEmptyDir | crate::compiler::host::HostOp::RenameNew, ..) =>
                 return Err(error("exclusive entry moves and empty directory removal require a native target")),
             s::Value::Host(op,p,vs)=>c::Value::Host(op,p.map(|p|self.place(p,locals)).transpose()?,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
+            s::Value::Print(_,ref v,_) if matches!(v.ty, s::Ty::Borrow { .. }) =>
+                return Err(error("print_bytes requires a native target")),
             s::Value::Print(p,v,w)=>c::Value::Print(self.place(p,locals)?,Box::new(self.expr(*v,locals)?),w),
             s::Value::Exchange(a,b)=>c::Value::Exchange(self.place(a,locals)?,self.place(b,locals)?),
             s::Value::TaskSpawn{allocator,bytes,entry}=>{ let buffer=self.task_buffer()?;
@@ -269,6 +281,15 @@ impl Lower<'_> {
                 c::Value::TaskFinish(Box::new(self.expr(*task, locals)?))
             },
             s::Value::Pause(token)=>c::Value::Pause(Box::new(self.expr(*token,locals)?)),
+            // Wasm runs one thread: no thread starts, and the work comes back to run in place
+            // (library/wasm-thread.wy), so there is never a handle to join.
+            s::Value::ThreadSpawn{entry,..}=>{
+                let s::Value::Call(call)=entry.kind else { return Err(error("a thread's work is a call")) };
+                let [input]=<[s::Expr;1]>::try_from(call.args).map_err(|_| error("a thread's work takes one input"))? ;
+                c::Value::Sum{arm:1,payload:Box::new(self.expr(input,locals)?)}
+            },
+            s::Value::ThreadJoin(_)=>c::Value::Unreachable,
+            s::Value::Foreign(symbol,_)=>return Err(Diagnostic::new("W0403", 0..0, format!("`{symbol}` is a C function (`trusted extern fn`), which requires a native target"))),
             s::Value::EmptyAlloc{type_id}=>c::Value::EmptyAlloc{type_id:self.buffer(type_id-1)?+1},
             s::Value::TryAlloc{allocator,capacity,type_id}=>c::Value::TryAlloc{allocator:Box::new(self.expr(*allocator,locals)?),capacity:Box::new(self.expr(*capacity,locals)?),type_id:self.buffer(type_id-1)?+1},
             s::Value::Storage{op,receiver,index,value,buffer}=>c::Value::Storage{op,receiver:Box::new(self.expr(*receiver,locals)?),index:Box::new(self.expr(*index,locals)?),

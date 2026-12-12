@@ -1,0 +1,41 @@
+// Threads: work that runs at the same time as the code that started it, on an OS thread of
+// its own (docs/design-native-runtime.md, `import thread`).
+//
+//     let counted = Thread.spawn(&allocator, fn() -> U64: count(file))
+//     let mine = count(other)
+//     let total = mine + counted.join()
+//
+// `spawn` moves the closure, and what it took over, to a new thread. The work runs outside
+// every task, so it never pauses (`nosuspend`). What it takes over and gives back holds no
+// references and no raw pointers: threads share nothing but what the runtime shares (files,
+// sockets, the console, the allocator), and each value has one owner at a time. `join` waits
+// for the work and gives back what it made. A `Thread` is an owner: it must be joined.
+//
+// When no thread starts (on Wasm, which runs one; or no memory or a system limit), the work
+// runs in `spawn`, and `join` gives back what it made then.
+
+type Started<R>:
+    Running(RawThread)
+    Done(R)
+
+pub sealed type Thread<R>:
+    state: Started<R>
+
+impl<R: 'static + Any> Thread<R>:
+    // Starts `work` on a thread of its own, or runs it here when none starts.
+    pub fn spawn<W: 'static + Any + once fn() -> R nosuspend>(allocator: &Allocator, work: W) -> Thread<R>:
+        match memory.thread_spawn(allocator, work):
+            Ok(raw):
+                return Thread(Running(raw))
+            Err(unstarted):
+                return Thread(Done(unstarted.call_once()))
+
+    // Waits for the work to finish and gives back what it made.
+    pub fn join(self: Thread<R>) -> R:
+        let Thread(state) = self
+        match state:
+            Running(raw):
+                let result: R = memory.thread_join(raw)
+                return result
+            Done(result):
+                return result

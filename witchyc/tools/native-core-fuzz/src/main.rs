@@ -1,22 +1,10 @@
 #![no_main]
 
-#[path = "../../../runtime/native/budget.rs"]
-mod budget;
+#[path = "../../../runtime/native/plan_number.rs"]
+mod plan_number;
 #[path = "../../../runtime/native/heap.rs"]
 mod heap;
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    let mut remaining = 31u64;
-    for (i, &byte) in data.iter().enumerate() {
-        let charge = u64::from(byte);
-        let next = budget::debit(remaining, charge);
-        assert_eq!(next, remaining.checked_sub(charge));
-        if let Some(total) = next {
-            remaining = total;
-        }
-        if i % 7 == 0 {
-            remaining = charge;
-        }
-    }
     let expected = if data == b"unlimited" {
         Some(u64::MAX)
     } else if data.iter().all(u8::is_ascii_digit) {
@@ -27,7 +15,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     } else {
         None
     };
-    assert_eq!(budget::parse_limit(data), expected);
+    assert_eq!(plan_number::parse_limit(data), expected);
     allocator_sequence(data);
 });
 

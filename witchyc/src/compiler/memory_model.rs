@@ -36,7 +36,9 @@ impl Inventory{
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
         Value::TaskStep(v,w)=>{self.value(v,program);self.value(w,program);},
-        Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)=>self.value(v,program),
+        Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)|Value::ThreadJoin(v)=>self.value(v,program),
+        Value::ThreadSpawn{allocator,entry}=>{self.value(allocator,program);self.value(entry,program);},
+        Value::Foreign(_,vs)=>for v in vs{self.value(v,program);},
         Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn body(&mut self,body:&[Stmt],program:&Program){for s in body{match s{

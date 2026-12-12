@@ -1,10 +1,8 @@
 [workspace]
-members = ["sqlite"]
-default-members = ["sqlite"]
 resolver = "3"
 
 [package]
-name = "witchy-native-sqlite-runtime"
+name = "witchy-native-runtime"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -14,17 +12,6 @@ path = "native/runtime_abi.rs"
 crate-type = ["staticlib"]
 test = false
 doctest = false
-
-[[test]]
-name = "sqlite_broker"
-required-features = ["sqlite"]
-
-[dependencies]
-witchy-sqlite-scope = { path = "sqlite", optional = true }
-
-[features]
-default = ["sqlite"]
-sqlite = ["dep:witchy-sqlite-scope"]
 
 [profile.release]
 opt-level = 2

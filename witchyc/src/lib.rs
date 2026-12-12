@@ -10,7 +10,7 @@ pub mod compiler;
 pub use compiler as wasm;
 
 #[cfg(test)]
-#[path = "../runtime/native/budget.rs"]
+#[path = "../runtime/native/plan_number.rs"]
 mod native_budget;
 
 #[cfg(test)]
@@ -46,5 +46,5 @@ mod native_console;
 mod native_file_identity;
 
 #[cfg(test)]
-#[path = "../runtime/native/broker_path.rs"]
+#[path = "../runtime/native/grant_path.rs"]
 mod native_broker_path;

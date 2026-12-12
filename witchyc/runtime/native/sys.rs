@@ -526,13 +526,45 @@ pub(super) fn stderr_enabled() -> bool {
     STDERR_ENABLED.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// Give each standard stream the run was not granted (stdin unless `input`, stdout unless
+/// `output`, stderr unless enabled) the null device, read-only, in place of what the caller
+/// left there, as Rust's standard library does at startup for a closed one: the numbers stay
+/// in use, so no file a program or a package's C code opens later is taken for one (SQLite
+/// refuses a database below 3). Before the sandbox, which then allows no open of the device.
+pub(super) fn reserve_standard_streams(output: bool, input: bool) -> bool {
+    unsafe extern "C" {
+        fn open(path: *const core::ffi::c_char, flags: c_int, ...) -> c_int;
+        safe fn dup2(from: c_int, to: c_int) -> c_int;
+        safe fn close(fd: c_int) -> c_int;
+    }
+    let granted = [input, output, stderr_enabled()];
+    if granted.iter().all(|&granted| granted) {
+        return true;
+    }
+    // SAFETY: the path is a C string; O_RDONLY takes no mode.
+    let null = unsafe { open(c"/dev/null".as_ptr(), 0) };
+    if null < 0 {
+        return false;
+    }
+    let mut ready = true;
+    for (fd, granted) in (0..).zip(granted) {
+        if !granted && fd != null {
+            ready &= dup2(null, fd) == fd;
+        }
+    }
+    if null > 2 {
+        close(null);
+    }
+    ready
+}
+
 /// The descriptor's own flags (`F_GETFD`), or a negative value when it is not open.
 pub fn descriptor_flags(fd: c_int) -> c_int {
     // SAFETY: the command reads no argument.
     unsafe { c_stream::fcntl(fd, 1) }
 }
 
-// What the Exec broker and its Linux runner ask of a process: a working
+// What Exec asks of a process: a working
 // directory, a private directory's name, resource limits, and the Linux
 // calls that take only numbers.
 
@@ -732,3 +764,55 @@ impl Stream {
     }
 }
 
+
+/// The path `fd` was opened at now, as a C string at the front of `out`.
+/// False when the system cannot say, or the path does not fit.
+pub fn descriptor_path(fd: c_int, out: &mut [u8]) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        const F_GETPATH: c_int = 50;
+        const PATH_MAX: usize = 1024;
+        if fd < 0 || out.len() <= PATH_MAX {
+            return false;
+        }
+        // SAFETY: F_GETPATH writes at most PATH_MAX bytes and a NUL into `out`.
+        unsafe { exec_c::fcntl(fd, F_GETPATH, out.as_mut_ptr()) == 0 }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut link = [0u8; 32];
+        let mut at = 0;
+        for byte in b"/proc/self/fd/" {
+            link[at] = *byte;
+            at += 1;
+        }
+        let mut digits = [0u8; 10];
+        let mut value = fd as u32;
+        let mut count = 0;
+        loop {
+            digits[count] = b'0' + (value % 10) as u8;
+            value /= 10;
+            count += 1;
+            if value == 0 {
+                break;
+            }
+        }
+        for digit in digits[..count].iter().rev() {
+            link[at] = *digit;
+            at += 1;
+        }
+        unsafe extern "C" {
+            fn readlink(path: *const c_char, out: *mut u8, size: usize) -> isize;
+        }
+        if fd < 0 || out.is_empty() {
+            return false;
+        }
+        // SAFETY: `link` ends in a zero, and the call writes at most `size` bytes.
+        let length = unsafe { readlink(link.as_ptr().cast(), out.as_mut_ptr(), out.len() - 1) };
+        if length < 0 || length as usize >= out.len() - 1 {
+            return false;
+        }
+        out[length as usize] = 0;
+        true
+    }
+}

@@ -25,7 +25,7 @@ phase() {
     frame "$1" </dev/null
 }
 exchange() {
-    /bin/cat -- "$2" | "$bin/$1" --database "$database" > "$3"
+    /bin/cat -- "$2" | "$bin/$1" --store "${database%/*}" > "$3"
 }
 checked() {
     IFS= read -r status < "$1" || unavailable
@@ -50,7 +50,7 @@ IFS= read -r action < "$work/frame" || refused
 
 case "$action" in
     C)
-        printf '%s\n' '{"mode":"challenge-policy"}' | "$bin/review-challenge-policy" --database "$database" > "$work/policy" || unavailable
+        printf '%s\n' '{"mode":"challenge-policy"}' | "$bin/review-challenge-policy" --store "${database%/*}" > "$work/policy" || unavailable
         checked "$work/policy"
         phase issue-request > "$work/request" || refused
         exchange review-read-challenge "$work/request" "$work/transaction" || unavailable

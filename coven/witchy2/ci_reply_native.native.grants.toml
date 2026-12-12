@@ -6,10 +6,3 @@ transaction = { type = "path", required = true }
 
 [files]
 transaction = { from = "arg", name = "transaction" }
-
-[limits]
-deadline-ms = 1000
-heap-bytes = 262144
-file-bytes = 16401
-fs-bytes = 16401
-output-bytes = 16384

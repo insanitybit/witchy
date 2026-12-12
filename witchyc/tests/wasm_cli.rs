@@ -786,9 +786,6 @@ mod native_linux;
 #[path = "wasm_cli/native_macos.rs"]
 mod native_macos;
 
-#[cfg(witchy_native_host)]
-#[path = "wasm_cli/native_file_reads.rs"]
-mod native_file_reads;
 
 #[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_local_service.rs"]
@@ -797,6 +794,13 @@ mod native_local_service;
 #[cfg(witchy_native_host)]
 #[path = "wasm_cli/native_tasks.rs"]
 mod native_tasks;
+
+#[cfg(witchy_native_host)]
+#[path = "wasm_cli/native_threads.rs"]
+mod native_threads;
+#[cfg(witchy_native_host)]
+#[path = "wasm_cli/native_c_bindings.rs"]
+mod native_c_bindings;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 #[path = "wasm_cli/native_manifest.rs"]

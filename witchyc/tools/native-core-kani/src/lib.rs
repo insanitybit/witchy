@@ -1,7 +1,7 @@
 //! Model-check the same platform-independent modules used by the runtime.
 
-#[path = "../../../runtime/native/budget.rs"]
-mod budget;
+#[path = "../../../runtime/native/plan_number.rs"]
+mod plan_number;
 #[path = "../../../runtime/native/digest.rs"]
 mod digest;
 #[path = "../../../runtime/native/grant_policy.rs"]

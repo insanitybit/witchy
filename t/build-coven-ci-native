@@ -16,13 +16,13 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-for entry in ci_configuration_native ci_challenge_native ci_frame_native ci_reply_native; do
-    "$compiler" build "$source/$entry.wy" -o "$destination/$entry" \
-        --target=native "--manifest=$source/$entry.native.grants.toml"
-done
-"$compiler" wasm-caps --policy "$source/ci_https.policy" "$source/ci_https.wy"
-"$compiler" build "$source/ci_https.wy" -o "$destination/ci-serve-native" \
-    --target=native "--manifest=$source/ci-serve.native.grants.toml"
+{
+    for entry in ci_configuration_native ci_challenge_native ci_frame_native ci_reply_native; do
+        printf '%s\0%s\0%s\0-\0' "$source/$entry.wy" "$destination/$entry" "$source/$entry.native.grants.toml"
+    done
+    printf '%s\0%s\0%s\0%s\0' "$source/ci_https.wy" "$destination/ci-serve-native" \
+        "$source/ci-serve.native.grants.toml" "$source/ci_https.policy"
+} | "$root/t/build-witchy-programs" "$compiler" native
 "$root/t/build-coven-sqlite-workers" "$compiler" "$destination/sqlite" ci-check-schema ci-stage ci-receipt
 mv -- "$destination/sqlite/ci-check-schema" "$destination/sqlite/ci-stage" "$destination/sqlite/ci-receipt" "$destination/"
 /bin/rm -rf -- "$destination/sqlite"

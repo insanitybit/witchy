@@ -229,8 +229,8 @@ separate 30-second copy deadline. A timeout leaves the destination
 unpublished. Recovery workers stop if the invoking Coven launcher exits.
 Restore discards pending approval,
 inspection, and enrollment challenges. Witchy validates the manifest and clears
-pending state in one SQLite transaction scoped to the two challenge tables. The
-backup check has read authority only. TLS and signing keys, the CI nonce key,
+pending state in one SQLite transaction that changes only the two challenge
+tables. The backup check only reads. TLS and signing keys, the CI nonce key,
 and the provisioned trust and identity configuration are managed separately.
 [SQLite Online Backup](https://www.sqlite.org/backup.html)
 

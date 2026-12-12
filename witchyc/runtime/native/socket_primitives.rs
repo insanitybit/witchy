@@ -1,4 +1,4 @@
-//! Portable socket primitives for the native broker.
+//! Portable socket primitives for the native runtime.
 use super::sys;
 use core::ffi::{CStr, c_int};
 
@@ -58,7 +58,7 @@ fn family(head: [u8; 2]) -> c_int {
     }
 }
 
-pub(super) fn witchy_broker_set_timeout(fd: c_int) -> bool {
+pub(super) fn witchy_io_set_timeout(fd: c_int) -> bool {
     let timeout = Timeval {
         seconds: 5,
         micros: 0,
@@ -84,7 +84,7 @@ fn accepted_peer_closed(fd: c_int) -> bool {
 }
 
 /// Sets `timed_out` when no connection came within `timeout`.
-pub(super) fn witchy_broker_accept_stream(
+pub(super) fn witchy_io_accept_stream(
     listener: c_int,
     timeout: c_int,
     timed_out: &mut bool,
@@ -105,7 +105,7 @@ pub(super) fn witchy_broker_accept_stream(
         return -1;
     }
     let blocking = sys::set_status_flags(stream, 0) >= 0;
-    if blocking && witchy_broker_set_timeout(stream) {
+    if blocking && witchy_io_set_timeout(stream) {
         return stream;
     }
     // Darwin can return EINVAL for socket options when both directions close.
@@ -119,7 +119,7 @@ pub(super) fn witchy_broker_accept_stream(
 }
 
 /// `address` is all of a socket address the resolver initialized.
-pub(super) fn witchy_broker_dial(address: &[u8]) -> c_int {
+pub(super) fn witchy_io_dial(address: &[u8]) -> c_int {
     unsafe extern "C" {
         safe fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int;
     }
@@ -152,7 +152,7 @@ pub(super) fn witchy_broker_dial(address: &[u8]) -> c_int {
                 && sys::getsockopt_int(fd, SOL_SOCKET, SO_ERROR, &mut error) == 0
                 && error == 0
         });
-    if connected && sys::set_status_flags(fd, flags) >= 0 && witchy_broker_set_timeout(fd) {
+    if connected && sys::set_status_flags(fd, flags) >= 0 && witchy_io_set_timeout(fd) {
         return fd;
     }
     close(fd);
@@ -161,7 +161,7 @@ pub(super) fn witchy_broker_dial(address: &[u8]) -> c_int {
 
 /// One request byte for the listener and one for each stream, each replaced
 /// by what is ready.
-pub(super) fn witchy_broker_readiness(
+pub(super) fn witchy_io_readiness(
     listener: c_int,
     streams: &[c_int; 16],
     entries: &mut [u8; 17],
@@ -198,7 +198,7 @@ pub(super) fn witchy_broker_readiness(
     true
 }
 
-pub(super) fn witchy_broker_private_descriptor(fd: c_int) -> c_int {
+pub(super) fn witchy_io_private_descriptor(fd: c_int) -> c_int {
     const FD_CLOEXEC: c_int = 1;
     if fd < 0 || (fd > 2 && sys::set_descriptor_flags(fd, FD_CLOEXEC) == 0) {
         return fd;
@@ -210,7 +210,7 @@ pub(super) fn witchy_broker_private_descriptor(fd: c_int) -> c_int {
 
 /// Binds the socket address in the first `len` bytes of `address`, replaces
 /// it with the address bound, and writes the bound port on success.
-pub(super) fn witchy_broker_bind_listener(
+pub(super) fn witchy_io_bind_listener(
     address: &mut [u8; 128],
     mut len: u32,
     port: &mut u16,
@@ -233,7 +233,7 @@ pub(super) fn witchy_broker_bind_listener(
     if !matches!(family, AF_INET | AF_INET6) {
         return -1;
     }
-    let fd = witchy_broker_private_descriptor(socket(family, SOCK_STREAM, 0));
+    let fd = witchy_io_private_descriptor(socket(family, SOCK_STREAM, 0));
     if fd < 0 {
         return -1;
     }
@@ -266,7 +266,7 @@ pub(super) fn witchy_broker_bind_listener(
 
 /// Writes the socket address `text` names to the start of `address` and
 /// returns its length, or 0. An IPv6 address needs 28 bytes of `address`.
-pub(super) fn witchy_broker_endpoint_address(
+pub(super) fn witchy_io_endpoint_address(
     text: &CStr,
     address: &mut [u8],
     allow_zero: bool,
@@ -368,16 +368,16 @@ mod tests {
     #[test]
     fn local_listener_and_dial_use_native_sockaddr_layout() {
         let mut address = [0u8; 128];
-        let size = witchy_broker_endpoint_address(c"127.0.0.1:0", &mut address, true);
+        let size = witchy_io_endpoint_address(c"127.0.0.1:0", &mut address, true);
         assert_eq!(size, 16);
         let mut port = 0;
-        let listener = witchy_broker_bind_listener(&mut address, size, &mut port);
+        let listener = witchy_io_bind_listener(&mut address, size, &mut port);
         assert!(listener >= 0);
         assert_ne!(port, 0);
-        let dial = witchy_broker_dial(&address[..size as usize]);
+        let dial = witchy_io_dial(&address[..size as usize]);
         assert!(dial >= 0);
         let mut timed_out = false;
-        let accepted = witchy_broker_accept_stream(listener, 1000, &mut timed_out);
+        let accepted = witchy_io_accept_stream(listener, 1000, &mut timed_out);
         assert!(accepted >= 0 && !timed_out);
         close(dial);
         close(accepted);
@@ -388,22 +388,22 @@ mod tests {
     #[test]
     fn loopback_listener_rebinds_after_an_accepted_connection_closes() {
         let mut address = [0u8; 128];
-        let size = witchy_broker_endpoint_address(c"127.0.0.1:0", &mut address, true);
+        let size = witchy_io_endpoint_address(c"127.0.0.1:0", &mut address, true);
         let mut port = 0;
-        let listener = witchy_broker_bind_listener(&mut address, size, &mut port);
+        let listener = witchy_io_bind_listener(&mut address, size, &mut port);
         assert!(listener >= 0);
         let mut same_address = address;
-        assert_eq!(witchy_broker_bind_listener(&mut same_address, size, &mut port), -1);
+        assert_eq!(witchy_io_bind_listener(&mut same_address, size, &mut port), -1);
 
-        let dial = witchy_broker_dial(&address[..size as usize]);
+        let dial = witchy_io_dial(&address[..size as usize]);
         assert!(dial >= 0);
-        let accepted = witchy_broker_accept_stream(listener, 1000, &mut false);
+        let accepted = witchy_io_accept_stream(listener, 1000, &mut false);
         assert!(accepted >= 0);
         close(accepted);
         close(dial);
         close(listener);
 
-        let rebound = witchy_broker_bind_listener(&mut address, size, &mut port);
+        let rebound = witchy_io_bind_listener(&mut address, size, &mut port);
         assert!(rebound >= 0);
         close(rebound);
     }
@@ -411,9 +411,9 @@ mod tests {
     #[test]
     fn endpoint_parser_checks_ipv6_and_port() {
         let mut address = [0u8; 128];
-        assert_eq!(witchy_broker_endpoint_address(c"[::1]:443", &mut address, false), 28);
+        assert_eq!(witchy_io_endpoint_address(c"[::1]:443", &mut address, false), 28);
         assert_eq!(family([address[0], address[1]]), AF_INET6);
         assert_eq!(&address[2..4], &443u16.to_be_bytes());
-        assert_eq!(witchy_broker_endpoint_address(c"127.0.0.1:0", &mut address, false), 0);
+        assert_eq!(witchy_io_endpoint_address(c"127.0.0.1:0", &mut address, false), 0);
     }
 }

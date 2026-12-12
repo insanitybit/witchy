@@ -1,5 +1,5 @@
-#[path = "../../../runtime/native/broker_endpoint.rs"]
-mod broker_endpoint;
+#[path = "../../../runtime/native/endpoint_resolve.rs"]
+mod endpoint_resolve;
 #[path = "../../../runtime/native/errno.rs"]
 mod errno;
 #[path = "../../../runtime/native/socket_primitives.rs"]

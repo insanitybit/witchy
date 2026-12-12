@@ -75,8 +75,6 @@ export WITCHYC=/absolute/owned-compiler-target/debug/witchyc
 export WITCHY_WASMTIME_HOST=/absolute/owned-runtime-target/release/witchy-wasmtime-host
 mbx test --manifest-path tools/wasmtime-host/Cargo.toml --release --offline \
   --target-dir /absolute/owned-runtime-target
-mbx test --manifest-path runtime/sqlite/Cargo.toml --release --locked --offline \
-  --target-dir /absolute/owned-runtime-target
 python3 scripts/run-fixtures.py --compiler $WITCHYC --runtime $WITCHY_WASMTIME_HOST \
   --binding READY-BINDING tests/fixtures/*/*.wy
 ```

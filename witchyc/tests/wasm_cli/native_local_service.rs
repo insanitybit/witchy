@@ -31,7 +31,7 @@ fn with_service(command: &mut Command, fd: i32) {
 fn native_local_service_retires_a_malformed_reply() {
     let fixture = Fixture::new();
     let manifest = format!(
-        "[launch]\nversion = 1\n[listen]\nlistener = \"127.0.0.1:0\"\n[local_service]\nservice = \"fd:{SERVICE_FD}\"\n[limits]\ndeadline-ms = 5000\nlocal-service-reply-bytes = 2\n"
+        "[launch]\nversion = 1\n[listen]\nlistener = \"127.0.0.1:0\"\n[local_service]\nservice = \"fd:{SERVICE_FD}\"\n[limits]\nlocal-service-reply-bytes = 2\n"
     );
     fs::write(fixture.0.join("service.toml"), manifest).unwrap();
     // One exchange for each connection the program accepts.

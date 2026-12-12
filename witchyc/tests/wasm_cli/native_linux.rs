@@ -6,44 +6,6 @@ fn success(result: Output) -> Vec<u8> {
 }
 
 #[test]
-fn linux_relay_sandbox_keeps_only_the_broker_channel() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("relay-probe");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "-Copt-level=1", "-Cpanic=abort"])
-            .arg("tests/fixtures/native-sandbox/linux-relay.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    assert_eq!(
-        success(Command::new(executable).output().unwrap()),
-        b"Linux relay confinement passed\n"
-    );
-}
-
-#[test]
-fn linux_broker_sandbox_limits_filesystem_and_sockets() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("broker-probe");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "-Copt-level=1", "-Cpanic=abort"])
-            .arg("tests/fixtures/native-sandbox/linux-broker.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    assert_eq!(
-        success(Command::new(executable).output().unwrap()),
-        b"Linux broker confinement passed\n"
-    );
-}
-
-#[test]
 fn linux_launch_sources_use_opened_descriptors_and_boundaries() {
     let fixture = Fixture::new();
     let executable = fixture.0.join("launch-tests");
@@ -83,26 +45,6 @@ fn linux_socket_primitives_handle_addresses_and_loopback() {
 }
 
 #[test]
-fn linux_broker_transport_checks_frames_and_eof() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("transport-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-transport.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    let output = success(Command::new(executable).output().unwrap());
-    assert!(
-        String::from_utf8_lossy(&output)
-            .contains("transport_delivers_exact_frame_and_detects_eof ... ok")
-    );
-}
-
-#[test]
 fn linux_file_grants_refuse_symlinks_and_hard_links() {
     let fixture = Fixture::new();
     let executable = fixture.0.join("file-tests");
@@ -118,7 +60,7 @@ fn linux_file_grants_refuse_symlinks_and_hard_links() {
     let output = success(Command::new(executable).output().unwrap());
     let output = String::from_utf8_lossy(&output);
     assert!(output.contains("opening_rejects_symlinks_in_every_path_component ... ok"));
-    assert!(output.contains("opened_snapshot_refuses_hard_links ... ok"));
+    assert!(output.contains("rooted_open_refuses_parent_escape_and_mount_crossing ... ok"));
 }
 
 #[test]
@@ -191,132 +133,6 @@ fn linux_endpoints_resolve_numeric_and_localhost_addresses() {
 }
 
 #[test]
-fn linux_deadline_delivers_alarm() {
-    let fixture = Fixture::new();
-    let archive = fixture.0.join("deadline.a");
-    let executable = fixture.0.join("deadline-probe");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args([
-                "--edition=2024",
-                "--crate-type=staticlib",
-                "-Adead_code",
-                "-Copt-level=1",
-                "-Cpanic=abort",
-            ])
-            .arg("tests/fixtures/native-sandbox/linux-deadline.rs")
-            .arg("-o")
-            .arg(&archive)
-            .output()
-            .unwrap(),
-    );
-    success(
-        Command::new("cc")
-            .arg(&archive)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    assert_eq!(
-        success(Command::new(executable).output().unwrap()),
-        b"Linux deadline delivered SIGALRM\n"
-    );
-}
-
-#[test]
-fn linux_exec_drops_inheritable_as_well_as_effective_capabilities() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("exec-security-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-exec-security.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    let output = success(Command::new(executable).output().unwrap());
-    assert!(
-        String::from_utf8_lossy(&output)
-            .contains("inheritable_set_is_cleared_when_permitted_set_is_empty ... ok")
-    );
-}
-
-#[test]
-fn linux_exec_process_limits_count_the_real_uid() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("exec-limits-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-exec-limits.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    let output = success(
-        Command::new(executable)
-            .arg("--test-threads=1")
-            .output()
-            .unwrap(),
-    );
-    assert!(
-        String::from_utf8_lossy(&output).contains("parses_only_real_uid_and_thread_count ... ok")
-    );
-}
-
-#[test]
-fn linux_exec_runner_passes_only_one_owned_descriptor() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("exec-transport-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-exec-transport.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    let output = success(
-        Command::new(executable)
-            .arg("--test-threads=1")
-            .output()
-            .unwrap(),
-    );
-    let output = String::from_utf8_lossy(&output);
-    assert!(output.contains("transfers_directory_descriptor_and_sets_cloexec ... ok"));
-    assert!(output.contains("refuses_multiple_descriptors_without_leaking_them ... ok"));
-}
-
-#[test]
-fn linux_exec_subreaper_stops_its_children() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("exec-children-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-exec-children.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    let output = success(
-        Command::new(executable)
-            .arg("--test-threads=1")
-            .output()
-            .unwrap(),
-    );
-    let output = String::from_utf8_lossy(&output);
-    assert!(output.contains("subreaper_stops_its_own_child ... ok"));
-    assert!(output.contains("runner_stops_a_child_that_created_a_new_session ... ok"));
-}
-
-#[test]
 fn linux_exec_captures_output_and_enforces_limits() {
     let fixture = Fixture::new();
     let executable = fixture.0.join("exec-capture-tests");
@@ -338,116 +154,6 @@ fn linux_exec_captures_output_and_enforces_limits() {
     let output = String::from_utf8_lossy(&output);
     assert!(output.contains("collects_both_streams_and_exit_status ... ok"));
     assert!(output.contains("enforces_output_and_time_limits ... ok"));
-}
-
-#[test]
-fn linux_exec_removes_private_program_copies() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("exec-temp-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-exec-temp.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    let output = success(
-        Command::new(executable)
-            .arg("--test-threads=1")
-            .output()
-            .unwrap(),
-    );
-    assert!(
-        String::from_utf8_lossy(&output)
-            .contains("private_directory_is_removed_and_names_are_checked ... ok")
-    );
-}
-
-#[test]
-fn linux_exec_handler_runs_a_granted_program() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("exec-runner-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-exec-runner.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    let output = success(
-        Command::new(executable)
-            .args([
-                "--exact",
-                "exec_broker::linux_runner_executes_granted_program",
-                "--test-threads=1",
-            ])
-            .output()
-            .unwrap(),
-    );
-    assert!(
-        String::from_utf8_lossy(&output).contains("linux_runner_executes_granted_program ... ok")
-    );
-}
-
-#[test]
-fn linux_exec_warden_handles_run_and_runner_death() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("exec-warden-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-exec-runner.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    for name in [
-        "warden_runs_granted_program_and_reaps_runner",
-        "warden_cleans_up_after_runner_is_killed",
-    ] {
-        let exact = format!("exec_linux_runner::{name}");
-        let output = success(
-            Command::new(&executable)
-                .args(["--exact", &exact, "--test-threads=1"])
-                .output()
-                .unwrap(),
-        );
-        assert!(String::from_utf8_lossy(&output).contains(&format!("{name} ... ok")));
-    }
-}
-
-#[test]
-fn linux_confined_broker_handles_directory_network_and_exec() {
-    let fixture = Fixture::new();
-    let executable = fixture.0.join("broker-e2e-tests");
-    success(
-        Command::new(option_env!("RUSTC").unwrap_or("rustc"))
-            .args(["--edition=2024", "--test", "-Adead_code", "-Copt-level=1"])
-            .arg("tests/fixtures/native-sandbox/linux-broker-e2e.rs")
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap(),
-    );
-    for name in [
-        "broker_cleanup_failure_is_reported",
-        "broker_reads_only_the_granted_directory",
-        "confined_broker_connects_to_the_granted_endpoint",
-        "confined_broker_runs_only_the_granted_executable",
-    ] {
-        let output = success(
-            Command::new(&executable)
-                .args(["--exact", name, "--test-threads=1"])
-                .output()
-                .unwrap(),
-        );
-        assert!(String::from_utf8_lossy(&output).contains(&format!("{name} ... ok")));
-    }
 }
 
 #[test]

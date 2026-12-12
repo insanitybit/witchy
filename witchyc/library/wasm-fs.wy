@@ -54,6 +54,10 @@ impl Dir<Read>:
         let closed = dir.raw_close()
 
     fn send(dir: &Dir<Read>, path: &str):
+        static if target.backend == .Native:
+            // The whole path in one runtime call.
+            dir.raw_path(path.as_bytes())
+            return
         let count = path.byte_len()
         let mut index: U64 = 0
         while index < count:
@@ -66,6 +70,9 @@ impl Dir<Read>:
 
     // A path made at run time: a name from `list`, or one built from parts.
     fn send_string(dir: &Dir<Read>, path: &String):
+        static if target.backend == .Native:
+            dir.raw_path(path.as_bytes())
+            return
         let count = path.byte_len()
         let mut index: U64 = 0
         while index < count:
@@ -75,6 +82,15 @@ impl Dir<Read>:
                 Err(code):
                     return
             index += 1
+
+    // Return the complete byte count or TooLarge. A single native request
+    // holds at most 65535 bytes. No partial data is reported as a snapshot.
+    pub fn read_small(dir: &Dir<Read>, path: &str, output: &mut [U8]) -> Result<U64, FsError>:
+        dir.send(path)
+        let result = dir.raw_read_small(output)
+        if result < 8:
+            return Err(fs_error(result))
+        return Ok(result - 8)
 
     // The file at `path`, for reading.
     pub fn open(dir: &Dir<Read>, path: &str) -> Result<File<Read>, FsError>:
@@ -127,7 +143,21 @@ impl Dir<Read>:
         return Ok(inner)
 
     // The directory at `path`: authority over that subtree only, with the same right.
+    // Another handle to this directory, with the same right, for what must own one (a
+    // thread's input): it reaches nothing `dir` does not (cap-std's `Dir::try_clone`).
+    pub fn try_clone(dir: &Dir<Read>) -> Result<Dir<Read>, FsError>:
+        static if target.backend == .Wasm:
+            return Err(fs_error(2))
+        let inner = dir.raw_open_dir()
+        let code = inner.raw_status()
+        if code != 0:
+            let closed = inner.raw_close()
+            return Err(fs_error(code))
+        return Ok(inner)
+
     pub fn dir(dir: &Dir<Read>, path: &str) -> Result<Dir<Read>, FsError>:
+        if path.byte_len() == 0:
+            return Err(fs_error(2))
         dir.send(path)
         let inner = dir.raw_open_dir()
         let code = inner.raw_status()
@@ -159,6 +189,16 @@ impl Dir<Read>:
     pub fn is_dir_path(dir: &Dir<Read>, path: &String) -> Bool:
         dir.send_string(path)
         return dir.raw_probe() == 2
+
+    // Native enumeration of regular files and directories only. This is
+    // a point-in-time hint. Opening a name still checks its current type.
+    pub fn list_plain(dir: &Dir<Read>, allocator: &Allocator) -> Result<String, FsError>:
+        let listing = dir.raw_open_plain_list()
+        let code = listing.raw_status()
+        if code != 0:
+            let closed = listing.raw_close()
+            return Err(fs_error(code))
+        return read_text_with_chunk(listing, allocator, 18446744073709551615, 4096)
 
     // The names in this directory, sorted, one per line; a directory's ends with `/`.
     pub fn list(dir: &Dir<Read>, allocator: &Allocator) -> Result<String, FsError>:
@@ -271,6 +311,10 @@ impl Dir<Write>:
         let closed = dir.raw_close()
 
     fn send(dir: &Dir<Write>, path: &str):
+        static if target.backend == .Native:
+            // The whole path in one runtime call.
+            dir.raw_path(path.as_bytes())
+            return
         let count = path.byte_len()
         let mut index: U64 = 0
         while index < count:
@@ -283,6 +327,9 @@ impl Dir<Write>:
 
     // A path made at run time: a name from `list`, or one built from parts.
     fn send_string(dir: &Dir<Write>, path: &String):
+        static if target.backend == .Native:
+            dir.raw_path(path.as_bytes())
+            return
         let count = path.byte_len()
         let mut index: U64 = 0
         while index < count:
@@ -353,7 +400,21 @@ impl Dir<Write>:
         return Ok(())
 
     // The directory at `path`: authority over that subtree only, with the same right.
+    // Another handle to this directory, with the same right, for what must own one (a
+    // thread's input): it reaches nothing `dir` does not (cap-std's `Dir::try_clone`).
+    pub fn try_clone(dir: &Dir<Write>) -> Result<Dir<Write>, FsError>:
+        static if target.backend == .Wasm:
+            return Err(fs_error(2))
+        let inner = dir.raw_open_dir()
+        let code = inner.raw_status()
+        if code != 0:
+            let closed = inner.raw_close()
+            return Err(fs_error(code))
+        return Ok(inner)
+
     pub fn dir(dir: &Dir<Write>, path: &str) -> Result<Dir<Write>, FsError>:
+        if path.byte_len() == 0:
+            return Err(fs_error(2))
         dir.send(path)
         let inner = dir.raw_open_dir()
         let code = inner.raw_status()
@@ -444,7 +505,21 @@ impl Dir:
         let closed = dir.raw_close()
 
     // The directory at `path`, keeping both rights.
+    // Another handle to this directory, with the same right, for what must own one (a
+    // thread's input): it reaches nothing `dir` does not (cap-std's `Dir::try_clone`).
+    pub fn try_clone(dir: &Dir) -> Result<Dir, FsError>:
+        static if target.backend == .Wasm:
+            return Err(fs_error(2))
+        let inner = dir.raw_open_dir()
+        let code = inner.raw_status()
+        if code != 0:
+            let closed = inner.raw_close()
+            return Err(fs_error(code))
+        return Ok(inner)
+
     pub fn dir(dir: &Dir, path: &str) -> Result<Dir, FsError>:
+        if path.byte_len() == 0:
+            return Err(fs_error(2))
         dir.send(path)
         let inner = dir.raw_open_dir()
         let code = inner.raw_status()

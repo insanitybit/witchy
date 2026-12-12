@@ -1,0 +1,80 @@
+# C bindings
+
+A package can call C code it ships, as Go's cgo packages and Rust's `-sys` crates do. SQLite is the first such package (`packages/sqlite3`). The runtime knows nothing of any of them. See design-native-runtime.md, step 6.
+
+## Declaring a C function
+
+```
+trusted extern fn witchy_sqlite3_step(statement: U64) -> U64
+pub trusted extern fn adder_sum(bytes: &[U8]) -> U64
+```
+
+- **No body.** The function's code is C, in its package's `c/` directory. The parser gives it a body that passes its parameters to the C symbol of the same name.
+- **`trusted` marks the boundary.** Nothing the compiler proves holds inside C code. Grep for `trusted extern` to find every place a program leaves Witchy's checks.
+- **Only in a package.** A file outside a package (one reached through `import "@name"`) may not declare one.
+- **Parameters:** unsigned integers, `I64`, `Bool`, `&[U8]`, `&mut [U8]` and `&Dir<…>`.
+- **Result:** an unsigned integer, `I64`, `Bool` or nothing.
+- **No type parameters, and it never pauses.** A C call runs on the calling thread and does not take the runtime lock.
+- **Native targets only.** A Wasm build that calls one is refused (W0403).
+
+## The C side
+
+Every parameter and the result is a 64-bit word: `uint64_t` or `int64_t`.
+
+| Witchy | C |
+|---|---|
+| `U8` … `U64`, `Bool` | `uint64_t` (a narrow result is masked to its type) |
+| `I64` | `int64_t` |
+| `&[U8]` | `const uint8_t *bytes, uint64_t length` |
+| `&mut [U8]` | `uint8_t *bytes, uint64_t length` |
+| `&Dir<…>` | `uint64_t handle` |
+
+- **Slices are borrowed for the call only.** C code must not keep a pointer after it returns.
+- **Handles stay in C.** Code that hands out handles (connections, statements) should check them on every use, as `packages/sqlite3/c/shim.c` does with an index and a generation. Witchy code can copy a `U64`, so a closed or forged handle must be refused, not dereferenced.
+
+### Directories
+
+The runtime exports one function for C code:
+
+```c
+int64_t witchy_dir_descriptor(uint64_t handle, uint64_t writable);
+```
+
+It returns a new descriptor for the directory a `&Dir<…>` names, which the caller must close, or -1. Pass `writable` for a `Dir<Write>`. A directory that is not writable refuses it. The sandbox already confines the process to the directories it was granted, so C code reaches no others, whatever paths it tries.
+
+### Standard streams
+
+Descriptors 0, 1 and 2 stay in use for the whole run. A stream the run was not granted is the null device, read-only, as Rust's standard library arranges at startup. Files that C code opens therefore never land on a standard number.
+
+## Building
+
+When a native program calls a C function, the compiler does this for each package that declares one:
+
+1. Compiles every `c/*.c` file with the system C compiler (`/usr/bin/clang` on macOS, `cc` on Linux), as `-c -O2 -fPIC -I c/`.
+2. Adds the flags in `c/flags`, one per line. Lines starting with `#` are comments.
+3. Links the objects into the executable ahead of the runtime archive. On Linux it adds `-lm -lpthread -ldl`.
+
+Compiled objects are cached in the user's cache directory: `$XDG_CACHE_HOME/witchy/c`, `~/Library/Caches/witchy/c` on macOS, or `~/.cache/witchy/c`. Each object is named by a digest of its directory's files, its flags and its file name. A package's C code therefore compiles once per change.
+
+## SQLite
+
+`packages/sqlite3` vendors the SQLite amalgamation (`c/sqlite3.c`, `c/sqlite3.h`, 3.51.3). `c/shim.c` exposes connections (`open`, `open_existing`, `open_read`, `busy_timeout`, `in_transaction`), statements, binding by index (with `parameter_count` and `parameter_name` to bind by name), stepping and columns behind checked handles. `sqlite3.wy` wraps those as `Database` and `Statement`. Coven's staging workers use it (`coven/witchy2/sqlite_transaction.wy`).
+
+```
+import "@sqlite3"
+
+fn main(dir: Dir<Write>, out: Console<Write>):
+    ...
+    let db = sqlite3.Database.open(&dir, "notes.db".as_bytes())?
+    db.execute("CREATE TABLE IF NOT EXISTS notes(body TEXT)".as_bytes())?
+    let insert = db.prepare("INSERT INTO notes(body) VALUES (?1)".as_bytes())?
+    insert.bind_text(1, "hello".as_bytes())?
+    insert.step()?
+    insert.finalize()?
+    db.close()?
+```
+
+- **Files:** SQLite opens files through a VFS that wraps the unix VFS. It refuses any path that is not a single file name directly in the directory of an open connection, or of the one being opened. That covers the database and its `-journal`, `-wal` and `-shm` files. Temporary data stays in memory (`SQLITE_TEMP_STORE=3`), `ATTACH` is disabled, and extensions cannot be loaded.
+- **Access rules:** SQLite itself enforces none. An application that wants per-table rules enforces them in its own code, or adds SQLite's authorizer to the shim.
+- **System calls:** on Linux, a program that links package C code is allowed the few extra calls a C library such as SQLite makes (`fchmod`, `fallocate`, `faccessat`, `fchown`, `readlinkat`, `geteuid`, `getegid`). Anything else the seccomp filter does not list fails with `EPERM`.
+- **Threads:** SQLite is built serialized (`SQLITE_THREADSAFE=1`), and the handle table has its own lock.

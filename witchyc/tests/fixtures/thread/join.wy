@@ -1,0 +1,19 @@
+// `Thread.spawn` and `join` (library/wasm-thread.wy): the work runs on a thread of its own on
+// native, and in `spawn` on Wasm; either way `join` gives back what it made.
+import thread
+
+fn larger(a: U64, b: U64) -> U64:
+    if a > b:
+        return a
+    return b
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let seven: U64 = 7
+    let nine: U64 = 9
+    let chosen: Thread<U64> = Thread.spawn(&allocator, once fn() -> U64: larger(seven, nine))
+    let swapped: Thread<(U64, Bool)> = Thread.spawn(&allocator, once fn() -> (U64, Bool): (seven, nine > seven))
+    let (back, yes) = swapped.join()
+    console.print_int(chosen.join())
+    console.print_int(back)
+    if yes:
+        console.print_int(1)

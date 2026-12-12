@@ -10,7 +10,7 @@ import console
 import json_tree
 import rand
 import span
-import "@sqlite"
+import "../sqlite_transaction.wy"
 import string
 import text
 

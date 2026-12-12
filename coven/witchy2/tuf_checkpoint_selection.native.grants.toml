@@ -9,12 +9,3 @@ destination = { path = { from = "cwd", path = "coven-fetch-history" }, mode = "r
 
 [input]
 input = { stdin = true }
-
-[limits]
-deadline-ms = 20000
-heap-bytes = 16777216
-input-bytes = 885794
-output-bytes = 32
-fs-bytes = 6852992
-fs-entries = 1
-write-file-bytes = 2113728

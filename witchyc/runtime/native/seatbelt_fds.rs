@@ -1,4 +1,4 @@
-//! Descriptor cleanup for the macOS launcher and broker.
+//! Descriptor cleanup for the macOS launcher.
 
 use core::ffi::{c_int, c_void};
 use core::{mem::size_of, ptr, slice};
@@ -21,18 +21,14 @@ const PROC_PIDLISTFDS: c_int = 1;
 const EBADF: c_int = 9;
 
 fn keep(fd: c_int, output: bool, input: bool, kept: &[c_int]) -> bool {
-    kept.iter().any(|&value| value >= 0 && fd == value)
-        || fd == 2
-        || (output && fd == 1)
-        || (input && fd == 0)
+    let _ = (output, input);
+    // The standard numbers stay open: an ungranted one is the null device
+    // (sys::reserve_standard_streams).
+    kept.iter().any(|&value| value >= 0 && fd == value) || (0..=2).contains(&fd)
 }
 
 // Startup owns the process descriptor table. Enumerate actual descriptors,
 // including inherited descriptors above the current RLIMIT_NOFILE.
-pub(super) fn witchy_close_inherited_descriptors(output: bool, input: bool, relay: c_int) -> bool {
-    witchy_close_inherited_keeping(output, input, &[relay])
-}
-
 pub(super) fn witchy_close_inherited_keeping(output: bool, input: bool, kept: &[c_int]) -> bool {
     let pid = getpid();
     let size = unsafe { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, ptr::null_mut(), 0) };

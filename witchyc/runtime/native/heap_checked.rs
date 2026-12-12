@@ -184,7 +184,7 @@ impl Allocation {
     }
 }
 
-// The guest thread serializes allocate, access and release. Checked builds
+// The runtime lock serializes checked allocate, access and release. Checked builds
 // record each live payload in one bucket, independent of its placement.
 const BUCKETS: usize = 1024;
 static mut LIVE: [*mut Allocation; BUCKETS] = [ptr::null_mut(); BUCKETS];

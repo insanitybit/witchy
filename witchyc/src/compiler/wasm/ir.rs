@@ -115,6 +115,9 @@ pub(super) enum Value {
     /// The word the running task's latest step handed in, read before it pauses: at its start,
     /// CANCELLED when it was cancelled before it began. Outside a task, 0.
     TaskWord,
+    /// A value never made: Wasm `unreachable`, whose type is any (a join of a thread, which
+    /// Wasm never starts).
+    Unreachable,
     /// Whether code is running inside a task (`memory.in_task()`).
     InTask,
     /// Give back a finished task's memory; one that has not finished traps.

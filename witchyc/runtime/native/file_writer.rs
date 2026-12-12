@@ -1,4 +1,5 @@
-//! Guest output staging and broker commit.
+//! `File<Write>`: bytes buffered as Rust's `BufWriter` buffers them, written
+//! to a staged file and published at commit.
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
@@ -10,23 +11,25 @@ use core::{
 };
 
 use super::{
-    broker_directory::{directory_output_limit, root_output_limit},
-    broker_transport::file_limits::MAX_ROOT_WRITE_BYTES,
-    broker_transport::{witchy_broker_file_commit, witchy_broker_output_open},
+    dir_access::TOO_LARGE as LINK_TOO_LARGE,
+    io_calls::{witchy_io_file_commit, witchy_io_output_open, witchy_io_output_write},
     file_reader::channel,
-    io_budget::{witchy_filesystem_charge, witchy_filesystem_remaining},
 };
 
 const SLOTS: usize = 16;
 const ROOT: u64 = 2048;
 const IO: u64 = 5;
 const TOO_LARGE: u64 = 3;
+/// Bytes held before they are written, as Rust's `BufWriter` holds them.
+const BUFFER: usize = 8192;
 
 #[derive(Clone, Copy)]
 struct Output {
     handle: u64,
     length: usize,
     bytes: *mut u8,
+    /// A code for a write that failed, reported by the next call.
+    failed: u64,
 }
 
 impl Output {
@@ -34,14 +37,16 @@ impl Output {
         handle: 0,
         length: 0,
         bytes: null_mut(),
+        failed: 0,
     };
 }
 
-static mut ROOT_BYTES: [u8; MAX_ROOT_WRITE_BYTES as usize] = [0; MAX_ROOT_WRITE_BYTES as usize];
+static mut ROOT_BYTES: [u8; BUFFER] = [0; BUFFER];
 static ROOT_OUTPUT: Global<Output> = Global::new(Output {
     handle: ROOT,
     length: 0,
     bytes: (&raw mut ROOT_BYTES).cast(),
+    failed: 0,
 });
 static OUTPUTS: Global<[Output; SLOTS]> = Global::new([Output::EMPTY; SLOTS]);
 static NEXT: Global<u64> = Global::new(8192);
@@ -50,7 +55,34 @@ unsafe extern "C" {
     fn malloc(size: usize) -> *mut c_void;
     fn free(bytes: *mut c_void);
     safe fn exit(status: c_int) -> !;
-    safe fn witchy_broker_output_drop(channel: c_int, slot: u32) -> c_int;
+    safe fn witchy_io_output_drop(channel: c_int, slot: u32) -> c_int;
+}
+
+/// The code for a negative write result.
+fn write_failure(result: c_int) -> u64 {
+    if result == LINK_TOO_LARGE { TOO_LARGE } else { IO }
+}
+
+/// Write `bytes` to the output in `slot`: zero, or a failure code.
+fn write_through(slot: usize, bytes: &[u8]) -> u64 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let result = witchy_io_output_write(slot as u32, bytes);
+    if result < 0 { write_failure(result) } else { 0 }
+}
+
+/// Write what `output` holds. The output's buffer holds `length` bytes.
+fn flush(slot: usize, output: &mut Output) -> u64 {
+    // SAFETY: a live output owns BUFFER bytes at `bytes`, of which writes
+    // have initialized the first `length`.
+    let held = unsafe { core::slice::from_raw_parts(output.bytes, output.length) };
+    let code = write_through(slot, held);
+    output.length = 0;
+    if output.failed == 0 {
+        output.failed = code;
+    }
+    code
 }
 
 fn trap() -> ! {
@@ -83,11 +115,11 @@ unsafe extern "C" fn witchy_open_directory_output(
         if outputs[slot].handle != 0 {
             continue;
         }
-        let bytes = unsafe { malloc(directory_output_limit()) }.cast::<u8>();
+        let bytes = unsafe { malloc(BUFFER) }.cast::<u8>();
         if bytes.is_null() {
             return IO;
         }
-        let result = witchy_broker_output_open(channel(), slot as u32, path, exclusive, append);
+        let result = witchy_io_output_open(channel(), slot as u32, path, exclusive, append);
         if result != 0 {
             unsafe { free(bytes.cast()) };
             return status(result);
@@ -96,6 +128,7 @@ unsafe extern "C" fn witchy_open_directory_output(
             handle,
             length: 0,
             bytes,
+            failed: 0,
         };
         OUTPUTS.set(outputs);
         return handle;
@@ -114,11 +147,11 @@ unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: 
     if (1..=IO).contains(&handle) && matches!(op, 0 | 3 | 4) {
         return if op == 0 { handle } else { 0 };
     }
-    let (slot, mut output, capacity) = if handle == ROOT {
-        (SLOTS, ROOT_OUTPUT.get(), root_output_limit())
+    let (slot, mut output) = if handle == ROOT {
+        (SLOTS, ROOT_OUTPUT.get())
     } else {
         let slot = handle as usize % SLOTS;
-        (slot, OUTPUTS.get()[slot], directory_output_limit())
+        (slot, OUTPUTS.get()[slot])
     };
     if handle == 0 || output.handle != handle {
         trap();
@@ -137,19 +170,26 @@ unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: 
         0 => return 0,
         3 | 4 => {
             let result = if op == 3 {
-                // SAFETY: a live output owns `capacity` bytes at `bytes`, of
-                // which writes have initialized the first `length`.
-                let staged = unsafe { core::slice::from_raw_parts(output.bytes, output.length) };
-                witchy_broker_file_commit(channel, slot as u32, staged)
+                flush(slot, &mut output);
+                if output.failed != 0 {
+                    witchy_io_output_drop(channel, slot as u32);
+                    output.failed as c_int
+                } else {
+                    witchy_io_file_commit(channel, slot as u32)
+                }
             } else {
-                witchy_broker_output_drop(channel, slot as u32)
+                witchy_io_output_drop(channel, slot as u32)
             };
-            if slot != SLOTS {
+            if slot == SLOTS {
+                output.length = 0;
+                output.failed = 0;
+                store(output);
+            } else {
                 unsafe { free(output.bytes.cast()) };
+                store(Output::EMPTY);
             }
-            store(Output::EMPTY);
             if result == -1 {
-                super::sys::write(2, b"witchy: a write reached a secret's object, or its broker failed; the run is stopped\n");
+                super::sys::write(2, b"witchy: a write reached a secret's object, or the operation failed; the run is stopped\n");
                 exit(2);
             }
             return status(result);
@@ -157,34 +197,50 @@ unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: 
         1 | 2 => {}
         _ => trap(),
     }
-    let available = ((capacity - output.length) as u64).min(witchy_filesystem_remaining());
+    if output.failed != 0 {
+        let code = output.failed;
+        return if op == 1 { code } else { code << 32 };
+    }
     if op == 1 {
         let Ok(byte) = u8::try_from(value) else {
             trap()
         };
-        if available == 0 {
-            return TOO_LARGE;
+        if output.length == BUFFER {
+            let code = flush(slot, &mut output);
+            store(output);
+            if code != 0 {
+                return code;
+            }
         }
-        // SAFETY: a live output owns `capacity` bytes at `bytes`, and its
-        // length is short of that, since something is available.
+        // SAFETY: a live output owns BUFFER bytes at `bytes`, and its length
+        // is short of that after the flush above.
         unsafe { output.bytes.add(output.length).write(byte) };
         output.length += 1;
         store(output);
-        witchy_filesystem_charge(1);
         return 0;
     }
-    let copied = count.min(available);
-    if copied != 0 {
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                value as *const u8,
-                output.bytes.add(output.length),
-                copied as usize,
-            );
+    let count = count as usize;
+    let code = if output.length + count <= BUFFER {
+        if count != 0 {
+            // SAFETY: the emitter supplies `count` readable bytes at `value`,
+            // and the buffer has room for them after `length`.
+            unsafe { core::ptr::copy_nonoverlapping(value as *const u8, output.bytes.add(output.length), count) };
         }
-    }
-    output.length += copied as usize;
+        output.length += count;
+        0
+    } else {
+        // A write larger than the buffer goes straight to the descriptor.
+        let flushed = flush(slot, &mut output);
+        if flushed != 0 {
+            flushed
+        } else {
+            // SAFETY: the emitter supplies `count` readable bytes at `value`.
+            let bytes = unsafe { core::slice::from_raw_parts(value as *const u8, count) };
+            let code = write_through(slot, bytes);
+            output.failed = code;
+            code
+        }
+    };
     store(output);
-    witchy_filesystem_charge(copied);
-    copied | if copied < count { TOO_LARGE << 32 } else { 0 }
+    if code != 0 { code << 32 } else { count as u64 }
 }

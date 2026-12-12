@@ -7,10 +7,3 @@ stage = { root = { from = "cwd" }, rights = ["Write"] }
 
 [files]
 cursor = { link-in-locked-directory = "root.json" }
-
-[limits]
-deadline-ms = 75000
-heap-bytes = 8388608
-fs-bytes = 1099511627776
-file-bytes = 39
-output-bytes = 32

@@ -15,9 +15,3 @@ args = { count = 2, max-bytes = 8192 }
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 61000
-exec-deadline-ms = 30000
-exec-bytes = 4096
-output-bytes = 4096

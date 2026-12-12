@@ -1,5 +1,5 @@
 fn main(out: Console<Write>, exec: Exec):
-    // Input, an argument, a narrower deadline and output limit; standard output, error, code.
+    // Input, an argument, a deadline and output limit; standard output, error, code.
     exec.raw_name_byte(U8.truncate(97))
     exec.raw_name_byte(U8.truncate(110))
     exec.raw_name_byte(U8.truncate(115))
@@ -22,7 +22,7 @@ fn main(out: Console<Write>, exec: Exec):
         out.print_byte(U8.truncate(byte))
         byte = run.raw_err_byte()
     out.print_int(run.raw_code())
-    // Wider than granted (7), no time (2), too little room (3), too little time (6).
+    // A longer deadline (0), a larger output limit (0), no time (2), too little room (3), too little time (6).
     exec.raw_name_byte(U8.truncate(97))
     exec.raw_name_byte(U8.truncate(110))
     exec.raw_name_byte(U8.truncate(115))

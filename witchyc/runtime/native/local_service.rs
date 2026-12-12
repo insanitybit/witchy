@@ -1,24 +1,24 @@
-//! Broker access to an operator-selected, connected Unix stream.
-use super::super::{broker_transport, deadline, errno, global::Global, sys};
+//! Spawner access to an operator-selected, connected Unix stream.
+use super::super::{io_calls, deadline, errno, global::Global, sys};
 use core::ffi::{c_int, c_void};
-use core::ptr::NonNull;
+
 
 #[path = "../../src/compiler/local_service_protocol.rs"]
 #[allow(dead_code)]
 mod protocol;
 
-pub(crate) const EXCHANGE: u8 = 34;
 pub(crate) const GRANT: u64 = 1 << 20;
 
 #[derive(Clone, Copy)]
 struct Service {
     fd: c_int,
-    reply_limit: usize,
 }
 
 static SERVICE: Global<Option<Service>> = Global::new(None);
 static END: Global<u64> = Global::new(0);
 static USED: Global<bool> = Global::new(false);
+/// The runtime's own record that this connection's exchange was served.
+static EXCHANGE_SERVED: Global<bool> = Global::new(false);
 static REPLY_LIMIT: Global<usize> = Global::new(0);
 static AVAILABLE: Global<bool> = Global::new(false);
 static USED_AT: Global<u64> = Global::new(0);
@@ -27,8 +27,6 @@ static RETIRED: Global<bool> = Global::new(false);
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
     fn getpeername(fd: c_int, address: *mut c_void, length: *mut u32) -> c_int;
-    fn malloc(length: usize) -> *mut c_void;
-    fn free(address: *mut c_void);
     safe fn _exit(status: c_int) -> !;
 }
 
@@ -75,7 +73,7 @@ pub(crate) fn bind(fd: c_int, reply_limit: usize) -> bool {
         close(fd);
         return false;
     }
-    SERVICE.set(Some(Service { fd, reply_limit }));
+    SERVICE.set(Some(Service { fd }));
     REPLY_LIMIT.set(reply_limit);
     true
 }
@@ -95,10 +93,10 @@ fn close_service() -> bool {
 /// How long a listening program's exchange for one accepted connection may take.
 const ACCEPTED_EXCHANGE_MS: u64 = 20_000;
 
-/// The broker accepted a connection: the program has one exchange for it.
-pub(crate) fn accepted_by_broker() {
+/// The program accepted a connection: it has one exchange for it.
+pub(crate) fn accepted_connection() {
     if SERVICE.get().is_some() && begin_connection(ACCEPTED_EXCHANGE_MS) {
-        USED.set(false);
+        EXCHANGE_SERVED.set(false);
     }
 }
 
@@ -113,13 +111,15 @@ fn begin_connection(milliseconds: u64) -> bool {
     true
 }
 
+/// Move `length` bytes: `io(done)` transfers what follows the first `done`.
 fn transfer(
-    mut bytes: &mut [u8],
-    mut io: impl FnMut(&mut [u8]) -> isize,
+    length: usize,
+    mut io: impl FnMut(usize) -> isize,
     fd: c_int,
     events: i16,
 ) -> bool {
-    while !bytes.is_empty() {
+    let mut done = 0;
+    while done < length {
         let Some(now) = deadline::monotonic_ms() else {
             return false;
         };
@@ -127,9 +127,9 @@ fn transfer(
         if left == 0 {
             return false;
         }
-        let got = io(bytes);
-        if got > 0 && got as usize <= bytes.len() {
-            bytes = &mut bytes[got as usize..];
+        let got = io(done);
+        if got > 0 && got as usize <= length - done {
+            done += got as usize;
             continue;
         }
         if got >= 0 {
@@ -160,12 +160,12 @@ fn transfer(
     true
 }
 
-fn send(fd: c_int, bytes: &mut [u8]) -> bool {
+fn send(fd: c_int, bytes: &[u8]) -> bool {
     #[cfg(target_os = "linux")]
     const FLAGS: c_int = 0x4000 | 0x40; // MSG_NOSIGNAL | MSG_DONTWAIT
     #[cfg(target_os = "macos")]
-    const FLAGS: c_int = 0x80; // MSG_DONTWAIT, broker ignores SIGPIPE
-    transfer(bytes, |part| sys::send(fd, part, FLAGS), fd, 4)
+    const FLAGS: c_int = 0x80; // MSG_DONTWAIT; the runtime ignores SIGPIPE
+    transfer(bytes.len(), |done| sys::send(fd, &bytes[done..], FLAGS), fd, 4)
 }
 
 fn receive(fd: c_int, bytes: &mut [u8]) -> bool {
@@ -173,105 +173,32 @@ fn receive(fd: c_int, bytes: &mut [u8]) -> bool {
     const DONTWAIT: c_int = 0x40;
     #[cfg(target_os = "macos")]
     const DONTWAIT: c_int = 0x80;
-    transfer(bytes, |part| sys::recv(fd, part, DONTWAIT), fd, 1)
+    let length = bytes.len();
+    transfer(length, |done| sys::recv(fd, &mut bytes[done..], DONTWAIT), fd, 1)
 }
 
-struct Buffer(NonNull<u8>, usize);
-
-impl Buffer {
-    fn new(length: usize) -> Option<Self> {
-        Some(Self(
-            NonNull::new(unsafe { malloc(length) })?.cast(),
-            length,
-        ))
-    }
-
-    fn bytes(&mut self) -> &mut [u8] {
-        // malloc gives this buffer exclusive storage. Initialize it before
-        // representing it as bytes.
-        unsafe {
-            self.0.as_ptr().write_bytes(0, self.1);
-            core::slice::from_raw_parts_mut(self.0.as_ptr(), self.1)
-        }
-    }
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        unsafe { free(self.0.as_ptr().cast()) };
-    }
-}
-
-/// After a round trip failed the stream is closed, and each later exchange is read and
-/// answered with nothing.
-fn refuse_retired(channel: c_int, slot: u32, count: usize) -> bool {
-    let mut header = [0u8; 8];
-    if slot != 0 || count != header.len() || !broker_transport::witchy_broker_receive(channel, &mut header) {
-        return false;
-    }
-    let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
-    let capacity = u32::from_be_bytes(header[4..].try_into().unwrap()) as usize;
-    if protocol::exchange_cost(length, capacity, REPLY_LIMIT.get()).is_none() {
-        return false;
-    }
-    let Some(mut request) = Buffer::new(length) else {
-        return false;
-    };
-    broker_transport::witchy_broker_receive(channel, request.bytes())
-        && broker_transport::witchy_broker_send(channel, &[0; 4])
-}
-
-pub(crate) fn relay(channel: c_int, slot: u32, count: usize) -> bool {
-    let Some(service) = SERVICE.get() else {
-        return RETIRED.get() && refuse_retired(channel, slot, count);
-    };
-    let mut header = [0u8; 8];
-    if slot != 0
-        || count != header.len()
-        || USED.get()
-        || !broker_transport::witchy_broker_receive(channel, &mut header)
-    {
-        return false;
-    }
-    USED.set(true);
-    let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
-    let capacity = u32::from_be_bytes(header[4..].try_into().unwrap()) as usize;
-    if protocol::exchange_cost(length, capacity, service.reply_limit).is_none() {
-        return false;
-    }
-    let Some(mut request) = Buffer::new(length) else {
-        return false;
-    };
-    let request = request.bytes();
-    if !broker_transport::witchy_broker_receive(channel, request) {
-        return false;
-    }
-    // A round trip that fails leaves the stream at an unknown place in the protocol. The
-    // broker is its only holder, and closes it.
-    let answer = || {
+/// One round trip with the service: `request` out, the reply into `reply`.
+/// The reply's length, or `None` when the round trip failed. A failed round
+/// trip leaves the stream at an unknown place in the protocol, so the
+/// service is closed and every later exchange answers with nothing.
+fn round_trip(request: &[u8], reply: &mut [u8]) -> Option<usize> {
+    let service = SERVICE.get()?;
+    let failed = || {
         RETIRED.set(true);
         close_service();
-        broker_transport::witchy_broker_send(channel, &[0; 4])
+        None
     };
-    let mut prefix = (length as u32).to_be_bytes();
-    if !send(service.fd, &mut prefix)
-        || !send(service.fd, request)
-        || !receive(service.fd, &mut prefix)
-    {
-        return answer();
+    let mut prefix = (request.len() as u32).to_be_bytes();
+    if !send(service.fd, &prefix) || !send(service.fd, request) || !receive(service.fd, &mut prefix) {
+        return failed();
     }
-    let Some(length) = protocol::reply_length(prefix, capacity) else {
-        return answer();
+    let Some(length) = protocol::reply_length(prefix, reply.len()) else {
+        return failed();
     };
-    let Some(mut reply) = Buffer::new(length) else {
-        return answer();
-    };
-    let reply = reply.bytes();
-    if !receive(service.fd, reply) {
-        return answer();
+    if !receive(service.fd, &mut reply[..length]) {
+        return failed();
     }
-    broker_transport::witchy_broker_send(channel, &prefix)
-        && broker_transport::witchy_broker_send(channel, reply)
+    Some(length)
 }
 
 #[unsafe(no_mangle)]
@@ -283,7 +210,7 @@ unsafe extern "C" fn witchy_local_service_exchange(
     capacity: usize,
 ) -> u64 {
     // One exchange for each connection the program has accepted.
-    let accepted = broker_transport::accepted();
+    let accepted = io_calls::accepted();
     if accepted != USED_AT.get() {
         USED_AT.set(accepted);
         USED.set(false);
@@ -292,41 +219,22 @@ unsafe extern "C" fn witchy_local_service_exchange(
         _exit(2);
     }
     USED.set(true);
-    let Some(cost) = protocol::exchange_cost(length, capacity, REPLY_LIMIT.get()) else {
+    let Some(_) = protocol::exchange_cost(length, capacity, REPLY_LIMIT.get()) else {
         return 0;
     };
-    if !super::super::io_budget::try_charge_network(cost) || !AVAILABLE.get() {
+    if !AVAILABLE.get() {
         return 0;
     }
-    let channel = super::super::file_reader::channel();
-    let mut packet = [EXCHANGE, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    packet[4..8].copy_from_slice(&(length as u32).to_be_bytes());
-    packet[8..].copy_from_slice(&(capacity as u32).to_be_bytes());
-    let mut header = [0; 4];
-    // The emitter supplies the admitted readable request and writable reply.
-    // The request borrow ends before the reply is written.
-    let request = unsafe { core::slice::from_raw_parts(request, length) };
-    if !broker_transport::witchy_broker_send(channel, &packet)
-        || !broker_transport::witchy_broker_send(channel, request)
-        || !broker_transport::witchy_broker_receive(channel, &mut header)
-    {
-        _exit(2);
-    }
-    if header == [0; 4] {
-        return 0;
-    }
-    let Some(length) = protocol::reply_length(header, capacity) else {
-        _exit(2)
+    // SAFETY: the emitter supplies the admitted readable request and writable
+    // reply, which do not overlap.
+    let (request, reply) = unsafe {
+        (core::slice::from_raw_parts(request, length), core::slice::from_raw_parts_mut(reply, capacity))
     };
-    if !broker_transport::witchy_broker_receive(channel, unsafe {
-        core::slice::from_raw_parts_mut(reply, length)
-    }) {
-        _exit(2);
-    }
-    length as u64
+    round_trip(request, reply).map_or(0, |length| length as u64)
 }
 
+/// The program holds the service in this process.
 pub(crate) fn start_worker() -> bool {
     AVAILABLE.set(SERVICE.get().is_some());
-    close_service()
+    true
 }

@@ -6,9 +6,9 @@
 // `only` narrows an `Exec` to one name, so a helper given it can start nothing else.
 //
 // `exec.command("git")` configures one run: `.arg(text)`, `.input(bytes)`,
-// `.deadline_ms(n)`, `.output_limit(n)`, `.cwd(dir)`, `.env(name, value)`, then `.run()`. Every setting only narrows what the
-// grant allows (a longer time or a larger output than the run grants fails the run with
-// `Wider`); the environment stays empty. A `Command` holds only an `Exec` narrowed to its one
+// `.deadline_ms(n)`, `.output_limit(n)`, `.cwd(dir)`, `.env(name, value)`, then `.run()`. A time
+// or output limit is the command's own, with no ceiling from the grant; `cwd` and `env` take
+// only what the grant names, and the environment is otherwise empty. A `Command` holds only an `Exec` narrowed to its one
 // program, and is sealed: it can run nothing else and nothing can widen it.
 import "wasm-string.wy"
 import "wasm-vec.wy"
@@ -33,8 +33,8 @@ pub type ExecError:
     NoRoom(U64)
     // No memory for what the program wrote.
     OutOfMemory
-    // A setting asked for more than the grant allows: a longer time limit than a program's
-    // (two seconds), or a larger output limit than the run gives all programs.
+    // No longer given: the grant sets no time or output ceiling (docs/design-native-runtime.md).
+    // Kept so that code matching it still compiles.
     Wider
 
 impl From<U64> for ExecError:
@@ -238,8 +238,8 @@ impl Command:
                 index += 1
         return Command(narrowed, refused)
 
-    // Stop the program after `ms` milliseconds: at most a program's own limit (two seconds),
-    // never more (`Wider`), and never 0 (`InvalidName`).
+    // Stop the program after `ms` milliseconds. Without this it runs until it exits, as a
+    // spawned process does. 0 is not a limit (`InvalidName`).
     pub fn deadline_ms(command: Command, ms: U64) -> Command:
         let refused = command.refused
         let narrowed = command.narrowed
@@ -247,8 +247,8 @@ impl Command:
             narrowed.raw_deadline_ms(ms)
         return Command(narrowed, refused)
 
-    // Hand back at most `bytes` of standard output and error together: at most what the run
-    // grants all programs (`Wider` past it); what is left of that budget still applies.
+    // Hand back at most `bytes` of standard output and error together. Without this the run
+    // keeps all of it.
     pub fn output_limit(command: Command, bytes: U64) -> Command:
         let refused = command.refused
         let narrowed = command.narrowed

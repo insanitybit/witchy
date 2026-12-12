@@ -17,9 +17,3 @@ clock = true
 
 [secrets]
 signer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "key-fd" } }
-
-[limits]
-deadline-ms = 4000
-heap-bytes = 3145728
-output-bytes = 64
-fs-bytes = 593920

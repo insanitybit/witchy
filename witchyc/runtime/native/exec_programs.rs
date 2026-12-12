@@ -1,4 +1,4 @@
-//! Open and retain the exact executable identities granted to the broker.
+//! Open and retain the exact executable identities granted to the program.
 #[cfg(target_os = "linux")]
 use super::linux_stat::stat;
 #[cfg(target_os = "macos")]
@@ -12,8 +12,8 @@ unsafe extern "C" {
 }
 
 const PROGRAM_LIMIT: i64 = 256 << 20;
-const BUDGET_LIMIT: u64 = 256 << 20;
 pub(super) const MAX_PROGRAMS: usize = 16;
+
 #[cfg(target_os = "macos")]
 const OPEN_FLAGS: c_int = 0x0100_0000 | 0x2000_0000 | 0x4;
 #[cfg(target_os = "linux")]
@@ -40,7 +40,6 @@ struct Programs {
     count: usize,
     configured: bool,
     granted: bool,
-    budget: u64,
 }
 
 impl Programs {
@@ -49,7 +48,6 @@ impl Programs {
         count: 0,
         configured: false,
         granted: false,
-        budget: 0,
     };
     fn guarded(&self) -> bool {
         self.granted || self.count != 0
@@ -62,25 +60,12 @@ impl Programs {
     }
 }
 
-// Initialization and broker requests are serialized in one process/thread.
+// Initialization finishes before the program runs; later uses only read.
 // Every use below is short and calls nothing that comes back here; none forks.
 static PROGRAMS: State<Programs> = State::new(Programs::EMPTY);
 
 pub(super) fn configured() -> bool {
     PROGRAMS.with(|programs| programs.configured)
-}
-
-/// Drop the open descriptors after handing them to a child. Keep their
-/// identities so this process still protects the executable objects.
-pub(super) fn close_program_descriptors() {
-    PROGRAMS.with(|programs| {
-        for entry in &mut programs.entries[..programs.count] {
-            if entry.fd >= 0 {
-                close(entry.fd);
-                entry.fd = -2;
-            }
-        }
-    })
 }
 
 pub(super) fn program(index: usize) -> Option<Program> {
@@ -91,14 +76,6 @@ pub(super) fn program(index: usize) -> Option<Program> {
             .copied()
             .filter(|program| index < programs.count && program.fd >= 0)
     })
-}
-
-pub(super) fn budget() -> u64 {
-    PROGRAMS.with(|programs| programs.budget)
-}
-
-pub(super) fn spend(amount: u64) {
-    PROGRAMS.with(|programs| programs.budget -= amount)
 }
 
 #[unsafe(no_mangle)]
@@ -140,11 +117,10 @@ pub(super) unsafe extern "C" fn setup_from_table(
     directory: c_int,
     names: *const *const c_char,
     count: u32,
-    limit: u64,
 ) -> bool {
     if directory < 0
         || count as usize > MAX_PROGRAMS
-        || limit > BUDGET_LIMIT
+
         || (count != 0 && names.is_null())
     {
         return false;
@@ -158,17 +134,16 @@ pub(super) unsafe extern "C" fn setup_from_table(
         }
         *slot = unsafe { CStr::from_ptr(name) };
     }
-    witchy_exec_setup(directory, &table[..count as usize], limit)
+    witchy_exec_setup(directory, &table[..count as usize])
 }
 
 /// `directory` is owned on success.
-pub(super) fn witchy_exec_setup(directory: c_int, names: &[&CStr], limit: u64) -> bool {
-    if directory < 0 || names.len() > MAX_PROGRAMS || limit > BUDGET_LIMIT {
+pub(super) fn witchy_exec_setup(directory: c_int, names: &[&CStr]) -> bool {
+    if directory < 0 || names.len() > MAX_PROGRAMS {
         return false;
     }
     // The opens, the stat and the closes below call nothing that uses `PROGRAMS`.
     PROGRAMS.with(|programs| {
-        programs.budget = limit;
         for (index, name) in names.iter().enumerate() {
             let bytes = name.to_bytes();
             if !super::exec_environment::witchy_exec_plain(bytes) {
@@ -243,7 +218,7 @@ fn setup_records_opened_executable_identity() {
     const DIR_FLAGS: c_int = super::sys::linux_abi::O_DIRECTORY | 0o2000000;
     let fd = sys::open(&root_name, DIR_FLAGS);
     assert!(fd >= 0);
-    assert!(witchy_exec_setup(fd, &[name.as_c_str(), link.as_c_str()], 42));
+    assert!(witchy_exec_setup(fd, &[name.as_c_str(), link.as_c_str()]));
     assert!(self::program(1).is_none());
     let mut descriptors = [-1];
     assert_eq!(witchy_exec_descriptors(&mut descriptors), 1);

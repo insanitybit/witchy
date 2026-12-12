@@ -8,6 +8,9 @@ static witchy_entry_grants: u64 = 0;
 static witchy_launch_plan: [u8; 1] = [0];
 #[unsafe(no_mangle)]
 static witchy_secret_slots: [u8; 1] = [0];
+// The compiler marks a program that links package C code; this one links none.
+#[unsafe(no_mangle)]
+static witchy_foreign_code: u8 = 0;
 
 static VECTOR: &[u8; 7257] = include_bytes!("vector.bin");
 

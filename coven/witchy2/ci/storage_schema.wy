@@ -1,6 +1,6 @@
 import "../sqlite_reply.wy"
 import console
-import "@sqlite"
+import "../sqlite_transaction.wy"
 import string
 
 pub fn check_ci_schema(db: &Sqlite, output: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:

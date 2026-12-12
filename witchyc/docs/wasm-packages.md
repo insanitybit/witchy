@@ -12,9 +12,8 @@ application beside each).
 The standard library is for broadly used protocols and formats such as
 HTTP, cryptography, and JSON. Its I/O APIs take explicit capabilities.
 
-The [SQLite package](../packages/sqlite/README.md) is independently
-versioned. Applications opt in through their package list and a database
-grant. The transaction host currently runs on Wasmtime.
+SQLite is the `@sqlite3` package, C bindings for native programs
+([C bindings](c-bindings.md)).
 
 ## Writing one
 

@@ -67,7 +67,7 @@ impl Names {
     }
 }
 
-// Configured at broker startup, before requests run on its single thread.
+// Configured at launch, before the program runs.
 // Each use is one of `Names`' own methods, which call only the name policy.
 static NAMES: State<Names> = State::new(Names::EMPTY);
 

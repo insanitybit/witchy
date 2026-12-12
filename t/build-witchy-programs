@@ -1,0 +1,42 @@
+#!/bin/sh
+# Build Witchy programs side by side. Standard input holds NUL-terminated
+# records of four fields: SOURCE, OUTPUT, MANIFEST and POLICY, where POLICY is
+# `-` for none and otherwise is checked first with `witchyc wasm-caps`. Each
+# build is independent, so as many run at once as the machine's cores and
+# memory allow, or COVEN_BUILD_JOBS. The first failure stops new builds.
+set -eu
+if [ "$#" -ne 2 ]; then
+    echo 'usage: t/build-witchy-programs WITCHYC TARGET < RECORDS' >&2
+    exit 2
+fi
+compiler=$1
+target=$2
+jobs=${COVEN_BUILD_JOBS:-}
+if [ -z "$jobs" ]; then
+    cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+    if [ "$(uname -s)" = Darwin ]; then
+        memory=$(($(sysctl -n hw.memsize) / 1048576))
+    else
+        memory=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+        limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)
+        case $limit in
+            '' | *[!0-9]*) ;;
+            *) if [ $((limit / 1048576)) -lt "$memory" ]; then memory=$((limit / 1048576)); fi ;;
+        esac
+    fi
+    # A build's Lean check may use 2 GiB: leave room for the compiler beside it.
+    jobs=$((memory / 3072))
+    if [ "$jobs" -gt "$cpus" ]; then jobs=$cpus; fi
+    if [ "$jobs" -lt 1 ]; then jobs=1; fi
+fi
+case $jobs in
+    '' | *[!0-9]* | 0)
+        echo 'COVEN_BUILD_JOBS must be a positive number' >&2
+        exit 2
+        ;;
+esac
+# An exit of 255 tells xargs to start no more builds.
+WITCHY_BUILD_TARGET=$target xargs -0 -n 4 -P "$jobs" sh -c '
+    if [ "$4" != - ]; then "$0" wasm-caps --policy "$4" "$1" || exit 255; fi
+    "$0" build "$1" -o "$2" "--target=$WITCHY_BUILD_TARGET" "--manifest=$3" || exit 255
+' "$compiler"

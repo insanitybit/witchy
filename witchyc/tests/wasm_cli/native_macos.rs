@@ -162,21 +162,6 @@ fn macos_native_input_reads_only_when_granted() {
     let named = launch("--input=input");
     assert!(named.status.success(), "{named:?}");
     assert_eq!(named.stdout, allowed.stdout);
-    let exceeds_file = Command::new(&reader)
-        .current_dir(&fixture.0)
-        .args(["--output", "--input=input", "--input-bytes=2"])
-        .output()
-        .unwrap();
-    assert_eq!(exceeds_file.status.code(), Some(2), "{exceeds_file:?}");
-    assert!(exceeds_file.stdout.is_empty());
-    let exceeds_stream = Command::new(&reader)
-        .current_dir(&fixture.0)
-        .args(["--output", "--input-stdin", "--input-bytes=2"])
-        .stdin(fs::File::open(fixture.0.join("input")).unwrap())
-        .output()
-        .unwrap();
-    assert_eq!(exceeds_stream.status.code(), Some(2), "{exceeds_stream:?}");
-    assert_eq!(exceeds_stream.stdout, b"97\n");
     use std::os::unix::fs::MetadataExt;
     let metadata = fs::metadata(fixture.0.join("input")).unwrap();
     let identified = |inode| Command::new(&reader)
@@ -215,10 +200,8 @@ fn macos_native_file_reads_from_explicit_grant() {
     .unwrap();
     fs::write(fixture.0.join("input"), "native file\né\n").unwrap();
     fs::write(fixture.0.join("empty"), b"").unwrap();
-    let limit = 1024 * 1024;
-    for (name, length) in [("at-limit", limit), ("over-limit", limit + 1)] {
-        fs::File::create(fixture.0.join(name)).unwrap().set_len(length).unwrap();
-    }
+    // No size limit: a file past the old 1 MiB snapshot reads as any other.
+    fs::File::create(fixture.0.join("large")).unwrap().set_len(8 * 1024 * 1024 + 1).unwrap();
     fs::create_dir(fixture.0.join("dir")).unwrap();
     std::os::unix::fs::symlink("../input", fixture.0.join("dir/link")).unwrap();
     std::os::unix::fs::symlink("dir", fixture.0.join("dir-link")).unwrap();
@@ -242,16 +225,16 @@ fn macos_native_file_reads_from_explicit_grant() {
         .unwrap();
     assert!(empty.status.success(), "{empty:?}");
     assert_eq!(empty.stdout, b"0\n");
-    let boundary = Command::new(&reader)
+    let large = Command::new(&reader)
         .current_dir(&fixture.0)
         .args(options)
-        .arg("--file=at-limit")
+        .arg("--file=large")
         .output()
         .unwrap();
-    assert!(boundary.status.success(), "{boundary:?}");
-    assert_eq!(boundary.stdout, b"32\n");
+    assert!(large.status.success(), "{large:?}");
+    assert_eq!(large.stdout, b"32\n");
     for grant in [None, Some("--file=dir/link"), Some("--file=dir-link/../input"),
-                  Some("--file=over-limit"), Some("--file=dir")] {
+                  Some("--file=dir")] {
         let denied = Command::new(&reader)
             .current_dir(&fixture.0)
             .args(options)
@@ -289,17 +272,6 @@ fn main(out: Console<Write>):
     let run = Command::new(fixture.0.join("wide")).arg("--output").output().unwrap();
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, b"7\n42\n");
-    let capped = |limit| Command::new(fixture.0.join("wide"))
-        .arg("--output")
-        .arg(format!("--output-bytes={limit}"))
-        .output()
-        .unwrap();
-    let exact = capped(5);
-    assert!(exact.status.success(), "{exact:?}");
-    assert_eq!(exact.stdout, run.stdout);
-    let short = capped(4);
-    assert_eq!(short.status.code(), Some(2), "{short:?}");
-    assert_eq!(short.stdout, b"7\n");
 }
 
 #[test]
@@ -509,7 +481,7 @@ fn macos_native_group_wait_distinguishes_two_live_sockets() {
     let endpoint = probe.local_addr().unwrap();
     drop(probe);
     let mut child = Command::new(fixture.0.join("server"))
-        .args(["--output", "--net-bytes=3"])
+        .args(["--output"])
         .arg(format!("--listen={endpoint}"))
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -539,7 +511,7 @@ fn macos_native_group_wait_distinguishes_two_live_sockets() {
     let run = child.wait_with_output().unwrap();
     assert_eq!(reply.unwrap(), *b"Z");
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(run.stdout, b"1\n0\n1\n65\n3\n");
+    assert_eq!(run.stdout, b"1\n0\n1\n65\n0\n");
 }
 
 #[test]
@@ -666,29 +638,41 @@ fn macos_native_write_file_commits_only_on_close() {
     assert!(committed.status.success(), "{committed:?}");
     assert_eq!(committed.stdout, b"0\n2\n0\n");
     assert_eq!(fs::read(&target).unwrap(), b"!AB");
-    let bounded = Command::new(fixture.0.join("writer"))
-        .current_dir(&fixture.0)
-        .args(["--output", "--input", "--write-file=target", "--fs-bytes=2"])
-        .stdin(fs::File::open(fixture.0.join("commit")).unwrap())
-        .output()
-        .unwrap();
-    assert!(bounded.status.success(), "{bounded:?}");
-    assert_eq!(bounded.stdout, b"0\n12884901889\n0\n");
-    assert_eq!(fs::read(&target).unwrap(), b"!A");
-    let with_entries = |path| Command::new(fixture.0.join("writer"))
-        .current_dir(&fixture.0)
-        .args(["--output", "--input", path, "--fs-entries=0"])
-        .stdin(fs::File::open(fixture.0.join("commit")).unwrap())
-        .output()
-        .unwrap();
-    let refused_creation = with_entries("--write-file=new");
-    assert!(refused_creation.status.success(), "{refused_creation:?}");
-    assert_eq!(refused_creation.stdout, b"0\n2\n3\n");
-    assert!(!fixture.0.join("new").exists());
-    let replacement = with_entries("--write-file=target");
-    assert!(replacement.status.success(), "{replacement:?}");
-    assert_eq!(replacement.stdout, b"0\n2\n0\n");
     assert_eq!(fs::read(&target).unwrap(), b"!AB");
+}
+
+#[test]
+fn macos_native_write_file_streams_past_the_old_snapshot_size() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("main.wy"),
+        r#"fn main(file: File<Write>, out: Console<Write>):
+    let bytes: [U8; 256] = [U8.truncate(120); 256]
+    let mut written = 0
+    let mut index = 0
+    while index < 12288:
+        written = written + file.raw_write(bytes.slice())
+        index = index + 1
+    out.print_int(written)
+    out.print_int(file.raw_close())
+"#,
+    )
+    .unwrap();
+    let built = fixture.run(&["build", "main.wy", "-o", "writer", "--target=macos-arm64"]);
+    assert!(built.status.success(), "{built:?}");
+    let run = Command::new(fixture.0.join("writer"))
+        .current_dir(&fixture.0)
+        .args(["--output", "--write-file=large"])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, b"3145728\n0\n");
+    assert_eq!(fs::metadata(fixture.0.join("large")).unwrap().len(), 3 * 1024 * 1024);
+    let leftovers: Vec<_> = fs::read_dir(&fixture.0).unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with(".witchy-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
 #[test]
@@ -885,40 +869,6 @@ fn main(policy: Policy, out: Console<Write>):
 }
 
 #[test]
-fn macos_native_deadline_terminates_blocking_input() {
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::Stdio;
-
-    let fixture = Fixture::new();
-    fs::write(
-        fixture.0.join("main.wy"),
-        "fn main(input: Console<Read>):\n    let byte = input.next_byte()\n",
-    )
-    .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "reader", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
-    let mut child = Command::new(fixture.0.join("reader"))
-        .args(["--input-stdin", "--deadline-ms=40"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pipe = child.stdin.take().unwrap();
-    let bound = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if std::time::Instant::now() >= bound {
-            child.kill().unwrap();
-            break child.wait().unwrap();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
-    drop(pipe);
-    assert_eq!(status.signal(), Some(14), "{status:?}");
-}
-
-#[test]
 fn macos_native_data_directory_stages_writes_and_refuses_protected_names() {
     use std::fmt::Write;
 
@@ -1039,13 +989,8 @@ fn macos_native_plain_output_marks_lines_and_escapes_bytes() {
     assert_eq!(metered.status.code(), Some(2));
     assert!(metered.stdout.is_empty());
     assert!(String::from_utf8_lossy(&metered.stderr).contains("native instruction fuel is unavailable"));
-    let limited = Command::new(&executable)
-        .args(["--output", "--output-bytes=0", "--limit-name=--output-bytes=[run] output-bytes"])
-        .output().unwrap();
-    assert_eq!(limited.status.code(), Some(2));
-    assert!(limited.stdout.is_empty());
     let run = Command::new(executable)
-        .args(["--output", "--stream-output", "--plain-output", "--output-bytes=7", "--limit-name=--output-bytes=[run] output-bytes", "--unmetered"])
+        .args(["--output", "--stream-output", "--plain-output"])
         .output().unwrap();
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, b"| \\x1b\\x0d\\xff\n| 42\n");
@@ -1289,12 +1234,6 @@ fn macos_native_buffered_file_copy_preserves_the_old_file_until_commit() {
     let missing = run(&[]);
     assert_eq!(missing.status.code(), Some(2), "{missing:?}");
     assert!(missing.stdout.is_empty());
-    assert_eq!(fs::read(fixture.0.join("output")).unwrap(), b"existing");
-
-    // Nine bytes for the input snapshot, then room for only four output bytes.
-    let refused = run(&["--write-file=output", "--fs-bytes=13"]);
-    assert!(refused.status.success(), "{refused:?}");
-    assert!(refused.stdout.is_empty());
     assert_eq!(fs::read(fixture.0.join("output")).unwrap(), b"existing");
 
     let mut existing = fs::File::open(fixture.0.join("output")).unwrap();

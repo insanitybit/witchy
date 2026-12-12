@@ -29,7 +29,6 @@ fn render(bytes: &[u8], line_start: &mut bool, mut write: impl FnMut(&[u8]) -> b
 unsafe extern "C" {
     fn fwrite(bytes: *const u8, size: usize, count: usize, stream: *mut core::ffi::c_void)
     -> usize;
-    safe fn witchy_console_charge(len: usize);
     safe fn exit(status: core::ffi::c_int) -> !;
 }
 
@@ -150,7 +149,9 @@ fn decimal(mut value: u64, buffer: &mut [u8; 21]) -> &[u8] {
 
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
-extern "C" fn witchy_print(console: u64, value: u64, mode: u64) {
+// For mode 3 the caller lends `count` initialized bytes at `value` for the
+// duration of the call. The runtime never keeps the pointer or writes through it.
+unsafe extern "C" fn witchy_print(console: u64, value: u64, mode: u64, count: usize) {
     let stderr = console == super::stderr_grant::GRANT;
     if console != 1 && !(stderr && super::sys::stderr_enabled()) {
         exit(2)
@@ -160,15 +161,14 @@ extern "C" fn witchy_print(console: u64, value: u64, mode: u64) {
     let byte = [value as u8];
     let bytes = match mode {
         0 if value <= 255 => byte.as_slice(),
-        0 => {
-            witchy_console_charge(1);
-            exit(2)
-        },
+        0 => exit(2),
         1 => word.as_slice(),
         2 => decimal(value, &mut line),
+        3 if count == 0 => &[],
+        // SAFETY: native lowering passes only a live immutable byte slice.
+        3 if value != 0 && count <= isize::MAX as usize => unsafe { core::slice::from_raw_parts(value as *const u8, count) },
         _ => exit(2),
     };
-    witchy_console_charge(bytes.len());
     if stderr {
         let mut rest = bytes;
         while !rest.is_empty() {

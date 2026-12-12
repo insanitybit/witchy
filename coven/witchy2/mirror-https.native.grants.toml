@@ -18,6 +18,3 @@ random = true
 
 [secrets]
 issuer = { use = "sign/tls13/server-p384", from = { from = "arg", name = "key-fd" } }
-
-[limits]
-heap-bytes = 589824

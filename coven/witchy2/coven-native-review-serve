@@ -91,9 +91,9 @@ capture() {
         [ "$(/usr/bin/wc -c < "$3")" -le "$1" ]
 }
 
-printf '%s\n' '{"mode":"challenge-policy"}' | "$bin/review-challenge-policy" --database "$database" > "$work/policy" ||
+printf '%s\n' '{"mode":"challenge-policy"}' | "$bin/review-challenge-policy" --store "$staging" > "$work/policy" ||
     refuse 'the staging policy is unavailable'
-printf '%s\n' '{"mode":"provenance-schema"}' | "$bin/review-provenance-schema" --database "$database" > "$work/schema" ||
+printf '%s\n' '{"mode":"provenance-schema"}' | "$bin/review-provenance-schema" --store "$staging" > "$work/schema" ||
     refuse 'the staging store is unavailable'
 case "$(/bin/cat -- "$work/schema")" in
     "$(printf 'committed\ntrue')") provenance=yes ;;

@@ -1,5 +1,5 @@
-// Text on the console. The host imports take a byte or a word (eight bytes) as a value, so the
-// host never reads guest memory; these loops are ordinary checked Witchy.
+// Native writes lend a byte slice for one synchronous call. Wasm passes
+// only byte or word values to console imports.
 import "wasm-string.wy"
 import "wasm-result.wy"
 
@@ -33,12 +33,21 @@ impl WordWriter:
         (*self).filled = 0
 
 impl Console<Write>:
+    // Another handle to the run's one standard output, for what must own one (a thread's or
+    // a task's input): it writes nothing a lent `&Console<Write>` could not. Each call writes
+    // its bytes whole; the order of two handles' writes is the order the calls run in.
+    pub fn share(console: &Console<Write>) -> Console<Write>:
+        return memory.share(console)
+
     // Write borrowed UTF-8 without allocating.
     pub fn write(console: &Console<Write>, text: &str):
         console.write_bytes(text.as_bytes())
 
     // Write the whole borrowed byte slice in order.
     pub fn write_bytes(console: &Console<Write>, bytes: &[U8]):
+        static if target.backend == .Native:
+            console.print_bytes(bytes)
+            return
         let words = bytes.len() / 8
         for index in 0..words:
             console.print_word(bytes.read_le64(index * 8))

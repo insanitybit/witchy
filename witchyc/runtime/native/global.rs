@@ -1,4 +1,5 @@
-//! Process state read and written by the runtime's one thread.
+//! Process state of the runtime. The program may run several threads; the
+//! runtime's code runs on one at a time, under the runtime lock (threads.rs).
 
 use core::cell::{Cell, UnsafeCell};
 
@@ -6,9 +7,11 @@ use core::cell::{Cell, UnsafeCell};
 /// reference to it exists to outlive a write.
 pub struct Global<T>(Cell<T>);
 
-// SAFETY: this holds for the whole runtime, not for this type alone. The runtime
-// starts no thread, a forked child has its own copy, and no signal handler it
-// installs reaches a `Global`. Starting a thread here breaks every use.
+// SAFETY: this holds for the whole runtime, not for this type alone. Runtime
+// code runs under the runtime lock once the program has a second thread
+// (threads.rs), a forked child has its own copy, and no signal handler it
+// installs reaches a `Global`. A runtime entry point the compiler calls
+// without the lock touches no `Global`.
 unsafe impl<T> Sync for Global<T> {}
 
 impl<T: Copy> Global<T> {
@@ -36,7 +39,7 @@ pub struct State<T> {
     used: Cell<bool>,
 }
 
-// SAFETY: as for `Global`: the runtime has one thread.
+// SAFETY: as for `Global`: runtime code runs on one thread at a time.
 unsafe impl<T> Sync for State<T> {}
 
 impl<T> State<T> {

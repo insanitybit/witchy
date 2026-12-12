@@ -1,9 +1,11 @@
 # Capabilities of a program's own
 
 `main` receives the host's capabilities (`Console<Write>`, `Console<Read>`,
-`Allocator`); no source can make one. (`allocator.share()`, `clock.share()` and
-`rand.share()` give a second handle to the run's one heap, clock or randomness, for a task's
-input: each adds nothing that lending a reference does not.) A program
+`Allocator`); no source can make one. (`allocator.share()`, `clock.share()`,
+`rand.share()` and `out.share()` give a second handle to the run's one heap, clock,
+randomness or standard output, for a task's or thread's input, and `dir.try_clone()` a second
+handle to a directory with the same right: each adds nothing that lending a reference does
+not.) A program
 narrows one by putting it in a sealed record, as the book's `capability X from U` does
 (capabilities-narrowing.md):
 
@@ -59,60 +61,11 @@ table, and its `Net` is confined to one server by `only`). `wasm-caps` sums the
 capability fields and ignores the rest: `report: Console<Write>, Net (in Table)`.
 A block with no capability field is refused (`policy-empty.refused.wy`).
 
-## A scoped SQLite transaction
+## SQLite
 
-A single-run program may take `db: Sqlite` in `main` and declare the
-[SQLite package](../packages/sqlite/README.md). Import it as `import "@sqlite"`.
-The operator selects an
-existing database in a private directory and grants exact table names.
-The SQLite worker cannot take network, filesystem, ordinary input or executable
-grants. It may take one descriptor-backed `Secret<Seal>` to authenticate a
-transaction. The database and its journal files cannot alias the secret source.
-
-A one-shot data worker can receive a bounded request from its launcher with
-`--sqlite-request-stdin --input-bytes=N`. Standard input must be a pipe
-distinct from the secret source. The host reads it through EOF before the
-guest starts, with the run deadline and a maximum limit of 16 MiB. Oversized
-and incomplete requests stop the run. The snapshot is delivered to the
-guest's `Console<Read>`. Table provisioning uses a separate launch.
-
-```toml
-[sqlite]
-db = { file = "/var/lib/app/private/state.db", read = ["items"], insert = ["items"] }
-```
-
-`transact_checked(plan, bindings, blob, reply)` gives a typed result and runs
-once. The lower-level `transact` method returns the raw byte count. A plan
-has at most 16
-newline-separated steps with tab-separated operation, failure label, and
-SQL. Operations are `exec`, `change` for one changed row, `expect` for
-exactly one integer 1, and `result` for exactly one nonempty BLOB. The
-final step returns a result. Bindings use newline-separated
-`name<TAB>text|int<TAB>value`; SQL names use `:name`. The engine
-provides `:blob` and samples `:now` under the transaction lock.
-Each statement is prepared with the selected table rights. The host
-checks the reply fits before committing. The reply starts with 0 for
-a committed result, 1 for a failed assertion, or 2 for an unavailable
-transaction. An unfinished transaction rolls back.
-Replies default to 16 KiB. The operator can set `reply_bytes` in the
-SQLite grant or pass `--sqlite-reply-bytes=N` to the host, up to 2 MiB.
-The reply must fit both that bound and the caller's reply buffer. Both
-limits include the status byte.
-Grants limited to `read` use a deferred read transaction on a read-only
-connection. A workflow can take a write reservation on a separate connection
-while the worker selects evidence. SQLite permits the concurrent reader
-and keeps other writers out until the reservation ends.
-[SQLite authorizer](https://www.sqlite.org/c3ref/set_authorizer.html)
-· [SQLite transactions](https://www.sqlite.org/lang_transaction.html)
-
-An operator can provision tables on the same file with a separate
-`create` list of table names, or `--sqlite-create=items` on the host.
-For that grant, supply a plan of one to 16 `exec` statements using
-`CREATE TABLE`, with empty bindings and blob. The grant covers implicit
-indexes for primary and unique keys. The host refuses data queries,
-data writes, changes to existing definitions, and combinations with
-table data rights or secrets. A successful reply is `0` followed by
-`ok`. The operator creates the empty, private file before provisioning.
+There is no built-in database capability. A native program uses SQLite
+through the `@sqlite3` package, C bindings over a granted directory
+([C bindings](c-bindings.md)).
 
 ## A local service for a connection
 

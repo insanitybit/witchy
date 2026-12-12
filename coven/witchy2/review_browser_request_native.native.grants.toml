@@ -15,10 +15,3 @@ input = { stdin = true }
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 2000
-heap-bytes = 8388608
-input-bytes = 65541
-fs-bytes = 1400000
-output-bytes = 262144

@@ -222,7 +222,7 @@ pub(super) fn declarations(
                 let slot = matches!(ty, Ty::Host(host) if host.slot_kind().is_some());
                 let named_dir = program.test_adapter == Some(f.module) && matches!(ty, Ty::Host(crate::compiler::host::Host::Dir(_)));
                 if !(matches!(ty, Ty::Console | Ty::Input | Ty::Allocator) || root) || (!slot && !named_dir && requested.contains(&ty)) {
-                    return Err(error("main accepts only distinct Console<Write>, Console<Read>, Allocator, Dir, Dir<Read>, Dir<Write>, File<Read>, File<Write>, Clock, Rand, Env, Args, Net, Listener, Sqlite, Exec and SecretStore parameters, and any number of Secret<Seal>, Secret<Reveal>, Signer, TlsSigner and Mldsa87Signer ones"));
+                    return Err(error("main accepts only distinct Console<Write>, Console<Read>, Allocator, Dir, Dir<Read>, Dir<Write>, File<Read>, File<Write>, Clock, Rand, Env, Args, Net, Listener, Exec and SecretStore parameters, and any number of Secret<Seal>, Secret<Reveal>, Signer, TlsSigner and Mldsa87Signer ones"));
                 }
                 // A program accepts its own connections: `main` takes the `Listener`, and a
                 // `Socket` is what `accept` gives it (docs/decisions.md, "No supervisor").

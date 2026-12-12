@@ -1,24 +1,23 @@
-//! Guest file reads from either the launch snapshot or a broker slot.
+//! File reads, from the launch file grant or a file the program opened.
 
 use super::global::Global;
 use core::ffi::c_int;
 
-use super::io_budget::bounded_file_read;
 
 const SNAPSHOT: u64 = 256;
 const CHUNK: u64 = 16_384;
 
 static CHANNEL: Global<c_int> = Global::new(-1);
-// A broker snapshot pays the filesystem budget when opened. The guest tracks
-// its cursor for length queries and checks each broker reply against it.
-static SNAPSHOTS: [Global<Option<u64>>; 16] = [const { Global::new(None) }; 16];
+// A snapshot is a file opened at a known length. The program tracks how much
+// remains, for length queries, and checks each read against it.
+static SNAPSHOTS: [Global<Option<u64>>; super::dir_access::SLOTS] = [const { Global::new(None) }; super::dir_access::SLOTS];
 
 pub(super) fn channel() -> c_int {
     CHANNEL.get()
 }
 
 unsafe extern "C" {
-    safe fn witchy_broker_file_close(channel: c_int, slot: u32) -> c_int;
+    safe fn witchy_io_file_close(channel: c_int, slot: u32) -> c_int;
     safe fn witchy_snapshot_check();
     safe fn witchy_snapshot_byte() -> u64;
     fn witchy_snapshot_read(out: *mut u8, count: usize) -> u64;
@@ -56,7 +55,7 @@ fn read_file(slot: u32, out: Option<&mut [u8]>) -> u64 {
     let Some(out) = out else { _exit(2) };
     let length = (out.len() as u64).min(remaining) as usize;
     if length != 0 {
-        let got = super::broker_transport::witchy_broker_file_read(channel(), slot, &mut out[..length]);
+        let got = super::io_calls::witchy_io_file_read(channel(), slot, &mut out[..length]);
         if got < 0 || got as usize != length {
             super::sys::write(2, b"witchy: native file snapshot read failed\n");
             _exit(2);
@@ -77,6 +76,23 @@ extern "C" fn witchy_file_status(handle: u64) -> u64 {
         super::directory::file_slot(handle, false);
     }
     0
+}
+
+/// `File<Read>.raw_seek(offset)`: position a regular file the program opened; its size
+/// plus one, or 0 when it cannot be positioned (a snapshot, the launch grant, a listing).
+#[unsafe(no_mangle)]
+extern "C" fn witchy_file_seek(handle: u64, offset: u64) -> u64 {
+    if handle == SNAPSHOT || offset > i64::MAX as u64 {
+        return 0;
+    }
+    let slot = super::directory::file_slot(handle, false);
+    if SNAPSHOTS[slot as usize].get().is_some() {
+        return 0;
+    }
+    super::io_state::with(|io| io.seek(slot, offset))
+        .flatten()
+        .and_then(|size| size.checked_add(1))
+        .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -122,5 +138,27 @@ extern "C" fn witchy_file_close(handle: u64) -> u64 {
     let slot = super::directory::file_slot(handle, true);
     SNAPSHOTS[slot as usize].set(None);
     let channel = channel();
-    u64::from(witchy_broker_file_close(channel, slot) < 0)
+    u64::from(witchy_io_file_close(channel, slot) < 0)
+}
+
+/// Read into `bytes`, returning zero for EOF or an empty request. `None` is a
+/// request with nowhere to put its bytes. I/O failure stops the run before it
+/// can accept a prefix.
+fn bounded_file_read(channel: core::ffi::c_int, slot: u32, bytes: Option<&mut [u8]>) -> u64 {
+    unsafe extern "C" {
+        safe fn exit(status: core::ffi::c_int) -> !;
+    }
+    let stop = || -> ! {
+        super::sys::write(2, b"witchy: native file read failed; the run is stopped\n");
+        exit(2)
+    };
+    let Some(output) = bytes else { stop() };
+    if output.is_empty() {
+        return 0;
+    }
+    let result = super::io_calls::witchy_io_file_read(channel, slot, output);
+    if result < 0 {
+        stop();
+    }
+    result as u64
 }

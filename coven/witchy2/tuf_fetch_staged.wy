@@ -128,23 +128,9 @@ fn read_request(input: &Console<Read>, allocator: &Allocator) -> Result<StagedRe
             return Ok(StagedRequest(version, catalog, rotation, refresh, root_size, header, body))
 
 fn select(tools: &Exec, cache: Dir<Read>, request: &StagedRequest, allocator: &Allocator) -> Result<String, U64>:
-    let catalog = (*request).catalog
-    let receipt_budget: &str = if catalog: "885760" else: "768"
-    let metadata: U64 = 5 * 2097152 + 32768 + 2113728 + 16401
-    let fixed_bytes: U64 = if catalog: metadata + 33554432 else: metadata
-    let root_count = (*request).version - 1
-    let cap: U64 = 1099511627776
-    let cache_budget: U64 = if root_count > (cap - fixed_bytes) / 512000: cap else: root_count * 512000 + fixed_bytes
-    let Ok(budget): String = String.with_capacity(allocator, 16) else Err(code):
-        cache.close()
-        return Err(code)
-    using mut bytes: String = budget:
-        if let Err(code) = bytes.push_u64(allocator, cache_budget):
-            cache.close()
-            return Err(code)
-        let command = tools.command("tuf_fetch_staged_selector").cwd(cache).arg("--cache-budget").arg_string(&bytes).arg("--receipt-budget").arg(receipt_budget).deadline_ms(22000)
-        let result = command.input_text((*request).header.as_str()).input_text("\n").input((*request).body.as_slice()).run()
-        return captured(result, allocator)
+    let command = tools.command("tuf_fetch_staged_selector").cwd(cache).deadline_ms(22000)
+    let result = command.input_text((*request).header.as_str()).input_text("\n").input((*request).body.as_slice()).run()
+    return captured(result, allocator)
 
 fn captured(result: Result<Run, ExecError>, allocator: &Allocator) -> Result<String, U64>:
     let Ok(run): Run = result else Err(reason):

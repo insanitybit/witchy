@@ -18,11 +18,3 @@ signer = { use = "sign/ml-dsa-87/coven%20target%20publisher%20ml-dsa-87%20v1", f
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 10000
-heap-bytes = 8388608
-file-bytes = 1048576
-write-file-bytes = 4627
-fs-bytes = 1053203
-output-bytes = 512

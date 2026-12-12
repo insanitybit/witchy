@@ -5,36 +5,34 @@
 //! are run from `tools/native-sandbox-kani`.
 #![allow(dead_code, unknown_lints, suspicious_runtime_symbol_definitions)]
 
-#[path = "../../../runtime/native/broker_directory.rs"]
-mod broker_directory;
-#[path = "../../../runtime/native/broker_endpoint.rs"]
-mod broker_endpoint;
-#[path = "../../../runtime/native/broker_loop.rs"]
-mod broker_loop;
-#[path = "../../../runtime/native/broker_path.rs"]
-mod broker_path;
-#[path = "../../../runtime/native/broker_socket.rs"]
-mod broker_socket;
-#[path = "../../../runtime/native/broker_transport.rs"]
-mod broker_transport;
-#[path = "../../../runtime/native/budget.rs"]
-mod budget;
+#[path = "../../../runtime/native/dir_access.rs"]
+mod dir_access;
+#[path = "../../../runtime/native/endpoint_resolve.rs"]
+mod endpoint_resolve;
+#[path = "../../../runtime/native/io_state.rs"]
+mod io_state;
+#[path = "../../../runtime/native/grant_path.rs"]
+mod grant_path;
+#[path = "../../../runtime/native/net_access.rs"]
+mod net_access;
+#[path = "../../../runtime/native/io_calls.rs"]
+mod io_calls;
+#[path = "../../../runtime/native/plan_number.rs"]
+mod plan_number;
 #[path = "../../../runtime/native/clock_random.rs"]
 mod clock_random;
 #[path = "../../../runtime/native/deadline.rs"]
 mod deadline;
 #[path = "../../../runtime/native/directory.rs"]
 mod directory;
-#[path = "../../../runtime/native/entry_budget.rs"]
-mod entry_budget;
 #[path = "../../../runtime/native/env_names.rs"]
 mod env_names;
 #[path = "../../../runtime/native/errno.rs"]
 mod errno;
 #[path = "../../../runtime/native/exec_arguments.rs"]
 mod exec_arguments;
-#[path = "../../../runtime/native/exec_broker.rs"]
-mod exec_broker;
+#[path = "../../../runtime/native/exec_spawn.rs"]
+mod exec_spawn;
 #[path = "../../../runtime/native/exec_capture.rs"]
 mod exec_capture;
 #[path = "../../../runtime/native/exec_deadline.rs"]
@@ -47,10 +45,6 @@ mod exec_environment;
 mod exec_pending;
 #[path = "../../../runtime/native/exec_programs.rs"]
 mod exec_programs;
-#[path = "../../../runtime/native/exec_supervision.rs"]
-mod exec_supervision;
-#[path = "../../../runtime/native/exec_temp.rs"]
-mod exec_temp;
 #[path = "../../../runtime/native/file_identity.rs"]
 mod file_identity;
 #[path = "../../../runtime/native/file_reader.rs"]
@@ -59,12 +53,16 @@ mod file_reader;
 mod global;
 #[path = "../../../runtime/native/read_aliases.rs"]
 mod read_aliases;
+#[path = "../../../runtime/native/file_grant.rs"]
+mod file_grant;
+#[path = "../../../runtime/native/threads.rs"]
+mod threads;
+#[path = "../../../runtime/native/tasks.rs"]
+mod tasks;
 #[path = "../../../runtime/native/launch_lock.rs"]
 mod launch_lock;
 #[path = "../../../runtime/native/input_stream.rs"]
 mod input_stream;
-#[path = "../../../runtime/native/io_budget.rs"]
-mod io_budget;
 #[path = "../../../runtime/native/launch_args.rs"]
 mod launch_args;
 #[path = "../../../runtime/native/launch_plan.rs"]
@@ -73,8 +71,6 @@ mod launch_plan;
 mod launch_plan_validate;
 #[path = "../../../runtime/native/launch_walk.rs"]
 mod launch_walk;
-#[path = "../../../runtime/native/limit_labels.rs"]
-mod limit_labels;
 #[path = "../../../runtime/native/net_guest.rs"]
 mod net_guest;
 #[path = "../../../runtime/native/policy_grants.rs"]

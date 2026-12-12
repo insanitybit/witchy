@@ -762,12 +762,6 @@ def describe_grants(flags, outside=None, outside_files=None):
             pass
         elif name == "--file":
             lines.append(f"grant: file: {value}, read-only" + (f", {outside_files[value]}" if value in (outside_files or {}) else ""))
-        elif name == "--sqlite":
-            lines.append(f"grant: SQLite database: {json.dumps(value, ensure_ascii=True)}, one transaction")
-        elif name in ("--sqlite-read", "--sqlite-insert", "--sqlite-delete", "--sqlite-create"):
-            lines.append(f"grant: SQLite tables: {name.removeprefix('--sqlite-')} {value}")
-        elif name == "--sqlite-reply-bytes":
-            lines.append(f"limit: SQLite reply: {value} bytes")
         elif name == "--input":
             lines.append(f"grant: input: {value}, read whole before the program starts" + (f", {outside_files[value]}" if value in (outside_files or {}) else ""))
         elif flag == "--input-stdin":
@@ -1199,58 +1193,6 @@ def check_file_place(granted, what, manifest, allowed, launching):
         raise ProjectError(f"granted {what} {granted}: it is outside the project directory ({manifest.parent}). A grant document grants a file inside its project; "
                            f"any other needs the operator's word at each launch: `grimoire run --allow-read-file {granted}`")
     return f"OUTSIDE the project: a run is refused unless its command line names it, `grimoire run --allow-read-file {granted}`"
-
-
-def declared_sqlite_flags(document, grant):
-    if "sqlite" not in grant:
-        return []
-    entries = grant["sqlite"]
-    if not isinstance(entries, dict) or len(entries) != 1:
-        raise ProjectError(f"{document}: [sqlite] must name one database parameter")
-    name, settings = next(iter(entries.items()))
-    error = f"{document}: [sqlite] {name}"
-    if not isinstance(settings, dict) or not isinstance(settings.get("file"), str) or not settings["file"]:
-        raise ProjectError(f"{error}: expected a database file")
-    file = settings["file"]
-    if any(ord(char) < 32 or ord(char) == 127 for char in file):
-        raise ProjectError(f"{error}: database file contains a control character")
-    flags = [f"--sqlite={document.parent / file}"]
-    if "reply_bytes" in settings:
-        size = settings["reply_bytes"]
-        if type(size) is not int or not 1 <= size <= 2_097_152:
-            raise ProjectError(f"{error}: reply_bytes must be an integer from 1 to 2097152")
-        flags.append(f"--sqlite-reply-bytes={size}")
-    rights = set(settings) - {"file", "reply_bytes"}
-    if not rights or not rights <= {"read", "insert", "delete", "create"} or ("create" in rights and len(rights) != 1):
-        raise ProjectError(f"{error}: name read, insert or delete tables, or grant create separately")
-    for right in sorted(rights):
-        tables = settings[right]
-        if (not isinstance(tables, list) or not 1 <= len(tables) <= 16
-                or any(not isinstance(table, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", table)
-                       or table.startswith("sqlite_") for table in tables)
-                or len(set(tables)) != len(tables)):
-            raise ProjectError(f"{error}: {right} must name 1 to 16 distinct SQLite tables")
-        flags.append(f"--sqlite-{right}={','.join(tables)}")
-    return flags
-
-
-def check_sqlite_files(database, manifest, protected, stores):
-    # SQLite may touch its journal and WAL alongside the named file. The engine
-    # checks private ownership, links and secret inodes at launch and transaction.
-    project = manifest.parent.resolve()
-    for suffix in ("", "-journal", "-wal", "-shm"):
-        path = database + suffix
-        if path != os.path.realpath(path):
-            raise ProjectError(f"granted SQLite file {shown_word(path)} needs an absolute path without links or aliases")
-        if Path(path) == project or not Path(path).is_relative_to(project):
-            raise ProjectError(f"granted SQLite file {shown_word(path)} must be inside the project directory")
-        check_file_place(path, "SQLite file", manifest, (), True)
-        for label, wanted in protected.items():
-            if path == os.path.realpath(wanted) or same_place(path, wanted):
-                raise ProjectError(f"granted SQLite file {shown_word(path)} is {label}")
-        for label, root in stores.items():
-            if Path(path).is_relative_to(os.path.realpath(root)):
-                raise ProjectError(f"granted SQLite file {shown_word(path)} is in {label}")
 
 
 def protected_paths(manifest, entry, document, tools, *, project=None):
@@ -3922,7 +3864,6 @@ def run_project(project, record=None, binds=(), launch=None, build_only=False, o
     # Net the compiler only warns of an over-grant and would leave the document's grant standing.)
     if "net" in grant:
         raise ProjectError(f"{document}: [net]: grimoire grants no outbound network access")
-    sqlite_flags = declared_sqlite_flags(document, grant)
     directories = read_directory_grants(document, grant)
     declared = read_secret_slots(document, grant)
     # And a store's, each the launch variable of its name: declarations checked before any read.
@@ -3969,9 +3910,6 @@ def run_project(project, record=None, binds=(), launch=None, build_only=False, o
                 relay(line)
         checked.check_returncode()
         proposed = checked.stdout.splitlines()
-        proposed_sqlite = [flag for flag in proposed if flag.startswith(("--sqlite=", "--sqlite-"))]
-        if sorted(proposed_sqlite) != sorted(sqlite_flags):
-            raise ProjectError(f"{document}: SQLite grant disagrees with the executable's grant document")
         flags, slots, stored = [], {}, set()
         for flag in proposed:
             if flag in ("--allocator", "--output"):
@@ -4053,8 +3991,6 @@ def run_project(project, record=None, binds=(), launch=None, build_only=False, o
                 # The program's one input (`input_grant`): the flag, and for a file its identity.
                 flags += input_grant(flag, document, bool(declared or store), any(f.startswith("--input") for f in flags))
                 continue
-            elif flag in sqlite_flags:
-                pass  # Matched the full set of flags against the executable's document above.
             elif not flag.startswith("--file="):
                 raise ProjectError(f"{document}: the document grants what this launcher does not (the engine's {flag.partition('=')[0]}): "
                                    "grimoire grants an allocator, output, an input, a clock, one loopback listener, one directory, one file to read, and secrets")
@@ -4080,12 +4016,10 @@ def run_project(project, record=None, binds=(), launch=None, build_only=False, o
         # through any channel the program has.
         root = next((f[len("--dir="):] for f in flags if f.startswith("--dir=")), None)
         outside = None
-        if root is not None or sqlite_flags:
+        if root is not None:
             tools = {"the compiler": compiler, "the engine": host or shutil.which(os.environ.get("WITCHY_WASMTIME_HOST", "witchy-wasmtime-host")),
                      "Coven": shutil.which(os.environ.get("COVEN", "coven"))}
             protected, stores = protected_paths(manifest, own_entry, document, tools, project=project_data)
-        if sqlite_flags:
-            check_sqlite_files(sqlite_flags[0].partition("=")[2], manifest, protected, stores)
         if root is not None:
             writable = "write" in next((f.partition("=")[2] for f in flags if f.startswith("--dir-rights=")), "read")
             outside, examined = check_root_place(root, writable, manifest, protected, stores, allowed, not build_only)

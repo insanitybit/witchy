@@ -40,6 +40,20 @@ pub(super) trait Visit {
                     self.expr(entry);
                 }
             }
+            // A thread's work, like a task's, takes its argument now and runs later.
+            ThreadSpawn { allocator, entry } => {
+                self.allocator(allocator);
+                if let Call(c) = &entry.kind {
+                    self.call(c, true);
+                } else {
+                    self.expr(entry);
+                }
+            }
+            Foreign(_, args) => {
+                for arg in args {
+                    self.expr(arg);
+                }
+            }
             ReadPlace(p)
             | Address(p)
             | Move { place: p, .. }
@@ -129,6 +143,7 @@ pub(super) trait Visit {
             | Not(v)
             | TaskStatus(v)
             | TaskFinish(v)
+            | ThreadJoin(v)
             | Pause(v) => self.expr(v),
             StaticStr(_)
             | Unit

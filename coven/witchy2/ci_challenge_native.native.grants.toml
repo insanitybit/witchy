@@ -15,8 +15,3 @@ random = true
 
 [clock]
 clock = true
-
-[limits]
-deadline-ms = 3000
-heap-bytes = 131072
-output-bytes = 134

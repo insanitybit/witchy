@@ -58,7 +58,7 @@ database=${staging%/}/coven-staging.sqlite3
 query() {
     printf '{"digest":"%s"}\n' "$digest"
 }
-query | "$bin/tuf-seal-snapshot" --database "$database" > "$work/snapshot"
+query | "$bin/tuf-seal-snapshot" --store "${database%/*}" > "$work/snapshot"
 "$bin/tuf_seal_capture_native" --source "$trust" > "$work/trust"
 "$bin/tuf_seal_capture_native" --source "$signature" > "$work/publisher"
 if ! "$bin/tuf_seal_records_native" --stage "$work" -- request "$digest" > "$work/request"; then
@@ -79,7 +79,7 @@ fi
 
 # The publisher checks the same SQLite row under a write reservation before
 # creating the final file. It reports the checked snapshot only on success.
-query | "$bin/tuf-seal-publish" --database "$database" --receipt "$work/receipt" --out "$output" \
+query | "$bin/tuf-seal-publish" --store "${database%/*}" --receipt "$work/receipt" --out "$output" \
     > "$work/published" &
 child=$!
 status=0

@@ -1,13 +1,17 @@
 // Provision the private staging tables in one transaction.
 import console
-import "@sqlite"
+import "sqlite_transaction.wy"
 import string
 
-fn main(db: Sqlite, output: Console<Write>, allocator: Allocator):
+fn main(store: Dir<Write>, output: Console<Write>, allocator: Allocator):
+    let Ok(db): Sqlite = Sqlite.open(&store) else Err(code):
+        output.line("staging schema unavailable")
+        return
     if let Err(code) = initialize(&db, &allocator):
         output.line("staging schema unavailable")
     else:
         output.line("staging schema ready")
+    db.close()
 
 fn initialize(db: &Sqlite, allocator: &Allocator) -> Result<(), U64>:
     let empty = String.with_capacity(allocator, 2048)?

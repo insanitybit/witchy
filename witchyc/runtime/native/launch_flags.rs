@@ -37,21 +37,14 @@ struct CommonFlags {
 /// the option's text must last that long.
 fn witchy_apply_common_flag(
     flag: u32,
-    arg: &'static CStr,
     grants: &mut u64,
     options: &mut CommonFlags,
     stderr: Stream,
 ) -> core::ffi::c_int {
-    use super::limit_labels::witchy_bind_limit_label;
     match flag {
         1 => *grants |= 1,
         2 if !options.streaming => options.streaming = true,
         3 if !options.plain => options.plain = true,
-        4 if witchy_bind_limit_label(after(arg, c"--limit-name=".count_bytes())) => {}
-        4 => {
-            say(c"invalid or duplicate --limit-name=FLAG=TEXT\n", stderr);
-            return -1;
-        }
         5 | 6 => {
             say(c"native instruction fuel is unavailable; use the Wasmtime target for a fuel-limited launch\n", stderr);
             return -1;
@@ -60,80 +53,6 @@ fn witchy_apply_common_flag(
         8 => *grants |= 2,
         _ => return 0,
     }
-    1
-}
-
-struct BudgetFlags {
-    deadline: u64,
-    input: u64,
-    entries: u64,
-    seen: u32,
-}
-
-fn witchy_apply_budget_flag(
-    flag: u32,
-    arg: &CStr,
-    required: u64,
-    options: &mut BudgetFlags,
-    stderr: Stream,
-) -> core::ffi::c_int {
-    use super::io_budget::{witchy_budget_configure, witchy_filesystem_limit};
-    let (bit, grants, prefix, diagnostic) = match flag {
-        35 => (
-            1,
-            u64::MAX,
-            c"--deadline-ms=",
-            c"invalid native --deadline-ms limit\n",
-        ),
-        36 => (2, OUTPUT_STREAMS, c"--output-bytes=", c"invalid --output-bytes limit\n"),
-        37 => (4, 8, c"--input-bytes=", c"invalid --input-bytes limit\n"),
-        39 => (
-            8,
-            2048 | 4096 | 8192,
-            c"--fs-entries=",
-            c"invalid --fs-entries limit\n",
-        ),
-        40 => (
-            16,
-            256 | 1024 | 2048 | 4096 | 8192,
-            c"--fs-bytes=",
-            c"invalid --fs-bytes limit\n",
-        ),
-        41 => (
-            32,
-            4 | 512,
-            c"--net-bytes=",
-            c"invalid --net-bytes limit\n",
-        ),
-        _ => return 0,
-    };
-    if (flag != 35 && required & grants == 0) || options.seen & bit != 0 {
-        return 0;
-    }
-    let value = after(arg, prefix.count_bytes());
-    let valid = match flag {
-        36 | 41 => witchy_budget_configure(value, flag == 41),
-        40 => witchy_filesystem_limit(value),
-        _ => {
-            let parsed = super::budget::parse_limit(value.to_bytes());
-            let parsed = parsed.filter(|&n| flag != 35 || (n != 0 && n <= u64::from(u32::MAX)));
-            if let Some(value) = parsed {
-                match flag {
-                    35 => options.deadline = value,
-                    37 => options.input = value,
-                    _ => options.entries = value,
-                }
-                true
-            } else {
-                false
-            }
-        }
-    };
-    if !valid {
-        say(diagnostic, stderr);
-        return -1;
-    }
-    options.seen |= bit;
     1
 }
 
@@ -153,7 +72,7 @@ struct PathFlags {
 }
 
 /// `storage` is the pointer `arg` was read from. The directory and output
-/// paths are kept as pointers into it, since the broker takes them that way,
+/// paths are kept as pointers into it, since the runtime takes them that way,
 /// and the file and input paths are kept as text: the option must last for
 /// the life of the process.
 fn witchy_apply_path_flag(
@@ -252,7 +171,6 @@ const NET: u64 = 4;
 const INPUT: u64 = 8;
 const CLOCK: u64 = 16;
 const RAND: u64 = 32;
-const OUTPUT_STREAMS: u64 = 1 | super::stderr_grant::GRANT;
 const ARGS: u64 = 64;
 const ENV: u64 = 128;
 const LISTENER: u64 = 512;
@@ -302,7 +220,7 @@ unsafe extern "C" fn main(argc: c_int, argv: *mut *mut c_char) -> c_int {
             return 2;
         };
         let flag = super::launch_option::classify(arg.to_bytes());
-        let handled = witchy_apply_common_flag(flag, arg, &mut grants, &mut common, err);
+        let handled = witchy_apply_common_flag(flag, &mut grants, &mut common, err);
         let handled = if handled == 0 {
             // SAFETY: the entry is this argument's own storage, which the C
             // runtime keeps for the life of the process, and `arg` is not
@@ -343,31 +261,17 @@ struct NativeLaunch {
     paths: PathFlags,
     words: u32,
     arg_bytes: u32,
-    budget: BudgetFlags,
-    heap_bytes: Option<usize>,
     exec_dir: *const c_char,
     exec_env_seen: bool,
-    exec_processes_seen: bool,
-    exec_budget_seen: bool,
-    exec_budget: u64,
-    exec_request_bytes: Option<usize>,
-    exec_deadline_ms: Option<u32>,
     dir_fd: c_int,
     write_dir_fd: c_int,
     file_fd: c_int,
     locked_link: Option<(c_int, &'static CStr)>,
-    file_bytes: Option<u64>,
-    write_file_bytes: Option<usize>,
-    directory_write_file_bytes: Option<usize>,
     input_fd: c_int,
     exec_fd: c_int,
     output_fd: c_int,
     output_exclusive: bool,
     manifest: bool,
-    #[cfg(feature = "sqlite")]
-    sqlite: Option<witchy_sqlite_scope::Grant>,
-    #[cfg(feature = "sqlite")]
-    sqlite_publication: Option<super::sqlite_launch::Publication>,
 }
 
 impl NativeLaunch {
@@ -399,85 +303,17 @@ impl NativeLaunch {
             },
             words: 0,
             arg_bytes: 0,
-            budget: BudgetFlags {
-                deadline: 0,
-                input: u64::MAX,
-                entries: u64::MAX,
-                seen: 0,
-            },
-            heap_bytes: None,
             exec_dir: null,
             exec_env_seen: false,
-            exec_processes_seen: false,
-            exec_budget_seen: false,
-            exec_budget: 1048576,
-            exec_request_bytes: None,
-            exec_deadline_ms: None,
             dir_fd: -1,
             write_dir_fd: -1,
             file_fd: -1,
             locked_link: None,
-            file_bytes: None,
-            write_file_bytes: None,
-            directory_write_file_bytes: None,
             input_fd: -1,
             exec_fd: -1,
             output_fd: -1,
             output_exclusive: false,
             manifest: false,
-            #[cfg(feature = "sqlite")]
-            sqlite: None,
-            #[cfg(feature = "sqlite")]
-            sqlite_publication: None,
-        }
-    }
-
-    /// The limit options. Each reads its text during the call and keeps
-    /// nothing of it, so the text need only last that long. Returns as
-    /// `apply` does.
-    fn apply_limit(&mut self, flag: u32, text: &CStr, required: u64, err: Stream) -> c_int {
-        let handled = witchy_apply_budget_flag(flag, text, required, &mut self.budget, err);
-        if handled != 0 {
-            return handled;
-        }
-        self.apply_exec_limit(flag, text, required, err)
-    }
-
-    /// `--exec-processes=` and `--exec-bytes=`. Zero for any other option.
-    fn apply_exec_limit(&mut self, flag: u32, text: &CStr, required: u64, err: Stream) -> c_int {
-        match flag {
-            47 if required & 262144 != 0 && !self.exec_processes_seen => {
-                let value = after(text, 17).to_bytes();
-                let Some(value) =
-                    super::budget::parse_limit(value).filter(|&n| n != 0 && n <= 65536)
-                else {
-                    say(c"invalid --exec-processes limit\n", err);
-                    return -1;
-                };
-                #[cfg(target_os = "linux")]
-                {
-                    unsafe extern "C" {
-                        safe fn witchy_exec_process_limit(limit: u32);
-                    }
-                    witchy_exec_process_limit(value as u32);
-                }
-                #[cfg(target_os = "macos")]
-                let _ = value;
-                self.exec_processes_seen = true;
-                1
-            }
-            48 if required & 262144 != 0 && !self.exec_budget_seen => {
-                let value = after(text, 13).to_bytes();
-                let Some(value) = super::budget::parse_limit(value).filter(|&n| n <= 268435456)
-                else {
-                    say(c"invalid --exec-bytes limit\n", err);
-                    return -1;
-                };
-                self.exec_budget = value;
-                self.exec_budget_seen = true;
-                1
-            }
-            _ => 0,
         }
     }
 
@@ -508,10 +344,6 @@ impl NativeLaunch {
         // SAFETY: the caller's promise. No arm reads `text` after it has
         // written through `arg`.
         let text: &'static CStr = unsafe { CStr::from_ptr(arg) };
-        let handled = witchy_apply_budget_flag(flag, text, required, &mut self.budget, err);
-        if handled != 0 {
-            return handled;
-        }
         let handled =
             witchy_apply_path_flag(flag, text, arg, required, grants, &mut self.paths, err);
         if handled != 0 {
@@ -537,7 +369,7 @@ impl NativeLaunch {
                 };
                 // SAFETY: the names start after the colon, within the option,
                 // which lasts for the life of the process.
-                if !unsafe { super::exec_guest::bind_programs(value.wrapping_add(colon + 1)) } {
+                if !unsafe { super::exec_handles::bind_programs(value.wrapping_add(colon + 1)) } {
                     say(c"invalid --exec=DIR:name,name grant\n", err);
                     return -1;
                 }
@@ -550,7 +382,6 @@ impl NativeLaunch {
                 *grants |= 262144;
                 return 1;
             }
-            47 | 48 => return self.apply_exec_limit(flag, text, required, err),
             9 => return 1, // Path resolution already rejects links.
             #[cfg(witchy_native_aws_lc)]
             10 | 11 if required & 65536 != 0 => {
@@ -611,7 +442,7 @@ impl NativeLaunch {
                 // SAFETY: the option is `--net=` and its value, so the value
                 // is a writable string six bytes in that lasts for the life
                 // of the process, and `text` is not read again.
-                unsafe { super::broker_socket::witchy_bind_endpoints(arg.add(6)) },
+                unsafe { super::net_access::witchy_bind_endpoints(arg.add(6)) },
                 c"invalid native --net endpoint list\n",
             ),
             43 if required & LISTENER != 0 && self.listener.is_null() => {
@@ -631,14 +462,13 @@ impl NativeLaunch {
 
     fn run(mut self, required: u64, mut grants: u64, out: Stream, err: Stream) -> c_int {
         use super::directory::witchy_directory_grants;
-        use super::file_snapshot::{Source, witchy_bind_path_grants};
+        use super::file_grant::{Source, witchy_bind_path_grants};
         use super::input_stream::witchy_launch_input;
         #[cfg(witchy_native_aws_lc)]
         use super::launch_env::witchy_validate_secret_grants;
         unsafe extern "C" {
             safe fn witchy_exec_granted();
-            safe fn witchy_exec_sweep(pid: c_int);
-            safe fn witchy_broker_output(parent: c_int, exclusive: bool);
+            safe fn witchy_io_output(parent: c_int, exclusive: bool);
             safe fn close(fd: c_int) -> c_int;
         }
         let paths = &mut self.paths;
@@ -661,29 +491,17 @@ impl NativeLaunch {
             return 2;
         }
         grants &= required;
-        if let Some(bytes) = self.heap_bytes {
-            super::heap::set_limit(bytes);
-        }
-        if let Some(bytes) = self.write_file_bytes {
-            super::broker_directory::set_root_output_limit(bytes);
-        }
-        if let Some(bytes) = self.directory_write_file_bytes {
-            super::broker_directory::set_directory_output_limit(bytes);
-        }
         let source = match self.locked_link {
             Some((directory, name)) => Source::LockedLink { directory, name },
             None => Source::File { path: paths.file, fd: self.file_fd },
         };
         if !witchy_bind_path_grants(
-            required, grants, source,
-            self.file_bytes.unwrap_or(super::file_snapshot::DEFAULT_BYTES), err,
+            required, grants, source, err,
         )
             || !witchy_launch_input(
                 paths.input,
                 self.input_fd,
                 paths.input_id_set.then_some(&paths.input_identity),
-                self.budget.input,
-                self.budget.seen & 4 != 0,
                 err,
             )
         {
@@ -698,11 +516,6 @@ impl NativeLaunch {
         }
         #[cfg(all(target_os = "linux", witchy_native_aws_lc))]
         super::configure_linux_crypto();
-        #[cfg(feature = "sqlite")]
-        if let Some(sqlite) = self.sqlite.take() {
-            return super::sqlite_launch::run(sqlite, self.sqlite_publication.take(), grants,
-                self.budget.deadline, self.budget.input, out, err);
-        }
         let writable_fd = if self.write_dir_fd >= 0 {
             self.write_dir_fd
         } else if self.manifest && self.dir_fd >= 0 && paths.write_only {
@@ -714,15 +527,12 @@ impl NativeLaunch {
         };
         // SAFETY: the writable directory is null or a path that lasts for
         // the life of the process, as every pointer of a launch is.
-        if !unsafe { super::broker_directory::prepare_secret_protection(paths.write_dir, writable_fd) }
+        if !unsafe { super::dir_access::prepare_secret_protection(paths.write_dir, writable_fd) }
         {
             say(c"native secrets: the writable directory grant holds a secret's object, or could not be walked completely; refused\n", err);
             return 2;
         }
         if grants & 262144 != 0 {
-            if let Some(ms) = self.exec_deadline_ms {
-                super::exec_deadline::configure(ms);
-            }
             let fd = if self.exec_fd >= 0 {
                 self.exec_fd
             } else {
@@ -752,18 +562,13 @@ impl NativeLaunch {
                 );
                 return 2;
             }
-            super::exec_guest::configure_budget(self.exec_budget);
-            if let Some(bytes) = self.exec_request_bytes {
-                super::exec_pending::configure_request_limit(bytes);
-            }
             witchy_exec_granted();
-            let (programs, count) = super::exec_guest::program_names();
+            let (programs, count) = super::exec_handles::program_names();
             // SAFETY: program_names returns the table of live launch names.
-            if !unsafe { super::exec_programs::setup_from_table(fd, programs, count, self.exec_budget) } {
+            if !unsafe { super::exec_programs::setup_from_table(fd, programs, count) } {
                 close(fd);
                 return 2;
             }
-            witchy_exec_sweep(0);
         }
         if grants & super::stderr_grant::GRANT != 0 {
             if !admit_stderr() {
@@ -773,7 +578,7 @@ impl NativeLaunch {
             super::sys::enable_stderr();
         }
         if self.output_fd >= 0 {
-            witchy_broker_output(self.output_fd, self.output_exclusive);
+            witchy_io_output(self.output_fd, self.output_exclusive);
         }
         // SAFETY: every path is null or lasts for the life of the process,
         // and the identity is null or this launch's own.
@@ -782,7 +587,7 @@ impl NativeLaunch {
                 grants,
                 self.ready_stdout,
                 self.listener,
-                self.budget.deadline,
+                0,
                 paths.read_dir,
                 paths.write_dir,
                 self.dir_fd,
@@ -797,7 +602,7 @@ impl NativeLaunch {
                 } else {
                     core::ptr::null()
                 },
-                self.budget.entries,
+                u64::MAX,
                 paths.data_only,
                 out,
                 err,
@@ -853,11 +658,7 @@ fn manifest_grant(record: &super::launch_plan::Record) -> Option<u64> {
         },
         b"store" => 65536,
         b"exec" => 262144,
-        b"local-service" => super::broker_socket::local_service::GRANT,
-        #[cfg(feature = "sqlite")]
-        b"sqlite" => super::sqlite_grant::GRANT,
-        #[cfg(not(feature = "sqlite"))]
-        b"sqlite" | b"sqlite-publish" => return None,
+        b"local-service" => super::net_access::local_service::GRANT,
         b"dir" | b"locked-dir" | b"locked-public-dir" => match record.field(1).map(CStr::to_bytes) {
             Some(b"read") => 1024,
             Some(b"write") => 4096,
@@ -957,7 +758,7 @@ fn read_manifest(
             return fail();
         };
         const UNIQUE: u64 = 1024 | 4096 | 8192 | 256 | 2048 | 8 | 64 | 512 | 262144
-            | super::broker_socket::local_service::GRANT | super::stderr_grant::GRANT;
+            | super::net_access::local_service::GRANT | super::stderr_grant::GRANT;
         if grant & planned & UNIQUE != 0 {
             return fail();
         }
@@ -984,10 +785,6 @@ fn read_manifest(
     let mut alias_lock = false;
     let mut link_name = None;
     let mut owner_file = None;
-    #[cfg(feature = "sqlite")]
-    let mut sqlite = None;
-    #[cfg(feature = "sqlite")]
-    let mut sqlite_publication = None;
     // The records whose third field names an identity or object already seen.
     let mut objects = [0usize; 64];
     let mut object_count = 0;
@@ -1002,16 +799,6 @@ fn read_manifest(
         let grant = manifest_grant(&record).unwrap_or(0);
         grants |= grant;
         match tag {
-            #[cfg(feature = "sqlite")]
-            b"sqlite" => {
-                if sqlite.replace(record).is_some() {
-                    return fail();
-                }
-            }
-            #[cfg(feature = "sqlite")]
-            b"sqlite-publish" => {
-                if sqlite_publication.replace(record).is_some() { return fail(); }
-            }
             b"env" => {
                 if !record.field(1).is_some_and(witchy_bind_env) {
                     return fail();
@@ -1023,7 +810,7 @@ fn read_manifest(
                     if !bytes.iter().all(u8::is_ascii_digit) {
                         return None;
                     }
-                    super::budget::parse_limit(bytes)
+                    super::plan_number::parse_limit(bytes)
                         .filter(|&n| n <= max)
                         .map(|n| n as u32)
                 };
@@ -1069,7 +856,7 @@ fn read_manifest(
             b"net" => {
                 // SAFETY: the field is null or text in the plan's copy, which
                 // lasts for the life of the process.
-                if !unsafe { super::broker_socket::append_launch_endpoint(record.raw(1)) } {
+                if !unsafe { super::net_access::append_launch_endpoint(record.raw(1)) } {
                     return fail();
                 }
             }
@@ -1077,13 +864,13 @@ fn read_manifest(
                 let Some(flag) = record.field(1).and_then(|name| launch.flag(name.to_bytes()))
                     .filter(|flag| flag.kind_endpoint)
                 else { return fail(); };
-                let Some(endpoint) = flag.value().filter(|text| super::broker_endpoint::valid_endpoint(text))
+                let Some(endpoint) = flag.value().filter(|text| super::endpoint_resolve::valid_endpoint(text))
                 else {
                     say(c"launch refused: endpoint must be one HOST:PORT with a nonzero port\n", err);
                     return Err(2);
                 };
                 // SAFETY: this required flag borrows the process's argument list.
-                if !unsafe { super::broker_socket::append_launch_endpoint(endpoint.as_ptr()) } {
+                if !unsafe { super::net_access::append_launch_endpoint(endpoint.as_ptr()) } {
                     return fail();
                 }
             }
@@ -1091,7 +878,7 @@ fn read_manifest(
                 let Some(flag) = record.field(1).and_then(|name| launch.flag(name.to_bytes()))
                     .filter(|flag| flag.kind_endpoint)
                 else { return fail(); };
-                let Some(address) = flag.value().filter(|text| super::broker_endpoint::valid_loopback_listener(text))
+                let Some(address) = flag.value().filter(|text| super::endpoint_resolve::valid_loopback_listener(text))
                 else {
                     say(c"launch refused: a listener argument requires 127.0.0.1:PORT or [::1]:PORT\n", err);
                     return Err(2);
@@ -1109,8 +896,8 @@ fn read_manifest(
                     return fail();
                 };
                 let Some(descriptor) = descriptor_number(descriptor.to_bytes()) else { return fail() };
-                let Some(reply) = super::budget::parse_limit(reply.to_bytes()).and_then(|n| usize::try_from(n).ok()) else { return fail() };
-                if kind != c"fd" || !super::broker_socket::local_service::bind(witchy_launch_take(launch, descriptor), reply) {
+                let Some(reply) = super::plan_number::parse_limit(reply.to_bytes()).and_then(|n| usize::try_from(n).ok()) else { return fail() };
+                if kind != c"fd" || !super::net_access::local_service::bind(witchy_launch_take(launch, descriptor), reply) {
                     return fail();
                 }
             }
@@ -1127,7 +914,7 @@ fn read_manifest(
                     let public = tag == b"locked-public-dir";
                     use super::launch_lock::MAX_WAIT_MS;
                     let Some(wait) = record.field(7)
-                        .and_then(|text| super::budget::parse_limit(text.to_bytes()))
+                        .and_then(|text| super::plan_number::parse_limit(text.to_bytes()))
                         .filter(|&wait| wait <= MAX_WAIT_MS)
                     else { return fail(); };
                     if state_lock.replace((fd, wait, public, grant & (4096 | 8192) != 0)).is_some() {
@@ -1176,7 +963,7 @@ fn read_manifest(
                 }
                 last_opened = fd;
                 if lock != c"-" {
-                    let Some(wait) = super::budget::parse_limit(lock.to_bytes()).filter(|&ms|
+                    let Some(wait) = super::plan_number::parse_limit(lock.to_bytes()).filter(|&ms|
                         ms <= super::launch_lock::MAX_WAIT_MS)
                     else { return fail(); };
                     if state_lock.replace((fd, wait, true, false)).is_some() {
@@ -1187,7 +974,7 @@ fn read_manifest(
             }
             b"locked-owner-file" => {
                 let Some(name) = record.field(1).filter(|name|
-                    super::broker_transport::file_limits::locked_link_name(name.to_bytes()))
+                    super::io_calls::file_limits::locked_link_name(name.to_bytes()))
                 else { return fail(); };
                 if owner_file.replace(name).is_some() {
                     return fail();
@@ -1195,7 +982,7 @@ fn read_manifest(
             }
             b"locked-link" => {
                 let Some(name) = record.field(1).filter(|name|
-                    super::broker_transport::file_limits::locked_link_name(name.to_bytes()))
+                    super::io_calls::file_limits::locked_link_name(name.to_bytes()))
                 else { return fail() };
                 link_name = Some(name);
             }
@@ -1229,7 +1016,7 @@ fn read_manifest(
             }
             b"write-file" | b"write-file-sync" => {
                 if tag == b"write-file-sync" {
-                    super::broker_directory::require_root_output_sync();
+                    super::dir_access::require_root_output_sync();
                 }
                 let Some(mode) = record.field(1).map(CStr::to_bytes) else {
                     return fail();
@@ -1242,7 +1029,7 @@ fn read_manifest(
                     return fail();
                 };
                 if link && (kind.to_bytes() != b"cwd"
-                    || !super::broker_transport::file_limits::locked_link_name(value.to_bytes()))
+                    || !super::io_calls::file_limits::locked_link_name(value.to_bytes()))
                 {
                     return fail();
                 }
@@ -1263,7 +1050,7 @@ fn read_manifest(
                         close(fd);
                         return fail();
                     }
-                    super::broker_directory::set_root_output_link();
+                    super::dir_access::set_root_output_link();
                 }
                 OUTPUT_NAME.clear();
                 for byte in name {
@@ -1292,126 +1079,10 @@ fn read_manifest(
                 };
                 // SAFETY: the field is null or writable text in the plan's
                 // copy, which lasts for the life of the process.
-                if fd < 0 || !unsafe { super::exec_guest::bind_programs(record.raw(3)) } {
+                if fd < 0 || !unsafe { super::exec_handles::bind_programs(record.raw(3)) } {
                     return fail();
                 }
                 mac.exec_fd = fd;
-            }
-            b"limit" | b"limit-arg" => {
-                const KNOWN: [&[u8]; 8] = [
-                    b"deadline-ms",
-                    b"output-bytes",
-                    b"input-bytes",
-                    b"fs-bytes",
-                    b"fs-entries",
-                    b"net-bytes",
-                    b"exec-bytes",
-                    b"exec-processes",
-                ];
-                let (Some(name), Some(source)) = (record.field(1), record.field(2)) else {
-                    return fail();
-                };
-                let name = name.to_bytes();
-                let flag;
-                let value = if tag == b"limit-arg" {
-                    if !matches!(name, b"output-bytes" | b"fs-bytes") {
-                        return fail();
-                    }
-                    let Some(bound) = record.field(3)
-                        .and_then(|text| super::budget::parse_limit(text.to_bytes()))
-                        .filter(|&bound| bound <= 1 << 40)
-                    else { return fail(); };
-                    let Some(byte_limit) = launch.flag(source.to_bytes()).filter(|flag| flag.kind_byte_limit)
-                    else { return fail(); };
-                    flag = byte_limit;
-                    let Some(value) = flag.value() else { return fail(); };
-                    if !super::budget::parse_limit(value.to_bytes()).is_some_and(|value| value <= bound) {
-                        say(c"launch refused: byte limit exceeds the manifest maximum\n", err);
-                        return Err(2);
-                    }
-                    value.to_bytes()
-                } else {
-                    source.to_bytes()
-                };
-                if name == b"heap-bytes" {
-                    let Some(bytes) = super::budget::parse_limit(value)
-                        .and_then(|bytes| usize::try_from(bytes).ok())
-                        .filter(|&bytes| bytes <= super::heap::MAX_HEAP_BYTES)
-                    else { return fail(); };
-                    if required & 2 == 0 || mac.heap_bytes.replace(bytes).is_some() {
-                        return fail();
-                    }
-                    continue;
-                }
-                if name == b"file-bytes" {
-                    let Some(bytes) = super::budget::parse_limit(value)
-                        .filter(|&bytes| (1..=super::file_snapshot::MAX_BYTES).contains(&bytes))
-                    else { return fail(); };
-                    if required & 256 == 0 || mac.file_bytes.replace(bytes).is_some() {
-                        return fail();
-                    }
-                    continue;
-                }
-                if matches!(name, b"write-file-bytes" | b"directory-write-file-bytes") {
-                    use super::broker_transport::file_limits::{MAX_DIRECTORY_WRITE_BYTES, MAX_ROOT_WRITE_BYTES};
-                    let (mask, staged, max_bytes) = if name == b"write-file-bytes" {
-                        (2048, &mut mac.write_file_bytes, MAX_ROOT_WRITE_BYTES)
-                    } else {
-                        (4096 | 8192, &mut mac.directory_write_file_bytes, MAX_DIRECTORY_WRITE_BYTES)
-                    };
-                    let Some(bytes) = super::budget::parse_limit(value)
-                        .filter(|&bytes| (1..=max_bytes).contains(&bytes))
-                    else { return fail(); };
-                    if required & mask == 0 || staged.replace(bytes as usize).is_some() {
-                        return fail();
-                    }
-                    continue;
-                }
-                if name == b"exec-request-bytes" {
-                    let Some(bytes) = super::budget::parse_limit(value)
-                        .filter(|&bytes| bytes <= super::exec_pending::MAX_BYTES as u64)
-                    else { return fail(); };
-                    if required & 262144 == 0 || mac.exec_request_bytes.replace(bytes as usize).is_some() {
-                        return fail();
-                    }
-                    continue;
-                }
-                if name == b"exec-deadline-ms" {
-                    let Some(ms) = super::budget::parse_limit(value)
-                        .and_then(|ms| u32::try_from(ms).ok())
-                        .filter(|&ms| (1..=super::exec_deadline::MAX_MS).contains(&ms))
-                    else { return fail(); };
-                    if required & 262144 == 0 || mac.exec_deadline_ms.replace(ms).is_some() {
-                        return fail();
-                    }
-                    continue;
-                }
-                if !KNOWN.contains(&name)
-                    || value.is_empty()
-                    || value.len() > 15
-                    || !value.iter().all(u8::is_ascii_digit)
-                {
-                    return fail();
-                }
-                let mut argument = [0u8; 128];
-                let length = 2 + name.len() + 1 + value.len();
-                if length >= argument.len() {
-                    return fail();
-                }
-                argument[..2].copy_from_slice(b"--");
-                argument[2..2 + name.len()].copy_from_slice(name);
-                argument[2 + name.len()] = b'=';
-                argument[3 + name.len()..length].copy_from_slice(value);
-                let flag = super::launch_option::classify(&argument[..length]);
-                // The option is shorter than its zeroed buffer, so a NUL ends it.
-                let Ok(option) = CStr::from_bytes_until_nul(&argument) else {
-                    return fail();
-                };
-                // The buffer lasts only for this record, which is enough for a
-                // limit: no limit keeps its text.
-                if flag == 0 || mac.apply_limit(flag, option, required, err) != 1 {
-                    return fail();
-                }
             }
             b"identity" | b"object" => {
                 let (Some(source), Some(name)) = (record.field(1), record.field(2)) else {
@@ -1531,7 +1202,7 @@ fn read_manifest(
                             } else if kind == b"fd" {
                                 record
                                     .field(4)
-                                    .and_then(|text| super::budget::parse_limit(text.to_bytes()))
+                                    .and_then(|text| super::plan_number::parse_limit(text.to_bytes()))
                                     .and_then(|n| c_int::try_from(n).ok())
                                     .unwrap_or(-1)
                             } else {
@@ -1565,42 +1236,6 @@ fn read_manifest(
             _ => {}
         }
     }
-    #[cfg(feature = "sqlite")]
-    if let Some(record) = sqlite {
-        const GENERAL: u64 = OUTPUT | INPUT | 2 | 16 | 32 | 64 | 128 | 16384;
-        let mut records = launch.records().iter().filter(|r| r.field(0) == Some(c"secret"));
-        let secret = records.next();
-        let has_secret = secret.is_some();
-        let provision = record.field(6) != Some(c"-");
-        if planned & !(super::sqlite_grant::GRANT | GENERAL | 32768) != 0
-            || records.next().is_some()
-            || secret.is_some_and(|r| {
-                provision || r.field(2) != Some(c"seal") || !matches!(r.field(3).map(CStr::to_bytes), Some(b"fd" | b"arg"))
-            })
-            || planned & INPUT != 0 && (provision || mac.input_fd >= 0
-                || mac.budget.input > (16 << 20) || mac.budget.deadline == 0)
-        {
-            return fail();
-        }
-        mac.sqlite = super::sqlite_launch::bind(launch, &record);
-        if mac.sqlite.is_none() {
-            say(c"launch refused: SQLite needs an existing database in a private, owner-controlled directory\n", err);
-            return Err(2);
-        }
-        if let Some(publication) = sqlite_publication {
-            if [4, 5, 6].into_iter().any(|index| record.field(index) != Some(c"-"))
-                || has_secret || mac.budget.deadline == 0 {
-                return fail();
-            }
-            mac.sqlite_publication = super::sqlite_launch::bind_publication(launch, &publication);
-            if mac.sqlite_publication.is_none() {
-                say(c"launch refused: SQLite publication needs a private receipt and a valid output path\n", err);
-                return Err(2);
-            }
-        }
-    } else if sqlite_publication.is_some() {
-        return fail();
-    }
     let aliases = super::read_aliases::descriptors();
     for (index, fd) in aliases.into_iter().enumerate().filter(|&(_, fd)| fd >= 0) {
         if mac.dir_fd < 0 || [mac.dir_fd, mac.write_dir_fd].into_iter().chain(aliases[..index].iter().copied())
@@ -1627,17 +1262,17 @@ fn read_manifest(
             say(message, err);
             return Err(2);
         }
-        if owner_file.is_some_and(|name| !super::broker_directory::owner_controlled_entry(fd, name)) {
+        if owner_file.is_some_and(|name| !super::dir_access::owner_controlled_entry(fd, name)) {
             say(c"launch refused: the locked state file must be regular and writable only by its owner\n", err);
             return Err(2);
         }
         if alias_lock || public && writable {
-            if (!alias_lock && !mac.paths.data_only) || !super::broker_directory::check_publication_tree(fd) {
+            if (!alias_lock && !mac.paths.data_only) || !super::dir_access::check_publication_tree(fd) {
                 say(c"launch refused: the public repository contains an unsafe object\n", err);
                 return Err(2);
             }
             if writable {
-                super::broker_directory::enable_public_directory_output();
+                super::dir_access::enable_public_directory_output();
             }
         }
         mac.locked_link = link_name.map(|name| (fd, name));

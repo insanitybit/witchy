@@ -7,10 +7,6 @@ mod hardware_trap;
 
 use core::{ffi::c_void, ptr};
 
-#[path = "heap_limit.rs"]
-mod limit;
-pub(super) use limit::MAX_HEAP_BYTES;
-
 #[path = "heap_checked.rs"]
 pub(crate) mod checked;
 
@@ -43,16 +39,6 @@ fn pointer_arrays_transfer_ranges_and_release() {
         assert_eq!(empty.addr(), 8);
         assert_eq!(range(empty, 0, 0, READ), empty);
         release(empty, 0, 8);
-
-        set_limit(8);
-        let full = allocate_bytes(2, 8, 1);
-        assert!(!full.is_null());
-        assert!(allocate_bytes(2, 1, 1).is_null());
-        witchy_release_bytes(full, 8);
-        let reused = allocate_bytes(2, 8, 1);
-        assert!(!reused.is_null());
-        witchy_release_bytes(reused, 8);
-        set_limit(MAX_HEAP_BYTES);
     }
 }
 
@@ -65,35 +51,29 @@ const INIT: u8 = 0;
 const TAKE: u8 = 1;
 const READ: u8 = 2;
 
-struct Heap {
-    bytes: usize,
-    limit: usize,
-    granted: bool,
-}
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-static mut HEAP: Heap = Heap { bytes: 0, limit: MAX_HEAP_BYTES, granted: false };
-
-/// Set the manifest's per-guest budget before any guest code can allocate.
-pub(super) fn set_limit(limit: usize) {
-    unsafe { HEAP.limit = limit };
-}
+/// The bytes of live allocations, and whether `main` was given an allocator.
+/// Atomic: any of the program's threads may allocate.
+static BYTES: AtomicUsize = AtomicUsize::new(0);
+static GRANTED: AtomicBool = AtomicBool::new(false);
 
 /// How many times the program asked for an allocation (granted or not). A run with
 /// `WITCHY_COUNT_ALLOCATIONS` set in its environment says the number on standard output when
 /// the program returns: the measure behind "a parse allocates a fixed number of times".
-static mut ALLOCATIONS: u64 = 0;
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn report_allocations() {
     unsafe extern "C" {
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
     }
     if !unsafe { getenv(c"WITCHY_COUNT_ALLOCATIONS".as_ptr()) }.is_null() {
-        say(*b"allocations: 00000000000000000000\n", unsafe { ALLOCATIONS });
+        say(*b"allocations: 00000000000000000000\n", ALLOCATIONS.load(Relaxed));
     }
     // `WITCHY_REPORT_LIVE`: the bytes of every allocation not released when the program
     // returns. A program that released each owner once says 0 (scripts/native-vec-fuzz.py).
     if !unsafe { getenv(c"WITCHY_REPORT_LIVE".as_ptr()) }.is_null() {
-        say(*b"live bytes:  00000000000000000000\n", unsafe { (*(&raw const HEAP)).bytes } as u64);
+        say(*b"live bytes:  00000000000000000000\n", BYTES.load(Relaxed) as u64);
     }
 }
 
@@ -130,22 +110,22 @@ fn trap() -> ! {
 
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn witchy_allow_allocator() {
-    unsafe { HEAP.granted = true };
+    GRANTED.store(true, Relaxed);
 }
 
 /// Issue a checked position identity. Zero is reserved for exhaustion.
 #[unsafe(no_mangle)]
 extern "C" fn witchy_fresh_position(grant: u64) -> u64 {
-    use core::sync::atomic::{AtomicU64, Ordering};
     static LAST_POSITION: AtomicU64 = AtomicU64::new(0);
-    if grant != 2 || unsafe { !HEAP.granted } {
+    if grant != 2 || !GRANTED.load(Relaxed) {
         trap();
     }
-    LAST_POSITION.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| last.checked_add(1))
+    LAST_POSITION.try_update(Relaxed, Relaxed, |last| last.checked_add(1))
         .map_or(0, |last| last + 1)
 }
 
-/// Allocate uninitialized storage with the guest's allocator capability and byte budget.
+/// Allocate uninitialized storage with the guest's allocator capability, from the system
+/// allocator.
 /// The caller supplies the target layout. All current guest alignments fit malloc's alignment.
 #[unsafe(no_mangle)]
 extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
@@ -153,20 +133,16 @@ extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *
 }
 
 fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
-    let heap = unsafe { &mut *(&raw mut HEAP) };
-    if !heap.granted || grant != 2 || !align.is_power_of_two() || align > 8 {
+    if !GRANTED.load(Relaxed) || grant != 2 || !align.is_power_of_two() || align > 8 {
         trap();
     }
     if bytes == 0 {
         return ptr::without_provenance_mut(align);
     }
-    unsafe { ALLOCATIONS += 1 };
-    if bytes > heap.limit - heap.bytes {
-        return ptr::null_mut();
-    }
+    ALLOCATIONS.fetch_add(1, Relaxed);
     let data = unsafe { malloc(bytes) }.cast::<u8>();
     if !data.is_null() {
-        heap.bytes += bytes;
+        BYTES.fetch_add(bytes, Relaxed);
     }
     data
 }
@@ -182,10 +158,8 @@ extern "C" fn witchy_allocate_array(grant: u64, count: usize, stride: usize, ali
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_release_bytes(data: *mut u8, bytes: usize) {
     if bytes != 0 {
-        unsafe {
-            HEAP.bytes -= bytes;
-            free(data.cast());
-        }
+        BYTES.fetch_sub(bytes, Relaxed);
+        unsafe { free(data.cast()) };
     }
 }
 

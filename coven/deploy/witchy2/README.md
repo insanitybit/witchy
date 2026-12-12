@@ -108,7 +108,8 @@ read-only mirror's served tree.
 
 Build the release archive on a trusted Linux build machine of the operator's
 architecture. Use the pinned Lean SDK and a native compiler with the AWS-LC
-provider and SQLite runtime configured.
+provider configured. The workers link SQLite themselves, from the `@sqlite3`
+package.
 
 ```sh
 WITCHYC=/path/to/witchyc deploy/witchy2/build-runtime.sh release ./release-workers

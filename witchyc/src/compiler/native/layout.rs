@@ -188,7 +188,8 @@ impl Layout<'_> {
                 if super::host_grant(host).is_some()
                     || (super::BROKERED && matches!(host, crate::compiler::host::Host::Socket | crate::compiler::host::Host::Group | crate::compiler::host::Host::Run))
                     || host == crate::compiler::host::Host::P384Key
-                    || host == crate::compiler::host::Host::Task => 1,
+                    || host == crate::compiler::host::Host::Task
+                    || host == crate::compiler::host::Host::Thread => 1,
             Ty::Borrow {
                 pointee: Pointee::Slice(_),
                 ..

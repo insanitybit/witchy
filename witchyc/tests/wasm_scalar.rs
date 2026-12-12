@@ -1,4 +1,4 @@
-//! Focused static checker coverage. These tests never invoke Lean or a runtime.
+//! Focused static checker coverage. These tests never invoke a runtime, and need no Lean.
 use witchy_two::wasm::compile;
 
 // The CLI checks nested programs on a compiler worker, with a stack
@@ -14,6 +14,14 @@ fn with_compiler_stack(test: impl FnOnce() + Send + 'static) {
 
 fn rejects(source: &str) {
     assert!(compile(source).is_err(), "unexpected acceptance:\n{source}");
+}
+// Proof-bearing code fails closed when no trusted Lean installation is configured. With one
+// (WITCHY_WASM_LEAN_ROOT, as a Linux run without the proof helper sets), a true contract is
+// proved and accepted; the proof tests cover that path, so here there is nothing to check.
+fn rejects_without_lean(source: &str) {
+    if std::env::var_os("WITCHY_WASM_LEAN_ROOT").is_none() {
+        rejects(source);
+    }
 }
 fn main_with(body: &str) -> String {
     format!("fn main(console: Console<Write>):\n{body}")
@@ -48,7 +56,7 @@ fn proof_bearing_syntax_fails_closed() {
             witchy_two::parser::parse(source).is_ok(),
             "proof control must reach the checker"
         );
-        rejects(source);
+        rejects_without_lean(source);
     }
 }
 #[test]
@@ -1258,9 +1266,9 @@ fn semantic_cutover_preserves_recursion_owner_flow_and_refused_generic_contracts
     }
     for source in [
         "fn id<T>(p: T) -> T:\n    return p + p\nfn main():\n    return\n",
-        "fn bad(p: U64) -> U64:\n    ensures result == p\n    return p\nfn main():\n    return\n",
         "type Bad:\n    length: U64\n    invariant Valid(length)\nfn main():\n    return\n",
     ] {rejects(source);}
+    rejects_without_lean("fn bad(p: U64) -> U64:\n    ensures result == p\n    return p\nfn main():\n    return\n");
 }
 
 #[test]

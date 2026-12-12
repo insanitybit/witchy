@@ -45,7 +45,7 @@ coven release review-url --staging-dir "$COVEN_RELEASE_STAGING" "$digest"
 ```
 
 Open the returned URL at the configured origin. The review commit guest
-reads and validates the installed policy with a policy-only SQLite grant
+reads and validates the installed policy with a policy-only SQLite query
 when the listener starts and when a browser requests a challenge. The
 independently pinned challenge guest binds that challenge to the installed
 policy under the SQLite write lock. Both browser challenge operations

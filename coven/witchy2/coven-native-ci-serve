@@ -92,7 +92,7 @@ printf '%s\n' "$authority" > "$work/identity/authority"
 # The first three bytes hold the size of the schema check's JSON header.
 if ! printf '\000\000\027%s' '{"mode":"check-schema"}' | \
     "$relay" open --private-input 7 32 32 "$nonce" -- \
-    "$bin/ci-check-schema" --database "$database" --nonce-key-fd 7 > "$work/schema"; then
+    "$bin/ci-check-schema" --store "$staging" --nonce-key-fd 7 > "$work/schema"; then
     refuse 'CI staging schema unavailable. Run coven release init'
 fi
 [ "$(/bin/cat -- "$work/schema")" = "$(printf 'committed\nready')" ] ||

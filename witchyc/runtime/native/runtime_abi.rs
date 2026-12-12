@@ -1,20 +1,14 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-// This variant and its scoped SQLite engine share one Rust panic runtime.
-#[cfg(feature = "sqlite")]
-extern crate std;
-#[cfg(feature = "sqlite")]
-extern crate witchy_sqlite_scope;
-
-mod broker_directory;
+mod dir_access;
 mod read_aliases;
-mod broker_endpoint;
-mod broker_loop;
-mod broker_path;
-mod broker_socket;
-mod broker_transport;
-mod budget;
+mod endpoint_resolve;
+mod io_state;
+mod grant_path;
+mod net_access;
+mod io_calls;
+mod plan_number;
 mod clock_random;
 mod console;
 mod stderr_grant;
@@ -42,43 +36,28 @@ mod p384_slots;
 #[cfg(witchy_native_aws_lc)]
 mod tls_record;
 mod directory;
-mod entry_budget;
 mod errno;
 mod global;
 mod sys;
 mod env_names;
 mod exec_arguments;
-mod exec_broker;
+mod exec_spawn;
 mod exec_capture;
 mod exec_deadline;
 #[path = "../../src/compiler/exec_env_policy.rs"]
 mod exec_env_policy;
 mod exec_environment;
 mod exec_grant;
-mod exec_guest;
-#[cfg(target_os = "linux")]
-mod exec_linux_children;
-#[cfg(target_os = "linux")]
-mod exec_linux_limits;
-#[cfg(target_os = "linux")]
-mod exec_linux_runner;
-#[cfg(target_os = "linux")]
-mod exec_linux_security;
-#[cfg(target_os = "linux")]
-mod exec_linux_transport;
+mod exec_handles;
 mod exec_pending;
 mod exec_programs;
-#[cfg(target_os = "macos")]
-mod exec_supervision;
-mod exec_temp;
 mod file_identity;
 mod file_reader;
-mod file_snapshot;
+mod file_grant;
 mod file_writer;
 mod grant_policy;
 mod heap;
 mod input_stream;
-mod io_budget;
 mod launch_args;
 mod launch_env;
 mod launch_flags;
@@ -87,7 +66,6 @@ mod launch_option;
 mod launch_plan;
 mod launch_plan_validate;
 mod launch_walk;
-mod limit_labels;
 mod net_guest;
 #[cfg(target_os = "linux")]
 mod linux_sandbox;
@@ -105,19 +83,9 @@ mod signer_binding;
 #[cfg(witchy_native_aws_lc)]
 mod signer_crypto;
 mod socket_primitives;
-#[cfg(feature = "sqlite")]
-pub mod sqlite_broker;
-#[cfg(feature = "sqlite")]
-mod sqlite_grant;
-#[cfg(feature = "sqlite")]
-mod sqlite_guest;
-#[cfg(feature = "sqlite")]
-mod sqlite_launch;
-#[cfg(feature = "sqlite")]
-mod sqlite_sandbox;
 mod tasks;
+mod threads;
 
-#[cfg(not(feature = "sqlite"))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     unsafe extern "C" {
@@ -129,7 +97,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 
 // The diagnostic static archive includes core's unwind metadata, but guest
 // execution is compiled with panic=abort and never unwinds across this ABI.
-#[cfg(all(not(feature = "sqlite"), any(witchy_native_ub_checks, target_os = "linux")))]
+#[cfg(any(witchy_native_ub_checks, target_os = "linux"))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_eh_personality() -> ! {
     unsafe extern "C" {
@@ -139,6 +107,17 @@ unsafe extern "C" fn rust_eh_personality() -> ! {
 }
 
 mod timers;
+
+/// Whether the program links a package's C code (docs/c-bindings.md), which the Linux
+/// sandbox allows the system calls of a C library such as SQLite.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn foreign_code() -> bool {
+    unsafe extern "C" {
+        // Read-only data emitted with the entry.
+        safe static witchy_foreign_code: u8;
+    }
+    witchy_foreign_code != 0
+}
 
 #[cfg(witchy_native_aws_lc)]
 fn crypto_requirements() -> u8 {
@@ -165,7 +144,7 @@ fn configure_linux_crypto() {
     }
 }
 
-/// The launcher passes admitted grants, the broker channel (or -1), and its
+/// The launcher passes admitted grants, the in-process I/O channel (or -1), and its
 /// streams. Enter the guest only after confinement succeeds.
 fn witchy_run_guest(
     grants: u64,
@@ -175,7 +154,7 @@ fn witchy_run_guest(
     _stderr: sys::Stream,
 ) -> core::ffi::c_int {
     unsafe extern "C" {
-        fn witchy_install_sandbox_with_relay(
+        fn witchy_confine(
             output: bool,
             allocator: bool,
             input: bool,
@@ -183,10 +162,6 @@ fn witchy_run_guest(
         ) -> bool;
         safe fn witchy_allow_allocator();
         fn witchy_entry_status(grants: u64) -> u64;
-    }
-    if _deadline_ms != 0 && !deadline::witchy_arm_deadline(_deadline_ms) {
-        _stderr.put(c"could not install native deadline\n");
-        return 2;
     }
     let output = grants & 1 != 0;
     let allocator = grants & 2 != 0;
@@ -208,7 +183,7 @@ fn witchy_run_guest(
     }
     // SAFETY: the call takes numbers only, and checks the channel itself.
     let confined =
-        unsafe { witchy_install_sandbox_with_relay(output, allocator, grants & 8 != 0, _channel) };
+        unsafe { witchy_confine(output, allocator, grants & 8 != 0, _channel) };
     if !confined {
         return 2;
     }
@@ -267,13 +242,15 @@ unsafe fn witchy_launch_native(
     stdout: sys::Stream,
     stderr: sys::Stream,
 ) -> core::ffi::c_int {
+    // The grants whose I/O the program does itself: they hold descriptors
+    // through confinement.
     #[cfg(target_os = "macos")]
-    const BROKER_GRANTS: u64 = 4 | 512 | 1024 | 2048 | 4096 | 8192 | 262144;
+    const OPENED_GRANTS: u64 = 4 | 256 | 512 | 1024 | 2048 | 4096 | 8192 | 262144;
     #[cfg(target_os = "linux")]
-    const BROKER_GRANTS: u64 = 4 | 8 | 16 | 32 | 512 | 1024 | 2048 | 4096 | 8192 | 262144;
-    let channel = if grants & BROKER_GRANTS != 0 {
+    const OPENED_GRANTS: u64 = 4 | 8 | 16 | 32 | 256 | 512 | 1024 | 2048 | 4096 | 8192 | 262144;
+    let channel = if grants & OPENED_GRANTS != 0 {
         let channel = unsafe {
-            broker_socket::launch_broker(
+            net_access::open_launch_grants(
                 listener,
                 read_dir,
                 write_dir,
@@ -293,13 +270,11 @@ unsafe fn witchy_launch_native(
     } else {
         -1
     };
-    // The broker holds the local service from here: the program reaches it only through
-    // the broker, once for each connection it accepts.
-    if !broker_socket::local_service::start_worker() {
+    // The program reaches the local service once for each connection it accepts.
+    if !net_access::local_service::start_worker() {
         return 2;
     }
-    // The broker has bound the address: a program that accepts its own connections can be
-    // reached.
+    // The listener is bound: a program that accepts its own connections can be reached.
     if ready_stdout {
         let written = sys::write(1, b"READY\n");
         unsafe extern "C" {

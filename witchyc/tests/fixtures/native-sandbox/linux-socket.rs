@@ -6,19 +6,19 @@ mod socket_primitives;
 mod sys;
 
 #[test]
-fn broker_sets_both_socket_timeouts() {
+fn sets_both_socket_timeouts() {
     use std::{os::fd::AsRawFd, os::unix::net::UnixStream, time::Duration};
 
     let (socket, _peer) = UnixStream::pair().unwrap();
     assert_eq!(socket.read_timeout().unwrap(), None);
     assert_eq!(socket.write_timeout().unwrap(), None);
-    assert!(socket_primitives::witchy_broker_set_timeout(
+    assert!(socket_primitives::witchy_io_set_timeout(
         socket.as_raw_fd()
     ));
     let timeout = Some(Duration::from_secs(5));
     assert_eq!(socket.read_timeout().unwrap(), timeout);
     assert_eq!(socket.write_timeout().unwrap(), timeout);
-    assert!(!socket_primitives::witchy_broker_set_timeout(-1));
+    assert!(!socket_primitives::witchy_io_set_timeout(-1));
 }
 
 #[test]

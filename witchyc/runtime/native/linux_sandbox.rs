@@ -70,10 +70,10 @@ pub(super) fn witchy_close_inherited_keeping(
     }
     let mut kept = [0u32; 67];
     let mut n = 0usize;
-    for fd in [Some(2), output.then_some(1), input.then_some(0)]
-        .into_iter()
-        .flatten()
-    {
+    let _ = (output, input);
+    // The standard numbers stay open: an ungranted one is the null device
+    // (sys::reserve_standard_streams).
+    for fd in [0, 1, 2] {
         kept[n] = fd;
         n += 1;
     }
@@ -94,14 +94,11 @@ pub(super) fn witchy_close_inherited_keeping(
     close_range(from, u32::MAX) == 0
 }
 
-fn witchy_close_inherited_descriptors(output: bool, input: bool, relay: c_int) -> bool {
-    witchy_close_inherited_keeping(output, input, &[relay])
-}
 
 static SIGNING: Global<bool> = Global::new(false);
 
 /// Establish process-wide restrictions before the launcher opens grants or
-/// creates children, so the broker and Exec descendants inherit them.
+/// creates children, so Exec descendants inherit them.
 #[unsafe(no_mangle)]
 extern "C" fn witchy_linux_prepare_launcher() -> bool {
     if set_no_new_privs() != 0 || clear_dumpable() != 0 {
@@ -306,96 +303,6 @@ fn restrict_syscalls(output: bool, allocator: bool) -> bool {
     false
 }
 
-// The Linux brokered guest is confined to the granted streams and relay;
-// the relay owns filesystem and networking access in a separate process.
-fn restrict_relay_syscalls(output: bool, allocator: bool, input: bool, relay: c_int) -> bool {
-    const ALLOW: u32 = 0x7fff_0000;
-    const DENY: u32 = 0x0005_0001;
-    const KILL: u32 = 0x8000_0000;
-    let mut code = FilterBuilder::new();
-    code.add(&[
-        load(4),
-        equal(abi::AUDIT_ARCH, 1, 0),
-        result(KILL),
-        load(0),
-        equal(abi::EXIT, 0, 1),
-        result(ALLOW), // exit
-        equal(abi::EXIT_GROUP, 0, 1),
-        result(ALLOW), // exit_group
-        equal(abi::CLOCK_GETTIME, 0, 1),
-        result(ALLOW), // clock_gettime
-        equal(abi::CLOCK_NANOSLEEP, 0, 1),
-        result(ALLOW), // clock_nanosleep
-        equal(abi::NANOSLEEP, 0, 1),
-        result(ALLOW), // nanosleep
-        equal(abi::GETRANDOM, 0, 1),
-        result(ALLOW), // getrandom
-        equal(abi::RT_SIGRETURN, 0, 1),
-        result(ALLOW),   // rt_sigreturn
-        equal(abi::WRITE, 0, 11), // write: only granted streams or relay
-        load(20),
-        equal(0, 1, 0),
-        result(DENY),
-        load(16),
-        equal(1, 0, 1),
-        result(if output { ALLOW } else { DENY }),
-        equal(2, 0, 1),
-        result(if sys::stderr_enabled() { ALLOW } else { DENY }),
-        equal(relay as u32, 0, 1),
-        result(ALLOW),
-        result(DENY),
-        equal(abi::SENDTO, 0, 7), // sendto: relay only
-        load(20),
-        equal(0, 1, 0),
-        result(DENY),
-        load(16),
-        equal(relay as u32, 1, 0),
-        result(DENY),
-        result(ALLOW),
-        equal(abi::READ, 0, 9), // read: only stdin or relay
-        load(20),
-        equal(0, 1, 0),
-        result(DENY),
-        load(16),
-        equal(0, 0, 1),
-        result(if input { ALLOW } else { DENY }),
-        equal(relay as u32, 0, 1),
-        result(ALLOW),
-        result(DENY),
-        equal(abi::BRK, 0, 1),
-        result(ALLOW), // brk
-        equal(abi::MUNMAP, 0, 1),
-        result(ALLOW), // munmap
-        equal(abi::MADVISE, 0, 1),
-        result(ALLOW), // madvise
-        equal(abi::MREMAP, 0, 1),
-        result(ALLOW),     // mremap
-    ]);
-    add_crypto_futex_rule(&mut code, ALLOW, DENY);
-    code.syscall(abi::MPROTECT, &remove_memory_access(if allocator { ALLOW } else { DENY }, DENY)); // mprotect
-    code.add(&[
-        equal(abi::MMAP, 0, 13), // mmap: anonymous private read/write only
-        load(36),
-        equal(0, 1, 0),
-        result(DENY),
-        load(32),
-        equal(3, 1, 0),
-        result(DENY),
-        load(44),
-        equal(0, 1, 0),
-        result(DENY),
-        load(40),
-        equal(0x22, 1, 0),
-        result(DENY),
-        result(ALLOW),
-        result(DENY),
-    ]);
-    if code.install() {
-        return true;
-    }
-    perror(c"native sandbox seccomp installation");
-    false
-}
 
 // Each rule starts with a syscall comparison that skips its whole body on a
 // mismatch. Keeping the body with the comparison avoids hand-counted offsets.
@@ -452,30 +359,95 @@ impl FilterBuilder {
     }
 }
 
-#[derive(Clone, Copy)]
-struct BrokerFiles {
-    aliases: [c_int; 2],
-    output_link: bool,
-    public_output: bool,
+// Landlock filesystem rights.
+const WRITE_FILE: u64 = 1 << 1;
+const READ_FILE: u64 = 1 << 2;
+const READ_DIR: u64 = 1 << 3;
+const READ: u64 = READ_FILE | READ_DIR;
+const WRITE: u64 = READ | WRITE_FILE | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 13) | (1 << 14);
+const OUTPUT: u64 = WRITE_FILE | (1 << 5) | (1 << 8);
+const LINK_OUTPUT: u64 = READ | (1 << 5) | (1 << 12);
+
+
+/// A Landlock ruleset over every filesystem right and, when the kernel has
+/// them, TCP bind and connect; `paths` are the descriptors and rights it
+/// allows, and `dials` the TCP ports the program may connect to.
+fn landlock(paths: &[(c_int, u64)], dials: &[u16]) -> bool {
+    let abi = landlock_abi();
+    if abi < 3 {
+        Stream::stderr().put(c"native sandbox requires Landlock ABI 3 or newer\n");
+        return false;
+    }
+    if !dials.is_empty() && abi < 4 {
+        Stream::stderr().put(c"native sandbox requires Landlock ABI 4 for network grants\n");
+        return false;
+    }
+    #[repr(C)]
+    struct Ruleset {
+        fs: u64,
+        net: u64,
+        scoped: u64,
+    }
+    #[repr(C, packed)]
+    struct PathRule {
+        rights: u64,
+        parent: c_int,
+    }
+    #[repr(C)]
+    struct PortRule {
+        rights: u64,
+        port: u64,
+    }
+    let attr = Ruleset {
+        fs: (1 << 15) - 1,
+        net: if abi >= 4 { 3 } else { 0 },
+        scoped: if abi >= 6 { 2 } else { 0 },
+    };
+    let size = if abi >= 6 {
+        size_of::<Ruleset>()
+    } else if abi >= 4 {
+        2 * size_of::<u64>()
+    } else {
+        size_of::<u64>()
+    };
+    // SAFETY: the attribute is `size` readable bytes.
+    let rules = unsafe { syscall(abi::LANDLOCK_CREATE_RULESET as c_long, &raw const attr, size, 0u32) };
+    if rules < 0 {
+        perror(c"native sandbox Landlock ruleset");
+        return false;
+    }
+    let rules = rules as c_int;
+    let mut ok = true;
+    for &(parent, rights) in paths {
+        if ok && parent >= 0 {
+            let rule = PathRule { rights, parent };
+            // SAFETY: the rule is one readable path-beneath attribute.
+            ok = unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 1u32, &raw const rule, 0u32) == 0 };
+        }
+    }
+    for &port in dials {
+        if ok {
+            let rule = PortRule { rights: 2, port: u64::from(port) };
+            // SAFETY: the rule is one readable port attribute.
+            ok = unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 2u32, &raw const rule, 0u32) == 0 };
+        }
+    }
+    ok = ok && landlock_restrict_self(rules) == 0;
+    if !ok {
+        perror(c"native sandbox Landlock installation");
+    }
+    close(rules);
+    ok
 }
 
-static BROKER_FILES: super::global::Global<BrokerFiles> = super::global::Global::new(BrokerFiles {
-    aliases: [-1; 2],
-    output_link: false,
-    public_output: false,
-});
-
-pub(super) fn configure_broker_files(aliases: [c_int; 2], output_link: bool, public_output: bool) {
-    BROKER_FILES.set(BrokerFiles { aliases, output_link, public_output });
-}
-
-fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sqlite: bool, output_link: bool) -> bool {
+/// The system calls of a program that does its own file and network I/O.
+/// Landlock bounds which files and ports those calls reach.
+fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: bool, foreign: bool) -> bool {
     const ALLOW: u32 = 0x7fff_0000;
     const DENY: u32 = 0x0005_0001;
     const KILL: u32 = 0x8000_0000;
     let mut code = FilterBuilder::new();
     code.add(&[load(4), equal(abi::AUDIT_ARCH, 1, 0), result(KILL), load(0)]);
-    // Filesystem operations are further restricted by the Landlock ruleset.
     for number in [
         abi::READ, abi::WRITE, abi::READV, abi::WRITEV, abi::PREAD64, abi::PWRITE64, abi::LSEEK,
         abi::CLOSE, abi::OPENAT, abi::OPENAT2, abi::NEWFSTATAT, abi::FSTAT, abi::STATX,
@@ -487,38 +459,43 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
     if output_link {
         code.syscall(abi::SYMLINKAT, &[result(ALLOW)]);
     }
-    if BROKER_FILES.get().public_output && !sqlite {
+    if public_output || foreign {
         code.syscall(abi::FCHMOD, &[result(ALLOW)]);
     }
-    if sqlite {
-        // SQLite uses the effective owner, POSIX locks and journal setup. Landlock
-        // further confines filesystem access to the database directory.
+    if foreign {
+        // A package's C code, such as SQLite, uses the effective owner, POSIX locks, journal
+        // setup and its directory's path (`readlink` of /proc/self/fd). Landlock still bounds
+        // which files it reaches.
         for number in [
-            abi::FALLOCATE, abi::FACCESSAT, abi::FCHMOD, abi::FCHOWN, abi::READLINKAT,
-            abi::FUTEX, abi::GETEUID, abi::GETEGID, abi::FACCESSAT2,
+            abi::FALLOCATE, abi::FACCESSAT, abi::FCHOWN, abi::READLINKAT, abi::GETEUID,
+            abi::GETEGID, abi::FACCESSAT2,
         ] {
             code.syscall(number, &[result(ALLOW)]);
         }
     }
+    // Entropy grants nothing: the runtime names temporary files with it and
+    // the crypto provider seeds from it. The program reaches it only through
+    // `Rand`.
+    code.syscall(abi::GETRANDOM, &[result(ALLOW)]);
+    // The program may start threads (`Thread.spawn`): `clone` only with
+    // CLONE_THREAD, so no new process, and `clone3`, whose flags a filter
+    // cannot read, answers ENOSYS so libc falls back to `clone`.
+    const ENOSYS: u32 = 0x0005_0026;
+    const CLONE_THREAD: u32 = 0x10000;
+    code.syscall(abi::CLONE3, &[result(ENOSYS)]);
     code.syscall(
-        abi::PIDFD_SEND_SIGNAL,
+        abi::CLONE,
         &[
             load(16),
-            equal(signal_fd as u32, 0, 1),
-            result(if signal_fd >= 0 { ALLOW } else { DENY }),
+            Filter { code: 0x45, yes: 0, no: 1, value: CLONE_THREAD },
+            result(ALLOW),
             result(DENY),
         ],
     );
-    code.syscall(abi::WAITID, &[result(if signal_fd >= 0 { ALLOW } else { DENY })]);
-    code.syscall(
-        abi::SENDMSG,
-        &[
-            load(16),
-            equal(message_fd as u32, 0, 1),
-            result(if message_fd >= 0 { ALLOW } else { DENY }),
-            result(DENY),
-        ],
-    );
+    for number in [abi::FUTEX, abi::SET_ROBUST_LIST, abi::RSEQ, abi::SCHED_YIELD] {
+        code.syscall(number, &[result(ALLOW)]);
+    }
+    // TCP sockets only, and only when an endpoint is granted.
     code.syscall(
         abi::SOCKET,
         &[
@@ -556,12 +533,13 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
     for number in [
         abi::CONNECT, abi::ACCEPT, abi::ACCEPT4, abi::SETSOCKOPT, abi::GETSOCKOPT,
         abi::GETSOCKNAME, abi::GETPEERNAME, abi::RECVFROM, abi::SHUTDOWN, abi::PPOLL,
-        abi::PSELECT6, abi::CLOCK_GETTIME, abi::CLOCK_NANOSLEEP, abi::NANOSLEEP, abi::GETRANDOM,
+        abi::PSELECT6, abi::CLOCK_GETTIME, abi::CLOCK_NANOSLEEP, abi::NANOSLEEP,
         abi::BRK, abi::MUNMAP, abi::MREMAP, abi::MADVISE, abi::RT_SIGACTION, abi::RT_SIGPROCMASK,
         abi::RT_SIGRETURN, abi::GETPID, abi::GETTID, abi::GETUID, abi::EXIT, abi::EXIT_GROUP,
     ] {
         code.syscall(number, &[result(ALLOW)]);
     }
+    // No mapping or protection change may make memory executable.
     for number in [abi::MMAP, abi::MPROTECT] {
         code.syscall(
             number,
@@ -582,175 +560,135 @@ fn restrict_broker_syscalls(dials: bool, signal_fd: c_int, message_fd: c_int, sq
     #[cfg(target_arch = "x86_64")]
     code.syscall(abi::POLL, &[result(ALLOW)]);
     code.add(&[result(DENY)]);
-    code.install()
+    if code.install() {
+        return true;
+    }
+    perror(c"native sandbox seccomp installation");
+    false
 }
 
-/// Confine the broker to already-opened directory roots and declared TCP ports.
-/// `ports` must reference `port_count` initialized port numbers.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_confine_broker(
-    read_root: c_int,
-    write_root: c_int,
-    output_parent: c_int,
-    ports: *const u16,
-    port_count: u32,
-    signal_fd: c_int,
-    message_fd: c_int,
-) -> bool {
-    // SAFETY: this entry passes its initialized port list through unchanged.
-    unsafe { confine_broker(read_root, write_root, output_parent, ports, port_count, signal_fd, message_fd, false) }
+/// Confine a program that does its own I/O: Landlock allows only its granted
+/// roots, files and TCP ports, and seccomp the calls that I/O makes. A program
+/// that may start others installs neither, because every program it starts
+/// would inherit them; the Witchy programs among them confine themselves. Like
+/// a Rust program, it is confined by the capabilities it holds.
+fn confine_in_process(output: bool, input: bool) -> bool {
+    let [_, read_root, write_root, output_parent, staging] = super::net_access::grant_descriptors();
+    let output_link = output_parent >= 0 && super::dir_access::root_output_is_link();
+    let mut paths = [(-1, 0u64); 10 + super::read_aliases::CAPACITY];
+    paths[0] = (read_root, READ);
+    paths[1] = (write_root, WRITE);
+    paths[2] = (output_parent, if output_link { LINK_OUTPUT } else { OUTPUT });
+    paths[3] = (staging, WRITE);
+    let mut used = 4;
+    for alias in super::read_aliases::descriptors() {
+        paths[used] = (alias, READ);
+        used += 1;
+    }
+    let exec = super::exec_programs::configured();
+    let (ports, count) = super::net_access::dial_ports();
+    if !exec && !landlock(&paths[..used], &ports[..count]) {
+        return false;
+    }
+    let mut kept = [-1; 64];
+    let held = held_descriptors(&mut kept);
+    if !witchy_close_inherited_keeping(output, input, &kept[..held]) {
+        perror(c"native sandbox descriptor cleanup");
+        return false;
+    }
+    exec || restrict_in_process_syscalls(
+        count != 0,
+        output_link,
+        super::dir_access::public_directory_output(),
+        super::foreign_code(),
+    )
 }
 
-#[cfg(feature = "sqlite")]
-pub(super) fn confine_sqlite(directory: c_int, output: c_int) -> bool {
-    // SAFETY: a zero port count requires no port list.
-    unsafe { confine_broker(-1, directory, output, core::ptr::null(), 0, -1, -1, true) }
-}
-
-unsafe fn confine_broker(
-    read_root: c_int,
-    write_root: c_int,
-    output_parent: c_int,
-    ports: *const u16,
-    port_count: u32,
-    signal_fd: c_int,
-    message_fd: c_int,
-    sqlite: bool,
-) -> bool {
-    if port_count != 0 && ports.is_null() {
-        return false;
-    }
-    let abi = landlock_abi();
-    if abi < 3 || (port_count != 0 && abi < 4) {
-        return false;
-    }
-    const READ: u64 = (1 << 2) | (1 << 3);
-    const WRITE: u64 =
-        READ | (1 << 1) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 13) | (1 << 14);
-    const OUTPUT: u64 = (1 << 1) | (1 << 5) | (1 << 8);
-    const LINK_OUTPUT: u64 = READ | (1 << 5) | (1 << 12);
-    const DATABASE: u64 = READ | OUTPUT | (1 << 14);
-    #[repr(C)]
-    struct Ruleset {
-        fs: u64,
-        net: u64,
-        scoped: u64,
-    }
-    #[repr(C, packed)]
-    struct PathRule {
-        rights: u64,
-        parent: c_int,
-    }
-    #[repr(C)]
-    struct PortRule {
-        rights: u64,
-        port: u64,
-    }
-    let attr = Ruleset {
-        fs: (1 << 15) - 1,
-        net: if abi >= 4 { 3 } else { 0 },
-        scoped: if abi >= 6 { 2 } else { 0 },
-    };
-    let size = if abi >= 4 {
-        size_of::<Ruleset>()
-    } else {
-        size_of::<u64>()
-    };
-    let rules = unsafe { syscall(abi::LANDLOCK_CREATE_RULESET as c_long, &raw const attr, size, 0u32) };
-    if rules < 0 {
-        return false;
-    }
-    let rules = rules as c_int;
-    let mut ok = true;
-    let output_link = output_parent >= 0 && BROKER_FILES.get().output_link;
-    for (parent, rights) in [
-        (read_root, READ),
-        (write_root, if sqlite { DATABASE } else { WRITE }),
-        (output_parent, if output_link { LINK_OUTPUT } else { OUTPUT }),
-    ].into_iter().chain(BROKER_FILES.get().aliases.map(|alias| (alias, READ))) {
-        if parent >= 0 {
-            let rule = PathRule { rights, parent };
-            ok = ok
-                && unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 1u32, &raw const rule, 0u32) == 0 };
+/// What the program itself holds open across confinement.
+fn held_descriptors(out: &mut [c_int; 64]) -> usize {
+    let mut used = 0;
+    let mut keep = |fd: c_int| {
+        if fd >= 0 && used < out.len() {
+            out[used] = fd;
+            used += 1;
         }
-    }
-    for i in 0..port_count as usize {
-        if !ok {
-            break;
-        }
-        let rule = PortRule {
-            rights: 2,
-            port: u64::from(unsafe { *ports.add(i) }),
-        };
-        ok = unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 2u32, &raw const rule, 0u32) == 0 };
-    }
-    ok = ok
-        && set_no_new_privs() == 0
-        && clear_dumpable() == 0
-        && landlock_restrict_self(rules) == 0;
-    close(rules);
-    ok && restrict_broker_syscalls(port_count != 0, signal_fd, message_fd, sqlite, output_link)
+    };
+    super::net_access::grant_descriptors().into_iter().for_each(&mut keep);
+    keep(super::launch_lock::descriptor());
+    keep(super::net_access::local_service::descriptor());
+    keep(super::file_grant::descriptor());
+    super::read_aliases::descriptors().into_iter().for_each(&mut keep);
+    let mut programs = [-1; super::exec_programs::MAX_PROGRAMS];
+    let count = super::exec_programs::witchy_exec_descriptors(&mut programs);
+    programs[..count].iter().copied().for_each(&mut keep);
+    used
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn witchy_install_sandbox_with_relay(
+extern "C" fn witchy_confine(
     output: bool,
     allocator: bool,
     input: bool,
-    relay: c_int,
+    channel: c_int,
 ) -> bool {
-    if relay >= 0 && (relay <= 2 || sys::descriptor_flags(relay) < 0) {
+    // Every launch confines itself in process: the channel is the in-process
+    // one, or -1 for a launch whose grants opened nothing.
+    if channel != super::io_state::GUEST && channel != -1 {
         return false;
     }
-    if relay < 0 {
-        return witchy_install_sandbox(output, allocator);
+    if allocator && !data_mappings_not_executable() {
+        return false;
     }
     if set_no_new_privs() != 0 || clear_dumpable() != 0 {
         perror(c"native sandbox process setup");
         return false;
     }
-    // Prepare stdio before seccomp, since glibc otherwise probes the descriptor.
+    if !sys::reserve_standard_streams(output, input) {
+        return false;
+    }
     static mut OUTPUT_BUFFER: [u8; 8192] = [0; 8192];
     static mut INPUT_BUFFER: [u8; 8192] = [0; 8192];
+    // SAFETY: the buffers are static and used only by these streams.
     if (output && unsafe { setvbuf(stdout, (&raw mut OUTPUT_BUFFER).cast(), 0, 8192) } != 0)
         || (input && unsafe { setvbuf(stdin, (&raw mut INPUT_BUFFER).cast(), 0, 8192) } != 0)
-        || !restrict_filesystem()
-        || !witchy_close_inherited_descriptors(output, input, relay)
     {
         return false;
     }
-    restrict_relay_syscalls(output, allocator, input, relay)
+    confine_in_process(output, input)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_install_sandbox(output: bool, allocator: bool) -> bool {
-    if allocator {
-        let domain = personality(u32::MAX.into());
-        if domain < 0 {
-            perror(c"native sandbox process personality");
-            return false;
-        }
-        if domain & 0x040_0000 != 0 {
-            Stream::stderr().put(c"native sandbox requires non-executable data mappings\n");
-            return false;
-        }
+    if allocator && !data_mappings_not_executable() {
+        return false;
     }
     if set_no_new_privs() != 0 || clear_dumpable() != 0 {
         perror(c"native sandbox process setup");
         return false;
     }
-    if !restrict_filesystem() {
+    if !sys::reserve_standard_streams(output, false) || !restrict_filesystem() {
         return false;
     }
     if close_range(3, u32::MAX) != 0 {
         perror(c"native sandbox descriptor cleanup");
         return false;
     }
-    close(0);
-    if !output {
-        close(1);
-    }
     restrict_syscalls(output, allocator)
+}
+
+/// Whether the process personality leaves readable mappings non-executable
+/// (no READ_IMPLIES_EXEC), as the filter's mapping rules assume.
+fn data_mappings_not_executable() -> bool {
+    let domain = personality(u32::MAX.into());
+    if domain < 0 {
+        perror(c"native sandbox process personality");
+        return false;
+    }
+    if domain & 0x040_0000 != 0 {
+        Stream::stderr().put(c"native sandbox requires non-executable data mappings\n");
+        return false;
+    }
+    true
 }
 
 #[cfg(kani)]
@@ -779,7 +717,7 @@ mod proofs {
         }
     }
 
-    /// The unbrokered guest's filter is well formed whatever it is granted.
+    /// The plan-less filter is well formed whatever it is granted.
     #[kani::proof]
     fn the_guest_filter_is_well_formed() {
         SIGNING.set(kani::any());
@@ -788,25 +726,16 @@ mod proofs {
         assert!(restrict_syscalls(kani::any(), kani::any()));
     }
 
-    /// The brokered guest's filter is well formed for every relay descriptor.
-    #[kani::proof]
-    fn the_relay_filter_is_well_formed() {
-        SIGNING.set(kani::any());
-        CRYPTO_PRIVATE_WAKE.set(kani::any());
-        assert!(restrict_relay_syscalls(
-            kani::any(),
-            kani::any(),
-            kani::any(),
-            kani::any()
-        ));
-    }
 
-    /// The broker's filter is well formed for every descriptor it may keep,
-    /// and no rule's body is longer than its one-byte skip can pass.
+    /// The in-process filter is well formed for every grant, and no rule's
+    /// body is longer than its one-byte skip can pass.
     #[kani::proof]
     #[kani::unwind(29)]
-    fn the_broker_filter_is_well_formed() {
-        assert!(restrict_broker_syscalls(
+    fn the_in_process_filter_is_well_formed() {
+        SIGNING.set(kani::any());
+        CRYPTO_PRIVATE_WAKE.set(kani::any());
+        DRBG_CLEANUP.set(kani::any());
+        assert!(restrict_in_process_syscalls(
             kani::any(),
             kani::any(),
             kani::any(),

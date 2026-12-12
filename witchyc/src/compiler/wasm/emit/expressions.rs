@@ -353,6 +353,7 @@ impl Emitter<'_> {
             Value::TaskStep(task, word) => self.step(out, expr.ty, task, word),
             // The word in the running task's token place; outside a task, a trap.
             // Outside a task, 0: nothing was handed in.
+            Value::Unreachable => out.push(0x00),
             Value::TaskWord => {
                 indexed(out, 0x23, TASK); out.push(0x45);
                 out.extend([0x04, 0x7e]); out.extend([0x42, 0]);

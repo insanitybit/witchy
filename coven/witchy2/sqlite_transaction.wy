@@ -1,0 +1,286 @@
+// Coven's checked SQLite transactions, run in the worker's own process on the @sqlite3
+// package (witchyc/packages/sqlite3). A worker is granted the staging directory and opens
+// `coven-staging.sqlite3` there; nothing else in the runtime knows about SQLite.
+//
+// A plan is lines of `KIND<tab>LABEL<tab>SQL`, at most 16, each one statement:
+//   exec    gives no row (its label is empty)
+//   change  changes exactly one row
+//   expect  gives one row, the integer 1
+//   result  the last step: one row, a non-empty BLOB, the reply
+// A plan of exec steps alone creates tables and answers `ok`. A failed change, expect or
+// result answers its label and rolls back; a statement SQLite refuses fails the transaction.
+// Bindings are lines of `NAME<tab>text<tab>VALUE` or `NAME<tab>int<tab>VALUE`, bound to
+// `:NAME`; `:blob` is the request's blob and `:now` the time in seconds, from SQLite's clock.
+//
+// Reply: a tag byte, then the result (0, committed) or the failed step's label (1).
+import "@sqlite3"
+import span
+
+pub sealed type Sqlite:
+    database: sqlite3.Database
+
+impl Sqlite:
+    // Open the staging database in `store`. It must exist.
+    pub fn open(store: &Dir<Write>) -> Result<Sqlite, U64>:
+        let database = sqlite3.Database.open_existing(store, "coven-staging.sqlite3".as_bytes())?
+        if let Err(code) = configure(&database):
+            if let Err(closed) = database.close():
+                return Err(code)
+            return Err(code)
+        return Ok(Sqlite(database))
+
+    pub fn close(self: Sqlite):
+        let Sqlite(database) = self
+        if let Err(code) = database.close():
+            return
+
+    // Run one plan in one transaction. Ok: the reply's length. Err: no reply, and nothing
+    // the plan did remains. A plan with no `exec` or `change` step only reads: it takes no
+    // write lock, and a statement that would write refuses it.
+    pub fn transact(self: &Sqlite, plan: &[U8], bindings: &[U8], blob: &[U8], reply: &mut [U8]) -> Result<U64, U64>:
+        let count = self.run(plan, bindings, blob, reply, writes(Span.of(plan)))?
+        if reply[0] != 0:
+            self.release()
+            return Ok(count)
+        if let Err(code) = self.database.commit():
+            self.release()
+            return Err(code)
+        return Ok(count)
+
+    // Run one plan and keep its transaction, and the write lock, open: `release` rolls it
+    // back. A failed plan is already rolled back.
+    pub fn hold(self: &Sqlite, plan: &[U8], bindings: &[U8], blob: &[U8], reply: &mut [U8]) -> Result<U64, U64>:
+        return self.run(plan, bindings, blob, reply, true)
+
+    fn run(self: &Sqlite, plan: &[U8], bindings: &[U8], blob: &[U8], reply: &mut [U8], lock: Bool) -> Result<U64, U64>:
+        let steps = Span.of(plan)
+        let values = Span.of(bindings)
+        if reply.len() == 0 || !valid_plan(steps) || !valid_bindings(values):
+            return Err(1)
+        if lock:
+            self.database.begin()?
+        else:
+            self.database.begin_read()?
+        let ran = run_steps(&self.database, steps, values, blob, reply, lock)
+        let Ok(count): U64 = ran else Err(code):
+            self.release()
+            return Err(code)
+        if !self.database.in_transaction():
+            return Err(1)
+        return Ok(count)
+
+    // Roll back a held transaction.
+    pub fn release(self: &Sqlite):
+        if self.database.in_transaction():
+            if let Err(code) = self.database.rollback():
+                return
+
+fn configure(database: &sqlite3.Database) -> Result<(), U64>:
+    database.busy_timeout(5000)?
+    return database.execute("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF".as_bytes())
+
+fn is_kind(kind: Span) -> Bool:
+    return kind.equals_text("exec") || kind.equals_text("change") || kind.equals_text("expect") || kind.equals_text("result")
+
+// Whether a valid plan has a step that may write.
+fn writes(plan: Span) -> Bool:
+    for line in plan.lines():
+        let Ok(first): Halves = line.split(9) else Err(whole):
+            return true
+        if first.head.equals_text("exec") || first.head.equals_text("change"):
+            return true
+    return false
+
+// Each step's shape, before any runs.
+fn valid_plan(plan: Span) -> Bool:
+    let mut steps: U64 = 0
+    let mut ended = false
+    let mut checked = false
+    for line in plan.lines():
+        if steps == 16 || ended:
+            return false
+        let Ok(first): Halves = line.split(9) else Err(whole):
+            return false
+        let Ok(second): Halves = first.tail.split(9) else Err(rest):
+            return false
+        let kind = first.head
+        let label = second.head
+        let sql = second.tail
+        if !is_kind(kind) || sql.is_empty() || sql.len() > 2048 || label.len() > 160:
+            return false
+        let exec = kind.equals_text("exec")
+        if exec != label.is_empty():
+            return false
+        for index in 0..label.len():
+            let byte = label.byte_or_end(index)
+            if byte < 32 || byte > 126:
+                return false
+        for index in 0..sql.len():
+            if sql.byte_or_end(index) == 0:
+                return false
+        if !exec:
+            checked = true
+        ended = kind.equals_text("result")
+        steps += 1
+    return steps > 0 && (ended || !checked)
+
+fn plain_name(name: Span) -> Bool:
+    if name.is_empty() || name.len() > 64 || name.equals_text("blob") || name.equals_text("now"):
+        return false
+    let first = name.byte_or_end(0)
+    if first < 97 || first > 122:
+        return false
+    for index in 0..name.len():
+        let byte = name.byte_or_end(index)
+        let lower = byte >= 97 && byte <= 122
+        let digit = byte >= 48 && byte <= 57
+        if !lower && !digit && byte != 95:
+            return false
+    return true
+
+// At most 32 distinct names, each `text` or a decimal `int`.
+fn valid_bindings(bindings: Span) -> Bool:
+    let mut count: U64 = 0
+    for line in bindings.lines():
+        if count == 32:
+            return false
+        let Ok(first): Halves = line.split(9) else Err(whole):
+            return false
+        let Ok(second): Halves = first.tail.split(9) else Err(rest):
+            return false
+        if !plain_name(first.head):
+            return false
+        if second.head.equals_text("int"):
+            if let Err(code) = second.tail.parse_i64():
+                return false
+        else if !second.head.equals_text("text"):
+            return false
+        let mut seen: U64 = 0
+        for other in bindings.lines():
+            let Ok(halves): Halves = other.split(9) else Err(whole):
+                return false
+            if halves.head.same(first.head):
+                seen += 1
+        if seen != 1:
+            return false
+        count += 1
+    return true
+
+fn now(database: &sqlite3.Database) -> Result<I64, U64>:
+    let query = database.prepare("SELECT unixepoch()".as_bytes())?
+    let stepped = query.step()
+    let value = query.column_i64(0)
+    query.finalize()?
+    let Ok(step): sqlite3.Step = stepped else Err(code):
+        return Err(code)
+    match step:
+        sqlite3.Row:
+            return Ok(value)
+        sqlite3.Done:
+            return Err(1)
+
+// Ok(0): go on. Ok(N): the reply is its first N bytes, and the plan ends.
+fn run_steps(database: &sqlite3.Database, plan: Span, bindings: Span, blob: &[U8], reply: &mut [U8], lock: Bool) -> Result<U64, U64>:
+    let time = now(database)?
+    let mut checked = false
+    for line in plan.lines():
+        let Ok(first): Halves = line.split(9) else Err(whole):
+            return Err(1)
+        let Ok(second): Halves = first.tail.split(9) else Err(rest):
+            return Err(1)
+        if !first.head.equals_text("exec"):
+            checked = true
+        let statement = database.prepare(second.tail.as_bytes())?
+        if !lock && !statement.read_only():
+            statement.finalize()?
+            return Err(1)
+        let ran = run_step(database, &statement, first.head, second.head, bindings, blob, time, reply)
+        statement.finalize()?
+        let ended = ran?
+        if ended != 0:
+            return Ok(ended)
+    if checked || reply.len() < 3:
+        return Err(1)
+    reply[0] = 0
+    reply[1] = 'o'
+    reply[2] = 'k'
+    return Ok(3)
+
+fn is_row(step: sqlite3.Step) -> Bool:
+    match step:
+        sqlite3.Row:
+            return true
+        sqlite3.Done:
+            return false
+
+fn run_step(database: &sqlite3.Database, statement: &sqlite3.Statement, kind: Span, label: Span, bindings: Span, blob: &[U8], time: I64, reply: &mut [U8]) -> Result<U64, U64>:
+    bind_all(statement, bindings, blob, time)?
+    let columns = statement.column_count()
+    let row = is_row(statement.step()?)
+    if kind.equals_text("exec"):
+        if columns == 0 && !row:
+            return Ok(0)
+        return Err(1)
+    if kind.equals_text("change"):
+        if columns == 0 && !row && database.changes() == 1:
+            return Ok(0)
+        return refuse(label, reply)
+    if kind.equals_text("expect"):
+        if columns == 1 && row && statement.column_type(0) == 1 && statement.column_i64(0) == 1:
+            if !is_row(statement.step()?):
+                return Ok(0)
+        return refuse(label, reply)
+    if columns != 1 || !row || statement.column_type(0) != 4:
+        return refuse(label, reply)
+    let length = statement.column_bytes(0, reply)
+    if length == 0 || length >= reply.len():
+        return Err(1)
+    if is_row(statement.step()?):
+        return Err(1)
+    // Move the result one byte along, past its tag.
+    let mut at = length
+    while at > 0:
+        reply[at] = reply[at - 1]
+        at -= 1
+    reply[0] = 0
+    return Ok(length + 1)
+
+fn refuse(label: Span, reply: &mut [U8]) -> Result<U64, U64>:
+    if label.is_empty() || label.len() >= reply.len():
+        return Err(1)
+    reply[0] = 1
+    let bytes = label.as_bytes()
+    for index in 0..bytes.len():
+        reply[index + 1] = bytes[index]
+    return Ok(bytes.len() + 1)
+
+fn bind_all(statement: &sqlite3.Statement, bindings: Span, blob: &[U8], time: I64) -> Result<(), U64>:
+    let count = statement.parameter_count()
+    let mut name: [U8; 80] = [0; 80]
+    let mut index: U64 = 1
+    while index <= count:
+        let length = statement.parameter_name(index, name.slice_mut())
+        if length < 2 || length > 65 || name[0] != ':':
+            return Err(1)
+        let key = Span.of(name.slice().part(1, length))
+        if key.equals_text("now"):
+            statement.bind_i64(index, time)?
+        else if key.equals_text("blob"):
+            statement.bind_blob(index, blob)?
+        else:
+            bind_named(statement, index, key, bindings)?
+        index += 1
+    return Ok(())
+
+fn bind_named(statement: &sqlite3.Statement, index: U64, key: Span, bindings: Span) -> Result<(), U64>:
+    for line in bindings.lines():
+        let Ok(first): Halves = line.split(9) else Err(whole):
+            return Err(1)
+        if first.head.same(key):
+            let Ok(second): Halves = first.tail.split(9) else Err(rest):
+                return Err(1)
+            if second.head.equals_text("int"):
+                let value = second.tail.parse_i64()?
+                return statement.bind_i64(index, value)
+            return statement.bind_text(index, second.tail.as_bytes())
+    return Err(1)

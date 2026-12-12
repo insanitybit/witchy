@@ -8025,3 +8025,162 @@ OWNERSHIP-DESIGN §9 asks that CI run both checkers on generated programs as wel
   is accepted and reads freed memory (prints what a new `Vec` wrote there, Wasm and native).
   Seeds 6226, 16208 and 18447 show it and are listed in the allowlist until it is fixed; none
   is among the CI seeds.
+
+## A native program is one process that calls the kernel itself (2026-12-11)
+
+Supersedes the broker model in "One grant document, and an embedded launch plan"
+(2026-11-23). Design: `docs/design-native-runtime.md`.
+
+- **Decision:** a native executable runs as one process, as a Rust program using `cap-std` and
+  `cap-net` does. The launcher opens each grant, installs the sandbox, and calls `main` with
+  the capabilities. Every file, directory, network and listener operation is a direct system
+  call on a descriptor the program holds: no broker process, no request channel, no framing.
+- **Decision:** no budgets. `[limits]` in a native launch plan is refused (except
+  `local-service-reply-bytes`, a protocol size), and the runtime has no byte quotas, no
+  deadline kill, no entry budget and no heap ceiling. Operators limit a run with the operating
+  system's tools (ulimit, cgroups, a container).
+- **Decision:** `Exec` is `posix_spawn` of the granted program, opened by descriptor and run by
+  its own path: a session of its own, standard streams only, empty environment unless the
+  command gives one, and the caller's directory unless it names a granted one. The program
+  inherits the sandbox. A command has the deadline it asks for, or none; it is stopped with its
+  process group. No runner, no supervisor, no private copy, no sweep of old directories.
+- **Decision:** the sandbox stays, set up once before `main`. macOS builds a Seatbelt profile
+  from the grants (paths from the held descriptors). Linux installs Landlock rules for the
+  granted roots, files and TCP ports and a seccomp filter for the calls the runtime makes; a
+  program granted `Exec` keeps Landlock but has no seccomp filter, since a filter would bind
+  every program it starts.
+- **Decision:** `LocalService` stays, served in the program's process: a round trip on the
+  granted descriptor, with the reply read straight into the program's buffer. Coven depends on
+  it; the design's removal of it is not taken.
+- **Reason:** in the wgrep benchmark the broker, not the program, was the cost, and it bought
+  no safety the type system does not already give: Witchy is memory-safe and a dependency can
+  use only the capabilities passed to it.
+
+## Threads: `Thread.spawn` over a runtime lock (2026-12-11)
+
+Step 3 of `docs/design-native-runtime.md`.
+
+- **Decision:** `import thread` gives `Thread<R>`: `Thread.spawn(&allocator, work)` starts an
+  OS thread that runs the closure `work` (`once fn() -> R nosuspend`), and `join` waits and
+  gives back what it made. A `Thread` is an owner and must be joined. The library sits on two
+  intrinsics, `memory.thread_spawn` (`Result<RawThread, W>`) and `memory.thread_join` (typed by
+  its context, unchecked like `box_from_word`), which only the library pairs.
+- **Decision:** what a thread takes over and gives back holds no references (both bounded
+  `'static`) and, checked for each instance, no raw pointers. The libraries that share state
+  between tasks through words (`Exchange`, `Port`, task groups) keep a raw pointer in each such
+  type, so none of them moves to another thread. The work never pauses: a thread runs outside
+  every task. Tasks may still be made and stepped on any thread; each thread has its own
+  running task.
+- **Decision:** the runtime's own state (the I/O state, grants, the console buffer) is reached
+  under one process-wide lock that the compiler takes around each runtime call, and only once a
+  second thread exists. A single-threaded program never takes it. Allocation, slice copies and
+  the clock take no lock (atomic counters, or memory the caller owns); a task's step and pause
+  do not hold it while the task's code runs. Reasons: it is correct by construction for every
+  runtime module at once; the program's own code, which is where the time goes, runs in
+  parallel. A blocking runtime call (standard input, a socket wait) holds the lock while it
+  waits; releasing it there is a later refinement.
+- **Decision:** on Wasm, which has one thread, `thread_spawn` always hands the work back and the
+  library runs it in `spawn`; `join` then gives back what it made. Programs are the same on
+  both targets.
+- **Decision:** Linux's seccomp filter allows `clone` only with `CLONE_THREAD` (no new
+  process), answers `clone3` with `ENOSYS` so libc falls back to `clone`, and allows `futex`,
+  `set_robust_list`, `rseq` and `sched_yield`.
+
+## Packages bind C; SQLite runs in-process; parallel I/O off the lock (2026-12-11)
+
+Steps 3 and 6 of `docs/design-native-runtime.md`.
+
+- **Decision:** a package binds C with `trusted extern fn name(params) -> R` (no body): the
+  compiler calls the C symbol `name` directly. Parameters are numbers, `Bool`, a `&[U8]` or
+  `&mut [U8]` (passed as pointer and length) or a `&Dir<…>` (its handle, which the C code turns
+  into a descriptor with `witchy_dir_descriptor`); results are numbers, `Bool` or nothing. Only
+  a package may declare one; its `c/` directory is compiled with the system C compiler (plus
+  `c/flags`), cached by content, and linked into the program. Wasm refuses the program. The
+  word `trusted` marks each boundary for review. See `docs/c-bindings.md`.
+- **Decision:** SQLite is a package, `packages/sqlite3`: the amalgamation and a shim behind a
+  `Dir`-backed VFS that opens only single-component names in a directory the program passed.
+- **Decision:** standard input, output and error that the launch does not grant are
+  `/dev/null`, opened in their places before the sandbox starts, as Rust's runtime does; the
+  descriptors 0 to 2 are never left free for a library's `open` to take.
+- **Decision:** threads share standard output through `Console.share` (one stream; each write
+  whole) and directories through `Dir.try_clone` (a descriptor of its own, the same right,
+  cap-std's `try_clone`). Neither adds authority: a lent reference already allows the same.
+- **Decision:** the runtime lock is let go around the system calls of reading a regular file,
+  `read_small`, opening a directory, listing one and probing a path: the path is copied out of
+  the staging area and the new handle's slot reserved first, so no runtime state is borrowed
+  while another thread runs. `Dir.raw_path` stages a whole path in one call instead of one call
+  per byte. Reason: wgrep on eight threads spent most of its time waiting for the lock.
+- **Decision:** the directory and file handle table holds 255 at once (was 16), across all of a
+  program's threads; a deep walk on several threads needs one per level each.
+- **Result:** wgrep searches on threads (`src/out.wy`, `parallel` in `src/search.wy`) with no
+  worker processes and no `[limits]`. Linux 6.6 tree, `-c PM_RESUME .`, medians of five:
+  2.2 s, against 2.8–3.0 s for the former worker processes and 1.1 s for bgrep; one thread
+  takes 5.3–6.3 s, ripgrep on one thread about 5 s.
+
+## SQLite leaves the runtime; signing and TLS stay for now (2026-12-12)
+
+Step 6 of `docs/design-native-runtime.md`, finished.
+
+- **Decision:** the `[sqlite]` grant, the `Sqlite` type, its plan engine (`runtime/sqlite`,
+  `sqlite_*.rs`), the Wasm host's `sqlite_run` and `sqlite_authorize` imports, Grimoire's
+  `--sqlite` flags, the old `packages/sqlite` and `examples/sqlite-read` are removed. A program
+  that wants SQLite imports `@sqlite3` and passes it a `Dir`.
+- **Decision:** Coven's 25 staging workers run SQLite themselves. Each is granted the staging
+  directory (`--store DIR`, a `[dirs]` entry with `Write`) and opens `coven-staging.sqlite3`
+  there through `coven/witchy2/sqlite_transaction.wy`, which keeps the checked-plan format
+  (`exec`, `change`, `expect`, `result`, labelled refusals, `:blob` and `:now`) as Coven code
+  over `@sqlite3`. Per-table rights are gone with the grant: a worker's plan is reviewed code,
+  like any other query it could run. `:now` comes from SQLite's own clock, as the engine's did.
+- **Decision:** seal publication is its own worker, `tuf_seal_publish.wy`. It reads the
+  receipt, runs the snapshot query under `BEGIN IMMEDIATE`, compares the row with the receipt,
+  creates the output (`[files]` `mode = "create"`) while still holding the write lock, and only
+  then reports the snapshot.
+- **Decision:** the compiler marks a program that links package C code
+  (`witchy_foreign_code`). On Linux its seccomp filter then also allows the calls a C library
+  such as SQLite makes (`fchmod`, `fallocate`, `faccessat`, `fchown`, `readlinkat`, `geteuid`,
+  `getegid`); Landlock still bounds the files. The runtime no longer has a SQLite variant:
+  one archive, and `t/bootstrap-native` builds no SQLite runtime.
+- **Decision:** `witchy-staging-sqlite`, Coven's backup tool, is an ordinary Rust program in
+  `tools/staging-sqlite`, outside the runtime.
+- **Decision:** signing and TLS keep running in-process from AWS-LC linked into the runtime.
+  Moving them to packages is later work: it touches the secret grants and the FIPS build and
+  is not needed for a single-process runtime.
+
+## A program that runs others installs no OS sandbox (2026-12-12)
+
+- **Context:** without brokers, a program started through `Exec` is a child of the
+  confined process and inherits its Landlock domain, seccomp filter or Seatbelt profile.
+  macOS refuses a second deny-by-default profile (`EPERM`), so a Witchy child could not
+  confine itself. A Coven child also often needs more than its parent: `tuf_get` dials a
+  mirror and reads a CA file named only in the parent's positional arguments.
+- **Decision:** a launch granted `Exec` installs no Landlock rules, seccomp filter or
+  Seatbelt profile. Like a Rust program, it is confined by the capabilities it holds, and
+  each Witchy program it starts installs its own sandbox from its own grants. This extends
+  the earlier rule that such a launch has no seccomp filter.
+- **Rejected:** widening the parent to cover its children (`[exec]` keys for ports and
+  directories): the paths a child needs often come from positional arguments, and the
+  parent's sandbox would then hold its children's union of rights. Also rejected: running a
+  child under its parent's profile, which leaves it with the parent's rights, not its own.
+- **Decision:** a launch that fails to install its sandbox still refuses to start, so a
+  Witchy program under an outer sandbox that forbids nesting fails closed.
+
+## Every Linux launch confines itself in process (2026-12-12)
+
+- **Context:** a launch whose grants opened nothing (only `Console` and `Allocator`, say)
+  still took the guest seccomp filter written for the brokered runtime. That filter predates
+  threads, so `pthread_create` failed (`mmap` of a thread stack refused) and `Thread.spawn`
+  ran its work inline.
+- **Decision:** every Linux launch uses the in-process confinement: Landlock with only its
+  granted paths and ports, and the in-process seccomp filter (threads, no new process, no
+  executable memory). A launch that asks for `Allocator` still refuses a personality with
+  `READ_IMPLIES_EXEC`.
+- **Decision:** memory is ordinary for every program (no special allocator), so the
+  filter no longer refuses `mmap` or `brk` to a program without `Allocator`.
+- **Decision:** the in-process filter allows `getrandom`. The runtime now names its own
+  temporary files (the broker did, outside the filter), and entropy grants nothing; Witchy
+  code reaches it only through `Rand`.
+
+## The package-test runner bounds each case's time (2026-12-12)
+
+- **Context:** `witchyc package-tests` gave each native case a `[limits]` block (input, output, heap and a deadline). Native launches no longer take limits, so every native `grimoire test` was refused.
+- **Decision:** the case manifest has no limits. The runner bounds each case as `cargo test` would: it starts the case, allows a second to start plus the case deadline, and stops a case that passes it. It reads at most 4 KiB of answer.

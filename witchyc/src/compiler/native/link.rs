@@ -79,6 +79,7 @@ impl Drop for Image {
 pub(in crate::compiler) fn link(
     output: &Path,
     object: &NativeObject,
+    c_directories: &[PathBuf],
     times: &mut Times,
 ) -> Result<Image, String> {
     let phase = Instant::now();
@@ -88,7 +89,7 @@ pub(in crate::compiler) fn link(
         .unwrap_or(Path::new("."));
     let image = Image::stage(parent).map_err(|e| e.to_string())?;
     #[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
-    let qualification = (!object.requires_aws_lc && !object.requires_sqlite)
+    let qualification = (!object.requires_aws_lc && !object.foreign)
         .then(|| QUALIFICATION.with(|config| config.get().cloned())).flatten();
     #[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
     let cache_entry = qualification.as_ref().map(|(cache, _)| {
@@ -119,7 +120,7 @@ pub(in crate::compiler) fn link(
     #[cfg(witchy_native_sanitized)]
     linker.args(["--ld-path=/usr/bin/ld", "-fsanitize=address,undefined"]);
     #[cfg(all(witchy_native_aws_lc, target_os = "macos"))]
-    if object.requires_aws_lc || object.requires_sqlite {
+    if object.requires_aws_lc {
         let lib = Path::new(env!("WITCHY_NATIVE_AWS_LC_INSTALLED")).join("lib");
         linker
             .arg(lib.join("libaws_lc_fips_0_14_4_crypto.dylib"))
@@ -141,9 +142,22 @@ pub(in crate::compiler) fn link(
     };
     #[cfg(target_os = "linux")]
     linker.args(["-pie", "-Wl,-z,now,-z,noexecstack"]);
-    linker
-        .current_dir(&image.0)
-        .args([RUNTIME_ARCHIVE, "program.o", "-o", "image"]);
+    linker.current_dir(&image.0);
+    // A package's C objects come before the runtime archive, whose exports they call
+    // (`witchy_dir_descriptor`): a Unix linker takes from an archive what is already wanted.
+    if object.foreign {
+        linker.arg("program.o");
+        for compiled in compile_c(&image.0, c_directories)? {
+            linker.arg(compiled);
+        }
+        linker.args([RUNTIME_ARCHIVE, "-o", "image"]);
+    } else {
+        linker.args([RUNTIME_ARCHIVE, "program.o", "-o", "image"]);
+    }
+    #[cfg(target_os = "linux")]
+    if object.foreign {
+        linker.args(["-lm", "-lpthread", "-ldl"]);
+    }
     #[cfg(all(witchy_native_aws_lc, target_os = "linux"))]
     {
         fs::write(
@@ -155,10 +169,6 @@ pub(in crate::compiler) fn link(
         )
         .map_err(|e| e.to_string())?;
         linker.arg("aws_lc_fips.a").arg("-lpthread");
-    }
-    #[cfg(target_os = "linux")]
-    if object.requires_sqlite {
-        linker.args(["-lm", "-lpthread", "-ldl"]);
     }
     #[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
     if let Some((_, args)) = qualification {
@@ -188,13 +198,8 @@ pub(in crate::compiler) fn link(
     Ok(image)
 }
 
+#[cfg_attr(not(all(witchy_native_aws_lc, target_os = "macos")), allow(unused_variables))]
 fn stage_runtime(path: &Path, object: &NativeObject) -> io::Result<()> {
-    if object.requires_sqlite {
-        #[cfg(witchy_native_sqlite)]
-        return fs::write(path, include_bytes!(concat!(env!("OUT_DIR"), "/libwitchy_runtime_sqlite.a")));
-        #[cfg(not(witchy_native_sqlite))]
-        return Err(io::Error::other("native SQLite requires a compiler built with the SQLite runtime"));
-    }
     #[cfg(all(witchy_native_aws_lc, target_os = "macos"))]
     if !object.requires_aws_lc {
         use std::io::Write;
@@ -207,4 +212,72 @@ fn stage_runtime(path: &Path, object: &NativeObject) -> io::Result<()> {
         return file.write_all(&ARCHIVE[ARCHIVE.len() - SUFFIX_LEN..]);
     }
     fs::write(path, ARCHIVE)
+}
+
+/// Compile the C code of the packages a program calls into (docs/c-bindings.md): each `.c` file
+/// of each package's `c/` directory, with the flags its `c/flags` file lists, one per line.
+/// Objects are kept in the user's cache, named by the digest of the directory's files, the file
+/// compiled and the flags, so a package's C code compiles once per change.
+fn compile_c(stage: &Path, directories: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let cache = c_cache()?;
+    let mut objects = Vec::new();
+    for directory in directories {
+        let entries = fs::read_dir(directory)
+            .map_err(|e| format!("{}: the package's C code: {e}", directory.display()))?;
+        let mut files = entries
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        files.sort();
+        let flags = match fs::read_to_string(directory.join("flags")) {
+            Ok(text) => text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_owned).collect(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut identity = std::format!("{}\n", flags.join("\n")).into_bytes();
+        for file in &files {
+            if file.is_file() {
+                identity.extend(file.file_name().unwrap_or_default().as_encoded_bytes());
+                identity.push(0);
+                identity.extend(fs::read(file).map_err(|e| e.to_string())?);
+            }
+        }
+        let tree = super::super::proof_digest::bytes(&identity).map_err(|e| e.to_string())?;
+        for source in files.iter().filter(|file| file.extension().is_some_and(|e| e == "c")) {
+            let name = source.file_stem().and_then(|stem| stem.to_str()).unwrap_or("c");
+            let cached = cache.join(std::format!("{tree}-{name}.o"));
+            if !cached.is_file() {
+                let staged = stage.join(std::format!("{name}.o"));
+                let compiled = Command::new(if cfg!(target_os = "macos") { "/usr/bin/clang" } else { "cc" })
+                    .args(["-c", "-O2", "-fPIC", "-I"])
+                    .arg(directory)
+                    .args(&flags)
+                    .arg(source)
+                    .arg("-o")
+                    .arg(&staged)
+                    .output()
+                    .map_err(|e| format!("start the C compiler: {e}"))?;
+                if !compiled.status.success() {
+                    return Err(format!("{}: the C compiler refused it: {}", source.display(), String::from_utf8_lossy(&compiled.stderr).trim()));
+                }
+                // Another build may store the same object meanwhile: either copy is the same.
+                let temporary = cache.join(std::format!(".{tree}-{name}.{}.o", std::process::id()));
+                fs::copy(&staged, &temporary).map_err(|e| e.to_string())?;
+                fs::rename(&temporary, &cached).map_err(|e| e.to_string())?;
+            }
+            objects.push(cached);
+        }
+    }
+    Ok(objects)
+}
+
+/// The user's own cache for compiled C objects.
+fn c_cache() -> Result<PathBuf, String> {
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|path| path.is_absolute()).or_else(|| {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        Some(if cfg!(target_os = "macos") { home.join("Library/Caches") } else { home.join(".cache") })
+    }).ok_or("no cache directory: set HOME or XDG_CACHE_HOME")?;
+    let cache = base.join("witchy/c");
+    std::fs::DirBuilder::new().recursive(true).create(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    Ok(cache)
 }

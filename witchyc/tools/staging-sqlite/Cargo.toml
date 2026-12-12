@@ -1,0 +1,14 @@
+[package]
+name = "witchy-staging-sqlite"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libsqlite3-sys = { version = "=0.37.0", features = ["bundled"] }
+
+[[bin]]
+name = "witchy-staging-sqlite"
+path = "src/main.rs"
+
+[workspace]

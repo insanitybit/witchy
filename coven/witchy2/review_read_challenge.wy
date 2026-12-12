@@ -1,9 +1,16 @@
+import "sqlite_transaction.wy"
 import "review/challenge_issue.wy"
 import console
 import rand
 import time
 import text
 
-fn main(db: Sqlite, input: Console<Read>, output: Console<Write>, random: Rand, clock: Clock, allocator: Allocator):
-    if let Err(reason) = issue(&input, &db, &output, &random, clock.now_ms() / 1000, true, &allocator):
+fn main(store: Dir<Write>, input: Console<Read>, output: Console<Write>, random: Rand, clock: Clock, allocator: Allocator) -> Result<(), U64>:
+    let db = Sqlite.open(&store)?
+    serve(&db, input, output, random, clock, allocator)
+    db.close()
+    return Ok(())
+
+fn serve(db: &Sqlite, input: Console<Read>, output: Console<Write>, random: Rand, clock: Clock, allocator: Allocator):
+    if let Err(reason) = issue(&input, db, &output, &random, clock.now_ms() / 1000, true, &allocator):
         output.line("invalid review challenge request")

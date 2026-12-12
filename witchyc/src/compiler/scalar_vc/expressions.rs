@@ -462,7 +462,10 @@ impl Context<'_> {
             // only what the operands do. A function with a contract has none (check.rs).
             Value::TaskSpawn { allocator, bytes, entry } => { self.effects(allocator)?; self.effects(bytes)?; if let Value::Call(call) = &entry.kind { for arg in &call.args { self.effects(arg)?; } } }
             Value::TaskStep(value, word) => { self.effects(value)?; self.effects(word)?; }
-            Value::TaskFinish(value) | Value::TaskStatus(value) | Value::Pause(value) => self.effects(value)?,
+            Value::TaskFinish(value) | Value::TaskStatus(value) | Value::Pause(value) | Value::ThreadJoin(value) => self.effects(value)?,
+            // The thread's work runs elsewhere, on what was moved to it: only the operands here.
+            Value::Foreign(_, args) => { for arg in args { self.effects(arg)?; } }
+            Value::ThreadSpawn { allocator, entry } => { self.effects(allocator)?; if let Value::Call(call) = &entry.kind { for arg in &call.args { self.effects(arg)?; } } }
             // The two values change places, and what is known of their scalar parts goes with them.
             Value::Exchange(left, right) => {
                 self.place(left)?;

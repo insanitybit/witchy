@@ -84,31 +84,20 @@ exec = {{ dir = {json.dumps(str(tools))}, programs = ["history"] }}
 [input]
 input = {{ stdin = true }}
 
-[limits]
-heap-bytes = 16777216
-input-bytes = {len(request)}
-exec-bytes = 1024
-exec-deadline-ms = 12000
-deadline-ms = 20000
 """
     cache = work / "cache"
     cache.mkdir(mode=0o700)
     history = cache / "coven-fetch-history"
-    for limit in (None, len(request) - 1, len(request)):
-        manifest.write_text(base if limit is None else base + f"exec-request-bytes = {limit}\n")
-        relay = work / f"relay-{limit}"
-        build(source, manifest, relay)
-        start = monotonic()
-        result = subprocess.run([relay, "--cache-dir", cache], env={}, input=request,
-                                capture_output=True, timeout=22)
-        if limit == len(request):
-            elapsed = monotonic() - start
-            assert (result.returncode, result.stdout, result.stderr) == (0, b"0\nsaved\n", b""), result
-            assert history.read_bytes() == expected
-            print(f"Native Exec stored the exact checkpoint from a {len(request)}-byte request in {elapsed:.3f} s")
-        else:
-            assert (result.returncode, result.stdout, result.stderr) == (0, b"too large\n", b""), result
-            assert not history.exists()
+    manifest.write_text(base)
+    relay = work / "relay"
+    build(source, manifest, relay)
+    start = monotonic()
+    result = subprocess.run([relay, "--cache-dir", cache], env={}, input=request,
+                            capture_output=True, timeout=22)
+    elapsed = monotonic() - start
+    assert (result.returncode, result.stdout, result.stderr) == (0, b"0\nsaved\n", b""), result
+    assert history.read_bytes() == expected
+    print(f"Native Exec stored the exact checkpoint from a {len(request)}-byte request in {elapsed:.3f} s")
 
 
 if __name__ == "__main__":

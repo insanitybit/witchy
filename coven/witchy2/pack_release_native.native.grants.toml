@@ -9,9 +9,3 @@ project = { root = { from = "fd", number = 3 }, rights = ["Read"] }
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 30000
-heap-bytes = 16777216
-fs-bytes = 4194304
-output-bytes = 1048576

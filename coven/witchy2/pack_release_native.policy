@@ -8,4 +8,4 @@ tuf/package.wy: Allocator ; no unchecked
 tuf/package_encode.wy: Allocator ; no unchecked
 tuf/pack_manifest.wy: Allocator, Dir<Read>, File<Read> ; no unchecked
 tuf/pack_sources.wy: Allocator, Dir<Read>, File<Read> ; no unchecked
-@toml: Allocator ; no unchecked ; digest sha384:b5f46034c19baef3399673d4180813727a4d36a97cdc747826b965d8b2d8f6f1f99770b9600503d235aebd84b1fe6821
+@toml: Allocator ; no unchecked ; digest sha384:21c4e6c63e35c4f717bf2159d88278f4eb2ad8d00171e57c65a4b17f94294f214448452fb869fe7d5e5c38f9f1108416

@@ -17,20 +17,21 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-mbx build --release --locked --manifest-path "$root/witchyc/runtime/Cargo.toml" \
-    --package witchy-sqlite-scope --bin witchy-staging-sqlite --target-dir "$destination/host"
+mbx build --release --locked --manifest-path "$root/witchyc/tools/staging-sqlite/Cargo.toml" \
+    --bin witchy-staging-sqlite --target-dir "$destination/host"
 cp -- "$destination/host/release/witchy-staging-sqlite" "$destination/"
 /bin/rm -rf -- "$destination/host"
-"$compiler" wasm-caps --policy "$source/staging_backup_manifest.policy" "$source/staging_backup_manifest.wy"
-for entry in staging_backup_archive_native staging_backup_manifest; do
-    "$compiler" build "$source/$entry.wy" -o "$destination/$entry" \
-        --target=native "--manifest=$source/$entry.native.grants.toml"
-done
 tool_path=$(printf '%s' "$installed" | sed 's/[\\"]/\\&/g; s/[\\&|]/\\&/g')
 sed "s|{ from = \"home\", path = \".local/witchy/bin\" }|\"$tool_path\"|" \
     "$source/staging_backup_capture_native.native.grants.toml" > "$destination/capture.toml"
-"$compiler" build "$source/staging_backup_capture_native.wy" -o "$destination/staging_backup_capture_native" \
-    --target=native "--manifest=$destination/capture.toml"
+{
+    printf '%s\0%s\0%s\0-\0' "$source/staging_backup_archive_native.wy" "$destination/staging_backup_archive_native" \
+        "$source/staging_backup_archive_native.native.grants.toml"
+    printf '%s\0%s\0%s\0%s\0' "$source/staging_backup_manifest.wy" "$destination/staging_backup_manifest" \
+        "$source/staging_backup_manifest.native.grants.toml" "$source/staging_backup_manifest.policy"
+    printf '%s\0%s\0%s\0-\0' "$source/staging_backup_capture_native.wy" "$destination/staging_backup_capture_native" \
+        "$destination/capture.toml"
+} | "$root/t/build-witchy-programs" "$compiler" native
 rm -- "$destination/capture.toml"
 "$root/t/build-coven-sqlite-workers" "$compiler" "$destination/sqlite" staging-recovery-check staging-recovery-clear
 mv -- "$destination/sqlite/staging-recovery-check" "$destination/sqlite/staging-recovery-clear" "$destination/"

@@ -8,7 +8,7 @@ import "../tuf/canonical.wy"
 import "../tuf/release_trust.wy"
 import console
 import json_tree
-import "@sqlite"
+import "../sqlite_transaction.wy"
 import string
 import text
 

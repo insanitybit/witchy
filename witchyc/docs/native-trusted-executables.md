@@ -1,7 +1,10 @@
 # Native trusted executable manifests
 
 Status: implementation spec, launch plan version 1 (macOS ARM64). Decided 2026-11-23; see
-[decisions](decisions.md#one-grant-document-and-an-embedded-launch-plan-2026-11-23).
+[decisions](decisions.md#one-grant-document-and-an-embedded-launch-plan-2026-11-23). Since
+2026-12-11 the program runs as one process that calls the kernel itself, with no broker and no
+budgets: see "A native program is one process that calls the kernel itself" in
+[decisions](decisions.md) and [the design](design-native-runtime.md).
 
 A native Witchy executable can carry the grant policy chosen by its binary author. When the
 user runs it, the trusted runtime resolves values such as paths and descriptors according to
@@ -45,7 +48,7 @@ project = { root = { from = "arg", name = "project" }, rights = ["Read"] }
 `./notes-tool --project ./notes` (or `--project=./notes`) passes a read-only `Dir` to
 `main(project: Dir<Read>, out: Console<Write>)`. The release executable runs without
 Grimoire or the TOML file. `witchyc native-plan PROGRAM MANIFEST` prints the plan a build
-would embed, with each source and limit and no resolved value.
+would embed, with each source and no resolved value.
 
 ## One document
 
@@ -98,7 +101,7 @@ that need no launch flags.
 Declare `problem: Stderr` in the entry and grant it with
 `[stderr]` and `problem = true`. Its `print_byte`, `print_word`, and
 `print_int` methods write to inherited standard error. Standard output
-continues through `Console<Write>`. Both streams share the output budget.
+continues through `Console<Write>`.
 The launcher checks that standard error is write-only or a terminal and
 refuses a descriptor that reaches a protected key, executable, or multiply
 linked regular file. A Wasm build refuses `Stderr`.
@@ -131,58 +134,46 @@ checked `main`, before proof work:
 - `[net] NAME = ["host:443"]` binds a fixed endpoint list. To bind one endpoint
   at launch, declare `[flags] remote = { type = "endpoint" }` and
   `[net] NAME = { from = "arg", name = "remote" }`. Pass `--remote HOST:PORT`
-  with a nonzero port. The broker resolves that endpoint once. The guest
-  can dial the resulting addresses for that endpoint.
-- `fs-bytes` and `output-bytes` can take a launch argument capped by the
-  manifest. Declare `[flags] cache-budget = { type = "byte-limit" }` and
-  set `[limits] fs-bytes = { from = "arg", name = "cache-budget", max =
-  1048576 }`. Pass the budget in decimal bytes. The runtime refuses a
-  missing argument or a budget above the declared maximum.
+  with a nonzero port. The launcher resolves that endpoint once, before the
+  sandbox is installed. The program can dial the resulting addresses for that endpoint.
 - A process can take an exclusive lock on one directory grant with
   `[dirs] state = { root = SOURCE, lock-ms = 30000 }`. The launcher requires an
   owner-only directory without an extended access ACL and acquires the lock
-  on the opened directory before guest entry. The broker retains the lock
-  after the guest closes its directory capability. A value of 0 attempts
+  on the opened directory before guest entry. The runtime holds the lock
+  for the whole run, even after the program closes its directory capability. A value of 0 attempts
   to acquire the lock without waiting.
 - `lock-public-ms` takes the same lock on an owner-writable directory.
   The directory may grant group and public read or search access. For a
   writable grant, add `policy = "data-only"`. The launcher checks the
   `metadata` and `targets` trees for ownership, device boundaries, hard
-  links, and access ACLs under the lock. The broker creates public files and
+  links, and access ACLs under the lock. The runtime creates public files and
   directories with modes `0644` and `0755`, and syncs the containing
   directory before acknowledging publication. Use `lock-ms` for private
   state and locked-link inputs.
 - A process can attach up to two read-only directory aliases under a
   `Dir<Read>` grant. Use `read-aliases = { incoming = { root = SOURCE } }`
   inside the directory grant and open the alias by name. The launcher
-  requires separate roots, and the broker follows no symbolic links.
+  requires separate roots, and the runtime follows no symbolic links.
   An alias can take the process's one public directory lock with
   `lock-public-ms`, which also checks the published metadata and targets.
-- Files opened through a writable directory have a per-file write budget of
-  1 MiB by default. Set `[limits].directory-write-file-bytes` from 1 to
-  2113728 to change it. The run's `fs-bytes` budget still applies.
 - `[exec] NAME = { dir = SOURCE, programs = ["name"] }`: 1 to 16 plain names, fixed in the
   plan; the directory is a literal, home, cwd or descriptor source, never an argument, so no
   argument can choose or add a program.
-- `[limits].exec-request-bytes` bounds pending native `Exec` arguments,
-  environment, and standard input together. The default is 1 MiB and the
-  manifest can set a value from 0 to 4194304 bytes. A command that exceeds
-  the bound fails with `TooLarge` before spawning a child.
-- A `File<Read>` snapshots up to 1 MiB by default. A native manifest may
-  set `[limits].file-bytes` from 1 to 2097152 for that file. The run's
-  `fs-bytes` budget still applies.
+- A `File<Read>` holds its opened descriptor, read through an 8 KiB read-ahead buffer, with
+  no size cap. A written file and a file opened through a writable directory have no size
+  cap either.
 - `[files] NAME = { link-in-locked-directory = "cursor.json" }` grants a
   `File<Read>` containing the raw target bytes of one link in the directory
   with `lock-ms`. The launcher reads the entry after acquiring the lock
-  and follows no link. An absent entry yields an empty snapshot. A non-link
-  entry or a target beyond 1024 bytes, `file-bytes`, or `fs-bytes` is refused.
+  and follows no link. An absent entry yields an empty file. A non-link
+  entry or a target beyond 1024 bytes is refused.
 - `File<Write>`: a path source, or `{ path = SOURCE, mode = "replace" | "create" | "replace-link", within =
   SOURCE, sync = BOOL }`. The directory part is resolved as a directory source is; the leaf is a plain
   name. `replace` (the default) makes or replaces the file whole when it is closed; `create`
-  makes it only if absent. A descriptor cannot name a written file. An output can stage up to
-  1 MiB by default. `[limits].write-file-bytes` sets the limit for a direct `File<Write>`
-  from 1 to 2113728. The run's `fs-bytes` budget also applies. With `sync = true`,
-  the broker syncs the containing directory after publishing. A directory sync failure
+  makes it only if absent. A descriptor cannot name a written file. Writes stream through an
+  8 KiB buffer to a staged temporary file, which is fsynced and renamed into place when the
+  file is closed. With `sync = true`, the runtime also syncs the containing directory after
+  publishing. A directory sync failure
   is reported even if the atomic replacement has already taken effect.
   `replace-link` names one fixed leaf in an owner-only current directory
   without an access ACL. Bytes written to the capability name a relative
@@ -210,15 +201,14 @@ checked `main`, before proof work:
   signing and the public key. Its `use` fixes either an application domain
   (`sign/ml-dsa-87/DOMAIN`, with spaces escaped as `%20`) or TUF targets
   metadata (`sign/tuf/targets-ml-dsa-87`). Set `private_seed = true` when
-  binding the seed to a launch path argument. The broker then requires a
+  binding the seed to a launch path argument. The launcher then requires a
   regular, singly linked file owned by the launching user, with no access
   for group or other users and no access ACL. It opens the path without
   following symbolic links.
-- `[launch]` siblings: `[limits]` carries `deadline-ms`, `heap-bytes`, `output-bytes`, `input-bytes`,
-  `fs-bytes`, `fs-entries`, `net-bytes`, `exec-bytes` and `exec-deadline-ms`.
-  The manifest fixes these limits and `native-plan` shows them during review.
-  For an `Allocator` grant, `heap-bytes` bounds live guest allocations per process
-  from 0 to 512 MiB and returns released bytes to the budget. The default is 512 MiB.
+- No budgets or limits: the compiler refuses a `[limits]` section, except
+  `local-service-reply-bytes` (below). A run has no deadline, no byte or entry quota and no
+  heap ceiling. Operators limit a run with the operating system's tools (ulimit, cgroups, a
+  container).
 - `identity = { from = "arg", name = ID }` on a directory, a read file or an input binds the
   opened root to a launcher's check: `ID` is a declared `type = "object"` argument, and the
   launch refuses unless the object it opened (as the plan says, without links) has that
@@ -227,8 +217,8 @@ checked `main`, before proof work:
   home or cwd source); when it is absent, its grant is resolved from that source under the same
   `within`. Only path arguments have defaults: a missing descriptor refuses the launch.
 - A server takes the `Listener` (`[listen] NAME = "HOST:PORT"`) and accepts its own
-  connections in one sandboxed process, with its other grants beside it. Every budget and the
-  deadline are the run's. A trap ends the service.
+  connections in its one sandboxed process, with its other grants beside it. A trap ends the
+  service.
 - A `Listener` grant can take its loopback address from a declared
   `type = "endpoint"` argument with `[listen] NAME = { from = "arg", name = ARG }`.
   The native launcher requires `127.0.0.1:PORT` or `[::1]:PORT`, with a decimal port
@@ -237,13 +227,15 @@ checked `main`, before proof work:
   grant: the launcher writes exactly `READY\n` to standard output once the address is
   bound, then closes standard output.
 - A `LocalService` goes with a `Listener`. It binds an inherited connected Unix stream,
-  for example `[local_service]` with `transactions = "fd:5"`. Only the broker keeps the
-  descriptor. The program has one exchange for each connection it accepts, and the
+  for example `[local_service]` with `transactions = "fd:5"`. It is served in the program's
+  own process: a round trip on the granted descriptor, with the reply read straight into the
+  program's buffer. The program has one exchange for each connection it accepts, and the
   round trip must finish within 20 seconds of the accept.
-  The request and reserved reply capacity count against the network budget.
   `local-service-reply-bytes` in `[limits]` defaults to 16384 and may be set as
   high as 20971520. A failed round trip closes the stream: that exchange and every
   later one fail without sending another request.
+- There is no `[sqlite]` section. SQLite is the `@sqlite3` package, C bindings over a
+  granted directory ([C bindings](c-bindings.md)).
 - Source-only fields (comments, review text, the document's path) are stripped. What remains is
   the plan, embedded as `witchy_launch_plan`: read-only data, tab-separated records, one per
   line, beginning `witchy-launch-plan\t1\tMANIFEST_SHA256` and ending `end`. A development build
@@ -280,17 +272,19 @@ A manifest-bound executable has no development flag parser. Startup:
    launch opened anything (recorded after step 2), so a descriptor source never names the
    startup directory or a root the launch opened itself. It must be the grant's kind
    (a directory, a regular file, or for input also a FIFO) and read-only for a file or input.
-4. Hands the opened directory descriptors to the broker (the broker keeps only them and its
-   channel), snapshots files from their descriptors, places input on standard input, and binds
-   secrets through the existing slot binder (a secret argument supplies only the descriptor
-   number).
-5. Runs the shared startup checks and installs the sandbox, then enters Witchy code.
+4. Keeps every opened descriptor for the run (directories, files, the exec directory and its
+   programs), places input on standard input, and binds secrets through the existing slot
+   binder (a secret argument supplies only the descriptor number).
+5. Runs the shared startup checks and installs the sandbox (a Seatbelt profile built from the
+   grants on macOS; Landlock and seccomp on Linux), then enters Witchy code in the same
+   process. No other process is started.
 
-Any refusal exits with status 2 before entry; the kernel closes what was opened, and the
-broker, if started, is reaped. Diagnostics name the argument and the reason, never a value.
+Any refusal exits with status 2 before entry; the kernel closes what was opened.
+Diagnostics name the argument and the reason, never a value.
 
-A directory's rights are the type's: a `Dir<Read>` broker has no writable root, the runtime
-traps a write operation on a read handle, and the guest's Seatbelt profile denies file opens.
+A directory's rights are the type's: a `Dir<Read>` grant has no writable root, the runtime
+traps a write operation on a read handle, and the sandbox allows writes only under writable
+grants.
 `data-only` is the existing host policy: plain ASCII names, no dot components, protected names
 kept from writes.
 
@@ -313,9 +307,9 @@ descriptor source, and any declared `object` (`DEVICE:INODE`). Beside them a run
 directory grant and a written file. What keeps the secret's bytes out of the guest, and the
 guest's bytes out of the secret, is checked on descriptors, never on names. Each operation:
 
-- *Open to read* (a directory's file, a listing's directory, data-only paths): the broker opens,
+- *Open to read* (a directory's file, a listing's directory, data-only paths): the runtime opens,
   `fstat`s the opened descriptor and compares device and inode with every secret's object
-  before a byte is read. A match stops the broker, and the guest stops the run.
+  before a byte is read. A match stops the run.
 - *Open to append*: the same, on the descriptor opened `O_APPEND`, before a byte is written.
 - *Create only* (`open_new`, `mode = "create"`): the bytes go to a new file made `O_EXCL` in the
   staging directory and published with `RENAME_EXCL`: a file that did not exist is no secret's.
@@ -328,25 +322,25 @@ guest's bytes out of the secret, is checked on descriptors, never on names. Each
   A plan names no secret's path (its sources are descriptors and variables), so this is a launch
   check. The exec directory and its programs are kept out of every writable grant the same way
   (identity overlap check).
-- *Rename* (either side) and *remove*, in every mode: the broker walks the tree being moved,
+- *Rename* (either side) and *remove*, in every mode: the runtime walks the tree being moved,
   replaced or dropped on opened descriptors and refuses (`NotGranted`) when any entry is a
   secret's object or a granted program, or the walk cannot finish. This covers a secret moved
   into the root by another process after launch; a rename of a directory holding it is refused.
   They read and write no file's bytes.
-- A *racing process* may swap names between any two of the broker's calls. It changes which
+- A *racing process* may swap names between any two of the runtime's calls. It changes which
   object an open reaches, never which object is checked: the check is on the descriptor that
   will be read or written. Tested by swapping a key's and a decoy's names while the guest
   appends to and reads the decoy's name: the key's inode is never read or written, and every
   open that reached it stopped the run.
 - Names: a replace, rename (either side) or remove whose name is a secret's object when the
-  broker looks at it is refused (`NotGranted`), so the guest cannot drop or replace the
-  launcher's key file's name (and choose the key its next run reads). The broker serves one
-  request at a time, so only another process can come between that look and the change, and a
-  process that can write the directory could replace the key file itself. This protects the
+  runtime looks at it is refused (`NotGranted`), so the guest cannot drop or replace the
+  launcher's key file's name (and choose the key its next run reads). The runtime's I/O state
+  is reached by one thread at a time, so only another process can come between that look and
+  the change, and a process that can write the directory could replace the key file itself. This protects the
   name; confidentiality does not rest on it.
-- *Exec* stays refused beside a secret: a program runs unsandboxed with the user's authority
-  and could reach a secret's file by a name, or this process, which no descriptor check
-  follows. Its children never get a secret's bytes or a descriptor because none run.
+- *Exec* stays refused beside a secret: a program runs with the user's authority and could
+  reach a secret's file by a name, or this process, which no descriptor check follows. Its
+  children never get a secret's bytes or a descriptor because none run.
 
 ## Not in version 1
 
@@ -358,7 +352,7 @@ guest's bytes out of the secret, is checked on descriptors, never on names. Each
   cannot write inside the boundary: one who can may move an outside directory into it first.
   Only an unrestricted path argument may use `..`; a regular file is checked before it is
   opened, so no device node is opened to be refused.
-- `within` bounds the root object. Inside a granted directory, the broker refuses links and
+- `within` bounds the root object. Inside a granted directory, the runtime refuses links and
   `..`, and `data-only` also refuses other devices.
 - A regular file with more than one link is refused on every native route to a file, in both
   launch modes: a directory's open, replacement, append and rename (as source or target), a
@@ -369,15 +363,8 @@ guest's bytes out of the secret, is checked on descriptors, never on names. Each
 
 ## Linux: what is done
 
-Checked inside a local Linux 6.8 aarch64 container (Docker's default seccomp profile, no network;
-tests/native-linux/manifest-checks.sh, with `WITCHY_RUNTIME_RUST_ARCHIVE` and AWS-LC mounted, all 30
-checks pass on the Rust runtime as they did on the earlier C one): the milestone binaries (hello, notes-tool),
-Dir<Read> and Dir<Write> with links, `..` and hard links refused, Exec, and an orphaned `setsid`
-descendant stopped.
-
-The Rust port also has focused Linux checks (tests/wasm_cli/native_linux.rs) for descriptor-bound
-directory reads, network and Exec brokering, mount-boundary refusal, process
-cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
+Linux ARM64 runs the same plan reader, binder and I/O code as macOS, in one process. Its checks
+are in tests/native-linux/manifest-checks.sh and tests/wasm_cli/native_linux.rs.
 
 - **Plan and arguments**: the same Rust reader and binder as macOS; inherited
   descriptors are closed with `close_range` around every kept one.
@@ -385,91 +372,37 @@ cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
   RESOLVE_NO_MAGICLINKS`, and with `RESOLVE_BENEATH | RESOLVE_NO_XDEV` for a path relative to a
   granted directory. Stricter than macOS: a mount inside a granted directory is not
   crossed. `renameatx_np` is `renameat2` (`RENAME_NOREPLACE`, `RENAME_EXCHANGE`).
-- **Guest**: Landlock grants it nothing; seccomp allows its output, its input, its broker
-  channel (by descriptor number), private non-executable memory (the runtime's own buffers, as on
-  macOS where the runtime checks Allocator), time, randomness and exit.
-- **Broker** (the shared Rust request decoder with Linux confinement): after its setup it
-  confines itself. Landlock (ABI 3 at least, 4 for network): every file-system right ABI 4
-  handles is handled; a read root is granted `READ_FILE | READ_DIR`, a writable root and a written
-  file's directory also `WRITE_FILE | MAKE_REG | MAKE_DIR | REMOVE_FILE | REMOVE_DIR | REFER |
-  TRUNCATE`; TCP bind and connect are handled and connect is granted to the planned ports only.
-  Not covered by ABI 4: device `ioctl` (ABI 5), which the broker's seccomp denies with every other
-  call outside its allow-list (EPERM, never a kill). Hard-link, program and secret identity checks
-  are the macOS ones, on the opened descriptor.
-- **Exec**: programs cannot run inside the broker's Landlock domain (it is inherited, and a
-  program needs the user's system files), so the broker forks a runner before confining itself.
-  The runner holds only its channel to the broker and the opened programs, receives the broker's
-  Exec requests unchanged, and runs programs as on macOS (copy, no environment, `/dev/null`,
-  own session). No namespace and no privilege is used (user namespaces are not relied on:
-  Docker's default seccomp profile and Ubuntu's `apparmor_restrict_unprivileged_userns` refuse
-  them). The runner is a child subreaper (`PR_SET_CHILD_SUBREAPER`) and dies with the broker
-  (`PR_SET_PDEATHSIG`): a descendant that starts its own session and whose parent exits is
-  re-parented to the runner, so nothing a program starts leaves the runner's descendants.
-  Stopping a program walks that tree top down from `/proc` (the runner's children, then each
-  child's children from every thread's list), opens each process as a pidfd and checks it is
-  still the child of the parent it was listed under (already stopped, so it forks nothing, and a
-  re-parented process goes to the runner), sends it `SIGSTOP`, then sends every held process
-  `SIGKILL` through its pidfd and reaps the runner's children without blocking (only those held
-  under the runner, never the program, which the caller reaps). This repeats until the runner has
-  no child but the program. Nothing is signalled by number, by group, or outside the runner's
-  descendants (no `kill(0)`).
-  Layers, each a child subreaper that stops what the one below leaves: the program runs with
-  `PR_SET_PDEATHSIG(SIGKILL)` toward the runner (checked against a pipe whose only writer is the
-  runner, so a runner already gone is seen); the runner's parent is the warden, a process the
-  broker forks before confining itself, unconfined, holding only a pipe from the broker and its
-  own children list: a child subreaper that, when the runner dies (a program of the same user can
-  kill it) or its sweep passes 5 s, or the broker is done or gone, stops its own direct children
-  (each unreaped, so its number is the warden's) through pidfds, SIGSTOP then SIGKILL, bounded by
-  5 s, and exits 3 if any is left. The broker names no process itself: it holds the warden's
-  pidfd, opened before confinement, and its seccomp filter allows `pidfd_send_signal` on that
-  descriptor number only and `waitid`, and no `pidfd_open` or `kill` (with Landlock ABI 6 or
-  later, `LANDLOCK_SCOPE_SIGNAL` too; the tested 6.8 kernel has ABI 4). A broker whose warden
-  could not stop everything exits 4 (3 is a secret's object reached), and the launch then exits 2. A run whose sweep passes its deadline fails
-  loudly (a line on standard error; the runner exits and hands the rest to the warden): no loop
-  is unbounded. Every process of the launch is non-dumpable (`PR_SET_DUMPABLE` 0 from the first
-  instruction, reset only by a program's `execve`), so a program cannot ptrace or read the
-  memory of the runner, broker or guest. What stays, as the user accepted in
-  choosing no namespaces: a program runs as the launching user, so it can signal the runner and
-  the warden by number (`PR_SET_DUMPABLE` 0 stops ptrace, not `kill`). One that stops (SIGSTOP)
-  or kills the warden and kills the runner can leave a descendant running:
-  the warden's parent, the broker, is not a subreaper (it may signal nothing but the warden), so
-  such a descendant ends under init; the broker then kills the warden, fails, and the launch
-  exits 2, but the descendant lives. Cleanup holds against
-  programs that do not attack the launch's own processes; containing a hostile program needs a
-  separate user or a namespace, which the user chose not to rely on (review of this round).
-  Each program also gets `RLIMIT_NPROC` set to the user's process count when it starts plus the
-  plan's `[limits] exec-processes` (default 256, shown by `native-plan`); the kernel does not
-  apply it to root. A program holds no capability: when the launch has any (run as root), the
-  program's securebits are set and locked (`NOROOT`, `NO_SETUID_FIXUP`, `KEEP_CAPS`,
-  `NO_CAP_AMBIENT_RAISE`), its bounding set is dropped, its ambient set cleared and its
-  capabilities emptied before `execve`: a program run as root is unprivileged root. No seccomp
-  filter is put on a program.
-  Tested under Docker's default seccomp profile, as root (and the process limit as another
-  user): 1500 orphaned `setsid` descendants plus one that keeps forking; a guest deadline
-  expiring under orphaned `setsid` descendants, with a bystander in the launcher's own group
-  left alone; a program that kills the runner after leaving orphans (the warden stops them);
-  `exec-processes = 20`; no capability and `no_new_privs` in a program.
-- **The Exec builder natively**: `exec.command(name)` (library/wasm-exec.wy, docs/wasm-capabilities.md)
-  needs four more operations, the same on both systems: input bytes (sent to the broker as
-  `WITCHY_EXEC_INPUT` frames, pending with the arguments, written to the program's standard input
-  through a pipe the runner polls beside its output, so a program that answers before reading all
-  of it never blocks the run), a time limit and an output limit (checked in the guest runtime:
-  more than the plan's `exec-deadline-ms` or `exec-bytes` fails that run with code 7, `Wider`.
-  The command deadline defaults to 2000 ms, and an embedded plan can set it from 1 to 600000 ms.
-  The remaining launch time can still shorten the command's time), and standard error (a second pipe; the reply gives
-  output and error lengths, read output first; both count against the output limit).
+- **Sandbox**, installed in-process before `main`. `no_new_privs` is set and the process made
+  non-dumpable before the launch opens any grant, so a setuid or file-capability program
+  gains no privilege through Exec. Landlock (ABI 3 at least, 4 for network): every file-system
+  right the kernel's ABI handles is handled; a read root is granted `READ_FILE | READ_DIR`, a
+  writable root and the staging directory also `WRITE_FILE`, make, remove, `REFER` and
+  `TRUNCATE`; a written file's directory gets write, make-file and remove-file rights. TCP bind and connect are handled and connect is granted to
+  the planned ports only. Hard-link, program and secret identity checks are the macOS ones, on
+  the opened descriptor. Seccomp allows the calls the runtime's own I/O makes, thread creation
+  (`clone` with `CLONE_THREAD` only; `clone3` answers `ENOSYS`), `futex`, `set_robust_list`,
+  `rseq` and `sched_yield`, and denies the rest with `EPERM`.
+- **Exec**: programs start with `posix_spawn`, as on macOS: by their own path, in a session of
+  their own, with standard streams only and an empty environment unless the command gives one.
+  A launch granted Exec installs neither Landlock nor seccomp, since every program it starts
+  would inherit them; like a Rust program, it is confined by the capabilities it holds. A
+  Witchy program it starts installs its own sandbox from its own grants. A command has the deadline and output limit it asks for, or none; when it
+  is stopped, its process group is stopped with it.
+- **The Exec builder natively**: `exec.command(name)` (library/wasm-exec.wy,
+  docs/wasm-capabilities.md) has the same operations on both systems: input bytes (written to the
+  program's standard input through a pipe polled beside its output, so a program that answers
+  before reading all of it never blocks the run), a time limit and an output limit for that one
+  command, and standard error (a second pipe; output and error both count against the command's
+  output limit).
 - **Exec variables and working directory**: an Exec entry may declare `env = ["LANG", "TZ"]`
   (the executable's own document; plain upper-case names, at most 16, each once): the plan
   carries them as an `exec-env` record, the review says "only the variables LANG, TZ (values
-  from the program)", and `Command.env` gives only those names; the guest checks the name and
-  the broker checks every entry again before the run (declared, once, value without NUL and
-  at most 4096 bytes). `Command.cwd` moves a granted `Dir` to the run: the guest names the
-  broker's slot (or root) for it, the broker duplicates its opened descriptor, and the run
-  starts the program with `fchdir` on it; on Linux the descriptor goes to the runner with the
-  request (SCM_RIGHTS on the runner's channel, the one descriptor the broker's seccomp filter
-  lets `sendmsg` use). A directory can only be one this launch already opened under its grant
-  checks (the program directory never overlaps a writable grant, and Exec is refused beside a
-  secret), so no new check is needed and none is keyed to a path.
+  from the program)", and `Command.env` gives only those names; the runtime checks every entry
+  before the run (declared, once, value without NUL and at most 4096 bytes). `Command.cwd` moves
+  a granted `Dir` to the run: the runtime duplicates its opened descriptor and the program starts
+  in it. A directory can only be one this launch already opened under its grant checks (the
+  program directory never overlaps a writable grant, and Exec is refused beside a secret), so no
+  new check is needed and none is keyed to a path.
 - **Signing on Linux** uses the AWS-LC FIPS module (aws-lc-fips-sys 0.14.4).
   [`build-aws-lc.sh`](../tests/native-linux/build-aws-lc.sh) builds the pinned
   dependency graph offline with MBX, CMake, a C compiler, Perl, and Go.
@@ -479,28 +412,16 @@ cleanup, and an embedded secret grant signing with the pinned AWS-LC library.
   admits `secret`, `store` and `object` records on Linux, with the same `sign/witchy-2/ROLE`
   profile and descriptor-only seed rules. Checked in the container: FIPS mode is on, the ACVP
   ML-DSA-65 key-generation vector gives the expected public key, a signature made after the
-  guest sandbox is installed verifies, another role's domain is refused, and the language's
+  sandbox is installed verifies, another role's domain is refused, and the language's
   `Signer` binds only a declared descriptor argument (not an unopened one, not a development
   flag, not a short seed); Exec beside a secret is refused at build.
 - **TLS record crypto on Linux** uses the same pinned AWS-LC provider. An executable
   that calls TLS 1.3 AES-GCM initializes the provider's two algorithm selectors
-  before confinement. Sealing and opening still run under the guest's ordinary
-  syscall filter. The native CLI test checks both AES-GCM suites, a bad tag, a
+  before confinement. Sealing and opening run under the program's seccomp filter.
+  The native CLI test checks both AES-GCM suites, a bad tag, a
   short nonce, unchanged output on refusal, and 48-byte tag comparison.
-- **no_new_privs and Landlock, by process** (Linux): `no_new_privs` is set at the first
-  instruction of the launch and inherited by every process: the
-  guest, the broker, the runner and every program (so a setuid or file-capability program gains
-  no privilege through Exec). Landlock: the guest has an empty ruleset (no file system access at
-  all, every handled right denied) plus a seccomp filter of its few relay calls; the broker has
-  read rights on a read root, read and write rights on a writable root, write-make-remove-file
-  on a written file's directory, and TCP connect to the planned ports only, plus a seccomp
-  allow-list (with Exec, also `pidfd_send_signal` on the warden's pidfd only and `waitid`; no
-  `pidfd_open`, no `kill`). The runner and the warden are not Landlock-confined: a Landlock domain is
-  inherited, and the runner's programs run with the user's authority by design (they need the
-  user's system files), as on macOS.
-  The runner is unconfined by design: what it runs has the user's authority, as on macOS.
-- **Tasks** use the same cooperative scheduler and ARM64 stack switch as macOS.
-  Each Linux task has inaccessible guard regions at both ends of its stack.
+- **Threads and tasks**: `Thread.spawn` starts pthreads, as on macOS. Tasks use the same
+  cooperative scheduler and ARM64 stack switch as macOS. Each Linux task has inaccessible guard
+  regions at both ends of its stack.
 - **Refused without the AWS-LC FIPS build**: secrets (`[secrets]`, a store,
   and object identities of secrets).
-

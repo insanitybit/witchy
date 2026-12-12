@@ -27,14 +27,14 @@ fn fields(line: &[u8]) -> Option<([&[u8]; MAX_FIELDS], usize)> {
 fn record_width(tag: &[u8]) -> Option<usize> {
     Some(match tag {
         b"flag" => 6,
-        b"limit" | b"args" | b"cli-args" | b"store" | b"object" | b"identity" => 3,
+        b"args" | b"cli-args" | b"store" | b"object" | b"identity" => 3,
         b"env" | b"grant" | b"net" | b"net-arg" | b"listen-loopback-arg" | b"listen-loopback-ready-arg" | b"listen" | b"exec-env" | b"locked-link" | b"locked-owner-file" => 2,
         b"output" | b"stderr" | b"allocator" | b"clock" | b"rand" => 1,
         b"dir" => 7,
-        b"file" | b"input" | b"secret" | b"private-seed" | b"private-tls-key" | b"sqlite-publish" | b"read-alias" => 5,
-        b"exec" | b"local-service" | b"limit-arg" => 4,
+        b"file" | b"input" | b"secret" | b"private-seed" | b"private-tls-key" | b"read-alias" => 5,
+        b"exec" | b"local-service" => 4,
         b"write-file" | b"write-file-sync" | b"private-tls-key-id" => 6,
-        b"sqlite" | b"locked-dir" | b"locked-public-dir" => 8,
+        b"locked-dir" | b"locked-public-dir" => 8,
         _ => return None,
     })
 }
@@ -82,9 +82,9 @@ pub(super) fn valid(plan: &[u8]) -> bool {
         }
         if flag_count == MAX_FLAGS
             || names[..flag_count].contains(&f[1])
-            || ![b"path".as_slice(), b"fd", b"object", b"endpoint", b"byte-limit"].contains(&f[2])
+            || ![b"path".as_slice(), b"fd", b"object", b"endpoint"].contains(&f[2])
             || ![b"0".as_slice(), b"1"].contains(&f[3])
-            || (matches!(f[2], b"endpoint" | b"byte-limit") && f[3] != b"0")
+            || (f[2] == b"endpoint" && f[3] != b"0")
         {
             return false;
         }

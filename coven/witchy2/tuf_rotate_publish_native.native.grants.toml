@@ -13,10 +13,3 @@ destination = { path = { from = "arg", name = "out" }, mode = "create" }
 
 [stderr]
 err = true
-
-[limits]
-deadline-ms = 5000
-heap-bytes = 4194304
-write-file-bytes = 262144
-fs-bytes = 524800
-output-bytes = 512

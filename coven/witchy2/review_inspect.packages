@@ -1,2 +1,2 @@
-sqlite 0.2.0: vendor/sqlite/sqlite.wy ; requires
+sqlite3 0.1.0: ../../witchyc/packages/sqlite3/sqlite3.wy ; requires
 webauthn 0.1.0: vendor/webauthn/webauthn.wy ; requires

@@ -417,7 +417,7 @@ impl Checker<'_> {
             // `input.next_byte()`: the next byte of the run's input as a number, or 256 when it has ended.
             // `input.next_run()`: up to seven bytes, lowest first, their count in the top byte (0: ended);
             // a run stops after a newline or a byte of 128 or more.
-            a::Expression::Field(receiver, method) if (method == "next_byte" || method == "next_run") && args.is_empty()
+            a::Expression::Field(receiver, method) if ((method == "next_byte" || method == "next_run") && args.is_empty() || method == "next_bytes")
                 && matches!(&receiver.kind, a::Expression::Name(name) if self.scope.get(name).is_some_and(|local|
                     matches!(local.ty, Ty::Input | Ty::Console | Ty::Borrow { pointee: Pointee::Input | Pointee::Console, .. }))) => {
                 if self.scope.get(match &receiver.kind { a::Expression::Name(name) => name, _ => unreachable!() }).is_some_and(|local| matches!(local.ty, Ty::Console | Ty::Borrow { pointee: Pointee::Console, .. })) {
@@ -428,15 +428,24 @@ impl Checker<'_> {
                 } else { self.place(receiver)? };
                 self.available(&place)?;
                 let saved = (self.lent(), self.carried.len());
-                let lent = self.loan(place.identity, false);
+                self.loan(place.identity, false)?;
+                let operation = if method == "next_bytes" {
+                    let [arg] = args else { return Err(error("next_bytes takes one &mut [U8]")); };
+                    let Ty::Slice(id) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
+                    let target = self.expect(arg, Ty::Borrow { mutable: true, pointee: Pointee::Slice(id) })?;
+                    Value::Host(crate::compiler::host::HostOp::InputBulk, Some(place), vec![target])
+                } else {
+                    Value::Read(place, method == "next_run")
+                };
                 self.unlend(saved);
-                lent?;
-                (Ty::U64, Value::Read(place, method == "next_run"))
+                (Ty::U64, operation)
             }
-            a::Expression::Field(receiver, method) if method == "print_int" || method == "print_byte" || method == "print_word" => {
-                // One number and a newline, one byte as it is, or eight bytes of a word. Library code
-                // writes text through these as values, so the host never reads guest memory.
-                let wanted = if method == "print_byte" { Ty::Unsigned(Scalar::U8) } else { Ty::U64 };
+            a::Expression::Field(receiver, method) if method == "print_int" || method == "print_byte" || method == "print_word" || method == "print_bytes" => {
+                // The byte slice stays lent for this synchronous call, as in File.raw_write.
+                let wanted = if method == "print_bytes" {
+                    let Ty::Slice(id) = self.layouts.slice_of(Ty::Unsigned(Scalar::U8))? else { unreachable!() };
+                    Ty::Borrow { mutable: false, pointee: Pointee::Slice(id) }
+                } else if method == "print_byte" { Ty::Unsigned(Scalar::U8) } else { Ty::U64 };
                 let place = if let a::Expression::Name(name) = &receiver.kind {
                     if self.scope.get(name).is_some_and(|local| matches!(local.ty, Ty::Borrow { .. })) {
                         self.borrowed_place(receiver)?
@@ -446,7 +455,7 @@ impl Checker<'_> {
                     return Err(error(format!("{method} requires available Console<Write> authority")));
                 }
                 self.available(&place)?;
-                let [arg] = args else { return Err(error(match method.as_str() { "print_byte" => "print_byte takes one U8", "print_word" => "print_word takes one U64: eight bytes, the lowest first", _ => "print_int takes one U64" })); };
+                let [arg] = args else { return Err(error(match method.as_str() { "print_bytes" => "print_bytes takes one &[U8]", "print_byte" => "print_byte takes one U8", "print_word" => "print_word takes one U64: eight bytes, the lowest first", _ => "print_int takes one U64" })); };
                 let saved = (self.lent(), self.carried.len());
                 self.loan(place.identity, false)?;
                 let value = self.expect(arg, wanted);

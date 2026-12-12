@@ -4,7 +4,7 @@ use crate::compiler::{host::{Host, HostOp, Right, SlotKind}, logical_body::Entry
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Family { Files,
     /// An optional file-family extension. Its only operation requires a read handle.
-    FileSnapshot, Clock, Rand, Env, Net, Exec, Secrets, Grants, Args, Sqlite, LocalService,
+    FileSnapshot, Clock, Rand, Env, Net, Exec, Secrets, Grants, Args, LocalService,
     /// Public computation on bytes the program passes (SHA-256, SHA-384, ML-DSA-65 verification): no
     /// authorizer and no handle, imported when an emitted function calls one, granted to every
     /// run. It confers nothing: the result is a function of the bytes given.
@@ -16,10 +16,10 @@ pub(super) enum Family { Files,
     Reactor }
 
 impl Family {
-    pub const ALL: [Self; 14] = [Self::Files, Self::FileSnapshot, Self::Clock, Self::Rand, Self::Env, Self::Net, Self::Exec, Self::Secrets, Self::Grants, Self::Args, Self::Sqlite, Self::LocalService, Self::Crypto, Self::Reactor];
+    pub const ALL: [Self; 13] = [Self::Files, Self::FileSnapshot, Self::Clock, Self::Rand, Self::Env, Self::Net, Self::Exec, Self::Secrets, Self::Grants, Self::Args, Self::LocalService, Self::Crypto, Self::Reactor];
     /// The family's authorizer import, which hands `main` its value; a public family has none.
     pub(super) fn authorize(self) -> Option<&'static str> {
-        Some(match self { Self::Files => "dir_authorize", Self::Clock => "clock_authorize", Self::Rand => "rand_authorize", Self::Env => "env_authorize", Self::Net => "net_authorize", Self::Exec => "exec_authorize", Self::Secrets => "secret_authorize", Self::Grants => "grant_authorize", Self::Args => "args_authorize", Self::Sqlite => "sqlite_authorize", Self::LocalService => "local_service_authorize", Self::Crypto | Self::FileSnapshot | Self::Reactor => return None })
+        Some(match self { Self::Files => "dir_authorize", Self::Clock => "clock_authorize", Self::Rand => "rand_authorize", Self::Env => "env_authorize", Self::Net => "net_authorize", Self::Exec => "exec_authorize", Self::Secrets => "secret_authorize", Self::Grants => "grant_authorize", Self::Args => "args_authorize", Self::LocalService => "local_service_authorize", Self::Crypto | Self::FileSnapshot | Self::Reactor => return None })
     }
     /// How many imports the family has: its authorizer, if any, then one per operation.
     pub(super) fn imports(self) -> u32 { u32::from(self.authorize().is_some()) + self.ops().len() as u32 }
@@ -40,7 +40,6 @@ impl Family {
             Self::Secrets => &[SecretNameByte, SecretGet, SecretStatus, SecretByte, SecretMessageByte, SecretHmac,
                 SecretDigestByte, SignerPublicKey, SignerSign, TlsSignerSign, SecretHmacSha384, Mldsa87SignerPublicKey, Mldsa87SignerSign],
             Self::Grants => &[GrantNameByte, GrantLookup],
-            Self::Sqlite => &[SqliteRun],
             Self::LocalService => &[LocalExchange],
             Self::Crypto => &[Sha256, Sha384, MlDsa65Verify, Sha512, MlDsa87Verify,
                 Aes128GcmSeal, Aes128GcmOpen, Aes256GcmSeal, Aes256GcmOpen, VerifyTag48, X509P384Verify,
@@ -71,10 +70,10 @@ impl Host {
     pub(super) fn family(self) -> Family {
         match self { Self::Dir(_) | Self::File(_) => Family::Files, Self::Clock => Family::Clock, Self::Rand | Self::P384Key => Family::Rand, Self::Env => Family::Env, Self::Args => Family::Args, Self::Net | Self::Socket | Self::Listener | Self::Group => Family::Net,
             // Never asked: a task has no host functions (`imported`).
-            Self::Task | Self::Stderr => Family::Grants, Self::Exec | Self::Run => Family::Exec, Self::Secret(_) | Self::SecretStore | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer => Family::Secrets, Self::Grants => Family::Grants, Self::Sqlite => Family::Sqlite, Self::LocalService => Family::LocalService }
+            Self::Task | Self::Thread | Self::Stderr => Family::Grants, Self::Exec | Self::Run => Family::Exec, Self::Secret(_) | Self::SecretStore | Self::Signer | Self::TlsSigner | Self::Mldsa87Signer => Family::Secrets, Self::Grants => Family::Grants, Self::LocalService => Family::LocalService }
     }
     /// Whether the host issues values of this type, so holding one imports its family.
-    pub(super) fn imported(self) -> bool { !matches!(self, Self::Task | Self::Stderr) }
+    pub(super) fn imported(self) -> bool { !matches!(self, Self::Task | Self::Thread | Self::Stderr) }
     /// The number the family's authorizer takes for this root: a directory's right, or 3 and 4
     /// for the granted file to read and the granted file to write; 1 for the granted listening
     /// address, which shares the network family with `Net`.
@@ -97,7 +96,7 @@ impl HostOp {
             Self::Probe => "fs_probe", Self::OpenList => "fs_open_list", Self::Remove => "fs_remove",
             Self::OpenAppend => "fs_open_append", Self::OpenNew => "fs_open_new",
             Self::RenameFrom => "fs_rename_from", Self::Rename => "fs_rename", Self::ReadBulk => "fs_read", Self::WriteBulk => "fs_write",
-            Self::RemoveEmptyDir | Self::RenameNew => unreachable!("native directory operations are refused before Wasm emission"),
+            Self::SeekFile | Self::InputBulk | Self::ReadSmall | Self::OpenPlainList | Self::PathBytes | Self::RemoveEmptyDir | Self::RenameNew => unreachable!("native directory operations are refused before Wasm emission"),
             Self::SnapshotRemaining => "fs_snapshot_remaining",
             Self::ClockNow => "clock_now_ms", Self::ClockTimer => "clock_timer", Self::ClockTimerEnd => "clock_timer_end", Self::RandNext => "rand_u64", Self::GrantNameByte => "grant_name_byte", Self::GrantLookup => "grant_lookup",
             Self::RandP384Agree => "rand_p384_agree",
@@ -131,7 +130,7 @@ impl HostOp {
             Self::X509P384Verify => "crypto_x509_p384_verify",
             Self::P256Verify => "crypto_p256_verify",
             Self::RsaPkcs1Sha256Verify => "crypto_rsa_pkcs1_sha256_verify",
-            Self::SqliteRun => "sqlite_run", Self::LocalExchange => "local_service_exchange",
+            Self::LocalExchange => "local_service_exchange",
             Self::Sha512 => "crypto_sha512", Self::MlDsa87Verify => "crypto_mldsa87_verify",
             Self::Sha256 => "crypto_sha256", Self::Sha384 => "crypto_sha384", Self::MlDsa65Verify => "crypto_mldsa65_verify",
         }
@@ -151,7 +150,7 @@ impl HostOp {
             Self::SecretNameByte | Self::SecretGet | Self::SecretStatus | Self::SecretByte | Self::SecretMessageByte | Self::SecretHmac | Self::SecretDigestByte
                 | Self::SignerPublicKey | Self::SignerSign | Self::TlsSignerSign | Self::SecretHmacSha384
                 | Self::Mldsa87SignerPublicKey | Self::Mldsa87SignerSign => Family::Secrets,
-            Self::SqliteRun => Family::Sqlite, Self::LocalExchange => Family::LocalService,
+            Self::LocalExchange => Family::LocalService,
             Self::Sha256 | Self::Sha384 | Self::MlDsa65Verify | Self::Sha512 | Self::MlDsa87Verify
                 | Self::Aes128GcmSeal | Self::Aes128GcmOpen | Self::Aes256GcmSeal | Self::Aes256GcmOpen
                 | Self::VerifyTag48 | Self::X509P384Verify | Self::P256Verify | Self::RsaPkcs1Sha256Verify => Family::Crypto,
@@ -173,7 +172,7 @@ impl HostOp {
             Self::SignerSign | Self::TlsSignerSign | Self::MlDsa65Verify | Self::MlDsa87Verify
                 | Self::RandP384Finish | Self::P256Verify | Self::SecretHmacSha384 | Self::Mldsa87SignerSign | Self::LocalExchange => 3,
             Self::RandP384Agree | Self::RsaPkcs1Sha256Verify => 4,
-            Self::SqliteRun | Self::Aes128GcmSeal | Self::Aes128GcmOpen | Self::Aes256GcmSeal | Self::Aes256GcmOpen | Self::X509P384Verify => 5,
+            Self::Aes128GcmSeal | Self::Aes128GcmOpen | Self::Aes256GcmSeal | Self::Aes256GcmOpen | Self::X509P384Verify => 5,
             _ => 2,
         }
     }
