@@ -27,6 +27,7 @@ pub(super) struct Coverage {
     pub(super) indexes: bool,
     pub(super) slices: bool,
     pub(super) boxes: bool,
+    pub(super) proved_sites: BTreeMap<CheckSite, bool>,
     has_slice_reads: bool,
 }
 
@@ -36,6 +37,7 @@ pub(super) fn coverage(body: &[Stmt], covered: &BTreeSet<usize>) -> Coverage {
         indexes: true,
         slices: true,
         boxes: true,
+        proved_sites: BTreeMap::new(),
         has_slice_reads: false,
     };
     Scan::Coverage {
@@ -65,6 +67,25 @@ impl Scan<'_> {
         }
     }
 
+    fn slice_site(&mut self, operand: &Expr, id: u32) {
+        let node = operand as *const Expr as usize | SLICE_NODE;
+        self.check_site(node, id);
+    }
+
+    fn check_site(&mut self, node: usize, id: u32) {
+        self.site(node);
+        if let Self::Coverage { covered, result } = self {
+            // Duplicated expressions need coverage in every context.
+            let site = match node & 3 {
+                SLICE_NODE => CheckSite::Slice(id),
+                INDEX_NODE => CheckSite::Array(id),
+                0 => CheckSite::Arithmetic(id),
+                _ => unreachable!("mandatory box checks have no optional site"),
+            };
+            *result.proved_sites.entry(site).or_insert(true) &= covered.contains(&node);
+        }
+    }
+
     fn site(&mut self, node: usize) {
         let Self::Coverage { covered, result } = self else {
             return;
@@ -90,11 +111,11 @@ impl Scan<'_> {
                     self.assign(*id);
                     self.expression(e);
                 }
-                Stmt::StorePlace(place, op, e) => {
+                Stmt::StorePlace(id, place, op, e) => {
                     if matches!(op, Some(Binary::Add | Binary::Sub | Binary::Mul))
                         && matches!(place.ty, Ty::Unsigned(_))
                     {
-                        self.site(statement as *const Stmt as usize);
+                        self.check_site(statement as *const Stmt as usize, *id);
                     }
                     self.assign(place.root);
                     self.place(place);
@@ -136,16 +157,16 @@ impl Scan<'_> {
         }
     }
 
-    fn index(&mut self, value: &Expr, length: u32) {
+    fn index(&mut self, value: &Expr, length: u32, id: u32) {
         if !matches!(value.kind, Value::U64(k) if k < length as u64) {
-            self.site(value as *const Expr as usize | INDEX_NODE);
+            self.check_site(value as *const Expr as usize | INDEX_NODE, id);
         }
     }
 
     fn place(&mut self, place: &Place) {
         for projection in &place.projections {
-            if let Projection::Index { value, length } = projection {
-                self.index(value, *length);
+            if let Projection::Index { value, length, site } = projection {
+                self.index(value, *length, *site);
                 self.expression(value);
             }
         }
@@ -155,12 +176,10 @@ impl Scan<'_> {
         if matches!(e.kind, Value::BoxOp(op, _, _) if op.proved()) {
             self.site(e as *const Expr as usize | BOX_NODE);
         }
-        if matches!(
-            e.kind,
-            Value::Binary(Binary::Add | Binary::Sub | Binary::Mul, _, _)
-        ) && matches!(e.ty, Ty::Unsigned(_))
+        if let Value::Binary(id, Binary::Add | Binary::Sub | Binary::Mul, _, _) = &e.kind
+            && matches!(e.ty, Ty::Unsigned(_))
         {
-            self.site(e as *const Expr as usize);
+            self.check_site(e as *const Expr as usize, *id);
         }
         match &e.kind {
             Value::StaticStr(_)
@@ -222,24 +241,24 @@ impl Scan<'_> {
                 }
             }
             Value::Sum { payload, .. } => self.expression(payload),
-            Value::Index(a, b, length) => {
-                self.index(b, *length);
+            Value::Index(a, b, length, site) => {
+                self.index(b, *length, *site);
                 self.expression(a);
                 self.expression(b);
             }
-            Value::SliceReadLe64(a, b) => {
-                self.site(&**b as *const Expr as usize | SLICE_NODE);
+            Value::SliceReadLe64(a, b, id) => {
+                self.slice_site(b, *id);
                 self.expression(a);
                 self.expression(b);
             }
-            Value::Binary(_, a, b) | Value::SliceAt(a, b, _) | Value::SliceCopy(a, b) => {
+            Value::Binary(_, _, a, b) | Value::SliceAt(a, b, _) | Value::SliceCopy(a, b) => {
                 self.expression(a);
                 self.expression(b);
             }
             // A read with no test (a counted `for`) needs no goal to lose one.
             Value::SliceIndex(a, b, tested) => {
-                if *tested {
-                    self.site(&**b as *const Expr as usize | SLICE_NODE);
+                if let Some(id) = tested {
+                    self.slice_site(b, *id);
                 }
                 self.expression(a);
                 self.expression(b);
@@ -251,13 +270,13 @@ impl Scan<'_> {
                 }
             }
             Value::SliceLen(inner) => self.expression(inner),
-            Value::SliceWithin(a, b, c) => {
-                self.site(&**b as *const Expr as usize | SLICE_NODE);
+            Value::SlicePart(a, b, c, Some(id)) | Value::SliceWithin(a, b, c, id) => {
+                self.slice_site(b, *id);
                 self.expression(a);
                 self.expression(b);
                 self.expression(c);
             }
-            Value::SlicePart(a, b, c) => {
+            Value::SlicePart(a, b, c, None) => {
                 self.expression(a);
                 self.expression(b);
                 self.expression(c);

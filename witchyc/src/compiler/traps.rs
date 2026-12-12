@@ -3,7 +3,7 @@
 use super::instances::Plan;
 use super::logical_body::{Binary, Bits, Expr, Float, Signed, Stmt, Ty, Value};
 use super::logical_place::{Place, Projection};
-use super::scalar_vc::{INDEX_PROVED, SLICE_PROVED, UNREACHABLE_PROVED};
+use super::scalar_vc::{CheckSite, SiteMap, INDEX_PROVED, SLICE_PROVED, UNREACHABLE_PROVED};
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,9 +24,7 @@ fn reasons(bits: u8) -> String {
 #[derive(Default)]
 struct Effects {
     always: u8,
-    unless_arithmetic: u8,
-    unless_index: u8,
-    unless_slices: u8,
+    conditional: Vec<CheckSite>,
     unless_unreachable: u8,
     /// Waits on the host (`memory.poll`): an effect no capability in the parameters shows.
     waits: bool,
@@ -34,33 +32,41 @@ struct Effects {
 }
 
 impl Effects {
-    fn direct(&self, definition: u32, proved: &BTreeSet<u32>) -> u8 {
+    fn direct(&self, definition: u32, proved: &BTreeSet<u32>, sites: &SiteMap) -> u8 {
         let mut direct = self.always;
-        for (flag, traps) in [(0, self.unless_arithmetic), (INDEX_PROVED, self.unless_index),
-            (SLICE_PROVED, self.unless_slices), (UNREACHABLE_PROVED, self.unless_unreachable)] {
-            if traps != 0 && !proved.contains(&(definition | flag)) { direct |= traps; }
+        let partial = sites.get(&definition);
+        for &site in &self.conditional {
+            let (flag, trap) = match site {
+                CheckSite::Arithmetic(_) => (0, OVERFLOW),
+                CheckSite::Array(_) => (INDEX_PROVED, INDEX),
+                CheckSite::Slice(_) => (SLICE_PROVED, INDEX),
+            };
+            if !proved.contains(&(definition | flag)) && !partial.is_some_and(|s| s.contains(&site)) {
+                direct |= trap;
+            }
         }
+        if !proved.contains(&(definition | UNREACHABLE_PROVED)) { direct |= self.unless_unreachable; }
         direct
     }
 
-    fn index(&mut self, value: &Expr, length: u32) {
+    fn index(&mut self, value: &Expr, length: u32, site: u32) {
         if !matches!(value.kind, Value::U64(n) if n < u64::from(length)) {
-            self.unless_index |= INDEX;
+            self.conditional.push(CheckSite::Array(site));
         }
         self.expr(value);
     }
 
     fn place(&mut self, place: &Place) {
         for projection in &place.projections {
-            if let Projection::Index { value, length } = projection { self.index(value, *length); }
+            if let Projection::Index { value, length, site } = projection { self.index(value, *length, *site); }
         }
     }
 
     fn expr(&mut self, expr: &Expr) {
         match &expr.kind {
-            Value::Binary(op, left, right) => {
+            Value::Binary(site, op, left, right) => {
                 match op {
-                    Binary::Add | Binary::Sub | Binary::Mul => self.unless_arithmetic |= OVERFLOW,
+                    Binary::Add | Binary::Sub | Binary::Mul => self.conditional.push(CheckSite::Arithmetic(*site)),
                     Binary::Div | Binary::Rem if !matches!(right.kind, Value::U64(n) if n != 0) => self.always |= DIVISION,
                     _ => {}
                 }
@@ -87,17 +93,17 @@ impl Effects {
                 }
                 self.args(operands);
             }
-            Value::Index(array, index, length) => {
+            Value::Index(array, index, length, site) => {
                 self.expr(array);
-                self.index(index, *length);
+                self.index(index, *length, *site);
             }
             Value::SliceIndex(slice, index, tested) => {
-                if *tested { self.unless_slices |= INDEX; }
+                if let Some(id) = tested { self.conditional.push(CheckSite::Slice(*id)); }
                 self.expr(slice);
                 self.expr(index);
             }
-            Value::SliceReadLe64(slice, index) => {
-                self.unless_slices |= INDEX;
+            Value::SliceReadLe64(slice, index, site) => {
+                self.conditional.push(CheckSite::Slice(*site));
                 self.expr(slice);
                 self.expr(index);
             }
@@ -106,9 +112,15 @@ impl Effects {
                 self.expr(slice);
                 self.expr(index);
             }
-            Value::SlicePart(slice, start, end) | Value::SliceWithin(slice, start, end) => {
-                if matches!(expr.kind, Value::SliceWithin(..)) { self.unless_slices |= INDEX; }
+            Value::SlicePart(slice, start, end, id) => {
+                if let Some(site) = id { self.conditional.push(CheckSite::Slice(*site)); }
                 else { self.always |= INDEX; }
+                self.expr(slice);
+                self.expr(start);
+                self.expr(end);
+            }
+            Value::SliceWithin(slice, start, end, site) => {
+                self.conditional.push(CheckSite::Slice(*site));
                 self.expr(slice);
                 self.expr(start);
                 self.expr(end);
@@ -183,10 +195,10 @@ impl Effects {
         for stmt in body {
             match stmt {
                 Stmt::Set(_, value) | Stmt::Eval(value) | Stmt::Return(value, ..) => self.expr(value),
-                Stmt::StorePlace(target, _, value) | Stmt::Replace(_, target, value) => {
-                    if let Stmt::StorePlace(_, Some(op), _) = stmt {
+                Stmt::StorePlace(_, target, _, value) | Stmt::Replace(_, target, value) => {
+                    if let Stmt::StorePlace(site, _, Some(op), _) = stmt {
                         if matches!(op, Binary::Div | Binary::Rem) { self.always |= DIVISION; }
-                        else if matches!(target.ty, Ty::Unsigned(_)) { self.unless_arithmetic |= OVERFLOW; }
+                        else if matches!(target.ty, Ty::Unsigned(_)) { self.conditional.push(CheckSite::Arithmetic(*site)); }
                         else { self.always |= OVERFLOW; }
                     }
                     self.place(target);
@@ -233,8 +245,8 @@ impl Promises {
         Some(Self { analysis: Analysis::new(plan), marked })
     }
 
-    pub(super) fn check(self, proved: &BTreeSet<u32>) -> Result<(), Diagnostic> {
-        let (direct, all) = self.analysis.solve(proved);
+    pub(super) fn check(self, proved: &BTreeSet<u32>, sites: &SiteMap) -> Result<(), Diagnostic> {
+        let (direct, all) = self.analysis.solve(proved, sites);
         for (id, name, span) in self.marked {
             if all[id] == 0 { continue; }
             let own = reasons(direct[id]);
@@ -261,9 +273,9 @@ impl Analysis {
         Self { effects, definitions: plan.instances.iter().map(|instance| instance.definition.0).collect() }
     }
 
-    fn solve(&self, proved: &BTreeSet<u32>) -> (Vec<u8>, Vec<u8>) {
+    fn solve(&self, proved: &BTreeSet<u32>, sites: &SiteMap) -> (Vec<u8>, Vec<u8>) {
         let direct: Vec<_> = self.effects.iter().zip(&self.definitions)
-            .map(|(effects, &definition)| effects.direct(definition, proved)).collect();
+            .map(|(effects, &definition)| effects.direct(definition, proved, sites)).collect();
         let mut all = direct.clone();
         loop {
             let mut changed = false;
@@ -306,9 +318,9 @@ pub(super) fn check_pure(plan: &Plan) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-pub(super) fn report(plan: &Plan, proved: &BTreeSet<u32>, display: impl Fn(String) -> String) -> String {
+pub(super) fn report(plan: &Plan, proved: &BTreeSet<u32>, sites: &SiteMap, display: impl Fn(String) -> String) -> String {
     let analysis = Analysis::new(plan);
-    let (direct, all) = analysis.solve(proved);
+    let (direct, all) = analysis.solve(proved, sites);
     let calls = |f: u32| &analysis.effects[f as usize].calls;
     let mut reached = BTreeSet::from([plan.main]);
     let mut queue = vec![plan.main];
@@ -344,7 +356,7 @@ mod tests {
         let syntax = crate::compiler::parse(source).expect("parses");
         let logical = super::super::check::program(&syntax).expect("checks");
         let plan = super::super::instances::prepare(logical).expect("specializes");
-        let report = super::report(&plan, &BTreeSet::new(), |name| name);
+        let report = super::report(&plan, &BTreeSet::new(), &Default::default(), |name| name);
         assert!(report.contains("add: overflow\n") && report.contains("share: division by zero\n"), "{report}");
         assert!(report.contains("total: overflow through add\n"), "{report}");
         assert!(!report.contains("half:") && report.contains("1 reachable functions never trap"), "{report}");
@@ -367,7 +379,7 @@ fn main():
         let syntax = crate::compiler::parse(source).expect("parses");
         let logical = super::super::check::program(&syntax).expect("checks");
         let plan = super::super::instances::prepare(logical).expect("specializes");
-        let report = super::report(&plan, &BTreeSet::new(), |name| name);
+        let report = super::report(&plan, &BTreeSet::new(), &Default::default(), |name| name);
         assert!(!report.contains("index out of range"), "{report}");
     }
 
@@ -382,7 +394,7 @@ fn main():
         let mut proved = super::super::source_vc::prepare_with_sites(&logical).expect("goals").proved_arithmetic;
         proved.retain(|d| d & super::INDEX_PROVED == 0);
         let plan = super::super::instances::prepare(logical).expect("specializes");
-        let report = super::report(&plan, &proved, |name| name);
+        let report = super::report(&plan, &proved, &Default::default(), |name| name);
         assert!(!report.contains("bump:") && report.contains("poke: index out of range, overflow\n"), "{report}");
     }
     /// What `nopanic` answers for a program, as a build asks it; `proofs` says whether the goals
@@ -392,7 +404,7 @@ fn main():
         let logical = super::super::check::program(&syntax).unwrap_or_else(|e| panic!("checks: {e:?}\n{source}"));
         let proved = if proofs { super::super::source_vc::prepare_with_sites(&logical).expect("goals").proved_arithmetic } else { Default::default() };
         let plan = super::super::instances::prepare(logical).expect("specializes");
-        super::Promises::prepare(&plan).expect("contains a promise").check(&proved).map_err(|e| e.message.into_owned())
+        super::Promises::prepare(&plan).expect("contains a promise").check(&proved, &Default::default()).map_err(|e| e.message.into_owned())
     }
     const TYPES: &str = "type Pick:\n    Yes(U64)\n    No\n\ntype Pair:\n    xs: [U64; 3]\n    k: U64\n\nnopanic fn id(x: U64) -> U64:\n    return x\n\nnopanic fn get(x: &U64) -> U64:\n    return *x\n\nfn make() -> [U64; 3]:\n    return [1, 2, 3]\n\n";
     fn f(parameters: &str, body: &[&str]) -> String { g(parameters, "", body) }
@@ -460,4 +472,12 @@ fn main():
         let partly = source(&["let y = arr[n]", "return arr[m]"]);
         assert!(promise(&partly, true).expect_err("one index unbounded").contains("index out of range in its own body"));
     }
+}
+
+/// Local modeled traps only. The caller supplies its own call edges so a
+/// deferred task entry need not be charged to the spawning function.
+pub(super) fn local_reasons(instance: &super::instances::Instance, proved: &BTreeSet<u32>, sites: &SiteMap) -> String {
+    let mut effects = Effects::default();
+    effects.block(&instance.function.body);
+    reasons(effects.direct(instance.definition.0, proved, sites))
 }

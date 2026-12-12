@@ -26,8 +26,8 @@ impl SiteEvidence {
 }
 #[derive(Clone, Default)]
 /// `proved_arithmetic`: definitions whose proof shows every unsigned `+ - *` in range (scalar_vc.rs).
-pub(super) struct Prepared { pub goals: Vec<Goal>, pub sites: Vec<SiteEvidence>, pub proved_arithmetic: std::collections::BTreeSet<u32> }
-impl Prepared { pub(super) fn goals_only(goals: Vec<Goal>) -> Self { Self { goals, sites:Vec::new(), proved_arithmetic: Default::default() } } }
+pub(super) struct Prepared { pub proved_sites: super::scalar_vc::SiteMap, pub goals: Vec<Goal>, pub sites: Vec<SiteEvidence>, pub proved_arithmetic: std::collections::BTreeSet<u32> }
+impl Prepared { pub(super) fn goals_only(goals: Vec<Goal>) -> Self { Self { proved_sites: Default::default(), goals, sites:Vec::new(), proved_arithmetic: Default::default() } } }
 pub(super) struct Plan { pub index: usize, pub key: BodyKey }
 pub(super) fn plan_current(goals: &[Goal], sites: &[SiteEvidence], context: &str) -> Result<Option<Plan>> {
     let bodies = goals.iter().enumerate().filter(|(_,g)|g.source.as_ref().is_some_and(|s|s.kind=="function_body")).collect::<Vec<_>>();

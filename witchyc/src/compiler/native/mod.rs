@@ -1,5 +1,7 @@
 //! Native lowering starts from selected logical instances after source admission.
 mod alias;
+mod demand;
+mod ranges;
 mod body;
 pub(super) mod build;
 mod inline;
@@ -26,7 +28,7 @@ use super::{
 };
 use crate::diagnostic::Diagnostic;
 use cranelift_codegen::{
-    ir::{AbiParam, Signature, types::{F64X2, I64}},
+    ir::{AbiParam, Signature, types::I64},
     settings::{self, Configurable},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -191,6 +193,7 @@ fn compile_checked(
     // What the object can run, and the program's own files, are proved (proof_reach.rs).
     let unreached = catalog.unreached_by_plan(&plan);
     let (goals, left_out) = unreached.select(goals);
+    let proved_sites = goals.proved_sites.clone();
     let proved = goals.proved_arithmetic.clone();
     let proofs = verify_build(&syntax, source, goals, session, &left_out, selected)?;
     times.proof_ns = phase.elapsed().as_nanos();
@@ -199,10 +202,10 @@ fn compile_checked(
     let phase = Instant::now();
     traps::check_pure(&plan)?;
     if let Some(promises) = traps::Promises::prepare(&plan) {
-        promises.check(&proved)?;
+        promises.check(&proved, &proved_sites)?;
     }
     times.plan_ns += phase.elapsed().as_nanos();
-    let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &source_leaves, &mut times)?;
+    let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &proved_sites, &source_leaves, &mut times)?;
     Ok((object, times))
 }
 
@@ -221,19 +224,22 @@ pub(super) fn checked() -> bool {
 }
 
 struct Function {
+    inputs: Vec<demand::Input>,
+    allocator_marker: bool,
     id: FuncId,
     signature: Signature,
     output_lanes: u32,
-    float_pair_result: bool,
+    vector_pair_result: bool,
     result: super::logical_body::Ty,
     proved_arithmetic: bool,
     proved_array_bounds: bool,
+    proved_sites: BTreeSet<super::scalar_vc::CheckSite>,
     proved_slice_bounds: bool,
 }
 
 impl Function {
     fn indirect_result(&self) -> bool {
-        self.output_lanes > DIRECT_RESULT_WORDS && !self.float_pair_result
+        self.output_lanes > DIRECT_RESULT_WORDS && !self.vector_pair_result
     }
 }
 
@@ -321,6 +327,7 @@ fn object(
     secrets: &[(String, super::host::SlotKind)],
     launch: Option<&LaunchPlan>,
     proved: &BTreeSet<u32>,
+    proved_sites: &super::scalar_vc::SiteMap,
     source_leaves: &[bool],
     times: &mut Times,
 ) -> Result<NativeObject> {
@@ -392,6 +399,9 @@ fn object(
         .declare_function("witchy_print", Linkage::Import, &print)
         .map_err(error)?;
     let layout = layout::Layout::new(&plan.types);
+    let allocator_marker = grants & 2 != 0 && !checked()
+        && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
+    let mut demanded = demand::inputs(&plan, allocator_marker, &layout)?;
     let functions = plan
         .instances
         .iter()
@@ -409,19 +419,25 @@ fn object(
                     "function arguments exceed the 64 KiB native frame limit",
                 ));
             }
-            let float_pair_result = layout.float_pair(function.result)?;
+            let pair = layout.vector_pair(function.result)?;
+            let vector_pair_result = pair.is_some();
             let (name, linkage) = if i == plan.main as usize {
                 // The runtime provides one mask of checked launch grants.
                 signature.params.push(AbiParam::new(I64));
                 signature.returns.push(AbiParam::new(I64));
                 ("witchy_entry_status".into(), Linkage::Export)
             } else {
-                if output_lanes > DIRECT_RESULT_WORDS && !float_pair_result {
+                if output_lanes > DIRECT_RESULT_WORDS && !vector_pair_result {
                     signature.params.push(AbiParam::new(I64));
                 }
-                for ty in &function.params {
-                    if layout.float_pair(*ty)? {
-                        signature.params.push(AbiParam::new(F64X2));
+                for (index, ty) in function.params.iter().enumerate() {
+                    match demanded[i][index] {
+                        demand::Input::Omit => continue,
+                        demand::Input::Field(_) => { signature.params.push(AbiParam::new(I64)); continue; }
+                        demand::Input::All => {}
+                    }
+                    if let Some(carrier) = layout.vector_pair(*ty)? {
+                        signature.params.push(AbiParam::new(carrier));
                     } else {
                         signature.params.extend((0..layout.lanes(*ty)?).map(|_| AbiParam::new(I64)));
                     }
@@ -433,8 +449,8 @@ fn object(
                 (if named { format!("witchy_function_{i}_{label}") } else { format!("witchy_function_{i}") }, Linkage::Local)
             };
             if i != plan.main as usize {
-                if float_pair_result {
-                    signature.returns.push(AbiParam::new(F64X2));
+                if let Some(carrier) = pair {
+                    signature.returns.push(AbiParam::new(carrier));
                 } else if output_lanes <= DIRECT_RESULT_WORDS {
                     signature.returns.resize(output_lanes as usize, AbiParam::new(I64));
                 }
@@ -443,13 +459,16 @@ fn object(
                 .declare_function(&name, linkage, &signature)
                 .map_err(error)?;
             Ok(Function {
+                allocator_marker,
+                inputs: std::mem::take(&mut demanded[i]),
                 id,
                 signature,
                 output_lanes,
-                float_pair_result,
+                vector_pair_result,
                 result: function.result,
                 proved_arithmetic: !checked() && proved.contains(&instance.definition.0),
                 proved_array_bounds: !checked() && proved.contains(&(instance.definition.0 | INDEX_PROVED)),
+                proved_sites: if checked() { BTreeSet::new() } else { proved_sites.get(&instance.definition.0).cloned().unwrap_or_default() },
                 proved_slice_bounds: !checked() && proved.contains(&(instance.definition.0 | SLICE_PROVED)),
             })
         })
@@ -460,6 +479,7 @@ fn object(
     let mut candidates = inline::Candidates::default();
     let mut literals = std::collections::BTreeMap::new();
     let mut context = module.make_context();
+    let infer_ranges = !checked() && !std::env::var_os("WITCHY_NATIVE_RANGES").is_some_and(|s|s=="off");
     let (first, rest): (Vec<_>, Vec<_>) = plan.instances
         .iter()
         .enumerate()
@@ -491,8 +511,12 @@ fn object(
 
         let phase = Instant::now();
         candidates.inline(&mut context, frame, function.id)?;
-        if alias::enabled() {
-            let outcome = alias::annotate(&mut context.func, &lowered.roots);
+        let alias_enabled = alias::enabled();
+        let flow = (alias_enabled || infer_ranges).then(|| alias::Flow::new(&context.func));
+        // Removing a conditional trap preserves the CFG and block arguments.
+        if infer_ranges { ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap()); }
+        if alias_enabled {
+            let outcome = alias::annotate_with(&mut context.func, &lowered.roots, flow.as_ref().unwrap());
             if std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some() {
                 eprintln!("alias regions\t{}\t{outcome:?}", instance.function.name);
             }

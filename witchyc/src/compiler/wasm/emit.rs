@@ -216,6 +216,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
             resumable,
             proved: program.proved_arithmetic.get(ordinal).copied().unwrap_or(false),
             proved_index: program.proved_index.get(ordinal).copied().unwrap_or(false),
+            proved_sites: program.definitions.get(ordinal).and_then(|id| program.proved_sites.get(id)),
             proved_slices: program.proved_slices.get(ordinal).copied().unwrap_or(false),
             steps: &f.steps,
             site: 0,
@@ -429,6 +430,7 @@ struct Emitter<'a> {
     proved_index: bool,
     /// Every slice read in this function was proved below the slice's length.
     proved_slices: bool,
+    proved_sites: Option<&'a std::collections::BTreeSet<crate::compiler::scalar_vc::CheckSite>>,
     /// Counting-`for` counters: `+= 1` on one is a plain add.
     steps: &'a std::collections::BTreeSet<u32>,
     /// The number of the next site (a call that may pause) in this function.

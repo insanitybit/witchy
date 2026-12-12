@@ -68,18 +68,18 @@ pub(super) enum Value {
     /// A value of one anonymous sum as a value of a wider one: for each tag of the source, its tag in the result.
     Retag(Box<Expr>, Vec<u8>),
     Project(Box<Expr>, u32),
-    Index(Box<Expr>, Box<Expr>, u32),
+    Index(Box<Expr>, Box<Expr>, u32, u32),
     /// A slice's element `i`, by address; then the stride, and how it is reached.
     SliceAt(Box<Expr>, Box<Expr>, u32, crate::compiler::logical_body::Reach),
     /// A copy of a slice's element `i` (past the end traps); then the stride.
     /// Whether the index is tested: `false` below the length by construction (logical_body).
-    SliceIndex(Box<Expr>, Box<Expr>, u32, bool),
+    SliceIndex(Box<Expr>, Box<Expr>, u32, Option<u32>),
     /// A slice's elements `from..to` (both checked), as a slice; then the stride.
     /// Read eight bytes from an initialized byte slice, in little-endian order.
-    SliceReadLe64(Box<Expr>, Box<Expr>),
-    SlicePart(Box<Expr>, Box<Expr>, Box<Expr>, u32, bool),
+    SliceReadLe64(Box<Expr>, Box<Expr>, u32),
+    SlicePart(Box<Expr>, Box<Expr>, Box<Expr>, u32, bool, Option<u32>),
     /// `logical_body::Value::SliceWithin`, with the element's stride and whether it is text.
-    SliceWithin(Box<Expr>, Box<Expr>, Box<Expr>, u32, bool),
+    SliceWithin(Box<Expr>, Box<Expr>, Box<Expr>, u32, bool, u32),
     /// `target.copy_from(source)`, with the element's stride.
     SliceCopy(Box<Expr>, Box<Expr>, u32),
     Widen(Box<Expr>),
@@ -90,7 +90,7 @@ pub(super) enum Value {
     Bits(Bits, Vec<Expr>),
     BoxOp(crate::compiler::operations::BoxOp, u32, Vec<Expr>),
     Not(Box<Expr>),
-    Binary(Binary, Box<Expr>, Box<Expr>),
+    Binary(u32, Binary, Box<Expr>, Box<Expr>),
     Call(u32, Vec<Expr>),
     Print(Place, Box<Expr>, bool),
     /// The next byte of input, or 256 when it has ended; or (`true`) a run of up to seven bytes
@@ -126,7 +126,7 @@ pub(super) enum Value {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Stmt {
     Set(u32, Expr),
-    StorePlace(Place, Option<Binary>, Expr),
+    StorePlace(u32, Place, Option<Binary>, Expr),
     Eval(Expr),
     Return(Expr, Vec<u32>),
     Expire(Vec<u32>),
@@ -191,6 +191,7 @@ pub(super) struct Program {
     /// are not emitted (scalar_vc.rs, `INDEX_PROVED`). Set only once that proof is accepted.
     pub proved_index: Vec<bool>,
     /// Per definition: every slice read was proved in range (`SLICE_PROVED`); set once accepted.
+    pub proved_sites: crate::compiler::scalar_vc::SiteMap,
     pub proved_slices: Vec<bool>,
     /// Every explicit Trap has its own kernel-checked impossible-path obligation.
     pub proved_unreachable: Vec<bool>,

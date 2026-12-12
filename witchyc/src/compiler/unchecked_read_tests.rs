@@ -7,7 +7,7 @@ fn line(functions: &str, name: &str) -> String {
     let syntax = crate::compiler::parse(&source).expect("parses");
     let logical = super::check::program(&syntax).expect("checks");
     let plan = super::instances::prepare(logical).expect("specializes");
-    super::traps::report(&plan, &Default::default(), |name| name).lines().find(|l| l.starts_with(&format!("{name}:"))).unwrap_or("").to_owned()
+    super::traps::report(&plan, &Default::default(), &Default::default(), |name| name).lines().find(|l| l.starts_with(&format!("{name}:"))).unwrap_or("").to_owned()
 }
 fn untested(functions: &str, name: &str) -> bool { !line(functions, name).contains("index out of range") }
 

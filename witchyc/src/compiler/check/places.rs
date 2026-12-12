@@ -459,7 +459,7 @@ impl Checker<'_> {
                 let layout = self.layouts.get(place.ty).ok_or_else(|| error(NOT_A_PLACE))?;
                 let Kind::Array(element, length) = layout.kind else { return Err(error(NOT_A_PLACE)); };
                 let value = self.expect(index, Ty::U64)?;
-                place.projections.push(Projection::Index { value, length });
+                place.projections.push(Projection::Index { value, length, site: self.check_site() });
                 place.ty = element;
                 Ok(place)
             }

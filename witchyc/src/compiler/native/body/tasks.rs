@@ -6,7 +6,7 @@ use cranelift_module::{FuncId, Module};
 
 impl Body<'_, '_> {
     /// Adapt the runtime's single input pointer to the selected function's ABI.
-    fn task_entry(&mut self, function: FuncId, lanes: u32) -> Result<Value> {
+    fn task_entry(&mut self, function: FuncId, lanes: u32, input_ty: Ty) -> Result<Value> {
         let mut context = self.module.make_context();
         context.func.signature.params.push(AbiParam::new(I64));
         let id = self
@@ -23,13 +23,19 @@ impl Body<'_, '_> {
         builder.switch_to_block(entry);
         builder.seal_block(entry);
         let input = builder.block_params(entry)[0];
-        let arguments = (0..lanes)
-            .map(|lane| {
-                builder
-                    .ins()
-                    .load(I64, MemFlagsData::new(), input, (lane * LANE_BYTES) as i32)
-            })
-            .collect::<Vec<_>>();
+        let arguments = if lanes == 0 {
+            vec![]
+        } else if let Some(ty) = self.layout.vector_pair(input_ty)? {
+            vec![builder.ins().load(ty, MemFlagsData::new(), input, 0)]
+        } else {
+            (0..lanes)
+                .map(|lane| {
+                    builder
+                        .ins()
+                        .load(I64, MemFlagsData::new(), input, (lane * LANE_BYTES) as i32)
+                })
+                .collect::<Vec<_>>()
+        };
         builder.ins().call(target, &arguments);
         builder.ins().return_(&[]);
         builder.finalize(self.module.isa().frontend_config());
@@ -60,29 +66,39 @@ impl Body<'_, '_> {
         if function.result != Ty::Unit {
             return Err(error("task entry must return unit"));
         }
+        let demand = function.inputs[0];
         let function = function.id;
-        let grant = self.handle(allocator)?;
+        let grant = self.allocator_grant(allocator)?;
         let bytes = self.one(bytes)?;
         let values = self.abi_lanes(input)?;
-        let lanes = values.len() as u32;
+        // Charge and evaluate the full logical input, even when the task
+        // consumes only one field. The error arm returns all of it.
+        use super::super::demand::Input;
+        self.charge_frame(values.len() as u32)?;
+        let payload = match demand {
+            Input::All => values.as_slice(),
+            Input::Field(field) => std::slice::from_ref(&values[field as usize]),
+            Input::Omit => &[],
+        };
+        let lanes = payload.len() as u32;
         let count = self.constant(u64::from(lanes));
         let address = if lanes == 0 {
             self.constant(0)
         } else {
-            let size = self.charge_frame(lanes)?;
+            let size = lanes * LANE_BYTES;
             let slot = self.fb.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 size,
                 3,
             ));
-            for (i, value) in values.iter().enumerate() {
+            for (i, value) in payload.iter().enumerate() {
                 self.fb
                     .ins()
                     .stack_store(I64, *value, slot, (i as u32 * LANE_BYTES) as i32);
             }
             self.fb.ins().stack_addr(I64, slot, 0)
         };
-        let entry = self.task_entry(function, lanes)?;
+        let entry = self.task_entry(function, lanes, input.ty)?;
         let handle =
             self.runtime_value(Runtime::TaskSpawn, &[grant, bytes, entry, address, count])?;
         let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, handle, 0);

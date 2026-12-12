@@ -367,6 +367,7 @@ fn check_bodies(
                 held: None,
                 checks: 0,
                 element_limits: Vec::new(),
+                next_check_site: 0,
                 steps: BTreeSet::new(),
                 overwrites: BTreeSet::new(),
                 guarded: crate::compiler::guarded::counters(&f.body),

@@ -108,8 +108,8 @@ impl Emitter<'_> {
                 Projection::Field { slot, .. } => {
                     out.push(0x42); signed(out, *slot as i64); out.push(0x7c);
                 }
-                Projection::Index { value, length, slots, .. } => {
-                    let index = self.checked_index(out, value, *length);
+                Projection::Index { value, length, site, slots, .. } => {
+                    let index = self.checked_index(out, value, *length, *site);
                     get(out, index);
                     out.push(0x42); signed(out, *slots as i64);
                     out.extend([0x7e, 0x7c]); // proven-small flat-cell arithmetic
@@ -136,8 +136,8 @@ impl Emitter<'_> {
                 Projection::Field { byte_offset, .. } => {
                     if *byte_offset != 0 { Self::i32_const(out, *byte_offset); out.push(0x6a); }
                 }
-                Projection::Index { value, length, stride, .. } => {
-                    let index = self.checked_index(out, value, *length);
+                Projection::Index { value, length, site, stride, .. } => {
+                    let index = self.checked_index(out, value, *length, *site);
                     get(out, index);
                     out.push(0xa7); // only AFTER the U64 range check
                     Self::i32_const(out, *stride);
@@ -190,7 +190,7 @@ impl Emitter<'_> {
         match &e.kind {
             Value::Unit | Value::U64(_) | Value::Bool(_) => true,
             Value::ReadPlace(place) => place.projections.iter().all(|projection| match projection { Projection::Index { value, .. } => Self::quiet(value), _ => true }),
-            Value::Binary(_, left, right) => Self::quiet(left) && Self::quiet(right),
+            Value::Binary(_, _, left, right) => Self::quiet(left) && Self::quiet(right),
             Value::Not(inner) | Value::Widen(inner) => Self::quiet(inner),
             _ => false,
         }

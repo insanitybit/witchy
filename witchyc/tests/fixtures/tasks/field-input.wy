@@ -1,0 +1,36 @@
+import console
+import tasks
+
+type Position:
+    x: U64
+    y: U64
+
+fn use_y(p: Position) suspends:
+    pause(p.y)
+
+fn ignore(p: Position) suspends:
+    pause(77)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(first): Task = Task.spawn(&allocator, 1024, use_y, Position(12, 34)) else Err(given):
+        console.print_int(given.x)
+        return
+    let mut a = first
+    while true:
+        match a.step():
+            Ok:
+                break
+            Err(token):
+                console.print_int(token)
+    a.close()
+    let Ok(second): Task = Task.spawn(&allocator, 1024, ignore, Position(1, 2)) else Err(given):
+        console.print_int(given.y)
+        return
+    let mut b = second
+    while true:
+        match b.step():
+            Ok:
+                break
+            Err(token):
+                console.print_int(token)
+    b.close()

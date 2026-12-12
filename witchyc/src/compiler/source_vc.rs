@@ -21,7 +21,7 @@ pub(super) fn prepare_with_sites(program:&Program)->Result<super::proof_body::Pr
     });
     let(memory,shown)=match memory{Ok((goals,shown,_))=>(Ok(goals),shown),Err(refusal)=>(Err(refusal),Default::default())};
     let mut prepared=super::record_model::finish(program,record,&memory)?;let mut goals=std::mem::take(&mut prepared.goals);goals.extend(memory?);
-    let(scalar,proved)=scalar?;goals.extend(scalar);prepared.goals=goals;prepared.proved_arithmetic.extend(proved);prepared.proved_arithmetic.extend(shown);Ok(prepared)
+    let(scalar,proved,proved_sites)=scalar?;prepared.proved_sites=proved_sites;goals.extend(scalar);prepared.goals=goals;prepared.proved_arithmetic.extend(proved);prepared.proved_arithmetic.extend(shown);Ok(prepared)
 }
 
 #[cfg(test)]
@@ -31,6 +31,28 @@ mod tests{
     fn prepared(source:&str)->Result<Vec<Goal>>{
         let syntax=crate::compiler::parse(source)?;let logical=super::super::check::program(&syntax)?;
         let goals=prepare(&logical)?;super::super::instances::prepare(logical)?;Ok(goals)
+    }
+    #[test]
+    fn only_the_guarded_slice_site_is_covered() {
+        let source = "fn mixed(bytes: &[U64], first: U64, other: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if first >= bytes.len():
+        return 256
+    if bytes[first] == 0:
+        return 0
+    return bytes[other]
+fn main():
+    return
+";
+        let syntax = crate::compiler::parse(source).unwrap();
+        let logical = super::super::check::program(&syntax).unwrap();
+        let mixed = logical.functions.iter().find(|f| f.name == "mixed").unwrap();
+        let evidence = prepare_with_sites(&logical).unwrap();
+        let id = mixed.definition.0;
+        assert_eq!(evidence.proved_sites.get(&id), Some(&[crate::compiler::scalar_vc::CheckSite::Slice(0)].into_iter().collect()));
+        assert!(!evidence.proved_arithmetic.contains(&(id | super::super::scalar_vc::SLICE_PROVED)));
     }
     #[test]
     fn uncontracted_unused_bodies_still_require_memory_proofs() {

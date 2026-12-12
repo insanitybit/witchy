@@ -146,7 +146,7 @@ impl Checker<'_> {
             if !quiet { return Err(error("`+=` on an F64 element needs an index that is a name or a number: write `place = place + value`")); }
             let old = Expr { ty: Ty::F64, kind: Value::ReadPlace(place.clone()) };
             let (_, kind) = self.float(if operation == "+=" { crate::compiler::logical_body::Float::Add } else { crate::compiler::logical_body::Float::Sub }, vec![old, value])?;
-            out.push(Stmt::StorePlace(place, None, Expr { ty: Ty::F64, kind }));
+            out.push(Stmt::StorePlace(self.check_site(), place, None, Expr { ty: Ty::F64, kind }));
             return Ok(());
         }
         if place.ty == Ty::I64 && matches!(operation, "+=" | "-=") {
@@ -155,7 +155,7 @@ impl Checker<'_> {
             if !quiet { return Err(error("`+=` on an I64 element needs an index that is a name or a number: write `place = place + value`")); }
             let old = Expr { ty: Ty::I64, kind: Value::ReadPlace(place.clone()) };
             let (_, kind) = self.signed(if operation == "+=" { Signed::Add } else { Signed::Sub }, vec![old, value])?;
-            out.push(Stmt::StorePlace(place, None, Expr { ty: Ty::I64, kind }));
+            out.push(Stmt::StorePlace(self.check_site(), place, None, Expr { ty: Ty::I64, kind }));
             return Ok(());
         }
         if !self.layouts.properties(place.ty).copy {
@@ -184,7 +184,7 @@ impl Checker<'_> {
             && matches!(operation, Some(Binary::Add)) && place.projections.is_empty() && !place.pointer && matches!(value.kind, Value::U64(1)) {
             self.steps.insert(place.root);
         }
-        out.push(Stmt::StorePlace(place, operation, value));
+        out.push(Stmt::StorePlace(self.check_site(), place, operation, value));
         Ok(())
     }
     /// `name = value` of a local that `rebinds`: the local's loans become the value's (strong
@@ -236,7 +236,7 @@ impl Checker<'_> {
         if !properties.copy && self.flow.held(local.id).is_some() { self.flow.reinitialize(local.id, properties.implicit_discard)?; }
         // A reference local is set as a `let` sets it; a record or sum is stored to its place,
         // as before (an owner one replaced).
-        out.push(if reference { Stmt::Set(local.id, value) } else if properties.copy { Stmt::StorePlace(place, None, value) } else { Stmt::Replace(local.id, place, value) });
+        out.push(if reference { Stmt::Set(local.id, value) } else if properties.copy { Stmt::StorePlace(self.check_site(), place, None, value) } else { Stmt::Replace(local.id, place, value) });
         Ok(())
     }
 }

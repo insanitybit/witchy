@@ -9,7 +9,7 @@ impl Context<'_> {
         // What this statement assigns, for the obligations its value makes; nested blocks set
         // their own, and this one's comes back after.
         let outer = self.near;
-        self.near = match statement { Stmt::Set(id, _) => Some(*id), Stmt::StorePlace(place, _, _) => Some(place.root), Stmt::Return(..) => Some(RESULT), _ => None };
+        self.near = match statement { Stmt::Set(id, _) => Some(*id), Stmt::StorePlace(_, place, _, _) => Some(place.root), Stmt::Return(..) => Some(RESULT), _ => None };
         let flow = self.statement_inner(statement);
         self.near = outer;
         flow
@@ -33,7 +33,7 @@ impl Context<'_> {
                 if tracked(e.ty) { let value = self.number(e)?; self.assign((*id, Vec::new()), value); }
                 else { self.store(*id, Vec::new(), e)?; self.element_set(*id, e)?; }
             }
-            Stmt::StorePlace(place, op, e) => match fields(place) {
+            Stmt::StorePlace(_, place, op, e) => match fields(place) {
                 Some(path) if tracked(place.ty) => {
                     // The destination's value is read before the right side runs, as the emitted
                     // code reads it (emit.rs, StorePlace): a call on the right side that changes

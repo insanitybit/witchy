@@ -1,0 +1,23 @@
+import simd
+import console
+
+fn read(data: &[U8], offset: U64) -> U8x16:
+    return U8x16.load(data, offset)
+
+fn main(console: Console<Write>):
+    let mut data: [U8; 31] = [0; 31]
+    for i in 0..31:
+        data[i] = U8.truncate(i)
+    let mut errors: U64 = 0
+    for offset in 0..16:
+        let mut group = read(data.slice(), offset)
+        for lane in 0..16:
+            if U8.to_u64(group.lane(lane)) != offset + lane:
+                errors += 1
+        group.low = 0
+        if group.high != data.slice().read_le64(offset + 8):
+            errors += 1
+        group.high = 0
+        if group.cmp_eq(U8x16.splat(0)).bitmask() != 65535:
+            errors += 1
+    console.print_int(errors)

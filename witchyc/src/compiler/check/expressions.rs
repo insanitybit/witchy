@@ -425,7 +425,7 @@ impl Checker<'_> {
                     }
                     self.flow = Flow::join(&skipped, &[(&skipped, false), (&self.flow, false)]);
                 }
-                (result, Value::Binary(op, Box::new(left), Box::new(right)))
+                (result, Value::Binary(if matches!(op, Binary::Add | Binary::Sub | Binary::Mul) { self.check_site() } else { u32::MAX }, op, Box::new(left), Box::new(right)))
             }
             a::Expression::Call(callee, args) => return self.call_expression(expr, callee, args, expected),
             a::Expression::Array(items) => {
@@ -505,7 +505,7 @@ impl Checker<'_> {
                     return Err(error("indexing requires a fixed array"));
                 };
                 let index = self.expect(index, Ty::U64)?;
-                (element, Value::Index(Box::new(value), Box::new(index), len))
+                (element, Value::Index(Box::new(value), Box::new(index), len, self.check_site()))
             }
             // `&mut *cursor.buffer`, `&*self.buffer`: a reborrow of a `&mut` held in a record.
             a::Expression::Unary(op @ ("&" | "&mut"), _) if let Some(field) = self.held_unique(expr) => {

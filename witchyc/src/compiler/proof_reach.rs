@@ -107,6 +107,7 @@ impl Unreached {
             _ => true,
         });
         // Nothing unproved is claimed in range, though no emitted function reads these.
+        prepared.proved_sites.retain(|id, _| !self.definitions.contains(id));
         prepared.proved_arithmetic.retain(|flagged| !self.definitions.contains(&(flagged & DEFINITION)));
         if left.is_empty() { return (prepared, String::new()); }
         let names = left.iter().map(|name| format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))).collect::<Vec<_>>().join(",");

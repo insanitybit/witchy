@@ -48,7 +48,7 @@ pub(super) fn children(value: &Value) -> Vec<&Expr> {
         Value::TaskStep(v, w) => vec![v, w],
         Value::Storage { receiver, index, value, .. } => { let mut all: Vec<&Expr> = vec![receiver, index]; if let Some(v) = value { all.push(v); } all }
         Value::Aggregate(vs) | Value::Signed(_, vs) | Value::Float(_, vs) | Value::Bits(_, vs) | Value::BoxOp(_, _, vs) | Value::Call(_, vs) | Value::Host(_, _, vs) => vs.iter().collect(),
-        Value::Index(a, b, _) | Value::SliceAt(a, b, ..) | Value::SliceIndex(a, b, ..) | Value::SliceCopy(a, b, _) | Value::SliceReadLe64(a, b) | Value::Binary(_, a, b) => vec![a, b],
+        Value::Index(a, b, ..) | Value::SliceAt(a, b, ..) | Value::SliceIndex(a, b, ..) | Value::SliceCopy(a, b, _) | Value::SliceReadLe64(a, b, _) | Value::Binary(_, _, a, b) => vec![a, b],
         Value::SlicePart(a, b, c, ..) | Value::SliceWithin(a, b, c, ..) => vec![a, b, c],
         Value::TaskSpawn { allocator, bytes, entry, .. } => {
             let mut all: Vec<&Expr> = vec![allocator, bytes];
@@ -68,7 +68,7 @@ fn children_mut(value: &mut Value) -> Vec<&mut Expr> {
         Value::TaskStep(v, w) => vec![v, w],
         Value::Storage { receiver, index, value, .. } => { let mut all: Vec<&mut Expr> = vec![receiver, index]; if let Some(v) = value { all.push(v); } all }
         Value::Aggregate(vs) | Value::Signed(_, vs) | Value::Float(_, vs) | Value::Bits(_, vs) | Value::BoxOp(_, _, vs) | Value::Call(_, vs) | Value::Host(_, _, vs) => vs.iter_mut().collect(),
-        Value::Index(a, b, _) | Value::SliceAt(a, b, ..) | Value::SliceIndex(a, b, ..) | Value::SliceCopy(a, b, _) | Value::SliceReadLe64(a, b) | Value::Binary(_, a, b) => vec![a, b],
+        Value::Index(a, b, ..) | Value::SliceAt(a, b, ..) | Value::SliceIndex(a, b, ..) | Value::SliceCopy(a, b, _) | Value::SliceReadLe64(a, b, _) | Value::Binary(_, _, a, b) => vec![a, b],
         Value::SlicePart(a, b, c, ..) | Value::SliceWithin(a, b, c, ..) => vec![a, b, c],
         Value::TaskSpawn { allocator, bytes, entry, .. } => {
             let mut all: Vec<&mut Expr> = vec![allocator, bytes];
@@ -104,7 +104,7 @@ pub(super) fn any_expr(body: &[Stmt], wanted: &dyn Fn(&Expr) -> bool) -> bool {
     }
     body.iter().any(|stmt| match stmt {
         Stmt::Set(_, e) | Stmt::Eval(e) | Stmt::Return(e, _) => deep(e, wanted),
-        Stmt::StorePlace(p, _, e) | Stmt::Replace(_, p, e) => indices(p).any(|i| deep(i, wanted)) || deep(e, wanted),
+        Stmt::StorePlace(_, p, _, e) | Stmt::Replace(_, p, e) => indices(p).any(|i| deep(i, wanted)) || deep(e, wanted),
         Stmt::If(c, a, b) => deep(c, wanted) || any_expr(a, wanted) || any_expr(b, wanted),
         Stmt::While(c, b) => deep(c, wanted) || any_expr(b, wanted),
         Stmt::Match { value, arms } | Stmt::MatchRef { value, arms, .. } => deep(value, wanted) || arms.iter().any(|a| any_expr(&a.body, wanted)),
@@ -129,7 +129,7 @@ pub(super) fn count(stmt: &Stmt, pausing: &[bool]) -> u32 {
     let block = |body: &[Stmt]| body.iter().map(|s| count(s, pausing)).sum::<u32>();
     match stmt {
         Stmt::Set(_, e) | Stmt::Eval(e) | Stmt::Return(e, _) => expr(e, pausing),
-        Stmt::StorePlace(p, _, e) | Stmt::Replace(_, p, e) => indices(p).map(|i| expr(i, pausing)).sum::<u32>() + expr(e, pausing),
+        Stmt::StorePlace(_, p, _, e) | Stmt::Replace(_, p, e) => indices(p).map(|i| expr(i, pausing)).sum::<u32>() + expr(e, pausing),
         Stmt::If(c, a, b) => expr(c, pausing) + block(a) + block(b),
         Stmt::While(c, body) => expr(c, pausing) + block(body),
         Stmt::Match { value, arms } | Stmt::MatchRef { value, arms, .. } => expr(value, pausing) + arms.iter().map(|a| block(&a.body)).sum::<u32>(),
@@ -165,7 +165,7 @@ pub(super) fn lower(program: &mut Program, spans: &[(usize, usize)]) -> Result<(
         for stmt in body {
             match stmt {
                 Stmt::Set(_, e) | Stmt::Eval(e) | Stmt::Return(e, _) => f(e),
-                Stmt::StorePlace(p, _, e) | Stmt::Replace(_, p, e) => { for i in indices(p) { f(i); } f(e); }
+                Stmt::StorePlace(_, p, _, e) | Stmt::Replace(_, p, e) => { for i in indices(p) { f(i); } f(e); }
                 Stmt::If(c, a, b) => { f(c); walk(a, f); walk(b, f); }
                 Stmt::While(c, body) => { f(c); walk(body, f); }
                 Stmt::Match { value, arms } | Stmt::MatchRef { value, arms, .. } => { f(value); for a in arms { walk(&a.body, f); } }
@@ -201,11 +201,11 @@ pub(super) fn lower(program: &mut Program, spans: &[(usize, usize)]) -> Result<(
 fn duplicate(place: &Place) -> Place {
     let projections = place.projections.iter().map(|p| match p {
         Projection::Field { slot, byte_offset } => Projection::Field { slot: *slot, byte_offset: *byte_offset },
-        Projection::Index { value, length, slots, stride } => Projection::Index { value: match &value.kind {
+        Projection::Index { value, length, slots, stride, site } => Projection::Index { value: match &value.kind {
             Value::ReadPlace(read) => Expr { ty: value.ty, kind: Value::ReadPlace(duplicate(read)) },
             Value::U64(n) => Expr { ty: value.ty, kind: Value::U64(*n) },
             _ => unreachable!("an index is a local by now"),
-        }, length: *length, slots: *slots, stride: *stride },
+        }, site: *site, length: *length, slots: *slots, stride: *stride },
     }).collect();
     Place { root: place.root, root_ty: place.root_ty, ty: place.ty, pointer: place.pointer, projections }
 }
@@ -245,7 +245,7 @@ impl Flatten<'_> {
         }
         // `a && b`, `a || b` with a site in `b`: `b` runs only when `a` says so, as an `if`
         // (adversarial review round 26: it ran whatever `a` was).
-        if let Value::Binary(op @ (Binary::And | Binary::Or), left, right) = &mut e.kind && self.has(right) {
+        if let Value::Binary(_, op @ (Binary::And | Binary::Or), left, right) = &mut e.kind && self.has(right) {
             let and = matches!(op, Binary::And);
             self.expr(left)?;
             let start = self.locals.len() as u32;
@@ -292,14 +292,14 @@ impl Flatten<'_> {
                 // the value went first, so a value that changed an index stored to another cell).
                 // A compound assignment reads the old value next, before the value (round 26):
                 // `x op= v` is `x = old op v` with `old` read first.
-                Stmt::StorePlace(mut place, op, mut e) => {
+                Stmt::StorePlace(site, mut place, op, mut e) => {
                     if indices(&place).any(|i| self.has(i)) { return Err(refuse("a call that may pause cannot be the index of a place yet: bind its result with `let` first")); }
                     for projection in &mut place.projections { if let Projection::Index { value, .. } = projection { self.spill(value); } }
                     let old = op.map(|_| { let mut old = Expr { ty: place.ty, kind: Value::ReadPlace(duplicate(&place)) }; self.spill(&mut old); old });
                     self.expr(&mut e)?; self.spill(&mut e);
                     match (op, old) {
-                        (Some(op), Some(old)) => Some(Stmt::StorePlace(place, None, Expr { ty: e.ty, kind: Value::Binary(op, Box::new(old), Box::new(e)) })),
-                        _ => Some(Stmt::StorePlace(place, op, e)),
+                        (Some(op), Some(old)) => Some(Stmt::StorePlace(site, place, None, Expr { ty: e.ty, kind: Value::Binary(site, op, Box::new(old), Box::new(e)) })),
+                        _ => Some(Stmt::StorePlace(site, place, op, e)),
                     }
                 }
                 // A condition or scrutinee is a local, so going back in takes the branch it took.
@@ -395,7 +395,7 @@ impl Liveness<'_> {
                 live
             }
             Stmt::Return(e, _) => { let mut live = vec![false; self.count]; self.read(e, &mut live); live }
-            Stmt::StorePlace(place, _, e) | Stmt::Replace(_, place, e) => {
+            Stmt::StorePlace(_, place, _, e) | Stmt::Replace(_, place, e) => {
                 let mut live = out.clone();
                 self.read_place(place, &mut live);
                 self.read(e, &mut live);

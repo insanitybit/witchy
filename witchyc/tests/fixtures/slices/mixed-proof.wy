@@ -1,0 +1,20 @@
+import console
+
+// One guarded and one independent access in the same contracted function.
+fn mixed(bytes: &[U8], first: U64, other: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if first >= bytes.len():
+        return 256
+    let a = bytes[first]
+    if a == 0:
+        return 0
+    return U8.to_u64(bytes[other])
+
+fn main(console: Console<Write>):
+    let a: [U8; 3] = [7, 8, 9]
+    console.print_int(mixed(&a, 1, 2))
+    console.print_int(mixed(&a, 3, 99))
+    let zero: [U8; 1] = [0]
+    console.print_int(mixed(&zero, 0, 99))

@@ -28,7 +28,7 @@ fn bias64(out: &mut Vec<u8>) {
 
 impl Emitter<'_> {
     pub(super) fn packed(&mut self, out: &mut Vec<u8>, op: Packed, args: &[Expr]) {
-        if op.both {
+        if op.floating() {
             // The scalar Wasm profile keeps each lane as an ordinary binary64 value.
             let instruction = match op.op {
                 LaneOp::FloatAdd => 0xa0,
@@ -51,7 +51,17 @@ impl Emitter<'_> {
             indexed(out, 0x21, local);
             words.push(local);
         }
-        pair(out, &words);
+        // Both halves share captured operands, even when an operand has effects.
+        if op.both {
+            self.packed_word(out, Packed { both: false, high: false, ..op }, &words);
+            self.packed_word(out, Packed { both: false, high: true, ..op }, &words);
+        } else {
+            self.packed_word(out, op, &words);
+        }
+    }
+
+    fn packed_word(&mut self, out: &mut Vec<u8>, op: Packed, words: &[u32]) {
+        pair(out, words);
         if op.op == LaneOp::Mask {
             simd(out, 0x64);
             out.push(0xad);
@@ -73,7 +83,7 @@ impl Emitter<'_> {
         }
         if op.op == LaneOp::Mul && op.bits == 8 {
             simd(out, 0x9e); // i16x8.extmul_low_i8x16_u
-            pair(out, &words);
+            pair(out, words);
             pair(out, &words[2..]);
             simd(out, 0x9f);
             simd(out, 0x0d);

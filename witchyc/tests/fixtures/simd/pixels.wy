@@ -1,0 +1,14 @@
+import simd
+import console
+
+fn main(console: Console<Write>):
+    let row = U8x16.from_lanes(0, 1, 127, 128, 254, 255, 8, 9, 10, 11, 32, 64, 24, 204, 211, 231)
+    let bright = row.saturating_add(U8x16.splat(10))
+    let dark = row.saturating_sub(U8x16.splat(10))
+    console.print_int(bright.dot(dark))
+    console.print_int(row.signed_gt(U8x16.splat(0)).bitmask())
+    console.print_int(row.shift_left(3).shift_right(3).dot(U8x16.splat(1)))
+    console.print_int(row.shift_right(8).bitmask())
+    console.print_int(row.shift_left(18446744073709551615).bitmask())
+    let white = U8x16.splat(255)
+    console.print_int(white.dot(white))

@@ -5,6 +5,12 @@ use super::diagnostics::read_only;
 use super::*;
 
 impl Checker<'_> {
+    pub(super) fn check_site(&mut self) -> u32 {
+        let id = self.next_check_site;
+        self.next_check_site += 1;
+        id
+    }
+
     pub(super) fn call_expression(&mut self, expr: &a::Expr, callee: &a::Expr, args: &[a::Expr], expected: Option<Ty>) -> Result<Expr> {
         let (t, kind) = match &callee.kind {
             a::Expression::Name(name) if name == "#static_utf8_literal" => {
@@ -227,7 +233,7 @@ impl Checker<'_> {
                     }
                     ("read_le64", [index]) if self.layouts.slice_element(id) == Ty::Unsigned(Scalar::U8) => {
                         let index = self.expect(index, Ty::U64)?;
-                        (Ty::U64, Value::SliceReadLe64(Box::new(slice), Box::new(index)))
+                        (Ty::U64, Value::SliceReadLe64(Box::new(slice), Box::new(index), self.check_site()))
                     }
                     ("read_le64", [_]) => return Err(error("read_le64() requires a byte slice")),
                     ("as_bytes", []) => return Err(error("as_bytes() requires borrowed UTF-8 text")),
@@ -236,13 +242,14 @@ impl Checker<'_> {
                         let element = self.layouts.slice_element(id);
                         if !self.layouts.properties(element).copy { return Err(error("`s[i]` copies an element: for one that is not Copy, use `s.at(i)`, which lends it")); }
                         let index = self.expect(index, Ty::U64)?;
-                        (element, Value::SliceIndex(Box::new(slice), Box::new(index), true))
+                        let site = self.check_site();
+                        (element, Value::SliceIndex(Box::new(slice), Box::new(index), Some(site)))
                     }
                     // `s[i]` in `for i in a..s.len()` (iteration.rs `COUNTED`): below the length
                     // read once, which a slice keeps, so no test.
                     (crate::compiler::iteration::COUNTED, [index]) if !mutable && self.layouts.properties(self.layouts.slice_element(id)).copy => {
                         let index = self.expect(index, Ty::U64)?;
-                        (self.layouts.slice_element(id), Value::SliceIndex(Box::new(slice), Box::new(index), false))
+                        (self.layouts.slice_element(id), Value::SliceIndex(Box::new(slice), Box::new(index), None))
                     }
                     // `Result<&T, U64>`, as a Vec's `at`: `for item in slice` walks it.
                     ("at", [index]) => {
@@ -274,7 +281,7 @@ impl Checker<'_> {
                     ("part", [from, to]) => {
                         let from = self.expect(from, Ty::U64)?;
                         let to = self.expect(to, Ty::U64)?;
-                        (slice.ty, Value::SlicePart(Box::new(slice), Box::new(from), Box::new(to)))
+                        (slice.ty, Value::SlicePart(Box::new(slice), Box::new(from), Box::new(to), (!utf8).then(|| self.check_site())))
                     }
                     // `s.split_at(at)` and `s.split_at_mut(at)`: the elements before `at` and from
                     // it, as two slices that both hold the slice's loan; `at > len` traps. The
@@ -290,15 +297,15 @@ impl Checker<'_> {
                         if !(matches!(at.kind, Value::U64(_)) || named(&at)) { return Err(error(format!("`{method}` takes a position that is a name or a number: bind it with `let` first"))); }
                         let length = Expr { ty: Ty::U64, kind: Value::SliceLen(Box::new(slice.clone())) };
                         let zero = Expr { ty: Ty::U64, kind: Value::U64(0) };
-                        let before = Expr { ty: slice.ty, kind: Value::SlicePart(Box::new(slice.clone()), Box::new(zero), Box::new(at.clone())) };
-                        let after = Expr { ty: slice.ty, kind: Value::SlicePart(Box::new(slice.clone()), Box::new(at), Box::new(length)) };
+                        let before = Expr { ty: slice.ty, kind: Value::SlicePart(Box::new(slice.clone()), Box::new(zero), Box::new(at.clone()), (!utf8).then(|| self.check_site())) };
+                        let after = Expr { ty: slice.ty, kind: Value::SlicePart(Box::new(slice.clone()), Box::new(at), Box::new(length), (!utf8).then(|| self.check_site())) };
                         let pair = self.layouts.anonymous(vec![("0".into(), slice.ty), ("1".into(), slice.ty)])?;
                         (pair, Value::Aggregate(vec![before, after]))
                     }
                     ("part_proved", [from, to]) => {
                         let from = self.expect(from, Ty::U64)?;
                         let to = self.expect(to, Ty::U64)?;
-                        (slice.ty, Value::SliceWithin(Box::new(slice), Box::new(from), Box::new(to)))
+                        (slice.ty, Value::SliceWithin(Box::new(slice), Box::new(from), Box::new(to), self.check_site()))
                     }
                     // `target.copy_from(source)`: the source's elements over the target's, in one
                     // loop of whole words, after one test that the lengths are equal (else a
@@ -364,7 +371,7 @@ impl Checker<'_> {
                     } else {
                         // Use the checked unsigned arithmetic path, including its proof rule.
                         let zero = Expr { ty: Ty::U64, kind: Value::U64(0) };
-                        (Ty::Unsigned(scalar), Value::Binary(Binary::Add, Box::new(value), Box::new(zero)))
+                        (Ty::Unsigned(scalar), Value::Binary(self.check_site(), Binary::Add, Box::new(value), Box::new(zero)))
                     }
                 }
             }
@@ -383,7 +390,7 @@ impl Checker<'_> {
                 };
                 let value = self.expect(arg, Ty::U64)?;
                 let modulus = Expr { ty: Ty::U64, kind: Value::U64(scalar.layout().maximum() + 1) };
-                let low = Expr { ty: Ty::U64, kind: Value::Binary(Binary::Rem, Box::new(value), Box::new(modulus)) };
+                let low = Expr { ty: Ty::U64, kind: Value::Binary(self.check_site(), Binary::Rem, Box::new(value), Box::new(modulus)) };
                 (Ty::Unsigned(scalar), Value::Widen(Box::new(low)))
             }
             a::Expression::Field(receiver, method) if method == "to_u64" => {

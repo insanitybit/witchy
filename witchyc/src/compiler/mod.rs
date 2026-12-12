@@ -10,6 +10,9 @@ pub const COMPILER_STACK: usize = parallel::STACK;
 mod guarded;
 mod host;
 mod effects;
+mod logical_visit;
+mod execution;
+pub use execution::{effects_file,check_effect};
 mod traps;
 mod caps;
 mod grant_document;
@@ -672,10 +675,11 @@ pub fn traps_file(input: &std::path::Path) -> Result<String, String> {
     let syntax = parse_modules(&source, &files::starts(&parts)).map_err(render)?;
     let logical = check::program(&syntax).map_err(render)?;
     // As `wasm-checked` would emit it, which it does only once these goals are proved.
-    let mut proved = source_vc::prepare_with_sites(&logical).map_err(render)?.proved_arithmetic;
+    let prepared = source_vc::prepare_with_sites(&logical).map_err(render)?;
+    let mut proved = prepared.proved_arithmetic;
     proved.retain(|d| d & scalar_vc::UNREACHABLE_PROVED == 0);
     let plan = instances::prepare(logical).map_err(render)?;
-    Ok(traps::report(&plan, &proved, |name| {
+    Ok(traps::report(&plan, &proved, &prepared.proved_sites, |name| {
         if let Some(rest) = name.strip_prefix("Closure") && let Some((offset, method)) = rest.split_once('.')
             && let Ok(at) = offset.parse::<usize>() && let Some(line) = files::line_of(&source, &parts, at) {
             return format!("a closure at {line}.{method}");

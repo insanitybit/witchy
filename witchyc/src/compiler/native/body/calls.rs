@@ -16,8 +16,8 @@ impl Body<'_, '_> {
         destination: Option<Value>,
     ) -> Result<Vec<Value>> {
         let values = self.emit_call_carriers(call, destination)?;
-        if values.len() == 1 && self.fb.func.dfg.value_type(values[0]) == super::F64X2 {
-            return Ok(self.float_pair_words(values[0]));
+        if values.len() == 1 && self.fb.func.dfg.value_type(values[0]).is_vector() {
+            return Ok(self.vector_pair_words(values[0]));
         }
         Ok(values)
     }
@@ -45,11 +45,23 @@ impl Body<'_, '_> {
             args.push(addr);
             temporary = Some(addr);
         }
-        for arg in &call.args {
-            if self.layout.float_pair(arg.ty)? {
-                args.push(self.float_pair_expr(arg)?);
+        for (i, arg) in call.args.iter().enumerate() {
+            use super::super::demand::Input;
+            let keep = callee.inputs[i];
+            if keep == Input::Omit && super::super::demand::forwarded(arg).is_some() { continue; }
+            let start = args.len();
+            if self.layout.vector_pair(arg.ty)?.is_some() {
+                args.push(self.vector_pair_expr(arg)?);
             } else {
                 args.extend(self.abi_lanes(arg)?);
+            }
+            match keep {
+                Input::Omit => args.truncate(start),
+                Input::Field(field) => {
+                    args[start] = args[start + field as usize];
+                    args.truncate(start + 1);
+                }
+                Input::All => {}
             }
         }
         // Each nested argument has already applied its own write barrier.
@@ -91,8 +103,8 @@ impl Body<'_, '_> {
         if self.entry_grants.is_some() {
             return self.emit_entry_return(Some(expr));
         }
-        if self.abi.float_pair_result {
-            let vector = self.float_pair_expr(expr)?;
+        if self.abi.vector_pair_result {
+            let vector = self.vector_pair_expr(expr)?;
             self.fb.ins().return_(&[vector]);
             return Ok(());
         }

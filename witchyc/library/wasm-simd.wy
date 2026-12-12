@@ -5,6 +5,45 @@ pub type U8x16:
     high: U64
 
 impl U8x16:
+    // Compare the two's-complement interpretations of each byte.
+    pub fn signed_gt(self: U8x16, other: U8x16) -> U8x16:
+        let sign = U8x16.splat(128)
+        return self.bit_xor(sign).cmp_gt(other.bit_xor(sign))
+
+    pub fn saturating_add(self: U8x16, other: U8x16) -> U8x16:
+        let sum = self.wrapping_add(other)
+        return sum.bit_or(sum.cmp_lt(self))
+
+    pub fn saturating_sub(self: U8x16, other: U8x16) -> U8x16:
+        return self.wrapping_sub(other).bit_and(self.cmp_lt(other).bit_not())
+
+    // No byte crosses a lane boundary. Excessive shifts clear every lane.
+    pub fn shift_left(self: U8x16, count: U64) -> U8x16:
+        if count >= 8:
+            return U8x16.splat(0)
+        return self.wrapping_mul(U8x16.splat(U8.truncate(1 << count)))
+
+    pub fn shift_right(self: U8x16, count: U64) -> U8x16:
+        if count >= 8:
+            return U8x16.splat(0)
+        let mask = U8x16.splat(U8.truncate(255 >> count))
+        return U8x16(self.low >> count, self.high >> count).bit_and(mask)
+
+    // Exact accumulation. The largest sum is 16 * 255 * 255.
+    pub fn dot(self: U8x16, other: U8x16) -> U64:
+        let a = self.widen_low().wrapping_mul(other.widen_low())
+        let b = self.widen_high().wrapping_mul(other.widen_high())
+        let mut total: U64 = 0
+        for i in 0..8:
+            total += U16.to_u64(a.lane(i)) + U16.to_u64(b.lane(i))
+        return total
+
+    pub fn widen_low(self: U8x16) -> U16x8:
+        return U16x8.from_lanes(U16.truncate(U8.to_u64(self.lane(0))), U16.truncate(U8.to_u64(self.lane(1))), U16.truncate(U8.to_u64(self.lane(2))), U16.truncate(U8.to_u64(self.lane(3))), U16.truncate(U8.to_u64(self.lane(4))), U16.truncate(U8.to_u64(self.lane(5))), U16.truncate(U8.to_u64(self.lane(6))), U16.truncate(U8.to_u64(self.lane(7))))
+
+    pub fn widen_high(self: U8x16) -> U16x8:
+        return U16x8.from_lanes(U16.truncate(U8.to_u64(self.lane(8))), U16.truncate(U8.to_u64(self.lane(9))), U16.truncate(U8.to_u64(self.lane(10))), U16.truncate(U8.to_u64(self.lane(11))), U16.truncate(U8.to_u64(self.lane(12))), U16.truncate(U8.to_u64(self.lane(13))), U16.truncate(U8.to_u64(self.lane(14))), U16.truncate(U8.to_u64(self.lane(15))))
+
     pub fn from_lanes(x0: U8, x1: U8, x2: U8, x3: U8, x4: U8, x5: U8, x6: U8, x7: U8, x8: U8, x9: U8, x10: U8, x11: U8, x12: U8, x13: U8, x14: U8, x15: U8) -> U8x16:
         return U8x16((U8.to_u64(x0)) | (U8.to_u64(x1) << 8) | (U8.to_u64(x2) << 16) | (U8.to_u64(x3) << 24) | (U8.to_u64(x4) << 32) | (U8.to_u64(x5) << 40) | (U8.to_u64(x6) << 48) | (U8.to_u64(x7) << 56), (U8.to_u64(x8)) | (U8.to_u64(x9) << 8) | (U8.to_u64(x10) << 16) | (U8.to_u64(x11) << 24) | (U8.to_u64(x12) << 32) | (U8.to_u64(x13) << 40) | (U8.to_u64(x14) << 48) | (U8.to_u64(x15) << 56))
 
@@ -13,44 +52,36 @@ impl U8x16:
         return U8x16(word, word)
 
     pub fn wrapping_add(self: U8x16, b: U8x16) -> U8x16:
-        let lo = U64.packed_add_8_lo(self.low, self.high, b.low, b.high)
-        let hi = U64.packed_add_8_hi(self.low, self.high, b.low, b.high)
-        return U8x16(lo, hi)
+        let result = U64.packed_add_8_pair(self.low, self.high, b.low, b.high)
+        return U8x16(result.first, result.second)
 
     pub fn wrapping_sub(self: U8x16, b: U8x16) -> U8x16:
-        let lo = U64.packed_sub_8_lo(self.low, self.high, b.low, b.high)
-        let hi = U64.packed_sub_8_hi(self.low, self.high, b.low, b.high)
-        return U8x16(lo, hi)
+        let result = U64.packed_sub_8_pair(self.low, self.high, b.low, b.high)
+        return U8x16(result.first, result.second)
 
     pub fn wrapping_mul(self: U8x16, b: U8x16) -> U8x16:
-        let lo = U64.packed_mul_8_lo(self.low, self.high, b.low, b.high)
-        let hi = U64.packed_mul_8_hi(self.low, self.high, b.low, b.high)
-        return U8x16(lo, hi)
+        let result = U64.packed_mul_8_pair(self.low, self.high, b.low, b.high)
+        return U8x16(result.first, result.second)
 
     pub fn bit_and(self: U8x16, b: U8x16) -> U8x16:
-        let lo = U64.packed_and_8_lo(self.low, self.high, b.low, b.high)
-        let hi = U64.packed_and_8_hi(self.low, self.high, b.low, b.high)
-        return U8x16(lo, hi)
+        let result = U64.packed_and_8_pair(self.low, self.high, b.low, b.high)
+        return U8x16(result.first, result.second)
 
     pub fn bit_or(self: U8x16, b: U8x16) -> U8x16:
-        let lo = U64.packed_or_8_lo(self.low, self.high, b.low, b.high)
-        let hi = U64.packed_or_8_hi(self.low, self.high, b.low, b.high)
-        return U8x16(lo, hi)
+        let result = U64.packed_or_8_pair(self.low, self.high, b.low, b.high)
+        return U8x16(result.first, result.second)
 
     pub fn bit_xor(self: U8x16, b: U8x16) -> U8x16:
-        let lo = U64.packed_xor_8_lo(self.low, self.high, b.low, b.high)
-        let hi = U64.packed_xor_8_hi(self.low, self.high, b.low, b.high)
-        return U8x16(lo, hi)
+        let result = U64.packed_xor_8_pair(self.low, self.high, b.low, b.high)
+        return U8x16(result.first, result.second)
 
     pub fn cmp_eq(self: U8x16, b: U8x16) -> U8x16:
-        let lo = U64.packed_eq_8_lo(self.low, self.high, b.low, b.high)
-        let hi = U64.packed_eq_8_hi(self.low, self.high, b.low, b.high)
-        return U8x16(lo, hi)
+        let result = U64.packed_eq_8_pair(self.low, self.high, b.low, b.high)
+        return U8x16(result.first, result.second)
 
     pub fn cmp_gt(self: U8x16, b: U8x16) -> U8x16:
-        let lo = U64.packed_gt_8_lo(self.low, self.high, b.low, b.high)
-        let hi = U64.packed_gt_8_hi(self.low, self.high, b.low, b.high)
-        return U8x16(lo, hi)
+        let result = U64.packed_gt_8_pair(self.low, self.high, b.low, b.high)
+        return U8x16(result.first, result.second)
 
     pub fn bit_not(self: U8x16) -> U8x16:
         return U8x16(~self.low, ~self.high)
@@ -92,6 +123,14 @@ impl U8x16:
 
     pub fn reverse_lanes(self: U8x16) -> U8x16:
         return U8x16.from_lanes(self.lane(15), self.lane(14), self.lane(13), self.lane(12), self.lane(11), self.lane(10), self.lane(9), self.lane(8), self.lane(7), self.lane(6), self.lane(5), self.lane(4), self.lane(3), self.lane(2), self.lane(1), self.lane(0))
+
+    // The caller proves the entire extent. Ordinary load remains checked
+    // when no such contract is available.
+    pub fn load_proved(input: &[U8], offset: U64) -> U8x16:
+        requires offset + 16 <= input.len()
+        proof:
+            auto
+        return U8x16(input.read_le64(offset), input.read_le64(offset + 8))
 
     pub fn load(input: &[U8], offset: U64) -> U8x16:
         return U8x16(input.read_le64(offset), input.read_le64(offset + 8))
@@ -444,3 +483,163 @@ impl F64x2:
     pub fn div(self: F64x2, other: F64x2) -> F64x2:
         let result = U64.packed_fdiv_64_pair(self.low, self.high, other.low, other.high)
         return F64x2(result.first, result.second)
+
+// A bit for each active byte, starting at the lowest address. Inactive
+// padding is never a match. all() quantifies over the active lanes only.
+pub sealed type ByteMask:
+    bits: U64
+    active: U64
+
+impl ByteMask:
+    pub fn any(self: ByteMask) -> Bool:
+        return self.bits != 0
+
+    pub fn all(self: ByteMask) -> Bool:
+        return self.bits == self.active
+
+    pub fn count(self: ByteMask) -> U64:
+        return U64.count_ones(self.bits)
+
+    pub fn first(self: ByteMask) -> Option<U64>:
+        if self.bits == 0:
+            return None
+        return Some(U64.trailing_zeros(self.bits))
+
+    pub fn pop_first(self: &mut ByteMask) -> Option<U64>:
+        let bits = (*self).bits
+        if bits == 0:
+            return None
+        (*self).bits = bits & (bits - 1)
+        return Some(U64.trailing_zeros(bits))
+
+    pub fn intersection(self: ByteMask, other: ByteMask) -> ByteMask:
+        return ByteMask(self.bits & other.bits, self.active & other.active)
+
+impl Iterator for ByteMask:
+    type Item = U64
+    pub fn next(self: &mut ByteMask) -> Option<U64>:
+        return self.pop_first()
+
+pub sealed type PartialBytes16:
+    data: U8x16
+    valid: ByteMask
+
+impl PartialBytes16:
+    pub fn matches(self: PartialBytes16, needle: U8) -> ByteMask:
+        let bits = self.data.eq_mask(U8x16.splat(needle))
+        return ByteMask(bits & self.valid.bits, self.valid.bits)
+
+pub sealed type ByteChunks16<'a>:
+    data: &'a [U8]
+    offset: U64
+    end: U64
+
+impl<'a> Iterator for ByteChunks16<'a>:
+    type Item = U8x16
+    pub fn next(self: &mut ByteChunks16<'a>) -> Option<U8x16>:
+        let offset = (*self).offset
+        if offset >= (*self).end:
+            return None
+        let value = U8x16.load((*self).data, offset)
+        (*self).offset = offset + 16
+        return Some(value)
+
+impl<'a> ByteChunks16<'a>:
+    pub fn remainder(self: ByteChunks16<'a>) -> &'a [U8]:
+        return self.data.part(self.end, self.data.len())
+
+impl U8x16:
+    pub fn chunks<'a>(input: &'a [U8]) -> ByteChunks16<'a>:
+        return ByteChunks16(input, 0, input.len() - input.len() % 16)
+
+    pub fn matches(self: U8x16, needle: U8) -> ByteMask:
+        return ByteMask(self.eq_mask(U8x16.splat(needle)), 65535)
+
+    pub fn load_partial(input: &[U8]) -> PartialBytes16:
+        if input.len() >= 16:
+            return PartialBytes16(U8x16.load(input, 0), ByteMask(65535, 65535))
+        let mut bytes: [U8; 16] = [0; 16]
+        for i in 0..input.len():
+            bytes[i] = input[i]
+        let active = (1 << input.len()) - 1
+        return PartialBytes16(U8x16.load(bytes.slice(), 0), ByteMask(active, active))
+
+// Logical width implemented as two ordered halves on baseline targets.
+pub type U8x32:
+    front: U8x16
+    back: U8x16
+
+impl U8x32:
+    pub fn load(input: &[U8], offset: U64) -> U8x32:
+        return U8x32(U8x16.load(input, offset), U8x16.load(input, offset + 16))
+
+    pub fn store(self: U8x32, output: &mut [U8], offset: U64):
+        let part = output.part(offset, offset + 32)
+        self.front.store(part, 0)
+        self.back.store(part, 16)
+
+    pub fn splat(byte: U8) -> U8x32:
+        let half = U8x16.splat(byte)
+        return U8x32(half, half)
+
+    pub fn bitmask(self: U8x32) -> U64:
+        return self.front.bitmask() | (self.back.bitmask() << 16)
+
+    pub fn matches(self: U8x32, needle: U8) -> ByteMask:
+        let hits = self.cmp_eq(U8x32.splat(needle))
+        return ByteMask(hits.bitmask(), 4294967295)
+
+    pub fn cmp_eq(self: U8x32, other: U8x32) -> U8x32:
+        return U8x32(self.front.cmp_eq(other.front), self.back.cmp_eq(other.back))
+
+    pub fn bit_and(self: U8x32, other: U8x32) -> U8x32:
+        return U8x32(self.front.bit_and(other.front), self.back.bit_and(other.back))
+
+    pub fn bit_or(self: U8x32, other: U8x32) -> U8x32:
+        return U8x32(self.front.bit_or(other.front), self.back.bit_or(other.back))
+
+    pub fn bit_xor(self: U8x32, other: U8x32) -> U8x32:
+        return U8x32(self.front.bit_xor(other.front), self.back.bit_xor(other.back))
+
+    pub fn cmp_gt(self: U8x32, other: U8x32) -> U8x32:
+        return U8x32(self.front.cmp_gt(other.front), self.back.cmp_gt(other.back))
+
+// Logical width implemented as two ordered halves on baseline targets.
+pub type U8x64:
+    front: U8x32
+    back: U8x32
+
+impl U8x64:
+    pub fn load(input: &[U8], offset: U64) -> U8x64:
+        return U8x64(U8x32.load(input, offset), U8x32.load(input, offset + 32))
+
+    pub fn store(self: U8x64, output: &mut [U8], offset: U64):
+        let part = output.part(offset, offset + 64)
+        self.front.store(part, 0)
+        self.back.store(part, 32)
+
+    pub fn splat(byte: U8) -> U8x64:
+        let half = U8x32.splat(byte)
+        return U8x64(half, half)
+
+    pub fn bitmask(self: U8x64) -> U64:
+        return self.front.bitmask() | (self.back.bitmask() << 32)
+
+    pub fn matches(self: U8x64, needle: U8) -> ByteMask:
+        let hits = self.cmp_eq(U8x64.splat(needle))
+        return ByteMask(hits.bitmask(), 18446744073709551615)
+
+    pub fn cmp_eq(self: U8x64, other: U8x64) -> U8x64:
+        return U8x64(self.front.cmp_eq(other.front), self.back.cmp_eq(other.back))
+
+    pub fn bit_and(self: U8x64, other: U8x64) -> U8x64:
+        return U8x64(self.front.bit_and(other.front), self.back.bit_and(other.back))
+
+    pub fn bit_or(self: U8x64, other: U8x64) -> U8x64:
+        return U8x64(self.front.bit_or(other.front), self.back.bit_or(other.back))
+
+    pub fn bit_xor(self: U8x64, other: U8x64) -> U8x64:
+        return U8x64(self.front.bit_xor(other.front), self.back.bit_xor(other.back))
+
+    pub fn cmp_gt(self: U8x64, other: U8x64) -> U8x64:
+        return U8x64(self.front.cmp_gt(other.front), self.back.cmp_gt(other.back))

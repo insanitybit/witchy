@@ -74,6 +74,12 @@ pub(super) struct Packed {
     pub both: bool,
 }
 
+impl Packed {
+    pub fn floating(self) -> bool {
+        matches!(self.op, LaneOp::FloatAdd | LaneOp::FloatMul | LaneOp::FloatDiv)
+    }
+}
+
 impl Bits {
     pub(super) fn word_method(name: &str) -> Option<(Self, usize)> {
         let op = match name {
@@ -118,8 +124,11 @@ impl Bits {
                     "64" => 64,
                     _ => return None,
                 };
-                let both = matches!(op, LaneOp::FloatAdd | LaneOp::FloatMul | LaneOp::FloatDiv);
-                let high = match (parts.next()?, both) {
+                let floating = matches!(op, LaneOp::FloatAdd | LaneOp::FloatMul | LaneOp::FloatDiv);
+                let part = parts.next()?;
+                let both = part == "pair";
+                let high = match (part, floating) {
+                    ("pair", false) if bits == 8 => false,
                     ("pair", true) if bits == 64 => false,
                     ("lo", false) => false,
                     ("hi", false) => true,

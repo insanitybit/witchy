@@ -249,13 +249,19 @@ impl Layout<'_> {
                 Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool)))
     }
 
-    pub fn float_pair(&self, ty: Ty) -> Result<bool> {
+    /// Private register carrier only. Memory always retains the two source fields.
+    pub fn vector_pair(&self, ty: Ty) -> Result<Option<cranelift_codegen::ir::Type>> {
+        use cranelift_codegen::ir::types::{F64X2,I64X2};
         if !matches!(ty, Ty::Aggregate(_)) || !matches!(self.aggregate(ty)?.kind, Kind::Record(_)) {
-            return Ok(false);
+            return Ok(None);
         }
-        let storage = self.storage(ty)?;
-        Ok(matches!(storage.fields.as_slice(), [first, second]
-            if first.ty == Ty::F64 && second.ty == Ty::F64))
+        let a = self.aggregate(ty)?;
+        Ok(match a.fields.as_slice() {
+            [x, y] if x.ty == Ty::F64 && y.ty == Ty::F64 => Some(F64X2),
+            [x, y] if x.ty == Ty::U64 && y.ty == Ty::U64 &&
+                matches!((x.name.as_str(), y.name.as_str()), ("low","high") | ("first","second")) => Some(I64X2),
+            _ => None,
+        })
     }
 
     pub fn field(&self, ty: Ty, ordinal: u32) -> Result<Field> {

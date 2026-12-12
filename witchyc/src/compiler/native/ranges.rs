@@ -1,0 +1,607 @@
+//! Eliminate redundant native checks after inlining. Every fact is an affine
+//! expression known to be nonnegative in mathematical integers. Values are
+//! unsigned 64-bit SSA names, never source names or reloaded memory. At joins
+//! only facts from the immediate dominator survive. A loop parameter is
+//! a new unknown independent of the values on its incoming edges.
+use cranelift_codegen::ir::{
+    Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX: i128 = u64::MAX as i128;
+#[derive(Clone, Default, Debug)]
+struct Form {
+    offset: i128,
+    terms: Vec<(Value, i32)>,
+}
+
+impl Form {
+    fn constant(offset: i128) -> Self {
+        Self {
+            offset,
+            terms: vec![],
+        }
+    }
+    fn combine(&self, other: &Self, sign: i32) -> Option<Self> {
+        let mut result = self.clone();
+        result.offset += other.offset * i128::from(sign);
+        if result.offset.abs() > 1 << 84 {
+            return None;
+        }
+        for &(v, c) in &other.terms {
+            if let Some((_, k)) = result.terms.iter_mut().find(|(name, _)| *name == v) {
+                *k += c * sign;
+                if k.abs() > 1024 {
+                    return None;
+                }
+            } else {
+                result.terms.push((v, c * sign));
+            }
+        }
+        result.terms.retain(|(_, k)| *k != 0);
+        (result.terms.len() <= 12).then_some(result)
+    }
+    fn minus(&self, rhs: &Self) -> Option<Self> {
+        self.combine(rhs, -1)
+    }
+    fn nonnegative(&self) -> bool {
+        self.offset
+            + self
+                .terms
+                .iter()
+                .map(|&(_, c)| i128::from(c.min(0)) * MAX)
+                .sum::<i128>()
+            >= 0
+    }
+}
+
+#[derive(Clone, Default)]
+struct Facts {
+    forms: BTreeMap<Value, Form>,
+    bounds: Vec<Form>,
+    safe: BTreeSet<Value>,
+}
+
+impl Facts {
+    fn proves(&self, goal: &Form) -> bool {
+        self.derive(goal, 3, &mut 32)
+    }
+
+    // Each step subtracts a known nonnegative expression. Prefer facts
+    // cancelling negative coefficients. A failed search leaves the check.
+    fn derive(&self, goal: &Form, depth: usize, fuel: &mut usize) -> bool {
+        if goal.nonnegative() {
+            return true;
+        }
+        if depth == 0 {
+            return false;
+        }
+        for fact in self.bounds.iter().rev() {
+            if *fuel == 0 {
+                break;
+            }
+            if fact.offset >= 0
+                && !fact
+                    .terms
+                    .iter()
+                    .any(|&(v, k)| k < 0 && goal.terms.iter().any(|&(x, n)| x == v && n < 0))
+            {
+                continue;
+            }
+            *fuel -= 1;
+            if let Some(rest) = goal.minus(fact)
+                && self.derive(&rest, depth - 1, fuel)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    fn form(&self, f: &Function, v: Value) -> Form {
+        let v = f.dfg.resolve_aliases(v);
+        if let Some(form) = self.forms.get(&v) {
+            return form.clone();
+        }
+        if let ValueDef::Result(i, 0) = f.dfg.value_def(v)
+            && let Data::UnaryImm {
+                opcode: Op::Iconst,
+                imm,
+            } = f.dfg.insts[i]
+        {
+            return Form::constant(i128::from(imm.bits() as u64));
+        }
+        Form {
+            offset: 0,
+            terms: vec![(v, 1)],
+        }
+    }
+    fn condition(&self, f: &Function, v: Value, truth: bool) -> Option<Form> {
+        let mut v = f.dfg.resolve_aliases(v);
+        for _ in 0..4 {
+            let ValueDef::Result(i, 0) = f.dfg.value_def(v) else {
+                return None;
+            };
+            match f.dfg.insts[i] {
+                Data::Unary {
+                    opcode: Op::Uextend,
+                    arg,
+                } => v = f.dfg.resolve_aliases(arg),
+                Data::IntCompare {
+                    cond, args: [a, b], ..
+                } if f.dfg.value_type(a) == I64 => {
+                    let (a, b) = (self.form(f, a), self.form(f, b));
+                    use IntCC::*;
+                    // Zero is the unsigned lower bound, so != 0 is strict positivity.
+                    if (cond == NotEqual && truth) || (cond == Equal && !truth) {
+                        let zero = |x: &Form| x.terms.is_empty() && x.offset == 0;
+                        let other = if zero(&a) {
+                            b
+                        } else if zero(&b) {
+                            a
+                        } else {
+                            return None;
+                        };
+                        return other.minus(&Form::constant(1));
+                    }
+                    let mut diff = match cond {
+                        UnsignedLessThan | UnsignedLessThanOrEqual => b.minus(&a)?,
+                        UnsignedGreaterThan | UnsignedGreaterThanOrEqual => a.minus(&b)?,
+                        _ => return None,
+                    };
+                    if !truth {
+                        diff = Form::default().minus(&diff)?;
+                    }
+                    if truth == matches!(cond, UnsignedLessThan | UnsignedGreaterThan) {
+                        diff.offset -= 1;
+                    }
+                    return Some(diff);
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+    // A zero-extended mask has no bits above the source width. Intersection
+    // (including m & (m - 1)) cannot introduce any new set bits.
+    fn width(f: &Function, v: Value, depth: usize) -> u32 {
+        let v = f.dfg.resolve_aliases(v);
+        if depth > 4 {
+            return 64;
+        }
+        if let ValueDef::Result(i, 0) = f.dfg.value_def(v) {
+            let args = f.dfg.inst_args(i);
+            match f.dfg.insts[i].opcode() {
+                Op::Uextend => return f.dfg.value_type(args[0]).bits(),
+                Op::Band => {
+                    return Self::width(f, args[0], depth + 1).min(Self::width(
+                        f,
+                        args[1],
+                        depth + 1,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        64
+    }
+
+    // Check every incoming edge, including all continues. A self-edge
+    // masked by AND preserves any high-zero prefix proved at entry.
+    fn mask_width(f: &Function, flow: &super::alias::Flow, arg: Value) -> u32 {
+        let dfg = &f.dfg;
+        let value = |v| flow.invariant(dfg.resolve_aliases(v));
+        let v = value(arg);
+        let ValueDef::Param(block, index) = dfg.value_def(v) else {
+            return Self::width(f, v, 0);
+        };
+        if Some(block) == f.layout.entry_block() {
+            return 64;
+        }
+        let mut width = 0;
+        for edge in flow.cfg.pred_iter(block) {
+            for call in
+                dfg.insts[edge.inst].branch_destination(&dfg.jump_tables, &dfg.exception_tables)
+            {
+                if call.block(&dfg.value_lists) != block {
+                    continue;
+                }
+                let Some(input) = call
+                    .args(&dfg.value_lists)
+                    .nth(index)
+                    .and_then(|a| a.as_value())
+                else {
+                    return 64;
+                };
+                let input = value(input);
+                if input == v {
+                    continue;
+                }
+                if let ValueDef::Result(op, 0) = dfg.value_def(input)
+                    && dfg.insts[op].opcode() == Op::Band
+                    && dfg.inst_args(op).iter().any(|&a| value(a) == v)
+                {
+                    continue;
+                }
+                width = width.max(Self::width(f, input, 0));
+            }
+        }
+        if width == 0 { 64 } else { width }
+    }
+
+    fn trailing(
+        &mut self,
+        f: &Function,
+        i: cranelift_codegen::ir::Inst,
+        flow: &super::alias::Flow,
+    ) {
+        let result = f.dfg.inst_results(i)[0];
+        if self.bounds.len() >= 24 || f.dfg.value_type(result) != I64 {
+            return;
+        }
+        let arg = f.dfg.inst_args(i)[0];
+        let positive = self
+            .form(f, arg)
+            .minus(&Form::constant(1))
+            .is_some_and(|g| self.proves(&g));
+        // ctz(0) returns 64 even when the input originated in a narrow mask.
+        let upper = if positive {
+            Self::mask_width(f, flow, arg) - 1
+        } else {
+            64
+        };
+        self.bounds.push(Form {
+            offset: i128::from(upper),
+            terms: vec![(result, -1)],
+        });
+    }
+
+    fn arithmetic(&mut self, f: &Function, i: cranelift_codegen::ir::Inst, checked: bool) {
+        let results = f.dfg.inst_results(i);
+        if self.forms.len() >= 48 || f.dfg.value_type(results[0]) != I64 {
+            return;
+        }
+        let args = f.dfg.inst_args(i);
+        let (a, b) = (self.form(f, args[0]), self.form(f, args[1]));
+        let add = matches!(f.dfg.insts[i].opcode(), Op::UaddOverflow | Op::Iadd);
+        let Some(result) = a.combine(&b, if add { 1 } else { -1 }) else {
+            return;
+        };
+        let safe = if add {
+            Form::constant(MAX)
+                .minus(&result)
+                .is_some_and(|g| self.proves(&g))
+        } else {
+            self.proves(&result)
+        };
+        if safe || checked {
+            self.forms.insert(results[0], result);
+            if let Some(&flag) = results.get(1) {
+                self.safe.insert(flag);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn eliminate(f: &mut Function) {
+    let flow = super::alias::Flow::new(f);
+    eliminate_with(f, &flow);
+}
+
+pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow) {
+    let dfg = &f.dfg;
+    if !f.layout.blocks().any(|b| {
+        f.layout
+            .block_insts(b)
+            .any(|i| dfg.insts[i].opcode() == Op::Trapnz)
+    }) {
+        return;
+    }
+    let explain = std::env::var_os("WITCHY_NATIVE_RANGE_REPORT").is_some();
+    let mut incoming = BTreeMap::new();
+    for b in f.layout.blocks() {
+        for i in f.layout.block_insts(b) {
+            for call in dfg.insts[i].branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
+                *incoming
+                    .entry(call.block(&dfg.value_lists))
+                    .or_insert(0usize) += 1;
+            }
+        }
+    }
+    // Keep a single snapshot per dominator of a merge. Never use a
+    // predecessor-specific fact as a loop invariant.
+    let mut joins = BTreeMap::new();
+    let mut save = BTreeSet::new();
+    if incoming.values().any(|n| *n > 1) {
+        let tree = &flow.domtree;
+        for (&block, &count) in &incoming {
+            if count > 1
+                && let Some(parent) = tree.idom(block)
+            {
+                joins.insert(block, parent);
+                save.insert(parent);
+            }
+        }
+    }
+    // Candidate invariant: limit >= cursor at entry to a merge. Both
+    // operands must be parameters of this very block. Check the actual
+    // arguments on every edge before deleting the header check. Facts
+    // following a successful check are legitimate induction hypotheses:
+    // on a first failing execution all earlier checks succeeded.
+    let mut candidates = BTreeMap::new();
+    for &b in joins.keys() {
+        if Some(b) == f.layout.entry_block() {
+            continue;
+        }
+        for trap in f.layout.block_insts(b) {
+            if dfg.insts[trap].opcode() != Op::Trapnz {
+                continue;
+            }
+            let flag = dfg.resolve_aliases(dfg.inst_args(trap)[0]);
+            let ValueDef::Result(op, 1) = dfg.value_def(flag) else {
+                continue;
+            };
+            if dfg.insts[op].opcode() != Op::UsubOverflow || f.layout.inst_block(op) != Some(b) {
+                continue;
+            }
+            let parameter = |v| match dfg.value_def(dfg.resolve_aliases(v)) {
+                ValueDef::Param(owner, index) if owner == b => Some(index),
+                _ => None,
+            };
+            let args = dfg.inst_args(op);
+            if dfg.value_type(args[0]) != I64 {
+                continue;
+            }
+            if let (Some(limit), Some(cursor)) = (parameter(args[0]), parameter(args[1])) {
+                candidates.insert(b, (trap, limit, cursor, 0usize));
+                break;
+            }
+        }
+    }
+    let mut snapshots = BTreeMap::<_, Facts>::new();
+    let mut pending = BTreeMap::new();
+    let mut remove = vec![];
+    for b in f.layout.blocks() {
+        let mut facts: Facts = pending
+            .remove(&b)
+            .or_else(|| joins.get(&b).and_then(|p| snapshots.get(p)).cloned())
+            .unwrap_or_default();
+        for &param in dfg.block_params(b) {
+            if facts.forms.len() >= 48 {
+                break;
+            }
+            if dfg.value_type(param) == I64 {
+                let value = flow.invariant(param);
+                if value != param {
+                    facts.forms.insert(param, facts.form(f, value));
+                }
+            }
+        }
+        for i in f.layout.block_insts(b) {
+            let data = &dfg.insts[i];
+            match data.opcode() {
+                Op::UaddOverflow | Op::UsubOverflow | Op::Isub | Op::Iadd => {
+                    facts.arithmetic(f, i, false)
+                }
+                Op::Ctz => facts.trailing(f, i, flow),
+                Op::Trapnz => {
+                    let flag = dfg.resolve_aliases(dfg.inst_args(i)[0]);
+                    let needed = facts.condition(f, flag, false);
+                    if facts.safe.contains(&flag)
+                        || needed.as_ref().is_some_and(|g| facts.proves(g))
+                    {
+                        remove.push(i);
+                    } else {
+                        if explain {
+                            match &needed {
+                                Some(goal) => {
+                                    eprintln!(
+                                        "{} {i} locally unresolved, need nonnegative {goal:?}",
+                                        f.name
+                                    )
+                                }
+                                None => eprintln!(
+                                    "{} {i} locally unresolved, no range certificate for {flag}",
+                                    f.name
+                                ),
+                            }
+                        }
+                        // A checked add/sub result agrees with mathematical
+                        // arithmetic on the continuation of its flag check.
+                        if let ValueDef::Result(op, 1) = dfg.value_def(flag)
+                            && matches!(dfg.insts[op].opcode(), Op::UaddOverflow | Op::UsubOverflow)
+                        {
+                            facts.arithmetic(f, op, true);
+                        }
+                        // The remainder of this block is reached only on success.
+                        if facts.bounds.len() < 24
+                            && let Some(bound) = needed
+                        {
+                            facts.bounds.push(bound);
+                        }
+                    }
+                }
+                Op::Brif | Op::Jump => {
+                    for (index, call) in data
+                        .branch_destination(&dfg.jump_tables, &dfg.exception_tables)
+                        .iter()
+                        .enumerate()
+                    {
+                        let target = call.block(&dfg.value_lists);
+                        if let Some((_, limit, cursor, proved)) = candidates.get_mut(&target) {
+                            let given = |index| {
+                                call.args(&dfg.value_lists)
+                                    .nth(index)?
+                                    .as_value()
+                                    .map(|v| facts.form(f, v))
+                            };
+                            if let (Some(end), Some(at)) = (given(*limit), given(*cursor))
+                                && end.minus(&at).is_some_and(|g| facts.proves(&g))
+                            {
+                                *proved += 1;
+                            }
+                        }
+                        if incoming[&target] != 1 || Some(target) == f.layout.entry_block() {
+                            continue;
+                        }
+                        let mut next = facts.clone();
+                        if let Data::Brif { arg, .. } = *data
+                            && next.bounds.len() < 24
+                            && let Some(bound) = facts.condition(f, arg, index == 0)
+                        {
+                            next.bounds.push(bound);
+                        }
+                        pending.insert(target, next);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if save.contains(&b) {
+            snapshots.insert(b, facts);
+        }
+    }
+    for (b, (trap, _, _, count)) in candidates {
+        if count == incoming[&b] && !remove.contains(&trap) {
+            if explain {
+                eprintln!("{} {trap} eliminated by induction on {count} edges", f.name);
+            }
+            remove.push(trap);
+        }
+    }
+    for i in remove {
+        f.layout.remove_inst(i);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use IntCC::*;
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor},
+        ir::{InstBuilder, TrapCode},
+    };
+
+    // Test both branch directions, strict boundaries and unrelated operands
+    // against concrete unsigned values including the machine limits.
+    #[test]
+    fn guards_imply_only_valid_trap_removals() {
+        let comparisons = [
+            UnsignedLessThan,
+            UnsignedLessThanOrEqual,
+            UnsignedGreaterThan,
+            UnsignedGreaterThanOrEqual,
+        ];
+        let holds = |cc, a: u64, b: u64| match cc {
+            UnsignedLessThan => a < b,
+            UnsignedLessThanOrEqual => a <= b,
+            UnsignedGreaterThan => a > b,
+            UnsignedGreaterThanOrEqual => a >= b,
+            _ => unreachable!(),
+        };
+        for guard in comparisons {
+            for trap in comparisons {
+                for truth in [true, false] {
+                    let mut f = Function::new();
+                    let [start, body, done] = [(); 3].map(|_| f.dfg.make_block());
+                    for b in [start, body, done] {
+                        f.layout.append_block(b);
+                    }
+                    let [a, b, c] = [(); 3].map(|_| f.dfg.append_block_param(start, I64));
+                    let mut pos = FuncCursor::new(&mut f);
+                    pos.goto_bottom(start);
+                    let check = pos.ins().icmp(guard, a, b);
+                    let (yes, no) = if truth { (body, done) } else { (done, body) };
+                    pos.ins().brif(check, yes, &[], no, &[]);
+                    pos.goto_bottom(body);
+                    let mut traps = vec![];
+                    for other in [b, c] {
+                        let cond = pos.ins().icmp(trap, a, other);
+                        traps.push(pos.ins().trapnz(cond, TrapCode::unwrap_user(1)));
+                    }
+                    pos.ins().jump(done, &[]);
+                    pos.goto_bottom(done);
+                    pos.ins().return_(&[]);
+                    eliminate(&mut f);
+                    assert!(f.layout.inst_block(traps[1]).is_some());
+                    let samples = [0, 1, 2, u64::MAX - 1, u64::MAX];
+                    let possible = samples.iter().any(|&x| {
+                        samples
+                            .iter()
+                            .any(|&y| holds(guard, x, y) == truth && holds(trap, x, y))
+                    });
+                    assert_eq!(
+                        f.layout.inst_block(traps[0]).is_some(),
+                        possible,
+                        "{guard:?} {truth} {trap:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_nonzero_narrow_mask_has_a_lane_below_sixteen() {
+        for nonzero in [false, true] {
+            let mut f = Function::new();
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            let bits = f
+                .dfg
+                .append_block_param(block, cranelift_codegen::ir::types::I16);
+            let mut pos = FuncCursor::new(&mut f);
+            pos.goto_bottom(block);
+            let mask = pos.ins().uextend(I64, bits);
+            let zero = pos.ins().iconst(I64, 0);
+            if nonzero {
+                let empty = pos.ins().icmp(Equal, mask, zero);
+                pos.ins().trapnz(empty, TrapCode::unwrap_user(1));
+            }
+            let lane = pos.ins().ctz(mask);
+            let width = pos.ins().iconst(I64, 16);
+            let outside = pos.ins().icmp(UnsignedGreaterThanOrEqual, lane, width);
+            let trap = pos.ins().trapnz(outside, TrapCode::unwrap_user(1));
+            pos.ins().return_(&[]);
+            eliminate(&mut f);
+            assert_eq!(f.layout.inst_block(trap).is_none(), nonzero);
+        }
+    }
+
+    #[test]
+    fn induction_requires_entry_and_every_back_edge() {
+        for (initial, stride, safe) in [(0, 16, true), (0, 17, false), (1, 16, false)] {
+            let mut f = Function::new();
+            let [entry, head, body, exit] = [(); 4].map(|_| f.dfg.make_block());
+            for b in [entry, head, body, exit] {
+                f.layout.append_block(b);
+            }
+            let len = f.dfg.append_block_param(entry, I64);
+            let limit = f.dfg.append_block_param(head, I64);
+            let cursor = f.dfg.append_block_param(head, I64);
+            let mut pos = FuncCursor::new(&mut f);
+            pos.goto_bottom(entry);
+            let start = pos.ins().iconst(I64, initial);
+            pos.ins().jump(head, &[len.into(), start.into()]);
+            pos.goto_bottom(head);
+            let (left, underflow) = pos.ins().usub_overflow(limit, cursor);
+            let trap = pos.ins().trapnz(underflow, TrapCode::unwrap_user(1));
+            let width = pos.ins().iconst(I64, 16);
+            let fits = pos.ins().icmp(UnsignedGreaterThanOrEqual, left, width);
+            pos.ins().brif(fits, body, &[], exit, &[]);
+            pos.goto_bottom(body);
+            let step = pos.ins().iconst(I64, stride);
+            let (next, overflow) = pos.ins().uadd_overflow(cursor, step);
+            pos.ins().trapnz(overflow, TrapCode::unwrap_user(1));
+            pos.ins().jump(head, &[limit.into(), next.into()]);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[]);
+            eliminate(&mut f);
+            assert_eq!(
+                f.layout.inst_block(trap).is_none(),
+                safe,
+                "{initial} {stride}"
+            );
+        }
+    }
+}

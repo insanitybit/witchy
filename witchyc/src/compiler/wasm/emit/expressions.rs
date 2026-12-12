@@ -1,4 +1,5 @@
 use super::*;
+use crate::compiler::scalar_vc::CheckSite;
 
 impl Emitter<'_> {
     pub(super) fn expr(&mut self, out: &mut Vec<u8>, expr: &Expr) {
@@ -121,9 +122,9 @@ impl Emitter<'_> {
                     get(out, start + offset + slot);
                 }
             }
-            Value::Index(value, index, length) => {
+            Value::Index(value, index, length, site) => {
                 let start = self.capture(out, value);
-                let index_local = self.checked_index(out, index, *length);
+                let index_local = self.checked_index(out, index, *length, *site);
                 self.select(
                     out,
                     start,
@@ -136,7 +137,7 @@ impl Emitter<'_> {
                 let start = self.capture(out, slice);
                 let index = self.capture(out, index);
                 // `index < len`, else trap; then the element's cells at first + index * stride.
-                if *tested && !self.proved_slices { get(out, index); get(out, start + 1); out.push(0x5a); trap_for(out, 6); }
+                if !self.proved_slices && tested.is_some_and(|id| !self.proved_sites.is_some_and(|sites| sites.contains(&CheckSite::Slice(id)))) { get(out, index); get(out, start + 1); out.push(0x5a); trap_for(out, 6); }
                 get(out, start); get(out, index); out.push(0xa7);
                 Self::i32_const(out, *stride); out.extend([0x6c, 0x6a]);
                 let address = self.temporary(Ty::Borrow { mutable: false, pointee: crate::compiler::wasm::borrow::Pointee::Unsigned(crate::compiler::scalar::Scalar::U8) });
@@ -192,11 +193,11 @@ impl Emitter<'_> {
                     out.extend([0x0c, 0, 0x0b, 0x0b]);
                 }
             }
-            Value::SliceReadLe64(slice, index) => {
+            Value::SliceReadLe64(slice, index, site) => {
                 let start = self.capture(out, slice);
                 let index = self.capture(out, index);
                 // The function's proof showed the eight bytes inside the slice: no test.
-                if !self.proved_slices {
+                if !self.proved_slices && !self.proved_sites.is_some_and(|sites| sites.contains(&CheckSite::Slice(*site))) {
                     get(out, index); get(out, start + 1); out.push(0x56); trap_for(out, 6);
                     get(out, start + 1); get(out, index); out.push(0x7d);
                     out.extend([0x42, 8, 0x54]); trap_for(out, 6);
@@ -204,13 +205,15 @@ impl Emitter<'_> {
                 get(out, start); get(out, index); out.extend([0xa7, 0x6a]);
                 out.extend([0x29, 0, 0]);
             }
-            Value::SlicePart(slice, from, to, stride, utf8) => {
+            Value::SlicePart(slice, from, to, stride, utf8, site) => {
                 let start = self.capture(out, slice);
                 let from = self.capture(out, from);
                 let to = self.capture(out, to);
                 // `from <= to <= len`, else trap.
-                get(out, from); get(out, to); out.push(0x56); trap_for(out, 8);
-                get(out, to); get(out, start + 1); out.push(0x56); trap_for(out, 8);
+                if !site.is_some_and(|id| self.proved_slices || self.proved_sites.is_some_and(|s| s.contains(&CheckSite::Slice(id)))) {
+                    get(out, from); get(out, to); out.push(0x56); trap_for(out, 8);
+                    get(out, to); get(out, start + 1); out.push(0x56); trap_for(out, 8);
+                }
                 if *utf8 {
                     for endpoint in [from, to] {
                         // Length is a valid boundary without a load. Otherwise, a continuation
@@ -229,11 +232,11 @@ impl Emitter<'_> {
             }
             // As `SlicePart` without the range test where the function's proof showed the range,
             // and on text a count of zero, not a trap, where an end is inside a scalar.
-            Value::SliceWithin(slice, from, to, stride, utf8) => {
+            Value::SliceWithin(slice, from, to, stride, utf8, site) => {
                 let start = self.capture(out, slice);
                 let from = self.capture(out, from);
                 let to = self.capture(out, to);
-                if !self.proved_slices {
+                if !self.proved_slices && !self.proved_sites.is_some_and(|sites| sites.contains(&CheckSite::Slice(*site))) {
                     get(out, from); get(out, to); out.push(0x56); trap_for(out, 8);
                     get(out, to); get(out, start + 1); out.push(0x56); trap_for(out, 8);
                 }
@@ -430,7 +433,7 @@ impl Emitter<'_> {
                 for (slot, ty) in self.layouts.flat(left.ty).into_iter().enumerate() { self.read_local(out, held + slot as u32, ty); }
                 self.write_location(out, &second, left.ty);
             }
-            Value::Binary(op @ (Binary::And | Binary::Or), left, right) => {
+            Value::Binary(_, op @ (Binary::And | Binary::Or), left, right) => {
                 self.expr(out, left);
                 out.extend([0x04, 0x7f]);
                 if matches!(op, Binary::And) {
@@ -448,7 +451,7 @@ impl Emitter<'_> {
             }
             // `x * c` with a constant `c`: one comparison, `x > MAX / c`, where the general check tests
             // both operands against 2^32 and divides back. The same trap (3) and the same product.
-            Value::Binary(Binary::Mul, left, right) if !self.proved
+            Value::Binary(site, Binary::Mul, left, right) if !self.arithmetic_proved(*site)
                 && (matches!(right.kind, Value::U64(c) if c > 1) || matches!(left.kind, Value::U64(c) if c > 1)) => {
                 let (other, c) = match (&left.kind, &right.kind) { (_, Value::U64(c)) if *c > 1 => (left, *c), (Value::U64(c), _) => (right, *c), _ => unreachable!() };
                 self.expr(out, other);
@@ -462,12 +465,12 @@ impl Emitter<'_> {
                 out.push(0x7e);
                 if let Ty::Unsigned(scalar) = expr.ty { self.narrow(out, scalar); }
             }
-            Value::Binary(op, left, right) => {
+            Value::Binary(site, op, left, right) => {
                 self.expr(out, left);
                 self.expr(out, right);
                 match op {
                     // Shown in range by the function's proof: the plain operation.
-                    Binary::Add | Binary::Sub | Binary::Mul if self.proved => out.push(match op { Binary::Add => 0x7c, Binary::Sub => 0x7d, _ => 0x7e }),
+                    Binary::Add | Binary::Sub | Binary::Mul if self.arithmetic_proved(*site) => out.push(match op { Binary::Add => 0x7c, Binary::Sub => 0x7d, _ => 0x7e }),
                     Binary::Add | Binary::Sub | Binary::Mul => self.checked(out, *op),
                     Binary::Div => out.push(0x80),
                     Binary::Rem => out.push(0x82),
@@ -487,7 +490,7 @@ impl Emitter<'_> {
                     Binary::Ge => out.push(0x5a),
                     Binary::And | Binary::Or => unreachable!(),
                 }
-                if let Ty::Unsigned(scalar) = expr.ty && !(self.proved && matches!(op, Binary::Add | Binary::Sub | Binary::Mul)) {
+                if let Ty::Unsigned(scalar) = expr.ty && !(self.arithmetic_proved(*site) && matches!(op, Binary::Add | Binary::Sub | Binary::Mul)) {
                     self.narrow(out, scalar);
                 }
             }

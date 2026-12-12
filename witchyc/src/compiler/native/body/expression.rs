@@ -1,3 +1,4 @@
+use crate::compiler::scalar_vc::CheckSite;
 use super::{Block, Body, I64, InstBuilder, Result, TRAP, Value, error};
 use crate::compiler::logical_body::{Binary, Bits, Expr, Ty, Value as Logical};
 use cranelift_module::Module;
@@ -129,13 +130,13 @@ impl Body<'_, '_> {
                 let values = self.expr(inner)?;
                 return Ok(values[offset as usize..(offset + lanes) as usize].to_vec());
             }
-            Logical::Index(inner, index, length) => {
+            Logical::Index(inner, index, length, site) => {
                 self.layout.array(inner.ty, *length)?;
                 let values = self.expr(inner)?;
                 let addr = self.scratch(inner.ty)?;
                 self.store_typed(addr, inner.ty, &values)?;
                 let index = self.one(index)?;
-                let len = (!self.abi.proved_array_bounds)
+                let len = (!self.abi.proved_array_bounds && !self.abi.proved_sites.contains(&CheckSite::Array(*site)))
                     .then(|| self.fb.ins().iconst(I64, i64::from(*length)));
                 let addr = self.index_address(addr, index, len, expr.ty)?;
                 return self.load_expression(addr, expr.ty);
@@ -150,7 +151,7 @@ impl Body<'_, '_> {
             Logical::SliceIndex(slice, index, tested) => {
                 // An untested read is one a proved length lets through (`counted_container`):
                 // checked mode tests it like any other.
-                let (addr, length) = if (*tested || super::super::checked()) && !self.abi.proved_slice_bounds {
+                let (addr, length) = if tested.map_or_else(super::super::checked, |id| !self.slice_proved(id)) {
                     let (addr, length) = self.slice(slice)?;
                     (addr, Some(length))
                 } else {
@@ -182,19 +183,19 @@ impl Body<'_, '_> {
                 let inner = self.one(inner)?;
                 self.fb.ins().bxor_imm_s(inner, 1)
             }
-            Logical::Binary(op @ (Binary::And | Binary::Or), left, right) => {
+            Logical::Binary(_, op @ (Binary::And | Binary::Or), left, right) => {
                 self.short_circuit(*op, left, right)?
             }
-            Logical::Binary(op @ (Binary::Div | Binary::Rem), left, right)
+            Logical::Binary(_, op @ (Binary::Div | Binary::Rem), left, right)
                 if let Logical::U64(divisor) = right.kind && divisor != 0 =>
             {
                 let dividend = self.one(left)?;
                 self.unsigned_constant_division(*op, dividend, divisor)
             }
-            Logical::Binary(op, left, right) => {
+            Logical::Binary(site, op, left, right) => {
                 let left = self.one(left)?;
                 let right = self.one(right)?;
-                self.binary_typed(*op, left, right, expr.ty, false)
+                self.binary_typed(*op, left, right, expr.ty, self.abi.proved_sites.contains(&CheckSite::Arithmetic(*site)))
             }
             Logical::Bits(Bits::Packed(packed), operands) => return self.packed(*packed, operands),
             Logical::Bits(op, operands) => {
@@ -244,9 +245,9 @@ impl Body<'_, '_> {
             Logical::SliceAt(slice, index, reach) => {
                 return self.slice_at(expr.ty, slice, index, *reach);
             }
-            Logical::SliceReadLe64(slice, index) => return Ok(vec![self.slice_read_le64(slice, index)?]),
-            Logical::SlicePart(slice, lo, hi) => return self.slice_part(slice, lo, hi, false),
-            Logical::SliceWithin(slice, lo, hi) => return self.slice_part(slice, lo, hi, true),
+            Logical::SliceReadLe64(slice, index, site) => return Ok(vec![self.slice_read_le64(slice, index, *site)?]),
+            Logical::SlicePart(slice, lo, hi, site) => return self.slice_part(slice, lo, hi, *site, false),
+            Logical::SliceWithin(slice, lo, hi, site) => return self.slice_part(slice, lo, hi, Some(*site), true),
             Logical::SliceCopy(target, source) => {
                 self.slice_copy(target, source)?;
                 return Ok(vec![]);
@@ -789,7 +790,7 @@ impl Body<'_, '_> {
     /// continuation blocks. Value consumers still materialize a Bool.
     pub(super) fn branch(&mut self, expr: &Expr, yes: Block, no: Block) -> Result<()> {
         match &expr.kind {
-            Logical::Binary(op @ (Binary::And | Binary::Or), left, right) => {
+            Logical::Binary(_, op @ (Binary::And | Binary::Or), left, right) => {
                 let next = self.fb.create_block();
                 if matches!(op, Binary::And) {
                     self.branch(left, next, no)?;

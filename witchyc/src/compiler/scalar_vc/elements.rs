@@ -138,7 +138,7 @@ fn cell_lender(functions: &[Function], callee: u32) -> Option<(Vec<u32>, u32)> {
         match &e.kind {
             Value::U64(_) | Value::Bool(_) => true,
             Value::ReadPlace(place) => fields(place).is_some(),
-            Value::Binary(_, a, b) => plain(a) && plain(b),
+            Value::Binary(_, _, a, b) => plain(a) && plain(b),
             Value::Not(inner) | Value::Widen(inner) => plain(inner),
             _ => false,
         }
@@ -163,7 +163,7 @@ fn overlaps(a: &[u32], b: &[u32]) -> bool { a.starts_with(b) || b.starts_with(a)
 /// the arm begins with. Counted on the arm as it is printed, where every use of a local is a
 /// place with that root: anything not recognised is another use.
 fn only_stored(binding: u32, body: &[Stmt]) -> bool {
-    let Some(Stmt::StorePlace(place, None, _)) = body.first() else { return false };
+    let Some(Stmt::StorePlace(_, place, None, _)) = body.first() else { return false };
     if place.root != binding || !place.pointer || !place.projections.is_empty() { return false; }
     let text = format!("{body:?}");
     text.matches(&format!("root: {binding},")).count() == 1 && !text.contains(&format!("Set({binding},")) && !text.contains(&format!("Replace({binding},"))

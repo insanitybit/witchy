@@ -1,0 +1,18 @@
+import console
+
+nopanic fn length(data: &[U8], low: U64, high: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if high > data.len():
+        return 0
+    if low > high:
+        return 0
+    return data.part(low, high).len()
+
+fn main(console: Console<Write>):
+    let a: [U8; 4] = [7; 4]
+    console.print_int(length(a.slice(), 1, 4))
+    console.print_int(length(a.slice(), 4, 4))
+    console.print_int(length(a.slice(), 3, 2))
+    console.print_int(length(a.slice(), 3, 5))

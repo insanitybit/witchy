@@ -8,7 +8,7 @@ impl Body<'_, '_> {
     ) -> Result<Vec<Value>> {
         use BoxOp::*;
         if op == FreshPosition {
-            let grant = self.handle(&args[0])?;
+            let grant = self.allocator_grant(&args[0])?;
             return Ok(vec![self.runtime_value(Runtime::FreshPosition, &[grant])?]);
         }
         if op == PauseToken {
@@ -47,7 +47,7 @@ impl Body<'_, '_> {
             }
             FreshPosition => unreachable!("handled before reading the element layout"),
             AllocateOwned => {
-                let grant = self.handle(&args[0])?;
+                let grant = self.allocator_grant(&args[0])?;
                 let payload = self.abi_lanes(&args[1])?;
                 let layout = self.layout.storage(element)?;
                 let bytes = self.constant(u64::from(layout.size));
@@ -61,7 +61,7 @@ impl Body<'_, '_> {
             }
             // The work runs only once the box is there, and what it makes goes straight in.
             AllocateWith => {
-                let grant = self.handle(&args[0])?;
+                let grant = self.allocator_grant(&args[0])?;
                 let layout = self.layout.storage(element)?;
                 let bytes = self.constant(u64::from(layout.size));
                 let align = self.constant(u64::from(layout.align));

@@ -82,13 +82,39 @@ enum Region {
 pub(super) type Outcome = std::result::Result<usize, String>;
 
 /// Tag every heap access of `function` (after inlining) with its region, or none of them.
+pub(super) struct Flow {
+    pub(super) cfg: ControlFlowGraph,
+    pub(super) domtree: DominatorTree,
+    same: BTreeMap<Value, Join>,
+}
+
+impl Flow {
+    pub(super) fn new(function: &ir::Function) -> Self {
+        let cfg = ControlFlowGraph::with_function(function);
+        let domtree = DominatorTree::with_function(function, &cfg);
+        let same = same(function, &cfg);
+        Self { cfg, domtree, same }
+    }
+
+    pub(super) fn invariant(&self, mut value: Value) -> Value {
+        for _ in 0..16 {
+            let Some(Join::One(next)) = self.same.get(&value) else { break };
+            value = *next;
+        }
+        value
+    }
+}
+
+#[cfg(test)]
 pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> Outcome {
-    let cfg = ControlFlowGraph::with_function(function);
-    let domtree = DominatorTree::with_function(function, &cfg);
-    let same = same(function, &cfg);
+    annotate_with(function, roots, &Flow::new(function))
+}
+
+pub(super) fn annotate_with(function: &mut ir::Function, roots: &[(Value, Root)], flow: &Flow) -> Outcome {
+    let Flow { cfg, domtree, same } = flow;
     let roots: BTreeMap<Value, (u32, &Root)> = roots.iter().enumerate().map(|(i, (value, root))| (*value, (i as u32, root))).collect();
     let group = |index: u32, root: &Root| if root.mutable { Group::Unique(index) } else { Group::Shared };
-    let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg: &cfg, domtree: &domtree, same: &same, roots: &roots, tested: Default::default() };
+    let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg, domtree, same, roots: &roots, tested: Default::default() };
 
     let mut tagged = Vec::new();
     for block in function.layout.blocks() {

@@ -520,7 +520,7 @@ pub(super) const SLICE_LENGTH: u32 = 1 << 28;
 fn function(
     functions: &[Function], types: &Types, function: &Function, split_diagnostics: bool,
     memory_sites: Option<&BTreeSet<u32>>,
-) -> Result<(Vec<Goal>, bool, bool, bool, bool)> {
+) -> Result<(Vec<Goal>, bool, bool, bool, bool, BTreeSet<CheckSite>)> {
     let contract = scalar_contract(function);
     let mut parts = false;
     if let Some(contract) = contract {
@@ -674,27 +674,39 @@ fn function(
     if !coverage.boxes { return Err(error("box refinement requires a proof at every site")); }
     let proved = contract.is_some();
     let unreachable = contract.is_some() && !context.checked_traps.is_empty() && traps_covered(&function.body, &context.checked_traps);
-    Ok((goals, proved && coverage.arithmetic, proved && coverage.indexes, proved && coverage.slices, unreachable))
+    let proved_sites = coverage.proved_sites.into_iter().filter_map(|(id, ok)| {
+        let complete = match id {
+            CheckSite::Arithmetic(_) => coverage.arithmetic,
+            CheckSite::Array(_) => coverage.indexes,
+            CheckSite::Slice(_) => coverage.slices,
+        };
+        (proved && ok && !complete).then_some(id)
+    }).collect();
+    Ok((goals, proved && coverage.arithmetic, proved && coverage.indexes, proved && coverage.slices, unreachable, proved_sites))
 }
-/// Every function with a scalar contract, and every function that calls one; and the functions
-/// whose goals show every unsigned `+ - *` of their bodies in range, which may be emitted
-/// without checking them.
-pub(super) fn prepare(program: &Program, memory_sites: &super::memory_model::ScalarCallSites) -> Result<(Vec<Goal>, BTreeSet<u32>)> {
+/// Definition-local ordinals in the checked body. The kind prevents a guard
+/// for one operation discharging a different check after lowering. Never
+/// persist these numbers across revisions. Recompute them with the goals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CheckSite { Arithmetic(u32), Array(u32), Slice(u32) }
+pub(super) type SiteMap = BTreeMap<u32, BTreeSet<CheckSite>>;
+pub(super) fn prepare(program: &Program, memory_sites: &super::memory_model::ScalarCallSites) -> Result<(Vec<Goal>, BTreeSet<u32>, SiteMap)> {
     prepare_goals(program, false, memory_sites)
 }
 
 pub(super) fn diagnostic_parts(program: &Program) -> Result<Vec<Goal>> {
     std::thread::scope(|scope| {
-        super::parallel::spawn(scope, || prepare_goals(program, true, &BTreeMap::new()).map(|(goals, _)| goals))
+        super::parallel::spawn(scope, || prepare_goals(program, true, &BTreeMap::new()).map(|(goals, ..)| goals))
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 
-fn prepare_goals(program: &Program, split_diagnostics: bool, memory_sites: &super::memory_model::ScalarCallSites) -> Result<(Vec<Goal>, BTreeSet<u32>)> {
+fn prepare_goals(program: &Program, split_diagnostics: bool, memory_sites: &super::memory_model::ScalarCallSites) -> Result<(Vec<Goal>, BTreeSet<u32>, SiteMap)> {
     let contracted = program.functions.iter().map(|f| scalar_contract(f).is_some()).collect::<Vec<_>>();
     let mut proved = BTreeSet::new();
-    if !contracted.iter().any(|c| *c) { return Ok((Vec::new(), proved)); }
+    let mut sites = SiteMap::new();
+    if !contracted.iter().any(|c| *c) { return Ok((Vec::new(), proved, sites)); }
     // A proof may use a callee's contract only if the callee's own proof does not lean back on it.
     let edges: Vec<Vec<usize>> = program.functions.iter().zip(&contracted).map(|(f, &has_contract)| {
         if !has_contract { return Vec::new(); }
@@ -724,12 +736,13 @@ fn prepare_goals(program: &Program, split_diagnostics: bool, memory_sites: &supe
     };
     let mut goals = Vec::new();
     for (f, result) in work.into_iter().zip(results) {
-        let (more, covered, indexed, sliced, unreachable) = result?;
+        let (more, covered, indexed, sliced, unreachable, proved_sites) = result?;
+        if (!sliced || !indexed || !covered) && !proved_sites.is_empty() { sites.insert(f.definition.0, proved_sites); }
         goals.extend(more);
         if covered { proved.insert(f.definition.0); }
         if indexed { proved.insert(f.definition.0 | INDEX_PROVED); }
         if sliced { proved.insert(f.definition.0 | SLICE_PROVED); }
         if unreachable { proved.insert(f.definition.0 | UNREACHABLE_PROVED); }
     }
-    Ok((goals, proved))
+    Ok((goals, proved, sites))
 }

@@ -28,10 +28,10 @@ impl Inventory{
         Value::ReadPlace(p)|Value::Address(p)|Value::Move{place:p,..}|Value::Extract{place:p,..}=>self.place(p,program),
         Value::Stored(p,v)=>{self.value(v,program);self.place(p,program)},
         Value::TryAlloc{allocator,capacity,..}=>{self.value(allocator,program);self.value(capacity,program);},
-        Value::Binary(op,a,b) if matches!(op,Binary::Add|Binary::Sub|Binary::Mul)=>{self.arithmetic.insert(e as *const Expr as usize);self.value(a,program);self.value(b,program);},
-        Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{self.value(a,program);self.value(b,program);},
+        Value::Binary(_, op,a,b) if matches!(op,Binary::Add|Binary::Sub|Binary::Mul)=>{self.arithmetic.insert(e as *const Expr as usize);self.value(a,program);self.value(b,program);},
+        Value::Binary(_, _,a,b)|Value::Index(a,b,_,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b, _)=>{self.value(a,program);self.value(b,program);},
         Value::SliceOf(p,_)=>self.place(p,program),Value::SliceLen(v)=>self.value(v,program),
-        Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{self.value(a,program);self.value(b,program);self.value(c,program);},
+        Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{self.value(a,program);self.value(b,program);self.value(c,program);},
         Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
@@ -40,7 +40,7 @@ impl Inventory{
         Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn body(&mut self,body:&[Stmt],program:&Program){for s in body{match s{
-        Stmt::Set(_,v)|Stmt::Eval(v)|Stmt::Return(v, _, _)=>self.value(v,program),Stmt::StorePlace(p,op,v)=>{self.stores_arithmetic|=op.is_some();self.place(p,program);self.value(v,program);},Stmt::Replace(_,p,v)=>{self.place(p,program);self.value(v,program);},
+        Stmt::Set(_,v)|Stmt::Eval(v)|Stmt::Return(v, _, _)=>self.value(v,program),Stmt::StorePlace(_, p,op,v)=>{self.stores_arithmetic|=op.is_some();self.place(p,program);self.value(v,program);},Stmt::Replace(_,p,v)=>{self.place(p,program);self.value(v,program);},
         Stmt::If(c,a,b)=>{self.value(c,program);self.body(a,program);self.body(b,program);},Stmt::While(c,a,invariants)=>{if !invariants.memory.is_empty(){self.loop_nodes.insert(s as *const Stmt as usize);}self.value(c,program);self.body(a,program);},
         Stmt::Match{value,arms}=>{self.value(value,program);for a in arms{self.body(&a.body,program);}},Stmt::Expire(_)|Stmt::Break|Stmt::Trap(_)|Stmt::Continue=>{},
     }}}
@@ -225,7 +225,7 @@ impl Model<'_>{
             self.value(s, source)?
         }
         Value::SliceWithin(..) => return Err(error("`part_proved` is shown by a proof over numbers; this function's proof is about an Allocation")),
-        Value::SlicePart(source, from, to) => {
+        Value::SlicePart(source, from, to, _) => {
             let utf8 = matches!(source.ty, Ty::Borrow { mutable: false, pointee: Pointee::Slice(id) }
                 if self.program.types.is_str(id));
             let Symbol::Slice(source_length, contents) = self.value(s, source)? else {
@@ -260,9 +260,9 @@ impl Model<'_>{
         Value::Not(v)=>{let v=prop(&self.value(s,v)?)?.to_string();Symbol::Prop(self.bind("Prop",format!("(¬ {v})"))?)},
         // Both sides are evaluated. That matches short-circuit evaluation only when the
         // right side cannot trap or write, which holds for comparisons of locals.
-        Value::Binary(op @ (Binary::And|Binary::Or),a,b)=>{if !pure_guard(b){return Err(error("memory proof use nested If for short-circuit runtime guards"));}
+        Value::Binary(_, op @ (Binary::And|Binary::Or),a,b)=>{if !pure_guard(b){return Err(error("memory proof use nested If for short-circuit runtime guards"));}
             let a=prop(&self.value(s,a)?)?.to_string();let b=prop(&self.value(s,b)?)?.to_string();Symbol::Prop(self.bind("Prop",format!("({a} {} {b})",if matches!(op,Binary::And){"∧"}else{"∨"}))?)},
-        Value::Binary(op,a,b)=>{let a=self.value(s,a)?;let b=self.value(s,b)?;let(a,b)=(nat(&a)?,nat(&b)?);let token=match op{Binary::Add=>"+",Binary::Sub=>"-",Binary::Eq=>"=",Binary::Ne=>"≠",Binary::Lt=>"<",Binary::Le=>"≤",Binary::Gt=>">",Binary::Ge=>"≥",_=>return Err(error("memory proof supports checked Add, Sub and numeric comparisons"))};let add=matches!(op,Binary::Add|Binary::Sub);
+        Value::Binary(_, op,a,b)=>{let a=self.value(s,a)?;let b=self.value(s,b)?;let(a,b)=(nat(&a)?,nat(&b)?);let token=match op{Binary::Add=>"+",Binary::Sub=>"-",Binary::Eq=>"=",Binary::Ne=>"≠",Binary::Lt=>"<",Binary::Le=>"≤",Binary::Gt=>">",Binary::Ge=>"≥",_=>return Err(error("memory proof supports checked Add, Sub and numeric comparisons"))};let add=matches!(op,Binary::Add|Binary::Sub);
             // Subtraction is shown not to go below zero before the truncating difference is named.
             if matches!(op,Binary::Sub){self.check(s,format!("{b} ≤ {a}"))?;}
             let v = if matches!(op, Binary::Add) && b == "(0 : Nat)" {
@@ -643,7 +643,7 @@ impl Model<'_>{
         Stmt::Match{value,arms}=>{let outcomes=if let Value::Call(c)=&value.kind{self.call(&mut s,c)?}else{vec![(vec![],self.value(&mut s,value)?)]};
             for(facts,v)in outcomes{let Symbol::Sum(arm,payload)=v else{return Err(error("memory proof match requires an actual Result"));};let mut after=s.clone();after.path.extend(facts);
                 let chosen=&arms[arm as usize];if let Some(id)=chosen.binding{after.locals.insert(id,*payload);}next.extend(self.run(&chosen.body,vec![after])?);}},
-        Stmt::StorePlace(p,op,e)=>{self.store(&mut s,p,*op,e)?;next.push(s);},
+        Stmt::StorePlace(_, p,op,e)=>{self.store(&mut s,p,*op,e)?;next.push(s);},
         Stmt::If(e,a,b)=>{let guard=prop(&self.value(&mut s,e)?)?.to_string();if guard!="False"{let mut yes=s.clone();if guard!="True"{yes.path.push(guard.clone());}next.extend(self.run(a,vec![yes])?);}if guard!="True"{if guard!="False"{s.path.push(format!("¬ {guard}"));}next.extend(self.run(b,vec![s])?);}},
         Stmt::While(condition,body,invariants)=>{self.seen_loops.insert(stmt as *const Stmt as usize);next.push(self.loop_body(condition,body,&invariants.memory,s)?);},
         Stmt::Expire(_)=>next.push(s),_=>return Err(error("memory proof unsupported statement context")),
@@ -951,7 +951,7 @@ impl Model<'_>{
         Ok(Goal{source_name:self.function.name.clone(),statement,nodes:self.nodes,source:Some(identity),prover:Some(prover)})
     }
 }
-fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_,a,b)=>pure_guard(a)&&pure_guard(b),_=>false}}
+fn pure_guard(e:&Expr)->bool{match &e.kind{Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)|Value::Address(p)=>p.projections.iter().all(|p|matches!(p,Projection::Field{..})),Value::Not(v)|Value::Widen(v)=>pure_guard(v),Value::Binary(_, _,a,b)=>pure_guard(a)&&pure_guard(b),_=>false}}
 fn contains_loop(body:&[Stmt])->bool{body.iter().any(|s|match s{Stmt::While(..)=>true,Stmt::If(_,a,b)=>contains_loop(a)||contains_loop(b),Stmt::Match{arms,..}=>arms.iter().any(|a|contains_loop(&a.body)),_=>false})}
 fn nat(s:&Symbol)->Result<&str>{if let Symbol::Nat(n)=s{Ok(n)}else{Err(error("memory proof expected U64 symbolic value"))}}
 fn prop(s:&Symbol)->Result<&str>{if let Symbol::Prop(n)=s{Ok(n)}else{Err(error("memory proof expected Bool symbolic value"))}}

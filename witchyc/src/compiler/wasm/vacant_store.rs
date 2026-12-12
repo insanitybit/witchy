@@ -37,7 +37,7 @@ fn block(body: &mut Vec<Stmt>, marked: &BTreeSet<u32>) {
             let mut window = body.drain(at..at + 3);
             let (Some(Stmt::Set(_, value)), Some(Stmt::Eval(Expr { kind: Value::Exchange(place, _), .. }))) = (window.next(), window.next()) else { unreachable!("matched above") };
             drop(window);
-            body.insert(at, Stmt::StorePlace(place, None, value));
+            body.insert(at, Stmt::StorePlace(u32::MAX, place, None, value));
         }
         match &mut body[at] {
             Stmt::If(_, yes, no) => { block(yes, marked); block(no, marked); }

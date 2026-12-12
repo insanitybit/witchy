@@ -222,6 +222,14 @@ impl Body<'_, '_> {
         self.fb.ins().iconst(I64, value as i64)
     }
 
+    pub(super) fn allocator_grant(&mut self, receiver: &Expr) -> Result<Value> {
+        if self.abi.allocator_marker && super::super::demand::marker(receiver) {
+            // Same marker as EntryAllocator. Launch and heap still verify the grant.
+            return Ok(self.constant(2));
+        }
+        self.handle(receiver)
+    }
+
     pub(super) fn handle(&mut self, receiver: &Expr) -> Result<Value> {
         let address = self.one(receiver)?;
         Ok(self.load_word(address))
@@ -237,7 +245,7 @@ impl Body<'_, '_> {
         if !self.is_direct(type_id - 1)? {
             return Err(error(ALLOCATION_REQUIRED));
         }
-        let grant = self.handle(allocator)?;
+        let grant = self.allocator_grant(allocator)?;
         let count = self.one(capacity)?;
         let element = self.buffer_element(type_id - 1)?;
         let storage = self.layout.storage(element)?;

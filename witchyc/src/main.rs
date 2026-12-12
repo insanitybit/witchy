@@ -1,6 +1,6 @@
 use std::{env, fs, process::ExitCode};
 
-const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml [--manifest-digest=SHA256|--reviewed-manifest-stdin]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc emit-core FILE\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
+const USAGE: &str = "usage: witchyc build-object FILE -o OBJECT\n       witchyc <build|wasm|wasm-checked|wasm-measure> FILE -o MODULE.wasm [--heap-pages=N] [--stack-bytes=N] [--profile=debug|release]\n       witchyc build FILE -o EXECUTABLE --target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml [--manifest-digest=SHA256|--reviewed-manifest-stdin]] [--measure] [--profile=debug|release]\n       witchyc build FILE -o MODULE.wasm --watch\n       witchyc build FILE -o MODULE.wasm --reviewed-input-key=KEY [--heap-pages=N] [--stack-bytes=N]\n       witchyc build-session FILE -o OUTPUT [--target=<native|macos-arm64|linux-arm64|linux-x86-64> [--manifest=GRANTS.toml]]\n       witchyc compiler-session PRIVATE_SOCKET\n       witchyc wasm-effects [--check INSTANCE noalloc|noblock|nosuspend|noreentry] FILE\n       witchyc wasm-session-diagnostic FILE\n       witchyc wasm-session-trusted-generation-diagnostic FILE SDK_SHA256\n       witchyc wasm-session-body-interface-diagnostic FILE SDK_SHA256\n       witchyc wasm-toolchain-id ABSOLUTE_SDK_ROOT\n       witchyc wasm-ir FILE\n       witchyc emit-core FILE\n       witchyc wasm-check-package FILE\n       witchyc wasm-grants FILE DOCUMENT [--document-pin=sha384:HEX] [--document-base=DIR] [--print-input-key]\n       witchyc native-plan FILE MANIFEST [--manifest-digest=SHA256]\n       witchyc wasm-caps [--by-file|--json] FILE\n       witchyc wasm-caps <--policy|--repin> POLICY FILE\n       witchyc <lex|syntax> FILE\nBuild emits direct core Wasm. The supported profile and host grants are documented in docs/wasm-cutover.md.";
 
 fn is_native_target(argument: &str) -> bool {
     matches!(argument, "--target=native" | "--target=macos-arm64" | "--target=linux-arm64" | "--target=linux-x86-64")
@@ -337,6 +337,18 @@ fn run() -> ExitCode {
     // The program's authority: what `main` is granted and which functions can use what.
     if let [command, input] = args.as_slice() && command == "wasm-caps" {
         return match witchy_two::compiler::caps_file(input.as_ref()) {
+            Ok(report) => { print!("{report}"); ExitCode::SUCCESS },
+            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+        };
+    }
+    if let [command, flag, name, promise, input] = args.as_slice() && command == "wasm-effects" && flag == "--check" {
+        return match witchy_two::compiler::check_effect(input.as_ref(), name, promise) {
+            Ok(report) => { print!("{report}"); ExitCode::SUCCESS },
+            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+        };
+    }
+    if let [command, input] = args.as_slice() && command == "wasm-effects" {
+        return match witchy_two::compiler::effects_file(input.as_ref()) {
             Ok(report) => { print!("{report}"); ExitCode::SUCCESS },
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };

@@ -59,13 +59,13 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
         Value::Sum{arm,payload}=>Ok(value(m,s,payload,needed_after)?.into_iter().map(|(s,v)|(s,Symbol::Sum(*arm,Box::new(v)))).collect()),
         Value::Project(v,i)=>{let mut out=vec![];for(s,v)in value(m,s,v,needed_after)?{let v=v.field(&[*i as usize]).cloned().ok_or_else(||error("record contracts invalid symbolic field"))?;out.push((s,v));}Ok(out)},
         Value::Not(v)=>{let mut out=vec![];for(s,v)in value(m,s,v,needed_after)?{let p=m.bind("Prop",format!("(¬ {})",scalar(&v)?))?;out.push((s,Symbol::Prop(p)));}Ok(out)},
-        Value::Binary(op @ (Binary::And|Binary::Or),a,b)=>{
+        Value::Binary(_, op @ (Binary::And|Binary::Or),a,b)=>{
             let after=needed_after||m.needs_value(b);let mut out=vec![];for(s,left)in value(m,s,a,after)?{let left=scalar(&left)?;let and=matches!(op,Binary::And);
                 if let Some(skipped)=branch(m,&s,left,!and)?{out.push((skipped,Symbol::Prop(if and{"False"}else{"True"}.into())));}
                 if let Some(evaluated)=branch(m,&s,left,and)?{out.extend(value(m,evaluated,b,needed_after)?);}
             }Ok(out)
         },
-        Value::Binary(op,a,b)=>{
+        Value::Binary(_, op,a,b)=>{
             let after=needed_after||m.needs_value(b);let mut out=vec![];for(s,a)in value(m,s,a,after)?{for(mut s,b)in value(m,s,b,needed_after)?{
                 let(a,b)=(scalar(&a)?,scalar(&b)?);let token=match op{Binary::Add=>"+",Binary::Sub=>"-",Binary::Div=>"/",Binary::Rem=>"%",Binary::Eq=>"=",Binary::Ne=>"≠",Binary::Lt=>"<",Binary::Le=>"≤",Binary::Gt=>">",Binary::Ge=>"≥",Binary::And=>"∧",Binary::Or=>"∨",_=>return Err(error("record contracts support only checked Add/Sub and pure comparisons/logic"))};
                 let numeric=matches!(op,Binary::Add|Binary::Sub|Binary::Div|Binary::Rem);
@@ -217,12 +217,12 @@ fn run_after(m:&mut Model<'_>,body:&[Stmt],states:Vec<State>,continuation:bool)-
     for(position,stmt)in body.iter().enumerate() {if m.is_caller()&&!continuation&&!required[position]{return Ok(work);}let future=m.is_caller()&&(continuation||required[position+1]);let mut next=vec![];
         for state in work {m.count()?;match stmt {
             Stmt::Set(id,e)=>for(mut s,v)in value(m,state,e,future)?{s.locals.insert(*id,v);next.push(s);},
-            Stmt::Replace(_,p,e)|Stmt::StorePlace(p,None,e)=>{
+            Stmt::Replace(_,p,e)|Stmt::StorePlace(_, p,None,e)=>{
                 let fields=modeled_ordinals(m,p)?;for(mut s,v)in value(m,state,e,future)?{
                     s.locals.get_mut(&p.root).and_then(|target|target.store(&fields,v)).ok_or_else(||error("record contracts invalid symbolic store"))?;next.push(s);
                 }
             },
-            Stmt::StorePlace(p,Some(op @ (Binary::Add|Binary::Sub)),e)=>{
+            Stmt::StorePlace(_, p,Some(op @ (Binary::Add|Binary::Sub)),e)=>{
                 // The destination is read before the right side runs, as the emitted code reads it.
                 let fields=ordinals(p)?;let old=read(&state,p)?;for(mut s,v)in value(m,state,e,future)?{let add=matches!(op,Binary::Add);
                     if !add{let bound=format!("{} ≤ {}",scalar(&v)?,scalar(&old)?);if m.is_caller(){s.path.push((bound,true));}else{m.check(&s,bound,false)?;}}
@@ -301,15 +301,15 @@ fn run_after(m:&mut Model<'_>,body:&[Stmt],states:Vec<State>,continuation:bool)-
 /// Statements that only assign numbers computed from locals: no calls, memory, moves or returns.
 fn only_numbers(body:&[Stmt])->bool{
     fn pure(e:&Expr)->bool{match &e.kind{Value::U64(_)|Value::Bool(_)=>true,Value::ReadPlace(p)=>!p.pointer&&p.projections.iter().all(|p|matches!(p,Projection::Field{..})),
-        Value::Binary(_,a,b)=>pure(a)&&pure(b),Value::Not(v)|Value::Widen(v)=>pure(v),_=>false}}
-    body.iter().all(|s|match s{Stmt::Set(_,e)=>matches!(e.ty,Ty::Unsigned(_))&&pure(e),Stmt::StorePlace(p,Some(_),e)=>p.projections.is_empty()&&!p.pointer&&pure(e),
-        Stmt::Replace(_,p,e)|Stmt::StorePlace(p,None,e)=>p.projections.is_empty()&&!p.pointer&&matches!(e.ty,Ty::Unsigned(_))&&pure(e),
+        Value::Binary(_, _,a,b)=>pure(a)&&pure(b),Value::Not(v)|Value::Widen(v)=>pure(v),_=>false}}
+    body.iter().all(|s|match s{Stmt::Set(_,e)=>matches!(e.ty,Ty::Unsigned(_))&&pure(e),Stmt::StorePlace(_, p,Some(_),e)=>p.projections.is_empty()&&!p.pointer&&pure(e),
+        Stmt::Replace(_,p,e)|Stmt::StorePlace(_, p,None,e)=>p.projections.is_empty()&&!p.pointer&&matches!(e.ty,Ty::Unsigned(_))&&pure(e),
         Stmt::If(c,a,b)=>pure(c)&&only_numbers(a)&&only_numbers(b),Stmt::Expire(_)=>true,_=>false})
 }
 pub(super) fn owner_ids(v:&Symbol,out:&mut Vec<u32>){match v{Symbol::Allocation(id)=>out.push(*id),Symbol::Record(fields)=>for field in fields{owner_ids(field,out);},Symbol::Sum(_,payload)=>owner_ids(payload,out),_=>{}}}
 /// Locals a block can change, including the owner behind a direct initialization.
 fn assigned_locals(body:&[Stmt],out:&mut BTreeSet<u32>){for s in body{match s{
-    Stmt::Set(id,_)=>{out.insert(*id);},Stmt::Replace(_,p,_)|Stmt::StorePlace(p,_,_)=>{out.insert(p.root);},
+    Stmt::Set(id,_)=>{out.insert(*id);},Stmt::Replace(_,p,_)|Stmt::StorePlace(_, p,_,_)=>{out.insert(p.root);},
     Stmt::If(_,a,b)=>{assigned_locals(a,out);assigned_locals(b,out);},Stmt::While(_,a,_)=>assigned_locals(a,out),
     Stmt::Match{arms,..}=>for arm in arms{if let Some(id)=arm.binding{out.insert(id);}assigned_locals(&arm.body,out);},
     Stmt::Eval(Expr { kind: Value::Storage { op: StorageOp::InitUnchecked, receiver, .. }, .. }) => {
@@ -353,10 +353,10 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::ReadPlace(p)|Value::Address(p)|Value::Move{place:p,..}|Value::Extract{place:p,..}=>place(p,out),
         Value::Stored(p,v)=>{value(v,out);place(p,out)},
         Value::TryAlloc{allocator,capacity,..}=>{value(allocator,out);value(capacity,out);},
-        Value::Binary(op,a,b) if matches!(op,Binary::Add|Binary::Sub|Binary::Mul)=>{out.arithmetic.insert(e as *const Expr as usize);value(a,out);value(b,out);},
-        Value::Binary(_,a,b)|Value::Index(a,b,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b)=>{value(a,out);value(b,out);},
+        Value::Binary(_, op,a,b) if matches!(op,Binary::Add|Binary::Sub|Binary::Mul)=>{out.arithmetic.insert(e as *const Expr as usize);value(a,out);value(b,out);},
+        Value::Binary(_, _,a,b)|Value::Index(a,b,_,_)|Value::SliceAt(a,b,_)|Value::SliceIndex(a,b,_)|Value::SliceCopy(a,b)|Value::SliceReadLe64(a,b, _)=>{value(a,out);value(b,out);},
         Value::SliceOf(p,_)=>place(p,out),Value::SliceLen(v)=>value(v,out),
-        Value::SlicePart(a,b,c)|Value::SliceWithin(a,b,c)=>{value(a,out);value(b,out);value(c,out);},
+        Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{value(a,out);value(b,out);value(c,out);},
         Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::Not(v)=>value(v,out),
         Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{value(v,out);},Value::Print(p,v,_)=>{place(p,out);value(v,out);},Value::Read(p,_)=>place(p,out),Value::Host(_,p,vs)=>{if let Some(p)=p{place(p,out);}for v in vs{value(v,out);}},Value::Exchange(a,b)=>{place(a,out);place(b,out);},
         Value::TaskSpawn{allocator,bytes,entry}=>{value(allocator,out);value(bytes,out);value(entry,out);},
@@ -365,7 +365,7 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn walk(body:&[Stmt],out:&mut ProofOnlyNodes){for s in body{match s{
-        Stmt::Set(_,v)|Stmt::Eval(v)|Stmt::Return(v, _, _)=>value(v,out),Stmt::StorePlace(p,op,v)=>{if op.is_some(){out.arithmetic.insert(s as *const Stmt as usize);}place(p,out);value(v,out);},Stmt::Replace(_,p,v)=>{place(p,out);value(v,out);},
+        Stmt::Set(_,v)|Stmt::Eval(v)|Stmt::Return(v, _, _)=>value(v,out),Stmt::StorePlace(_, p,op,v)=>{if op.is_some(){out.arithmetic.insert(s as *const Stmt as usize);}place(p,out);value(v,out);},Stmt::Replace(_,p,v)=>{place(p,out);value(v,out);},
         Stmt::If(c,a,b)=>{value(c,out);walk(a,out);walk(b,out);},Stmt::While(c,a,_)=>{value(c,out);walk(a,out);},
         Stmt::Match{value:v,arms}=>{value(v,out);for a in arms{walk(&a.body,out);}},Stmt::Expire(_)|Stmt::Break|Stmt::Trap(_)|Stmt::Continue=>{},
     }}}

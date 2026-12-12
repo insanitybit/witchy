@@ -1,4 +1,5 @@
 use super::*;
+use crate::compiler::scalar_vc::CheckSite;
 
 impl Emitter<'_> {
     pub(super) fn block(&mut self, out: &mut Vec<u8>, body: &[Stmt]) {
@@ -30,7 +31,7 @@ impl Emitter<'_> {
                     self.expr(out, value);
                     self.store_slots(out, *local, value.ty);
                 }
-                Stmt::StorePlace(place, operation, value) => {
+                Stmt::StorePlace(site, place, operation, value) => {
                     // Resolve every target index once, before old-value/RHS reads.
                     let location = self.locate(out, place);
                     if operation.is_some() { self.read_location(out, &location, place.ty); }
@@ -39,7 +40,7 @@ impl Emitter<'_> {
                         // Shown in range by the function's proof: the plain operation.
                         let step = matches!(op, Binary::Add) && place.projections.is_empty() && !place.pointer && self.steps.contains(&place.root)
                             && place.ty == Ty::Unsigned(crate::compiler::scalar::Scalar::U64) && matches!(value.kind, Value::U64(1));
-                        if step || (self.proved && matches!(op, Binary::Add | Binary::Sub | Binary::Mul) && matches!(place.ty, Ty::Unsigned(_))) {
+                        if step || (self.arithmetic_proved(*site) && matches!(op, Binary::Add | Binary::Sub | Binary::Mul) && matches!(place.ty, Ty::Unsigned(_))) {
                             out.push(match op { Binary::Add => 0x7c, Binary::Sub => 0x7d, _ => 0x7e });
                         } else {
                             self.checked(out, *op);
@@ -188,9 +189,12 @@ impl Emitter<'_> {
         self.expr(out, value);
         self.save_stack(out, value.ty)
     }
-    pub(super) fn checked_index(&mut self, out: &mut Vec<u8>, index: &Expr, length: u32) -> u32 {
+    pub(super) fn arithmetic_proved(&self, site: u32) -> bool {
+        self.proved || self.proved_sites.is_some_and(|ids| ids.contains(&CheckSite::Arithmetic(site)))
+    }
+    pub(super) fn checked_index(&mut self, out: &mut Vec<u8>, index: &Expr, length: u32, site: u32) -> u32 {
         let local = self.capture(out, index);
-        if self.proved_index { return local; }
+        if self.proved_index || self.proved_sites.is_some_and(|ids| ids.contains(&CheckSite::Array(site))) { return local; }
         get(out, local);
         out.push(0x42);
         signed(out, length as i64);

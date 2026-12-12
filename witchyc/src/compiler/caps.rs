@@ -50,7 +50,7 @@ pub(super) fn held(types: &Types, ty: Ty, out: &mut BTreeSet<Cow<'static, str>>,
 
 /// What a parameter of this type holds, each capability named with the record or sum it is
 /// held through, as the book reports a refined capability: `Console<Write> (in Logger)`.
-fn described(types: &Types, ty: Ty) -> BTreeSet<String> {
+pub(super) fn described(types: &Types, ty: Ty) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     held(types, ty, &mut found, &mut BTreeSet::new(), 0);
     let value = match ty { Ty::Borrow { pointee, .. } if !matches!(pointee, Pointee::Param(..)) => pointee.ty(), other => other };

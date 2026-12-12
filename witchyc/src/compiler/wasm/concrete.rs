@@ -175,12 +175,12 @@ impl Lower<'_> {
                 projections.push(Projection::Field{slot,byte_offset});
                 current=self.types.get(current).expect("semantic field").fields[ordinal as usize].ty;
             },
-            logical_place::Projection::Index{value,length}=>{
+            logical_place::Projection::Index{value,length,site}=>{
                 if !p.pointer { self.indexed.insert(p.root); }
                 let SemanticKind::Array(element,_)=self.types.get(current).expect("semantic array").kind else { unreachable!() };
                 let t=self.ty(element)?; let stride=u32::try_from(self.layouts.storage(t)?.0).map_err(|_|error("array stride exceeds memory32"))?;
                 let slots=self.layouts.flat(t).len() as u32;
-                projections.push(Projection::Index{value:self.expr(value,locals)?,length,slots,stride}); current=element;
+                projections.push(Projection::Index{value:self.expr(value,locals)?,length,slots,stride,site}); current=element;
             },
         }}
         Ok(Place{root:locals[p.root as usize],root_ty,ty,pointer:p.pointer,projections})
@@ -210,7 +210,7 @@ impl Lower<'_> {
             s::Value::Retag(v,map)=>c::Value::Retag(Box::new(self.expr(*v,locals)?),map),
             s::Value::Project(v,ordinal)=>{let t=self.ty(v.ty)?;let slot=self.layouts.get(t).expect("projected record").fields[ordinal as usize].slot;
                 c::Value::Project(Box::new(self.expr(*v,locals)?),slot)},
-            s::Value::Index(v,i,n)=>c::Value::Index(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),n),
+            s::Value::Index(v,i,n,id)=>c::Value::Index(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),n,id),
             // `&[T]` is two words: a reference to the first element, then the count.
             s::Value::SliceOf(p,n)=>{ let first=self.layouts.flat(ty)[0];
                 c::Value::Aggregate(vec![c::Expr{ty:first,kind:c::Value::Address(self.place(p,locals)?)},c::Expr{ty:c::Ty::U64,kind:c::Value::U64(n as u64)}]) },
@@ -218,16 +218,16 @@ impl Lower<'_> {
             s::Value::SliceIndex(v,i,tested)=>{ let stride=self.stride(v.ty)?; c::Value::SliceIndex(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),stride,tested) },
             s::Value::SliceAt(v,i,r)=>{ let stride=self.stride(v.ty)?; c::Value::SliceAt(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),stride,r) },
             s::Value::SliceCopy(t,v)=>{ let stride=self.stride(v.ty)?; c::Value::SliceCopy(Box::new(self.expr(*t,locals)?),Box::new(self.expr(*v,locals)?),stride) },
-            s::Value::SliceReadLe64(v,i)=>c::Value::SliceReadLe64(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?)),
-            s::Value::SlicePart(v,f,t)=>{
+            s::Value::SliceReadLe64(v,i,site)=>c::Value::SliceReadLe64(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*i,locals)?),site),
+            s::Value::SlicePart(v,f,t,site)=>{
                 let stride=self.stride(v.ty)?;
                 let utf8=matches!(v.ty, s::Ty::Borrow { pointee: s::Pointee::Slice(id), .. } if self.types.is_str(id));
-                c::Value::SlicePart(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*f,locals)?),Box::new(self.expr(*t,locals)?),stride,utf8)
+                c::Value::SlicePart(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*f,locals)?),Box::new(self.expr(*t,locals)?),stride,utf8,site)
             },
-            s::Value::SliceWithin(v,f,t)=>{
+            s::Value::SliceWithin(v,f,t,site)=>{
                 let stride=self.stride(v.ty)?;
                 let utf8=matches!(v.ty, s::Ty::Borrow { pointee: s::Pointee::Slice(id), .. } if self.types.is_str(id));
-                c::Value::SliceWithin(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*f,locals)?),Box::new(self.expr(*t,locals)?),stride,utf8)
+                c::Value::SliceWithin(Box::new(self.expr(*v,locals)?),Box::new(self.expr(*f,locals)?),Box::new(self.expr(*t,locals)?),stride,utf8,site)
             },
             s::Value::Widen(v) | s::Value::ProofUtf8(v) => c::Value::Widen(Box::new(self.expr(*v, locals)?)),
             s::Value::Float(op,vs)=>c::Value::Float(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
@@ -247,7 +247,7 @@ impl Lower<'_> {
             s::Value::Bits(op,vs)=>c::Value::Bits(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Signed(op,vs)=>c::Value::Signed(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Not(v)=>c::Value::Not(Box::new(self.expr(*v,locals)?)),
-            s::Value::Binary(op,a,b)=>c::Value::Binary(op,Box::new(self.expr(*a,locals)?),Box::new(self.expr(*b,locals)?)),
+            s::Value::Binary(site, op,a,b)=>c::Value::Binary(site, op,Box::new(self.expr(*a,locals)?),Box::new(self.expr(*b,locals)?)),
             s::Value::Call(call)=>{
                 // The call's own result, or a `&mut T` it returns given where a `&T` is expected
                 // (check.rs `argument` passes it on as shared: red-team review 35, a debug panic).
@@ -282,7 +282,7 @@ impl Lower<'_> {
     fn block(&mut self,body:Vec<s::Stmt>,locals:&[u32])->Result<Vec<c::Stmt>> {
         body.into_iter().map(|stmt| Ok(match stmt {
             s::Stmt::Set(id,e)=>c::Stmt::Set(locals[id as usize],self.expr(e,locals)?),
-            s::Stmt::StorePlace(p,op,e)=>c::Stmt::StorePlace(self.place(p,locals)?,op,self.expr(e,locals)?),
+            s::Stmt::StorePlace(site, p,op,e)=>c::Stmt::StorePlace(site, self.place(p,locals)?,op,self.expr(e,locals)?),
             s::Stmt::Eval(e)=>c::Stmt::Eval(self.expr(e,locals)?),
             s::Stmt::Return(e,expired,_)=>c::Stmt::Return(self.expr(e,locals)?,expired),
             s::Stmt::Expire(ids)=>c::Stmt::Expire(ids),
@@ -480,7 +480,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     }).collect::<Result<_>>()?;
     lower.layouts.heap(allocator, heap || lower.layouts.allocation_operations || lower.layouts.position_ids);
     let mut program=c::Program{functions,main:plan.main,output,input,host,layouts:lower.layouts,semantic_receipt:receipt,
-        selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,backtrace_names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
+        selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,backtrace_names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_sites:Default::default(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.
     use super::imports::Family;
     for family in [Family::FileSnapshot, Family::Crypto, Family::Reactor] {

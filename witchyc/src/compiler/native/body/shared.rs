@@ -62,7 +62,7 @@ impl Body<'_, '_> {
         for stmt in stmts {
             let value = match stmt {
                 Stmt::Set(id, e) if !self.shared_params.contains(id) => e,
-                Stmt::StorePlace(p, _, e)
+                Stmt::StorePlace(_, p, _, e)
                     if !p.pointer
                         && p.projections.is_empty()
                         && !self.shared_params.contains(&p.root) =>
@@ -84,8 +84,8 @@ impl Body<'_, '_> {
     fn loop_operand<'p>(&self, e: &'p Expr, reads: &mut BTreeMap<Field, &'p Place>) -> bool {
         match &e.kind {
             Logical::Bool(_) | Logical::U64(_) => true,
-            Logical::Binary(Binary::And | Binary::Or, ..) => false,
-            Logical::Binary(_, a, b) => self.loop_operand(a, reads) && self.loop_operand(b, reads),
+            Logical::Binary(_, Binary::And | Binary::Or, ..) => false,
+            Logical::Binary(_, _, a, b) => self.loop_operand(a, reads) && self.loop_operand(b, reads),
             Logical::ReadPlace(p) | Logical::Address(p) => {
                 if matches!(e.kind, Logical::ReadPlace(_))
                     && let Some(key) = self.field(p)
@@ -109,7 +109,7 @@ impl Body<'_, '_> {
             matches!(&e.kind, Logical::U64(_) | Logical::Bool(_))
                 || matches!(&e.kind, Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty())
         };
-        if !matches!(&condition.kind, Logical::Binary(Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge | Binary::Eq | Binary::Ne, a, b) if simple(a) && simple(b))
+        if !matches!(&condition.kind, Logical::Binary(_, Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge | Binary::Eq | Binary::Ne, a, b) if simple(a) && simple(b))
         {
             return Ok(false);
         }

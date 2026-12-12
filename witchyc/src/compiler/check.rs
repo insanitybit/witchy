@@ -413,6 +413,8 @@ struct Checker<'a> {
     held: Option<(String, Ty)>,
     checks: u32,
     element_limits: Vec<Ty>,
+    /// Next operation ordinal within this checked definition.
+    next_check_site: u32,
     /// Counting-`for` counters (`Function::steps`).
     steps: BTreeSet<u32>,
     /// The hidden locals of owner assignments over a field (`Function::overwrites`).

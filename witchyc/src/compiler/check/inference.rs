@@ -4,9 +4,10 @@ use super::*;
 
 impl Checker<'_> {
     pub(super) fn word_method_types(&mut self, op: Bits) -> Result<(Ty, Ty)> {
-        if matches!(op, Bits::Packed(packed) if packed.both) {
-            let output = self.layouts.anonymous(vec![("first".into(), Ty::F64), ("second".into(), Ty::F64)])?;
-            Ok((Ty::F64, output))
+        if let Bits::Packed(packed) = op && packed.both {
+            let word = if packed.floating() { Ty::F64 } else { Ty::U64 };
+            let output = self.layouts.anonymous(vec![("first".into(), word), ("second".into(), word)])?;
+            Ok((word, output))
         } else {
             Ok((Ty::U64, Ty::U64))
         }

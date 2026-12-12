@@ -1,0 +1,32 @@
+import simd
+import console
+
+fn main(console: Console<Write>):
+    let mut bytes: [U8; 67] = [0; 67]
+    bytes[2] = 1
+    bytes[17] = 1
+    bytes[33] = 1
+    bytes[64] = 1
+    let data = bytes.slice()
+    let vector = U8x64.load(data, 1)
+    let hits = vector.matches(1)
+    console.print_int(hits.count())
+    for i in hits:
+        console.print_int(i)
+    let mut copy: [U8; 64] = [0; 64]
+    vector.store(copy.slice_mut(), 0)
+    console.print_int(U8x32.load(copy.slice(), 32).matches(1).bits)
+    let chunks = U8x16.chunks(data)
+    let mut total: U64 = 0
+    for chunk in chunks:
+        total += chunk.matches(1).count()
+    console.print_int(total)
+    let tail = U8x16.load_partial(chunks.remainder())
+    console.print_int(tail.matches(0).bits)
+    console.print_int(tail.valid.count())
+    let padding: [U8; 16] = [0; 16]
+    for i in 0..17:
+        let partial = U8x16.load_partial(padding.slice().part(0, i))
+        let zeros = partial.matches(0)
+        if zeros.count() != i:
+            console.print_int(999)

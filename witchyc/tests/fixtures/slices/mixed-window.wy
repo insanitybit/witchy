@@ -1,0 +1,21 @@
+import console
+
+// Only the dynamic byte needs a test after checking the eight-byte window.
+fn inspect(bytes: &[U8], at: U64, other: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if at > bytes.len() || bytes.len() - at < 8:
+        return 0
+    if bytes.read_le64(at) == 0:
+        return 1
+    let view = bytes.part_proved(at, at + 8)
+    if view.len() == 8:
+        return U8.to_u64(bytes[other])
+    return 2
+
+fn main(console: Console<Write>):
+    let a: [U8; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 7]
+    console.print_int(inspect(&a, 0, 99))
+    console.print_int(inspect(&a, 1, 8))
+    console.print_int(inspect(&a, 2, 99))

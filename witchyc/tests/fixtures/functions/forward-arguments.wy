@@ -1,0 +1,30 @@
+import console
+
+fn emit(console: &Console<Write>, value: U64) -> U64:
+    console.print_int(value)
+    return value
+
+fn inner(own: &Allocator, left: U64, middle: U64, right: U64) -> U64:
+    return middle
+
+fn forward(own: &Allocator, console: &Console<Write>) -> U64:
+    return inner(own, emit(console, 1), emit(console, 2), emit(console, 3))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    console.print_int(forward(&allocator, &console))
+    let point = Coordinates(emit(&console, 5), emit(&console, 7))
+    console.print_int(relay(point))
+    console.print_int(both(point))
+
+type Coordinates:
+    x: U64
+    y: U64
+
+fn second(p: Coordinates) -> U64:
+    return p.y
+
+fn relay(p: Coordinates) -> U64:
+    return second(p)
+
+fn both(p: Coordinates) -> U64:
+    return p.x + relay(p)

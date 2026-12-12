@@ -14,5 +14,5 @@ pub(super) struct Place {
 #[derive(Clone, Debug)]
 pub(super) enum Projection {
     Field { ordinal: u32 },
-    Index { value: Expr, length: u32 },
+    Index { value: Expr, site: u32, length: u32 },
 }

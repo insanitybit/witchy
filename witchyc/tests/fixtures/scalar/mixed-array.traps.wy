@@ -1,0 +1,15 @@
+import console
+
+fn pick(index: U64, other: U64) -> U64:
+    requires index < 3
+    ensures true
+    proof:
+        auto
+    let mut values: [U64; 3] = [7, 8, 9]
+    values[index] = 42
+    if values[index] == 42:
+        return values[other]
+    return 0
+
+fn main(console: Console<Write>):
+    console.print_int(pick(1, 3))

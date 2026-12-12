@@ -19,7 +19,7 @@ impl Context<'_> {
             Value::SliceLen(inner) if self.slice_length(inner).is_some() => { let key = self.slice_length(inner).expect("guarded"); self.leaf(key, e.ty) }
             // An element of an array value at a literal index within it: that element's leaf, as
             // `xs[0]` in a clause names it. A computed index is not followed.
-            Value::Index(array, at, length) if matches!(at.kind, Value::U64(k) if k < *length as u64 && k < ELEMENT as u64)
+            Value::Index(array, at, length, _) if matches!(at.kind, Value::U64(k) if k < *length as u64 && k < ELEMENT as u64)
                 && matches!(&array.kind, Value::ReadPlace(place) if fields(place).is_some()) => {
                 let (Value::ReadPlace(place), Value::U64(k)) = (&array.kind, &at.kind) else { unreachable!("guarded") };
                 let mut path = fields(place).expect("guarded");
@@ -27,7 +27,7 @@ impl Context<'_> {
                 self.leaf((place.root, path), e.ty)
             }
             Value::Widen(inner) if scalar(inner.ty).is_some() => self.number(inner)?,
-            Value::Binary(op @ (Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem), a, b) if scalar(a.ty).is_some() && scalar(b.ty).is_some() => {
+            Value::Binary(_, op @ (Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem), a, b) if scalar(a.ty).is_some() && scalar(b.ty).is_some() => {
                 let (a, b) = (self.number(a)?, self.number(b)?);
                 if self.proving && matches!(op, Binary::Add | Binary::Sub | Binary::Mul) && matches!(e.ty, Ty::Unsigned(_)) && matches!(scalar(e.ty), Some(Some(_))) {
                     self.covered.insert(e as *const Expr as usize);
@@ -92,13 +92,13 @@ impl Context<'_> {
         Ok(match &e.kind {
             Value::Bool(b) => Prop::Bool(*b),
             Value::Not(inner) => not(&self.truth(inner)?),
-            Value::Binary(op @ (Binary::And | Binary::Or), a, b) => {
+            Value::Binary(_, op @ (Binary::And | Binary::Or), a, b) => {
                 let left = self.truth(a)?;
                 let (guard, symbol) = if matches!(op, Binary::And) { (left.clone(), "∧") } else { (not(&left), "∨") };
                 let right = self.guarded(&guard, |context| context.truth(b))?;
                 Prop::Binary(symbol, Box::new(left), Box::new(right))
             }
-            Value::Binary(op @ (Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge), a, b) => {
+            Value::Binary(_, op @ (Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge), a, b) => {
                 let symbol = match op { Binary::Eq => "=", Binary::Ne => "≠", Binary::Lt => "<", Binary::Le => "≤", Binary::Gt => ">", _ => "≥" };
                 if a.ty == Ty::Bool && b.ty == Ty::Bool && matches!(op, Binary::Eq | Binary::Ne) {
                     let same = Prop::Binary("↔", Box::new(self.truth(a)?), Box::new(self.truth(b)?));
@@ -120,7 +120,7 @@ impl Context<'_> {
     }
     pub(super) fn place(&mut self, place: &crate::compiler::logical_place::Place) -> Result<()> {
         for projection in &place.projections {
-            if let crate::compiler::logical_place::Projection::Index { value, length } = projection { self.index(value, *length)?; }
+            if let crate::compiler::logical_place::Projection::Index { value, length, .. } = projection { self.index(value, *length)?; }
         }
         Ok(())
     }
@@ -145,12 +145,37 @@ impl Context<'_> {
     }
     /// `s.part_proved(from, to)`: the goals that `from <= to` and `to <= s.len()`. Where the slice
     /// is not one whose length is followed, nothing is asked and the part keeps its range test.
-    fn slice_within(&mut self, slice: &Expr, from: &Expr, to: &Expr) -> Result<()> {
+    fn slice_within(&mut self, slice: &Expr, from: &Expr, to: &Expr, required: bool) -> Result<()> {
         self.effects(slice)?;
-        if !self.proving { self.effects(from)?; return self.effects(to); }
+        // Ordinary part() must not introduce a new obligation for an
+        // arbitrary expression. Consider simple endpoints with known facts.
+        let simple = |e: &Expr| match &e.kind {
+            Value::U64(_) => true,
+            Value::ReadPlace(p) => !p.pointer && p.projections.is_empty(),
+            Value::SliceLen(s) => self.slice_length(s).is_some(),
+            _ => false,
+        };
+        if !self.proving || (!required && !(simple(from) && simple(to))) {
+            self.effects(from)?;
+            return self.effects(to);
+        }
         let (first, last) = (self.number(from)?, self.number(to)?);
         let Some(key) = self.slice_length(slice) else { return Ok(()) };
         let length = self.leaf(key, Ty::Unsigned(crate::compiler::scalar::Scalar::U64));
+        if !required {
+            let ordered = |a: &Math, b: &Math| a == b || matches!(a, Math::Literal(0)) ||
+                self.hypotheses.iter().any(|fact| match fact {
+                    Prop::Compare("≤" | "<", x, y) => x == a && y == b,
+                    Prop::Compare("≥" | ">", x, y) => x == b && y == a,
+                    Prop::Not(p) => match &**p {
+                        Prop::Compare(">" | "≥", x, y) => x == a && y == b,
+                        Prop::Compare("<" | "≤", x, y) => x == b && y == a,
+                        _ => false,
+                    },
+                    _ => false,
+                });
+            if !ordered(&first, &last) || !ordered(&last, &length) { return Ok(()); }
+        }
         self.body("a part of a slice that may start after it ends", Prop::Compare("≤", first, last.clone()))?;
         self.body("a part of a slice that may end past the slice", Prop::Compare("≤", last, length))?;
         self.covered.insert(from as *const Expr as usize | SLICE_NODE);
@@ -364,22 +389,23 @@ impl Context<'_> {
             }
             Value::Aggregate(fields) | Value::Signed(_, fields) | Value::Float(_, fields) | Value::Bits(_, fields) | Value::BoxOp(_, _, fields) => for field in fields { self.effects(field)?; },
             Value::Sum { payload, .. } => self.effects(payload)?,
-            Value::Index(a, b, length) => { self.effects(a)?; self.index(b, *length)?; }
-            Value::Binary(_, a, b) | Value::SliceAt(a, b, _) => { self.effects(a)?; self.effects(b)?; }
+            Value::Index(a, b, length, _) => { self.effects(a)?; self.index(b, *length)?; }
+            Value::Binary(_, _, a, b) | Value::SliceAt(a, b, _) => { self.effects(a)?; self.effects(b)?; }
             // The write goes through a unique slice, whose making already lent what it changes
             // (`SliceOf` below; a `&mut [T]` parameter's elements are never facts here), as a host
             // operation filling a slice it was given.
-            Value::SliceReadLe64(slice, at) => { self.effects(slice)?; self.slice_word(slice, at)?; }
+            Value::SliceReadLe64(slice, at, _) => { self.effects(slice)?; self.slice_word(slice, at)?; }
             Value::SliceCopy(a, b) => { self.effects(a)?; self.effects(b)?; }
-            Value::SliceIndex(slice, at, true) => { self.effects(slice)?; self.slice_index(slice, at)?; }
+            Value::SliceIndex(slice, at, Some(_)) => { self.effects(slice)?; self.slice_index(slice, at)?; }
             // Below the length by construction: no goal.
-            Value::SliceIndex(slice, at, false) => { self.effects(slice)?; self.effects(at)?; }
+            Value::SliceIndex(slice, at, None) => { self.effects(slice)?; self.effects(at)?; }
             // A mutable slice of an array lends it as `&mut` does: stores through the slice, here
             // or in a callee, change its elements (review: a write through `slice_mut` was unseen).
             Value::SliceOf(place, _) => { self.place(place)?; if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.lend_under(place.root, prefix(place)); } }
             Value::SliceLen(inner) => self.effects(inner)?,
-            Value::SlicePart(a, b, c) => { self.effects(a)?; self.effects(b)?; self.effects(c)?; }
-            Value::SliceWithin(slice, from, to) => self.slice_within(slice, from, to)?,
+            Value::SlicePart(a, b, c, Some(_)) => self.slice_within(a, b, c, false)?,
+            Value::SlicePart(a, b, c, None) => { self.effects(a)?; self.effects(b)?; self.effects(c)?; }
+            Value::SliceWithin(slice, from, to, _) => self.slice_within(slice, from, to, true)?,
             Value::Call(call) => { self.call(call)?; }
             Value::Print(place, value, _) => { self.place(place)?; self.effects(value)?; }
             Value::Read(place, _) => self.place(place)?,

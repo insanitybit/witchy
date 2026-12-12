@@ -1,0 +1,23 @@
+import console
+import simd
+
+nopanic fn window(data: &[U8], offset: U64, last: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if last > data.len():
+        return 0
+    let limit = data.len() - last
+    if offset > limit || limit - offset < 16:
+        return 0
+    let front = U8x16.load_proved(data, offset).cmp_eq(U8x16.splat(7))
+    let back = U8x16.load_proved(data, offset + last).cmp_eq(U8x16.splat(7))
+    return front.bit_and(back).bitmask()
+
+fn main(console: Console<Write>):
+    let a: [U8; 17] = [7; 17]
+    console.print_int(window(a.slice(), 0, 1))
+    console.print_int(window(a.slice(), 1, 1))
+    console.print_int(window(a.slice(), 1, 0))
+    console.print_int(window(a.slice(), 18446744073709551615, 0))
+    console.print_int(window(a.slice(), 0, 18446744073709551615))

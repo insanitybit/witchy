@@ -119,25 +119,27 @@ pub(super) enum Value {
     /// A value of one anonymous sum as a value of a wider one: for each tag of the source, its tag in the result.
     Retag(Box<Expr>, Vec<u8>),
     Project(Box<Expr>, u32),
-    Index(Box<Expr>, Box<Expr>, u32),
+    Index(Box<Expr>, Box<Expr>, u32, u32),
     /// `a.slice()`: the whole fixed array at the place, of this many elements, as `&[T]`.
     SliceOf(Place, u32),
     /// `s.len()`: how many elements a slice has.
     SliceLen(Box<Expr>),
     /// A reference to element `i`, reached as `Reach` says.
     SliceAt(Box<Expr>, Box<Expr>, Reach),
-    /// `s[i]`: a copy of element `i`; past the end traps, unless `false`: the index is a counter
+    /// `s[i]`: a copy of element `i`; past the end traps, unless `None`: the index is a counter
     /// of `for i in a..s.len()`, below the length read once (iteration.rs `COUNTED`).
-    SliceIndex(Box<Expr>, Box<Expr>, bool),
+    /// Checked sites have ordinals local to this checked definition, preserved by specialization.
+    SliceIndex(Box<Expr>, Box<Expr>, Option<u32>),
     /// `s.part(from, to)`: elements `from..to`; `from > to` or `to > len` traps.
     /// Read eight bytes from an initialized byte slice, in little-endian order.
-    SliceReadLe64(Box<Expr>, Box<Expr>),
-    SlicePart(Box<Expr>, Box<Expr>, Box<Expr>),
+    SliceReadLe64(Box<Expr>, Box<Expr>, u32),
+    /// Text also requires UTF-8 boundary checks, so it has no optional range site.
+    SlicePart(Box<Expr>, Box<Expr>, Box<Expr>, Option<u32>),
     /// `s.part_proved(from, to)`: as `SlicePart`, but where the function's proof over numbers
-    /// shows `from <= to <= s.len()` (every slice site of the function shown: `SLICE_PROVED`)
+    /// shows `from <= to <= s.len()`
     /// no range test is emitted and nothing traps. On text an end inside a scalar gives the
     /// empty text at `from`, never a trap. Without the proof it keeps `SlicePart`'s range test.
-    SliceWithin(Box<Expr>, Box<Expr>, Box<Expr>),
+    SliceWithin(Box<Expr>, Box<Expr>, Box<Expr>, u32),
     /// `target.copy_from(source)`: every element of the shared slice written over the unique
     /// slice's, in order; lengths that differ trap. Elements are one plain scalar each.
     SliceCopy(Box<Expr>, Box<Expr>),
@@ -150,7 +152,7 @@ pub(super) enum Value {
     Bits(Bits, Vec<Expr>),
     BoxOp(super::operations::BoxOp, u32, Vec<Expr>),
     Not(Box<Expr>),
-    Binary(Binary, Box<Expr>, Box<Expr>),
+    Binary(u32, Binary, Box<Expr>, Box<Expr>),
     Call(InstanceCall),
     Print(Place, Box<Expr>, bool),
     /// The next byte of input, or 256 when it has ended. The place is the `Console<Read>`.
@@ -190,7 +192,7 @@ pub(super) struct Invariants {
 #[derive(Clone, Debug)]
 pub(super) enum Stmt {
     Set(u32, Expr),
-    StorePlace(Place, Option<Binary>, Expr),
+    StorePlace(u32, Place, Option<Binary>, Expr),
     Eval(Expr),
     /// The value, the locals that end here, and where the `return` is written (its value's
     /// place; `None` for one the checker wrote or a bare `return`): for a refusal's place only.

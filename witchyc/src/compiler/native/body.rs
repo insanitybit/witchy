@@ -1,3 +1,4 @@
+use crate::compiler::scalar_vc::CheckSite;
 #[cfg(witchy_native_aws_lc)]
 mod agreement;
 mod calls;
@@ -24,7 +25,7 @@ use cranelift_codegen::ir::{
     Block, InstBuilder, MemFlagsData, StackSlot, StackSlotData, StackSlotKind, TrapCode, Type,
     Value,
     condcodes::IntCC,
-    types::{F64, F64X2, I64},
+    types::{F64, I64},
 };
 use cranelift_frontend::{FunctionBuilder, Variable};
 use cranelift_module::{DataId, FuncId, Module};
@@ -39,7 +40,7 @@ enum Local {
     Unit,
     Stack(StackSlot, Ty),
     Scalar(Variable, Type),
-    FloatPair(Variable),
+    VectorPair(Variable, Type),
     Words([Variable; 2]),
 }
 
@@ -47,7 +48,7 @@ enum Local {
 enum Location {
     Address(Value, Ty),
     Scalar(Variable, Type),
-    FloatPair(Variable, Option<u8>),
+    VectorPair(Variable, Type, Option<u8>),
     Words([Variable; 2], Option<usize>),
 }
 
@@ -144,9 +145,9 @@ pub(super) fn lower(
             body.charge_frame(count)?;
             let ty = if local.ty == Ty::F64 { F64 } else { I64 };
             Local::Scalar(body.fb.declare_var(ty), ty)
-        } else if !function.addressed.contains(&local.id) && layout.float_pair(local.ty)? {
+        } else if !function.addressed.contains(&local.id) && let Some(carrier) = layout.vector_pair(local.ty)? {
             body.charge_frame(count)?;
-            Local::FloatPair(body.fb.declare_var(F64X2))
+            Local::VectorPair(body.fb.declare_var(carrier), carrier)
         } else if !function.addressed.contains(&local.id)
             && (matches!(local.ty, Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Slice(_), .. })
                 || layout.scalar_pair(local.ty)?)
@@ -160,12 +161,22 @@ pub(super) fn lower(
     }
     let mut roots = Vec::new();
     for (i, ty) in function.params.iter().enumerate() {
-        if layout.float_pair(*ty)? {
-            let vector = args.next().ok_or_else(|| error("missing float pair argument"))?;
-            if let Local::FloatPair(var) = body.locals[i] {
+        match abi.inputs[i] {
+            super::demand::Input::Omit => continue,
+            super::demand::Input::Field(field) => {
+                let mut pair = [body.constant(0); 2];
+                pair[field as usize] = args.next().ok_or_else(|| error("missing pair field"))?;
+                body.set(i as u32, &pair)?;
+                continue;
+            }
+            super::demand::Input::All => {}
+        }
+        if layout.vector_pair(*ty)?.is_some() {
+            let vector = args.next().ok_or_else(|| error("missing vector pair argument"))?;
+            if let Local::VectorPair(var, _) = body.locals[i] {
                 body.fb.def_var(var, vector);
             } else {
-                let words = body.float_pair_words(vector);
+                let words = body.vector_pair_words(vector);
                 body.set(i as u32, &words)?;
             }
             continue;
@@ -268,7 +279,7 @@ impl Body<'_, '_> {
             // A local that takes no bytes (a tuple or record of permission tokens alone): no
             // access reads through its address, so any word stands for it.
             Local::Unit => return Ok(self.fb.ins().iconst(I64, 0)),
-            Local::Scalar(..) | Local::FloatPair(_) | Local::Words(..) => {
+            Local::Scalar(..) | Local::VectorPair(..) | Local::Words(..) => {
                 return Err(error("local address was not recorded by the checker"));
             }
         };
@@ -287,11 +298,11 @@ impl Body<'_, '_> {
                 Some(field) => vec![self.fb.use_var(words[field])],
                 None => words.map(|word| self.fb.use_var(word)).to_vec(),
             }),
-            Location::FloatPair(var, lane) => {
+            Location::VectorPair(var, _, lane) => {
                 let vector = self.fb.use_var(var);
                 Ok(match lane {
                     Some(lane) => vec![self.fb.ins().extractlane(vector, lane)],
-                    None => self.float_pair_words(vector),
+                    None => self.vector_pair_words(vector),
                 })
             }
         }
@@ -311,14 +322,15 @@ impl Body<'_, '_> {
                 }
                 Ok(())
             }
-            Location::FloatPair(var, lane) => {
+            Location::VectorPair(var, ty, lane) => {
                 let value = match lane {
                     Some(lane) => {
                         let vector = self.fb.use_var(var);
-                        let field = self.bitcast_to(values[0], F64);
+                        let lane_ty = self.fb.func.dfg.value_type(vector).lane_type();
+                        let field = self.bitcast_to(values[0], lane_ty);
                         self.fb.ins().insertlane(vector, field, lane)
                     }
-                    None => self.pack_float_values(values),
+                    None => self.pack_pair_values(values,ty),
                 };
                 self.fb.def_var(var, value);
                 Ok(())
@@ -337,7 +349,7 @@ impl Body<'_, '_> {
             Local::Unit => return Ok(()),
             Local::Stack(_, ty) => Location::Address(self.local_address(local)?, ty),
             Local::Scalar(var, ty) => Location::Scalar(var, ty),
-            Local::FloatPair(var) => Location::FloatPair(var, None),
+            Local::VectorPair(var, ty) => Location::VectorPair(var, ty, None),
             Local::Words(words) => Location::Words(words, None),
         };
         self.write_location(location, values)
@@ -358,13 +370,13 @@ impl Body<'_, '_> {
             };
             return Ok(Location::Words(words, field));
         }
-        if !place.pointer && let Local::FloatPair(var) = self.locals[place.root as usize] {
+        if !place.pointer && let Local::VectorPair(var, ty) = self.locals[place.root as usize] {
             let lane = match place.projections.as_slice() {
                 [] => None,
                 [Projection::Field { ordinal }] => Some(*ordinal as u8),
-                _ => return Err(error("invalid projection from a native float pair")),
+                _ => return Err(error("invalid projection from a native vector pair")),
             };
-            return Ok(Location::FloatPair(var, lane));
+            return Ok(Location::VectorPair(var, ty, lane));
         }
         Ok(Location::Address(self.place(place)?, place.ty))
     }
@@ -391,9 +403,9 @@ impl Body<'_, '_> {
                     addr = self.fb.ins().iadd_imm_s(addr, i64::from(field.byte_offset));
                     ty = field.ty;
                 }
-                Projection::Index { value, length } => {
+                Projection::Index { value, length, site } => {
                     let index = self.one(value)?;
-                    let len = (!self.abi.proved_array_bounds)
+                    let len = (!self.abi.proved_array_bounds && !self.abi.proved_sites.contains(&CheckSite::Array(*site)))
                         .then(|| self.fb.ins().iconst(I64, i64::from(*length)));
                     ty = self.layout.array(ty, *length)?;
                     addr = self.index_address(addr, index, len, ty)?;
@@ -451,13 +463,17 @@ impl Body<'_, '_> {
         for statement in statements {
             match statement {
                 Stmt::Set(local, value) => {
-                    if let Local::FloatPair(var) = self.locals[*local as usize] {
-                        let vector = self.float_pair_expr(value)?;
+                    if self.entry_grants.is_some() && matches!(value.kind, Logical::EntryAllocator)
+                        && self.abi.inputs[*local as usize] == super::demand::Input::Omit {
+                        continue;
+                    }
+                    if let Local::VectorPair(var, _) = self.locals[*local as usize] {
+                        let vector = self.vector_pair_expr(value)?;
                         self.fb.def_var(var, vector);
                         continue;
                     }
                     if matches!(self.locals[*local as usize], Local::Stack(..))
-                        && !self.layout.float_pair(value.ty)?
+                        && self.layout.vector_pair(value.ty)?.is_none()
                         && matches!(value.ty, Ty::Aggregate(_))
                         && self.layout.lanes(value.ty)? > super::DIRECT_RESULT_WORDS
                         && let Logical::Call(call) = &value.kind
@@ -472,10 +488,10 @@ impl Body<'_, '_> {
                     let values = self.expr(value)?;
                     self.set(*local, &values)?;
                 }
-                Stmt::StorePlace(place, _, value) | Stmt::Replace(_, place, value) => {
-                    let op = match statement {
-                        Stmt::StorePlace(_, op, _) => *op,
-                        _ => None,
+                Stmt::StorePlace(_, place, _, value) | Stmt::Replace(_, place, value) => {
+                    let (op, proved) = match statement {
+                        Stmt::StorePlace(site, _, op, _) => (*op, self.abi.proved_sites.contains(&CheckSite::Arithmetic(*site))),
+                        _ => (None, false),
                     };
                     // A token written to a token place: erased, so only the value's own effects
                     // remain (docs/pointer-memory.md, "Permission tokens").
@@ -484,8 +500,8 @@ impl Body<'_, '_> {
                         continue;
                     }
                     let location = self.locate(place)?;
-                    if op.is_none() && let Location::FloatPair(var, None) = location {
-                        let vector = self.float_pair_expr(value)?;
+                    if op.is_none() && let Location::VectorPair(var, _, None) = location {
+                        let vector = self.vector_pair_expr(value)?;
                         self.fb.def_var(var, vector);
                         continue;
                     }
@@ -495,7 +511,7 @@ impl Body<'_, '_> {
                             && self.steps.contains(&place.root) && place.ty == Ty::U64
                             && matches!(value.kind, Logical::U64(1));
                         let right = self.one(value)?;
-                        vec![self.binary_typed(op, old, right, place.ty, step)]
+                        vec![self.binary_typed(op, old, right, place.ty, step || proved)]
                     } else {
                         self.expr(value)?
                     };
@@ -583,8 +599,8 @@ impl Body<'_, '_> {
         Ok(true)
     }
 
-    fn binary_typed(&mut self, op: Binary, left: Value, right: Value, ty: Ty, counted_step: bool) -> Value {
-        if (counted_step || self.abi.proved_arithmetic) && matches!(ty, Ty::Unsigned(_)) {
+    fn binary_typed(&mut self, op: Binary, left: Value, right: Value, ty: Ty, proved_site: bool) -> Value {
+        if (proved_site || self.abi.proved_arithmetic) && matches!(ty, Ty::Unsigned(_)) {
             match op {
                 Binary::Add => return self.fb.ins().iadd(left, right),
                 Binary::Sub => return self.fb.ins().isub(left, right),

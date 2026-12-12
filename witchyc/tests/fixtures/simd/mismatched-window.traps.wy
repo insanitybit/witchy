@@ -1,0 +1,11 @@
+import simd
+
+fn read(guard: &[U8], data: &[U8], offset: U64) -> U64:
+    if offset > guard.len() || guard.len() - offset < 16:
+        return 0
+    return U8x16.load(data, offset).bitmask()
+
+fn main(console: Console<Write>):
+    let long: [U8; 17] = [7; 17]
+    let short: [U8; 16] = [7; 16]
+    console.print_int(read(long.slice(), short.slice(), 1))

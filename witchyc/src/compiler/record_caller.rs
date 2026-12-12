@@ -51,5 +51,5 @@ pub(super) fn prepare(program:&Program,summaries:&BTreeMap<u32,super::record_pos
         }
         let batch=bodies.iter().chain(&goals[first..]).collect::<Vec<_>>();
         super::record_post::dependencies(f,&program.functions,&sites,summaries,&batch)?;
-    }Ok(super::proof_body::Prepared{goals,sites:evidence,proved_arithmetic:Default::default()})
+    }Ok(super::proof_body::Prepared{proved_sites:Default::default(),goals,sites:evidence,proved_arithmetic:Default::default()})
 }

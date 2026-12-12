@@ -1,7 +1,12 @@
+use crate::compiler::scalar_vc::CheckSite;
 use super::{Body, Location, InstBuilder, Result, TRAP, Value, error, storage::Runtime};
 use crate::compiler::logical_body::{Expr, Pointee, Reach, Ty, Value as Logical};
 
 impl Body<'_, '_> {
+    pub(super) fn slice_proved(&self, site: u32) -> bool {
+        self.abi.proved_slice_bounds || self.abi.proved_sites.contains(&CheckSite::Slice(site))
+    }
+
     pub(super) fn element_stride(&self, ty: Ty) -> Result<u32> {
         let Ty::Borrow {
             pointee: Pointee::Slice(slice),
@@ -69,12 +74,12 @@ impl Body<'_, '_> {
     /// `s.part(lo, hi)`, or with `within` `s.part_proved(lo, hi)`: no range test where the
     /// function's proof showed the range, and on text the empty text, not a trap, where an end
     /// is inside a scalar.
-    pub(super) fn slice_part(&mut self, slice: &Expr, lo: &Expr, hi: &Expr, within: bool) -> Result<Vec<Value>> {
+    pub(super) fn slice_part(&mut self, slice: &Expr, lo: &Expr, hi: &Expr, site: Option<u32>, within: bool) -> Result<Vec<Value>> {
         use cranelift_codegen::ir::{BlockArg, types::I64};
         let (address, length) = self.slice(slice)?;
         let lo = self.one(lo)?;
         let hi = self.one(hi)?;
-        if !(within && self.abi.proved_slice_bounds) {
+        if !site.is_some_and(|id| self.slice_proved(id)) {
             let reversed = self
                 .fb
                 .ins()
@@ -120,13 +125,13 @@ impl Body<'_, '_> {
         Ok(vec![address, count])
     }
 
-    pub(super) fn slice_read_le64(&mut self, slice: &Expr, index: &Expr) -> Result<Value> {
+    pub(super) fn slice_read_le64(&mut self, slice: &Expr, index: &Expr, site: u32) -> Result<Value> {
         use cranelift_codegen::ir::{MemFlagsData, types::I64};
 
         let (base, len) = self.slice(slice)?;
         let index = self.one(index)?;
         // The function's proof showed the eight bytes inside the slice: no test.
-        if !self.abi.proved_slice_bounds {
+        if !self.slice_proved(site) {
             let past = self.fb.ins().icmp(super::IntCC::UnsignedGreaterThan, index, len);
             self.fb.ins().trapnz(past, TRAP);
             let remaining = self.fb.ins().isub(len, index);

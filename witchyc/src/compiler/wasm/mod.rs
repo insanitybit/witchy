@@ -238,12 +238,14 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
     measurements.check_ns = check_ns + start.elapsed().as_nanos();
     let start = Instant::now();
     let (source_goals, left_out) = unreached.select(source_goals);
+    let proved_sites = source_goals.proved_sites.clone();
     let proved = source_goals.proved_arithmetic.clone();
     let heap = allocator::heap();
     let lower = move || {
         let start = Instant::now();
         let result = allocator::with_heap(heap, || {
-            if let Some(promises) = promises { promises.check(&proved)?; }
+            if let Some(promises) = promises { promises.check(&proved, &proved_sites)?; }
+            checked.proved_sites = proved_sites;
             concrete::apply_proofs(&mut checked, &proved);
             let artifact = emit(&mut checked)?;
             Ok::<_, Diagnostic>((checked, artifact))
