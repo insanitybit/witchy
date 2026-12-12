@@ -669,6 +669,59 @@ fn main(console: Console<Write>):
         assert ir.count(" = " + op + " ") == 2 and "extractlane" in ir, ir
     assert body(pairs, "cross", **isolate).count(" = fsub ") == 2
 
+    # Different callers need different arms. A changing loop flag
+    # cannot use the first iteration's value on subsequent iterations.
+    choice = Path(tmp) / "choice.wy"
+    choice.write_text("""import console
+
+fn adjust(x: U64, mode: U64, limit: U64) -> U64:
+    if mode == 7:
+        return x + 3
+    let mut n = x
+    for i in 0..limit:
+        if n % 2 == 0:
+            n = n / 2
+        else:
+            n = n * 3 + 1
+        if n > 1000:
+            n = (n + 3) / 4
+        if n > 10000:
+            return n
+        if n == 1:
+            return i
+    return n
+
+fn sum(n: U64, flag: U64) -> U64:
+    let mut total: U64 = 0
+    let fast = flag
+    for i in 0..n:
+        total += adjust(i, fast, 5)
+    return total
+
+fn oscillate(n: U64) -> U64:
+    let mut mode: U64 = 7
+    let mut total: U64 = 0
+    for i in 0..n:
+        total += adjust(i, mode, 0)
+        mode = 15 - mode
+    return total
+
+fn main(console: Console<Write>):
+    console.print_int(oscillate(4))
+    console.print_int(sum(5, 7))
+    console.print_int(adjust(25, 8, 7))
+""")
+    choice.with_suffix(".expected").write_bytes(b"12\n25\n44\n")
+    selected = body(choice, "sum")
+    assert "call fn" not in selected and "trapnz" in selected, selected
+    for settings in ({"WITCHY_NATIVE_OPT_DISABLE": "specialize"}, isolate):
+        assert "call fn" in body(choice, "sum", **settings)
+    assert "call fn" in body(choice, "oscillate")
+    # A nested copy of sum must also carry the known flag into its caller.
+    nested = body(choice, "main")
+    generic = body(choice, "main", WITCHY_NATIVE_OPT_DISABLE="specialize")
+    assert nested.count("call fn") + 1 == generic.count("call fn"), nested
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 

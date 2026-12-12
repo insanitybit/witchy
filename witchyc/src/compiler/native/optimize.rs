@@ -9,6 +9,8 @@ pub(super) struct Pipeline {
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
+    special_clones: usize,
+    special_budget: usize,
     edge_budget: usize,
     capture_budget: usize,
     pair_budget: usize,
@@ -27,6 +29,7 @@ pub(super) struct Pipeline {
 #[derive(Default)]
 pub(super) struct Stats {
     pub visits: usize,
+    pub special: super::inline::specialize::Work,
     pub capture_candidate: bool,
     pub loads: usize,
     pub prepared: usize,
@@ -57,6 +60,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut specialize = literals;
         let mut edges = literals;
         let mut captures = literals;
         let mut pairs = scan;
@@ -67,6 +71,7 @@ impl Pipeline {
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
+                "specialize" => specialize = false,
                 "edges" => edges = false,
                 "captures" => captures = false,
                 "pairs" => pairs = false,
@@ -90,6 +95,8 @@ impl Pipeline {
             unroll,
             expansion: 8192,
             loop_visits: 16384,
+            special_clones: 128,
+            special_budget: if specialize { 65536 } else { 0 },
             edge_budget: if edges { 1 << 20 } else { 0 },
             capture_budget: if captures { 1 << 18 } else { 0 },
             pair_budget: if pairs { 65536 } else { 0 },
@@ -231,16 +238,27 @@ impl Pipeline {
         Ok(())
     }
 
+    pub(super) fn prepare_calls(&self, candidates: &Candidates, f: &mut cranelift_codegen::ir::Function) -> Stats {
+        let mut stats = Stats::default();
+        stats.special.limit = self.special_clones.min(2);
+        if stats.special.limit > 0 { stats.special.budget = self.special_budget.min(1024); }
+        stats.special.measure = self.report.is_some();
+        if stats.special.budget > 0 && candidates.enabled() && !f.dfg.ext_funcs.is_empty() {
+            stats.special.prepare(candidates, f);
+        }
+        stats
+    }
+
     pub(super) fn inline(
         &mut self,
         candidates: &Candidates,
         context: &mut Context,
         frame: u32,
         function: FuncId,
+        mut stats: Stats,
         index: usize,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
-        let mut stats = Stats::default();
         let f = &context.func;
         let skipped = if !self.literals || !candidates.enabled() {
             Some("disabled")
@@ -280,6 +298,15 @@ impl Pipeline {
                 start.elapsed().as_nanos()
             )
             .map_err(error)?;
+        }
+        let work = &stats.special;
+        self.special_budget -= work.visits;
+        self.special_clones -= work.clones;
+        if let Some(report) = &mut self.report {
+            let status = if work.clones > 0 { "applied" } else if work.budget == 0 { "disabled-or-budget" }
+                else if work.attempts > 0 { "unknown-or-large" } else { "no-large-call" };
+            writeln!(report, "specialize\t{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
+                work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts-work.clones).map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let f = &mut context.func;

@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 mod stack;
 mod literals;
+pub(super) mod specialize;
 use stack::{forward_stack_loads, remove_unobserved_stack_stores, stack_address};
 
 // A checked accessor (`Vec.at`: bounds test, lookup, a Result of a reference) is 47
@@ -256,9 +257,14 @@ impl Inline for Caller<'_> {
                 .iter()
                 .any(|&value| stack_address(&caller.dfg, value).is_some());
         let exposes_stack = self.candidates.selective && (*indirect_result || stack_argument);
-        if cost > *limit && !exposes_stack {
-            return InlineCommand::KeepCall;
-        }
+        let chosen = if cost > *limit && !exposes_stack {
+            let Some(copy) = self.stats.special.specialize(caller, arguments, body, *limit) else {
+                return InlineCommand::KeepCall;
+            };
+            Cow::Owned(copy)
+        } else {
+            Cow::Borrowed(body)
+        };
         if remapped.is_some() {
             self.stats.inlined += 1;
             self.stats.expansion += cost;
@@ -269,7 +275,7 @@ impl Inline for Caller<'_> {
         self.instructions -= cost;
         self.frame -= frame;
         InlineCommand::Inline {
-            callee: Cow::Borrowed(body),
+            callee: chosen,
             // A candidate's body is registered as lowered, with its own calls standing, so the
             // calls a copied body brings are considered here, against the same budgets.
             visit_callee: true,

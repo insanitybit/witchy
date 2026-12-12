@@ -525,13 +525,14 @@ fn object(
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
         let frame = lowered.frame_bytes;
+        let calls = optimizer.prepare_calls(&candidates, &mut context.func);
         if i != plan.main as usize {
             candidates.consider(function.id, &context.func, frame, function.indirect_result());
         }
         times.lower_ns += phase.elapsed().as_nanos();
 
         let phase = Instant::now();
-        optimizer.inline(&candidates, &mut context, frame, function.id, i)?;
+        optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
         let alias_enabled = alias::enabled();
         let flow = (alias_enabled || infer_ranges).then(|| alias::Flow::new(&context.func));
         // Removing a conditional trap preserves the CFG and block arguments.
