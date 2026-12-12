@@ -1,6 +1,50 @@
 use cranelift_codegen::{flowgraph::ControlFlowGraph, ir};
 use std::collections::{BTreeMap, BTreeSet};
 
+// A flattened two-word value can cross multiple inlined return slots.
+// Undo only the exact reconstruction of both lanes of the same SSA value.
+fn reassembled(dfg: &ir::DataFlowGraph, inst: ir::Inst) -> Option<ir::Value> {
+    use ir::{InstructionData as Data, Opcode as Op, ValueDef};
+    let Data::TernaryImm8 {
+        opcode: Op::Insertlane,
+        args: [base, high],
+        imm: 1,
+    } = dfg.insts[inst]
+    else {
+        return None;
+    };
+    let ty = dfg.value_type(dfg.first_result(inst));
+    if ty != ir::types::I64X2 {
+        return None;
+    }
+    let ValueDef::Result(splat, 0) = dfg.value_def(dfg.resolve_aliases(base)) else {
+        return None;
+    };
+    let Data::Unary {
+        opcode: Op::Splat,
+        arg: low,
+    } = dfg.insts[splat]
+    else {
+        return None;
+    };
+    let source = |v, lane| {
+        let ValueDef::Result(extract, 0) = dfg.value_def(dfg.resolve_aliases(v)) else {
+            return None;
+        };
+        let Data::BinaryImm8 {
+            opcode: Op::Extractlane,
+            arg,
+            imm,
+        } = dfg.insts[extract]
+        else {
+            return None;
+        };
+        (imm == lane && dfg.value_type(arg) == ty).then(|| dfg.resolve_aliases(arg))
+    };
+    let v = source(low, 0)?;
+    (source(high, 1)? == v).then_some(v)
+}
+
 // Inlining can expose both sides of an aggregate copy. Along a linear block sequence, forward
 // an exact stack load from an earlier store. Clear the tracked stores whenever
 // an instruction can write through an address we cannot resolve.
@@ -27,6 +71,13 @@ pub(super) fn forward_stack_loads(function: &mut ir::Function) {
         let mut instruction = layout.first_inst(current);
         while let Some(inst) = instruction {
             instruction = layout.next_inst(inst);
+            if let Some(vector) = reassembled(dfg, inst) {
+                let result = dfg.first_result(inst);
+                dfg.clear_results(inst);
+                dfg.change_to_alias(result, vector);
+                layout.remove_inst(inst);
+                continue;
+            }
             let data = dfg.insts[inst];
             let access = match data {
                 InstructionData::Load {
@@ -191,5 +242,32 @@ pub(super) fn remove_unobserved_stack_stores(function: &mut ir::Function) {
         if !observed.contains(&slot) {
             stencil.layout.remove_inst(inst);
         }
+    }
+}
+
+#[test]
+fn reconstruct_only_matching_vector_lanes() {
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor},
+        ir::{InstBuilder, types::I64X2},
+    };
+    for (lo, hi, same) in [(0, 1, true), (0, 1, false), (1, 0, true), (0, 0, true)] {
+        let mut f = ir::Function::new();
+        let block = f.dfg.make_block();
+        f.layout.append_block(block);
+        let a = f.dfg.append_block_param(block, I64X2);
+        let b = f.dfg.append_block_param(block, I64X2);
+        let mut cursor = FuncCursor::new(&mut f);
+        cursor.goto_bottom(block);
+        let low = cursor.ins().extractlane(a, lo);
+        let high = cursor.ins().extractlane(if same { a } else { b }, hi);
+        let base = cursor.ins().splat(I64X2, low);
+        let result = cursor.ins().insertlane(base, high, 1);
+        cursor.ins().return_(&[result]);
+        forward_stack_loads(&mut f);
+        assert_eq!(
+            f.dfg.resolve_aliases(result) == a,
+            same && lo == 0 && hi == 1
+        );
     }
 }

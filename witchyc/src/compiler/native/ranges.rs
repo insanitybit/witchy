@@ -164,8 +164,8 @@ impl Facts {
     }
     // A zero-extended mask has no bits above the source width. Intersection
     // (including m & (m - 1)) cannot introduce any new set bits.
-    fn width(f: &Function, v: Value, depth: usize) -> u32 {
-        let v = f.dfg.resolve_aliases(v);
+    fn width(f: &Function, flow: &super::alias::Flow, v: Value, depth: usize) -> u32 {
+        let v = flow.invariant(f.dfg.resolve_aliases(v));
         if depth > 4 {
             return 64;
         }
@@ -173,12 +173,29 @@ impl Facts {
             let args = f.dfg.inst_args(i);
             match f.dfg.insts[i].opcode() {
                 Op::Uextend => return f.dfg.value_type(args[0]).bits(),
-                Op::Band => {
-                    return Self::width(f, args[0], depth + 1).min(Self::width(
-                        f,
-                        args[1],
-                        depth + 1,
-                    ));
+                Op::Band | Op::Bor | Op::Bxor => {
+                    let left = Self::width(f, flow, args[0], depth + 1);
+                    let right = Self::width(f, flow, args[1], depth + 1);
+                    return if f.dfg.insts[i].opcode() == Op::Band {
+                        left.min(right)
+                    } else {
+                        left.max(right)
+                    };
+                }
+                // Combining mask pieces with lo | (hi << 16) cannot
+                // introduce a bit beyond the shifted high piece or lo.
+                Op::Ishl => {
+                    let shift = f.dfg.resolve_aliases(args[1]);
+                    if let ValueDef::Result(k, 0) = f.dfg.value_def(shift)
+                        && let Data::UnaryImm {
+                            opcode: Op::Iconst,
+                            imm,
+                        } = f.dfg.insts[k]
+                        && (0..64).contains(&imm.bits())
+                    {
+                        return (Self::width(f, flow, args[0], depth + 1) + imm.bits() as u32)
+                            .min(64);
+                    }
                 }
                 _ => {}
             }
@@ -193,7 +210,7 @@ impl Facts {
         let value = |v| flow.invariant(dfg.resolve_aliases(v));
         let v = value(arg);
         let ValueDef::Param(block, index) = dfg.value_def(v) else {
-            return Self::width(f, v, 0);
+            return Self::width(f, flow, v, 0);
         };
         if Some(block) == f.layout.entry_block() {
             return 64;
@@ -223,7 +240,7 @@ impl Facts {
                 {
                     continue;
                 }
-                width = width.max(Self::width(f, input, 0));
+                width = width.max(Self::width(f, flow, input, 0));
             }
         }
         if width == 0 { 64 } else { width }
@@ -606,6 +623,43 @@ mod tests {
             pos.ins().return_(&[]);
             eliminate(&mut f);
             assert_eq!(f.layout.inst_block(trap).is_none(), nonzero);
+        }
+    }
+
+    #[test]
+    fn combined_masks_bound_only_their_actual_width() {
+        for (shift, limit, safe) in [
+            (16, 32, true),
+            (17, 32, false),
+            (16, 31, false),
+            (48, 32, false),
+        ] {
+            let mut f = Function::new();
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            let low = f
+                .dfg
+                .append_block_param(block, cranelift_codegen::ir::types::I16);
+            let high = f
+                .dfg
+                .append_block_param(block, cranelift_codegen::ir::types::I16);
+            let mut pos = FuncCursor::new(&mut f);
+            pos.goto_bottom(block);
+            let low = pos.ins().uextend(I64, low);
+            let high = pos.ins().uextend(I64, high);
+            let amount = pos.ins().iconst(I64, shift);
+            let shifted = pos.ins().ishl(high, amount);
+            let mask = pos.ins().bor(low, shifted);
+            let zero = pos.ins().iconst(I64, 0);
+            let empty = pos.ins().icmp(Equal, mask, zero);
+            pos.ins().trapnz(empty, TrapCode::unwrap_user(1));
+            let lane = pos.ins().ctz(mask);
+            let width = pos.ins().iconst(I64, limit);
+            let outside = pos.ins().icmp(UnsignedGreaterThanOrEqual, lane, width);
+            let trap = pos.ins().trapnz(outside, TrapCode::unwrap_user(1));
+            pos.ins().return_(&[]);
+            eliminate(&mut f);
+            assert_eq!(f.layout.inst_block(trap).is_none(), safe);
         }
     }
 

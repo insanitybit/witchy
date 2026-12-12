@@ -1,0 +1,31 @@
+import console
+import simd
+
+// Return the first matching start in the complete 32-lane windows.
+// Two overlapping loads select candidates separated by two bytes.
+fn candidates(data: &[U8]) -> U64:
+    let first = U8x32.splat(7)
+    let last = U8x32.splat(9)
+    if data.len() < 2:
+        return 0
+    let limit = data.len() - 2
+    let mut index: U64 = 0
+    while limit - index >= 32:
+        let front = U8x32.load(data, index).cmp_eq(first)
+        let back = U8x32.load(data, index + 2).cmp_eq(last)
+        let bits = front.bit_and(back).bitmask()
+        if bits != 0:
+            return index + U64.trailing_zeros(bits)
+        index += 32
+    return limit
+
+fn main(console: Console<Write>):
+    let mut bytes: [U8; 66] = [7; 66]
+    console.print_int(candidates(bytes.slice()))
+    bytes[65] = 9
+    console.print_int(candidates(bytes.slice()))
+    bytes[18] = 9
+    console.print_int(candidates(bytes.slice()))
+    bytes[17] = 9
+    console.print_int(candidates(bytes.slice()))
+    console.print_int(candidates(bytes.slice().part(0, 33)))

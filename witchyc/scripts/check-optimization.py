@@ -38,6 +38,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ir.count("vhigh_bits") == 1 and ir.count("icmp eq") == 2, ir
     assert not re.search(r"\b(trapnz|insertlane|extractlane|call)\b", ir), ir
     assert "trapnz" in body(window, "window", WITCHY_NATIVE_RANGES="off")
+    split = fixtures / "simd/split-window.wy"
+    ir = body(split, "candidates")
+    assert len(re.findall(r"\bload\.(?:i64x2|i8x16)\b", ir)) == 4, ir
+    assert ir.count("vhigh_bits") == 2, ir
+    assert not re.search(r"\b(trapnz|call)\b", ir), ir
+    assert "trapnz" in body(split, "candidates", WITCHY_NATIVE_RANGES="off")
     proved = fixtures / "simd/proved-window.wy"
     assert b"main: never traps" in run(compiler, "wasm-traps", proved).stdout
     body(proved, "window")

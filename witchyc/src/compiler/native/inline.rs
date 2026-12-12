@@ -16,6 +16,24 @@ use stack::{forward_stack_loads, remove_unobserved_stack_stores, stack_address};
 // instructions and calls nothing; at 32 it stayed a call in every loop that reads a vector.
 const SMALL_LEAF: usize = 48;
 const SMALL_WRAPPER: usize = 16;
+// Split-vector helpers call the same narrow operation twice. The record
+// loads, two vector constructions and result stores exceed SMALL_WRAPPER
+// before stack forwarding. Keep the ordinary caller and frame budgets.
+const VECTOR_WRAPPER: usize = 64;
+
+fn split_vector(body: &ir::Function) -> bool {
+    if body.dfg.ext_funcs.len() != 2 || body.dfg.num_insts() > VECTOR_WRAPPER {
+        return false;
+    }
+    let mut calls = body.dfg.ext_funcs.values();
+    let first = calls.next().unwrap();
+    let second = calls.next().unwrap();
+    if first.name != second.name {
+        return false;
+    }
+    let sig = &body.dfg.signatures[first.signature];
+    sig.params.iter().chain(&sig.returns).any(|a| a.value_type.is_vector())
+}
 const EXPOSURE_ALLOWANCE: usize = 16;
 // What one function may take in, over all its call sites. At 128 the first few sites of a
 // long function spent it and the loops further down kept their calls.
@@ -66,6 +84,8 @@ impl Candidates {
         // calls, and those are considered in turn: keep such wrappers smaller than leaves.
         let limit = if body.dfg.ext_funcs.is_empty() {
             SMALL_LEAF
+        } else if self.selective && split_vector(body) {
+            VECTOR_WRAPPER
         } else {
             SMALL_WRAPPER
         };
@@ -237,7 +257,7 @@ impl Inline for Caller<'_> {
         if cost > *limit && !exposes_stack {
             return InlineCommand::KeepCall;
         }
-        *self.exposed_stack |= exposes_stack;
+        *self.exposed_stack |= exposes_stack || *limit == VECTOR_WRAPPER;
         self.instructions -= cost;
         self.frame -= frame;
         InlineCommand::Inline {
