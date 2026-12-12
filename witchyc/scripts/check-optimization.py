@@ -577,6 +577,11 @@ fn main(console: Console<Write>):
     assert "load.i64" in slow and "store " in slow, slow
     assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
     assert fast.count("load.i8") == 1, fast
+    dispatch = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="edges")
+    assert dispatch.count("brif ") >= fast.count("brif ") + 2, dispatch
+    assert "trap user1" in dispatch and "trap user1" not in fast, fast
+    assert "trapnz" in fast, fast
+
 
     pipeline = Path(tmp) / "fold.wy"
     pipeline.write_text("""import console
@@ -696,7 +701,10 @@ fn main(console: Console<Write>):
     assert "literals\t0\tapplied\t" in report.read_text()
     slow = body(literal, "main", WITCHY_NATIVE_OPT="off")
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
-    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals")
+    # Tag threading also simplifies this caller independently of literal folding.
+    without_literals = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals")
+    assert without_literals.count("call fn") == slow.count("call fn")
+    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges")
     assert fast == body(literal, "main")
     for options, reason in [
         (dict(WITCHY_NATIVE_OPT="typo"), b"expected WITCHY_NATIVE_OPT"),

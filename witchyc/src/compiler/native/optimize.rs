@@ -9,6 +9,7 @@ pub(super) struct Pipeline {
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
+    edge_budget: usize,
     capture_budget: usize,
     pair_budget: usize,
     scan: bool,
@@ -56,6 +57,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut edges = literals;
         let mut captures = literals;
         let mut pairs = scan;
         let mut aggregates = literals;
@@ -65,6 +67,7 @@ impl Pipeline {
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
             match name {
                 "" => (),
+                "edges" => edges = false,
                 "captures" => captures = false,
                 "pairs" => pairs = false,
                 "scan" => scan = false,
@@ -87,6 +90,7 @@ impl Pipeline {
             unroll,
             expansion: 8192,
             loop_visits: 16384,
+            edge_budget: if edges { 1 << 20 } else { 0 },
             capture_budget: if captures { 1 << 18 } else { 0 },
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
@@ -293,6 +297,13 @@ impl Pipeline {
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             writeln!(report, "captures\t{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos()).map_err(error)?;
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let (visits, changed) = super::edges::run(f, &mut self.edge_budget);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if changed > 0 { "applied" } else if visits == 0 { "disabled-or-budget" } else { "no-dispatch" };
+            writeln!(report, "edges\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos()).map_err(error)?;
         }
         Ok(())
