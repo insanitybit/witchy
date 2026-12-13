@@ -12,6 +12,7 @@ pub(super) struct Sum {
 }
 
 enum Scale {
+    Index,
     Literal(u64),
     Invariant(u32),
 }
@@ -32,6 +33,9 @@ fn scale(e: &Expr, index: u32, acc: u32, functions: &[Function]) -> Option<Scale
     };
     for (x, y) in [(a, b), (b, a)] {
         if variable(x) == Some(index) {
+            if variable(y) == Some(index) {
+                return Some(Scale::Index);
+            }
             if let Logical::U64(k) = y.kind {
                 return Some(Scale::Literal(k));
             }
@@ -152,10 +156,17 @@ impl Sum {
         let enough = body.fb.ins().band(ordered, long);
         let mut extent = enough;
         for scale in &self.scales {
-            match *scale {
+            let factor = match *scale {
+                Scale::Index => {
+                    // Every original and regrouped addition has a residue
+                    // below the modulus. Bound both products with the exact
+                    // integer square root, including the last scalar index.
+                    last = last.min(room.isqrt());
+                    None
+                }
                 Scale::Literal(k) => {
                     last = last.min(room / k);
-                    scales.push(body.constant(k));
+                    Some(body.constant(k))
                 }
                 Scale::Invariant(id) => {
                     let Local::Scalar(var, _) = body.locals[id as usize] else {
@@ -175,9 +186,10 @@ impl Sum {
                         .icmp(IntCC::UnsignedLessThanOrEqual, low, bound);
                     let legal = body.fb.ins().band(fits, space);
                     extent = body.fb.ins().band(extent, legal);
-                    scales.push(k);
+                    Some(k)
                 }
-            }
+            };
+            scales.push(factor);
         }
         if last < u64::MAX {
             let maximum = body.constant(last + 1);
@@ -202,8 +214,8 @@ impl Sum {
         // Both indices are below limit. Each product plus any incoming
         // residue fits, proving all original and transformed checks.
         for scale in scales {
-            let x = body.fb.ins().imul(i, scale);
-            let y = body.fb.ins().imul(j, scale);
+            let x = body.fb.ins().imul(i, scale.unwrap_or(i));
+            let y = body.fb.ins().imul(j, scale.unwrap_or(j));
             let a = body.fb.ins().iadd(first, x);
             let b = body.fb.ins().iadd(other, y);
             first = body.unsigned_constant_division(Binary::Rem, a, self.modulus);
