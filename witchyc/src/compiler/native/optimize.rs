@@ -37,6 +37,7 @@ pub(super) struct Pipeline {
     interleaved: bool,
     effects: Option<super::effects::Queries>,
     placement: bool,
+    linear: Option<usize>,
     carried: bool,
     induction: Option<usize>,
     checked_values: bool,
@@ -165,6 +166,7 @@ impl Pipeline {
         let mut carried = literals;
         let mut induction = literals;
         let mut placement = literals;
+        let mut linear = literals;
         let mut checked_values = literals;
         let mut joined = literals;
         let mut bitfacts = literals;
@@ -243,6 +245,7 @@ impl Pipeline {
                 "bitfacts" => bitfacts = false,
                 "intervals" => intervals = false,
                 "interval-policy" => unrestricted = true,
+                "linear" => linear = false,
                 "placement" => placement = false,
                 "carried" => carried = false,
                 "induction" => induction = false,
@@ -266,6 +269,7 @@ impl Pipeline {
                     shortcuts = false;
                     relays = false;
                     nested = false;
+                    linear = false;
                     induction = false;
                     carried = false;
                     checked_values = false;
@@ -347,6 +351,7 @@ impl Pipeline {
             unrestricted,
             broad_reuse,
             placement,
+            linear: linear.then(|| cap(1 << 20)),
             carried,
             induction: induction.then_some(cap(1 << 18)),
             unswitch,
@@ -481,6 +486,21 @@ impl Pipeline {
                 else if proposed > 0 { "simplified" }
                 else { "unchanged" };
             report.row(index, "post-simplify", "", format_args!("placement\t{index}\t{status}\t{proposed}\t0\t0\t0\t0\t{}\t{applied}\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let (cost, merged) = self.linear.as_mut().map_or((0, 0), |budget| super::edges::linear(f, budget));
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if self.linear.is_none() { "disabled" }
+                else if merged > 0 { "applied" }
+                else if f.dfg.num_blocks() < 3 { "tiny" }
+                else if cost == 0 { "budget" }
+                else { "unchanged" };
+            report.row(index, "post-simplify", "", format_args!("linear\t{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())

@@ -3,6 +3,7 @@
 //! the same arguments. An arm must dominate every use we remap.
 use cranelift_codegen::{
     dominator_tree::DominatorTree,
+    entity::EntityRef,
     flowgraph::ControlFlowGraph,
     ir::{self, InstructionData as Data, Opcode as Op, ValueDef, condcodes::IntCC},
 };
@@ -959,4 +960,61 @@ pub(super) fn select_diamonds(
         }
     }
     (size, count)
+}
+
+// Collapse straight-line inline continuations after all CFG consumers finish.
+// Count even unreachable edges, but only substitute parameters on paths known
+// reachable from entry. Unreachable cycles need not satisfy SSA dominance.
+pub(super) fn linear(f: &mut ir::Function, budget: &mut usize) -> (usize, usize) {
+    let n = f.dfg.num_blocks();
+    if n < 3 || n > 1024 || n + f.dfg.num_insts() > *budget {
+        return (0, 0);
+    }
+    let cost = n + f.dfg.num_insts();
+    *budget -= cost;
+    let Some(entry) = f.layout.entry_block() else { return (cost, 0) };
+    let mut incoming = vec![(0u8, false); n];
+    incoming[entry.index()].1 = true;
+    for block in f.layout.blocks() {
+        let live = incoming[block.index()].1;
+        let Some(last) = f.layout.last_inst(block) else { continue };
+        let d = &f.dfg;
+        for edge in d.insts[last].branch_destination(&d.jump_tables, &d.exception_tables) {
+            let (count, reached) = &mut incoming[edge.block(&d.value_lists).index()];
+            *count = count.saturating_add(1);
+            *reached |= live;
+        }
+    }
+    let mut block = entry;
+    let mut merged = 0;
+    while let Some(next) = f.layout.next_block(block) {
+        let d = &f.dfg;
+        if incoming[next.index()] == (1, true)
+            && f.layout.is_cold(block) == f.layout.is_cold(next)
+            && let Some(last) = f.layout.last_inst(block)
+            && let Data::Jump { destination, .. } = d.insts[last]
+            && destination.block(&d.value_lists) == next
+            && d.block_params(next).len() <= 16
+        {
+            let d = &mut f.dfg;
+            // Ordinary jumps carry only SSA values. Remove parameters from
+            // the end so each remaining index still names its original value.
+            for i in (0..d.block_params(next).len()).rev() {
+                let param = d.block_params(next)[i];
+                let arg = destination.args(&d.value_lists).nth(i).unwrap().as_value().unwrap();
+                d.remove_block_param(param);
+                d.change_to_alias(param, arg);
+            }
+            f.layout.remove_inst(last);
+            while let Some(inst) = f.layout.first_inst(next) {
+                f.layout.remove_inst(inst);
+                f.layout.append_inst(inst, block);
+            }
+            f.layout.remove_block(next);
+            merged += 1;
+        } else {
+            block = next;
+        }
+    }
+    (cost, merged)
 }

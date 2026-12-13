@@ -1645,8 +1645,12 @@ fn main(console: Console<Write>):
 """)
     tagged.with_suffix(".expected").write_bytes(b"929\n")
     threaded = body(tagged, "main")
+    assert threaded.count("brif ") == 2
     for switch in ("fragments", "edges"):
-        original = body(tagged, "main", WITCHY_NATIVE_OPT_DISABLE=switch)
+        # Straight-line cleanup independently exposes one constant branch.
+        combined = body(tagged, "main", WITCHY_NATIVE_OPT_DISABLE=switch)
+        assert combined.count("brif ") == 3, combined
+        original = body(tagged, "main", WITCHY_NATIVE_OPT_DISABLE=switch + ",linear")
         assert threaded.count("brif ") + 2 == original.count("brif "), (switch, threaded, original)
 
 
@@ -2519,6 +2523,33 @@ fn main(console: Console<Write>):
         ir = body(exchange, "run", WITCHY_NATIVE_INLINING="off",
                   WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert ir.count("uadd_overflow") == (1 if disabled == "unroll" else 3), ir
+
+
+def check_linear():
+    source = Path(tmp) / "linear.wy"
+    source.write_text("""import console
+
+type Parts:
+    first: U64
+    second: U64
+
+fn split(n: U64) -> Parts:
+    return Parts(n * 7, n + 2)
+
+fn main(console: Console<Write>):
+    let mut total: U64 = 0
+    for i in 0..1000:
+        let p = split(i % 128)
+        total += p.first ^ p.second
+    console.print_int(total)
+""")
+    expected = sum((i % 128 * 7) ^ (i % 128 + 2) for i in range(1000))
+    source.with_suffix(".expected").write_bytes(f"{expected}\n".encode())
+    merged = body(source, "main")
+    separate = body(source, "main", WITCHY_NATIVE_OPT_DISABLE="linear")
+    assert merged.count("jump block") + 2 == separate.count("jump block"), (merged, separate)
+    assert merged.count("trapnz ") == separate.count("trapnz ") == 1, merged
+    assert merged.count("brif ") == separate.count("brif ") == 1, merged
 
 
 def check_induction_channels():
@@ -4339,7 +4370,9 @@ fn main(console: Console<Write>):
     assert all(op not in scalar for op in ("load.i64", "store ", "call ")), scalar
     dispatch = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="edges,stream")
     assert dispatch.count("brif ") >= scalar.count("brif ") + 2, dispatch
-    assert "trap user1" in dispatch and "trap user1" not in fast and "trap user1" not in scalar
+    assert "trap user1" not in dispatch
+    isolated_dispatch = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="edges,stream,linear")
+    assert "trap user1" in isolated_dispatch and "trap user1" not in fast and "trap user1" not in scalar
     assert "trapnz" in scalar, scalar
 
 
@@ -4734,7 +4767,7 @@ def check_literal():
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "shifts", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects", "columns"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "shifts", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects", "columns", "linear"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
@@ -4742,12 +4775,12 @@ def check_literal():
     without_literals = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals")
     assert without_literals.count("call fn") == slow.count("call fn")
     # Private scalar slots also forward independently of both passes.
-    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges")
-    slots = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges",
+    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,linear")
+    slots = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,linear",
                  WITCHY_NATIVE_PROMOTION="broad")
     assert slots.count("load.i64 ") < slow.count("load.i64 ")
     assert slots.count("call fn") == slow.count("call fn")
-    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,fragments",
+    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,fragments,linear",
                         WITCHY_NATIVE_PROMOTION="broad")
     assert fast == body(literal, "main")
     for options, reason in [
@@ -4759,7 +4792,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
