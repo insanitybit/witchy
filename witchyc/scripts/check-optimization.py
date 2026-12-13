@@ -1809,6 +1809,45 @@ fn main""").replace("let row =", "let ignored = unused(n)\n        let row ="))
         result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
         assert result.returncode == failures[0] and not result.stdout, result
 
+    # The wrapper branches on begin and forwards end through immutable copies.
+    copied = Path(tmp) / "copied-result.wy"
+    copied.write_text("""import console
+
+type Summary:
+    begin: U64
+    end: U64
+    size: U64
+
+fn make(n: U64) -> Summary:
+    return Summary(begin: n + 3, end: n + 4, size: 30 / n)
+
+fn wrap(n: U64) -> Summary:
+    let row = make(n)
+    let duplicate = row
+    if duplicate.begin == 5:
+        return Summary(begin: 1, end: 99, size: 1)
+    return duplicate
+
+fn main(console: Console<Write>):
+    for n in 1..4:
+        let row = wrap(n)
+        let copy = row
+        console.print_int(copy.end)
+""")
+    copied.with_suffix(".expected").write_bytes(b"5\n99\n7\n")
+    producer = body(copied, "make", **isolate)
+    assert "(i64) -> i64, i64" in producer and "udiv" in producer, producer
+    wrapper = body(copied, "wrap", **isolate)
+    assert "(i64) -> i64" in wrapper and "brif" in wrapper, wrapper
+    assert "store" in body(copied, "make", WITCHY_NATIVE_OPT_DISABLE="results", **isolate)
+    original = copied.read_text()
+    copied.write_text(original.replace("let duplicate = row", "let mut duplicate = row"))
+    assert "store" in body(copied, "make", **isolate)
+    copied.write_text(original.replace("1..4", "0..4"))
+    run(compiler, "build", copied, "-o", exe, "--target=native", "--profile=release", **isolate)
+    result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+    assert result.returncode == failures[0] and not result.stdout, result
+
     aggregate = Path(tmp) / "local-array.wy"
     aggregate.write_text("""import console
 

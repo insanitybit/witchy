@@ -134,6 +134,9 @@ struct Demand {
     results: Vec<u64>,
     return_edges: BTreeMap<usize, Vec<usize>>,
     returning: bool,
+    copy_read: bool,
+    copies: BTreeMap<usize, Vec<usize>>,
+    returned: BTreeSet<usize>,
     result_fuel: usize,
     reads: Vec<u64>,
     captures: Vec<(usize, usize)>,
@@ -216,6 +219,9 @@ pub(super) fn inputs(
         results: vec![0; plan.instances.len()],
         return_edges: BTreeMap::new(),
         returning: false,
+        copy_read: false,
+        copies: BTreeMap::new(),
+        returned: BTreeSet::new(),
         result_fuel,
         reads: vec![],
         captures: vec![],
@@ -284,14 +290,27 @@ pub(super) fn inputs(
             d.reads.clear();
             d.reads.resize(d.locals.len(), 0);
             d.block(&f.body);
-            for (target, local) in d.captures.drain(..) {
-                d.results[target] |=
-                    if f.locals[local].mutable || f.addressed.contains(&(local as u32)) {
-                        u64::MAX
-                    } else {
-                        d.reads[local]
-                    };
+            let exposed = |id: usize| f.locals[id].mutable || f.addressed.contains(&(id as u32));
+            if !d.captures.is_empty() {
+                d.resolve_copies(exposed);
+                for (target, local) in d.captures.drain(..) {
+                    if exposed(local) {
+                        d.results[target] = u64::MAX;
+                        continue;
+                    }
+                    d.results[target] |= d.reads[local];
+                    if d.returned.contains(&local) {
+                        if d.result_fuel == 0 {
+                            d.results[target] = u64::MAX;
+                        } else {
+                            d.result_fuel -= 1;
+                            d.return_edges.entry(i).or_default().push(target);
+                        }
+                    }
+                }
             }
+            d.copies.clear();
+            d.returned.clear();
             if let (Some(rows), Some(start_time)) = (&mut trace, start_time) {
                 rows.push((d.locals.len(), start_time.elapsed().as_nanos()));
             }
@@ -472,6 +491,39 @@ impl Demand {
         self.changed.push(id);
     }
 
+    // Local reads and demand from the caller are independent. A wrapper
+    // can inspect a field before returning the rest through several copies.
+    fn resolve_copies(&mut self, exposed: impl Fn(usize) -> bool) {
+        if self.copies.is_empty() {
+            return;
+        }
+        // The parameter worklist already holds live inputs at this point.
+        let mut pending: Vec<_> = self.copies.keys().copied().collect();
+        while let Some(dest) = pending.pop() {
+            let Some(sources) = self.copies.get(&dest) else {
+                continue;
+            };
+            let need = if exposed(dest) {
+                u64::MAX
+            } else {
+                self.reads[dest]
+            };
+            let returned = self.returned.contains(&dest);
+            for &src in sources {
+                let bits = self.reads[src] | need;
+                let new_return = returned && self.returned.insert(src);
+                if bits != self.reads[src] || new_return {
+                    self.reads[src] = if bits.count_ones() > super::DIRECT_RESULT_WORDS {
+                        u64::MAX
+                    } else {
+                        bits
+                    };
+                    pending.push(src);
+                }
+            }
+        }
+    }
+
     // A direct return passes the same logical record unchanged. All callers
     // contribute to the union, including recursive cycles and task adapters.
     // A mask can grow at most twice before requiring the full private ABI.
@@ -572,6 +624,24 @@ impl Visit for Demand {
         if self.locals.is_empty() {
             return;
         }
+        // Visit calls root immediately for a bare read. Suppress only the
+        // whole-record local read, retaining ordinary parameter liveness.
+        if self.result_fuel != 0
+            && let Stmt::Set(_, e) | Stmt::Return(e, ..) = stmt
+            && matches!(e.ty, Ty::Aggregate(_))
+            && matches!(e.kind, Value::ReadPlace(_))
+            && let Some(src) = forwarded(e)
+        {
+            if let Stmt::Set(dest, _) = stmt {
+                self.copies.entry(*dest as usize).or_default().push(src);
+            } else if self.caller != self.main {
+                self.returned.insert(src);
+            } else {
+                return;
+            }
+            self.result_fuel -= 1;
+            self.copy_read = true;
+        }
         match stmt {
             Stmt::Set(id, e) => {
                 // Visit enters a direct call before any of its arguments.
@@ -598,7 +668,9 @@ impl Visit for Demand {
         }
     }
     fn root(&mut self, p: &Place) {
-        if let Some(bits) = self.reads.get_mut(p.root as usize) {
+        if !std::mem::take(&mut self.copy_read)
+            && let Some(bits) = self.reads.get_mut(p.root as usize)
+        {
             *bits |= match p.projections.as_slice() {
                 [crate::compiler::logical_place::Projection::Field { ordinal }] if !p.pointer => {
                     1u64.checked_shl(*ordinal).unwrap_or(u64::MAX)
