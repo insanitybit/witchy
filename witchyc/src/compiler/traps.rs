@@ -38,6 +38,8 @@ impl Effects {
         for &site in &self.conditional {
             let (flag, trap) = match site {
                 CheckSite::Arithmetic(_) => (0, OVERFLOW),
+                // Optional native evidence never changes promise admission.
+                CheckSite::Quotient(_) | CheckSite::Remainder(_) => { direct |= DIVISION; continue; }
                 CheckSite::Array(_) => (INDEX_PROVED, INDEX),
                 CheckSite::Slice(_) => (SLICE_PROVED, INDEX),
             };

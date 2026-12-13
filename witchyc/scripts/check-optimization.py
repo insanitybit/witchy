@@ -34,6 +34,62 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    divisor = Path(tmp) / "divisor.wy"
+    divisor.write_text("""import console
+
+fn normalize(d: U64) -> U64:
+    requires d > 0
+    ensures true
+    proof:
+        auto
+    return d / d + d % d
+
+fn unchecked(d: U64) -> U64:
+    return d / d + d % d
+
+fn main(console: Console<Write>):
+    console.print_int(normalize(7))
+    console.print_int(normalize(13))
+    console.print_int(unchecked(7))
+    console.print_int(unchecked(13))
+""")
+    divisor.with_suffix(".expected").write_bytes(b"1\n" * 4)
+    proved = body(divisor, "normalize", WITCHY_NATIVE_INLINING="off")
+    unproved = body(divisor, "unchecked", WITCHY_NATIVE_INLINING="off")
+    fallback = body(divisor, "normalize", WITCHY_NATIVE_INLINING="off",
+                    WITCHY_NATIVE_OPT_DISABLE="divisors")
+    for opcode in ("udiv", "urem"):
+        assert opcode not in proved and opcode in fallback and opcode in unproved
+    # The checked product carries exactness through the local binding.
+    # The wrapping product has the same CLIF opcode but no such proof.
+    divisor.write_text("""import console
+
+fn cancel(x: U64, d: U64) -> U64:
+    requires x <= 4096 && d > 0 && d <= 4096
+    ensures true
+    proof:
+        auto
+    let product = x * d
+    return product / d + product % d
+
+fn wrap(x: U64, d: U64) -> U64:
+    requires d > 0
+    ensures true
+    proof:
+        auto
+    let product = U64.wrapping_mul(x, d)
+    return product / d
+
+fn main(console: Console<Write>):
+    console.print_int(cancel(9, 2))
+    console.print_int(cancel(17, 5))
+    console.print_int(wrap(9223372036854775808, 2))
+    console.print_int(wrap(19, 5))
+""")
+    divisor.with_suffix(".expected").write_bytes(b"9\n17\n0\n19\n")
+    exact = body(divisor, "cancel", WITCHY_NATIVE_INLINING="off")
+    assert "udiv" not in exact and "urem" not in exact, exact
+    assert "udiv" in body(divisor, "wrap", WITCHY_NATIVE_INLINING="off")
     window = fixtures / "simd/guarded-window.wy"
     ir = body(window, "window")
     assert len(re.findall(r"\bload\.(?:i64x2|i8x16)\b", ir)) == 2, ir
@@ -912,7 +968,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)

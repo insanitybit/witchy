@@ -4,6 +4,7 @@ mod agreement;
 pub(super) mod aggregates;
 mod calls;
 mod const_div;
+pub(super) mod divisors;
 mod expression;
 mod memory;
 mod numbers;
@@ -61,6 +62,7 @@ struct Body<'a, 'b> {
     pairs: &'b mut pairs::Pairs,
     loops: &'b mut unroll::State,
     reuse: unroll::Reuse,
+    divisions: divisors::Facts,
     module: &'b mut ObjectModule,
     literals: &'b mut BTreeMap<std::sync::Arc<str>, DataId>,
     functions: &'b [Function],
@@ -84,6 +86,7 @@ struct Body<'a, 'b> {
 }
 
 pub(super) struct Lowered {
+    pub divisions: divisors::Counts,
     pub frame_bytes: u32,
     pub requires_aws_lc: bool,
     pub foreign: bool,
@@ -119,6 +122,7 @@ pub(super) fn lower(
         pairs,
         loops,
         reuse: Default::default(),
+        divisions: Default::default(),
         module,
         literals,
         functions,
@@ -245,7 +249,7 @@ pub(super) fn lower(
     }
     body.fb.seal_all_blocks();
     body.fb.finalize(config);
-    Ok(Lowered { frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, foreign: body.foreign, roots })
+    Ok(Lowered { divisions: body.divisions.counts, frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, foreign: body.foreign, roots })
 }
 
 /// A parameter `alias.rs` may trust: a borrow of a record or fixed array whose fields are plain
@@ -532,7 +536,7 @@ impl Body<'_, '_> {
                 }
                 Stmt::StorePlace(_, place, _, value) | Stmt::Replace(_, place, value) => {
                     let (op, proved) = match statement {
-                        Stmt::StorePlace(site, _, op, _) => (*op, self.abi.proved_sites.contains(&CheckSite::Arithmetic(*site))),
+                        Stmt::StorePlace(site, _, op, _) => (*op, op.is_some_and(|op| self.proved_operation(op, *site))),
                         _ => (None, false),
                     };
                     // A token written to a token place: erased, so only the value's own effects
@@ -643,11 +647,22 @@ impl Body<'_, '_> {
     }
 
     fn binary_typed(&mut self, op: Binary, left: Value, right: Value, ty: Ty, proved_site: bool) -> Value {
+        // Both operands have already executed. Only the exact division
+        // site can establish nonzero. Preserve any traps in its inputs.
+        if proved_site && matches!(op, Binary::Div | Binary::Rem) && matches!(ty, Ty::Unsigned(_)) {
+            return self.proved_division(op, left, right);
+        }
         if (proved_site || self.abi.proved_arithmetic) && matches!(ty, Ty::Unsigned(_)) {
             match op {
                 Binary::Add => return self.fb.ins().iadd(left, right),
                 Binary::Sub => return self.fb.ins().isub(left, right),
-                Binary::Mul => return self.fb.ins().imul(left, right),
+                Binary::Mul => {
+                    let product = self.fb.ins().imul(left, right);
+                    if self.abi.divisors {
+                        self.divisions.product(product, left, right);
+                    }
+                    return product;
+                }
                 _ => {}
             }
         }

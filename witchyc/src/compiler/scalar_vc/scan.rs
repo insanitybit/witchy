@@ -72,6 +72,17 @@ impl Scan<'_> {
         self.check_site(node, id);
     }
 
+    // A nonzero divisor is independent of the definition-wide overflow
+    // flag. All occurrences of the same operation must be covered.
+    fn divisor(&mut self, node: usize, id: u32, op: Binary) {
+        if let Self::Coverage { covered, result } = self
+            && id != u32::MAX
+        {
+            let site = if matches!(op, Binary::Rem) { CheckSite::Remainder(id) } else { CheckSite::Quotient(id) };
+            *result.proved_sites.entry(site).or_insert(true) &= covered.contains(&node);
+        }
+    }
+
     fn check_site(&mut self, node: usize, id: u32) {
         self.site(node);
         if let Self::Coverage { covered, result } = self {
@@ -116,6 +127,11 @@ impl Scan<'_> {
                         && matches!(place.ty, Ty::Unsigned(_))
                     {
                         self.check_site(statement as *const Stmt as usize, *id);
+                    }
+                    if let Some(op @ (Binary::Div | Binary::Rem)) = op
+                        && matches!(place.ty, Ty::Unsigned(_))
+                    {
+                        self.divisor(statement as *const Stmt as usize, *id, *op);
                     }
                     self.assign(place.root);
                     self.place(place);
@@ -175,6 +191,11 @@ impl Scan<'_> {
     fn expression(&mut self, e: &Expr) {
         if matches!(e.kind, Value::BoxOp(op, _, _) if op.proved()) {
             self.site(e as *const Expr as usize | BOX_NODE);
+        }
+        if let Value::Binary(id, op @ (Binary::Div | Binary::Rem), _, _) = &e.kind
+            && matches!(e.ty, Ty::Unsigned(_))
+        {
+            self.divisor(e as *const Expr as usize, *id, *op);
         }
         if let Value::Binary(id, Binary::Add | Binary::Sub | Binary::Mul, _, _) = &e.kind
             && matches!(e.ty, Ty::Unsigned(_))
@@ -355,5 +376,29 @@ fn every_copy_of_a_site_needs_its_own_evidence() {
         let rebuilt = coverage(&body.clone(), &covered);
         assert_eq!(rebuilt.proved_sites.len(), 2);
         assert!(rebuilt.proved_sites.values().all(|proved| !proved));
+    }
+}
+
+#[test]
+fn divisor_evidence_requires_all_copies_and_matches_the_operator() {
+    let word = || Box::new(Expr { ty: Ty::U64, kind: Value::U64(1) });
+    let operation = |id, op| Stmt::Eval(Expr {
+        ty: Ty::U64,
+        kind: Value::Binary(id, op, word(), word()),
+    });
+    let div = operation(7, Binary::Div);
+    let body = [div.clone(), operation(7, Binary::Rem), div, operation(u32::MAX, Binary::Div)];
+    let nodes = body.each_ref().map(|stmt| {
+        let Stmt::Eval(e) = stmt else { unreachable!() };
+        e as *const Expr as usize
+    });
+    for mask in 0..16 {
+        let covered = (0..4).filter(|i| mask & (1 << i) != 0).map(|i| nodes[i]).collect();
+        let facts = coverage(&body, &covered);
+        assert!(facts.arithmetic);
+        assert_eq!(facts.proved_sites.len(), 2);
+        assert_eq!(facts.proved_sites[&CheckSite::Quotient(7)], mask & 5 == 5);
+        assert_eq!(facts.proved_sites[&CheckSite::Remainder(7)], mask & 2 != 0);
+        assert!(coverage(&body.clone(), &covered).proved_sites.values().all(|proved| !proved));
     }
 }

@@ -41,7 +41,7 @@ impl Context<'_> {
                     let current = op.map(|_| self.leaf((place.root, path.clone()), place.ty));
                     let mut value = self.number(e)?;
                     if let (Some(op), Some(current)) = (op, current) {
-                        if self.proving && matches!(op, Binary::Add | Binary::Sub | Binary::Mul) && matches!(place.ty, Ty::Unsigned(_)) && matches!(scalar(place.ty), Some(Some(_))) {
+                        if self.proving && matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem) && matches!(place.ty, Ty::Unsigned(_)) && matches!(scalar(place.ty), Some(Some(_))) {
                             self.covered.insert(statement as *const Stmt as usize);
                         }
                         value = self.arithmetic(*op, current, value, place.ty)?;

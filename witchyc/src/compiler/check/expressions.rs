@@ -425,7 +425,7 @@ impl Checker<'_> {
                     }
                     self.flow = Flow::join(&skipped, &[(&skipped, false), (&self.flow, false)]);
                 }
-                (result, Value::Binary(if matches!(op, Binary::Add | Binary::Sub | Binary::Mul) { self.check_site() } else { u32::MAX }, op, Box::new(left), Box::new(right)))
+                (result, Value::Binary(if matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem) { self.check_site() } else { u32::MAX }, op, Box::new(left), Box::new(right)))
             }
             a::Expression::Call(callee, args) => return self.call_expression(expr, callee, args, expected),
             a::Expression::Array(items) => {

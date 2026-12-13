@@ -47,6 +47,7 @@ pub(super) struct Pipeline {
     scan: bool,
     pub(super) predicates: bool,
     pub(super) conditions: bool,
+    pub(super) divisors: bool,
     aggregate_budget: usize,
     calls: bool,
     aggregates: bool,
@@ -103,6 +104,7 @@ impl Pipeline {
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
+        let mut divisors = literals;
         let mut predicates = scan;
         let mut executable = literals;
         let mut across_joins = literals;
@@ -124,7 +126,9 @@ impl Pipeline {
                 "captures" => captures = false,
                 "pairs" => pairs = false,
                 "scan" => scan = false,
+                "divisors" => divisors = false,
                 "compositional" => {
+                    divisors = false;
                     predicates = false;
                     relations = false;
                     regions = false;
@@ -167,6 +171,7 @@ impl Pipeline {
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
             predicates: scan && predicates,
+            divisors,
             conditions: scan && predicates && conditions,
             aggregate_budget: if aggregates { 1 << 20 } else { 0 },
             calls, aggregates, pairs, captures, specialize, relations, edges,
@@ -267,6 +272,19 @@ impl Pipeline {
 
     pub(super) fn pairs(&self) -> super::body::pairs::Pairs {
         super::body::pairs::Pairs { limit: self.pair_budget.min(256), ..Default::default() }
+    }
+
+    pub(super) fn finish_divisions(&mut self, index: usize, counts: super::body::divisors::Counts) -> Result<(), Diagnostic> {
+        if let Some(report) = &mut self.report {
+            let status = if !self.divisors { "disabled" }
+                else if counts.reduced > 0 { "applied" }
+                else if counts.exhausted { "budget" }
+                else if counts.visits > 0 { "no-identity" }
+                else { "no-proved-divisor" };
+            report.row(index, "lower", "", format_args!("divisors\t{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
+                counts.visits, counts.reduced, usize::from(counts.exhausted))).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn finish_pairs(&mut self, index: usize, state: super::body::pairs::Pairs) -> Result<(), Diagnostic> {

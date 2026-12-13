@@ -37,7 +37,7 @@ impl Context<'_> {
             Value::Widen(inner) if scalar(inner.ty).is_some() => self.number(inner)?,
             Value::Binary(_, op @ (Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem), a, b) if scalar(a.ty).is_some() && scalar(b.ty).is_some() => {
                 let (a, b) = (self.number(a)?, self.number(b)?);
-                if self.proving && matches!(op, Binary::Add | Binary::Sub | Binary::Mul) && matches!(e.ty, Ty::Unsigned(_)) && matches!(scalar(e.ty), Some(Some(_))) {
+                if self.proving && matches!(e.ty, Ty::Unsigned(_)) && matches!(scalar(e.ty), Some(Some(_))) {
                     self.covered.insert(e as *const Expr as usize);
                 }
                 self.arithmetic(*op, a, b, e.ty)?

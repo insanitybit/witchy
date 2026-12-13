@@ -234,6 +234,7 @@ struct Function {
     result_fields: Option<u64>,
     vector_pair_result: bool,
     result: super::logical_body::Ty,
+    divisors: bool,
     proved_arithmetic: bool,
     proved_array_bounds: bool,
     proved_sites: BTreeSet<super::scalar_vc::CheckSite>,
@@ -481,6 +482,10 @@ fn object(
                 result_fields,
                 vector_pair_result,
                 result: function.result,
+                divisors: optimizer.divisors && proved_sites.get(&instance.definition.0).is_some_and(|sites| {
+                    use super::scalar_vc::CheckSite;
+                    sites.iter().any(|s| matches!(s, CheckSite::Quotient(_) | CheckSite::Remainder(_)))
+                }),
                 proved_arithmetic: !checked() && proved.contains(&instance.definition.0),
                 proved_array_bounds: !checked() && proved.contains(&(instance.definition.0 | INDEX_PROVED)),
                 proved_sites: if checked() { BTreeSet::new() } else { proved_sites.get(&instance.definition.0).cloned().unwrap_or_default() },
@@ -527,6 +532,7 @@ fn object(
             &mut pairs,
             &mut loops,
         )?;
+        optimizer.finish_divisions(i, lowered.divisions)?;
         optimizer.finish_pairs(i, pairs)?;
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
