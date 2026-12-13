@@ -894,7 +894,10 @@ impl Pipeline {
         stage: &str,
     ) -> super::Result<bool> {
         let start = self.report.as_ref().map(|_| Instant::now());
-        let mut stats = super::regions::Counts::default();
+        let mut stats = super::regions::Counts {
+            sites: start.map(|_| String::new()),
+            ..Default::default()
+        };
         let status = if let Some(flow) = flow.filter(|_| self.regions_enabled) {
             self.regions.run(id, f, flow, roots, &mut stats)
         } else {
@@ -909,6 +912,10 @@ impl Pipeline {
             if stats.pressure != 0 {
                 if !detail.is_empty() { detail.push(','); }
                 detail.push_str(&format!("pressure={}", stats.pressure));
+            }
+            if let Some(sites) = stats.sites.filter(|s| !s.is_empty()) {
+                if !detail.is_empty() { detail.push(','); }
+                detail.push_str(&sites);
             }
             report.row(contracts::REGIONS, index, stage, &detail, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.reused, start.elapsed().as_nanos(), stats.stores, stats.barriers)).map_err(error)?;

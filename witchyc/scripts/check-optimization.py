@@ -43,8 +43,7 @@ def reported_body(source, name, phase, stage="post-simplify", **options):
     image = exe.read_bytes()
     with report.open() as stream:
         row, = [r for r in csv.DictReader(stream, delimiter="\t")
-                if r["pass"] == phase and r["instance_key"].startswith(name + "@")]
-    assert row["stage"] == stage, row
+                if r["pass"] == phase and r["stage"] == stage and r["instance_key"].startswith(name + "@")]
     assert body(source, name, **options) == code and exe.read_bytes() == image
     return code, row["decisions"]
 
@@ -783,6 +782,7 @@ fn main(console: Console<Write>):
         with report.open() as stream:
             assert any(row["pass"] == "regions" and row["instance_key"].startswith("route@")
                        and f"parameters={1 if same else 2}" in row["decisions"]
+                       and row["decisions"].count("=forward(") == 2
                        for row in csv.DictReader(stream, delimiter="\t"))
     assigned.with_suffix(".expected").write_bytes(b"11\n10\n34\n33\n")
     helper = original.replace("fn route", "fn tick(row: &mut Pair):\n    row.y += 1\n\nfn route")
@@ -810,6 +810,7 @@ fn main(console: Console<Write>):
             with report.open() as stream:
                 assert any(row["pass"] == "regions" and row["instance_key"].startswith("route@")
                            and ("pressure=1" in row["decisions"]) == crowded
+                           and ("=pressure" in row["decisions"]) == crowded
                            for row in csv.DictReader(stream, delimiter="\t"))
     assigned.write_text(helper.replace("row.y += 1", "row.x += 1"))
     assigned.with_suffix(".expected").write_bytes(b"12\n11\n35\n34\n")
@@ -5109,7 +5110,11 @@ fn main(console: Console<Write>):
     for name, saving in (("replace", 1), ("partial", 0), ("observe", 0),
                          ("nested", 1), ("joined", 1), ("escape", 0), ("checked_path", 0),
                          ("copy_tag", 1), ("choose_tag", 1)):
-        enabled = body(source, name, **isolated)
+        if name == "replace":
+            enabled, sites = reported_body(source, name, "regions", "memory", **isolated)
+            assert re.search(r"inst\d+=remove-store", sites), sites
+        else:
+            enabled = body(source, name, **isolated)
         disabled = body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="overwrites")
         assert enabled.count("store ") + saving == disabled.count("store "), (enabled, disabled)
 
@@ -5273,7 +5278,8 @@ fn main(console: Console<Write>):
     console.print_int(changed(&mut pair))
 """)
     source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n28\n12\n16\n25\n17\n16\n16\n16\n16\n16\n21\n16\n16\n16\n21\n9\n0\n")
-    known = body(source, "known", **isolated)
+    known, sites = reported_body(source, "known", "regions", "memory", **isolated)
+    assert re.search(r"inst\d+=getter\(v\d+\)", sites), sites
     assert known.count("call ") == 2 and "brif" not in known, known
     assert "brif" in body(source, "known", **isolated, WITCHY_NATIVE_OPT_DISABLE="fields")
     assert "brif" in body(source, "changed", **isolated)

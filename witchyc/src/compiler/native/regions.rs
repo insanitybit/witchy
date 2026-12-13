@@ -67,6 +67,7 @@ pub(super) struct Counts {
     pub merged: usize,
     pub parameters: usize,
     pub pressure: usize,
+    pub sites: Option<String>,
 }
 
 // Only a direct borrow of plain storage and constant field offsets.
@@ -865,6 +866,15 @@ impl Regions {
         roots: &[(Value, Root)],
         stats: &mut Counts,
     ) -> &'static str {
+        macro_rules! record {
+            ($($args:tt)*) => {
+                if let Some(log) = &mut stats.sites {
+                    use std::fmt::Write as _;
+                    if !log.is_empty() { log.push(','); }
+                    write!(log, $($args)*).unwrap();
+                }
+            };
+        }
         let n = f.dfg.num_insts();
         if n > self.remaining || n > 4096 || roots.len() > 16 {
             return "budget";
@@ -1110,6 +1120,7 @@ impl Regions {
                         }
                     }
                     None => {
+                        record!("{inst}=barrier({op})");
                         stats.barriers += 1;
                         ordinary &= matches!(d.insts[inst], Data::Store { .. })
                             || self.ordinary_writer(f, inst);
@@ -1162,7 +1173,9 @@ impl Regions {
         // loads, so install all arguments before replacing any result.
         let mut columns: Vec<(FieldJoin, Value)> = Vec::new();
         for (header, load, field, call) in joins {
+            // Report proposed columns separately from committed load edits.
             let Some(join) = transfers.parameter(f, flow, header, load, field) else {
+                record!("{load}=missing-input");
                 continue;
             };
             let mut words = 0;
@@ -1186,22 +1199,31 @@ impl Regions {
                 if cfg!(any(target_arch = "aarch64", target_arch = "x86_64"))
                     && call.is_some_and(|i| crowded_call(f, i, &mut self.transfers))
                 {
+                    record!("{load}=pressure");
                     stats.pressure += 1;
                     continue;
                 }
                 let param = join.apply(f);
                 columns.push((join, param));
                 edits.push((load, param));
+            } else {
+                record!("{load}=column-limit");
             }
         }
         stats.parameters = columns.len();
         stats.reused = edits.len() + getters.len();
         for (result, old) in getters {
+            if stats.sites.is_some()
+                && let ValueDef::Result(call, _) = f.dfg.value_def(result)
+            {
+                record!("{call}=getter({old})");
+            }
             let ty = f.dfg.value_type(result);
             f.dfg.replace_result(result, ty);
             f.dfg.change_to_alias(result, old);
         }
         for (inst, old) in edits {
+            record!("{inst}=forward({old})");
             let result = f.dfg.first_result(inst);
             f.dfg.clear_results(inst);
             f.dfg.change_to_alias(result, old);
@@ -1216,6 +1238,7 @@ impl Regions {
         }
         stats.stores = dead.len();
         for inst in dead {
+            record!("{inst}=remove-store");
             f.layout.remove_inst(inst);
         }
         if stats.reused + stats.stores != 0 {
