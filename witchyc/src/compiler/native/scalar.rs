@@ -374,6 +374,40 @@ fn integer(f: &Function, known: &[Option<i64>], v: Value) -> Option<i64> {
     Some(known[v.as_u32() as usize]? & mask as i64)
 }
 
+// Return an existing operand only when the low result is identical
+// and any overflow flag is false. Operand evaluation stays in place.
+fn identity(f: &Function, k: Key, known: &[Option<i64>]) -> Option<Value> {
+    if let Key::Convert(Op::Ireduce, ty, wide) = k {
+        let ir::ValueDef::Result(i, 0) = f.dfg.value_def(wide) else { return None };
+        if let Data::Unary { opcode: Op::Uextend | Op::Sextend, arg } = f.dfg.insts[i]
+            && f.dfg.value_type(arg) == ty
+        {
+            return Some(f.dfg.resolve_aliases(arg));
+        }
+        return None;
+    }
+    let Key::Binary(op, a, b) = k else { return None };
+    if a == b && matches!(op, Op::Band | Op::Bor) {
+        return Some(a);
+    }
+    for (constant, other) in [(b, a), (a, b)] {
+        let Some(n) = integer(f, known, constant) else { continue };
+        match op {
+            Op::Iadd | Op::UaddOverflow | Op::SaddOverflow | Op::Bor | Op::Bxor
+                if n == 0 => return Some(other),
+            Op::Isub | Op::UsubOverflow | Op::SsubOverflow
+                if constant == b && n == 0 => return Some(a),
+            Op::Imul | Op::UmulOverflow | Op::SmulOverflow if n == 1 => return Some(other),
+            Op::Imul | Op::UmulOverflow | Op::SmulOverflow | Op::Band
+                if n == 0 => return Some(constant),
+            Op::Band | Op::Bor if n as u64 == u64::MAX >> (64 - f.dfg.value_type(a).bits()) =>
+                return Some(if op == Op::Band { other } else { constant }),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn remove_inputs(f: &Function, i: Inst, uses: &mut [u16]) {
     for v in f.dfg.inst_values(i) {
         uses[f.dfg.resolve_aliases(v).as_u32() as usize] -= 1;
@@ -825,6 +859,15 @@ pub(super) fn run(
                     _ => {}
                 }
             }
+            if counts.joined && matches!(f.dfg.insts[i].opcode(), Op::Trapnz | Op::Trapz)
+                && let Some(n) = integer(f, &known, f.dfg.inst_args(i)[0])
+                && (n == 0) == (f.dfg.insts[i].opcode() == Op::Trapnz)
+            {
+                remove_inputs(f, i, &mut uses);
+                f.layout.remove_inst(i);
+                counts.dead += 1;
+                continue;
+            }
             if fuel > 0 && f.dfg.insts[i].opcode() == Op::Trapnz {
                 let flag = f.dfg.resolve_aliases(f.dfg.inst_args(i)[0]);
                 // In mixed code, target checks on the immediate path
@@ -872,6 +915,24 @@ pub(super) fn run(
                 continue;
             }
             let Some(mut k) = key(f, i, checked, counts.joined) else { continue };
+            if counts.joined && let Some(source) = identity(f, k, &known) {
+                remove_inputs(f, i, &mut uses);
+                let low = f.dfg.first_result(i);
+                let flag = f.dfg.inst_results(i).get(1).copied();
+                let transferred = std::mem::take(&mut uses[low.as_u32() as usize]);
+                uses[source.as_u32() as usize] += transferred;
+                f.dfg.clear_results(i);
+                f.dfg.change_to_alias(low, source);
+                counts.reused += 1;
+                let Some(flag) = flag else {
+                    f.layout.remove_inst(i);
+                    continue;
+                };
+                let ty = f.dfg.value_type(flag);
+                f.dfg.insts[i] = Data::UnaryImm { opcode: Op::Iconst, imm: 0.into() };
+                f.dfg.make_inst_results_reusing(i, ty, std::iter::once(Some(flag)));
+                k = Key::Constant(ty, 0);
+            }
             if let Some(n) = fold(f, k, &known).or_else(|| {
                 // Identical SSA operands cancel at any integer width.
                 // Keep checked subtraction and its flag as two results.
@@ -1087,6 +1148,39 @@ mod tests {
         condcodes::IntCC,
         types::{I8, I64},
     };
+
+    #[test]
+    fn checked_identities_preserve_live_flags_and_subtraction_order() {
+        let mut f = Function::new();
+        let b = f.dfg.make_block();
+        f.layout.append_block(b);
+        let x = f.dfg.append_block_param(b, I64);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(b);
+        let zero = pos.ins().iconst(I64, 0);
+        let one = pos.ins().iconst(I64, 1);
+        let (sum, a) = pos.ins().sadd_overflow(zero, x);
+        let (diff, b) = pos.ins().usub_overflow(sum, zero);
+        let (product, c) = pos.ins().smul_overflow(one, diff);
+        let (reverse, d) = pos.ins().usub_overflow(zero, product);
+        let keep = pos.ins().trapnz(d, ir::TrapCode::unwrap_user(1));
+        let remove = pos.ins().trapnz(c, ir::TrapCode::unwrap_user(2));
+        let fail = pos.ins().trapz(c, ir::TrapCode::unwrap_user(3));
+        pos.ins().return_(&[sum, diff, product, reverse, a, b, c, d]);
+        let flow = Flow::new(&f);
+        let mut counts = Counts { joined: true, ..Counts::default() };
+        run(&mut f, &flow, &mut counts, &mut 512, true, true);
+        for result in [sum, diff, product] {
+            assert_eq!(f.dfg.resolve_aliases(result), x);
+        }
+        for flag in [a, b, c] {
+            let ir::ValueDef::Result(i, _) = f.dfg.value_def(f.dfg.resolve_aliases(flag)) else { unreachable!() };
+            assert!(matches!(key(&f, i, true, true), Some(Key::Constant(I8, 0))));
+        }
+        assert_ne!(f.dfg.resolve_aliases(reverse), x);
+        assert!(f.layout.inst_block(keep).is_some());
+        assert!(f.layout.inst_block(remove).is_none());
+        assert!(f.layout.inst_block(fail).is_some());
+    }
 
     #[test]
     fn comparison_reuse_preserves_order_and_conversion_kind() {

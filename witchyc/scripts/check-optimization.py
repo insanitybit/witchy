@@ -284,6 +284,14 @@ fn compare(x: U64, y: U64) -> U64:
         return 19
     return 7
 
+fn composed(x: U64, y: U64) -> U64:
+    let a = x + 0
+    let first = a < y
+    let second = y > x
+    if first != second:
+        return 31
+    return 0
+
 fn crossed(x: U64, y: U64, reverse: Bool) -> U64:
     let mut a = x
     let mut b = x
@@ -297,10 +305,11 @@ fn main(console: Console<Write>):
         console.print_int(paired(i, 63 - i, i > 4))
         console.print_int(crossed(i, 128, i > 4))
         console.print_int(compare(i, 64 - i))
+        console.print_int(composed(i, 64 - i))
 """)
     answers = []
     for i in range(64):
-        answers.extend((63 - i if i > 4 else i, 127 if i > 4 else 0, 7))
+        answers.extend((63 - i if i > 4 else i, 127 if i > 4 else 0, 7, 0))
     for disabled in ("", "columns", "selects", "columns,selects"):
         result = run(compiler, "build", columns, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="",
@@ -309,8 +318,9 @@ fn main(console: Console<Write>):
         assert list(map(int, run(exe, "--output").stdout.splitlines())) == answers
         dump = result.stderr.decode()
         if not disabled:
-            comparison = dump.split("; compare after Cranelift's mid-end\n")[1].split("}", 1)[0]
-            assert "icmp" not in comparison and "brif" not in comparison, comparison
+            for name in ("compare", "composed"):
+                comparison = dump.split(f"; {name} after Cranelift's mid-end\n")[1].split("}", 1)[0]
+                assert "icmp" not in comparison and "brif" not in comparison, comparison
         ir = dump.split("paired as lowered\n")[1].split("}", 1)[0]
         assert ("icmp eq" in ir) == ("columns" in disabled), ir
         if "selects" not in disabled:
