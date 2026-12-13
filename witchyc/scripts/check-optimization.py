@@ -2939,6 +2939,30 @@ fn main(console: Console<Write>):
             failures.append(result.returncode)
         assert failures[0] == failures[1]
 
+    # Naming the condition preserves eligibility and all later reads.
+    named = program.replace("if mode(flags, divisor):", "let active = mode(flags, divisor)\n        if active:")
+    aliases = (named.replace("let active = mode(flags, divisor)", "let enabled = flags == 0\n        let active = enabled")
+               .replace("for i in", "let mut last = false\n    for i in")
+               .replace("    return total", "        last = enabled && active\n    if last:\n        return 99\n    return total"))
+    moving = named.replace("mode(flags, divisor)", "mode(i, divisor)").replace("6, 0, 0", "6, 0, 2")
+    prefix = named.replace("let active", "total += i\n        let active")
+    for name, text, expected, applied in (
+        ("named", named, b"0\n18\n15\n", True),
+        ("aliases", aliases, b"0\n99\n18\n", True),
+        ("moving", moving, b"0\n17\n21\n", False),
+        ("prefix", prefix, b"0\n33\n30\n", False),
+    ):
+        local.write_text(text)
+        local.with_suffix(".expected").write_bytes(expected)
+        log = Path(tmp) / f"binding-{name}.tsv"
+        code = body(local, "score", WITCHY_NATIVE_OPT_REPORT=str(log), **isolated)
+        with log.open() as stream:
+            decision = next(r for r in csv.DictReader(stream, delimiter="\t")
+                            if r["instance_key"].startswith("score@") and r["pass"] == "unswitch")
+        assert decision["status"] == ("applied" if applied else "variant-or-effectful"), decision
+        if name == "named":
+            assert code.index("brif") < code.index("call fn") < code.index("jump block"), code
+
     # Only the successful loop test discharges this shift obligation.
     proof = Path(tmp) / "entry.wy"
     proof.write_text("""import console

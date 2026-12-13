@@ -244,6 +244,7 @@ struct Version<'a> {
     guard: &'a Expr,
     needs_entry: bool,
     prefix: &'a [Stmt],
+    bindings: &'a [Stmt],
     arms: [&'a [Stmt]; 2],
     suffix: &'a [Stmt],
     cost: usize,
@@ -253,12 +254,17 @@ struct Version<'a> {
 impl Version<'_> {
     // Only bounded scalar statements are copied. Cloning preserves
     // original operation ordinals and local identities.
-    fn body(&self, arm: &[Stmt]) -> Vec<Stmt> {
-        self.prefix
-            .iter()
-            .chain(arm)
-            .chain(self.suffix)
-            .cloned()
+    fn body(&self, taken: bool) -> Vec<Stmt> {
+        // Keep the assignment at its original position on every iteration.
+        // Later reads and mutations see exactly the selected guard value.
+        let definitions = self.bindings.iter().map(|stmt| {
+            let Stmt::Set(id, _) = stmt else { unreachable!() };
+            Stmt::Set(*id, Expr { ty: Ty::Bool, kind: Logical::Bool(taken) })
+        });
+        self.prefix.iter().cloned()
+            .chain(definitions)
+            .chain(self.arms[usize::from(!taken)].iter().cloned())
+            .chain(self.suffix.iter().cloned())
             .collect()
     }
 }
@@ -294,14 +300,33 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
     let Stmt::If(guard, yes, no) = &stmts[at] else {
         return None;
     };
+    // Follow adjacent Boolean copies to the expression actually tested.
+    // A write or an intervening computation ends the chain. The ordinary
+    // stability check still covers every destination, including these sets.
+    let mut guard = guard;
+    let mut split = at;
+    while let Logical::ReadPlace(p) = &guard.kind
+        && !p.pointer && p.projections.is_empty()
+        && let Some(Stmt::Set(id, init)) = stmts[..split].last()
+        && p.root == *id && init.ty == Ty::Bool
+    {
+        guard = init;
+        split -= 1;
+    }
+    let (prefix, bindings) = stmts[..at].split_at(split);
     let mut c = Census { functions, ..Default::default() };
     c.expr(locals, guard, true)?;
+    for stmt in bindings {
+        let Stmt::Set(id, _) = stmt else { return None };
+        c.guard_or_write(locals, *id, false)?;
+        c.charge(2)?;
+    }
     if c.count == 0 {
         return None;
     }
     // The entry test can establish a site proof. Keep the guard on
     // its original path, after this test and before any possible failure.
-    if c.needs_entry && !safe_prefix(test, &stmts[..at]) {
+    if c.needs_entry && !safe_prefix(test, prefix) {
         return None;
     }
     let before_test = c.work;
@@ -309,7 +334,6 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
     if c.needs_entry {
         c.charge(c.work - before_test + 2)?;
     }
-    let prefix = &stmts[..at];
     let suffix = &stmts[at + 1..];
     c.block(locals, prefix)?;
     // A single assignment of a literal to the flag in the suffix
@@ -344,6 +368,7 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
         needs_entry: c.needs_entry,
         guard,
         prefix,
+        bindings,
         arms: [yes, no],
         suffix,
         steady,
@@ -394,8 +419,7 @@ impl Body<'_, '_> {
                 self.fb.ins().jump(rest, &[]);
             }
             self.switch_to(rest);
-            let arm = v.arms[usize::from(!flag)];
-            let body = v.body(arm);
+            let body = v.body(flag);
             self.lower_loop(test, &body)?;
             self.fb.ins().jump(exit, &[]);
             self.switch_to(exit);
@@ -415,9 +439,9 @@ impl Body<'_, '_> {
             self.loops.guarded_versions += 1;
         }
         self.branch(v.guard, yes, no)?;
-        for (entry, arm) in [yes, no].into_iter().zip(v.arms) {
+        for (entry, taken) in [(yes, true), (no, false)] {
             self.switch_to(entry);
-            let body = v.body(arm);
+            let body = v.body(taken);
             self.lower_loop(test, &body)?;
             self.fb.ins().jump(join, &[]);
         }
