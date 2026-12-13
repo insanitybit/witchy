@@ -58,9 +58,38 @@ pub(super) fn marker(arg: &Expr) -> bool {
 enum Consensus {
     Unseen,
     Literal(u64),
+    // Bits guaranteed zero and one on every incoming path.
+    Partial(u64, u64),
     // Cost hint only. Never becomes an ABI constant or a bounds proof.
     ShortSlice,
     Dynamic,
+}
+
+impl Consensus {
+    fn masks(self) -> Option<(u64, u64)> {
+        match self {
+            Self::Literal(n) => Some((!n, n)),
+            Self::Partial(zero, one) => Some((zero, one)),
+            Self::Dynamic => Some((0, 0)),
+            _ => None,
+        }
+    }
+
+    fn known(zero: u64, one: u64) -> Self {
+        debug_assert_eq!(zero & one, 0);
+        match zero | one {
+            u64::MAX => Self::Literal(one),
+            0 => Self::Dynamic,
+            _ => Self::Partial(zero, one),
+        }
+    }
+
+    fn common(self, other: Self) -> Self {
+        match (self.masks(), other.masks()) {
+            (Some((a, b)), Some((c, d))) => Self::known(a & c, b & d),
+            _ => Self::Dynamic,
+        }
+    }
 }
 
 // Expression nodes participate in the same monotone meet as forwarded
@@ -93,13 +122,31 @@ impl Calculation {
                 _ if yes == no => yes,
                 Unseen => Unseen,
                 _ if yes == Unseen || no == Unseen => Unseen,
-                _ => Dynamic,
+                _ => yes.common(no),
             };
+        }
+        let (left, right) = (facts[self.left], facts[self.right]);
+        if left == Unseen || right == Unseen {
+            return Unseen;
+        }
+        if let (Some((az, ao)), Some((bz, bo))) = (left.masks(), right.masks()) {
+            let narrow = |z, o| Consensus::known(z | !self.maximum, o & self.maximum);
+            match self.op {
+                Operator::Binary(Binary::And) | Operator::Bits(Bits::And) =>
+                    return narrow(az | bz, ao & bo),
+                Operator::Binary(Binary::Or) | Operator::Bits(Bits::Or) =>
+                    return narrow(az & bz, ao | bo),
+                Operator::Bits(Bits::Xor) =>
+                    return narrow((az & bz) | (ao & bo), (az & bo) | (ao & bz)),
+                Operator::Binary(op @ (Binary::Eq | Binary::Ne))
+                    if (ao & bz) | (bo & az) != 0 =>
+                    return Literal(u64::from(op == Binary::Ne)),
+                _ => {}
+            }
         }
         let (x, y) = match (facts[self.left], facts[self.right]) {
             (Literal(x), Literal(y)) => (x, y),
-            (Dynamic | ShortSlice, _) | (_, Dynamic | ShortSlice) => return Dynamic,
-            _ => return Unseen,
+            _ => return Dynamic,
         };
         let result = match self.op {
             Operator::Choice(_) => unreachable!(),
@@ -445,8 +492,8 @@ impl Demand {
 
     // An unknown operand affects only the paths using it. It must
     // still wake a choice when every other operand is unresolved.
-    fn path_value(&mut self, e: &Expr) -> Option<usize> {
-        if let Some(id) = self.expression(e, 8) {
+    fn path_value(&mut self, e: &Expr, depth: usize) -> Option<usize> {
+        if let Some(id) = self.expression(e, depth) {
             return Some(id);
         }
         self.expression_fuel = self.expression_fuel.checked_sub(1)?;
@@ -471,9 +518,9 @@ impl Demand {
             self.body_fuel = self.body_fuel.checked_sub(1)?;
             match stmt {
                 Stmt::Set(..) | Stmt::Eval(_) | Stmt::Expire(_) => body = rest,
-                Stmt::Return(e, ..) => return self.path_value(e),
+                Stmt::Return(e, ..) => return self.path_value(e, 8),
                 Stmt::If(test, yes, no) => {
-                    let test = self.path_value(test)?;
+                    let test = self.path_value(test, 8)?;
                     let left = self.return_tree(yes, depth - 1)?;
                     // An empty else falls through to the original suffix.
                     // Otherwise both arms must independently terminate.
@@ -541,9 +588,16 @@ impl Demand {
             }
             _ => return None,
         };
-        let left = self.expression(left, depth - 1)?;
+        // Even an opaque input can have bits forced by the other
+        // operand. This changes only the known result on normal return.
+        let operand = |d: &mut Self, e: &Expr| match op {
+            Operator::Binary(Binary::And | Binary::Or)
+            | Operator::Bits(Bits::And | Bits::Or | Bits::Xor) => d.path_value(e, depth - 1),
+            _ => d.expression(e, depth - 1),
+        };
+        let left = operand(self, left)?;
         let right = match right {
-            Some(y) => self.expression(y, depth - 1)?,
+            Some(y) => operand(self, y)?,
             None => left,
         };
         let id = self.constants.len();
@@ -599,11 +653,17 @@ impl Demand {
         if old == Consensus::Dynamic || old == value || value == Consensus::Unseen {
             return;
         }
-        self.constants[id] = if old == Consensus::Unseen {
+        let next = if old == Consensus::Unseen {
             value
         } else {
-            Consensus::Dynamic
+            let common = old.common(value);
+            if common == old {
+                return;
+            }
+            // Widen on a second loss of precision to bound cyclic work.
+            if matches!(old, Consensus::Partial(..)) { Consensus::Dynamic } else { common }
         };
+        self.constants[id] = next;
         self.changed.push(id);
     }
 
@@ -659,7 +719,7 @@ impl Demand {
     }
 
     fn resolve_constants(&mut self) {
-        // Each node changes at most twice. Any root without a literal
+        // Each node changes at most three times. Any root without a literal
         // reaching it must poison downstream candidates too.
         for finalize in [false, true] {
             if finalize {

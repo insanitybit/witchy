@@ -2499,6 +2499,52 @@ fn main(console: Console<Write>):
     assert body(counted, "range_sum", WITCHY_NATIVE_OPT_DISABLE="canonical", **isolated).count("brif") == 1
 
 
+def check_known_arguments():
+    source = Path(tmp) / "known.wy"
+    source.write_text("""import console
+
+fn route(x: U64, flag: Bool) -> U64:
+    if flag:
+        return x + 1
+    return x + 2
+
+fn masked(x: U64, flags: U64) -> U64:
+    return route(x, (flags & 3) == 1)
+
+fn observe(console: &Console<Write>, x: U64) -> Bool:
+    console.print_int(x)
+    return x == 3
+
+fn selected(x: U64, flag: Bool) -> U64:
+    if flag:
+        return x + 4
+    return x + 5
+
+fn forced(x: U64, flag: Bool) -> U64:
+    if flag:
+        return x + 6
+    return x + 7
+
+fn main(console: Console<Write>):
+    for i in 0..9:
+        console.print_int(masked(i, 5))
+        console.print_int(masked(i, 9))
+        console.print_int(selected(i, observe(&console, i) || true))
+        console.print_int(forced(i, ((i | 4) ^ 2) != 0))
+""")
+    expected = [v for i in range(9) for v in (i + 1, i + 1, i, i + 4, i + 6)]
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    for name in ("route", "selected", "forced"):
+        for switch in ("", "computed"):
+            code = body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
+            assert ("brif" in code) == bool(switch), code
+            assert ("(i64) -> i64" in code) == (not switch), code
+    source.write_text(source.read_text().replace("masked(i, 9))", "masked(i, 9))\n        console.print_int(masked(i, 10))"))
+    expected = [v for i in range(9) for v in (i + 1, i + 1, i + 2, i, i + 4, i + 6)]
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    assert "brif" in body(source, "route", **isolated)
+
+
 def check_returns():
     source = Path(tmp) / "returns.wy"
     source.write_text("""import console
@@ -3441,7 +3487,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
