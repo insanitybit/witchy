@@ -38,6 +38,7 @@ fn relation(bits: u8) -> Option<IntCC> {
 
 #[derive(Clone, Copy)]
 enum Fact {
+    // One bit per ordering. Set means the second byte, clear the first.
     Byte(u8),
     Test(u8),
 }
@@ -95,13 +96,11 @@ fn evaluate<'a>(
         return None;
     };
     let bits = mask(cc)?;
-    Some(if a == b {
-        if bits & EQ != 0 { ALL } else { 0 }
-    } else if a == 0 {
-        bits
-    } else {
-        (bits & EQ) | ((bits & LT) << 2) | ((bits & GT) >> 2)
-    })
+    // Compare the selected sources separately for each ordering.
+    // Equal sources make the test depend only on whether it accepts EQ.
+    let reversed = (bits & EQ) | ((bits & LT) << 2) | ((bits & GT) >> 2);
+    let equal = if bits & EQ != 0 { ALL } else { 0 };
+    Some((!a & b & bits) | (a & !b & reversed) | (!(a ^ b) & equal))
 }
 
 // Acyclic wrappers only. Resolve exact checked targets, without relying on
@@ -126,7 +125,7 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
     path.push(i);
     let mut slots = [None; 12];
     slots[0] = Some(Fact::Byte(0));
-    slots[1] = Some(Fact::Byte(1));
+    slots[1] = Some(Fact::Byte(ALL));
     let mut accepted = 0;
     let pending = paths(
         &f.body, &mut slots, ALL, &mut accepted,
@@ -172,6 +171,14 @@ fn paths(
                 }
             }
             Stmt::StorePlace(_, p, None, e)
+                if !p.pointer && p.projections.is_empty() && p.ty == BYTE =>
+            {
+                let Fact::Byte(bits) = read(e)? else { return None };
+                let slot = slots.get_mut(p.root as usize)?;
+                let Some(Fact::Byte(_)) = slot else { return None };
+                *slot = Some(Fact::Byte(bits));
+            }
+            Stmt::StorePlace(_, p, None, e)
                 if !p.pointer && p.projections.is_empty() && p.ty == Ty::Bool =>
             {
                 let bits = test(e)?;
@@ -189,12 +196,17 @@ fn paths(
                 let mut right = *slots;
                 let taken = paths(yes, &mut left, live & bits, accepted, target, work, depth - 1)?;
                 let skipped = paths(no, &mut right, live & !bits, accepted, target, work, depth - 1)?;
-                // A Boolean assigned on one arm keeps its incoming value
+                // A local assigned on one arm keeps its incoming value
                 // on the other. Exclude returned and impossible orderings.
                 // Only bindings present before the split survive the join.
                 for (i, slot) in slots.iter_mut().enumerate() {
-                    if let Some(Fact::Test(value)) = slot {
-                        *value = (taken & left[i]?.test()?) | (skipped & right[i]?.test()?);
+                    match (slot, left[i], right[i]) {
+                        (None, _, _) => {}
+                        (Some(Fact::Test(value)), Some(Fact::Test(a)), Some(Fact::Test(b)))
+                        | (Some(Fact::Byte(value)), Some(Fact::Byte(a)), Some(Fact::Byte(b))) => {
+                            *value = (taken & a) | (skipped & b);
+                        }
+                        _ => return None,
                     }
                 }
                 live = taken | skipped;
@@ -228,7 +240,7 @@ fn captured(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> O
     }
     let mut slots = [None; 12];
     slots[1] = Some(Fact::Byte(0));
-    *slots.get_mut(*id as usize)? = Some(Fact::Byte(1));
+    *slots.get_mut(*id as usize)? = Some(Fact::Byte(ALL));
     let mut accepted = 0;
     path.push(i);
     let pending = paths(rest, &mut slots, ALL, &mut accepted,
@@ -290,7 +302,7 @@ pub(super) fn pair<'a, T: Copy + Eq>(
             let value = operand(expr)?;
             let slot = values.iter().position(|v| v.is_none() || *v == Some(value))?;
             values[slot] = Some(value);
-            Some(Fact::Byte(slot as u8))
+            Some(Fact::Byte(if slot == 0 { 0 } else { ALL }))
         },
         &mut |i| functions.get(i)?.predicate,
         &mut 32,
@@ -333,7 +345,7 @@ pub(super) fn direct<'a>(
             }
         }
         needle = Some(e);
-        Some(Fact::Byte(1))
+        Some(Fact::Byte(ALL))
     };
     let bits = evaluate(
         check,

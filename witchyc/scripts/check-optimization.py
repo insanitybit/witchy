@@ -2131,6 +2131,32 @@ fn main(console: Console<Write>):
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
             assert ("load.i8x16" in ir) == (not disabled), ir
 
+    # Two byte locals exchange sources on one ordering. Both a captured
+    # call and an iterator filter must retain the resulting relation.
+    original = source.read_text()
+    joined = original.replace("""    let mut keep = false
+    if x <= y:
+        keep = y <= x
+    return keep""", """    let mut low = x
+    let mut high = y
+    if x > y:
+        low = y
+        high = x
+    return low == high""")
+    source.write_text(joined)
+    source.with_suffix(".expected").write_bytes(b"33\n260\n")
+    for name in ("captured", "filtered"):
+        assert "load.i8x16" in body(source, name, **isolated)
+        assert "load.i8x16" not in body(source, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+
+    # Arithmetic on the selected arm can trap. A byte source alone is
+    # insufficient to model it, even on a sample where the addition fits.
+    source.write_text(joined.replace("high = x", "high = x + 1").replace("data[34] = 255", "data[34] = 254"))
+    source.with_suffix(".expected").write_bytes(b"33\n259\n")
+    for name in ("captured", "filtered"):
+        assert "load.i8x16" not in body(source, name, **isolated)
+    source.write_text(original)
+
     # Both callbacks reach a checked addition. Keep their scalar evaluation
     # even when the particular sample stops short of overflow.
     source.write_text(source.read_text().replace("keep = y <= x", "keep = y + 1 <= x + 1")
