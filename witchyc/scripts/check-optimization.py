@@ -1002,6 +1002,19 @@ fn main(console: Console<Write>):
 type Sample:
     value: U64
 
+type Row:
+    cells: [U64; 2]
+    default_value: Sample
+
+fn select_cell(row: &Row, index: U64) -> U64:
+    return row.cells[index] + row.default_value.value
+
+fn twice(row: &Row, index: U64) -> U64:
+    return select_cell(row, index) + select_cell(row, index)
+
+fn noisy(out: &Console<Write>, row: &Row, index: U64) -> U64:
+    return row.cells[emit(out, index)]
+
 fn read(sample: &Sample) -> U64:
     return sample.value
 
@@ -1033,6 +1046,11 @@ fn emit(out: &Console<Write>, x: U64) -> U64:
     return x
 
 fn main(console: Console<Write>):
+    let row = Row([2, 9], Sample(4))
+    console.print_int(twice(&row, 1))
+    console.print_int(twice(&row, 0))
+    let first = noisy(&console, &row, 1)
+    console.print_int(first + noisy(&console, &row, 1))
     let mut s = Sample(6)
     console.print_int(stable(&s))
     console.print_int(change(&mut s))
@@ -1041,7 +1059,7 @@ fn main(console: Console<Write>):
     let a = emit(&console, 4)
     console.print_int(a + emit(&console, 4))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"12\n13\n20\n40\n4\n4\n8\n")
+    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n12\n13\n20\n40\n4\n4\n8\n")
     enabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off")
     disabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="effects")
@@ -1052,6 +1070,9 @@ fn main(console: Console<Write>):
 
     assert body(repeated, "stable", WITCHY_NATIVE_INLINING="off").count("call ") == 1
     assert body(repeated, "change", WITCHY_NATIVE_INLINING="off").count("call ") == 2
+    assert body(repeated, "twice", WITCHY_NATIVE_INLINING="off").count("call ") == 1
+    assert body(repeated, "twice", WITCHY_NATIVE_INLINING="off",
+                WITCHY_NATIVE_OPT_DISABLE="projections").count("call ") == 2
     refusal = run(exe, reject=b"Console<Write> requires --output")
     assert refusal.returncode == 2 and not refusal.stdout
 

@@ -135,6 +135,7 @@ impl Pipeline {
         let mut sparse = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
+        let mut projections = literals;
         let mut effects = literals;
         let mut unswitch = literals;
         let mut peel = literals;
@@ -221,6 +222,7 @@ impl Pipeline {
                 "peel" => peel = false,
                 "unswitch" => unswitch = false,
                 "interleaved" => interleaved = false,
+                "projections" => projections = false,
                 "effects" => effects = false,
                 "sparse" => sparse = false,
                 "compositional" => {
@@ -310,7 +312,7 @@ impl Pipeline {
             arithmetic,
             reductions,
             interleaved,
-            effects: effects.then(|| super::effects::Queries::new(ceiling)),
+            effects: effects.then(|| super::effects::Queries::new(ceiling, projections)),
             regions: super::regions::Regions::new(regions, fields, continuations, diamonds, overwrites, ceiling),
             regions_enabled: regions,
             unroll,

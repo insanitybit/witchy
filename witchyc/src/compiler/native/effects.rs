@@ -102,6 +102,7 @@ fn shared(ty: Ty) -> bool {
 }
 
 struct Local<'a> {
+    projected: bool,
     shared_roots: u64,
     facts: Summary,
     calls: Vec<usize>,
@@ -161,11 +162,23 @@ impl Local<'_> {
                     && scalar(p.ty)
                     && p.root < 64
                     && self.shared_roots & (1u64 << p.root) != 0
-                    && matches!(
-                        p.projections.as_slice(),
-                        [crate::compiler::logical_place::Projection::Field { .. }]
-                    ) =>
+                    && !p.projections.is_empty()
+                    && p.projections.len() <= 4 =>
             {
+                use crate::compiler::logical_place::Projection;
+                if !matches!(p.projections.as_slice(), [Projection::Field { .. }]) {
+                    if !self.projected {
+                        return None;
+                    }
+                    // Repeated calls can reuse only completed accesses.
+                    // Each subscript still contributes its own effects.
+                    for step in &p.projections {
+                        if let Projection::Index { value, .. } = step {
+                            self.facts.may |= TRAP;
+                            self.expr(value, depth + 1)?;
+                        }
+                    }
+                }
                 self.facts.may |= READ;
             }
             Value::Print(_, number, _) => {
@@ -208,13 +221,15 @@ impl Local<'_> {
 
 #[derive(Default)]
 pub(super) struct Queries {
+    projected: bool,
     cache: BTreeMap<usize, Summary>,
     remaining: usize,
 }
 
 impl Queries {
-    pub(super) fn new(ceiling: usize) -> Self {
+    pub(super) fn new(ceiling: usize, projected: bool) -> Self {
         Self {
+            projected,
             remaining: ceiling.min(65536),
             ..Self::default()
         }
@@ -240,6 +255,7 @@ impl Queries {
             let i = ids[summaries.len()];
             let f = &plan.instances.get(i)?.function;
             let mut local = Local {
+                projected: self.projected,
                 shared_roots: 0,
                 facts: Summary::default(),
                 calls: Vec::new(),
@@ -262,13 +278,25 @@ impl Queries {
                         return None;
                     };
                     let record = plan.types.get(pointee.ty())?;
-                    if !matches!(
-                        record.kind,
-                        crate::compiler::semantic_types::Kind::Record(_)
-                    ) || record.fields.len() > 16
-                        || !record.fields.iter().all(|field| scalar(field.ty))
-                    {
-                        return None;
+                    let flat = matches!(record.kind, crate::compiler::semantic_types::Kind::Record(_))
+                        && record.fields.len() <= 16
+                        && record.fields.iter().all(|field| scalar(field.ty));
+                    if !flat {
+                        if !self.projected {
+                            return None;
+                        }
+                        // Validate even unused fields. No owner, view or
+                        // address can hide in the shared root.
+                        let layout = super::layout::Layout::new(&plan.types);
+                        let limit = (*local.fuel).min(32);
+                        let mut left = limit;
+                        let plain = super::body::aggregates::numeric_tree(
+                            &layout, pointee.ty(), 4, &mut left,
+                        );
+                        *local.fuel -= limit - left;
+                        if !plain.ok()? {
+                            return None;
+                        }
                     }
                     local.shared_roots |= 1u64 << index;
                 } else if !scalar(l.ty) && !grant(l.ty) {

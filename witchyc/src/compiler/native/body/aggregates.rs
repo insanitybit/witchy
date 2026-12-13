@@ -109,7 +109,7 @@ impl Visit for Survey {
 // Check the entire tree, including unused subobjects. Never represent
 // ownership or padding as an extra word. The child and depth bounds
 // also exclude huge arrays of zero-sized items.
-fn numeric_tree(layout: &Layout<'_>, ty: Ty, depth: u8, left: &mut usize) -> Result<bool> {
+pub(in crate::compiler::native) fn numeric_tree(layout: &Layout<'_>, ty: Ty, depth: u8, left: &mut usize) -> Result<bool> {
     if *left == 0 {
         return Ok(false);
     }
