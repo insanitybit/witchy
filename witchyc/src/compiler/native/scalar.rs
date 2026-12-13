@@ -152,7 +152,7 @@ fn fold(f: &Function, k: Key, known: &[Option<i64>]) -> Option<i64> {
 // A range proof can remove a trap while leaving its producer in place.
 // The low word of these CLIF operations is exactly the wrapping result.
 // Check all uses before editing, even in unreachable blocks.
-fn discard_unused_flag(f: &mut Function, i: Inst, used: &[bool]) -> bool {
+fn discard_unused_flag(f: &mut Function, i: Inst, uses: &[u16]) -> bool {
     let Data::Binary { opcode, args } = f.dfg.insts[i] else {
         return false;
     };
@@ -165,7 +165,7 @@ fn discard_unused_flag(f: &mut Function, i: Inst, used: &[bool]) -> bool {
     let &[low, flag] = f.dfg.inst_results(i) else {
         return false;
     };
-    if used[flag.as_u32() as usize] {
+    if uses[flag.as_u32() as usize] != 0 {
         return false;
     }
     let ty = f.dfg.value_type(low);
@@ -186,6 +186,12 @@ fn integer(f: &Function, known: &[Option<i64>], v: Value) -> Option<i64> {
     Some(known[v.as_u32() as usize]? & mask as i64)
 }
 
+fn remove_inputs(f: &Function, i: Inst, uses: &mut [u16]) {
+    for v in f.dfg.inst_values(i) {
+        uses[f.dfg.resolve_aliases(v).as_u32() as usize] -= 1;
+    }
+}
+
 // Preflight the full region, including variadic arguments and block edges,
 // before committing any decisions. Commit edge edits last, expiring Flow.
 pub(super) fn run(
@@ -203,7 +209,9 @@ pub(super) fn run(
         return "budget";
     }
     let mut charge = n;
-    let mut used = vec![false; f.dfg.num_values()];
+    // Preflight charges every operand, including block arguments. At
+    // most 16384 references exist and edits only remove or redirect them.
+    let mut uses = vec![0u16; f.dfg.num_values()];
     for b in f.layout.blocks() {
         for i in f.layout.block_insts(b) {
             for (pos, v) in f.dfg.inst_values(i).enumerate() {
@@ -211,7 +219,7 @@ pub(super) fn run(
                 if charge > 16384 || charge > *left || pos >= 256 {
                     return "budget";
                 }
-                used[f.dfg.resolve_aliases(v).as_u32() as usize] = true;
+                uses[f.dfg.resolve_aliases(v).as_u32() as usize] += 1;
             }
         }
     }
@@ -226,7 +234,7 @@ pub(super) fn run(
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
             counts.visits += 1;
-            counts.dead += usize::from(discard_unused_flag(f, i, &used));
+            counts.dead += usize::from(discard_unused_flag(f, i, &uses));
             if executable {
                 match f.dfg.insts[i] {
                     Data::Brif { arg, blocks, .. } => {
@@ -247,6 +255,7 @@ pub(super) fn run(
             let Some(mut k) = key(f, i) else { continue };
             if let Some(n) = fold(f, k, &known) {
                 let ty = f.dfg.value_type(f.dfg.first_result(i));
+                remove_inputs(f, i, &mut uses);
                 f.dfg.insts[i] = Data::UnaryImm {
                     opcode: Op::Iconst,
                     imm: n.into(),
@@ -260,6 +269,13 @@ pub(super) fn run(
             if let Some(&(origin, old)) = seen.get(&k)
                 && (origin == block || flow.domtree.block_dominates(origin, block))
             {
+                // Existing uses now resolve to the dominating definition.
+                // A folded instruction has already lost its inputs.
+                remove_inputs(f, i, &mut uses);
+                let replaced = f.dfg.first_result(i).as_u32() as usize;
+                let kept = f.dfg.first_result(old).as_u32() as usize;
+                let transferred = std::mem::take(&mut uses[replaced]);
+                uses[kept] += transferred;
                 f.dfg.replace_with_aliases(i, old);
                 f.layout.remove_inst(i);
                 counts.reused += 1;
@@ -272,19 +288,21 @@ pub(super) fn run(
     // Each operand definition dominates its use. Reverse postorder thus
     // lets one backwards sweep retire dead chains. Branch arguments, memory,
     // calls and every instruction outside the whitelist are observable roots.
-    let mut uses = vec![0usize; f.dfg.num_values()];
-    for block in f.layout.blocks() {
-        for i in f.layout.block_insts(block) {
-            for v in f.dfg.inst_values(i) {
-                uses[f.dfg.resolve_aliases(v).as_u32() as usize] += 1;
+    #[cfg(test)]
+    {
+        let mut expected = vec![0u16; f.dfg.num_values()];
+        for block in f.layout.blocks() {
+            for i in f.layout.block_insts(block) {
+                for v in f.dfg.inst_values(i) {
+                    expected[f.dfg.resolve_aliases(v).as_u32() as usize] += 1;
+                }
             }
         }
+        assert_eq!(uses, expected);
     }
     for i in pure.into_iter().rev() {
         if uses[f.dfg.first_result(i).as_u32() as usize] == 0 {
-            for v in f.dfg.inst_values(i) {
-                uses[f.dfg.resolve_aliases(v).as_u32() as usize] -= 1;
-            }
+            remove_inputs(f, i, &mut uses);
             f.layout.remove_inst(i);
             counts.dead += 1;
         }
@@ -309,6 +327,35 @@ mod tests {
         condcodes::IntCC,
         types::{I8, I64},
     };
+
+    #[test]
+    fn merging_a_folded_value_keeps_all_edge_and_overflow_uses() {
+        let mut f = Function::new();
+        let entry = f.dfg.make_block();
+        let join = f.dfg.make_block();
+        f.layout.append_block(entry);
+        f.layout.append_block(join);
+        let input = f.dfg.append_block_param(entry, I64);
+        let output = f.dfg.append_block_param(join, I64);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let two = pos.ins().iconst(I64, 2);
+        let one = pos.ins().iconst(I64, 1);
+        let folded = pos.ins().iadd(one, one);
+        let a = pos.ins().iadd(input, two);
+        let b = pos.ins().iadd(folded, input);
+        let (checked, overflow) = pos.ins().uadd_overflow(a, b);
+        pos.ins().brif(overflow, join, &[b.into()], join, &[checked.into()]);
+        pos.goto_bottom(join);
+        pos.ins().return_(&[output]);
+        let flow = Flow::new(&f);
+        let mut counts = Counts::default();
+        run(&mut f, &flow, &mut counts, &mut 128, true);
+        assert_eq!(f.dfg.resolve_aliases(folded), two);
+        assert_eq!(f.dfg.resolve_aliases(b), a);
+        assert_eq!(counts.reused, 2);
+        assert_eq!(counts.dead, 1);
+        assert!(f.display().to_string().contains("uadd_overflow"));
+    }
 
     #[test]
     fn only_rebuilt_flow_excludes_the_dead_predecessor() {

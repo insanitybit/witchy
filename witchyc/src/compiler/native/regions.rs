@@ -129,6 +129,9 @@ impl Regions {
             return "budget";
         }
         self.remaining -= n;
+        // Without any eligible local roots the only possible benefit is
+        // a read-only summary for callers. A barrier rules that out too.
+        let local = roots.iter().any(|(_, root)| root.owners.is_empty());
         let mut writes = Some(0);
         let mut edits = Vec::new();
         for block in f.layout.blocks() {
@@ -143,7 +146,7 @@ impl Regions {
                     flags,
                 } = d.insts[inst]
                 {
-                    if let Some((region, delta)) = place(f, flow, roots, arg, false) {
+                    if local && let Some((region, delta)) = place(f, flow, roots, arg, false) {
                         let key = (
                             region,
                             delta,
@@ -170,6 +173,9 @@ impl Regions {
                     }
                     None => {
                         stats.barriers += 1;
+                        if !local {
+                            return "barrier";
+                        }
                         available.clear();
                         writes = None;
                     }
