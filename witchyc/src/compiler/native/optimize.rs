@@ -479,6 +479,7 @@ impl Pipeline {
         f: &mut cranelift_codegen::ir::Function,
         flow: Option<&super::alias::Flow>,
         index: usize,
+        revisit: bool,
     ) -> super::Result<(bool, Vec<cranelift_codegen::ir::Inst>)> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut stats = super::induction::Counts::default();
@@ -499,8 +500,11 @@ impl Pipeline {
                 if !decisions.is_empty() { decisions.push(','); }
                 decisions.push_str(&format!("joins={}", stats.joins));
             }
-            report.row(index, "post-inline", &decisions, format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            report.row(index, if revisit { "revisit" } else { "post-inline" }, &decisions, format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
+        }
+        if revisit {
+            return Ok((stats.merged != 0, stats.oriented));
         }
         // Induction changes arguments only. This query needs the unchanged
         // CFG and dominance order and reads all arguments from the live DFG.
@@ -881,6 +885,7 @@ impl Pipeline {
         mut flow: Option<super::alias::Flow>,
         index: usize,
         projected_result: bool,
+        placement: &mut Vec<cranelift_codegen::ir::Inst>,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = self.scalar_settings();
@@ -968,6 +973,7 @@ impl Pipeline {
             let mut guards_changed = counts.removed != 0;
             pending.edges(guards_changed);
             let mut candidates = counts.branches - counts.removed;
+            let mut changed_edges = guards_changed || values.branches != 0;
             for wave in 1..=MAX_WAVES {
                 if f.dfg.num_insts() > self.revisit_budget {
                     if let Some(report) = &mut self.report {
@@ -977,8 +983,20 @@ impl Pipeline {
                     }
                     break;
                 }
-                let start = self.report.as_ref().map(|_| Instant::now());
                 pending.before_values(f, &mut current, true);
+                // Removed arms can turn a carried update into a copy.
+                // Reuse the refreshed CFG and charge the induction budget.
+                if changed_edges && self.carried && self.induction.is_some() {
+                    let (edited, proposals) = self.induction(f, Some(&current), index, true)?;
+                    for inst in proposals {
+                        if !placement.contains(&inst) {
+                            placement.push(inst);
+                        }
+                    }
+                    pending.arguments |= edited;
+                    pending.before_values(f, &mut current, true);
+                }
+                let start = self.report.as_ref().map(|_| Instant::now());
                 let mut next = self.scalar_settings();
                 next.projected_result = projected_result;
                 next.prune = self.columns;
@@ -1010,6 +1028,7 @@ impl Pipeline {
                     }
                 }
                 guards_changed = guards.removed != 0;
+                changed_edges = guards_changed || next.branches != 0;
                 pending.edges(guards_changed);
                 // An unchanged CFG is sufficient for another exact join
                 // check. After an edge edit defer to the next fresh flow.

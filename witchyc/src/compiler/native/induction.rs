@@ -131,6 +131,11 @@ impl Header {
             count += 1;
             let mut found = false;
             for pred in flow.cfg.pred_iter(block) {
+                // Scalar folding may have disconnected an incoming arm.
+                // Keep its edge arguments intact for the CLIF verifier.
+                if !flow.domtree.is_reachable(pred.block) {
+                    continue;
+                }
                 let data = &d.insts[pred.inst];
                 if !matches!(data.opcode(), Op::Jump | Op::Brif) {
                     return None;

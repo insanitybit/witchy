@@ -81,6 +81,24 @@ fn main(console: Console<Write>):
     for disabled in ("", "carried"):
         ir = body(carried, "main", WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert (ir.index("umulhi") < ir.index("load.i8 ")) == (not disabled), ir
+    # A range proof disconnects the only writer after inlining. Revisit
+    # the latch before deciding where to place the threshold computation.
+    late = Path(tmp) / "late-carried.wy"
+    source = carried.read_text().replace(
+        "    for i in 0..256:\n        row[i] = 37\n", "").replace("[0; 256]", "[37; 256]")
+    source = source.replace("if pixel < cutoff:",
+                            "if pixel > 255:\n            cutoff = pixel\n        if pixel < cutoff:")
+    late.write_text(source)
+    late.with_suffix(".expected").write_bytes(b"9624192\n")
+    for disabled in ("", "revisit", "carried"):
+        ir = body(late, "main", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert (ir.index("umulhi") < ir.index("load.i8 ")) == (not disabled), ir
+    # Keep the update when a reachable byte can change the threshold.
+    late.write_text(source.replace("pixel > 255", "pixel > 200"))
+    expected = sum(93 * (37 if 37 < 31 + j % 47 else 1) + 1 + 161 * 37 + 8
+                   for j in range(1200))
+    late.with_suffix(".expected").write_text(f"{expected}\n")
+    body(late, "main")
     carried.write_text(carried.read_text().replace(
         "score += pixel", "score += pixel\n            cutoff = (cutoff + 3) % 256"))
     carried.with_suffix(".expected").write_bytes(b"2913614\n")

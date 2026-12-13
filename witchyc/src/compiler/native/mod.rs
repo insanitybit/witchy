@@ -595,7 +595,7 @@ fn object(
         optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
         let alias_enabled = alias::enabled();
         let mut flow = (alias_enabled || infer_ranges).then(|| optimizer.flow(&context.func));
-        let (merged, placement) = optimizer.induction(&mut context.func, flow.as_ref(), i)?;
+        let (merged, mut placement) = optimizer.induction(&mut context.func, flow.as_ref(), i, false)?;
         if merged {
             // Edges remain, but the header argument equivalences changed.
             flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
@@ -611,7 +611,7 @@ fn object(
         if !early && optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")? {
             flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
         }
-        optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some())?;
+        optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(), &mut placement)?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
         optimizer.quotients(&mut context.func, i)?;
