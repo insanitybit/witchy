@@ -1,6 +1,6 @@
 //! A small leaf selecting static data with a known argument can fold to
 //! a constant. CLIF's symbol indices are private to each function.
-use super::{Candidates, ExternalName, FuncId, ir, stack_address};
+use super::{Candidates, ExternalName, FuncId, ir, stack::field_address};
 use ir::{InstructionData as Data, Opcode as Op, types::I64};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,16 +85,35 @@ impl Candidates {
 // Only an ordinary, unaliased word initialized once in the entry block.
 // Reject other uses of its address including passing it as a block argument.
 fn promote(f: &mut ir::Function) -> usize {
-    promote_words(f, 8)
+    promote_fields(f, 8, false, false)
 }
 
 // A capture record may contain several words. Each must be initialized
 // separately, and any escape or overlapping access rejects the entire slot.
-pub(super) fn promote_words(f: &mut ir::Function, max_bytes: u32) -> usize {
+pub(super) fn promote_fields(
+    f: &mut ir::Function,
+    max_bytes: u32,
+    typed: bool,
+    reuse: bool,
+) -> usize {
     let Some(entry) = f.layout.entry_block() else {
         return 0;
     };
+    // Newly admitted frames require a narrow read. Most aggregate
+    // temporaries carry only full words. Reject them before tracing
+    // address expressions or allocating any per-field state.
+    if reuse
+        && !f.layout.blocks().any(|b| {
+            f.layout.block_insts(b).any(|i| {
+                f.dfg.insts[i].opcode() == Op::Load
+                    && f.dfg.value_type(f.dfg.first_result(i)).bytes() < 8
+            })
+        })
+    {
+        return 0;
+    }
     let mut refused = BTreeSet::new();
+    let mut late = BTreeSet::new();
     let mut stores = BTreeMap::new();
     let mut loads = Vec::new();
     let mut updates = BTreeMap::<_, BTreeMap<_, _>>::new();
@@ -108,37 +127,60 @@ pub(super) fn promote_words(f: &mut ir::Function, max_bytes: u32) -> usize {
                 refused.insert(slot);
             }
             for (j, v) in dfg.inst_values(i).enumerate() {
-                let Some((slot, base)) = stack_address(dfg, v) else {
+                let Some((slot, base)) = field_address(dfg, v, typed) else {
                     continue;
                 };
                 let size = f.sized_stack_slots[slot].size;
-                if size > max_bytes || size % 8 != 0 {
+                if size > max_bytes || (!typed && size % 8 != 0) {
                     continue;
                 }
-                let word = |offset: ir::immediates::Offset32| {
+                let field = |offset: ir::immediates::Offset32, ty: ir::Type| {
+                    if ty != I64
+                        && !(typed
+                            && matches!(
+                                ty,
+                                ir::types::I8
+                                    | ir::types::I16
+                                    | ir::types::I32
+                                    | ir::types::F32
+                                    | ir::types::F64
+                            ))
+                    {
+                        return None;
+                    }
+                    let width = ty.bytes();
                     let start =
                         u32::try_from(base.checked_add(i64::from(i32::from(offset)))?).ok()?;
-                    (start % 8 == 0 && start.checked_add(8)? <= size).then_some((slot, start))
+                    (start % width == 0 && start.checked_add(width)? <= size)
+                        .then_some((slot, start))
                 };
                 match data {
                     Data::Binary {
                         opcode: Op::Iadd, ..
-                    } if j == 0 && stack_address(dfg, dfg.first_result(i)).is_some() => continue,
+                    } if j == 0 && field_address(dfg, dfg.first_result(i), typed).is_some() => {
+                        continue;
+                    }
                     Data::Store {
                         opcode: Op::Store,
                         flags,
                         offset,
                         args,
-                    } if j == 1
-                        && dfg.value_type(args[0]) == I64
-                        && dfg.mem_flags[flags] == ir::MemFlagsData::new() =>
-                    {
-                        if let Some(key) = word(offset) {
+                    } if j == 1 && dfg.mem_flags[flags] == ir::MemFlagsData::new() => {
+                        if let Some(key) = field(offset, dfg.value_type(args[0])) {
                             if b == entry {
                                 if stores.insert(key, args[0]).is_none() {
                                     continue;
                                 }
-                            } else if max_bytes > 8 && stores.contains_key(&key) {
+                            } else if typed && !stores.contains_key(&key) {
+                                stores.insert(key, args[0]);
+                                late.insert(key);
+                                updates.entry(key).or_default().insert(i, args[0]);
+                                continue;
+                            } else if max_bytes > 8
+                                && stores
+                                    .get(&key)
+                                    .is_some_and(|&v| dfg.value_type(v) == dfg.value_type(args[0]))
+                            {
                                 updates.entry(key).or_default().insert(i, args[0]);
                                 continue;
                             }
@@ -149,11 +191,11 @@ pub(super) fn promote_words(f: &mut ir::Function, max_bytes: u32) -> usize {
                         flags,
                         offset,
                         ..
-                    } if dfg.value_type(dfg.first_result(i)) == I64
-                        && dfg.mem_flags[flags] == ir::MemFlagsData::new() =>
-                    {
-                        if let Some(key) = word(offset)
+                    } if dfg.mem_flags[flags] == ir::MemFlagsData::new() => {
+                        let ty = dfg.value_type(dfg.first_result(i));
+                        if let Some(key) = field(offset, ty)
                             && let Some(&value) = stores.get(&key)
+                            && dfg.value_type(value) == ty
                         {
                             loads.push((key, i, value));
                             continue;
@@ -165,9 +207,50 @@ pub(super) fn promote_words(f: &mut ir::Function, max_bytes: u32) -> usize {
             }
         }
     }
+    if typed {
+        // Every read or update already matches a first store in type
+        // and offset. One ordered sweep rejects partial overlap between
+        // fields, including a byte contained in a wider stored value.
+        let mut previous = None;
+        for (&(slot, start), &value) in &stores {
+            if let Some((last, end)) = previous
+                && slot == last
+                && start < end
+            {
+                refused.insert(slot);
+            }
+            previous = Some((slot, start + dfg.value_type(value).bytes()));
+        }
+    }
     // A changing field needs a value at every control-flow join. Bound
     // growth independently of the number of possible environment fields.
     updates.retain(|(slot, _), _| !refused.contains(slot));
+    // A single read of each freshly constructed field is usually just
+    // transport. For newly admitted frames require multiple reads
+    // per observed field to justify the extra liveness.
+    if reuse {
+        let reads = loads
+            .iter()
+            .filter(|((slot, _), _, _)| !refused.contains(slot))
+            .count();
+        if reads < 4 {
+            return 0;
+        }
+        let fields = loads
+            .iter()
+            .filter_map(|&(key, _, _)| (!refused.contains(&key.0)).then_some(key))
+            .collect::<BTreeSet<_>>();
+        // Full words already have a cheap scalar carrier. Prefer
+        // fragments where replacing a reload also avoids extending
+        // narrow values. Keep the ordinary capture path independent.
+        if !fields
+            .iter()
+            .any(|key| dfg.value_type(stores[key]).bytes() < 8)
+            || reads < 2 * fields.len()
+        {
+            return 0;
+        }
+    }
     let mut count = 0;
     if !updates.is_empty() {
         let mut incoming = BTreeMap::<_, usize>::new();
@@ -196,7 +279,23 @@ pub(super) fn promote_words(f: &mut ir::Function, max_bytes: u32) -> usize {
             if reads.is_empty() {
                 continue;
             }
-            carry_word(f, entry, stores[&key], &incoming, writes, &reads);
+            let live = if late.contains(&key) {
+                let Some(blocks) = live_inputs(f, entry, writes, &reads) else {
+                    continue;
+                };
+                Some(blocks)
+            } else {
+                None
+            };
+            carry_field(
+                f,
+                entry,
+                stores[&key],
+                &incoming,
+                writes,
+                &reads,
+                live.as_ref(),
+            );
             count += reads.len();
         }
     }
@@ -217,16 +316,64 @@ fn replace_read(f: &mut ir::Function, i: ir::Inst, value: ir::Value) {
     f.layout.remove_inst(i);
 }
 
+// Inlining can move a local's initialization inside an enclosing loop.
+// Trace demand backwards from reads to the nearest complete assignments.
+// Every incoming path must supply a value. No dummy value crosses a
+// skipped initializer, and a fresh assignment kills demand at a backedge.
+fn live_inputs(
+    f: &ir::Function,
+    entry: ir::Block,
+    writes: &BTreeMap<ir::Inst, ir::Value>,
+    reads: &BTreeSet<ir::Inst>,
+) -> Option<BTreeSet<ir::Block>> {
+    let mut predecessors = BTreeMap::<_, Vec<_>>::new();
+    let mut assigned = BTreeSet::new();
+    let mut pending = Vec::new();
+    for block in f.layout.blocks() {
+        for i in f.layout.block_insts(block) {
+            if writes.contains_key(&i) {
+                assigned.insert(block);
+            }
+            if reads.contains(&i) && !assigned.contains(&block) {
+                pending.push(block);
+            }
+            for dest in
+                f.dfg.insts[i].branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables)
+            {
+                predecessors
+                    .entry(dest.block(&f.dfg.value_lists))
+                    .or_default()
+                    .push(block);
+            }
+        }
+    }
+    let mut live = BTreeSet::new();
+    while let Some(block) = pending.pop() {
+        if block == entry {
+            return None;
+        }
+        if live.insert(block) {
+            for &pred in predecessors.get(&block)? {
+                if !assigned.contains(&pred) {
+                    pending.push(pred);
+                }
+            }
+        }
+    }
+    Some(live)
+}
+
 // Thread the latest assignment along each edge. A forward edge to a
 // single-predecessor block can use the assignment directly. Joins and
 // backwards edges receive a block parameter, filled after the walk.
-fn carry_word(
+fn carry_field(
     f: &mut ir::Function,
     entry: ir::Block,
     initial: ir::Value,
     incoming: &BTreeMap<ir::Block, usize>,
     writes: &BTreeMap<ir::Inst, ir::Value>,
     reads: &BTreeSet<ir::Inst>,
+    live: Option<&BTreeSet<ir::Block>>,
 ) {
     let mut known = BTreeMap::from([(entry, initial)]);
     let mut parameters = BTreeSet::new();
@@ -234,18 +381,22 @@ fn carry_word(
     let mut replacements = Vec::new();
     let dfg = &mut f.stencil.dfg;
     for block in f.stencil.layout.blocks() {
-        let mut current = known.get(&block).copied().unwrap_or_else(|| {
-            parameters.insert(block);
-            dfg.append_block_param(block, I64)
+        let mut current = live.is_none_or(|set| set.contains(&block)).then(|| {
+            known.get(&block).copied().unwrap_or_else(|| {
+                parameters.insert(block);
+                dfg.append_block_param(block, dfg.value_type(initial))
+            })
         });
         for i in f.stencil.layout.block_insts(block) {
             if let Some(&value) = writes.get(&i) {
-                current = value;
+                current = Some(value);
             } else if reads.contains(&i) {
-                replacements.push((i, current));
+                replacements.push((i, current.expect("initialized field")));
             }
             let targets = dfg.insts[i].branch_destination(&dfg.jump_tables, &dfg.exception_tables);
-            if !targets.is_empty() {
+            if !targets.is_empty()
+                && let Some(current) = current
+            {
                 branches.push((i, current));
                 for target in targets {
                     let dest = target.block(&dfg.value_lists);
@@ -310,5 +461,129 @@ fn forward_only_private_initialized_words() {
         pos.ins().return_(&[read]);
         assert_eq!(promote(&mut f), usize::from(case == "private"), "{case}");
         assert_eq!(f.dfg.resolve_aliases(read) == value, case == "private");
+    }
+}
+
+#[test]
+fn promotion_requires_exact_private_field_accesses() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{
+        InstBuilder, MemFlagsData, StackSlotData, StackSlotKind,
+        types::{F32, I8, I16, I32},
+    };
+    for case in [
+        "byte",
+        "half",
+        "scaled",
+        "mixed",
+        "overlap",
+        "reinterpret",
+        "partial",
+        "escape",
+        "late",
+        "outside",
+    ] {
+        let mut f = ir::Function::new();
+        let entry = f.dfg.make_block();
+        let next = f.dfg.make_block();
+        f.layout.append_block(entry);
+        f.layout.append_block(next);
+        let slot =
+            f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let ptr = pos.ins().stack_addr(I64, slot, 0);
+        let flags = MemFlagsData::new();
+        let ty = match case {
+            "half" | "scaled" => I16,
+            "reinterpret" => I32,
+            _ => I8,
+        };
+        let value = pos.ins().iconst(ty, 37);
+        let other = pos.ins().iconst(I64, 23);
+        if matches!(case, "overlap" | "mixed") {
+            pos.ins().store(flags, other, ptr, 0);
+        }
+        let offset = match case {
+            "mixed" => 8,
+            "overlap" => 2,
+            "scaled" => 6,
+            "outside" => 16,
+            _ => 0,
+        };
+        if case != "late" {
+            pos.ins().store(flags, value, ptr, offset);
+        }
+        pos.ins().jump(next, &[]);
+        pos.goto_bottom(next);
+        match case {
+            "escape" => {
+                pos.ins().store(flags, ptr, other, 0);
+            }
+            "partial" => {
+                pos.ins().store(flags, other, ptr, 0);
+            }
+            "late" => {
+                pos.ins().store(flags, value, ptr, offset);
+            }
+            _ => {}
+        }
+        let read = if case == "scaled" {
+            let index = pos.ins().iconst(I64, 3);
+            let shift = pos.ins().iconst(I64, 1);
+            let bytes = pos.ins().ishl(index, shift);
+            let address = pos.ins().iadd(ptr, bytes);
+            pos.ins().load(ty, flags, address, 0)
+        } else {
+            pos.ins().load(
+                if case == "reinterpret" { F32 } else { ty },
+                flags,
+                ptr,
+                offset,
+            )
+        };
+        pos.ins().return_(&[read]);
+        let expected = matches!(case, "byte" | "half" | "scaled" | "mixed" | "late");
+        assert_eq!(
+            promote_fields(&mut f, 64, true, false),
+            usize::from(expected),
+            "{case}"
+        );
+        assert_eq!(f.dfg.resolve_aliases(read) == value, expected, "{case}");
+    }
+}
+
+#[test]
+fn late_initialization_requires_coverage_on_both_arms() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, types::I8};
+    for both in [false, true] {
+        let mut f = ir::Function::new();
+        let [entry, left, right, join] = std::array::from_fn(|_| {
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            block
+        });
+        let slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 1, 0));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let ptr = pos.ins().stack_addr(I64, slot, 0);
+        let flags = MemFlagsData::new();
+        let condition = pos.ins().iconst(I8, 1);
+        pos.ins().brif(condition, left, &[], right, &[]);
+        for (block, n) in [(left, 2), (right, 3)] {
+            pos.goto_bottom(block);
+            if both || block == left {
+                let v = pos.ins().iconst(I8, n);
+                pos.ins().store(flags, v, ptr, 0);
+            }
+            pos.ins().jump(join, &[]);
+        }
+        pos.goto_bottom(join);
+        let value = pos.ins().load(I8, flags, ptr, 0);
+        pos.ins().return_(&[value]);
+        assert_eq!(promote_fields(&mut f, 64, true, false), usize::from(both));
+        assert_eq!(f.dfg.block_params(join).len(), usize::from(both));
+        if both {
+            assert_eq!(f.dfg.resolve_aliases(value), f.dfg.block_params(join)[0]);
+        }
     }
 }

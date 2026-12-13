@@ -99,6 +99,79 @@ fn main(console: Console<Write>):
     assert "load.i8x16" not in body(streams, "mapped", WITCHY_NATIVE_OPT_DISABLE="stream")
     assert "load.i8x16" not in body(streams, "captured", WITCHY_NATIVE_OPT_DISABLE="rangescan")
 
+    private_fields = Path(tmp) / "private-fields.wy"
+    private_fields.write_text("""import console
+
+type Bounds:
+    high: U8
+    low: U8
+
+fn adjust(bounds: &mut Bounds, value: U8) -> U64:
+    if value > bounds.high:
+        bounds.high = value
+    if value < bounds.low:
+        bounds.low = value
+    return U8.to_u64(bounds.high) - U8.to_u64(bounds.low)
+
+fn spreads(bytes: &[U8], initial: U8) -> U64:
+    let mut bounds = Bounds(initial, initial)
+    let mut total: U64 = 0
+    for i in 0..bytes.len():
+        total += adjust(&mut bounds, bytes[i])
+    return total
+
+fn exchange(last: &mut [U8; 2], value: U8) -> U64:
+    if value > 80:
+        last[1] = value
+    else:
+        last[0] = value
+    return U8.to_u64(last[1]) + U8.to_u64(last[0])
+
+fn samples(bytes: &[U8], initial: U8) -> U64:
+    let mut last: [U8; 2] = [initial; 2]
+    let mut total: U64 = 0
+    for i in 0..bytes.len():
+        total += exchange(&mut last, bytes[i])
+    return total
+
+fn dynamic(bytes: &[U8], at: U64) -> U64:
+    let mut last: [U8; 2] = [77; 2]
+    for i in 0..bytes.len():
+        last[i % 2] = bytes[i]
+    return U8.to_u64(last[at])
+
+fn main(console: Console<Write>):
+    let input: [U8; 4] = [13, 100, 44, 3]
+    console.print_int(spreads(input.slice(), 35))
+    console.print_int(samples(input.slice(), 35))
+    console.print_int(dynamic(input.slice(), 0))
+    console.print_int(dynamic(input.slice(), 1))
+""")
+    private_fields.with_suffix(".expected").write_bytes(b"293\n408\n44\n3\n")
+    for name in ("spreads", "samples"):
+        carried = body(private_fields, name)
+        assert carried.count("load.i8 ") == 1 and "store " not in carried
+        memory = body(private_fields, name, WITCHY_NATIVE_OPT_DISABLE="fragments")
+        assert memory.count("load.i8 ") > 1 and "store " in memory
+    assert "store " in body(private_fields, "dynamic")
+
+    # Initializers move into the outer loop when the helper is inlined.
+    # Check the caller too, since the linker can discard both standalone bodies.
+    repeated = Path(tmp) / "repeated-fields.wy"
+    repeated.write_text(private_fields.read_text().split("fn main(")[0] + """fn main(console: Console<Write>):
+    let input: [U8; 4] = [13, 100, 44, 3]
+    let mut total: U64 = 0
+    for i in 0..25:
+        total += spreads(input.slice(), 35)
+        total += samples(input.slice(), 35)
+    console.print_int(total)
+""")
+    repeated.with_suffix(".expected").write_bytes(b"17525\n")
+    promoted = body(repeated, "main")
+    unpromoted = body(repeated, "main", WITCHY_NATIVE_OPT_DISABLE="fragments")
+    assert promoted.count("load.i8 ") == 2 and unpromoted.count("load.i8 ") > 2
+    assert promoted.count("store ") < unpromoted.count("store ")
+
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console
 
@@ -1346,7 +1419,14 @@ fn main(console: Console<Write>):
     # Tag threading also simplifies this caller independently of literal folding.
     without_literals = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals")
     assert without_literals.count("call fn") == slow.count("call fn")
+    # Private scalar slots also forward independently of both passes.
     assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges")
+    slots = body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges",
+                 WITCHY_NATIVE_PROMOTION="broad")
+    assert slots.count("load.i64 ") < slow.count("load.i64 ")
+    assert slots.count("call fn") == slow.count("call fn")
+    assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,fragments",
+                        WITCHY_NATIVE_PROMOTION="broad")
     assert fast == body(literal, "main")
     for options, reason in [
         (dict(WITCHY_NATIVE_OPT="typo"), b"expected WITCHY_NATIVE_OPT"),

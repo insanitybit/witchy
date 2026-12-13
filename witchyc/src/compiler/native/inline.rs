@@ -184,7 +184,7 @@ impl Candidates {
             merge_global_values(&mut context.func);
             if exposed_stack {
                 forward_stack_loads(&mut context.func);
-                remove_unobserved_stack_stores(&mut context.func);
+                remove_unobserved_stack_stores(&mut context.func, false);
             }
         }
         Ok(())
@@ -452,10 +452,10 @@ mod tests {
 
 // Once direct callbacks have been inlined their private environment can
 // become visible across loop back edges. Keep the original call order.
-pub(super) fn captures(f: &mut ir::Function) -> usize {
-    let loads = literals::promote_words(f, 64);
+pub(super) fn captures(f: &mut ir::Function, typed: bool, reuse: bool) -> usize {
+    let loads = literals::promote_fields(f, 64, typed, reuse);
     if loads != 0 {
-        remove_unobserved_stack_stores(f);
+        remove_unobserved_stack_stores(f, typed);
     }
     loads
 }

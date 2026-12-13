@@ -47,6 +47,9 @@ pub(super) struct Pipeline {
     special_budget: usize,
     edge_budget: usize,
     capture_budget: usize,
+    fragments: bool,
+    broad_fragments: bool,
+    fragment_budget: usize,
     pair_budget: usize,
     scan: bool,
     fold: bool,
@@ -138,6 +141,12 @@ impl Pipeline {
         let mut specialize = literals;
         let mut edges = literals;
         let mut captures = literals;
+        let mut fragments = literals;
+        let broad_fragments = match setting("WITCHY_NATIVE_PROMOTION")?.as_str() {
+            "" | "auto" => false,
+            "broad" => true,
+            _ => return Err(error("expected WITCHY_NATIVE_PROMOTION=auto or broad")),
+        };
         let mut pairs = scan;
         let mut aggregates = literals;
         let mut calls = literals;
@@ -148,6 +157,7 @@ impl Pipeline {
                 "" => (),
                 "specialize" => specialize = false,
                 "edges" => edges = false,
+                "fragments" => fragments = false,
                 "captures" => captures = false,
                 "pairs" => pairs = false,
                 "stream" => stream = false,
@@ -171,6 +181,7 @@ impl Pipeline {
                     fold = false;
                     rangescan = false;
                     stream = false;
+                    fragments = false;
                     divisors = false;
                     predicates = false;
                     relations = false;
@@ -219,6 +230,9 @@ impl Pipeline {
             special_clones: 128,
             special_budget: if specialize { 65536 } else { 0 },
             edge_budget: if edges { 1 << 20 } else { 0 },
+            fragments: fragments && captures,
+            broad_fragments,
+            fragment_budget: 1 << 16,
             capture_budget: if captures { 1 << 18 } else { 0 },
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
@@ -626,15 +640,29 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let f = &mut context.func;
         let cost = f.dfg.num_insts();
+        // Avoid expanding lifetimes in large frames or revisiting
+        // one-word carriers with no subword or aggregate fields.
+        let fragments = self.fragments && (self.broad_fragments
+            || (f.sized_stack_slots.len() <= 4 && f.sized_stack_slots.values().any(|slot| {
+                let partial_word = slot.size > 1 && slot.size % 8 != 0;
+                let aggregate = !stats.capture_candidate && slot.size > 8;
+                slot.size <= 64 && (partial_word || aggregate)
+            })));
         let (status, visits, removed) = if self.capture_budget == 0 {
             (if self.captures { "budget" } else { "disabled" }, 0, 0)
+        } else if !stats.capture_candidate && fragments && cost <= 512
+            && cost <= self.fragment_budget && f.sized_stack_slots.values().any(|slot| slot.size <= 64)
+        {
+            self.fragment_budget -= cost;
+            let removed = super::inline::captures(f, true, !self.broad_fragments);
+            (if removed > 0 { "applied" } else { "no-private-field" }, cost, removed)
         } else if !stats.capture_candidate || f.sized_stack_slots.is_empty() {
             ("no-environment", 0, 0)
         } else if cost > 2048 || cost > self.capture_budget {
             ("budget", 0, 0)
         } else {
             self.capture_budget -= cost;
-            let removed = super::inline::captures(f);
+            let removed = super::inline::captures(f, fragments, false);
             (if removed > 0 { "applied" } else { "no-private-word" }, cost, removed)
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {

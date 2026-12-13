@@ -137,7 +137,53 @@ pub(super) fn forward_stack_loads(function: &mut ir::Function) {
 
 pub(super) fn stack_address(
     dfg: &ir::DataFlowGraph,
+    base: ir::Value,
+) -> Option<(ir::StackSlot, i64)> {
+    field_address(dfg, base, false)
+}
+
+// Indexed fixed-array places use a scaled offset even for literal
+// subscripts. Accept only a complete, total constant expression.
+fn scaled(dfg: &ir::DataFlowGraph, v: ir::Value, typed: bool) -> Option<i64> {
+    use ir::{InstructionData as Data, Opcode as Op, ValueDef};
+    let literal = |x| {
+        let ValueDef::Result(i, _) = dfg.value_def(dfg.resolve_aliases(x)) else {
+            return None;
+        };
+        let Data::UnaryImm {
+            opcode: Op::Iconst,
+            imm,
+        } = dfg.insts[i]
+        else {
+            return None;
+        };
+        Some(i64::from(imm))
+    };
+    if let Some(value) = literal(v) {
+        return Some(value);
+    }
+    if !typed || dfg.value_type(v) != ir::types::I64 {
+        return None;
+    }
+    let ValueDef::Result(i, _) = dfg.value_def(dfg.resolve_aliases(v)) else {
+        return None;
+    };
+    let Data::Binary { opcode, args } = dfg.insts[i] else {
+        return None;
+    };
+    let index = literal(args[0])?;
+    let amount = literal(args[1])?;
+    match opcode {
+        Op::Ishl if (0..63).contains(&amount) => index.checked_mul(1i64 << amount),
+        Op::Imul => index.checked_mul(amount),
+        _ => None,
+    }
+}
+
+pub(super) fn field_address(
+    dfg: &ir::DataFlowGraph,
     mut base: ir::Value,
+    typed: bool,
 ) -> Option<(ir::StackSlot, i64)> {
     use ir::{InstructionData, Opcode, ValueDef};
 
@@ -163,18 +209,7 @@ pub(super) fn stack_address(
                 opcode: Opcode::Iadd,
                 args,
             } => {
-                let ValueDef::Result(constant, _) = dfg.value_def(dfg.resolve_aliases(args[1]))
-                else {
-                    return None;
-                };
-                let InstructionData::UnaryImm {
-                    opcode: Opcode::Iconst,
-                    imm,
-                } = dfg.insts[constant]
-                else {
-                    return None;
-                };
-                displacement = displacement.checked_add(i64::from(imm))?;
+                displacement = displacement.checked_add(scaled(dfg, args[1], typed)?)?;
                 base = args[0];
             }
             _ => return None,
@@ -185,7 +220,7 @@ pub(super) fn stack_address(
 
 // A stack temporary with no reads and no escaping addresses is private to this
 // function. Drop only ordinary stores wholly within such a slot.
-pub(super) fn remove_unobserved_stack_stores(function: &mut ir::Function) {
+pub(super) fn remove_unobserved_stack_stores(function: &mut ir::Function, typed: bool) {
     use ir::{InstructionData, MemFlagsData, Opcode};
 
     let stencil = &mut function.stencil;
@@ -204,7 +239,7 @@ pub(super) fn remove_unobserved_stack_stores(function: &mut ir::Function) {
                 observed.insert(stack_slot);
             }
             for (index, argument) in stencil.dfg.inst_values(inst).enumerate() {
-                let Some((slot, base)) = stack_address(&stencil.dfg, argument) else {
+                let Some((slot, base)) = field_address(&stencil.dfg, argument, typed) else {
                     continue;
                 };
                 match data {
@@ -212,7 +247,7 @@ pub(super) fn remove_unobserved_stack_stores(function: &mut ir::Function) {
                         opcode: Opcode::Iadd,
                         ..
                     } if index == 0
-                        && stack_address(&stencil.dfg, stencil.dfg.first_result(inst))
+                        && field_address(&stencil.dfg, stencil.dfg.first_result(inst), typed)
                             .is_some() => {}
                     InstructionData::Store {
                         opcode: Opcode::Store,
