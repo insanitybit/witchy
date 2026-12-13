@@ -2680,6 +2680,20 @@ fn across(sample: &Sample, flag: Bool) -> U64:
         bonus = 5
     return a + bonus + read(sample)
 
+fn optional_read(sample: &Sample, other: &Sample, flag: Bool) -> U64:
+    let a = read(sample)
+    let mut bonus: U64 = 2
+    if flag:
+        bonus = read(other)
+    return a + bonus + read(sample)
+
+fn optional_output(out: &Console<Write>, sample: &Sample, flag: Bool) -> U64:
+    let a = read(sample)
+    let mut bonus: U64 = 2
+    if flag:
+        bonus = emit(out, a)
+    return a + bonus + read(sample)
+
 fn conditional(sample: &mut Sample, flag: Bool) -> U64:
     let a = read(sample)
     if flag:
@@ -2732,6 +2746,10 @@ fn main(console: Console<Write>):
     console.print_int(change(&mut s))
     console.print_int(across(&s, true))
     console.print_int(across(&s, false))
+    console.print_int(optional_read(&s, &source, true))
+    console.print_int(optional_read(&s, &source, false))
+    console.print_int(optional_output(&console, &s, true))
+    console.print_int(optional_output(&console, &s, false))
     console.print_int(conditional(&mut s, false))
     console.print_int(conditional(&mut s, true))
     console.print_int(repeat(&console, 5))
@@ -2739,7 +2757,7 @@ fn main(console: Console<Write>):
     let a = emit(&console, 4)
     console.print_int(a + emit(&console, 4))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n6\n7\n21\n8\n6\n47\n23\n35\n12\n13\n19\n16\n14\n15\n20\n40\n4\n4\n8\n")
+    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n6\n7\n21\n8\n6\n47\n23\n35\n12\n13\n19\n16\n17\n16\n7\n21\n16\n14\n15\n20\n40\n4\n4\n8\n")
     enabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off")
     disabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="effects")
@@ -2760,6 +2778,9 @@ fn main(console: Console<Write>):
     assert body(repeated, "across", WITCHY_NATIVE_INLINING="off").count("call ") == 1
     assert body(repeated, "across", WITCHY_NATIVE_INLINING="off",
                 WITCHY_NATIVE_OPT_DISABLE="interleaved").count("call ") == 2
+    assert body(repeated, "optional_read", **isolated).count("call ") == 2
+    assert body(repeated, "optional_read", **isolated, WITCHY_NATIVE_OPT_DISABLE="interleaved").count("call ") == 3
+    assert body(repeated, "optional_output", **isolated).count("call ") == 3
     assert body(repeated, "conditional", WITCHY_NATIVE_INLINING="off").count("call ") == 2
     assert body(repeated, "stable", WITCHY_NATIVE_INLINING="off").count("call ") == 1
     assert body(repeated, "change", WITCHY_NATIVE_INLINING="off").count("call ") == 2

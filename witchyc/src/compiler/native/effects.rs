@@ -424,7 +424,33 @@ fn separate(
     args.next().is_none()
 }
 
+type History = [Option<(usize, ir::Inst)>; 4];
+
 impl Queries {
+    // Histories are newest first. A different call on one arm may be
+    // skipped only if it completed without changing observable state.
+    // Keep the original dominating instruction, never a sibling result.
+    fn intersect(&mut self, plan: &Plan, left: History, right: History) -> History {
+        if left == right {
+            return left;
+        }
+        let mut common = [None; 4];
+        if !left.iter().flatten().any(|entry| right.contains(&Some(*entry))) {
+            return common;
+        }
+        let mut transparent = |history: &History| {
+            history.iter().take_while(|entry| {
+                entry.is_some_and(|(id, _)| self.query(plan, id).repeatable())
+            }).count()
+        };
+        let a = transparent(&left);
+        let b = transparent(&right);
+        for (slot, entry) in common.iter_mut().zip(left[..a].iter().filter(|e| right[..b].contains(e))) {
+            *slot = *entry;
+        }
+        common
+    }
+
     pub(super) fn run(
         &mut self,
         plan: &Plan,
@@ -467,16 +493,20 @@ impl Queries {
         let mut changes = Vec::new();
         let cfg = (interleaved && f.layout.blocks().nth(1).is_some())
             .then(|| cranelift_codegen::flowgraph::ControlFlowGraph::with_function(f));
-        let mut exits = BTreeMap::<ir::Block, [Option<(usize, ir::Inst)>; 4]>::new();
+        let mut exits = BTreeMap::<ir::Block, History>::new();
         for block in f.layout.blocks() {
             // Keep only live calls. Check intervening effects lazily on
             // an operand match, never as a consequence of holding a grant.
-            // All paths must carry the same calls in the same order.
+            // All paths must have completed the same retained instructions.
             // A missing predecessor (including a backedge) closes the window.
             let mut recent = cfg.as_ref().and_then(|cfg| {
                 let mut preds = cfg.pred_iter(block);
-                let first = exits.get(&preds.next()?.block)?;
-                preds.all(|pred| exits.get(&pred.block) == Some(first)).then_some(*first)
+                let mut common = *exits.get(&preds.next()?.block)?;
+                for pred in preds {
+                    common = self.intersect(plan, common, *exits.get(&pred.block)?);
+                    common[0]?;
+                }
+                Some(common)
             }).unwrap_or([None; 4]);
             for inst in f.layout.block_insts(block) {
                 stats.visits += 1;
