@@ -8207,5 +8207,10 @@ Step 6 of `docs/design-native-runtime.md`, finished.
   after the call (`references/by-value-forwarded-written.refused.wy`).
 - **Decision:** the model's stricter rule stays: modelling the join needs the soundness proof
   extended. A disagreement where the compiler accepts is allowlisted only as this class or as a
-  fixture read the same way. `t/test` no longer runs the comparison. `t/test borrowck` runs it
-  after a change to loan checking, `emit-core` or the model.
+  fixture read the same way.
+- **Decision:** loan checking changes in bursts (57 of 64 changes in the month before were
+  8 to 11 December), so the comparison runs when what it checks changes. A plain `t/test` runs
+  seeds 0 to 1999 when the compiler's checking, the model or the comparison tools differ from
+  every version that has passed. `t/test borrowck` runs seeds 0 to 19999 and is run before
+  merging such a change (AGENTS.md). The seeds of the match-arm hole were outside 0 to 1999,
+  which is why its allowlist entries outlived its fix.

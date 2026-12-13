@@ -25,8 +25,10 @@ if [ -z "$borrowck_lean" ]; then
 fi
 borrowck_tests() {
     # The model's own tests and proof, then the compiler's verdicts against the model's on
-    # every fixture (witchyc/tools/core-compare.py) and on the generated programs of 2000
-    # fixed seeds (witchyc/tools/gen-loans.py).
+    # every fixture (witchyc/tools/core-compare.py) and on the generated programs of the
+    # seeds $1 (witchyc/tools/gen-loans.py). A pass is recorded for borrowck_inputs.
+    seeds=$1
+    inputs=$(borrowck_inputs)
     t/compiler-cargo build --bin witchyc &&
     (
         export PATH="$borrowck_lean:$PATH"
@@ -38,10 +40,18 @@ borrowck_tests() {
         --checker witchyc/borrowck/.lake/build/bin/witchy-borrowck --cache "$dev_cache/borrowck" \
         --allow witchyc/borrowck/compare-allowlist.txt witchyc/tests/fixtures &&
     mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
-        witchyc/tools/gen-loans.py run --seeds 0:2000 --quiet \
+        witchyc/tools/gen-loans.py run --seeds "$seeds" --quiet \
         --witchyc "$CARGO_TARGET_DIR/release/witchyc" \
         --checker witchyc/borrowck/.lake/build/bin/witchy-borrowck --cache "$dev_cache/borrowck" \
-        --allow witchyc/borrowck/compare-gen-allowlist.txt
+        --allow witchyc/borrowck/compare-gen-allowlist.txt &&
+    (umask 077; mkdir -p "$dev_cache/borrowck-passed"; : >"$dev_cache/borrowck-passed/$inputs")
+}
+# The content of what the comparison checks: the compiler's checking (loan checking and
+# `emit-core` among it), the model and the comparison tools.
+borrowck_inputs() {
+    git ls-files -co --exclude-standard -z -- witchyc/src/compiler/check witchyc/borrowck \
+        witchyc/tools/core-compare.py witchyc/tools/gen-loans.py |
+        sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-64
 }
 
 proof_tools=$(t/dev-cache-dir proof-checker)
@@ -71,7 +81,8 @@ if [ "$suite" = borrowck ]; then
         echo "t/test borrowck needs Lean 4.36.0: run t/bootstrap --proofs, or set WITCHY_LEAN_BIN" >&2
         exit 1
     fi
-    borrowck_tests || status=$?
+    # The full comparison, before merging a change to what it checks.
+    borrowck_tests 0:20000 || status=$?
     exit "$status"
 fi
 if [ "$suite" != python ]; then
@@ -107,6 +118,15 @@ if [ "$suite" != python ]; then
         else
             host_tests || status=$?
         fi
+    fi
+fi
+if [ "$suite" = all ] && [ ! -e "$dev_cache/borrowck-passed/$(borrowck_inputs)" ]; then
+    # What the comparison checks changed since it last passed: run its quick form.
+    if [ -n "$borrowck_lean" ]; then
+        echo "Loan checking, emit-core or the reference model changed: comparing seeds 0 to 1999 (t/test borrowck runs all 20000)" >&2
+        borrowck_tests 0:2000 || status=$?
+    else
+        echo "Loan checking, emit-core or the reference model changed, but there is no Lean 4.36.0 to compare with (t/bootstrap --proofs)" >&2
     fi
 fi
 if [ "$suite" != rust ]; then
