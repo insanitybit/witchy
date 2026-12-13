@@ -19,7 +19,13 @@ struct Census<'a> {
     work: usize,
 }
 
-// Publish only complete, total scalar summaries. A caller may use a
+#[derive(Clone, Copy)]
+pub(in crate::compiler::native) struct GuardSummary {
+    work: u8,
+    needs_entry: bool,
+}
+
+// Publish only complete scalar summaries. A caller may use a
 // published result but never an assumption about a pending callee.
 // Consequently recursive components cannot bootstrap their own facts.
 pub(in crate::compiler::native) fn summarize(
@@ -51,7 +57,10 @@ pub(in crate::compiler::native) fn summarize(
         let proved = census.expr(&[], value, true).is_some();
         remaining -= census.work.min(12);
         if proved {
-            functions[i].guard_cost = Some(census.work as u8);
+            functions[i].guard_summary = Some(GuardSummary {
+                work: census.work as u8,
+                needs_entry: census.needs_entry,
+            });
             false
         } else {
             census.unresolved
@@ -96,16 +105,6 @@ impl Census<'_> {
         Some(())
     }
 
-    // A possibly failing operation is eligible only in the loop guard
-    // itself. Never export a conditional fact as a total helper summary.
-    fn require_entry(&mut self) -> Option<()> {
-        if self.parameters.is_some() {
-            return None;
-        }
-        self.needs_entry = true;
-        Some(())
-    }
-
     fn expr(&mut self, locals: &[Local], e: &Expr, guard: bool) -> Option<()> {
         self.charge(1)?;
         if !matches!(e.ty, Ty::Bool | Ty::Unsigned(_)) {
@@ -125,13 +124,14 @@ impl Census<'_> {
                 }
             }
             Logical::Call(call) if guard && call.contract_site.is_none() => {
-                let Some(cost) = self.functions.get(call.instance? as usize)?.guard_cost else {
+                let Some(summary) = self.functions.get(call.instance? as usize)?.guard_summary else {
                     self.unresolved = true;
                     return None;
                 };
-                self.charge(usize::from(cost))?;
-                // Even unused inputs are evaluated. Reject changing or
-                // potentially failing arguments before moving the call.
+                self.charge(usize::from(summary.work))?;
+                self.needs_entry |= summary.needs_entry;
+                // Even unused inputs are evaluated. Include their
+                // entry requirements and check their stability too.
                 for arg in &call.args {
                     self.expr(locals, arg, true)?;
                 }
@@ -154,14 +154,14 @@ impl Census<'_> {
                     if !matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem) {
                         return None;
                     }
-                    self.require_entry()?;
+                    self.needs_entry = true;
                 }
                 self.expr(locals, a, guard)?;
                 self.expr(locals, b, guard)?;
             }
             Logical::Bits(_, op, args) if args.len() <= 2 => {
                 if guard && matches!(op, Bits::Shl | Bits::Shr) {
-                    self.require_entry()?;
+                    self.needs_entry = true;
                 } else if guard && !matches!(
                     op,
                     Bits::And | Bits::Or | Bits::Xor | Bits::Not | Bits::WrapAdd

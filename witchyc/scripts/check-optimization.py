@@ -1571,10 +1571,13 @@ fn recursive_guard(n: U64, stop: Bool) -> U64:
 fn risky(amount: U64) -> Bool:
     return (4 >> amount) == 1
 
+fn wrapped_risky(amount: U64) -> Bool:
+    return risky(amount)
+
 fn guarded(n: U64, amount: U64) -> U64:
     let mut total: U64 = 0
     for i in 0..n:
-        if risky(amount):
+        if wrapped_risky(amount):
             total += 1
     return total
 
@@ -1665,9 +1668,9 @@ fn main(console: Console<Write>):
     assert decisions["masked", "unswitch"]["branches"] == "1"
     assert decisions["wrapped", "unswitch"]["branches"] == "1"
     assert decisions["chained", "unswitch"]["branches"] == "1"
-    for name in ("shifting", "argument"):
+    for name in ("shifting", "argument", "guarded"):
         assert decisions[name, "unswitch"]["decisions"] == "entry-guarded=1"
-    for name in ("moving", "guarded", "expensive", "recursive_guard", "prefixed"):
+    for name in ("moving", "expensive", "recursive_guard", "prefixed"):
         assert decisions[name, "unswitch"]["status"] == "variant-or-effectful"
     assert decisions["lines", "unswitch"]["removed"] == "1"
     assert decisions["checksum", "unswitch"]["branches"] == "1"
