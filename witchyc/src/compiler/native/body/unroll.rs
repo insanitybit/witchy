@@ -3,12 +3,20 @@
 //! The fast loop precedes the unchanged scalar loop, which covers the tail.
 use super::{Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, Result, Stmt, Ty, Value};
 
+mod split;
+
 #[derive(Default)]
 pub(in crate::compiler::native) struct State {
     pub scan: bool,
     pub conditions: bool,
     pub unswitch: bool,
     pub peel: bool,
+    pub reductions: bool,
+    pub split: usize,
+    pub split_visits: usize,
+    pub split_growth: usize,
+    pub split_ns: u128,
+    pub split_refused: usize,
     pub considered: usize,
     pub unswitched: usize,
     pub peeled: usize,
@@ -254,6 +262,30 @@ impl Body<'_, '_> {
             .literal_word(start)
             .zip(self.literal_word(limit))
             .map(|(i, n)| n.saturating_sub(i));
+        if self.loops.reductions && self.loops.factor.is_none() {
+            self.loops.split_visits += 1;
+            let start_time = self.loops.measure.then(std::time::Instant::now);
+            let mut applied = false;
+            if let Some(plan) = split::Sum::of(stmts, index) {
+                let growth = plan.expansion();
+                if trip.is_some_and(|n| n < 8) || self.loops.growth + growth > self.loops.available {
+                    self.loops.split_refused += 1;
+                } else {
+                    self.loops.split += 1;
+                    self.loops.split_growth += growth;
+                    self.loops.growth += growth;
+                    plan.emit(self, index, start, limit);
+                    applied = true;
+                }
+            }
+            if let Some(t) = start_time {
+                self.loops.split_ns += t.elapsed().as_nanos();
+            }
+            if applied {
+                // The original loop remains the fallback and scalar tail.
+                return Ok(false);
+            }
+        }
         let Some(shape) = choose(trip, census.cost, census.count as u32, self.loops.factor) else {
             self.loops.declined += 1;
             return Ok(false);

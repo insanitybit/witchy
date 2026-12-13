@@ -34,6 +34,57 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    reductions = Path(tmp) / "reductions.wy"
+    reductions.write_text("""import console
+
+fn weighted(lo: U64, hi: U64, rate: U64) -> U64:
+    let mut i = lo
+    let mut value: U64 = 61
+    while i < hi:
+        value = (value + i * rate) % 100003
+        i += 1
+    return value
+
+fn score(n: U64) -> U64:
+    let mut total: U64 = 9
+    for i in 0..n:
+        total = (i * 11 + total) % 97
+        total = (total + i) % 97
+    return total
+
+fn dependent(n: U64) -> U64:
+    let mut a: U64 = 1
+    for i in 0..n:
+        a = (a + i * a) % 97
+    return a
+
+fn main(console: Console<Write>):
+    console.print_int(weighted(3, 20, 19))
+    console.print_int(weighted(0, 8, 0))
+    console.print_int(weighted(3, 0, 18446744073709551615))
+    console.print_int(weighted(18446744073709551600, 18446744073709551615, 0))
+    console.print_int(score(35))
+    console.print_int(score(36))
+    console.print_int(dependent(19))
+""")
+    expected = [61 + sum(i * 19 for i in range(3, 20)), 61, 61, 61]
+    expected += [(9 + sum(range(n)) * 12) % 97 for n in (35, 36)]
+    value = 1
+    for i in range(19):
+        value = (value + i * value) % 97
+    reductions.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected + [value]))
+    log = Path(tmp) / "reductions.tsv"
+    split = body(reductions, "weighted", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(log))
+    with log.open() as stream:
+        selected = {r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
+                    if r["pass"] == "reductions" and r["status"] == "applied"}
+    assert {"weighted", "score"} <= selected and "dependent" not in selected
+    serial = body(reductions, "weighted", WITCHY_NATIVE_INLINING="off",
+                  WITCHY_NATIVE_OPT_DISABLE="reductions")
+    assert 0 < split.count("umul_overflow") < serial.count("umul_overflow")
+    assert any(b.count("umulhi") == 2 and "trapnz" not in b
+               for b in split.split("\nblock")), split
+
     versions = Path(tmp) / "versions.wy"
     versions.write_text("""import console
 
@@ -1161,7 +1212,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
