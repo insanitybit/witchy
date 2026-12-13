@@ -3057,6 +3057,28 @@ fn nonlinear(n: U64) -> U64:
         value = (value + square(i, n)) % 97
     return value
 
+fn coefficient(x: U64) -> U64:
+    return 17 * x
+
+fn routed(a: U64, b: U64) -> U64:
+    return coefficient(b)
+
+fn scale(x: U64) -> U64:
+    return reversed(x, 23)
+
+fn polynomial(n: U64) -> U64:
+    let mut total: U64 = 7
+    for i in 0..n:
+        total = (total + routed(n, i)) % 100003
+        total = (scale(i) + total) % 100003
+    return total
+
+fn feedback(n: U64) -> U64:
+    let mut total: U64 = 7
+    for i in 0..n:
+        total = (total + routed(i, total)) % 100003
+    return total
+
 fn squared(x: U64) -> U64:
     return x * x
 
@@ -3124,6 +3146,8 @@ fn main(console: Console<Write>):
     console.print_int(evaluated(19, 11))
     console.print_int(nested_check(19, 11))
     console.print_int(indirect(19, 11))
+    console.print_int(polynomial(89))
+    console.print_int(feedback(19))
     console.print_int(score(35))
     console.print_int(score(36))
     for n in 0..18:
@@ -3136,6 +3160,7 @@ fn main(console: Console<Write>):
     expected = [61 + sum(i * 19 for i in range(3, 20)), 61, 61, 61]
     expected += [expected[0], 61] + [sum(i * i for i in range(19)) % 97] * 3
     expected += [(2 + sum(i*i + 11*i for i in range(19))) % 97]
+    expected += [(7 + 40 * sum(range(89))) % 100003, 7 * pow(18, 19, 100003) % 100003]
     expected += [(9 + sum(range(n)) * 12) % 97 for n in (35, 36)]
     expected += [(29 + sum(i*i + 7*i for i in range(n))) % 100003 for n in range(18)]
     expected += [(100002 + sum(i*i for i in range(2**32 - 9, 2**32))) % 100003,
@@ -3149,8 +3174,8 @@ fn main(console: Console<Write>):
     with log.open() as stream:
         selected = {r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
                     if r["pass"] == "reductions" and r["status"] == "applied"}
-    assert {"weighted", "score", "wrapped", "squares", "mixed", "nonlinear", "indirect"} <= selected, selected
-    assert not {"dependent", "evaluated", "nested_check"} & selected
+    assert {"weighted", "score", "wrapped", "squares", "mixed", "nonlinear", "indirect", "polynomial"} <= selected, selected
+    assert not {"dependent", "evaluated", "nested_check", "feedback"} & selected
     wrapped = body(reductions, "wrapped", **isolated)
     assert any(b.count("umulhi") == 2 and "call " not in b and "trapnz" not in b
                for b in wrapped.split("\nblock")), wrapped

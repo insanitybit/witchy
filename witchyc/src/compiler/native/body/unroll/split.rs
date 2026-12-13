@@ -24,13 +24,19 @@ fn scale(e: &Expr, index: u32, acc: u32, functions: &[Function]) -> Option<Scale
     let (a, b) = match &e.kind {
         Logical::Binary(_, Binary::Mul, a, b) => (a.as_ref(), b.as_ref()),
         Logical::Call(c) if c.contract_site.is_none() => {
-            let [x, y] = functions.get(c.instance? as usize)?.arithmetic?.product?;
+            let product = functions.get(c.instance? as usize)?.arithmetic?.product?;
             // The fast loop bypasses the call, including evaluation of
             // unused actuals. Only plain scalar reads and literals are total.
             if !c.args.iter().all(|a| variable(a).is_some() || matches!(a.kind, Logical::U64(_))) {
                 return None;
             }
-            (c.args.get(x as usize)?, c.args.get(y as usize)?)
+            match product {
+                super::Product::Pair(x, y) => (c.args.get(x as usize)?, c.args.get(y as usize)?),
+                super::Product::Scaled(x, k) => {
+                    return (variable(c.args.get(x as usize)?) == Some(index))
+                        .then_some(Scale::Literal(k));
+                }
+            }
         }
         _ => return None,
     };

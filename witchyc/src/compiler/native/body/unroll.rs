@@ -210,9 +210,15 @@ pub(super) struct Reuse {
 #[derive(Clone, Copy)]
 pub(in crate::compiler::native) struct Arithmetic {
     nodes: u8,
-    product: Option<[u8; 2]>,
+    product: Option<Product>,
     divisions: u8,
     paths: [u8; 4],
+}
+
+#[derive(Clone, Copy)]
+enum Product {
+    Pair(u8, u8),
+    Scaled(u8, u64),
 }
 
 fn latency(op: Binary) -> u8 {
@@ -306,18 +312,29 @@ pub(in crate::compiler::native) fn cost(
     // escaping locals and cleanup throughout this chain. Map the actual
     // factors back to the original formals, including repeated operands.
     // Even unused arguments must be total at every forwarding boundary.
-    fn product(plan: &Plan, i: usize, depth: usize) -> Option<[u8; 2]> {
+    fn product(plan: &Plan, i: usize, depth: usize) -> Option<Product> {
         let f = &plan.instances.get(i)?.function;
         let [Stmt::Return(e, _, _), ..] = f.body.as_slice() else { return None };
         let formal = |arg: &Expr| {
             let id = variable(arg)?;
             (id < f.params.len() as u32).then_some(id as u8)
         };
+        // At least one factor must still name a formal. A constant-only
+        // product could itself trap when the original helper executes.
+        let bind = |x: &Expr, y: &Expr| match (&x.kind, &y.kind) {
+            (Logical::U64(k), _) => Some(Product::Scaled(formal(y)?, *k)),
+            (_, Logical::U64(k)) => Some(Product::Scaled(formal(x)?, *k)),
+            _ => Some(Product::Pair(formal(x)?, formal(y)?)),
+        };
         match &e.kind {
-            Logical::Binary(_, Binary::Mul, x, y) => Some([formal(x)?, formal(y)?]),
-            Logical::Call(c) if depth < 3 && c.args.iter().all(|arg| formal(arg).is_some()) => {
-                let [x, y] = product(plan, c.instance? as usize, depth + 1)?;
-                Some([formal(c.args.get(x as usize)?)?, formal(c.args.get(y as usize)?)?])
+            Logical::Binary(_, Binary::Mul, x, y) => bind(x, y),
+            Logical::Call(c) if depth < 3 && c.args.iter().all(|arg|
+                formal(arg).is_some() || matches!(arg.kind, Logical::U64(_))) => {
+                let arg = |id: u8| c.args.get(id as usize);
+                match product(plan, c.instance? as usize, depth + 1)? {
+                    Product::Pair(x, y) => bind(arg(x)?, arg(y)?),
+                    Product::Scaled(x, k) => Some(Product::Scaled(formal(arg(x)?)?, k)),
+                }
             }
             _ => None,
         }
