@@ -527,6 +527,27 @@ impl Pipeline {
         Ok(())
     }
 
+    // Inlining returns through block arguments. Linear block merging
+    // resolves those relays, exposing the defining division at its use.
+    pub(super) fn quotients(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let (visits, changed) = if self.quotient_budget != 0 {
+            super::scalar::remainders(f, &mut self.quotient_budget)
+        } else {
+            (0, 0)
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if !self.quotient { "disabled" }
+                else if changed != 0 { "applied" }
+                else if !(3..=2048).contains(&f.dfg.num_insts()) { "size" }
+                else if visits == 0 { "budget" }
+                else { "no-match" };
+            report.row(index, "post-simplify", "", format_args!("quotient\t{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn early_fields(
         &self,
         f: &cranelift_codegen::ir::Function,
@@ -935,21 +956,6 @@ impl Pipeline {
                     break;
                 }
             }
-        }
-        let start = self.report.as_ref().map(|_| Instant::now());
-        let (visits, changed) = if self.quotient_budget != 0 {
-            super::scalar::remainders(f, &mut self.quotient_budget)
-        } else {
-            (0, 0)
-        };
-        if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let status = if !self.quotient { "disabled" }
-                else if changed != 0 { "applied" }
-                else if !(3..=2048).contains(&f.dfg.num_insts()) { "size" }
-                else if visits == 0 { "budget" }
-                else { "no-match" };
-            report.row(index, "post-simplify", "", format_args!("quotient\t{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
-                start.elapsed().as_nanos())).map_err(error)?;
         }
         // Consume the simplified graph after all queries using the old flow.
         let start = self.report.as_ref().map(|_| Instant::now());

@@ -4940,6 +4940,49 @@ fn main(console: Console<Write>):
             assert shared.count("udiv") == 1 and "urem" not in shared and "isub" in shared, shared
         else:
             assert shared == separate
+    # An inlined remainder supplies a strict bound only for its
+    # own divisor. Independent pairs can overlap in either order.
+    nested = Path(tmp) / "residues.wy"
+    nested.write_text("""import console
+
+fn residue(x: U64, d: U64) -> U64:
+    return x % d
+
+fn normalize(x: U64, d: U64) -> U64:
+    let r = residue(x, d)
+    return r / d + r % d
+
+fn interleave(x: U64, d: U64, y: U64) -> U64:
+    let low = x % d
+    let high = y / d
+    return low + high + x / d + y % d
+
+fn mixed(x: U64, d: U64, e: U64) -> U64:
+    let r = x % d
+    return r / e + r % e
+
+fn main(console: Console<Write>):
+    for i in 1..33:
+        console.print_int(normalize(91, i))
+        console.print_int(interleave(i, 7 + i % 3, 65 - i))
+        console.print_int(mixed(91, i, 3 + i % 2))
+""")
+    expected = []
+    for i in range(1, 33):
+        d = 7 + i % 3
+        expected.extend([91 % i, sum(divmod(i, d)) + sum(divmod(65 - i, d)),
+                         sum(divmod(91 % i, 3 + i % 2))])
+    nested.with_suffix(".expected").write_bytes("".join(f"{n}\n" for n in expected).encode())
+    if platform.machine() in ("aarch64", "arm64", "x86_64", "AMD64"):
+        code = body(nested, "normalize")
+        assert code.count("urem") == 1 and "udiv" not in code, code
+        assert "udiv" in body(nested, "normalize", WITCHY_NATIVE_OPT_DISABLE="linear")
+        assert "udiv" in body(nested, "mixed")
+        pairs = body(nested, "interleave")
+        assert pairs.count("udiv") == 2 and "urem" not in pairs, pairs
+        separate = body(nested, "interleave", WITCHY_NATIVE_OPT_DISABLE="quotient")
+        assert separate.count("udiv") == separate.count("urem") == 2, separate
+
     # The checked product carries exactness through the local binding.
     # The wrapping product has the same CLIF opcode but no such proof.
     divisor.write_text("""import console

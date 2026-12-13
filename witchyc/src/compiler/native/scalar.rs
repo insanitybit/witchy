@@ -1194,10 +1194,14 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize) -> (usize, usize)
     }
     *budget -= size;
     let mut changed = 0;
+    // A paired remainder becomes a subtraction. Retain its exact
+    // bound for later users even when the opcode no longer records it.
+    let mut residues = [None; 8];
     let mut block = f.layout.entry_block();
     while let Some(b) = block {
         block = f.layout.next_block(b);
-        let mut last = None;
+        // Never take a sibling quotient from a different block.
+        let mut recent = [None; 4];
         let mut cursor = f.layout.first_inst(b);
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
@@ -1212,12 +1216,35 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize) -> (usize, usize)
             if f.dfg.value_type(x) != ir::types::I64 {
                 continue;
             }
-            let Some((a, d, prev, first)) = last.replace((x, y, op, i)) else {
-                continue;
-            };
-            if (a, d) != (x, y) || prev == op {
+            // The SSA dividend must come from a completed remainder
+            // by this very divisor. Its first execution proves both
+            // nonzero and x < y, including after helper inlining.
+            let bounded = matches!(f.dfg.value_def(x), ir::ValueDef::Result(source, 0)
+                if matches!(f.dfg.insts[source],
+                    Data::Binary { opcode: Op::Urem, args: [_, divisor] }
+                        if f.dfg.resolve_aliases(divisor) == y))
+                || residues[..changed].contains(&Some((x, y)));
+            if bounded {
+                if op == Op::Udiv {
+                    f.dfg.insts[i] = Data::UnaryImm { opcode: Op::Iconst, imm: 0.into() };
+                } else {
+                    let result = f.dfg.first_result(i);
+                    f.dfg.clear_results(i);
+                    f.dfg.change_to_alias(result, x);
+                    f.layout.remove_inst(i);
+                }
+                changed += 1;
+                if changed == residues.len() { return (size, changed); }
                 continue;
             }
+            let pair = recent.iter_mut().find(|entry| {
+                matches!(entry, Some((a, d, prev, _)) if (*a, *d) == (x, y) && *prev != op)
+            }).and_then(Option::take);
+            let Some((_, _, prev, first)) = pair else {
+                recent.rotate_right(1);
+                recent[0] = Some((x, y, op, i));
+                continue;
+            };
             let (rem, q) = if prev == Op::Udiv {
                 (i, f.dfg.first_result(first))
             } else {
@@ -1231,9 +1258,9 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize) -> (usize, usize)
             };
             let product = FuncCursor::new(f).at_inst(rem).ins().imul(q, y);
             f.dfg.insts[rem] = Data::Binary { opcode: Op::Isub, args: [x, product] };
-            last = None;
+            residues[changed] = Some((f.dfg.first_result(rem), y));
             changed += 1;
-            if changed == 8 {
+            if changed == residues.len() {
                 return (size, changed);
             }
         }
@@ -1499,6 +1526,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn paired_residue_keeps_its_bound_across_blocks_only_for_the_original_divisor() {
+        let mut f = Function::new();
+        let entry = f.dfg.make_block();
+        let exit = f.dfg.make_block();
+        f.layout.append_block(entry);
+        f.layout.append_block(exit);
+        let [x, y, other] = [(); 3].map(|_| f.dfg.append_block_param(entry, I64));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let r = pos.ins().urem(x, y);
+        pos.ins().udiv(x, y);
+        pos.ins().jump(exit, &[]);
+        pos.goto_bottom(exit);
+        let zero = pos.ins().udiv(r, y);
+        let same = pos.ins().urem(r, y);
+        let unknown = pos.ins().udiv(r, other);
+        pos.ins().return_(&[]);
+        let size = f.dfg.num_insts();
+        assert_eq!(remainders(&mut f, &mut 128), (size, 3));
+        assert_eq!(f.dfg.resolve_aliases(same), r);
+        let opcode = |v| {
+            let ir::ValueDef::Result(i, _) = f.dfg.value_def(v) else { unreachable!() };
+            f.dfg.insts[i].opcode()
+        };
+        assert_eq!(opcode(r), Op::Isub);
+        assert_eq!(opcode(zero), Op::Iconst);
+        assert_eq!(opcode(unknown), Op::Udiv);
+        assert_eq!(f.dfg.insts[f.layout.first_inst(entry).unwrap()].opcode(), Op::Udiv);
     }
 
     #[test]
