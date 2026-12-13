@@ -17,6 +17,7 @@ pub(super) struct Counts {
     pub repeated_checks: usize,
     pub sparse: bool,
     pub skipped: usize,
+    pub joined: bool,
     pub bitfacts: bool,
     pub comparisons: usize,
     pub intervals: bool,
@@ -641,10 +642,31 @@ pub(super) fn run(
             }
             let Some(mut k) = key(f, i, checked) else { continue };
             if let Some(n) = fold(f, k, &known).or_else(|| {
-                // Prefer computation over call-heavy paths. Removing occasional
-                // cold checks there can disturb the layout of unrelated loops.
-                if !counts.bitfacts || !compute || !executable { return None; }
-                let n = bounded_compare(f, k, &mut fuel)?;
+                // In call-heavy bodies restrict the query to mask tests.
+                // Removing unrelated cold checks can disturb hot code layout.
+                if !counts.bitfacts || !(compute || counts.joined) || !executable { return None; }
+                let Key::Compare(cc, a, b) = k else { return None };
+                // Query the original definition only for a proven single
+                // incoming value. The actual SSA operands stay in place.
+                let source = |v| {
+                    if counts.joined && matches!(f.dfg.value_def(v), ir::ValueDef::Param(..)) {
+                        flow.invariant(v)
+                    } else {
+                        v
+                    }
+                };
+                let (a, b) = (source(a), source(b));
+                if !compute {
+                    // Admit a local mask test even when the surrounding
+                    // loop calls out. No value is moved across the call.
+                    use ir::condcodes::IntCC::{Equal, NotEqual};
+                    let masked = |v| matches!(f.dfg.value_def(v), ir::ValueDef::Result(i, 0)
+                        if matches!(f.dfg.insts[i].opcode(), Op::Band | Op::Bor));
+                    if !matches!(cc, Equal | NotEqual) || !(masked(a) || masked(b)) {
+                        return None;
+                    }
+                }
+                let n = bounded_compare(f, Key::Compare(cc, a, b), &mut fuel)?;
                 counts.comparisons += 1;
                 Some(n)
             }) {

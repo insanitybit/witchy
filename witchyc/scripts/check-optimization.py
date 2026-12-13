@@ -104,8 +104,11 @@ fn main(console: Console<Write>):
     masks = Path(tmp) / "masks.wy"
     masks.write_text("""import console
 
+fn tagged(x: U64) -> U64:
+    return (x & 245) | 8
+
 fn impossible(x: U64) -> U64:
-    let field = (x & 245) | 8
+    let field = tagged(x)
     if field == 10:
         return x % 997
     return field
@@ -127,6 +130,7 @@ fn main(console: Console<Write>):
         answers.extend((field, i if field == 12 else field))
     masks.with_suffix(".expected").write_text("".join(f"{n}\n" for n in answers))
     assert "brif" not in body(masks, "impossible")
+    assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="joined")
     assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="bitfacts")
     assert "brif" in body(masks, "possible")
 

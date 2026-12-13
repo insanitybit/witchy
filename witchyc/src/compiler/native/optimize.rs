@@ -40,6 +40,7 @@ pub(super) struct Pipeline {
     carried: bool,
     induction: Option<usize>,
     checked_values: bool,
+    joined: bool,
     bitfacts: bool,
     intervals: bool,
     unrestricted: bool,
@@ -145,6 +146,7 @@ impl Pipeline {
         let mut induction = literals;
         let mut placement = literals;
         let mut checked_values = literals;
+        let mut joined = literals;
         let mut bitfacts = literals;
         let mut intervals = literals;
         let mut unrestricted = false;
@@ -200,6 +202,7 @@ impl Pipeline {
                 "scan" => scan = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
+                "joined" => joined = false,
                 "bitfacts" => bitfacts = false,
                 "intervals" => intervals = false,
                 "interval-policy" => unrestricted = true,
@@ -222,6 +225,7 @@ impl Pipeline {
                     checked_values = false;
                     intervals = false;
                     bitfacts = false;
+                    joined = false;
                     effects = false;
                     interleaved = false;
                     unswitch = false;
@@ -284,6 +288,7 @@ impl Pipeline {
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
             checked_values,
+            joined,
             bitfacts,
             intervals,
             unrestricted,
@@ -615,6 +620,7 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = super::scalar::Counts {
             sparse: self.sparse,
+            joined: self.joined,
             bitfacts: self.bitfacts,
             intervals: self.intervals,
             unrestricted: self.unrestricted,
