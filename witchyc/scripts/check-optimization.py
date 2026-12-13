@@ -7498,12 +7498,24 @@ fn meets""").replace("    values[63] = 7", """    values[63] = 7
         separate.with_suffix(".expected").write_bytes(b"1\n31\n6\n31\n68\n")
         report = separate.with_suffix(".tsv")
         assert_scan(body(separate, "count", WITCHY_NATIVE_OPT_REPORT=str(report)), "count")
-        with report.open() as stream:
-            retries = {r["instance_key"].split("@")[0]: r["decisions"]
-                       for r in csv.DictReader(stream, delimiter="\t")
-                       if r["pass"] == "conditions" and r["stage"] == "post-inline"}
-        assert "typed-revisit=true" in retries["meets"], retries
-        assert "typed-revisit=false" in retries["unrelated"], retries
+        def predicate_rows(trace):
+            with trace.open() as stream:
+                return {r["instance_key"].split("@")[0]: r for r in csv.DictReader(stream, delimiter="\t")
+                        if r["pass"] == "conditions" and r["stage"] == "post-inline"}
+        retries = predicate_rows(report)
+        details = retries["meets"]["decisions"]
+        assert "typed-revisit=true" in details and "lowered=size" in details, retries
+        assert "lowered-visits=0,typed-visits=4" in details, retries
+        assert f"callee={retries['above']['instance']}:found" in details, retries
+        assert "typed-revisit=false" in retries["unrelated"]["decisions"], retries
+        # An unavailable second relation must remain visible even after a successful lookup.
+        separate.write_text(separate.read_text().replace("above(a, b) || a == b", "above(a, b) || unrelated(a, b)"))
+        separate.with_suffix(".expected").write_bytes(b"1\n0\n67\n0\n5\n")
+        missing = separate.with_suffix(".missing.tsv")
+        assert "load.i8x16" not in body(separate, "count", WITCHY_NATIVE_OPT_REPORT=str(missing))
+        retries = predicate_rows(missing)
+        assert retries["meets"]["status"] == "unsupported", retries
+        assert f"callee={retries['unrelated']['instance']}:missing" in retries["meets"]["decisions"], retries
         # A partial operation remains observable on the second arm.
         compound.write_text(joined.replace("|| a == b", "|| 10 / widen(a) == widen(b)"))
         traps = []

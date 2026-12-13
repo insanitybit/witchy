@@ -859,21 +859,35 @@ impl Pipeline {
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let cost = f.dfg.num_insts();
-        let (mut status, mut visits) = if cost > 16 {
-            ("size", 0)
+        let (mut status, lowered, lower_visits) = if cost > 16 {
+            ("size", "size", 0)
         } else if cost > self.condition_budget {
-            ("budget", 0)
+            ("budget", "budget", 0)
         } else {
             self.condition_budget -= cost;
-            functions[index].predicate = super::body::scan::condition::lowered(f);
-            (if functions[index].predicate.is_some() { "applied" } else { "unsupported" }, cost)
+            match super::body::scan::condition::lowered(f) {
+                Ok(cc) => {
+                    functions[index].predicate = Some(cc);
+                    ("applied", "applied", cost)
+                }
+                Err(reason) => ("unsupported", reason, cost),
+            }
         };
+        let mut visits = lower_visits;
+        let mut lookups = start.map(|_| String::new());
         let mut retried = false;
         if functions[index].predicate.is_none() && revisit {
             let before = self.condition_budget;
             retried = before != 0;
             status = if retried {
-                match super::body::scan::condition::revisit(source, functions, &mut self.condition_budget) {
+                let lookup = |id, found| {
+                    if let Some(trace) = &mut lookups {
+                        use std::fmt::Write;
+                        let outcome = if found { "found" } else { "missing" };
+                        write!(trace, ",callee={id}:{outcome}").unwrap();
+                    }
+                };
+                match super::body::scan::condition::revisit(source, functions, &mut self.condition_budget, lookup) {
                     Ok(Some(cc)) => {
                         functions[index].predicate = Some(cc);
                         "applied"
@@ -890,7 +904,10 @@ impl Pipeline {
             self.published_conditions.insert(functions[index].id);
         }
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let detail = format!("relation={:?},typed-revisit={retried},remaining={}", functions[index].predicate, self.condition_budget);
+            let detail = format!(
+                "relation={:?},typed-revisit={retried},remaining={},lowered={lowered},lowered-visits={lower_visits},typed-visits={}{}",
+                functions[index].predicate, self.condition_budget, visits - lower_visits, lookups.as_deref().unwrap_or_default()
+            );
             report.row(contracts::CONDITIONS, index, "post-inline", &detail, format_args!(
                 "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
             )).map_err(error)?;

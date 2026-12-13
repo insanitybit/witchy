@@ -65,10 +65,10 @@ pub(super) const CONDITIONS: Contract = Contract {
     name: "conditions",
     requires: "verified functions",
     reads: "predicates,callees,private inputs,unsigned extension summaries,final private CLIF",
-    writes: "predicate summaries",
+    writes: "predicate summaries,filter summaries",
     invalidates: "dependent predicate summaries",
-    charges: "summary visits,lowered instructions",
-    consumers: "scan,fold,unswitch,stream,mapcalls",
+    charges: "summary visits,lowered instructions,typed visits",
+    consumers: "conditions,scan,fold,unswitch,stream,mapcalls",
 };
 
 pub(super) const AGGREGATES: Contract = Contract {

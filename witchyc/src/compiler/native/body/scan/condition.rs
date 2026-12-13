@@ -281,13 +281,16 @@ pub(in crate::compiler::native) fn revisit(
     source: &crate::compiler::logical_body::Function,
     functions: &[super::super::super::Function],
     remaining: &mut usize,
+    mut lookup: impl FnMut(usize, bool),
 ) -> Result<Option<IntCC>, ()> {
     // Each step is charged before use. Publish only a completed
     // interpretation, even when the final visit consumes the last unit.
     SummaryFuel::bounded(remaining, 48, |work| {
         let mut used = false;
         let fact = interpret(source, &mut |id| {
-            let fact = summary(functions.get(id)?)?;
+            let fact = functions.get(id).and_then(summary);
+            lookup(id, fact.is_some());
+            let fact = fact?;
             used = true;
             Some(fact)
         }, work)?;
@@ -582,60 +585,60 @@ pub(in crate::compiler::native) fn extend(
 // Publish only an order relation, never a CLIF value from this context.
 pub(in crate::compiler::native) fn lowered(
     f: &cranelift_codegen::ir::Function,
-) -> Option<IntCC> {
+) -> Result<IntCC, &'static str> {
     use cranelift_codegen::ir::{InstructionData as Data, Opcode, types::I64};
     use cranelift_codegen::ir::condcodes::CondCode;
-    let block = f.layout.entry_block()?;
+    let block = f.layout.entry_block().ok_or("entry")?;
     if f.layout.next_block(block).is_some() {
-        return None;
+        return Err("blocks");
     }
     let d = &f.dfg;
-    let &[left, right] = d.block_params(block) else { return None };
+    let &[left, right] = d.block_params(block) else { return Err("arity") };
     if d.value_type(left) != I64 || d.value_type(right) != I64 {
-        return None;
+        return Err("input-width");
     }
     // A direct return from each arm can become select(test, 1, 0)
     // after linear merging. Constants can precede the comparison through
     // value numbering. Ignore only total integer constants in the stream.
     let mut insts = f.layout.block_insts(block).filter(|&i| d.insts[i].opcode() != Opcode::Iconst);
-    let cmp = insts.next()?;
-    let extend = insts.next()?;
-    let Data::IntCompare { mut cond, args: [a, b], .. } = d.insts[cmp] else { return None };
-    let Data::Unary { opcode: Opcode::Uextend, arg } = d.insts[extend] else { return None };
+    let cmp = insts.next().ok_or("comparison")?;
+    let extend = insts.next().ok_or("extension")?;
+    let Data::IntCompare { mut cond, args: [a, b], .. } = d.insts[cmp] else { return Err("comparison") };
+    let Data::Unary { opcode: Opcode::Uextend, arg } = d.insts[extend] else { return Err("extension") };
     if d.resolve_aliases(arg) != d.first_result(cmp) {
-        return None;
+        return Err("extension-input");
     }
     let mut value = d.first_result(extend);
-    let mut ret = insts.next()?;
+    let mut ret = insts.next().ok_or("return")?;
     if let Data::Ternary { opcode: Opcode::Select, args: [test, yes, no] } = d.insts[ret] {
         if d.resolve_aliases(test) != value {
-            return None;
+            return Err("select-test");
         }
         let literal = |v| {
             let i = d.value_def(d.resolve_aliases(v)).inst()?;
             let Data::UnaryImm { opcode: Opcode::Iconst, imm } = d.insts[i] else { return None };
             Some(imm.bits())
         };
-        match (literal(yes)?, literal(no)?) {
+        match (literal(yes).ok_or("select-arms")?, literal(no).ok_or("select-arms")?) {
             (1, 0) => {}
             (0, 1) => cond = cond.complement(),
-            _ => return None,
+            _ => return Err("select-arms"),
         }
         value = d.first_result(ret);
-        ret = insts.next()?;
+        ret = insts.next().ok_or("return")?;
     }
-    let &[result] = d.inst_args(ret) else { return None };
+    let &[result] = d.inst_args(ret) else { return Err("return-arity") };
     if insts.next().is_some() || d.insts[ret].opcode() != Opcode::Return
         || d.resolve_aliases(result) != value || d.value_type(result) != I64
     {
-        return None;
+        return Err("return");
     }
     let inputs = [d.resolve_aliases(a), d.resolve_aliases(b)];
     let order = if inputs == [left, right] { cond }
         else if inputs == [right, left] { cond.swap_args() }
-        else { return None };
-    mask(order)?;
-    Some(order)
+        else { return Err("operands") };
+    mask(order).ok_or("relation")?;
+    Ok(order)
 }
 
 pub(in crate::compiler::native) fn eligible(f: &crate::compiler::logical_body::Function) -> bool {
