@@ -813,6 +813,34 @@ fn fixed_{k}(seed: U64) -> U64:
     for name, shape in (("dynamic", "partial-2"), ("small", "full"), ("odd", "tail=1")):
         assert shape in returns[name] and "exits=2" in returns[name], returns
 
+    # A nested terminal branch can reach the next lane through continue.
+    # A separate break must still bypass the tail and the pending addition.
+    nested = source[:source.index("        if i == stop:")] + """        i += 1
+        if i == skip:
+            if i == stop:
+                return total + 100
+            else:
+                continue
+        if i == stop:
+            break
+        total += i % 17
+    return total
+
+fn main(console: Console<Write>):
+    for n in 0..12:
+        for stop in 0..13:
+            for skip in 0..13:
+                console.print_int(dynamic(0, n, stop, skip))
+"""
+    exits.write_text(nested)
+    scores = [sum(i % 17 for i in range(1, n + 1) if (not stop or i < stop) and i != skip)
+              + 100 * (0 < stop <= n and stop == skip)
+              for n in range(12) for stop in range(13) for skip in range(13)]
+    exits.with_suffix(".expected").write_text("".join(f"{v}\n" for v in scores))
+    log = Path(tmp) / "nested-exits.tsv"
+    body(exits, "dynamic", **isolated, WITCHY_NATIVE_OPT_REPORT=str(log))
+    assert "partial-2" in log.read_text() and "exits=3" in log.read_text()
+
     # The skipped update would divide by zero in the first copy.
     guarded = "import console\n\n" + template.replace("NAME", "dynamic").replace(
         "START", "start").replace("END", "end").replace("i % 17", "12 / (i - 2)")

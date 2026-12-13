@@ -400,6 +400,12 @@ struct Census<'a> {
     invariant: Option<Operation>,
 }
 
+#[derive(Default)]
+struct ExitPaths {
+    suffix: bool,
+    next: bool,
+}
+
 impl Census<'_> {
     fn add(&mut self, id: u32) -> bool {
         if self.ids[..self.count].contains(&id) {
@@ -505,6 +511,39 @@ impl Census<'_> {
         self.cost <= 40
     }
 
+    // A decision tree can reach the suffix, the next copy, or neither.
+    // Check both arms under the same step state. No arm can mutate a local.
+    // Each nested test consumes at least four units of the 40-unit budget.
+    fn exit_paths(&mut self, locals: &[Local], stmt: &Stmt, stepped: bool) -> Option<ExitPaths> {
+        match stmt {
+            Stmt::If(test, yes, no) => {
+                self.cost += 3;
+                self.exit_expression(locals, test).then_some(())?;
+                let mut paths = ExitPaths::default();
+                for arm in [yes, no] {
+                    match arm.as_slice() {
+                        [] => paths.suffix = true,
+                        [child] => {
+                            let branch = self.exit_paths(locals, child, stepped)?;
+                            paths.suffix |= branch.suffix;
+                            paths.next |= branch.next;
+                        }
+                        _ => return None,
+                    }
+                }
+                return Some(paths);
+            }
+            Stmt::Break => {}
+            Stmt::Continue if stepped => {}
+            Stmt::Return(value, drops, _) if drops.is_empty() => {
+                self.exit_expression(locals, value).then_some(())?;
+            }
+            _ => return None,
+        }
+        self.exits += 1;
+        Some(ExitPaths { suffix: false, next: matches!(stmt, Stmt::Continue) })
+    }
+
     fn legal(&mut self, locals: &[Local], stmts: &[Stmt], index: u32, end: Option<u32>, canonical: bool) -> bool {
         let mut stepped = false;
         let mut early_step = false;
@@ -519,30 +558,15 @@ impl Census<'_> {
             // A break bypasses every remaining copy and the scalar tail.
             // Continue must have executed the unique counter step already.
             // Otherwise it could repeat the same iteration indefinitely.
-            if canonical && let Stmt::If(test, yes, no) = s {
-                let exit = match (yes.as_slice(), no.as_slice()) {
-                    ([exit], []) | ([], [exit]) => exit,
-                    _ => return false,
-                };
+            if canonical && matches!(s, Stmt::If(..)) {
                 self.uses = 0;
-                self.cost += 3;
-                if !self.exit_expression(locals, test) {
+                let before = self.exits;
+                let Some(paths) = self.exit_paths(locals, s, stepped) else { return false };
+                // A terminal tree must still have a reachable next copy.
+                if before == self.exits || (!paths.suffix && !paths.next) {
                     return false;
                 }
-                match exit {
-                    Stmt::Break => {}
-                    Stmt::Continue if stepped => {}
-                    // Price the returned value and its inputs, but leave its
-                    // evaluation on the taken edge in every copy and tail.
-                    Stmt::Return(value, drops, _) if drops.is_empty() => {
-                        if !self.exit_expression(locals, value) {
-                            return false;
-                        }
-                    }
-                    _ => return false,
-                }
                 accesses[slot] = (self.uses, 0);
-                self.exits += 1;
                 continue;
             }
             let (id, op, e) = match s {
