@@ -377,12 +377,12 @@ fn utf8_room(bytes: &mut Vec<U8>, allocator: &Allocator, more: U64) -> Result<()
     let capacity: U64 = (*bytes).capacity
     if more <= capacity - (*bytes).length:
         return Ok(())
-    if capacity > 9223372036854775805:
+    let length: U64 = (*bytes).length
+    if more > 18446744073709551615 - length:
         return Err(1)
-    let doubled = capacity + capacity
-    if more > 18446744073709551615 - doubled - 4:
-        return Err(1)
-    let requested = doubled + more + 4
+    let mut requested = length + more
+    if capacity <= 9223372036854775805 && requested < capacity + capacity + 4:
+        requested = capacity + capacity + 4
     return bytes.reserve_mut(allocator, requested)
 
 impl String:

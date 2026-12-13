@@ -51,28 +51,42 @@ const INIT: u8 = 0;
 const TAKE: u8 = 1;
 const READ: u8 = 2;
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// The bytes of live allocations, and whether `main` was given an allocator.
 /// Atomic: any of the program's threads may allocate.
 static BYTES: AtomicUsize = AtomicUsize::new(0);
-static GRANTED: AtomicBool = AtomicBool::new(false);
+// Set once before guest threads start. Fold the optional diagnostics into
+// the existing capability check so normal allocations never update a counter.
+const GRANT: u8 = 1;
+const COUNT: u8 = 2;
+const LIVE: u8 = 4;
+static MODE: AtomicU8 = AtomicU8::new(0);
 
 /// How many times the program asked for an allocation (granted or not). A run with
 /// `WITCHY_COUNT_ALLOCATIONS` set in its environment says the number on standard output when
 /// the program returns: the measure behind "a parse allocates a fixed number of times".
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn report_allocations() {
+fn diagnostics() -> u8 {
     unsafe extern "C" {
         fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
     }
-    if !unsafe { getenv(c"WITCHY_COUNT_ALLOCATIONS".as_ptr()) }.is_null() {
+    let count = !unsafe { getenv(c"WITCHY_COUNT_ALLOCATIONS".as_ptr()) }.is_null();
+    let live = !unsafe { getenv(c"WITCHY_REPORT_LIVE".as_ptr()) }.is_null();
+    (if count { COUNT } else { 0 }) | (if live { LIVE } else { 0 })
+}
+
+pub(super) fn report_allocations() {
+    // A program without an allocator can still request a zero report.
+    let mode = MODE.load(Relaxed);
+    let flags = if mode == 0 { diagnostics() } else { mode };
+    if flags & COUNT != 0 {
         say(*b"allocations: 00000000000000000000\n", ALLOCATIONS.load(Relaxed));
     }
     // `WITCHY_REPORT_LIVE`: the bytes of every allocation not released when the program
     // returns. A program that released each owner once says 0 (scripts/native-vec-fuzz.py).
-    if !unsafe { getenv(c"WITCHY_REPORT_LIVE".as_ptr()) }.is_null() {
+    if flags & LIVE != 0 {
         say(*b"live bytes:  00000000000000000000\n", BYTES.load(Relaxed) as u64);
     }
 }
@@ -110,14 +124,14 @@ fn trap() -> ! {
 
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn witchy_allow_allocator() {
-    GRANTED.store(true, Relaxed);
+    MODE.store(GRANT | diagnostics(), Relaxed);
 }
 
 /// Issue a checked position identity. Zero is reserved for exhaustion.
 #[unsafe(no_mangle)]
 extern "C" fn witchy_fresh_position(grant: u64) -> u64 {
     static LAST_POSITION: AtomicU64 = AtomicU64::new(0);
-    if grant != 2 || !GRANTED.load(Relaxed) {
+    if grant != 2 || MODE.load(Relaxed) & GRANT == 0 {
         trap();
     }
     LAST_POSITION.try_update(Relaxed, Relaxed, |last| last.checked_add(1))
@@ -133,15 +147,23 @@ extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *
 }
 
 fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
-    if !GRANTED.load(Relaxed) || grant != 2 || !align.is_power_of_two() || align > 8 {
+    let mode = MODE.load(Relaxed);
+    if mode & GRANT == 0 || grant != 2 || !align.is_power_of_two() || align > 8 {
         trap();
     }
     if bytes == 0 {
         return ptr::without_provenance_mut(align);
     }
-    ALLOCATIONS.fetch_add(1, Relaxed);
+    if mode & COUNT != 0 {
+        ALLOCATIONS.fetch_add(1, Relaxed);
+    }
+    // A single allocation must support pointer offsets throughout its
+    // extent. Reject impossible layouts before calling the system allocator.
+    if bytes > isize::MAX as usize {
+        return ptr::null_mut();
+    }
     let data = unsafe { malloc(bytes) }.cast::<u8>();
-    if !data.is_null() {
+    if mode & LIVE != 0 && !data.is_null() {
         BYTES.fetch_add(bytes, Relaxed);
     }
     data
@@ -158,7 +180,9 @@ extern "C" fn witchy_allocate_array(grant: u64, count: usize, stride: usize, ali
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_release_bytes(data: *mut u8, bytes: usize) {
     if bytes != 0 {
-        BYTES.fetch_sub(bytes, Relaxed);
+        if MODE.load(Relaxed) & LIVE != 0 {
+            BYTES.fetch_sub(bytes, Relaxed);
+        }
         unsafe { free(data.cast()) };
     }
 }

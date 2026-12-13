@@ -27,7 +27,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Vec<T>.push_spare_mut` | `(vector: &mut Vec<T>, item: T) -> Result<(), T>` | Append into room already there. |
 | `Vec<T>.take_last_mut` | `(vector: &mut Vec<T>) -> Result<T, U64>` | Move the last element out. |
 | `Vec<T>.replace_mut` | `(vector: &mut Vec<T>, index: U64, item: T) -> Result<T, T>` | Put `item` where the element at `index` was and hand that element back. |
-| `Vec<T>.truncate` | `(input: Vec<T>, length: U64) -> Vec<T>` | Drop trailing items until at most `length` remain. |
+| `Vec<T>.truncate` | `(input: Vec<T>, length: U64) -> Vec<T>` | Discard the Copy suffix in a single range operation. |
 | `Vec<T>.filled` | `(allocator: &Allocator, count: U64, item: T) -> Result<Vec<T>, U64>` | A vector of `count` copies of `item`. |
 | `Vec<T>.index` | `(vector: &Vec<T>, index: U64) -> T` | `items[index]`: the element at `index`. |
 | `Vec<T>.index_set` | `(vector: &mut Vec<T>, index: U64, item: T) -> ()` | `items[index] = item`. |
@@ -44,6 +44,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Vec<T>.cell` | `(vector: &Vec<T>, index: U64) -> &T` | `&v[i]`: a reference to the element at `index`; past the end the run stops, as `v[i]`. |
 | `Vec<T>.cell_mut` | `(vector: &mut Vec<T>, index: U64) -> &mut T` | `&mut v[i]`: the same, to change the element where it is. |
 | `Vec<T>.as_slice` | `(value: &Vec<T>) -> &[T]` | The elements as a slice (docs/design-slices.md): every cell below the length holds a value, which the type's invariant says and the proof uses. |
+| `Vec<T>.deref` | `(value: &Vec<T>) -> &[T]` | The heap contents `StableDeref` lends (docs/library-stable-deref.md): the elements, whose storage stays where it is when the Vec is moved. |
 | `Vec<T>.elements` | `(value: &Vec<T>) -> &[T]` | The elements in order, as one slice: what `for item in &v` walks (iteration.rs: a type with `elements` is walked over it, the length read once and no test per element). |
 | `Vec<T>.elements_mut` | `(value: &mut Vec<T>) -> &mut [T]` | The elements in order, as one unique slice: what `for item in &mut v` walks. |
 | `Vec<T>.as_mut_slice` | `(value: &mut Vec<T>) -> &mut [T]` | The elements as a `&mut [T]`: they may be written, and the vector stays lent uniquely while the slice is used. |
@@ -52,7 +53,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Vec<T>.reverse` | `(vector: &mut Vec<T>) -> ()` | The elements in the opposite order. |
 | `Vec<T>.extend_copy_mut` | `(vector: &mut Vec<T>, allocator: &Allocator, other: &Vec<T>) -> Result<(), U64>` | Append a copy of each of `other`'s elements, in order. |
 | `Vec<T>.push_all_copy_mut` | `(vector: &mut Vec<T>, source: &Vec<T>) -> Result<(), U64>` | Append every element of `source` into room already there, in one copy. |
-| `Vec<T>.clear_mut` | `(vector: &mut Vec<T>) -> ()` | Remove every element, keeping the room. |
+| `Vec<T>.clear_mut` | `(vector: &mut Vec<T>) -> ()` | Remove every Copy element in one range step, keeping the room. |
 | `Vec<U8>.filled_ascii` | `(allocator: &Allocator, count: U64, byte: U8) -> Result<Vec<U8>, U64>` | Build a UTF-8 prefix with one range fill, rejecting non-ASCII input. |
 | `Vec<U8>.utf8_boundary` | `(value: &Vec<U8>, index: U64) -> Bool` | Check whether an initialized byte can begin a UTF-8 scalar. |
 | `Vec<U8>.truncate_utf8_mut` | `(vector: &mut Vec<U8>, length: U64) -> ()` | Keep a shorter prefix in place, provided it ends at a scalar boundary. |
@@ -72,7 +73,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Buckets<T>.try_init` | `(buckets: &mut Buckets<T>, index: U64, item: T) -> Result<(), T>` |  |
 | `Buckets<T>.take` | `(buckets: &mut Buckets<T>, index: U64) -> Result<T, U64>` |  |
 | `Buckets<T>.try_release` | `(input: Buckets<T>) -> Result<(), Buckets<T>>` |  |
-| `HashMapEntries<K, V>.next` | `(self: &mut HashMapEntries<K, V>) -> Option<&Entry<K, V>>` | The next entry at or after the cell, which moves past it. |
+| `HashMapEntries<'a, K, V>.next` | `(self: &mut HashMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>` | The next entry at or after the cell, which moves past it. |
 | `HashMap<K, V>.new` | `(allocator: &Allocator, capacity: U64) -> Result<HashMap<K, V>, U64>` | An empty map of `capacity` cells. |
 | `HashMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64) -> Result<HashMap<K, V>, U64>` | A map that holds `entries` entries without growing: the cells `put`'s three-quarters rule asks for, `ceil(4 * entries / 3)`, rounded up to odd (`new` takes cells, not entries). |
 | `HashMap<K, V>.len` | `(map: &HashMap<K, V>) -> U64` | How many entries it holds. |
@@ -80,8 +81,8 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `HashMap<K, V>.find` | `(map: &HashMap<K, V>, key: &K) -> Result<U64, U64>` | Ok: the cell that holds this key. |
 | `HashMap<K, V>.find_by` | `<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<U64, U64>` | `find` for a key of any type that compares with keys and hashes as they do (`Equivalent<K>`): a Text literal finds a String key without making a String. |
 | `HashMap<K, V>.contains` | `<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Bool` | Whether a value is stored under this key. |
-| `HashMap<K, V>.get` | `<Q: Any + Hash + Equivalent<K>>(map: &HashMap<K, V>, key: &Q) -> Result<&V, U64>` | A reference to the value stored under this key. |
-| `HashMap<K, V>.get_mut` | `<Q: Any + Hash + Equivalent<K>>(map: &mut HashMap<K, V>, key: &Q) -> Result<&mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
+| `HashMap<K, V>.get` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m HashMap<K, V>, key: &Q) -> Result<&'m V, U64>` | A reference to the value stored under this key. |
+| `HashMap<K, V>.get_mut` | `<'m, Q: Any + Hash + Equivalent<K>>(map: &'m mut HashMap<K, V>, key: &Q) -> Result<&'m mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
 | `HashMap<K, V>.entry` | `(map: &HashMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>` | The entry in one cell, for walking the map in time proportional to its capacity: `for slot in 0..map.capacity():` and skip the cells that answer Err (empty). |
 | `HashMap<K, V>.entries` | `(map: &HashMap<K, V>) -> HashMapEntries<K, V>` | Each entry in turn: `for entry in map.entries():`. |
 | `HashMap<K, V>.insert` | `(map: &mut HashMap<K, V>, key: K, value: V) -> Result<(), Entry<K, V>>` | Store a new key. |
@@ -93,13 +94,13 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `HashMap<K, V>.put` | `(map: &mut HashMap<K, V>, allocator: &Allocator, key: K, value: V) -> Result<(), Entry<K, V>>` | Store a new key, moving to a table twice the size when this one is three quarters full. |
 | `HashMap<K, V>.try_release` | `(input: HashMap<K, V>) -> Result<(), HashMap<K, V>>` | Release a map that holds no entries. |
 | `HashMap<K, V>.release` | `(input: HashMap<K, V>) -> ()` | Release a map that holds no entries; one that still holds some stops the run (a trap). |
-| `HashMap<K, V>.get_or_insert` | `<Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&mut V, Missed<K, V>>` | The value stored under `query`, to change in place, or `value` stored under the key `query` makes, after one search either way (`counts.get_or_insert(&allocator, &word, 0)` then `*found += 1`; a get_mut then a put searched twice for each new key). |
+| `HashMap<K, V>.get_or_insert` | `<'m, Q: Any + Hash + Equivalent<K> + KeyFor<K>>(map: &'m mut HashMap<K, V>, allocator: &Allocator, query: &Q, value: V) -> Result<&'m mut V, Missed<K, V>>` | The value stored under `query`, to change in place, or `value` stored under the key `query` makes, after one search either way (`counts.get_or_insert(&allocator, &word, 0)` then `*found += 1`; a get_mut then a put searched twice for each new key). |
 
 ## `import keymap` (library/wasm-keymap.wy)
 
 | Function | Signature | What it does |
 | --- | --- | --- |
-| `KeyMapEntries<K, V>.next` | `(self: &mut KeyMapEntries<K, V>) -> Option<&Entry<K, V>>` | The next entry at or after the cell, which moves past it. |
+| `KeyMapEntries<'a, K, V>.next` | `(self: &mut KeyMapEntries<'a, K, V>) -> Option<&'a Entry<K, V>>` | The next entry at or after the cell, which moves past it. |
 | `KeyMap<K, V>.new` | `(allocator: &Allocator, capacity: U64, policy: Policy) -> Result<KeyMap<K, V>, U64>` | An empty map of `capacity` cells. |
 | `KeyMap<K, V>.for_entries` | `(allocator: &Allocator, entries: U64, policy: Policy) -> Result<KeyMap<K, V>, U64>` | A map that holds `entries` entries without growing: the cells `put`'s three-quarters rule asks for, `ceil(4 * entries / 3)` (`new` takes cells, not entries). |
 | `KeyMap<K, V>.len` | `(map: &KeyMap<K, V>) -> U64` | How many entries it holds. |
@@ -107,8 +108,8 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `KeyMap<K, V>.find` | `(map: &KeyMap<K, V>, key: &K) -> Result<U64, U64>` | Ok: the cell that holds this key. |
 | `KeyMap<K, V>.find_by` | `<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<U64, U64>` | `find` for a key of any type that compares with keys and hashes as they do (`Equivalent<K>`): a Text literal finds a String key without making a String. |
 | `KeyMap<K, V>.contains` | `<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Bool` | Whether a value is stored under this key. |
-| `KeyMap<K, V>.get` | `<Q: Any + HashKey + Equivalent<K>>(map: &KeyMap<K, V>, key: &Q) -> Result<&V, U64>` | A reference to the value stored under this key. |
-| `KeyMap<K, V>.get_mut` | `<Q: Any + HashKey + Equivalent<K>>(map: &mut KeyMap<K, V>, key: &Q) -> Result<&mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
+| `KeyMap<K, V>.get` | `<'m, Q: Any + HashKey + Equivalent<K>>(map: &'m KeyMap<K, V>, key: &Q) -> Result<&'m V, U64>` | A reference to the value stored under this key. |
+| `KeyMap<K, V>.get_mut` | `<'m, Q: Any + HashKey + Equivalent<K>>(map: &'m mut KeyMap<K, V>, key: &Q) -> Result<&'m mut V, U64>` | A reference to the value stored under this key, for changing it where it is. |
 | `KeyMap<K, V>.entry` | `(map: &KeyMap<K, V>, slot: U64) -> Result<&Entry<K, V>, U64>` | The entry in one cell, for walking the map in time proportional to its capacity: `for slot in 0..map.capacity():` and skip the cells that answer Err (empty). |
 | `KeyMap<K, V>.entries` | `(map: &KeyMap<K, V>) -> KeyMapEntries<K, V>` | Each entry in turn: `for entry in map.entries():`. |
 | `KeyMap<K, V>.insert` | `(map: &mut KeyMap<K, V>, key: K, value: V) -> Result<(), Entry<K, V>>` | Store a new key. |
@@ -175,4 +176,5 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `map` | `<R: Any, I: Any + Iterator, F: Any + fn(I.Item) -> R nosuspend>(source: I, f: F) -> Iter<R>` | `f(item)` for each item. |
 | `filter` | `<T, I: Any + Iterator<Item = T>, F: Any + fn(T) -> Bool nosuspend>(source: I, keep: F) -> Iter<T>` | The items `keep` says yes to. |
 | `filter_owned` | `<T: Any + Discard, I: Any + Iterator<Item = T>, F: Any + fn(&T) -> Bool nosuspend>(source: I, keep: F) -> Iter<T>` | The owners `keep` says yes to. |
+| `flatten` | `<'a, T: Any, C: Any + Walk<Item = T>, I: Any + Iterator<Item = &'a C>>(rows: I) -> Iter<&'a T>` | Each item of each container the source gives, in order (a `Vec`, a `Deque`, anything that implements `Walk`): a reference into the container, which the source lends for as long as the generator is in use. |
 

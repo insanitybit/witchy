@@ -37,6 +37,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `String.push_utf8_slice` | `(self: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>` | Validate borrowed bytes before appending them directly. |
 | `String.as_bytes` | `(text: &String) -> &[U8]` | The UTF-8 bytes as a slice (docs/design-slices.md): no copy; the String stays lent while the slice is in use. |
 | `String.as_str` | `(text: &String) -> &str` | Borrow the proved initialized UTF-8 prefix without scanning or copying. |
+| `String.deref` | `(text: &String) -> &str` | The heap contents `StableDeref` lends (docs/library-stable-deref.md): the text, whose bytes stay where they are when the String is moved. |
 | `str.chars` | `(self: &str) -> Iter<U64>` | Each Unicode scalar value, in order: `for c in "héllo".chars()`. |
 
 ## `import text` (library/wasm-text.wy)
@@ -60,7 +61,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `String.to_ascii_lower` | `(self: &String, allocator: &Allocator) -> Result<String, U64>` | A copy with the ASCII letters lower case; every other scalar as it is. |
 | `String.to_ascii_upper` | `(self: &String, allocator: &Allocator) -> Result<String, U64>` | A copy with the ASCII letters upper case; every other scalar as it is. |
 | `String.scalar_count` | `(self: &String) -> U64` | How many scalars (characters) the text holds: the bytes that are not a continuation (10xxxxxx). |
-| `String.push_repeated` | `(self: &mut String, allocator: &Allocator, scalar: U64, count: U64) -> Result<(), U64>` | Append `scalar` `count` times; ASCII eight to a word. |
+| `String.push_repeated` | `(self: &mut String, allocator: &Allocator, scalar: U64, count: U64) -> Result<(), U64>` | Append a scalar repeatedly, using a reusable block for long ASCII runs. |
 | `String.pad_to` | `(self: &mut String, allocator: &Allocator, width: U64, scalar: U64) -> Result<(), U64>` | Append `scalar` until the text is `width` scalars long (nothing when it is already): `line.pad_to(&allocator, 12, ' ')` fills to column 12. |
 | `join_texts` | `(items: &Vec<String>, allocator: &Allocator, separator: &str) -> Result<String, U64>` | The texts in order with `separator` between each two, as one new String: ["a", "b", "c"] with ", " is "a, b, c"; none is "". |
 
@@ -96,12 +97,12 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `write_span` | `(console: &Console<Write>, span: Span) -> ()` | The bytes of a Span, as they are. |
 | `find_by_span` | `<V: Any>(map: &HashMap<String, V>, key: Span) -> Result<U64, U64>` | A map keyed by String looked up with a part of a text, without copying it into a String: `get_by_span(&counts, word)`. |
 | `contains_span` | `<V: Any>(map: &HashMap<String, V>, key: Span) -> Bool` | Whether a map keyed by String has a key with these bytes, without copying them into a String. |
-| `get_by_span` | `<V: Any>(map: &HashMap<String, V>, key: Span) -> Result<&V, U64>` | The value of the key with these bytes. |
-| `get_mut_by_span` | `<V: Any>(map: &mut HashMap<String, V>, key: Span) -> Result<&mut V, U64>` | The value of the key with these bytes, to change in place. |
-| `Words.next` | `(self: &mut Words) -> Option<Span>` | The next word, and past it. |
-| `Lines.next` | `(self: &mut Lines) -> Option<Span>` | The next line, without its `\n` (or `\r\n`), and past the newline. |
+| `get_by_span` | `<'m, V: Any>(map: &'m HashMap<String, V>, key: Span) -> Result<&'m V, U64>` | The value of the key with these bytes. |
+| `get_mut_by_span` | `<'m, V: Any>(map: &'m mut HashMap<String, V>, key: Span) -> Result<&'m mut V, U64>` | The value of the key with these bytes, to change in place. |
+| `Words<'t>.next` | `(self: &mut Words<'t>) -> Option<Span<'t>>` | The next word, and past it. |
+| `Lines<'t>.next` | `(self: &mut Lines<'t>) -> Option<Span<'t>>` | The next line, without its `\n` (or `\r\n`), and past the newline. |
 | `Span.parse_i64` | `(self: Span) -> Result<I64, U64>` | As `String.parse_i64` (library/wasm-int.wy), over a view. |
-| `Span.at` | `(self: &Span, index: U64) -> Result<&U8, U64>` | The byte at `index`. |
+| `Span<'a>.at` | `(self: &Span<'a>, index: U64) -> Result<&'a U8, U64>` | The byte at `index`. |
 
 ## `import console` (library/wasm-console.wy)
 
@@ -110,6 +111,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `WordWriter.new` | `() -> WordWriter` | A writer holding no bytes yet. |
 | `WordWriter.put` | `(self: &mut WordWriter, console: &Console<Write>, byte: U8) -> ()` | Add a byte; eight make one write. |
 | `WordWriter.flush` | `(self: &mut WordWriter, console: &Console<Write>) -> ()` | Write what is held and start again. |
+| `Console<Write>.share` | `(console: &Console<Write>) -> Console<Write>` | Another handle to the run's one standard output, for what must own one (a thread's or a task's input): it writes nothing a lent `&Console<Write>` could not. |
 | `Console<Write>.write` | `(console: &Console<Write>, text: &str) -> ()` | Write borrowed UTF-8 without allocating. |
 | `Console<Write>.write_bytes` | `(console: &Console<Write>, bytes: &[U8]) -> ()` | Write the whole borrowed byte slice in order. |
 | `Console<Write>.line` | `(console: &Console<Write>, text: &str) -> ()` | Write a text and a newline. |

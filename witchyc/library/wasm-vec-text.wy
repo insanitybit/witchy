@@ -78,12 +78,12 @@ impl Vec<U8>:
             Err(code):
                 let capacity: U64 = (*vector).capacity
                 let count = source.len()
-                if capacity > 9223372036854775807:
+                let length: U64 = (*vector).length
+                if count > 18446744073709551615 - length:
                     return Err(1)
-                let doubled = capacity + capacity
-                if count > 18446744073709551615 - doubled:
-                    return Err(1)
-                let requested = doubled + count
+                let mut requested = length + count
+                if capacity <= 9223372036854775807 && requested < capacity + capacity:
+                    requested = capacity + capacity
                 match vector.reserve_utf8_mut(allocator, requested):
                     Ok:
                         return vector.append_spare_utf8(source)

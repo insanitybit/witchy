@@ -119,6 +119,23 @@ fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     words.close()
     value.close()
     number.close()
+    using mut mixed: String = String.from_str(allocator, "Az@[]éΣ🙂")?:
+        using lower: String = mixed.to_ascii_lower(allocator)?:
+            console.line(lower.as_str())
+        using upper: String = mixed.to_ascii_upper(allocator)?:
+            console.line(upper.as_str())
+        mixed.reserve(allocator, 5000)?
+        let sizes: [U64; 7] = [0, 63, 64, 255, 256, 257, 4097]
+        for i in 0..7:
+            mixed.clear()
+            mixed.push_repeated(allocator, 120, sizes[i])?
+            if mixed.byte_len() != sizes[i]:
+                return Err(3)
+            let bytes = mixed.as_bytes()
+            for j in 0..bytes.len():
+                if bytes[j] != 120:
+                    return Err(4)
+        console.print_int(mixed.byte_len())
     return Ok(())
 
 fn main(console: Console<Write>, allocator: Allocator):

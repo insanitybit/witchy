@@ -129,16 +129,46 @@ fn actual_constructor_roundtrip_request_preserves_the_checker_budget() {
 fn body<'a>(goals:&'a [Goal],name:&str)->&'a Goal{goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body")).expect("body goal")}
 #[test]
 fn owning_loops_are_checked_through_their_invariants_and_not_by_name(){
-    let source=actual();let goals=prepared(&source).unwrap();let truncate=body(&goals,"Vec.truncate");
+    // Keep the ownership-loop control independent of the range implementation.
+    let source = format!("{}{}", actual(), r#"
+impl<T> Vec<T>:
+    pub fn truncate_loop(input: Vec<T>, length: U64) -> Vec<T>:
+        ensures memory.same_allocation(result.data, old(input.data))
+        ensures result.length <= old(input.length)
+        ensures result.length == length || (old(input.length) < length && result.length == old(input.length))
+        ensures memory.equal_prefix(result.data, old(input.data), result.length)
+        ensures result.capacity == old(input.capacity)
+        proof:
+            auto
+        if input.length < length:
+            return input
+        let mut vector = input
+        while vector.length > length:
+            invariant memory.same_allocation(vector.data, old(input.data))
+            invariant vector.length <= old(input.length)
+            invariant length <= vector.length
+            invariant memory.equal_prefix(vector.data, old(input.data), vector.length)
+            invariant vector.capacity == old(input.capacity)
+            invariant memory.prefix(vector.data, vector.length, vector.capacity)
+            match Vec.take_last(vector):
+                Ok(taken):
+                    vector = taken.vector
+                Err(back):
+                    return back
+        return vector
+"#);
+    let goals=prepared(&source).unwrap();let truncate=body(&goals,"Vec.truncate_loop");
+    assert!(body(&goals, "Vec.truncate").source.as_ref().unwrap().record);
+    assert!(body(&goals, "Vec.truncate_mut").source.as_ref().unwrap().memory);
     assert!(truncate.source.as_ref().unwrap().record);
     // Dropping an invariant changes what the body must establish; dropping all of them is refused.
     let fewer=source.replace("            invariant vector.capacity == old(input.capacity)\n","");assert_ne!(fewer,source);
-    assert_ne!(body(&prepared(&fewer).unwrap(),"Vec.truncate").statement,truncate.statement);
-    let start=source.find("    pub fn truncate(").unwrap();
+    assert_ne!(body(&prepared(&fewer).unwrap(),"Vec.truncate_loop").statement,truncate.statement);
+    let start=source.find("    pub fn truncate_loop(").unwrap();
     let none=format!("{}{}",&source[..start],source[start..].lines().filter(|line|!line.trim_start().starts_with("invariant ")).collect::<Vec<_>>().join("\n")+"\n");
     assert!(prepared(&none).err().unwrap().message.contains("loops require invariants"));
     let renamed=source.replace("Vec","Parcel").replace("vec_","parcel_").replace(".length",".used").replace("    length:","    used:").replace("prefix(data, length, ","prefix(data, used, ").replace("vector","parcel");
-    assert_eq!(body(&prepared(&renamed).unwrap(),"Parcel.truncate").statement,truncate.statement);
+    assert_eq!(body(&prepared(&renamed).unwrap(),"Parcel.truncate_loop").statement,truncate.statement);
 }
 #[test]
 fn a_consumed_owner_is_released_only_by_the_callees_word(){

@@ -35,6 +35,16 @@ fn main(console: Console<Write>, allocator: Allocator):
     show(&console, &target)
     show(&console, &source)
     let room = target.capacity()
+    target.truncate_mut(11)
+    show(&console, &target)
+    target.truncate_mut(3)
+    show(&console, &target)
+    target.truncate_mut(0)
+    if target.capacity() != room:
+        console.line("lost capacity")
+    if let Err(_) = target.extend_copy_mut(&allocator, &source):
+        console.line("full")
+    show(&console, &target)
     target.clear_mut()
     show(&console, &target)
     if target.capacity() == room:

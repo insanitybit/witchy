@@ -472,8 +472,7 @@ impl<T: Any> Vec<T>:
         return Err(item)
 
 impl<T> Vec<T>:
-    // Drop trailing items until at most `length` remain. Returns early, without
-    // trapping, if the vector's headers do not describe its storage.
+    // Discard the Copy suffix in a single range operation.
     pub fn truncate(input: Vec<T>, length: U64) -> Vec<T>:
         ensures memory.same_allocation(result.data, old(input.data))
         ensures result.length <= old(input.length)
@@ -482,21 +481,12 @@ impl<T> Vec<T>:
         ensures result.capacity == old(input.capacity)
         proof:
             auto
-        if input.length < length:
-            return input
         let mut vector = input
-        while vector.length > length:
-            invariant memory.same_allocation(vector.data, old(input.data))
-            invariant vector.length <= old(input.length)
-            invariant length <= vector.length
-            invariant memory.equal_prefix(vector.data, old(input.data), vector.length)
-            invariant vector.capacity == old(input.capacity)
-            invariant memory.prefix(vector.data, vector.length, vector.capacity)
-            match Vec.take_last(vector):
-                Ok(taken):
-                    vector = taken.vector
-                Err(back):
-                    return back
+        let count = vector.length
+        if count < length:
+            return vector
+        trim_suffix(&mut vector.data, count, length)
+        vector.length = Usize.checked(length)
         return vector
 
 impl<T> Vec<T>:
@@ -583,12 +573,14 @@ impl<T> Vec<T>:
 
     // Drop trailing items in place until at most `length` remain.
     pub fn truncate_mut(vector: &mut Vec<T>, length: U64):
-        while vector.len() > length:
-            match vector.take_last_mut():
-                Ok(item):
-                    continue
-                Err(code):
-                    return
+        ensures memory.same_prefix(vector.data, old(vector.data), vector.length)
+        proof:
+            auto
+        let count = (*vector).length
+        if length >= count:
+            return
+        trim_suffix(&mut (*vector).data, count, length)
+        (*vector).length = Usize.checked(length)
 
 // Growing through a reference. These are built from the proved methods above and
 // `memory.exchange`, and never touch a field. `reserve_mut` and `push_mut` state what
@@ -874,8 +866,7 @@ impl<T> Vec<T>:
             return Ok(())
         return Err(1)
 
-    // Remove every element, keeping the room. One range step (`memory_take_prefix`: the elements
-    // copy, so emptying them loses nothing), where `truncate_mut(0)` takes them one at a time.
+    // Remove every Copy element in one range step, keeping the room.
     pub fn clear_mut(vector: &mut Vec<T>):
         ensures vector.length == 0
         ensures vector.capacity == old(vector.capacity)
@@ -1010,7 +1001,14 @@ impl Vec<U8>:
             Ok:
                 return Ok(())
             Err(code):
-                vector.reserve_mut(allocator, vector.capacity() * 2 + source.len())?
+                let length = vector.len()
+                if source.len() > 18446744073709551615 - length:
+                    return Err(1)
+                let mut wanted = length + source.len()
+                let capacity = vector.capacity()
+                if capacity <= 9223372036854775807 && wanted < capacity * 2:
+                    wanted = capacity * 2
+                vector.reserve_mut(allocator, wanted)?
                 return vector.append_spare_slice(source)
 
 // Each item is discarded, the last first, and the memory given back.

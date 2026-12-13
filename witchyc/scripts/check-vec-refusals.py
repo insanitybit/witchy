@@ -24,6 +24,8 @@ fn main(console: Console<Write>, allocator: Allocator):
 '''
 
 cases=[
+ ('Vec.truncate', '        trim_suffix(&mut vector.data, count, length)\n', ''),
+ ('Vec.truncate_mut', '        trim_suffix(&mut (*vector).data, count, length)\n', ''),
  ('memory_take_prefix', '    requires memory.initialized_range(buffer, 0, count)\n', ''),
  ('memory_take_prefix', '    requires count <= memory.capacity(buffer)\n    requires memory.initialized_range(buffer, 0, count)', '    requires memory.initialized_range(buffer, 0, count)'),
  ('Vec.close', '        memory_take_prefix(&mut buffer, length)\n', '        memory_take_prefix(&mut buffer, length + 1)\n'),
@@ -97,6 +99,9 @@ def main():
     args = parser.parse_args()
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     lib = open(os.path.join(root, 'library', 'wasm-vec.wy')).read()
+    # A mutated file is application code. Only the bundled library may
+    # declare StableDeref. Use the same ordinary Vec in both test inputs.
+    lib = lib.replace('impl<T: Any> StableDeref for Vec<T>\n', '')
     work = args.work or tempfile.mkdtemp(prefix='witchy-vec-refusals-')
     os.makedirs(work, exist_ok=True)
     open(os.path.join(work, 'v.wy'), 'w').write(CLIENT)
