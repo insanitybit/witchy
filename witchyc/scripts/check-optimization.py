@@ -132,6 +132,16 @@ def check_masks():
 fn tagged(x: U64) -> U64:
     return (x & 245) | 8
 
+fn distance(x: U64, gate: Bool) -> U64:
+    let mut low = x & 7
+    let mut high: U64 = 12
+    if gate:
+        low = (x & 15) | 128
+        high = 150
+    if low > high:
+        return 100 / x
+    return high - low
+
 fn merged_masks(x: U64, gate: Bool) -> U64:
     let mut field = (x & 245) | 8
     if gate:
@@ -162,6 +172,7 @@ fn possible(x: U64) -> U64:
 
 fn main(console: Console<Write>):
     for i in 0..256:
+        console.print_int(distance(i, i > 127))
         console.print_int(merged_masks(i, i < 128))
         console.print_int(through_join(i, false))
         console.print_int(impossible(i))
@@ -170,9 +181,12 @@ fn main(console: Console<Write>):
     answers = []
     for i in range(256):
         field = (i & 245) | 8
+        answers.append(150 - ((i & 15) | 128) if i > 127 else 12 - (i & 7))
         answers.append(((i & 61) | 16) if i < 128 else field)
         answers.extend((field, field, i if field == 12 else field))
     masks.with_suffix(".expected").write_text("".join(f"{n}\n" for n in answers))
+    assert "udiv" not in body(masks, "distance", **isolated)
+    assert "udiv" in body(masks, "distance", **isolated, WITCHY_NATIVE_OPT_DISABLE="joined")
     assert "udiv" not in body(masks, "merged_masks", **isolated, WITCHY_NATIVE_OPT_DISABLE="selects")
     assert "udiv" in body(masks, "merged_masks", **isolated, WITCHY_NATIVE_OPT_DISABLE="selects,joined")
     for disabled in ("selects", "selects,sparse"):
