@@ -622,7 +622,7 @@ impl Pipeline {
             } else {
                 "no-counted-loop"
             };
-            report.row(index, "lower", "", format_args!("unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
+            report.row(index, "lower", &state.decisions, format_args!("unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
                 state.visits - state.scan_visits - state.considered, state.growth - state.fold_growth - scan_growth - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
             ))
             .map_err(error)?;

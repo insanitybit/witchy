@@ -54,6 +54,8 @@ pub(in crate::compiler::native) struct State {
     pub available: usize,
     pub visit_limit: usize,
     pub measure: bool,
+    pub decisions: String,
+    pub decision_count: usize,
     pub ns: u128,
     pub visits: usize,
     pub growth: usize,
@@ -61,6 +63,35 @@ pub(in crate::compiler::native) struct State {
     pub partial: usize,
     pub declined: usize,
     pub exhausted: bool,
+}
+
+impl State {
+    // Synthetic comparisons may share a sentinel site. Number emitted
+    // versions within the instance, including copies after unswitching.
+    fn record(&mut self, outcome: &str, cost: Option<(&Census<'_>, Option<u64>, usize)>) {
+        if !self.measure || self.decisions.len() >= 4096 {
+            return;
+        }
+        use std::fmt::Write;
+        if !self.decisions.is_empty() {
+            self.decisions.push('|');
+        }
+        self.decision_count += 1;
+        write!(self.decisions, "{}={outcome}", self.decision_count).unwrap();
+        if let Some((body, trip, growth)) = cost {
+            write!(self.decisions, ",work={},locals={},chain={},growth={growth}",
+                body.cost, body.count, body.recurrence).unwrap();
+            if let Some(n) = trip {
+                write!(self.decisions, ",trip={n}").unwrap();
+            }
+            if let Some(n) = body.helper_divisions {
+                write!(self.decisions, ",divisions={n}").unwrap();
+            }
+        }
+        if self.decisions.len() >= 4096 {
+            self.decisions.push_str("|limit");
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -364,6 +395,7 @@ impl Body<'_, '_> {
         if self.loops.visits >= self.loops.visit_limit || self.loops.growth >= self.loops.available
         {
             self.loops.exhausted = true;
+            self.loops.record("budget", None);
             return Ok(false);
         }
         let start = self.loops.measure.then(std::time::Instant::now);
@@ -377,9 +409,11 @@ impl Body<'_, '_> {
     fn unroll_counted(&mut self, condition: &Expr, stmts: &[Stmt]) -> Result<bool> {
         self.loops.visits += 1;
         let Logical::Binary(_, Binary::Lt, a, b) = &condition.kind else {
+            self.loops.record("condition", None);
             return Ok(false);
         };
         let Some(index) = variable(a) else {
+            self.loops.record("index", None);
             return Ok(false);
         };
         let end = variable(b);
@@ -387,6 +421,7 @@ impl Body<'_, '_> {
             || b.ty != Ty::U64
             || (end.is_none() && !matches!(b.kind, Logical::U64(_)))
         {
+            self.loops.record("limit-or-body-size", None);
             return Ok(false);
         }
         let mut census = Census {
@@ -408,6 +443,7 @@ impl Body<'_, '_> {
                 .iter()
                 .all(|id| matches!(self.locals[*id as usize], Local::Scalar(_, I64)))
         {
+            self.loops.record("unsupported-body", None);
             return Ok(false);
         }
         let Local::Scalar(counter, _) = self.locals[index as usize] else {
@@ -441,11 +477,13 @@ impl Body<'_, '_> {
             }
             if applied {
                 // The original loop remains the fallback and scalar tail.
+                self.loops.record("reduction", Some((&census, trip, 0)));
                 return Ok(false);
             }
         }
         let Some(shape) = choose(trip, census.cost, census.count as u32, self.loops.factor) else {
             self.loops.declined += 1;
+            self.loops.record("cost", Some((&census, trip, 0)));
             return Ok(false);
         };
         // The usual cost includes actual arguments and the specialized
@@ -459,6 +497,7 @@ impl Body<'_, '_> {
                 // without shrinking the existing local-only domain.
                 if census.helper_divisions.is_some_and(|n| n >= 2 || census.count > 7) {
                     self.loops.declined += 1;
+                    self.loops.record("pressure-or-division", Some((&census, trip, 0)));
                     return Ok(false);
                 }
                 if census.recurrence <= 2
@@ -484,8 +523,15 @@ impl Body<'_, '_> {
         };
         if self.loops.growth + growth > self.loops.available {
             self.loops.exhausted = true;
+            self.loops.record("growth-budget", Some((&census, trip, growth)));
             return Ok(false);
         }
+        let outcome = match shape {
+            Shape::Full(_) => "full",
+            Shape::Chunk(2) => "partial-2",
+            Shape::Chunk(_) => "partial-4",
+        };
+        self.loops.record(outcome, Some((&census, trip, growth)));
         self.loops.growth += growth;
         match shape {
             Shape::Full(n) => {

@@ -911,6 +911,12 @@ fn main(console: Console<Write>):
     assert decisions["lines", "unswitch"]["removed"] == "1"
     assert decisions["checksum", "unswitch"]["branches"] == "1"
     assert decisions["checksum", "unroll"]["partial"] == "2"
+    versions_seen = decisions["checksum", "unroll"]["decisions"].split("|")
+    assert len(versions_seen) == 2
+    for ordinal, row in enumerate(versions_seen, 1):
+        assert row.startswith(f"{ordinal}=partial-")
+        assert all(f",{key}=" in row for key in ("work", "locals", "chain", "growth"))
+    assert decisions["alternate", "unroll"]["decisions"] == "1=unsupported-body"
     assert decisions["alternate", "unswitch"]["status"] == "variant-or-effectful"
     original = body(versions, "checksum", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="unswitch")
