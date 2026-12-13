@@ -1,5 +1,9 @@
 """Check optimized native IR and verified effects. Supply a release compiler
 and the same proof environment as native-checked.py. Uses no timing thresholds.
+
+Each check is a function with its own directory and output executable. They
+run in parallel, one forked process each, so a check must not read what
+another one writes.
 """
 import csv
 import os
@@ -9,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 
 compiler = Path(sys.argv[1]).resolve()
 fixtures = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
@@ -32,8 +37,19 @@ def body(source, name, *flags, **options):
     return result.stderr.decode().split(marker)[1].split("}", 1)[0]
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    exe = Path(tmp) / "program"
+isolated = {"WITCHY_NATIVE_INLINING": "off"}
+arm_counts = platform.machine() in ("aarch64", "arm64")
+
+def assert_scan(code, name):
+    assert "load.i8x16" in code, code
+    if name == "count" and arm_counts:
+        assert code.count("iadd_pairwise") == 4, code
+        assert "extractlane" in code and "vhigh_bits" not in code and "popcnt" not in code, code
+    else:
+        assert "vhigh_bits" in code and ("ctz" if name == "first" else "popcnt") in code, code
+
+
+def check_carried():
     # Inlining a branchy reduction forwards its invariant threshold through
     # two joins. Keep the multiply outside the loop after backend placement.
     carried = Path(tmp) / "carried.wy"
@@ -70,6 +86,8 @@ fn main(console: Console<Write>):
     carried.with_suffix(".expected").write_bytes(b"2913614\n")
     body(carried, "main")
 
+
+def check_cascade():
     cascade = Path(tmp) / "cascade.wy"
     cascade.write_text("""import console
 
@@ -106,6 +124,8 @@ fn main(console: Console<Write>):
         previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects", **options)
         assert "brif" in previous, previous
 
+
+def check_masks():
     masks = Path(tmp) / "masks.wy"
     masks.write_text("""import console
 
@@ -139,6 +159,8 @@ fn main(console: Console<Write>):
     assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="bitfacts")
     assert "brif" in body(masks, "possible")
 
+
+def check_columns():
     columns = Path(tmp) / "columns.wy"
     columns.write_text("""import console
 
@@ -179,6 +201,8 @@ fn main(console: Console<Write>):
         if "selects" not in disabled:
             assert ir.count("select ") == (2 if disabled else 1), ir
 
+
+def check_choices():
     choices = Path(tmp) / "choices.wy"
     choices.write_text("""import console
 
@@ -227,6 +251,8 @@ fn main(console: Console<Write>):
             selected = name != "guarded" and mode == "auto"
             assert ("select" in ir) == selected and ("brif" in ir) != selected, ir
 
+
+def check_divisions():
     divisions = Path(tmp) / "divisions.wy"
     divisions.write_text("""import console
 
@@ -243,6 +269,8 @@ fn main(console: Console<Write>):
                   WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert "udiv" in ir and ("trapnz" in ir) == bool(disabled), ir
 
+
+def check_continuation():
     # Two private helpers inline into separate blocks. The summed field
     # survives the middle call but the call itself must still execute.
     stable = Path(tmp) / "continuation.wy"
@@ -285,6 +313,8 @@ fn main(console: Console<Write>):
         ir = body(stable, "score", WITCHY_NATIVE_OPT_DISABLE=disable)
         assert ir.count("load.i64") == count and ir.count("call fn") == 1, ir
 
+
+def check_grid():
     # Carry a nested array through a loop and preserve the zero-trip result.
     grid = Path(tmp) / "grid.wy"
     grid.write_text("""import console
@@ -314,6 +344,8 @@ fn main(console: Console<Write>):
         assert ("explicit_slot" in ir) == stack, ir
         assert ("load.i64" in ir) == stack and ("store " in ir) == stack, ir
 
+
+def check_bins():
     # Both sides update a different field of the same mutable loan.
     bins = Path(tmp) / "bins.wy"
     bins.write_text("""import console
@@ -351,6 +383,8 @@ fn main(console: Console<Write>):
         ir = body(bins, "count", WITCHY_NATIVE_OPT_DISABLE=disable)
         assert ir.count("load.i64") == loads, ir
 
+
+def check_assigned():
     # Different available field values become one demanded block parameter.
     assigned = Path(tmp) / "assigned.wy"
     assigned.write_text("""import console
@@ -382,6 +416,8 @@ fn main(console: Console<Write>):
     assigned.with_suffix(".expected").write_bytes(b"11\n10\n11\n10\n")
     assert "load.i64" in body(assigned, "route", WITCHY_NATIVE_INLINING="off")
 
+
+def check_stable_loop():
     # A pre-loop field survives every latch only if no path writes it.
     stable_loop = Path(tmp) / "stable-loop.wy"
     stable_loop.write_text("""import console
@@ -425,6 +461,8 @@ fn main(console: Console<Write>):
     ir = body(stable_loop, "accumulate", WITCHY_NATIVE_INLINING="off")
     assert ir.count("load.i64") >= 2, ir
 
+
+def check_cursor():
     # Carry the stored value around the loop without moving any stores.
     cursor = Path(tmp) / "cursor.wy"
     cursor.write_text("""import console
@@ -466,6 +504,8 @@ fn main(console: Console<Write>):
         outcomes.append((result.returncode, result.stdout))
     assert outcomes[0] == outcomes[1]
 
+
+def check_arithmetic():
     arithmetic = Path(tmp) / "arithmetic.wy"
     arithmetic.write_text("""import console
 
@@ -518,6 +558,8 @@ fn choose_value(total: U64, i: U64) -> U64:
             assert "call " not in code
             assert code.count("umul_overflow") == (1 if setting else copies + 1), code
 
+
+def check_maps():
     maps = Path(tmp) / "maps.wy"
     maps.write_text("""import console
 
@@ -606,6 +648,8 @@ fn main(console: Console<Write>):
                 if name in ("zip_bytes", "wrapped"):
                     assert ir.count("load.i8x16") == 2 and "bxor" in ir, ir
 
+
+def check_arithmetic_maps():
     arithmetic_maps = Path(tmp) / "arithmetic-maps.wy"
     arithmetic_maps.write_text("""import console
 
@@ -684,6 +728,8 @@ fn main(console: Console<Write>):
         traps.append((result.returncode, result.stdout))
     assert traps[0] == traps[1]
 
+
+def check_streams():
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter
@@ -738,15 +784,6 @@ fn main(console: Console<Write>):
     streams.with_suffix(".expected").write_bytes(b"18\n35\n1\n34\n32\n24\n")
     report = Path(tmp) / "streams.tsv"
     scan = body(streams, "mapped", WITCHY_NATIVE_OPT_REPORT=str(report))
-    arm_counts = platform.machine() in ("aarch64", "arm64")
-
-    def assert_scan(code, name):
-        assert "load.i8x16" in code, code
-        if name == "count" and arm_counts:
-            assert code.count("iadd_pairwise") == 4, code
-            assert "extractlane" in code and "vhigh_bits" not in code and "popcnt" not in code, code
-        else:
-            assert "vhigh_bits" in code and ("ctz" if name == "first" else "popcnt") in code, code
 
     assert_scan(scan, "count")
     with report.open() as stream:
@@ -775,6 +812,8 @@ fn main(console: Console<Write>):
     assert "load.i8x16" not in body(streams, "mapped", WITCHY_NATIVE_OPT_DISABLE="stream")
     assert "load.i8x16" not in body(streams, "captured", WITCHY_NATIVE_OPT_DISABLE="rangescan")
 
+
+def check_private_fields():
     private_fields = Path(tmp) / "private-fields.wy"
     private_fields.write_text("""import console
 
@@ -885,6 +924,8 @@ fn main(console: Console<Write>):
     assert promoted.count("load.i8 ") == 2 and unpromoted.count("load.i8 ") > 2
     assert promoted.count("store ") < unpromoted.count("store ")
 
+
+def check_widened():
     widened = Path(tmp) / "widened.wy"
     widened.write_text("""import console
 import iter
@@ -940,6 +981,9 @@ fn main(console: Console<Write>):
         assert "load.i8x16" in normal and "iadd_pairwise" in normal, normal
         scalar = body(widened, name, WITCHY_NATIVE_OPT_DISABLE="widen")
         assert "load.i8x16" not in scalar and "load.i8 " in scalar, scalar
+
+
+def check_modified():
     modified = Path(tmp) / "modified.wy"
     modified.write_text("""import console
 import iter
@@ -990,6 +1034,8 @@ fn main(console: Console<Write>):
     for name in ("fold_chain", "fold_method", "fold_iterator"):
         assert "load.i8x16" not in body(modified, name)
 
+
+def check_invariant():
     placement = Path(tmp) / "invariant.wy"
     placement.write_text("""import console
 
@@ -1023,6 +1069,8 @@ fn main(console: Console<Write>):
     assert location(sunk, " = imul") == location(sunk, " = load.i64"), sunk
     assert placed.count("trap") == sunk.count("trap")
 
+
+def check_ordered_filter():
     # A captured range filter crosses two callback returns. Short-circuit
     # threading exposes a bound. The carried flag exits on exhaustion.
     pipeline = Path(tmp) / "ordered-filter.wy"
@@ -1053,6 +1101,8 @@ fn main(console: Console<Write>):
     assert direct.count("brif") < joined.count("brif")
     assert direct.count("uadd_overflow") == 2
 
+
+def check_folds():
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console
 
@@ -1115,6 +1165,8 @@ fn main(console: Console<Write>):
     assert "load.i8x16" not in body(folds, "partial", WITCHY_NATIVE_INLINING="off",
                                    WITCHY_NATIVE_OPT_DISABLE="fold")
 
+
+def check_reductions():
     reductions = Path(tmp) / "reductions.wy"
     reductions.write_text("""import console
 
@@ -1166,6 +1218,8 @@ fn main(console: Console<Write>):
     assert any(b.count("umulhi") == 2 and "trapnz" not in b
                for b in split.split("\nblock")), split
 
+
+def check_versions():
     versions = Path(tmp) / "versions.wy"
     versions.write_text("""import console
 
@@ -1232,6 +1286,8 @@ fn main(console: Console<Write>):
                     WITCHY_NATIVE_OPT_DISABLE="unswitch")
     assert split != original
 
+
+def check_exchange():
     # Equal counters and a cycle of forwarded values share a header.
     exchange = Path(tmp) / "exchange.wy"
     exchange.write_text("""import console
@@ -1262,6 +1318,8 @@ fn main(console: Console<Write>):
                   WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert ir.count("uadd_overflow") == (1 if disabled == "unroll" else 3), ir
 
+
+def check_induction_channels():
     loops = Path(tmp) / "loops.wy"
     loops.write_text("""import console
 
@@ -1285,6 +1343,8 @@ fn main(console: Console<Write>):
         separate = body(loops, name, WITCHY_NATIVE_OPT_DISABLE="induction", **opts)
         assert merged.count("uadd_overflow") < separate.count("uadd_overflow"), (merged, separate)
 
+
+def check_checked_values():
     loops = Path(tmp) / "loops.wy"
     loops.write_text("""import console
 
@@ -1311,6 +1371,8 @@ fn main(console: Console<Write>):
                     WITCHY_NATIVE_OPT_DISABLE="checked-values")
     assert shared.count("trapnz") < separate.count("trapnz"), (shared, separate)
 
+
+def check_ledger_fields():
     ledger = Path(tmp) / "ledger.wy"
     ledger.write_text("""import console
 
@@ -1342,6 +1404,8 @@ fn main(console: Console<Write>):
         original = body(ledger, name, WITCHY_NATIVE_OPT_DISABLE="fields", **opts)
         assert compact.count("load.i64") < original.count("load.i64"), (name, compact, original)
 
+
+def check_repeated():
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 
@@ -1443,6 +1507,8 @@ fn main(console: Console<Write>):
     refusal = run(exe, reject=b"Console<Write> requires --output")
     assert refusal.returncode == 2 and not refusal.stdout
 
+
+def check_divisor():
     divisor = Path(tmp) / "divisor.wy"
     divisor.write_text("""import console
 
@@ -1528,6 +1594,9 @@ fn main(console: Console<Write>):
     exact = body(divisor, "cancel", WITCHY_NATIVE_INLINING="off")
     assert "udiv" not in exact and "urem" not in exact, exact
     assert "udiv" in body(divisor, "wrap", WITCHY_NATIVE_INLINING="off")
+
+
+def check_vector_windows():
     window = fixtures / "simd/guarded-window.wy"
     ir = body(window, "window")
     assert len(re.findall(r"\bload\.(?:i64x2|i8x16)\b", ir)) == 2, ir
@@ -1597,7 +1666,9 @@ fn main(console: Console<Write>):
                     assert output.read_bytes() == previous
                 else:
                     previous = output.read_bytes()
-    isolated = {"WITCHY_NATIVE_INLINING": "off"}
+
+
+def check_slice_proofs():
     mixed = fixtures / "slices/mixed-proof.wy"
     ir = body(mixed, "mixed", WITCHY_NATIVE_RANGES="off", **isolated)
     assert ir.count("trapnz") == 1, ir
@@ -1660,6 +1731,10 @@ fn main(console: Console<Write>):
         chunks = emitted.split(bytes.fromhex("29 00 00"))
         counts = [chunk.count(bytes.fromhex("04 40 41 06 1a 00 0b")) for chunk in chunks]
         assert len(counts) >= 3 and counts == list(tests) * (len(counts) // 2) + [0], counts
+
+
+def check_promises_and_arguments():
+    words = fixtures / "slices/mixed-words.wy"
     invalid = Path(tmp) / "promise.wy"
     invalid.write_text(words.read_text().replace("fn pick(", "nopanic fn pick("))
     for target in ([], ["--target=native"]):
@@ -1780,6 +1855,10 @@ fn main(out: Console<Write>):
         run(compiler, "wasm-effects", "--check", "inner", promise, args)
     run(compiler, "wasm-effects", "--check", "forward", "noblock", args,
         reject=b"forward -> emit")
+
+
+def check_effect_reports():
+    split = fixtures / "simd/split-window.wy"
     readers = fixtures / "effects/readers.wy"
     report = run(compiler, "wasm-effects", readers).stdout
     for witness in (b"deferred entry remote_part", b"run other code via main -> Task.step",
@@ -1842,6 +1921,10 @@ fn main(out: Console<Write>):
     assert b"write slice local 1 via File<Read>.read_some (ReadBulk)" in report, report
     run(compiler, "wasm-effects", "--check", read, "noblock", bulk,
         reject=b"File<Read> ReadBulk")
+
+
+
+def check_poll():
     poll = Path(tmp) / "poll.wy"
     poll.write_text((fixtures / "pure/poll-direct.refused.wy").read_text().replace(
         "pure fn ready", "fn ready"))
@@ -1850,6 +1933,9 @@ fn main(out: Console<Write>):
     assert b"write slice local 0 via ready (Poll)" in report, report
     run(compiler, "wasm-effects", "--check", "ready", "noblock", poll,
         reject=b"implicit Poll")
+
+
+def check_counted():
     counted = Path(tmp) / "counted.wy"
     counted.write_text("""import console
 
@@ -1876,15 +1962,16 @@ fn main(console: Console<Write>):
 """)
     expected = [544] + [n * (n - 1) // 2 for n in range(16)] + [0, 91]
     counted.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
-    isolate = {"WITCHY_NATIVE_INLINING": "off"}
-    assert "brif" not in body(counted, "fixed", **isolate)
-    assert "brif" in body(counted, "fixed", WITCHY_NATIVE_OPT_DISABLE="unroll", **isolate)
+    assert "brif" not in body(counted, "fixed", **isolated)
+    assert "brif" in body(counted, "fixed", WITCHY_NATIVE_OPT_DISABLE="unroll", **isolated)
     for factor in ("1", "2", "4"):
-        ir = body(counted, "range_sum", WITCHY_NATIVE_UNROLL=factor, **isolate)
+        ir = body(counted, "range_sum", WITCHY_NATIVE_UNROLL=factor, **isolated)
         assert ir.count("brif") == (1 if factor == "1" else 2), ir
     run(compiler, "build", counted, "-o", exe, "--target=native",
         WITCHY_NATIVE_UNROLL="3", reject=b"expected WITCHY_NATIVE_UNROLL")
 
+
+def check_computed():
     computed = Path(tmp) / "computed.wy"
     computed.write_text("""import console
 
@@ -1936,6 +2023,8 @@ fn main(console: Console<Write>):
             code = optimized_function(name)
             assert "(i64, i64) -> i64" in code and "brif" in code, code
 
+
+def check_local_call():
     local_call = Path(tmp) / "local-call.wy"
     local_call.write_text("""import console
 
@@ -1959,25 +2048,25 @@ fn main(console: Console<Write>):
     expected_call.write_bytes(b"35\n46\n")
     def check_call_report(source, function, field):
         path = source.with_suffix(".tsv")
-        ir = body(source, function, WITCHY_NATIVE_OPT_REPORT=str(path), **isolate)
+        ir = body(source, function, WITCHY_NATIVE_OPT_REPORT=str(path), **isolated)
         image = exe.read_bytes()
         with path.open() as report:
             rows = list(csv.DictReader(report, delimiter="\t"))
         assert any(row["pass"] == "calls" and row["status"] == "applied"
                    and int(row[field]) for row in rows)
         assert not any("disabled-or-budget" in row["status"] for row in rows)
-        assert body(source, function, **isolate) == ir
+        assert body(source, function, **isolated) == ir
         assert exe.read_bytes() == image
         return ir
 
     ir = check_call_report(local_call, "adjust", "forwarded")
     assert "(i64) -> i64" in ir and "brif" not in ir, ir
-    ir = body(local_call, "adjust", WITCHY_NATIVE_OPT_DISABLE="calls", **isolate)
+    ir = body(local_call, "adjust", WITCHY_NATIVE_OPT_DISABLE="calls", **isolated)
     assert "(i64, i64, i64) -> i64" in ir and "brif" in ir, ir
     # Disagreement must reach the leaf even across immutable copies.
     local_call.write_text(local_call.read_text().replace("relay(41, true)", "relay(41, false)"))
     expected_call.write_bytes(b"35\n8\n")
-    ir = body(local_call, "adjust", **isolate)
+    ir = body(local_call, "adjust", **isolated)
     assert "(i64, i64) -> i64" in ir and "brif" in ir, ir
 
     projected = Path(tmp) / "project-call.wy"
@@ -1999,14 +2088,14 @@ fn main(console: Console<Write>):
     projected.with_suffix(".expected").write_bytes(b"6\n7\n8\n")
     ir = check_call_report(projected, "stats", "folded")
     assert "(i64) -> i64" in ir and "store" not in ir and "udiv" in ir, ir
-    full = body(projected, "stats", WITCHY_NATIVE_OPT_DISABLE="calls", **isolate)
+    full = body(projected, "stats", WITCHY_NATIVE_OPT_DISABLE="calls", **isolated)
     assert "(i64, i64)" in full and "store" in full, full
     # The discarded quotient must still trap before returning the selected field.
     projected.write_text(projected.read_text().replace("1..4", "0..4"))
     failures = []
     for disabled in ("calls", ""):
         run(compiler, "build", projected, "-o", exe, "--target=native", "--profile=release",
-            WITCHY_NATIVE_OPT_DISABLE=disabled, **isolate)
+            WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
         result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
         assert result.returncode and not result.stdout, result
         failures.append(result.returncode)
@@ -2030,14 +2119,14 @@ fn main(console: Console<Write>):
         console.print_int(second.low)
 """)
     wrapped.with_suffix(".expected").write_bytes(b"6\n2\n7\n3\n8\n4\n")
-    leaf = body(wrapped, "stats", **isolate)
+    leaf = body(wrapped, "stats", **isolated)
     assert "(i64) -> i64, i64" in leaf and "udiv" in leaf and "store" not in leaf, leaf
-    recursive = body(wrapped, "via", **isolate)
+    recursive = body(wrapped, "via", **isolated)
     assert "(i64, i64) -> i64, i64" in recursive and "store" not in recursive, recursive
-    relay = body(wrapped, "relay_stats", **isolate)
+    relay = body(wrapped, "relay_stats", **isolated)
     assert "(i64) -> i64" in relay and "store" not in relay, relay
     for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "results"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
-        leaf = body(wrapped, "stats", **isolate, **opts)
+        leaf = body(wrapped, "stats", **isolated, **opts)
         assert "store" in leaf, leaf
     # An unused wrapper keeps a full return slot even when a sibling projects.
     original = wrapped.read_text()
@@ -2045,11 +2134,11 @@ fn main(console: Console<Write>):
     return stats(x)
 
 fn main""").replace("let row =", "let ignored = unused(n)\n        let row ="))
-    assert "store" in body(wrapped, "stats", **isolate)
+    assert "store" in body(wrapped, "stats", **isolated)
     wrapped.write_text(original.replace("1..4", "0..4"))
     for disabled in ("results", ""):
         run(compiler, "build", wrapped, "-o", exe, "--target=native", "--profile=release",
-            WITCHY_NATIVE_OPT_DISABLE=disabled, **isolate)
+            WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
         result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
         assert result.returncode == failures[0] and not result.stdout, result
 
@@ -2079,16 +2168,16 @@ fn main(console: Console<Write>):
         console.print_int(copy.end)
 """)
     copied.with_suffix(".expected").write_bytes(b"5\n99\n7\n")
-    producer = body(copied, "make", **isolate)
+    producer = body(copied, "make", **isolated)
     assert "(i64) -> i64, i64" in producer and "udiv" in producer, producer
-    wrapper = body(copied, "wrap", **isolate)
+    wrapper = body(copied, "wrap", **isolated)
     assert "(i64) -> i64" in wrapper and "brif" in wrapper, wrapper
-    assert "store" in body(copied, "make", WITCHY_NATIVE_OPT_DISABLE="results", **isolate)
+    assert "store" in body(copied, "make", WITCHY_NATIVE_OPT_DISABLE="results", **isolated)
     original = copied.read_text()
     copied.write_text(original.replace("let duplicate = row", "let mut duplicate = row"))
-    assert "store" in body(copied, "make", **isolate)
+    assert "store" in body(copied, "make", **isolated)
     copied.write_text(original.replace("1..4", "0..4"))
-    run(compiler, "build", copied, "-o", exe, "--target=native", "--profile=release", **isolate)
+    run(compiler, "build", copied, "-o", exe, "--target=native", "--profile=release", **isolated)
     result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
     assert result.returncode == failures[0] and not result.stdout, result
 
@@ -2118,9 +2207,9 @@ fn main(console: Console<Write>):
 """)
     expected = consumed.with_suffix(".expected")
     expected.write_bytes(b"21\n22\n22\n23\n23\n24\n")
-    single = body(consumed, "make_row", **isolate)
+    single = body(consumed, "make_row", **isolated)
     assert "(i64) -> i64" in single and "store" not in single and "udiv" in single, single
-    assert "store" in body(consumed, "make_row", WITCHY_NATIVE_OPT_DISABLE="results", **isolate)
+    assert "store" in body(consumed, "make_row", WITCHY_NATIVE_OPT_DISABLE="results", **isolated)
     original = consumed.read_text()
     # A direct nested consumer and an independent local consumer need different lanes.
     both = original.replace("fn main", """fn first_field(row: Stats) -> U64:
@@ -2129,16 +2218,18 @@ fn main(console: Console<Write>):
 fn main""").replace("pass_row(alias)", "first_field(alias)")
     consumed.write_text(both)
     expected.write_bytes(b"21\n11\n22\n12\n23\n13\n")
-    pair = body(consumed, "make_row", **isolate)
+    pair = body(consumed, "make_row", **isolated)
     assert "(i64) -> i64, i64" in pair and "store" not in pair, pair
     consumed.write_text(both.replace("return row.low", "return row.low + row.middle"))
     expected.write_bytes(b"21\n33\n22\n27\n23\n24\n")
-    assert "store" in body(consumed, "make_row", **isolate)
+    assert "store" in body(consumed, "make_row", **isolated)
     consumed.write_text(original.replace("1..4", "0..4"))
-    run(compiler, "build", consumed, "-o", exe, "--target=native", "--profile=release", **isolate)
+    run(compiler, "build", consumed, "-o", exe, "--target=native", "--profile=release", **isolated)
     result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
     assert result.returncode == failures[0] and not result.stdout, result
 
+
+def check_local_array():
     aggregate = Path(tmp) / "local-array.wy"
     aggregate.write_text("""import console
 
@@ -2157,9 +2248,12 @@ fn main(console: Console<Write>):
     console.print_int(rotate(5, false))
 """)
     aggregate.with_suffix(".expected").write_bytes(b"9\n12\n")
-    ir = body(aggregate, "rotate", **isolate)
-    original = body(aggregate, "rotate", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolate)
+    ir = body(aggregate, "rotate", **isolated)
+    original = body(aggregate, "rotate", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolated)
     assert "explicit_slot 32" in original and "explicit_slot" not in ir, ir
+
+
+def check_local_slots():
     aggregate = Path(tmp) / "local-slots.wy"
     aggregate.write_text("""import console
 
@@ -2176,10 +2270,13 @@ fn main(console: Console<Write>):
     console.print_int(pick(12, 1))
 """)
     aggregate.with_suffix(".expected").write_bytes(b"12\n15\n")
-    ir = body(aggregate, "pick", **isolate)
-    original = body(aggregate, "pick", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolate)
+    ir = body(aggregate, "pick", **isolated)
+    original = body(aggregate, "pick", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolated)
     assert original.count("explicit_slot 96") == 2, original
     assert ir.count("explicit_slot 96") == 1 and "trapnz" in ir, ir
+
+
+def check_array_loan():
     aggregate = Path(tmp) / "array-loan.wy"
     aggregate.write_text("""import console
 
@@ -2198,10 +2295,12 @@ fn main(console: Console<Write>):
         console.print_int(select(3, i))
 """)
     aggregate.with_suffix(".expected").write_bytes(b"6\n13\n11\n6\n")
-    ir = body(aggregate, "select", **isolate)
-    original = body(aggregate, "select", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolate)
+    ir = body(aggregate, "select", **isolated)
+    original = body(aggregate, "select", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolated)
     assert ir.count("explicit_slot 32") == original.count("explicit_slot 32") == 2, ir
 
+
+def check_scan():
     scan = Path(tmp) / "scan.wy"
     scan.write_text("""import console
 
@@ -2234,10 +2333,10 @@ fn main(console: Console<Write>):
     scan.with_suffix(".expected").write_bytes(b"31\n6\n65\n66\n")
     if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
         for name in ("first", "count"):
-            ir = body(scan, name, **isolate)
+            ir = body(scan, name, **isolated)
             assert_scan(ir, name)
-            assert "load.i8x16" not in body(scan, name, WITCHY_NATIVE_OPT_DISABLE="scan", **isolate)
-        original = body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolate)
+            assert "load.i8x16" not in body(scan, name, WITCHY_NATIVE_OPT_DISABLE="scan", **isolated)
+        original = body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolated)
         assert "vhigh_bits" in original and "popcnt" in original, original
         direct = scan.read_text()
         # The lane reduction costs four extra CLIF instructions. Keep
@@ -2261,7 +2360,7 @@ fn main(""").replace("count(values.slice(), 7, 4)", "repeat(values.slice(), 7, 3
 fn first(""").replace("bytes[i] == needle", "same(bytes[i], needle)")
         scan.write_text(helper)
         for name in ("first", "count"):
-            ir = body(scan, name, **isolate)
+            ir = body(scan, name, **isolated)
             assert_scan(ir, name)
         for switch in ("predicates", "compositional"):
             assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE=switch)
@@ -2287,21 +2386,23 @@ fn first(""")
         method = methods.replace("bytes[i] == needle", "bytes[i].matches(needle)")
         for variant in (compound, wrapped, generic, method):
             scan.write_text(variant)
-            assert_scan(body(scan, "count", **isolate), "count")
-            assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolate)
+            assert_scan(body(scan, "count", **isolated), "count")
+            assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
         # Even an unused local must keep its original checked evaluation.
         scan.write_text(wrapped.replace("let copy = right", "let _ = right + 1\n    let copy = right"))
-        assert "load.i8x16" not in body(scan, "count", **isolate)
+        assert "load.i8x16" not in body(scan, "count", **isolated)
         # A checked expression with the same result on these inputs can trap.
         scan.write_text(helper.replace("return left == right",
                                        "return left + 1 == right + 1"))
-        assert "load.i8x16" not in body(scan, "count", **isolate)
+        assert "load.i8x16" not in body(scan, "count", **isolated)
         scan.write_text(direct)
         # Conditional updates to another live value invalidate the scan.
         scan.write_text(scan.read_text().replace("total += 1", "total += 1\n            total += i"))
         scan.with_suffix(".expected").write_text(f"31\n100\n65\n{66 + sum(range(65)) - 94}\n")
-        assert "load.i8x16" not in body(scan, "count", **isolate)
+        assert "load.i8x16" not in body(scan, "count", **isolated)
 
+
+def check_text():
     pipeline = Path(tmp) / "text.wy"
     pipeline.write_text("""import console
 import iter
@@ -2329,6 +2430,7 @@ fn main(console: Console<Write>):
     assert "trapnz" in fast, fast
 
 
+def check_fold():
     pipeline = Path(tmp) / "fold.wy"
     pipeline.write_text("""import console
 import iter
@@ -2349,6 +2451,8 @@ fn main(console: Console<Write>):
     assert "load.i64" in slow and "store " in slow, slow
     assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
 
+
+def check_early():
     pipeline = Path(tmp) / "early.wy"
     pipeline.write_text("""import console
 import iter
@@ -2368,6 +2472,8 @@ fn main(console: Console<Write>):
     assert "load.i64" in slow and "store " in slow, slow
     assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
 
+
+def check_pairs():
     pairs = Path(tmp) / "pairs.wy"
     pairs.write_text("""import console
 
@@ -2409,12 +2515,14 @@ fn main(console: Console<Write>):
         0, 1 << 63, 0x7ff8000000000000, 0xfff0000000000000,
         0xc010000000000000, 0xbff0000000000000, 1, 8)))
     for fn, op in [("affine", "fmul"), ("divide", "fdiv"), ("mix", "iadd")]:
-        ir = body(pairs, fn, **isolate)
+        ir = body(pairs, fn, **isolated)
         assert ir.count(" = " + op + " ") == 1 and "extractlane" not in ir and "fma" not in ir, ir
-        ir = body(pairs, fn, WITCHY_NATIVE_OPT_DISABLE="pairs", **isolate)
+        ir = body(pairs, fn, WITCHY_NATIVE_OPT_DISABLE="pairs", **isolated)
         assert ir.count(" = " + op + " ") == 2 and "extractlane" in ir, ir
-    assert body(pairs, "cross", **isolate).count(" = fsub ") == 2
+    assert body(pairs, "cross", **isolated).count(" = fsub ") == 2
 
+
+def check_choice():
     # Different callers need different arms. A changing loop flag
     # cannot use the first iteration's value on subsequent iterations.
     choice = Path(tmp) / "choice.wy"
@@ -2460,7 +2568,7 @@ fn main(console: Console<Write>):
     choice.with_suffix(".expected").write_bytes(b"12\n25\n44\n")
     selected = body(choice, "sum")
     assert "call fn" not in selected and "trapnz" in selected, selected
-    for settings in ({"WITCHY_NATIVE_OPT_DISABLE": "specialize"}, isolate):
+    for settings in ({"WITCHY_NATIVE_OPT_DISABLE": "specialize"}, isolated):
         assert "call fn" in body(choice, "sum", **settings)
     assert "call fn" in body(choice, "oscillate")
     # A nested copy of sum must also carry the known flag into its caller.
@@ -2493,6 +2601,8 @@ fn main(console: Console<Write>):
     body(choice, "sum")
     assert exe.read_bytes() == observations[0][1]
 
+
+def check_repeated_guards():
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 
@@ -2516,6 +2626,8 @@ fn main(console: Console<Write>):
         slow = body(repeated, "classify", WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
         assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
 
+
+def check_ledger_calls():
     # Retain the call and its possible traps. Only an independent field
     # can survive this update through a mutable parameter.
     ledger = Path(tmp) / "ledger.wy"
@@ -2562,6 +2674,8 @@ fn main(console: Console<Write>):
     assert "call fn" in changed and changed.count("load.i64") == 2, changed
     assert baseline.count("load.i64") == 2, baseline
 
+
+def check_account():
     account = Path(tmp) / "account.wy"
     account.write_text("""import console
 
@@ -2613,6 +2727,8 @@ fn main(console: Console<Write>):
         result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
         assert result.returncode and not result.stdout, result
 
+
+def check_route():
     # A join forgets the direction of the inner branch but preserves
     # the range established before the fork.
     route = Path(tmp) / "route.wy"
@@ -2634,10 +2750,12 @@ fn main(console: Console<Write>):
     console.print_int(choose(7, 8, false))
 """)
     route.with_suffix(".expected").write_bytes(b"19\n0\n7\n")
-    fast = body(route, "choose", **isolate)
-    slow = body(route, "choose", WITCHY_NATIVE_OPT_DISABLE="dominators", **isolate)
+    fast = body(route, "choose", **isolated)
+    slow = body(route, "choose", WITCHY_NATIVE_OPT_DISABLE="dominators", **isolated)
     assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
 
+
+def check_literal():
     literal = Path(tmp) / "literal.wy"
     sample = fixtures.parents[1] / "benchmarks/witchy/parts/literal-read.wy"
     literal.write_text(sample.read_text().replace("1000000", "3"))
@@ -2675,3 +2793,50 @@ fn main(console: Console<Write>):
         run(compiler, "build", literal, "-o", exe, "--target=native",
             reject=reason, **options)
     print("Optimization checks passed")
+
+
+CHECKS = [check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+
+
+def run_checks(checks, jobs):
+    """Run each check in a forked process with its own directory and executable,
+    at most `jobs` at once. Report each failure in source order."""
+    global tmp, exe
+    pending, running, failed = list(enumerate(checks)), {}, {}
+    while pending or running:
+        while pending and len(running) < jobs:
+            index, check = pending.pop(0)
+            output = tempfile.TemporaryFile()
+            sys.stdout.flush()
+            sys.stderr.flush()
+            pid = os.fork()
+            if pid == 0:
+                status = 1
+                try:
+                    os.dup2(output.fileno(), 1)
+                    os.dup2(output.fileno(), 2)
+                    with tempfile.TemporaryDirectory() as tmp:
+                        exe = Path(tmp) / "program"
+                        check()
+                    status = 0
+                except BaseException:
+                    traceback.print_exc()
+                finally:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                    os._exit(status)
+            running[pid] = index, check, output
+        pid, wait = os.wait()
+        index, check, output = running.pop(pid)
+        if os.waitstatus_to_exitcode(wait):
+            output.seek(0)
+            failed[index] = check.__name__, output.read().decode(errors="replace")
+        output.close()
+    for name, text in (failed[index] for index in sorted(failed)):
+        print(f"FAIL {name}\n{text}", file=sys.stderr)
+    return len(failed)
+
+
+failures = run_checks(CHECKS, os.cpu_count() or 1)
+print(f"{len(CHECKS) - failures} of {len(CHECKS)} optimization checks passed")
+sys.exit(1 if failures else 0)
