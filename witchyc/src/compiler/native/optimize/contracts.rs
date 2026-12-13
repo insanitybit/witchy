@@ -244,21 +244,21 @@ pub(super) const COLUMNS: Contract = Contract {
 pub(super) const SCALAR: Contract = Contract {
     name: "scalar",
     requires: "current flow",
-    reads: "definitions,joins,ranges,loads",
+    reads: "definitions,joins,ranges,loads,plain loan extents",
     writes: "definitions,arguments,successors",
-    invalidates: "uses,flow,ranges,forwarding",
+    invalidates: "uses,flow,ranges,forwarding,read sets",
     charges: "instruction visits",
-    consumers: "columns,guards,revisit",
+    consumers: "columns,guards,revisit,regions",
 };
 
 pub(super) const REVISIT: Contract = Contract {
     name: "revisit",
     requires: "changed facts",
-    reads: "definitions,joins,ranges,loads",
+    reads: "definitions,joins,ranges,loads,plain loan extents",
     writes: "definitions,arguments,successors",
-    invalidates: "uses,flow,ranges,forwarding",
+    invalidates: "uses,flow,ranges,forwarding,read sets",
     charges: "instruction visits,waves",
-    consumers: "columns,guards,revisit",
+    consumers: "columns,guards,revisit,regions",
 };
 
 pub(super) const GUARDS: Contract = Contract {

@@ -178,6 +178,18 @@ impl Field {
     }
 }
 
+// Removing a dead load requires the same totality proof as crossing
+// it during store elimination. Never include atomics or unknown flags.
+pub(super) fn plain_read(f: &Function, flow: &Flow, roots: &[(Value, Root)], i: Inst) -> bool {
+    let Data::Load { opcode: Op::Load, arg, offset, flags } = f.dfg.insts[i] else {
+        return false;
+    };
+    let ty = f.dfg.value_type(f.dfg.first_result(i));
+    place(f, flow, roots, arg, false)
+        .and_then(|at| Field::new(at, offset.into(), ty, flags))
+        .is_some_and(|field| field.within_loan(f, roots))
+}
+
 #[derive(Clone, Copy)]
 struct Cell {
     field: Field,
@@ -688,6 +700,10 @@ impl Regions {
             }
             _ => Some(Writes::default()),
         }
+    }
+
+    pub(super) fn multiple_reads(&self, id: FuncId) -> bool {
+        self.fields && self.reads.get(&id).is_some_and(|fields| fields.len() > 1)
     }
 
     // Recompute the full live read set, including control and trap

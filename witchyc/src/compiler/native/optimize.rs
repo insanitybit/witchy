@@ -1375,11 +1375,18 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = self.scalar_settings();
         values.projected_result = projected_result;
+        let loans = if self.revisit && !roots.is_empty() && roots.len() <= 32
+            && f.dfg.num_insts() <= 64 && self.regions.multiple_reads(id)
+        {
+            roots
+        } else {
+            &[]
+        };
         let checked_values = self.checked_values && self.reuse_candidate(f);
         let status = match flow.as_ref() {
             _ if !self.scalar => "disabled",
             None => "no-flow",
-            Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget, self.executable, checked_values),
+            Some(flow) => super::scalar::run_with_loans(f, flow, &mut values, &mut self.scalar_budget, self.executable, checked_values, loans),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let mut details = if values.queries + values.deferred > 0 {
@@ -1461,6 +1468,7 @@ impl Pipeline {
         // refreshed equivalences even if no guard or column changed. Rebuild
         // incoming-value equivalences together with the CFG after each
         // edit. The module budget and per-function limit bound cascades.
+        let mut read_wave = values.removed_read.then_some(0);
         let mut result_wave = (values.reused != 0 || merged).then_some(0);
         if let Some(current) = &mut flow
             && self.revisit && (values.converged || merged || values.branches + counts.removed > 0)
@@ -1492,6 +1500,7 @@ impl Pipeline {
                 }
                 if changed_edges && self.regions_enabled && !roots.is_empty() {
                     result_wave = Some(wave);
+                    read_wave = None;
                     // A removed store can turn a writer into a getter in
                     // this same wave. Publish only complete facts, in order.
                     enum Refresh { Writes, Reads }
@@ -1529,8 +1538,8 @@ impl Pipeline {
                 let mut next = self.scalar_settings();
                 next.projected_result = projected_result;
                 next.prune = self.columns;
-                let status = super::scalar::run(
-                    f, current, &mut next, &mut self.revisit_budget, true, checked_values,
+                let status = super::scalar::run_with_loans(
+                    f, current, &mut next, &mut self.revisit_budget, true, checked_values, loans,
                 );
                 let scalar_ns = start.map(|t| t.elapsed().as_nanos());
                 // A removed edge can make another comparison dominate
@@ -1565,6 +1574,7 @@ impl Pipeline {
                 let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
                     && self.merge_columns(f, Some(current), index, "revisit", Some(&next.joins), false)? != 0;
                 pending.equivalences(joined);
+                if next.removed_read { read_wave = Some(wave); }
                 if next.reused != 0 || joined || changed_edges {
                     result_wave = Some(wave);
                 }
@@ -1587,6 +1597,17 @@ impl Pipeline {
                 if stable {
                     break;
                 }
+            }
+        }
+        // A dead scalar use can remove the last read of a field without
+        // an edge edit. Recheck all remaining reads, including trap inputs.
+        if let Some(wave) = read_wave && let Some(current) = &mut flow {
+            pending.before_values(f, current, true);
+            let start = self.report.as_ref().map(|_| Instant::now());
+            if let Some((cost, outcome)) = self.regions.refresh_reads(id, f, current, roots, false)
+                && let (Some(report), Some(start)) = (&mut self.report, start)
+            {
+                report.region_refresh(index, wave, "reads", outcome, cost, start).map_err(error)?;
             }
         }
         // A scalar identity can expose a getter without changing an edge.

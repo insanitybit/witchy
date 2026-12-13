@@ -14,6 +14,7 @@ pub(super) struct Counts {
     pub reused: usize,
     pub folded: usize,
     pub dead: usize,
+    pub removed_read: bool,
     pub branches: usize,
     pub repeated_checks: usize,
     pub sparse: bool,
@@ -965,15 +966,24 @@ fn safe_flag(f: &Function, flag: Value, fuel: &mut usize, joins: Joins<'_>) -> b
         || paired_arithmetic(f, joins, [x, y], op, mask, fuel).is_some()
 }
 
+#[cfg(test)]
+pub(super) fn run(
+    f: &mut Function, flow: &Flow, counts: &mut Counts, left: &mut usize,
+    executable: bool, checked: bool,
+) -> &'static str {
+    run_with_loans(f, flow, counts, left, executable, checked, &[])
+}
+
 // Preflight the full region, including variadic arguments and block edges,
 // before committing any decisions. Commit edge edits last, expiring Flow.
-pub(super) fn run(
+pub(super) fn run_with_loans(
     f: &mut Function,
     flow: &Flow,
     counts: &mut Counts,
     left: &mut usize,
     executable: bool,
     checked: bool,
+    loans: &[(Value, super::alias::Root)],
 ) -> &'static str {
     macro_rules! record {
         ($($args:tt)*) => {
@@ -1063,6 +1073,10 @@ pub(super) fn run(
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
             counts.visits += 1;
+            if !loans.is_empty() && super::regions::plain_read(f, flow, loans, i) {
+                pure.push(i);
+                continue;
+            }
             if discard_unused_flag(f, i, &uses) {
                 record!("{i}=unused-flag");
                 counts.dead += 1;
@@ -1301,7 +1315,7 @@ pub(super) fn run(
         }
     }
     // Each operand definition dominates its use. Reverse postorder thus
-    // lets one backwards sweep retire dead chains. Branch arguments, memory,
+    // lets one backwards sweep retire dead chains. Branch arguments, unproved memory,
     // calls and every instruction outside the whitelist are observable roots.
     #[cfg(test)]
     {
@@ -1338,7 +1352,12 @@ pub(super) fn run(
         if f.dfg.inst_results(i).iter().all(|v| uses[v.as_u32() as usize] == 0) {
             remove_inputs(f, i, uses);
             f.layout.remove_inst(i);
-            record!("{i}=dead");
+            if f.dfg.insts[i].opcode() == Op::Load {
+                counts.removed_read = true;
+                record!("{i}=dead-field-read");
+            } else {
+                record!("{i}=dead");
+            }
             return 1;
         }
         if counts.joined && let [low, flag] = *f.dfg.inst_results(i)

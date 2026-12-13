@@ -5378,7 +5378,14 @@ fn main(console: Console<Write>):
     assert body(repeated, "audit", **isolated).count("call fn") == 1
     for disabled in ("revisit", "fields", "effects"):
         assert body(repeated, "audit", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated).count("call fn") == 2
+    # Masking out a field removes its only live use, without deleting an edge.
+    masked = calls.replace("    if (n & 15) > 15:\n        return account.reserve\n    return account.points",
+                           "    return account.points | (account.reserve & 0)")
+    repeated.write_text(masked)
+    assert body(repeated, "audit", **isolated).count("call fn") == 1
+    assert body(repeated, "audit", **isolated, WITCHY_NATIVE_OPT_DISABLE="revisit").count("call fn") == 2
     for program, expected in (
+        (masked.replace("reserve & 0", "reserve & 1"), b"9\n9\n"),
         (calls.replace("> 15", "> 14"), b"8\n43\n"),
         (calls.replace("account.reserve +=", "account.points +="), b"9\n11\n"),
         (calls.replace("return account.points", "return account.points + (account.reserve & 1)"), b"9\n9\n"),
