@@ -286,7 +286,7 @@ fn clobber(op: Op) -> bool {
 }
 
 // A retained call forces live integer values into callee-saved
-// registers or spill slots. Count distinct incoming operands used
+// registers or spill slots. Count distinct live-through operands used
 // after it, leaving headroom for the loan address and call setup.
 // This bounded estimate affects profitability only.
 fn crowded_call(f: &Function, call: Inst, fuel: &mut usize) -> bool {
@@ -307,8 +307,11 @@ fn crowded_call(f: &Function, call: Inst, fuel: &mut usize) -> bool {
             if !d.value_type(value).is_int() || live[..count].contains(&Some(value)) {
                 continue;
             }
+            // A definition earlier in this block also crosses the call.
+            // Ignore the call's own result and values produced afterward.
             if let ValueDef::Result(def, _) = d.value_def(value)
-                && (f.layout.inst_block(def) == Some(block) || d.insts[def].opcode() == Op::Iconst)
+                && (d.insts[def].opcode() == Op::Iconst
+                    || (f.layout.inst_block(def) == Some(block) && !f.layout.pp_cmp(def, call).is_lt()))
             {
                 continue;
             }
