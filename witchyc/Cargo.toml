@@ -65,3 +65,10 @@ sha2 = "=0.10.9"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dev-dependencies]
 sha2 = "=0.10.9"
+
+# Cranelift's build scripts name their output directory in compiled code, so
+# MBX keyed them to each checkout. These copies differ from the released crates
+# only in reaching generated sources through OUT_DIR (vendor/README.md).
+[patch.crates-io]
+cranelift-codegen = { path = "vendor/cranelift-codegen" }
+cranelift-assembler-x64 = { path = "vendor/cranelift-assembler-x64" }
