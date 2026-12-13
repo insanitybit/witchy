@@ -648,10 +648,9 @@ impl Body<'_, '_> {
         let producer = c.producer.map(|(recipe, _)| {
             let key = key_offset.map(|offset| {
                 let addr = self.fb.ins().iadd_imm_s(env, i64::from(offset));
-                let byte = self.fb.ins().load(I8, MemFlagsData::new(), addr, 0);
-                self.fb.ins().splat(I8X16, byte)
+                self.fb.ins().load(I8, MemFlagsData::new(), addr, 0)
             });
-            recipe.prepare(self, key)
+            recipe.prepare(self, [key, None])
         });
         let prepared = c.transform.map(|m| m.prepare(self)).transpose()?;
         let sum = super::fold::Kind::Sum;

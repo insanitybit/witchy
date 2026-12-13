@@ -967,6 +967,66 @@ fn parts(n: U64, d: U64) -> U64:
     assert forced.count("udiv") == 3, forced
 
 
+def check_mixed_invariants():
+    source = Path(tmp) / "mixed.wy"
+    source.write_text("""import console
+import iter
+
+fn mix(x: U8, key: U8, mask: U8) -> U8:
+    return (x & 63) ^ U8.truncate(U8.to_u64(key ^ 11) * U8.to_u64(mask))
+
+fn paint(dst: &mut [U8], src: &[U8], key: U8, mask: U8):
+    for i in 0..dst.len():
+        dst[i] = mix(src[i], key, mask)
+
+fn sum(src: &[U8], key: U8, mask: U8) -> U64:
+    let mut total: U64 = 0
+    for i in 0..src.len():
+        total += U8.to_u64(mix(src[i], key, mask))
+    return total
+
+fn pipeline(src: &[U8], stop: U64, key: U8, mask: U8) -> U64:
+    let mut total: U64 = 0
+    for byte in map(0..stop, fn(i: U64) -> U8: src[i]):
+        total += U8.to_u64(mix(byte, key, mask))
+    return total
+
+fn three(dst: &mut [U8], src: &[U8], a: U8, b: U8, c: U8):
+    for i in 0..dst.len():
+        dst[i] = ((src[i] ^ a) | b) & c
+
+fn main(console: Console<Write>):
+    let mut src: [U8; 35] = [79; 35]
+    src[17] = 99
+    let mut dst: [U8; 35] = [0; 35]
+    for i in 0..36:
+        let key = U8.truncate(i + 197)
+        let mask = U8.truncate(i + 129)
+        paint(dst.slice_mut(), src.slice(), key, mask)
+        console.print_int(U8.to_u64(dst[17]))
+        console.print_int(U8.to_u64(dst[34]))
+        console.print_int(sum(src.slice(), key, mask))
+        console.print_int(pipeline(src.slice(), i, key, mask))
+    three(dst.slice_mut(), src.slice(), 18, 23, 91)
+    console.print_int(U8.to_u64(dst[17]))
+""")
+    expected = []
+    for n in range(36):
+        invariant = ((n + 197) ^ 11) * (n + 129) % 256
+        values = [(79 & 63) ^ invariant] * 35
+        values[17] = (99 & 63) ^ invariant
+        expected.extend([values[17], values[34], sum(values), sum(values[:n])])
+    expected.append(((99 ^ 18) | 23) & 91)
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    for name in ("paint", "sum", "pipeline"):
+        ir = body(source, name, **isolated)
+        assert ir.count("load.i8x16") == 1, ir
+        prefix = ir.split("load.i8x16")[0]
+        assert "imul " in prefix and "splat.i8x16" in prefix, ir
+        assert "load.i8x16" not in body(source, name, WITCHY_NATIVE_OPT_DISABLE="zipmaps", **isolated)
+    assert "load.i8x16" not in body(source, "three", **isolated)
+
+
 def check_computed_fill():
     source = Path(tmp) / "computed-fill.wy"
     source.write_text("""import console
@@ -4847,7 +4907,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
