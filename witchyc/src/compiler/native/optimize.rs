@@ -356,7 +356,7 @@ impl Pipeline {
             induction: induction.then_some(cap(1 << 18)),
             unswitch,
             entryguards: unswitch && entryguards,
-            guard_budget_calls: if unswitch { cap(4096) } else { 0 },
+            guard_budget_calls: if unswitch || (canonical && unroll != Some(1)) { cap(4096) } else { 0 },
             peel,
             arithmetic,
             canonical,

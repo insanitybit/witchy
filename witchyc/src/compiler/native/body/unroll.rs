@@ -223,7 +223,7 @@ fn latency(op: Binary) -> u8 {
     }
 }
 
-fn variable_division(op: Binary, divisor: &Expr) -> bool {
+pub(super) fn variable_division(op: Binary, divisor: &Expr) -> bool {
     matches!(op, Binary::Div | Binary::Rem) && !matches!(divisor.kind, Logical::U64(_))
 }
 
@@ -489,9 +489,26 @@ impl Census<'_> {
         }
     }
 
-    fn legal(&mut self, stmts: &[Stmt], index: u32, end: Option<u32>, canonical: bool) -> bool {
+    fn predicate(&mut self, locals: &[Local], e: &Expr) -> bool {
+        let Some((work, calls, divisions, inputs)) =
+            super::unswitch::predicate(self.functions, locals, e) else { return false };
+        self.cost += work;
+        self.helper |= calls;
+        self.divisions = self.divisions.saturating_add(divisions);
+        for id in inputs {
+            if !self.add(id) {
+                return false;
+            }
+            let slot = self.ids[..self.count].iter().position(|&v| v == id).unwrap();
+            self.depend(slot, 0);
+        }
+        self.cost <= 40
+    }
+
+    fn legal(&mut self, locals: &[Local], stmts: &[Stmt], index: u32, end: Option<u32>, canonical: bool) -> bool {
         let mut stepped = false;
         let mut early_step = false;
+        let mut boolean = false;
         let mut written = [None; 16];
         let mut accesses = [(0u16, 0u16); 16];
         let mut copies = [0u16; 16];
@@ -510,11 +527,9 @@ impl Census<'_> {
                 if !matches!(exit, Stmt::Break) && !(stepped && matches!(exit, Stmt::Continue)) {
                     return false;
                 }
-                let Logical::Binary(_, Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le
-                    | Binary::Gt | Binary::Ge, a, b) = &test.kind else { return false };
                 self.uses = 0;
-                self.cost += 4;
-                if !self.operand(a, 0) || !self.operand(b, 0) {
+                self.cost += 3;
+                if !self.predicate(locals, test) {
                     return false;
                 }
                 accesses[slot] = (self.uses, 0);
@@ -546,7 +561,12 @@ impl Census<'_> {
             if op.is_some() {
                 self.depend(dst, path);
             }
-            if !self.operand(e, path) {
+            if canonical && e.ty == Ty::Bool && op.is_none() {
+                boolean = true;
+                if !self.predicate(locals, e) {
+                    return false;
+                }
+            } else if !self.operand(e, path) {
                 return false;
             }
             accesses[slot] = (self.uses, 1 << dst);
@@ -623,7 +643,7 @@ impl Census<'_> {
         {
             self.invariant = None;
         }
-        stepped
+        stepped && (!boolean || self.exits != 0)
     }
 }
 
@@ -739,7 +759,7 @@ impl Body<'_, '_> {
         };
         if !census.add(index)
             || end.is_some_and(|id| !census.add(id))
-            || !census.legal(stmts, index, end, self.loops.canonical)
+            || !census.legal(&self.locals, stmts, index, end, self.loops.canonical)
             || !census.ids[..census.count]
                 .iter()
                 .all(|id| matches!(self.locals[*id as usize], Local::Scalar(_, I64)))

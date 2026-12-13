@@ -14,7 +14,9 @@ struct Census<'a> {
     functions: &'a [Function],
     defined: Option<u64>,
     needs_entry: bool,
+    divisions: u8,
     unresolved: bool,
+    calls: bool,
     peel_root: Option<u32>,
     wrote_flag: bool,
     backedges: u8,
@@ -27,6 +29,7 @@ struct Census<'a> {
 pub(in crate::compiler::native) struct GuardSummary {
     work: u8,
     needs_entry: bool,
+    divisions: u8,
 }
 
 // Publish only complete scalar summaries. A caller may use a
@@ -61,6 +64,7 @@ pub(in crate::compiler::native) fn summarize(
             functions[i].guard_summary = Some(GuardSummary {
                 work: census.work as u8,
                 needs_entry: census.needs_entry,
+                divisions: census.divisions,
             });
             false
         } else {
@@ -88,6 +92,16 @@ pub(in crate::compiler::native) fn summarize(
 const CLEAR: u8 = 1;
 const SET: u8 = 2;
 const UNKNOWN: u8 = CLEAR | SET;
+
+// An unrolled exit evaluates the original predicate in place, so it
+// needs the cost and dependencies but no proof of safe speculation.
+pub(super) fn predicate(
+    functions: &[Function], locals: &[Local], e: &Expr,
+) -> Option<(usize, bool, u8, impl Iterator<Item = u32> + use<>)> {
+    let mut c = Census { functions, ..Default::default() };
+    c.expr(locals, e, true)?;
+    Some((c.work, c.calls, c.divisions, c.inputs.into_iter().take(c.count)))
+}
 
 impl Census<'_> {
     fn charge(&mut self, amount: usize) -> Option<()> {
@@ -173,6 +187,8 @@ impl Census<'_> {
                 };
                 self.charge(usize::from(summary.work))?;
                 self.needs_entry |= summary.needs_entry;
+                self.calls = true;
+                self.divisions = self.divisions.saturating_add(summary.divisions);
                 // Even unused inputs are evaluated. Include their
                 // entry requirements and check their stability too.
                 for arg in &call.args {
@@ -181,6 +197,9 @@ impl Census<'_> {
             }
             Logical::Not(x) | Logical::Widen(x) => self.expr(locals, x, guard)?,
             Logical::Binary(_, op, a, b) => {
+                if guard && super::unroll::variable_division(*op, b) {
+                    self.divisions += 1;
+                }
                 if guard
                     && !matches!(
                         op,

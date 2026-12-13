@@ -789,6 +789,19 @@ fn fixed_{k}(seed: U64) -> U64:
         assert f"tail={11 % int(width)}" in rows["odd"]["decisions"]
 
 
+    # Predicate summaries must work even without inlining or unswitching.
+    helper = "fn same(a: U64, b: U64) -> Bool:\n    return a == b\n\n"
+    wrapped = source.replace("fn dynamic", helper + "fn dynamic").replace(
+        "if i == stop:", "let done = same(i, stop)\n        if done:").replace(
+        "if i == skip:", "if same(i, skip):")
+    exits.write_text(wrapped)
+    log = Path(tmp) / "wrapped-exits.tsv"
+    body(exits, "dynamic", **isolated, WITCHY_NATIVE_OPT_DISABLE="unswitch", WITCHY_NATIVE_OPT_REPORT=str(log))
+    with log.open() as stream:
+        decision = next(r["decisions"] for r in csv.DictReader(stream, delimiter="\t")
+                        if r["pass"] == "unroll" and r["instance_key"].startswith("dynamic@"))
+    assert "partial-2" in decision and "exits=2" in decision, decision
+
     # The skipped update would divide by zero in the first copy.
     guarded = "import console\n\n" + template.replace("NAME", "dynamic").replace(
         "START", "start").replace("END", "end").replace("i % 17", "12 / (i - 2)")
