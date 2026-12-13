@@ -2936,15 +2936,23 @@ fn main(console: Console<Write>):
     for n in 0..16:
         console.print_int(range_sum(0, n))
     console.print_int(range_sum(8, 3))
+    console.print_int(range_sum(18446744073709551615, 0))
+    console.print_int(range_sum(18446744073709551615, 18446744073709551615))
+    console.print_int(range_sum(18446744073709551611, 18446744073709551615))
     console.print_int(range_sum(18446744073709551608, 18446744073709551615))
 """)
-    expected = [544] + [n * (n - 1) // 2 for n in range(16)] + [0, 91]
+    expected = [544] + [n * (n - 1) // 2 for n in range(16)] + [0, 0, 0, 58, 91]
     counted.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
     assert "brif" not in body(counted, "fixed", **isolated)
     assert "brif" in body(counted, "fixed", WITCHY_NATIVE_OPT_DISABLE="unroll", **isolated)
     for factor in ("1", "2", "4"):
         ir = body(counted, "range_sum", WITCHY_NATIVE_UNROLL=factor, **isolated)
         assert ir.count("brif") == (1 if factor == "1" else 2), ir
+        if factor != "1":
+            assert ir.split("brif", 1)[0].split("jump", 1)[1].count("icmp ") == 1, ir
+    baseline = body(counted, "range_sum", WITCHY_NATIVE_UNROLL="4",
+                    WITCHY_NATIVE_OPT_DISABLE="arithmetic", **isolated)
+    assert baseline.split("brif", 1)[0].split("jump", 1)[1].count("icmp ") == 2, baseline
     run(compiler, "build", counted, "-o", exe, "--target=native",
         WITCHY_NATIVE_UNROLL="3", reject=b"expected WITCHY_NATIVE_UNROLL")
 

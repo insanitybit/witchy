@@ -595,6 +595,34 @@ impl Census<'_> {
 }
 
 impl Body<'_, '_> {
+    // An entire chunk fits exactly when i < limit.saturating_sub(width - 1).
+    // Compute the exclusive threshold once, without forming i + width.
+    // This handles reversed ranges and the maximum unsigned endpoint.
+    pub(super) fn chunk_stop(&mut self, limit: Value, width: u64) -> Option<Value> {
+        if !self.loops.arithmetic {
+            return None;
+        }
+        let margin = self.constant(width - 1);
+        let zero = self.constant(0);
+        let valid = self.fb.ins().icmp(IntCC::UnsignedGreaterThan, limit, margin);
+        // The wrapped difference is discarded for every short range.
+        let difference = self.fb.ins().isub(limit, margin);
+        Some(self.fb.ins().select(valid, difference, zero))
+    }
+
+    pub(super) fn chunk_fits(
+        &mut self, i: Value, limit: Value, width: u64, stop: Option<Value>,
+    ) -> Value {
+        if let Some(end) = stop {
+            return self.fb.ins().icmp(IntCC::UnsignedLessThan, i, end);
+        }
+        let ordered = self.fb.ins().icmp(IntCC::UnsignedLessThan, i, limit);
+        let left = self.fb.ins().isub(limit, i);
+        let k = self.constant(width);
+        let fits = self.fb.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, left, k);
+        self.fb.ins().band(ordered, fits)
+    }
+
     pub(super) fn unroll(&mut self, condition: &Expr, stmts: &[Stmt]) -> Result<bool> {
         if self.loops.factor == Some(1) {
             return Ok(false);
@@ -803,8 +831,9 @@ impl Body<'_, '_> {
                 // Every index below limit has a representable product when
                 // limit <= floor(MAX/stride)+1. Otherwise use the original
                 // checked loop, which may exit or trap before any overflow.
-                let stop = exact.map(|(end, _)| self.constant(end));
-                if let Some(op) = census.offset && stop.is_none() {
+                let stop = exact.map(|(end, _)| self.constant(end))
+                    .or_else(|| self.chunk_stop(limit, width as u64));
+                if let Some(op) = census.offset && exact.is_none() {
                     let max = self.constant(u64::MAX / op.constant + 1);
                     let safe = self
                         .fb
@@ -816,22 +845,7 @@ impl Body<'_, '_> {
                 }
                 self.switch_to(head);
                 let i = self.fb.use_var(counter);
-                let enough = if let Some(stop) = stop {
-                    // The distance to stop is a multiple of width. A
-                    // complete chunk reaches at most stop, even at MAX.
-                    self.fb.ins().icmp(IntCC::UnsignedLessThan, i, stop)
-                } else {
-                    // Wrapping subtraction is just an internal test. A reversed
-                    // range always exits, even if the wrapped difference is large.
-                    let ordered = self.fb.ins().icmp(IntCC::UnsignedLessThan, i, limit);
-                    let left = self.fb.ins().isub(limit, i);
-                    let k = self.constant(width as u64);
-                    let fits = self
-                        .fb
-                        .ins()
-                        .icmp(IntCC::UnsignedGreaterThanOrEqual, left, k);
-                    self.fb.ins().band(ordered, fits)
-                };
+                let enough = self.chunk_fits(i, limit, width as u64, stop);
                 self.fb.ins().brif(enough, run, &[], tail, &[]);
                 self.switch_to(run);
                 // Derive successive byte offsets by addition within a

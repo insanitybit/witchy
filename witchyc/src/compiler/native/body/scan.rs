@@ -351,6 +351,7 @@ impl Body<'_, '_> {
         } else {
             None
         };
+        let stop = self.chunk_stop(len, 16);
         let head = self.fb.create_block();
         let run = self.fb.create_block();
         let tail = self.fb.create_block();
@@ -365,13 +366,7 @@ impl Body<'_, '_> {
         }
         self.switch_to(head);
         let i = self.fb.use_var(index);
-        let in_range = self.fb.ins().icmp(IntCC::UnsignedLessThan, i, len);
-        let left = self.fb.ins().isub(len, i);
-        let full = self
-            .fb
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, 16);
-        let mut ready = self.fb.ins().band(in_range, full);
+        let mut ready = self.chunk_fits(i, len, 16, stop);
         // No lane can overflow a count with at least sixteen increments
         // left. Otherwise let the scalar path decide exactly which one fails.
         if let Some(v) = total {

@@ -320,19 +320,14 @@ impl Body<'_, '_> {
             }
             None
         };
+        let stop = self.chunk_stop(end, 16);
         let head = self.fb.create_block();
         let run = self.fb.create_block();
         let tail = self.fb.create_block();
         self.fb.ins().brif(safe, head, &[], tail, &[]);
         self.switch_to(head);
         let at = self.fb.use_var(index);
-        let valid = self.fb.ins().icmp(IntCC::UnsignedLessThan, at, end);
-        let left = self.fb.ins().isub(end, at);
-        let full = self
-            .fb
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, 16);
-        let go = self.fb.ins().band(valid, full);
+        let go = self.chunk_fits(at, end, 16, stop);
         self.fb.ins().brif(go, run, &[], tail, &[]);
         self.switch_to(run);
         let target = self.fb.ins().iadd(dst, at);
