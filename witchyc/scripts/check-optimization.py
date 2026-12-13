@@ -620,6 +620,46 @@ fn choose_value(total: U64, i: U64) -> U64:
             assert code.count("umul_overflow") == (1 if setting else copies + 1), code
 
 
+    # Equivalent recurrences must retain their carried latency through
+    # temporary locals, compound writes and private helpers.
+    chains = Path(tmp) / "chains.wy"
+    variants = {
+        "direct": "total = total * 3",
+        "compound": "total *= 3",
+        "temporary": "let product = total * 3\n        total = product",
+        "wrapped": "let product = triple(total)\n        total = product",
+        "independent": "let product = i * 3\n        total += product",
+    }
+    chains.write_text("""import console
+
+fn triple(x: U64) -> U64:
+    return x * 3
+
+""" + "".join(f"""fn chain_{name}(n: U64, seed: U64) -> U64:
+    let mut total = seed
+    for i in 0..n:
+        {expr}
+    return total
+
+""" for name, expr in variants.items()) +
+        "fn main(console: Console<Write>):\n" +
+        "".join(f"    console.print_int(chain_{name}({n}, 2))\n"
+                for name in variants for n in (0, 1, 5, 9)))
+    expected = [2 + 3 * n * (n - 1) // 2 if name == "independent" else 2 * 3 ** n
+                for name in variants for n in (0, 1, 5, 9)]
+    for setting in ("auto", "4"):
+        report = Path(tmp) / f"chains-{setting}.tsv"
+        run(compiler, "build", chains, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_UNROLL=setting, WITCHY_NATIVE_OPT_REPORT=str(report))
+        assert list(map(int, run(exe, "--output").stdout.split())) == expected
+        decisions = {row["instance_key"].split("@")[0]: row["decisions"]
+                     for row in csv.DictReader(report.open(), delimiter="\t") if row["pass"] == "unroll"}
+        for name in variants:
+            decision = decisions["chain_" + name]
+            depth = 1 if name == "independent" else 3
+            width = 4 if setting == "4" or depth == 1 else 2
+            assert f"chain={depth}," in decision and f"partial-{width}," in decision, decision
+
     # Count variable divisions on both sides of an abstraction boundary.
     split = Path(tmp) / "split.wy"
     split.write_text("""import console

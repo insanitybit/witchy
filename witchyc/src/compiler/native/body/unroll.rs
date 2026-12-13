@@ -330,7 +330,10 @@ struct Census<'a> {
     ids: [u32; 16],
     count: usize,
     cost: usize,
-    destination: u32,
+    // Rows describe the current SSA version of each local in terms
+    // of loop-entry locals. As in Arithmetic, one encodes a copy.
+    paths: [[u8; 16]; 16],
+    result: [u8; 16],
     recurrence: u8,
     helper: bool,
     divisions: u8,
@@ -347,10 +350,22 @@ impl Census<'_> {
         if self.count == self.ids.len() {
             return false;
         }
+        self.paths[self.count][self.count] = 1;
         self.ids[self.count] = id;
         self.count += 1;
         true
     }
+    fn depend(&mut self, slot: usize, path: u8) {
+        if path == 0 {
+            return;
+        }
+        for (out, &input) in self.result.iter_mut().zip(&self.paths[slot][..self.count]) {
+            if input != 0 {
+                *out = (*out).max(input.saturating_add(path - 1));
+            }
+        }
+    }
+
     fn operand(&mut self, e: &Expr, path: u8) -> bool {
         if let Some(op) = Operation::of(e) {
             match op.op {
@@ -383,14 +398,20 @@ impl Census<'_> {
                     && c.args
                         .iter()
                         .zip(cost.paths)
-                        .all(|(arg, p)| self.operand(arg, path.saturating_add(p.saturating_sub(1))))
+                        .all(|(arg, p)| {
+                            // Unused arguments still cost work and can trap.
+                            let next = if p == 0 || path == 0 { 0 } else { path.saturating_add(p - 1) };
+                            self.operand(arg, next)
+                        })
             }
             Logical::U64(_) => true,
             Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
-                if p.root == self.destination {
-                    self.recurrence = self.recurrence.max(path);
+                if !self.add(p.root) {
+                    return false;
                 }
-                self.add(p.root)
+                let slot = self.ids[..self.count].iter().position(|&id| id == p.root).unwrap();
+                self.depend(slot, path);
+                true
             }
             Logical::Binary(
                 _,
@@ -401,7 +422,7 @@ impl Census<'_> {
                 if variable_division(*op, b) {
                     self.divisions += 1;
                 }
-                let next = path.saturating_add(latency(*op));
+                let next = if path == 0 { 0 } else { path.saturating_add(latency(*op)) };
                 self.operand(a, next) && self.operand(b, next)
             }
             _ => false,
@@ -428,10 +449,19 @@ impl Census<'_> {
             if op.is_some_and(|op| variable_division(op, e)) {
                 self.divisions += 1;
             }
-            self.destination = id;
-            if Some(id) == end || !self.add(id) || !self.operand(e, op.map_or(0, latency)) {
+            if Some(id) == end || !self.add(id) {
                 return false;
             }
+            let dst = self.ids[..self.count].iter().position(|&local| local == id).unwrap();
+            self.result = [0; 16];
+            let path = 1 + op.map_or(0, latency);
+            if op.is_some() {
+                self.depend(dst, path);
+            }
+            if !self.operand(e, path) {
+                return false;
+            }
+            self.paths[dst] = self.result;
             self.cost += 1;
             if id == index {
                 if stepped || increment(s, canonical) != Some(index)
@@ -440,6 +470,10 @@ impl Census<'_> {
                 }
                 stepped = true;
             }
+        }
+        // Only the final definition flows around the back edge.
+        for slot in 0..self.count {
+            self.recurrence = self.recurrence.max(self.paths[slot][slot].saturating_sub(1));
         }
         if early_step {
             self.offset = None;
@@ -496,7 +530,8 @@ impl Body<'_, '_> {
             ids: [0; 16],
             count: 0,
             cost: 0,
-            destination: index,
+            paths: [[0; 16]; 16],
+            result: [0; 16],
             recurrence: 0,
             helper: false,
             divisions: 0,
@@ -568,8 +603,9 @@ impl Body<'_, '_> {
                     self.loops.record("pressure-or-division", Some((&census, trip, 0)));
                     return Ok(false);
                 }
-                if census.recurrence <= 2
-                    && census.count <= 5
+                if census.recurrence > 2 {
+                    Shape::Chunk(2)
+                } else if census.count <= 5
                     && census.cost <= 16
                     && trip.is_none_or(|n| n >= 8)
                 {
