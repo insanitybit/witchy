@@ -666,3 +666,56 @@ fn a_store_at_a_variable_offset_into_a_record_with_no_owner_keeps_its_regions() 
     // With an owner field the same store could overwrite it.
     assert!(annotate(&mut function, &[(param, root(true))]).is_err());
 }
+
+#[test]
+fn field_versions_respect_width_overlap_and_unknown_pointers() {
+    use super::super::regions::{Counts, Regions};
+    use cranelift_codegen::ir::types::I32;
+    use cranelift_module::FuncId;
+    for (offset, unknown, expected) in [(0, false, 0), (6, false, 0), (8, false, 1), (8, true, 0)] {
+        let (mut f, block) = function(2);
+        let [base, other] = *f.dfg.block_params(block) else { unreachable!() };
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let first = pos.ins().iconst(I64, 23);
+        let next = pos.ins().iconst(I32, 7);
+        pos.ins().store(MemFlagsData::new(), first, base, 0);
+        pos.ins().store(MemFlagsData::new(), next, if unknown { other } else { base }, offset);
+        let read = pos.ins().load(I64, MemFlagsData::new(), base, 0);
+        pos.ins().return_(&[read]);
+        let flow = Flow::new(&f);
+        let mut counts = Counts::default();
+        let roots = [(base, Root { mutable: true, owners: Default::default() })];
+        Regions::new(true, true).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
+        assert_eq!((counts.reused, counts.stores), (expected, 0));
+        assert_eq!(f.dfg.resolve_aliases(read) == first, expected == 1);
+        optimize(f);
+    }
+}
+
+#[test]
+fn exclusive_overwrites_stop_at_a_possible_observation() {
+    use super::super::regions::{Counts, Regions};
+    use cranelift_module::FuncId;
+    for fence in 0..4 {
+        let (mut f, block) = function(2);
+        let [base, other] = *f.dfg.block_params(block) else { unreachable!() };
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let first = pos.ins().iconst(I64, 5);
+        let second = pos.ins().iconst(I64, 11);
+        let old = pos.ins().store(MemFlagsData::new(), first, base, 0);
+        match fence {
+            1 => { pos.ins().trapz(other, ir::TrapCode::unwrap_user(1)); }
+            2 => { pos.ins().load(I64, MemFlagsData::new(), other, 0); }
+            _ => {}
+        }
+        let new = pos.ins().store(MemFlagsData::new(), if fence == 3 { first } else { second }, base, 0);
+        pos.ins().return_(&[other]);
+        let flow = Flow::new(&f);
+        let mut counts = Counts::default();
+        let roots = [(base, Root { mutable: true, owners: Default::default() })];
+        Regions::new(true, true).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
+        assert_eq!(f.layout.inst_block(old).is_none(), fence == 0);
+        assert_eq!(f.layout.inst_block(new).is_none(), fence == 3);
+        optimize(f);
+    }
+}

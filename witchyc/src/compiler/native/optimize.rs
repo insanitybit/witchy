@@ -104,6 +104,7 @@ impl Pipeline {
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut effects = literals;
+        let mut fields = literals;
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
         let mut divisors = literals;
@@ -135,11 +136,13 @@ impl Pipeline {
                     divisors = false;
                     predicates = false;
                     relations = false;
+                    fields = false;
                     regions = false;
                     executable = false;
                     across_joins = false;
                 }
                 "relations" => relations = false,
+                "fields" => fields = false,
                 "regions" => regions = false,
                 "conditions" => conditions = false,
                 "predicates" => predicates = false,
@@ -164,7 +167,7 @@ impl Pipeline {
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
             effects: effects.then(super::effects::Queries::new),
-            regions: super::regions::Regions::new(regions),
+            regions: super::regions::Regions::new(regions, fields),
             regions_enabled: regions,
             unroll,
             expansion: 8192,
@@ -193,6 +196,14 @@ impl Pipeline {
         })
     }
 
+    pub(super) fn early_fields(
+        &self,
+        f: &cranelift_codegen::ir::Function,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+    ) -> bool {
+        self.regions_enabled && self.regions.before_inline(f, roots)
+    }
+
     pub(super) fn regions(
         &mut self,
         id: FuncId,
@@ -200,6 +211,7 @@ impl Pipeline {
         flow: Option<&super::alias::Flow>,
         roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
         index: usize,
+        stage: &str,
     ) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut stats = super::regions::Counts::default();
@@ -209,8 +221,8 @@ impl Pipeline {
             "disabled"
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(index, "memory", "", format_args!("regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t{}",
-                stats.visits, stats.reused, start.elapsed().as_nanos(), stats.barriers)).map_err(error)?;
+            report.row(index, stage, "", format_args!("regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+                stats.visits, stats.reused, start.elapsed().as_nanos(), stats.stores, stats.barriers)).map_err(error)?;
         }
         Ok(())
     }

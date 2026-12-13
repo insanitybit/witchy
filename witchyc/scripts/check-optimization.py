@@ -34,6 +34,37 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    ledger = Path(tmp) / "ledger.wy"
+    ledger.write_text("""import console
+
+type Ledger:
+    credit: U64
+    debit: U64
+    count: U64
+
+fn post(book: &mut Ledger, n: U64) -> U64:
+    let mut i: U64 = 0
+    while i < n:
+        let start = book.credit
+        book.debit = start
+        book.debit = i & 255
+        book.count = U64.wrapping_add(book.count, book.credit)
+        book.credit = U64.wrapping_add(start, book.debit)
+        i += 1
+    return book.count
+
+fn main(console: Console<Write>):
+    let mut b = Ledger(17, 3, 0)
+    console.print_int(post(&mut b, 37))
+    console.print_int(b.credit)
+    console.print_int(b.debit)
+""")
+    ledger.with_suffix(".expected").write_bytes(b'8399\n683\n36\n')
+    for name, opts in [("post", {"WITCHY_NATIVE_INLINING": "off"}), ("main", {})]:
+        compact = body(ledger, name, **opts)
+        original = body(ledger, name, WITCHY_NATIVE_OPT_DISABLE="fields", **opts)
+        assert compact.count("load.i64") < original.count("load.i64"), (name, compact, original)
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 

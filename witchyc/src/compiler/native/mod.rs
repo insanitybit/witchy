@@ -540,6 +540,12 @@ fn object(
         foreign |= lowered.foreign;
         let frame = lowered.frame_bytes;
         optimizer.repeated(&plan, &functions, &mut context.func, i)?;
+        let early = candidates.enabled() && i != plan.main as usize
+            && optimizer.early_fields(&context.func, &lowered.roots);
+        if early {
+            let flow = alias::Flow::new(&context.func);
+            optimizer.regions(function.id, &mut context.func, Some(&flow), &lowered.roots, i, "pre-inline")?;
+        }
         let calls = optimizer.prepare_calls(&candidates, &mut context.func);
         if i != plan.main as usize {
             candidates.consider(function.id, &context.func, frame, function.indirect_result());
@@ -558,7 +564,9 @@ fn object(
                 eprintln!("alias regions\t{}\t{outcome:?}", instance.function.name);
             }
         }
-        optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i)?;
+        if !early {
+            optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")?;
+        }
         optimizer.simplify(&mut context.func, flow.as_ref(), i)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.

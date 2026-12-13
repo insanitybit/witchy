@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Regions {
+    fields: bool,
     writes: BTreeMap<FuncId, u64>,
     remaining: usize,
 }
@@ -19,6 +20,7 @@ pub(super) struct Regions {
 pub(super) struct Counts {
     pub visits: usize,
     pub reused: usize,
+    pub stores: usize,
     pub barriers: usize,
 }
 
@@ -65,12 +67,117 @@ fn place(
     (r.owners.is_empty() && (!write || r.mutable)).then_some((1 << index, delta))
 }
 
+// An entry argument and a half-open interval within that plain loan.
+// The physical type and flags must agree even for equal byte intervals.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Field {
+    root: u64,
+    start: i64,
+    end: i64,
+    ty: cranelift_codegen::ir::Type,
+    flags: cranelift_codegen::ir::MemFlags,
+}
+
+impl Field {
+    fn new(
+        (root, base): (u64, i64),
+        offset: i32,
+        ty: cranelift_codegen::ir::Type,
+        flags: cranelift_codegen::ir::MemFlags,
+    ) -> Option<Self> {
+        let start = base.checked_add(i64::from(offset))?;
+        let end = start.checked_add(i64::from(ty.bytes()))?;
+        (start >= 0 && start < end && end <= i64::from(i32::MAX)).then_some(Self {
+            root,
+            start,
+            end,
+            ty,
+            flags,
+        })
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.root == other.root && self.start < other.end && other.start < self.end
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cell {
+    field: Field,
+    value: Value,
+    // A pending store can be removed only before a possible observation.
+    pending: Option<Inst>,
+}
+
+#[derive(Default)]
+struct BlockMemory {
+    cells: Vec<Cell>,
+}
+
+impl BlockMemory {
+    fn observe(&mut self) {
+        for cell in &mut self.cells {
+            cell.pending = None;
+        }
+    }
+
+    fn load(&mut self, field: Field, value: Value) -> Option<Value> {
+        if let Some(cell) = self.cells.iter().find(|cell| cell.field == field) {
+            return Some(cell.value);
+        }
+        // Keep earlier stores visible on a failing or overlapping read.
+        self.observe();
+        if self.cells.len() < 8 {
+            self.cells.push(Cell {
+                field,
+                value,
+                pending: None,
+            });
+        }
+        None
+    }
+
+    fn store(&mut self, f: &Function, field: Field, value: Value, inst: Inst) -> Option<Inst> {
+        let mut dead = None;
+        if let Some(cell) = self.cells.iter().find(|cell| cell.field == field) {
+            if f.dfg.resolve_aliases(cell.value) == f.dfg.resolve_aliases(value) {
+                return Some(inst);
+            }
+            dead = cell.pending;
+        }
+        self.cells.retain(|cell| !cell.field.overlaps(field));
+        // No observation is possible inside a plain, exclusive field
+        // store. Keep only the latest candidate for overwrite removal.
+        self.observe();
+        if self.cells.len() < 8 {
+            self.cells.push(Cell {
+                field,
+                value,
+                pending: Some(inst),
+            });
+        }
+        dead
+    }
+}
+
 impl Regions {
-    pub(super) fn new(enabled: bool) -> Self {
+    pub(super) fn new(enabled: bool, fields: bool) -> Self {
         Self {
+            fields,
             remaining: if enabled { 1 << 20 } else { 0 },
             ..Self::default()
         }
+    }
+
+    // An eligible leaf cannot import any new memory effects by inlining.
+    // Transform it once before the inliner snapshots its body. Retain the
+    // late point on callers so that exposed loads participate as well.
+    pub(super) fn before_inline(&self, f: &Function, roots: &[(Value, Root)]) -> bool {
+        self.fields
+            && self.remaining >= f.dfg.num_insts()
+            && f.dfg.num_insts() <= 64
+            && f.dfg.ext_funcs.is_empty()
+            && roots.iter().any(|(_, root)| root.mutable && root.owners.is_empty())
     }
 
     fn effects(
@@ -134,8 +241,11 @@ impl Regions {
         let local = roots.iter().any(|(_, root)| root.owners.is_empty());
         let mut writes = Some(0);
         let mut edits = Vec::new();
+        let mut dead = Vec::new();
+        let fields = local && self.fields;
         for block in f.layout.blocks() {
             let mut available = Vec::new();
+            let mut memory = BlockMemory::default();
             for inst in f.layout.block_insts(block) {
                 stats.visits += 1;
                 let d = &f.dfg;
@@ -147,6 +257,21 @@ impl Regions {
                 } = d.insts[inst]
                 {
                     if local && let Some((region, delta)) = place(f, flow, roots, arg, false) {
+                        if fields {
+                            let result = d.first_result(inst);
+                            if let Some(field) = Field::new(
+                                (region, delta),
+                                offset.into(),
+                                d.value_type(result),
+                                flags,
+                            ) && let Some(value) = memory.load(field, result)
+                            {
+                                edits.push((inst, value));
+                            } else {
+                                memory.observe();
+                            }
+                            continue;
+                        }
                         let key = (
                             region,
                             delta,
@@ -155,16 +280,49 @@ impl Regions {
                             d.value_type(d.first_result(inst)),
                         );
                         if let Some(&(_, _, old)) = available.iter().find(|(_, k, _)| *k == key) {
-                            edits.push((inst, old));
+                            edits.push((inst, d.first_result(old)));
                         } else if available.len() < 8 {
                             available.push((region, key, inst));
                         }
                     }
+                    if fields {
+                        memory.observe();
+                    }
                     continue;
+                }
+                if fields {
+                    if let Data::Store {
+                        opcode: Op::Store,
+                        args: [value, addr],
+                        offset,
+                        flags,
+                    } = d.insts[inst]
+                        && let Some(at) = place(f, flow, roots, addr, true)
+                        && let Some(field) =
+                            Field::new(at, offset.into(), d.value_type(value), flags)
+                    {
+                        if let Some(mask) = &mut writes {
+                            *mask |= field.root;
+                        }
+                        if let Some(store) = memory.store(f, field, value, inst) {
+                            dead.push(store);
+                        }
+                        continue;
+                    }
+                    let op = d.insts[inst].opcode();
+                    if op.can_load()
+                        || op.can_store()
+                        || op.is_call()
+                        || op.can_trap()
+                        || op.other_side_effects()
+                    {
+                        memory.observe();
+                    }
                 }
                 match self.effects(f, flow, roots, inst) {
                     Some(mask) => {
                         if mask != 0 {
+                            memory.cells.retain(|cell| cell.field.root & mask == 0);
                             available.retain(|(region, _, _)| region & mask == 0);
                             if let Some(bits) = &mut writes {
                                 *bits |= mask
@@ -176,6 +334,7 @@ impl Regions {
                         if !local {
                             return "barrier";
                         }
+                        memory.cells.clear();
                         available.clear();
                         writes = None;
                     }
@@ -187,10 +346,16 @@ impl Regions {
         }
         stats.reused = edits.len();
         for (inst, old) in edits {
-            f.dfg.replace_with_aliases(inst, old);
+            let result = f.dfg.first_result(inst);
+            f.dfg.clear_results(inst);
+            f.dfg.change_to_alias(result, old);
             f.layout.remove_inst(inst);
         }
-        if stats.reused != 0 {
+        stats.stores = dead.len();
+        for inst in dead {
+            f.layout.remove_inst(inst);
+        }
+        if stats.reused + stats.stores != 0 {
             "applied"
         } else if writes.is_some() {
             "summarized"
