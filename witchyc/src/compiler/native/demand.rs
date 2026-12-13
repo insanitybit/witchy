@@ -60,6 +60,7 @@ enum Consensus {
     Literal(u64),
     // Bits guaranteed zero and one on every incoming path.
     Partial(u64, u64),
+    Bounds(u64, u64),
     // Cost hint only. Never becomes an ABI constant or a bounds proof.
     ShortSlice,
     Dynamic,
@@ -70,6 +71,11 @@ impl Consensus {
         match self {
             Self::Literal(n) => Some((!n, n)),
             Self::Partial(zero, one) => Some((zero, one)),
+            Self::Bounds(lo, hi) => {
+                // Only the common prefix is fixed throughout an interval.
+                let prefix = u64::MAX.checked_shl(64 - (lo ^ hi).leading_zeros()).unwrap_or(0);
+                Some((!lo & prefix, lo & prefix))
+            }
             Self::Dynamic => Some((0, 0)),
             _ => None,
         }
@@ -81,6 +87,20 @@ impl Consensus {
             u64::MAX => Self::Literal(one),
             0 => Self::Dynamic,
             _ => Self::Partial(zero, one),
+        }
+    }
+
+    fn interval(lo: u64, hi: u64, maximum: u64) -> Self {
+        if hi > maximum || lo > hi {
+            return Self::Dynamic;
+        }
+        if lo == hi { Self::Literal(lo) } else { Self::Bounds(lo, hi) }
+    }
+
+    fn bounds(self, zero: u64, one: u64) -> (u64, u64) {
+        match self {
+            Self::Bounds(lo, hi) => (lo, hi),
+            _ => (one, !zero),
         }
     }
 
@@ -98,6 +118,7 @@ impl Consensus {
 #[derive(Clone, Copy)]
 enum Operator {
     Choice(usize),
+    Widen(u64),
     Binary(Binary),
     Bits(Bits),
     Not,
@@ -131,7 +152,28 @@ impl Calculation {
         }
         if let (Some((az, ao)), Some((bz, bo))) = (left.masks(), right.masks()) {
             let narrow = |z, o| Consensus::known(z | !self.maximum, o & self.maximum);
+            // For unsigned values the known ones form a lower bound
+            // and the complement of the known zeros an upper bound.
+            let (amin, amax) = left.bounds(az, ao);
+            let (bmin, bmax) = right.bounds(bz, bo);
             match self.op {
+                Operator::Widen(source) => return Consensus::known(az | !source, ao & source),
+                Operator::Bits(Bits::Not) => return narrow(ao, az),
+                Operator::Bits(op @ (Bits::Shl | Bits::Shr)) => {
+                    let Literal(n) = right else { return Dynamic };
+                    if n >= u64::from(self.maximum.count_ones()) {
+                        return Dynamic;
+                    }
+                    return if op == Bits::Shl {
+                        narrow(!(!az << n), ao << n)
+                    } else {
+                        narrow(!((!az & self.maximum) >> n), ao >> n)
+                    };
+                }
+                Operator::Binary(Binary::Lt | Binary::Ge) if amax < bmin || amin >= bmax =>
+                    return Literal(u64::from(matches!(self.op, Operator::Binary(Binary::Lt)) == (amax < bmin))),
+                Operator::Binary(Binary::Gt | Binary::Le) if bmax < amin || bmin >= amax =>
+                    return Literal(u64::from(matches!(self.op, Operator::Binary(Binary::Gt)) == (bmax < amin))),
                 Operator::Binary(Binary::And) | Operator::Bits(Bits::And) =>
                     return narrow(az | bz, ao & bo),
                 Operator::Binary(Binary::Or) | Operator::Bits(Bits::Or) =>
@@ -139,17 +181,30 @@ impl Calculation {
                 Operator::Bits(Bits::Xor) =>
                     return narrow((az & bz) | (ao & bo), (az & bo) | (ao & bz)),
                 Operator::Binary(op @ (Binary::Eq | Binary::Ne))
-                    if (ao & bz) | (bo & az) != 0 =>
+                    if (ao & bz) | (bo & az) != 0 || amax < bmin || bmax < amin =>
                     return Literal(u64::from(op == Binary::Ne)),
                 _ => {}
             }
+            // Keep checked arithmetic conservative if any extremum
+            // can fail. Wrapping operations use their own transfer.
+            if !matches!((left, right), (Literal(_), Literal(_))) {
+                let bounds = match self.op {
+                    Operator::Binary(Binary::Add) => amin.checked_add(bmin).zip(amax.checked_add(bmax)),
+                    Operator::Binary(Binary::Sub) => amin.checked_sub(bmax).zip(amax.checked_sub(bmin)),
+                    Operator::Binary(Binary::Mul) => amin.checked_mul(bmin).zip(amax.checked_mul(bmax)),
+                    Operator::Binary(Binary::Div) if bmin != 0 => Some((amin / bmax, amax / bmin)),
+                    Operator::Binary(Binary::Rem) if bmin != 0 => Some((0, amax.min(bmax - 1))),
+                    _ => None,
+                };
+                return bounds.map_or(Dynamic, |(lo, hi)| Consensus::interval(lo, hi, self.maximum));
+            }
         }
-        let (x, y) = match (facts[self.left], facts[self.right]) {
+        let (x, y) = match (left, right) {
             (Literal(x), Literal(y)) => (x, y),
             _ => return Dynamic,
         };
         let result = match self.op {
-            Operator::Choice(_) => unreachable!(),
+            Operator::Choice(_) | Operator::Widen(_) => unreachable!(),
             Operator::Not => Some(x ^ 1),
             Operator::Binary(op) => match op {
                 Binary::Add => x.checked_add(y),
@@ -572,12 +627,22 @@ impl Demand {
             Value::Call(c) if self.returns => {
                 return self.scalar_result(c.instance? as usize);
             }
+            Value::Widen(x) => {
+                let Ty::Unsigned(source) = x.ty else { return None };
+                (Operator::Widen(source.layout().maximum()), x.as_ref(), None)
+            }
+            Value::Bits(_, Bits::Not, args) => {
+                let [x] = args.as_slice() else { return None };
+                (Operator::Bits(Bits::Not), x, None)
+            }
             Value::Not(x) => (Operator::Not, x.as_ref(), None),
             Value::Binary(_, op, x, y) => (Operator::Binary(*op), x.as_ref(), Some(y.as_ref())),
             Value::Bits(_,
                 op @ (Bits::And
                 | Bits::Or
                 | Bits::Xor
+                | Bits::Shl
+                | Bits::Shr
                 | Bits::WrapAdd
                 | Bits::WrapSub
                 | Bits::WrapMul),
@@ -592,7 +657,9 @@ impl Demand {
         // operand. This changes only the known result on normal return.
         let operand = |d: &mut Self, e: &Expr| match op {
             Operator::Binary(Binary::And | Binary::Or)
-            | Operator::Bits(Bits::And | Bits::Or | Bits::Xor) => d.path_value(e, depth - 1),
+            | Operator::Widen(_)
+            | Operator::Bits(Bits::And | Bits::Or | Bits::Xor | Bits::Not | Bits::Shl | Bits::Shr) =>
+                d.path_value(e, depth - 1),
             _ => d.expression(e, depth - 1),
         };
         let left = operand(self, left)?;
@@ -661,7 +728,7 @@ impl Demand {
                 return;
             }
             // Widen on a second loss of precision to bound cyclic work.
-            if matches!(old, Consensus::Partial(..)) { Consensus::Dynamic } else { common }
+            if matches!(old, Consensus::Partial(..) | Consensus::Bounds(..)) { Consensus::Dynamic } else { common }
         };
         self.constants[id] = next;
         self.changed.push(id);
