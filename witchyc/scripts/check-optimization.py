@@ -4139,7 +4139,8 @@ fn main(console: Console<Write>):
 """)
     loops.with_suffix(".expected").write_bytes(b'15233\n5199\n')
     for name, opts in [("channels", {"WITCHY_NATIVE_INLINING": "off"}), ("main", {})]:
-        merged = body(loops, name, **opts)
+        merged, sites = reported_body(loops, name, "induction", "post-inline", **opts)
+        assert re.search(r"block\d+:v\d+=recurrence\(v\d+\)", sites), sites
         separate = body(loops, name, WITCHY_NATIVE_OPT_DISABLE="induction", **opts)
         assert merged.count("uadd_overflow") < separate.count("uadd_overflow"), (merged, separate)
 
@@ -4255,6 +4256,7 @@ fn main(console: Console<Write>):
             decision = next(r["decisions"] for r in csv.DictReader(stream, delimiter="\t")
                             if r["pass"] == "induction" and r["instance_key"].startswith("channels@"))
         assert ("joins=1" in decision) == (not any(answers)), decision
+        assert ("=latch(" in decision) == (not any(answers)), decision
         assert ("bxor" in ir) == any(answers), ir
 
 
@@ -6851,7 +6853,8 @@ fn main(console: Console<Write>):
     console.print_int(rotate(5, false))
 """)
     aggregate.with_suffix(".expected").write_bytes(b"9\n12\n")
-    ir = body(aggregate, "rotate", **isolated)
+    ir, sites = reported_body(aggregate, "rotate", "aggregates", "storage", **isolated)
+    assert re.search(r"local\d+=words\(4\)", sites), sites
     original = body(aggregate, "rotate", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolated)
     assert "explicit_slot 32" in original and "explicit_slot" not in ir, ir
 
@@ -6934,7 +6937,8 @@ fn main(console: Console<Write>):
     console.print_int(pick(12, 1))
 """)
     aggregate.with_suffix(".expected").write_bytes(b"12\n15\n")
-    ir = body(aggregate, "pick", **isolated)
+    ir, sites = reported_body(aggregate, "pick", "aggregates", "storage", **isolated)
+    assert re.search(r"local\d+=share\(local\d+\)", sites), sites
     original = body(aggregate, "pick", WITCHY_NATIVE_OPT_DISABLE="aggregates", **isolated)
     assert original.count("explicit_slot 96") == 2, original
     assert ir.count("explicit_slot 96") == 1 and "trapnz" in ir, ir

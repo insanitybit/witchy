@@ -14,6 +14,7 @@ pub(super) struct Counts {
     pub visits: usize,
     pub oriented: Vec<Inst>,
     pub headers: usize,
+    pub sites: Option<String>,
     pub merged: usize,
     pub forwarded: usize,
     pub joins: usize,
@@ -917,6 +918,15 @@ pub(super) fn run(
     remaining: &mut usize,
     stats: &mut Counts,
 ) -> &'static str {
+    macro_rules! record {
+        ($($args:tt)*) => {
+            if let Some(log) = &mut stats.sites {
+                use std::fmt::Write as _;
+                if !log.is_empty() { log.push(','); }
+                write!(log, $($args)*).unwrap();
+            }
+        };
+    }
     let n = f.dfg.num_insts();
     if n < 6 {
         return "tiny";
@@ -941,6 +951,7 @@ pub(super) fn run(
     for lp in loops.loops().take(32) {
         stats.headers += 1;
         let Some(header) = Header::discover(f, flow, &loops, lp) else {
+            record!("{}=unsupported-header", loops.loop_header(lp));
             stats.declined += 1;
             continue;
         };
@@ -950,6 +961,7 @@ pub(super) fn run(
         }
         let cost = params.len() * (params.len() - 1) / 2 * header.inputs.len();
         if cost > fuel {
+            record!("{}=budget", header.block);
             return "budget";
         }
         fuel -= cost;
@@ -966,6 +978,7 @@ pub(super) fn run(
             }
             for a in 0..b {
                 if f.dfg.value_type(params[a]) == I64 && header.equivalent(&ctx, a, b, &mut tree_fuel) {
+                    record!("{}:{}=recurrence({})", header.block, params[b], params[a]);
                     edits.push((b, params[a]));
                     if carried {
                         pairs.push((a, b));
@@ -987,6 +1000,7 @@ pub(super) fn run(
                     continue;
                 }
                 if let Some(seed) = header.invariant(f, flow, slot, &mut available) {
+                    record!("{}:{}=invariant({seed})", header.block, params[slot]);
                     edits.push((slot, seed));
                 }
             }
@@ -1001,6 +1015,7 @@ pub(super) fn run(
             stats.forwarded += edits.len() - merged;
         }
         if placement && orient(f, &header, &loops, lp, &edits) {
+            record!("{}=propose-inversion", header.block);
             stats
                 .oriented
                 .push(f.layout.last_inst(header.block).unwrap());
@@ -1021,6 +1036,7 @@ pub(super) fn run(
                 if let Some((join, slot, keep)) =
                     forward_join(&ctx, edge.values[a], edge.values[b], &mut available)
                 {
+                    record!("{}:{}=latch({keep})", join.block, f.dfg.block_params(join.block)[slot]);
                     join.apply(f, &[(slot, keep)]);
                     stats.joins += 1;
                     stats.merged += 1;

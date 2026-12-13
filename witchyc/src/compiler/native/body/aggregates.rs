@@ -142,7 +142,18 @@ pub(in crate::compiler::native) fn analyze(
     layout: &Layout<'_>,
     budget: &mut usize,
     nested: bool,
+    mut sites: Option<&mut String>,
 ) -> Result<Plan> {
+    macro_rules! record {
+        ($($args:tt)*) => {
+            if let Some(log) = sites.as_deref_mut() {
+                use std::fmt::Write as _;
+                if !log.is_empty() { log.push(','); }
+                write!(log, $($args)*).unwrap();
+            }
+        };
+    }
+
     let mut plan = Plan::default();
     let cost = f.checked_nodes.saturating_add(f.locals.len());
     if cost > *budget
@@ -174,9 +185,11 @@ pub(in crate::compiler::native) fn analyze(
         let r = scan.ranges[id];
         if !matches!(l.ty, Ty::Aggregate(_))
             || r.first == 0
-            || r.exposed
-            || f.addressed.contains(&l.id)
         {
+            continue;
+        }
+        if r.exposed || f.addressed.contains(&l.id) {
+            record!("local{id}=exposed");
             continue;
         }
         let lanes = layout.lanes(l.ty)?;
@@ -198,6 +211,7 @@ pub(in crate::compiler::native) fn analyze(
                     continue;
                 }
                 remaining -= lanes;
+                record!("local{id}=nested({lanes})");
                 plan.choices[id] = Choice::Nested;
                 plan.nested += 1;
                 plan.split += 1;
@@ -209,12 +223,14 @@ pub(in crate::compiler::native) fn analyze(
         // or user cleanup can observe an earlier inhabitant of this slot.
         if !r.indexed && lanes <= 8 && lanes <= remaining {
             remaining -= lanes;
+            record!("local{id}=words({lanes})");
             plan.choices[id] = Choice::Words;
             plan.split += 1;
         } else if let Some((owner, _, last)) = slots
             .iter_mut()
             .find(|(_, ty, last)| *ty == l.ty && *last < r.first)
         {
+            record!("local{id}=share(local{owner})");
             plan.choices[id] = Choice::Share(*owner);
             *last = r.last;
             plan.reused += 1;
@@ -222,6 +238,7 @@ pub(in crate::compiler::native) fn analyze(
             if slots.len() < 32 {
                 slots.push((id, l.ty, r.last));
             }
+            record!("local{id}=stack({lanes})");
             plan.refused += 1;
         }
     }

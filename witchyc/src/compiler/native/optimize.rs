@@ -536,7 +536,10 @@ impl Pipeline {
         revisit: bool,
     ) -> super::Result<(bool, Vec<cranelift_codegen::ir::Inst>)> {
         let start = self.report.as_ref().map(|_| Instant::now());
-        let mut stats = super::induction::Counts::default();
+        let mut stats = super::induction::Counts {
+            sites: start.map(|_| String::new()),
+            ..Default::default()
+        };
         let eligible = self.induction.is_some() && self.reuse_candidate(f);
         let status = match (&mut self.induction, flow) {
             (Some(_), Some(_)) if !eligible => "cost",
@@ -553,6 +556,10 @@ impl Pipeline {
             if stats.joins != 0 {
                 if !decisions.is_empty() { decisions.push(','); }
                 decisions.push_str(&format!("joins={}", stats.joins));
+            }
+            if let Some(sites) = stats.sites.filter(|s| !s.is_empty()) {
+                if !decisions.is_empty() { decisions.push(','); }
+                decisions.push_str(&sites);
             }
             report.row(contracts::INDUCTION, index, if revisit { "revisit" } else { "post-inline" }, &decisions, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
@@ -1011,14 +1018,21 @@ impl Pipeline {
     ) -> Result<super::body::aggregates::Plan, Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let before = self.aggregate_budget;
-        let plan = super::body::aggregates::analyze(function, layout, &mut self.aggregate_budget, self.nested)?;
+        let mut sites = start.map(|_| String::new());
+        let plan = super::body::aggregates::analyze(
+            function, layout, &mut self.aggregate_budget, self.nested, sites.as_mut(),
+        )?;
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if plan.split + plan.reused > 0 { "applied" }
                 else if !self.aggregates { "disabled" }
                 else if function.locals.len() > 1024 || function.checked_nodes.saturating_add(function.locals.len()) > before.min(8192) { "budget" }
                 else if plan.refused > 0 { "ineligible" }
                 else { "no-candidate" };
-            let detail = if plan.nested == 0 { String::new() } else { format!("nested={}", plan.nested) };
+            let mut detail = if plan.nested == 0 { String::new() } else { format!("nested={}", plan.nested) };
+            if let Some(sites) = sites.filter(|s| !s.is_empty()) {
+                if !detail.is_empty() { detail.push(','); }
+                detail.push_str(&sites);
+            }
             report.row(contracts::AGGREGATES, index, "storage", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
                 plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused)).map_err(error)?;
         }
