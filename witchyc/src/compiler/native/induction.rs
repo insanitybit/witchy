@@ -32,7 +32,17 @@ struct Header {
 
 impl Header {
     fn discover(f: &Function, flow: &Flow, loops: &LoopAnalysis, lp: Loop) -> Option<Self> {
-        let block = loops.loop_header(lp);
+        let header = Self::incoming(f, flow, loops.loop_header(lp), |b| loops.is_in_loop(b, lp))?;
+        (header.inputs.iter().any(|e| e.latch) && header.inputs.iter().any(|e| !e.latch))
+            .then_some(header)
+    }
+
+    fn incoming(
+        f: &Function,
+        flow: &Flow,
+        block: Block,
+        is_latch: impl Fn(Block) -> bool,
+    ) -> Option<Self> {
         let d = &f.dfg;
         let width = d.block_params(block).len();
         if !(2..=12).contains(&width) {
@@ -44,7 +54,7 @@ impl Header {
             if !matches!(data.opcode(), Op::Jump | Op::Brif) {
                 return None;
             }
-            let latch = loops.is_in_loop(edge.block, lp);
+            let latch = is_latch(edge.block);
             for call in data.branch_destination(&d.jump_tables, &d.exception_tables) {
                 if call.block(&d.value_lists) != block {
                     continue;
@@ -66,8 +76,7 @@ impl Header {
                 });
             }
         }
-        (inputs.iter().any(|e| e.latch) && inputs.iter().any(|e| !e.latch))
-            .then_some(Self { block, inputs })
+        (!inputs.is_empty()).then_some(Self { block, inputs })
     }
 
     // Follow copies through joins back to the header parameter.
@@ -184,6 +193,68 @@ impl Header {
             d.change_to_alias(remove, keep);
         }
     }
+}
+
+// Coalesce columns that agree on every incoming edge. No transitive
+// loop assumption is needed. Even different inputs on successive
+// iterations are fine if both columns carry the same value each time.
+pub(super) fn merge_columns(
+    f: &mut Function,
+    flow: &Flow,
+    remaining: &mut usize,
+    mut log: Option<&mut String>,
+) -> (usize, usize) {
+    let n = f.dfg.num_insts();
+    if !(3..=2048).contains(&n) || n > *remaining {
+        return (0, 0);
+    }
+    let mut visits = n;
+    *remaining -= n;
+    let mut fuel = (*remaining).min(2048);
+    let mut removed = 0;
+    for &block in flow.domtree.cfg_postorder().iter().rev() {
+        let width = f.dfg.block_params(block).len();
+        if !(2..=12).contains(&width) || Some(block) == f.layout.entry_block() {
+            continue;
+        }
+        let Some(join) = Header::incoming(f, flow, block, |_| false) else {
+            continue;
+        };
+        let cost = width * (width - 1) / 2 * join.inputs.len();
+        if cost > fuel {
+            break;
+        }
+        visits += cost;
+        *remaining -= cost;
+        fuel -= cost;
+        let params = f.dfg.block_params(block);
+        let mut edits = Vec::new();
+        for b in 1..width {
+            for a in 0..b {
+                if f.dfg.value_type(params[a]) == f.dfg.value_type(params[b])
+                    && join
+                        .inputs
+                        .iter()
+                        .all(|e| same(f, e.values[a], e.values[b]))
+                {
+                    edits.push((b, params[a]));
+                    break;
+                }
+            }
+        }
+        if !edits.is_empty() {
+            if let Some(trace) = log.as_deref_mut() {
+                use std::fmt::Write;
+                if !trace.is_empty() {
+                    trace.push(',');
+                }
+                let _ = write!(trace, "{block}={}", edits.len());
+            }
+            removed += edits.len();
+            join.apply(f, &edits);
+        }
+    }
+    (visits, removed)
 }
 
 fn same(f: &Function, x: Value, y: Value) -> bool {
@@ -409,6 +480,63 @@ mod tests {
         isa::CallConv,
         settings,
     };
+
+    #[test]
+    fn columns_check_both_destinations_and_charge_before_editing() {
+        for mode in ["equal", "different", "budget"] {
+            let mut sig = Signature::new(CallConv::SystemV);
+            sig.params.push(AbiParam::new(I64));
+            sig.returns.push(AbiParam::new(I64));
+            let mut f = Function::with_name_signature(UserFuncName::user(0, 0), sig);
+            let [entry, join] = std::array::from_fn(|_| {
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                b
+            });
+            let x = f.dfg.append_block_param(entry, I64);
+            let [a, b, c] = std::array::from_fn(|_| f.dfg.append_block_param(join, I64));
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let zero = pos.ins().iconst(I64, 0);
+            let other = if mode == "different" { x } else { zero };
+            pos.ins().brif(
+                x,
+                join,
+                &[x.into(), x.into(), x.into()],
+                join,
+                &[zero.into(), other.into(), zero.into()],
+            );
+            pos.goto_bottom(join);
+            let sum = pos.ins().iadd(b, c);
+            pos.ins().return_(&[sum]);
+            let flow = Flow::new(&f);
+            let mut fuel = if mode == "budget" {
+                f.dfg.num_insts()
+            } else {
+                256
+            };
+            let before = f.display().to_string();
+            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None);
+            match mode {
+                "budget" => {
+                    assert_eq!(removed, 0);
+                    assert_eq!(before, f.display().to_string());
+                }
+                "different" => {
+                    assert_eq!(removed, 1);
+                    assert_eq!(f.dfg.block_params(join), &[a, b]);
+                    assert_eq!(f.dfg.resolve_aliases(c), a);
+                }
+                _ => {
+                    assert_eq!(removed, 2);
+                    assert_eq!(f.dfg.block_params(join), &[a]);
+                    assert_eq!(f.dfg.resolve_aliases(b), a);
+                    assert_eq!(f.dfg.resolve_aliases(c), a);
+                }
+            }
+            cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder()))
+                .unwrap();
+        }
+    }
 
     #[test]
     fn both_arms_and_every_latch_must_preserve_equality() {

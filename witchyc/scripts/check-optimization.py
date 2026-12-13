@@ -139,6 +139,46 @@ fn main(console: Console<Write>):
     assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="bitfacts")
     assert "brif" in body(masks, "possible")
 
+    columns = Path(tmp) / "columns.wy"
+    columns.write_text("""import console
+
+fn paired(x: U64, y: U64, reverse: Bool) -> U64:
+    let mut a = x
+    let mut b = x
+    if reverse:
+        a = y
+        b = y
+    if a == b:
+        return a
+    return 100 / x
+
+fn crossed(x: U64, y: U64, reverse: Bool) -> U64:
+    let mut a = x
+    let mut b = x
+    if reverse:
+        a = y
+        b = 1
+    return a - b
+
+fn main(console: Console<Write>):
+    for i in 0..64:
+        console.print_int(paired(i, 63 - i, i > 4))
+        console.print_int(crossed(i, 128, i > 4))
+""")
+    answers = []
+    for i in range(64):
+        answers.extend((63 - i if i > 4 else i, 127 if i > 4 else 0))
+    for disabled in ("", "columns", "selects", "columns,selects"):
+        result = run(compiler, "build", columns, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="paired",
+                     WITCHY_NATIVE_OPT_DISABLE=disabled, WITCHY_NATIVE_ARGUMENTS="off",
+                     WITCHY_NATIVE_INLINING="off")
+        assert list(map(int, run(exe, "--output").stdout.splitlines())) == answers
+        ir = result.stderr.decode().split("as lowered\n")[1].split("}", 1)[0]
+        assert ("icmp eq" in ir) == ("columns" in disabled), ir
+        if "selects" not in disabled:
+            assert ir.count("select ") == (2 if disabled else 1), ir
+
     choices = Path(tmp) / "choices.wy"
     choices.write_text("""import console
 
@@ -2139,7 +2179,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects", "columns"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)

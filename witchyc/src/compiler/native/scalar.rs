@@ -18,6 +18,7 @@ pub(super) struct Counts {
     pub sparse: bool,
     pub skipped: usize,
     pub joined: bool,
+    pub columns: bool,
     pub bitfacts: bool,
     pub comparisons: usize,
     pub intervals: bool,
@@ -642,6 +643,11 @@ pub(super) fn run(
             }
             let Some(mut k) = key(f, i, checked) else { continue };
             if let Some(n) = fold(f, k, &known).or_else(|| {
+                // Two names for the same integer have a known ordering,
+                // even when the value itself varies on every incoming edge.
+                if counts.columns && let Key::Compare(cc, a, b) = k && a == b {
+                    return compare(cc, f.dfg.value_type(a).bits(), 0, 0).map(i64::from);
+                }
                 // In call-heavy bodies restrict the query to mask tests.
                 // Removing unrelated cold checks can disturb hot code layout.
                 if !counts.bitfacts || !(compute || counts.joined) || !executable { return None; }

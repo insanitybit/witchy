@@ -55,6 +55,8 @@ pub(super) struct Pipeline {
     edge_budget: usize,
     selects: bool,
     select_budget: usize,
+    columns: bool,
+    column_budget: usize,
     capture_budget: usize,
     fragments: bool,
     broad_fragments: bool,
@@ -180,6 +182,7 @@ impl Pipeline {
         let mut relations = literals;
         let mut specialize = literals;
         let mut edges = literals;
+        let mut columns = literals;
         let mut selects = literals;
         let mut shortcuts = literals;
         let mut captures = literals;
@@ -200,6 +203,7 @@ impl Pipeline {
                 "" => (),
                 "specialize" => specialize = false,
                 "edges" => edges = false,
+                "columns" => columns = false,
                 "selects" => selects = false,
                 "shortcuts" => shortcuts = false,
                 "fragments" => fragments = false,
@@ -234,6 +238,7 @@ impl Pipeline {
                 "sparse" => sparse = false,
                 "compositional" => {
                     sparse = false;
+                    columns = false;
                     selects = false;
                     shortcuts = false;
                     nested = false;
@@ -328,6 +333,8 @@ impl Pipeline {
             loop_visits: cap(16384),
             special_clones: cap(128),
             special_budget: if specialize { cap(65536) } else { 0 },
+            columns: columns && scalar,
+            column_budget: cap(1 << 18),
             selects: edges && selects,
             select_budget: if edges && selects { cap(1 << 18) } else { 0 },
             edge_budget: if edges { cap(1 << 20) } else { 0 },
@@ -397,7 +404,26 @@ impl Pipeline {
             report.row(index, "post-inline", &decisions, format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
         }
-        Ok((stats.merged != 0, stats.oriented))
+        // Induction changes arguments only. This query needs the unchanged
+        // CFG and dominance order and reads all arguments from the live DFG.
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut trace = self.report.as_ref().map(|_| String::new());
+        let (visits, removed) = match flow {
+            Some(flow) if self.columns => super::induction::merge_columns(f, flow, &mut self.column_budget, trace.as_mut()),
+            _ => (0, 0),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if !self.columns { "disabled" }
+                else if flow.is_none() { "no-flow" }
+                else if removed != 0 { "applied" }
+                else if !(3..=2048).contains(&f.dfg.num_insts()) { "size" }
+                else if visits == 0 { "budget" }
+                else { "no-match" };
+            report.row(index, "post-inline", trace.as_deref().unwrap_or_default(),
+                format_args!("columns\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{removed}\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok((stats.merged + removed != 0, stats.oriented))
     }
 
     pub(super) fn place(
@@ -651,6 +677,7 @@ impl Pipeline {
         let mut values = super::scalar::Counts {
             sparse: self.sparse,
             joined: self.joined,
+            columns: self.columns,
             bitfacts: self.bitfacts,
             intervals: self.intervals,
             unrestricted: self.unrestricted,
