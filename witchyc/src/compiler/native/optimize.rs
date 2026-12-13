@@ -886,6 +886,8 @@ impl Pipeline {
         index: usize,
         projected_result: bool,
         placement: &mut Vec<cranelift_codegen::ir::Inst>,
+        id: FuncId,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = self.scalar_settings();
@@ -984,6 +986,17 @@ impl Pipeline {
                     break;
                 }
                 pending.before_values(f, &mut current, true);
+                if changed_edges && self.regions_enabled && !roots.is_empty() {
+                    let start = self.report.as_ref().map(|_| Instant::now());
+                    if let Some((cost, outcome)) = self.regions.refresh_writes(id, f, &current, roots)
+                        && let (Some(report), Some(start)) = (&mut self.report, start)
+                    {
+                        let details = format!("wave={wave},writes={outcome}");
+                        report.row(index, "revisit", &details, format_args!(
+                            "regions\t{index}\t{outcome}\t{cost}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                            start.elapsed().as_nanos())).map_err(error)?;
+                    }
+                }
                 // Removed arms can turn a carried update into a copy.
                 // Reuse the refreshed CFG and charge the induction budget.
                 if changed_edges && self.carried && self.induction.is_some() {

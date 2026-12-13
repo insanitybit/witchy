@@ -611,7 +611,8 @@ fn object(
         if !early && optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")? {
             flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
         }
-        optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(), &mut placement)?;
+        optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
+            &mut placement, function.id, &lowered.roots)?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
         optimizer.quotients(&mut context.func, i)?;

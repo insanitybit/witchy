@@ -7146,6 +7146,39 @@ fn main(console: Console<Write>):
 
 
 def check_account():
+    # A discarded write should stop clobbering caller fields. An
+    # adjacent reachable threshold must still invalidate the read.
+    live = Path(tmp) / "live-writes.wy"
+    live.write_text("""import console
+
+type Account:
+    points: U64
+    reserve: U64
+
+fn adjust(account: &mut Account, amount: U8):
+    let n = U8.to_u64(amount)
+    if (n & 15) > 15:
+        account.reserve += 1
+    account.points += n
+
+fn audit(account: &mut Account, amount: U8) -> U64:
+    let before = account.reserve
+    adjust(account, amount)
+    return before + account.reserve + account.points
+
+fn main(console: Console<Write>):
+    let mut row = Account(4, 20)
+    console.print_int(audit(&mut row, 7))
+    console.print_int(audit(&mut row, 255))
+""")
+    live.with_suffix(".expected").write_bytes(b"51\n306\n")
+    for disabled in ("", "revisit", "fields"):
+        ir = body(live, "audit", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert "call fn" in ir and ir.count("load.i64") == (3 if disabled else 2), ir
+    live.write_text(live.read_text().replace("> 15", "> 14"))
+    live.with_suffix(".expected").write_bytes(b"51\n307\n")
+    assert body(live, "audit", **isolated).count("load.i64") == 3
+
     account = Path(tmp) / "account.wy"
     account.write_text("""import console
 

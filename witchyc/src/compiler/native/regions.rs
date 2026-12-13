@@ -688,6 +688,47 @@ impl Regions {
         }
     }
 
+    // After edge removal, later callers need only account for reachable
+    // writes. Keep the previous conservative summary on any failed query.
+    pub(super) fn refresh_writes(
+        &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
+    ) -> Option<(usize, &'static str)> {
+        let old = self.writes.get(&id)?;
+        if !self.fields || (old.whole == 0 && old.spans.is_empty()) {
+            return None;
+        }
+        let cost = f.dfg.num_insts();
+        if cost > 1024 || cost > self.remaining {
+            return Some((0, "budget"));
+        }
+        self.remaining -= cost;
+        let mut live = Writes::default();
+        for &block in flow.domtree.cfg_postorder() {
+            for inst in f.layout.block_insts(block) {
+                let d = &f.dfg;
+                if let Data::Store { opcode: Op::Store, args: [value, addr], offset, flags } = d.insts[inst]
+                    && let Some(at) = place(f, flow, roots, addr, true)
+                    && let Some(field) = Field::new(at, offset.into(), d.value_type(value), flags)
+                {
+                    live.record(field.root, field.start, field.end);
+                    continue;
+                }
+                let Some(effect) = self.effects(f, flow, roots, inst) else {
+                    return Some((cost, "barrier"));
+                };
+                live.whole |= effect.whole;
+                for (root, start, end) in effect.spans {
+                    live.record(root, start, end);
+                }
+            }
+        }
+        if old.whole == live.whole && old.spans == live.spans {
+            return Some((cost, "unchanged"));
+        }
+        self.writes.insert(id, live);
+        Some((cost, "applied"))
+    }
+
     // A pending write before a branch dies only if every successor
     // overwrites exactly that field before any possible observation.
     // Walk every path through nested branches and joins. Revisit a
