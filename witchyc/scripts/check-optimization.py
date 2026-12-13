@@ -6295,8 +6295,15 @@ fn main(console: Console<Write>):
         image = exe.read_bytes()
         with path.open() as report:
             rows = list(csv.DictReader(report, delimiter="\t"))
-        assert any(row["pass"] == "calls" and row["status"] == "applied"
-                   and int(row[field]) for row in rows)
+        signatures = {row["instance_key"].split("@")[0]: row for row in rows if row["pass"] == "calls"}
+        row = signatures[function]
+        assert row["status"] == "applied" and int(row[field]), row
+        assert ";arg" not in signatures["main"]["decisions"]
+        assert "expressions-left=" in row["decisions"] and "results-left=" in row["decisions"]
+        if function == "adjust":
+            assert ";arg0=all;arg1=all->constant;arg2=all->constant;" in row["decisions"], row
+        else:
+            assert ";result=all->fields(0x4)" in row["decisions"], row
         assert not any("disabled-or-budget" in row["status"] for row in rows)
         assert body(source, function, **isolated) == ir
         assert exe.read_bytes() == image
@@ -6306,6 +6313,12 @@ fn main(console: Console<Write>):
     assert "(i64) -> i64" in ir and "brif" not in ir, ir
     ir = body(local_call, "adjust", WITCHY_NATIVE_OPT_DISABLE="calls", **isolated)
     assert "(i64, i64, i64) -> i64" in ir and "brif" in ir, ir
+    limited = Path(tmp) / "call-limit.tsv"
+    body(local_call, "adjust", WITCHY_NATIVE_OPT_REPORT=str(limited), WITCHY_NATIVE_OPT_BUDGET="1", **isolated)
+    with limited.open() as report:
+        row = next(r for r in csv.DictReader(report, delimiter="\t")
+                   if r["pass"] == "calls" and r["instance_key"].startswith("adjust@"))
+    assert "locals=module-limit(0/3)" in row["decisions"], row
     # Disagreement must reach the leaf even across immutable copies.
     local_call.write_text(local_call.read_text().replace("relay(41, true)", "relay(41, false)"))
     expected_call.write_bytes(b"35\n8\n")

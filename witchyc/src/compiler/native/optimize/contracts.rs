@@ -17,8 +17,8 @@ pub(super) const CALLS: Contract = Contract {
     reads: "arguments,uses,layout",
     writes: "private signatures",
     invalidates: "physical demand,call costs",
-    charges: "logical nodes",
-    consumers: "storage,lower,inline",
+    charges: "local nodes,expressions,result edges",
+    consumers: "storage,lower,inline,scan",
 };
 
 pub(super) const DEPENDENCIES: Contract = Contract {

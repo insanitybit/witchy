@@ -792,7 +792,17 @@ impl Pipeline {
         marker: bool,
         layout: &super::layout::Layout<'_>,
     ) -> super::Result<super::demand::Private> {
-        use super::demand::inputs;
+        use super::demand::{Input, inputs};
+        use std::fmt::Write as _;
+
+        fn describe(input: Input) -> String {
+            match input {
+                Input::All => "all".into(),
+                Input::Omit => "omit".into(),
+                Input::Constant(_) => "constant".into(),
+                Input::Fields(bits) => format!("fields({bits:#x})"),
+            }
+        }
         let Some(report) = &mut self.report else {
             return inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.returns, self.result_budget, self.scan && (self.fold || self.rangescan), None);
         };
@@ -806,20 +816,51 @@ impl Pipeline {
             None
         };
         for (index, instance) in plan.instances.iter().enumerate() {
-            let (nodes, ns) = trace.get(index).copied().unwrap_or_default();
-            let mut changed = 0;
-            let mut projected = 0;
+            let mut detail = String::new();
+            let (mut nodes, mut ns, mut changed, mut projected) = (0, 0, 0, 0);
+            if let Some(row) = trace.get(index) {
+                nodes = row.locals;
+                ns = row.elapsed;
+            }
             if let Some(old) = &baseline {
-                changed = decisions.inputs[index].iter().zip(&old.inputs[index])
-                    .filter(|(a,b)| a != b).count();
-                projected = usize::from(decisions.results[index] != old.results[index]);
+                let row = &trace[index];
+                let count = instance.function.locals.len();
+                let locals = if count > 4096 { "body-limit" }
+                    else if nodes < count { "module-limit" }
+                    else { "tracked" };
+                write!(detail, "locals={locals}({nodes}/{count}),expressions-left={},body-left={},results-left={}",
+                    row.expressions_left, row.body_left, row.results_left).unwrap();
+                // Entry demand tracks grant locals, not formal arguments.
+                let prefix = if index == plan.main as usize { "local" } else { "arg" };
+                for (slot, &input) in decisions.inputs[index].iter().enumerate() {
+                    let previous = old.inputs[index][slot];
+                    if index == plan.main as usize && input == previous {
+                        continue;
+                    }
+                    write!(detail, ";{prefix}{slot}=").unwrap();
+                    if previous != input {
+                        changed += 1;
+                        write!(detail, "{}->", describe(previous)).unwrap();
+                    }
+                    detail.push_str(&describe(input));
+                }
+                if let Some(mask) = decisions.short_slices.get(index) {
+                    write!(detail, ";short={mask:#x}").unwrap();
+                }
+                detail.push_str(";result=");
+                let result = |mask: Option<u64>| mask.map_or_else(|| "all".into(), |m| format!("fields({m:#x})"));
+                if decisions.results[index] != old.results[index] {
+                    projected = 1;
+                    write!(detail, "{}->", result(old.results[index])).unwrap();
+                }
+                detail.push_str(&result(decisions.results[index]));
             }
             let status = if !self.calls { "disabled" }
                 else if trace.is_empty() { "arguments-off" }
                 else if changed + projected > 0 { "applied" }
                 else if nodes == 0 && !instance.function.locals.is_empty() { "budget" }
                 else { "unchanged" };
-            report.row(contracts::CALLS, index, "signature", "", format_args!("{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0"))
+            report.row(contracts::CALLS, index, "signature", &detail, format_args!("{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0"))
                 .map_err(error)?;
         }
         Ok(decisions)

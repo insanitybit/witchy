@@ -249,6 +249,17 @@ impl Calculation {
     }
 }
 
+// Diagnostics snapshot the same traversal that builds the live ABI.
+// Module fuel is sampled before the next instance starts.
+#[derive(Default)]
+pub(super) struct SignatureTrace {
+    pub locals: usize,
+    pub elapsed: u128,
+    pub expressions_left: usize,
+    pub body_left: usize,
+    pub results_left: usize,
+}
+
 pub(super) struct Private {
     pub inputs: Vec<Vec<Input>>,
     pub short_slices: Vec<u64>,
@@ -311,7 +322,7 @@ pub(super) fn inputs(
     returns: bool,
     result_fuel: usize,
     track_short: bool,
-    mut trace: Option<&mut Vec<(usize, u128)>>,
+    mut trace: Option<&mut Vec<SignatureTrace>>,
 ) -> super::Result<Private> {
     let mut records = vec![];
     let mut constants = vec![];
@@ -490,7 +501,13 @@ pub(super) fn inputs(
             }
             d.local_results.clear();
             if let (Some(rows), Some(start_time)) = (&mut trace, start_time) {
-                rows.push((d.locals.len(), start_time.elapsed().as_nanos()));
+                rows.push(SignatureTrace {
+                    locals: d.locals.len(),
+                    elapsed: start_time.elapsed().as_nanos(),
+                    expressions_left: d.expression_fuel,
+                    body_left: d.body_fuel,
+                    results_left: d.result_fuel,
+                });
             }
         }
         for target in std::mem::take(&mut d.tasks) {
