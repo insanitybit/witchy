@@ -84,7 +84,8 @@ impl State {
             if let Some(n) = trip {
                 write!(self.decisions, ",trip={n}").unwrap();
             }
-            if let Some(n) = body.helper_divisions {
+            if body.helper || body.divisions != 0 {
+                let n = body.divisions;
                 write!(self.decisions, ",divisions={n}").unwrap();
             }
         }
@@ -184,6 +185,10 @@ fn latency(op: Binary) -> u8 {
     }
 }
 
+fn variable_division(op: Binary, divisor: &Expr) -> bool {
+    matches!(op, Binary::Div | Binary::Rem) && !matches!(divisor.kind, Logical::U64(_))
+}
+
 pub(in crate::compiler::native) fn cost(
     plan: &crate::compiler::instances::Plan,
     i: usize,
@@ -209,7 +214,7 @@ pub(in crate::compiler::native) fn cost(
                 a,
                 b,
             ) => {
-                if matches!(op, Binary::Div | Binary::Rem) && !matches!(b.kind, Logical::U64(_)) {
+                if variable_division(*op, b) {
                     fuel.divisions += 1;
                 }
                 let x = price(plan, a, fuel, depth)?;
@@ -273,7 +278,8 @@ struct Census<'a> {
     cost: usize,
     destination: u32,
     recurrence: u8,
-    helper_divisions: Option<u8>,
+    helper: bool,
+    divisions: u8,
     bound_index: u32,
     offset: Option<Operation>,
     invariant: Option<Operation>,
@@ -315,7 +321,8 @@ impl Census<'_> {
                 else {
                     return false;
                 };
-                *self.helper_divisions.get_or_insert(0) += cost.divisions;
+                self.helper = true;
+                self.divisions = self.divisions.saturating_add(cost.divisions);
                 self.cost += usize::from(cost.nodes);
                 self.cost <= 40
                     && c.args.len() <= 4
@@ -337,6 +344,9 @@ impl Census<'_> {
                 a,
                 b,
             ) => {
+                if variable_division(*op, b) {
+                    self.divisions += 1;
+                }
                 let next = path.saturating_add(latency(*op));
                 self.operand(a, next) && self.operand(b, next)
             }
@@ -361,6 +371,9 @@ impl Census<'_> {
             };
             early_step |= stepped;
             written[slot] = Some(id);
+            if op.is_some_and(|op| variable_division(op, e)) {
+                self.divisions += 1;
+            }
             self.destination = id;
             if Some(id) == end || !self.add(id) || !self.operand(e, op.map_or(0, latency)) {
                 return false;
@@ -431,7 +444,8 @@ impl Body<'_, '_> {
             cost: 0,
             destination: index,
             recurrence: 0,
-            helper_divisions: None,
+            helper: false,
+            divisions: 0,
             bound_index: index,
             offset: None,
             invariant: None,
@@ -492,10 +506,10 @@ impl Body<'_, '_> {
         // overlap a short carried path, with few locals and room for a tail.
         let shape = match shape {
             Shape::Chunk(_) if self.loops.arithmetic && self.loops.factor.is_none() => {
-                // Multiple variable divisors duplicate serial work in each
-                // copy. Limit the extra live values introduced by helpers
-                // without shrinking the existing local-only domain.
-                if census.helper_divisions.is_some_and(|n| n >= 2 || census.count > 7) {
+                // Charge the same variable operations across helper boundaries.
+                // Even when quotient reuse later combines a pair, each chunk
+                // and its tail would still need separate division sequences.
+                if census.divisions >= 2 || (census.helper && census.count > 7) {
                     self.loops.declined += 1;
                     self.loops.record("pressure-or-division", Some((&census, trip, 0)));
                     return Ok(false);

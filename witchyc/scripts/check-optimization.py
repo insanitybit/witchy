@@ -559,6 +559,43 @@ fn choose_value(total: U64, i: U64) -> U64:
             assert code.count("umul_overflow") == (1 if setting else copies + 1), code
 
 
+    # Count variable divisions on both sides of an abstraction boundary.
+    split = Path(tmp) / "split.wy"
+    split.write_text("""import console
+
+fn quotient(n: U64, d: U64) -> U64:
+    return n / d
+
+fn parts(n: U64, d: U64) -> U64:
+    return n / d + n % d
+
+""" + "".join(f"""fn sum_{kind}(n: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        let radix = 1 + i % 13
+        total += {expr}
+    return total
+
+""" for kind, expr in (("direct", "i / radix + i % radix"),
+                       ("mixed", "quotient(i, radix) + i % radix"),
+                       ("wrapped", "parts(i, radix)"))) +
+        "fn main(console: Console<Write>):\n" +
+        "".join(f"    console.print_int(sum_{kind}({n}))\n"
+                for kind in ("direct", "mixed", "wrapped") for n in (0, 1, 35)))
+    expected = [sum(i // (1 + i % 13) + i % (1 + i % 13) for i in range(n))
+                for n in (0, 1, 35)]
+    split.with_suffix(".expected").write_text("".join(f"{value}\n" for value in expected * 3))
+    for kind in ("direct", "mixed", "wrapped"):
+        report = Path(tmp) / f"{kind}.tsv"
+        code = body(split, "sum_" + kind, WITCHY_NATIVE_OPT_REPORT=str(report))
+        decision = next(row["decisions"] for row in csv.DictReader(report.open(), delimiter="\t")
+                        if row["pass"] == "unroll" and row["instance_key"].startswith("sum_" + kind + "@"))
+        assert "pressure-or-division" in decision and "divisions=2" in decision, decision
+        assert code.count("udiv") == 1, code
+    forced = body(split, "sum_direct", WITCHY_NATIVE_UNROLL="2")
+    assert forced.count("udiv") == 3, forced
+
+
 def check_maps():
     maps = Path(tmp) / "maps.wy"
     maps.write_text("""import console
