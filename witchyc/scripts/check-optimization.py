@@ -2426,6 +2426,57 @@ fn main(console: Console<Write>):
     assert "call fn" in changed and changed.count("load.i64") == 2, changed
     assert baseline.count("load.i64") == 2, baseline
 
+    account = Path(tmp) / "account.wy"
+    account.write_text("""import console
+
+type Account:
+    points: U64
+    reserve: U64
+    epoch: U64
+
+fn bump(account: &mut Account, n: U64):
+    account.points += 20 / n
+    if n > 2:
+        account.epoch += 1
+
+type Envelope:
+    prefix: U64
+    row: Account
+
+fn delegate(account: &mut Envelope, n: U64):
+    bump(&mut account.row, n)
+
+fn readback(account: &mut Envelope, n: U64) -> U64:
+    let a = account.row.reserve
+    let b = account.row.epoch
+    let c = account.row.points
+    delegate(account, n)
+    return a + account.row.reserve + b + account.row.epoch + c + account.row.points
+
+fn main(console: Console<Write>):
+    let mut row = Envelope(44, Account(3, 9, 7))
+    console.print_int(readback(&mut row, 2))
+    console.print_int(readback(&mut row, 4))
+""")
+    account.with_suffix(".expected").write_bytes(b"48\n64\n")
+    for disabled in ("", "fields", "regions"):
+        ir = body(account, "readback", WITCHY_NATIVE_INLINING="off",
+                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert "call fn" in ir and ir.count("load.i64") == (6 if disabled else 5), ir
+    # A possible write on just one path must invalidate the cached field.
+    original = account.read_text()
+    account.write_text(original.replace("account.epoch += 1",
+                                        "account.epoch += 1\n        account.reserve += 3"))
+    account.with_suffix(".expected").write_bytes(b"48\n67\n")
+    ir = body(account, "readback", WITCHY_NATIVE_INLINING="off")
+    assert "call fn" in ir and ir.count("load.i64") == 6, ir
+    account.write_text(original.replace("&mut row, 2", "&mut row, 0"))
+    for disabled in ("", "regions"):
+        run(compiler, "build", account, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode and not result.stdout, result
+
     # A join forgets the direction of the inner branch but preserves
     # the range established before the fork.
     route = Path(tmp) / "route.wy"

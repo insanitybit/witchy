@@ -16,8 +16,34 @@ pub(super) struct Regions {
     diamonds: bool,
     overwrites: bool,
     transfers: usize,
-    writes: BTreeMap<FuncId, u64>,
+    writes: BTreeMap<FuncId, Writes>,
     remaining: usize,
+}
+
+// A missing summary is a barrier. A known summary can still clobber
+// whole roots when an interval cannot be represented within the budget.
+#[derive(Default)]
+struct Writes {
+    whole: u64,
+    spans: Vec<(u64, i64, i64)>,
+}
+
+impl Writes {
+    fn record(&mut self, root: u64, start: i64, end: i64) {
+        if self.whole & root != 0 || self.spans.contains(&(root, start, end)) {
+            return;
+        }
+        if self.spans.len() == 8 || start < 0 || end > i64::from(i32::MAX) {
+            self.whole |= root;
+        } else {
+            self.spans.push((root, start, end));
+        }
+    }
+
+    fn clobbers(&self, field: Field) -> bool {
+        self.whole & field.root != 0 || self.spans.iter().any(|&(root, start, end)|
+            root == field.root && start < field.end && field.start < end)
+    }
 }
 
 #[derive(Default)]
@@ -42,14 +68,16 @@ fn place(
     write: bool,
 ) -> Option<(u64, i64)> {
     let d = &f.dfg;
-    let mut delta = 0;
+    let mut delta = 0i64;
     let mut base = flow.invariant(d.resolve_aliases(addr));
-    if let ValueDef::Result(i, 0) = d.value_def(base)
-        && let Data::Binary {
+    // Nested record projections form a chain of constant displacements.
+    // Keep the same root throughout and reject dynamic or excessive offsets.
+    for _ in 0..8 {
+        let ValueDef::Result(i, 0) = d.value_def(base) else { break };
+        let Data::Binary {
             opcode: Op::Iadd,
             args: [ptr, offset],
-        } = d.insts[i]
-    {
+        } = d.insts[i] else { return None };
         let ValueDef::Result(def, 0) = d.value_def(d.resolve_aliases(offset)) else {
             return None;
         };
@@ -60,7 +88,7 @@ fn place(
         else {
             return None;
         };
-        delta = imm.bits();
+        delta = delta.checked_add(imm.bits())?;
         base = flow.invariant(d.resolve_aliases(ptr));
     }
     let ValueDef::Param(block, index) = d.value_def(base) else {
@@ -232,7 +260,7 @@ impl Regions {
         flow: &Flow,
         roots: &[(Value, Root)],
         inst: Inst,
-    ) -> Option<u64> {
+    ) -> Option<Writes> {
         let d = &f.dfg;
         let op = d.insts[inst].opcode();
         match &d.insts[inst] {
@@ -244,13 +272,20 @@ impl Regions {
                 if name.namespace != 0 {
                     return None;
                 }
-                let mut writes = *self.writes.get(&FuncId::from_u32(name.index))?;
-                let mut mapped = 0;
-                while writes != 0 {
-                    let i = writes.trailing_zeros() as usize;
-                    let arg = *args.as_slice(&d.value_lists).get(i)?;
-                    mapped |= place(f, flow, roots, arg, true)?.0;
-                    writes &= writes - 1;
+                let writes = self.writes.get(&FuncId::from_u32(name.index))?;
+                let actual = |root: u64| {
+                    let arg = *args.as_slice(&d.value_lists).get(root.trailing_zeros() as usize)?;
+                    place(f, flow, roots, arg, true)
+                };
+                let mut mapped = Writes::default();
+                let mut whole = writes.whole;
+                while whole != 0 {
+                    mapped.whole |= actual(whole)?.0;
+                    whole &= whole - 1;
+                }
+                for &(formal, start, end) in &writes.spans {
+                    let (root, delta) = actual(formal)?;
+                    mapped.record(root, delta.checked_add(start)?, delta.checked_add(end)?);
                 }
                 Some(mapped)
             }
@@ -258,14 +293,17 @@ impl Regions {
                 opcode: Op::Store,
                 args,
                 ..
-            } => Some(place(f, flow, roots, args[1], true)?.0),
+            } => Some(Writes {
+                whole: place(f, flow, roots, args[1], true)?.0,
+                ..Writes::default()
+            }),
             _ if op.can_store()
                 || op.is_call()
                 || matches!(op, Op::Fence | Op::AtomicLoad | Op::StackSwitch) =>
             {
                 None
             }
-            _ => Some(0),
+            _ => Some(Writes::default()),
         }
     }
 
@@ -285,7 +323,7 @@ impl Regions {
         // Without any eligible local roots the only possible benefit is
         // a read-only summary for callers. A barrier rules that out too.
         let local = roots.iter().any(|(_, root)| root.owners.is_empty());
-        let mut writes = Some(0);
+        let mut writes = Some(Writes::default());
         let mut edits = Vec::new();
         let mut dead = Vec::new();
         let fields = local && self.fields;
@@ -383,8 +421,8 @@ impl Regions {
                         && let Some(field) =
                             Field::new(at, offset.into(), d.value_type(value), flags)
                     {
-                        if let Some(mask) = &mut writes {
-                            *mask |= field.root;
+                        if let Some(summary) = &mut writes {
+                            summary.record(field.root, field.start, field.end);
                         }
                         if let Some(store) = memory.store(f, field, value, inst, self.overwrites) {
                             dead.push(store);
@@ -402,12 +440,16 @@ impl Regions {
                     }
                 }
                 match self.effects(f, flow, roots, inst) {
-                    Some(mask) => {
-                        if mask != 0 {
-                            memory.cells.retain(|cell| cell.field.root & mask == 0);
-                            available.retain(|(region, _, _)| region & mask == 0);
-                            if let Some(bits) = &mut writes {
-                                *bits |= mask
+                    Some(effect) => {
+                        if effect.whole != 0 || !effect.spans.is_empty() {
+                            memory.cells.retain(|cell| !effect.clobbers(cell.field));
+                            // Without field tracking every store is a whole-root write.
+                            available.retain(|(region, _, _)| region & effect.whole == 0);
+                            if let Some(summary) = &mut writes {
+                                summary.whole |= effect.whole;
+                                for (root, start, end) in effect.spans {
+                                    summary.record(root, start, end);
+                                }
                             }
                         }
                     }
@@ -438,8 +480,9 @@ impl Regions {
                 transfers.exits.push((block, memory.cells.clone()));
             }
         }
-        if let Some(mask) = writes {
-            self.writes.insert(id, mask);
+        let summarized = writes.is_some();
+        if let Some(summary) = writes {
+            self.writes.insert(id, summary);
         }
         stats.reused = edits.len();
         for (inst, old) in edits {
@@ -454,7 +497,7 @@ impl Regions {
         }
         if stats.reused + stats.stores != 0 {
             "applied"
-        } else if writes.is_some() {
+        } else if summarized {
             "summarized"
         } else {
             "barrier"
