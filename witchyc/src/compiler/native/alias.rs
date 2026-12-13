@@ -92,16 +92,23 @@ pub(super) struct Flow {
 impl Flow {
     pub(super) fn new(function: &ir::Function) -> Self {
         let mut flow = Self::control_only(function);
-        flow.same = same(function, &flow.cfg, None);
+        flow.refresh_arguments(function);
         flow
     }
 
-    // Scalar and guard consumers after an edge edit only reason about
-    // reachable code. Keep heap annotation on its all-block contract.
-    pub(super) fn reachable(function: &ir::Function) -> Self {
-        let mut flow = Self::control_only(function);
-        flow.same = same(function, &flow.cfg, Some(&flow.domtree));
-        flow
+    // Argument edits retain the same terminators and destinations.
+    // Heap annotation still needs all predecessors and tagged lanes.
+    pub(super) fn refresh_arguments(&mut self, function: &ir::Function) {
+        self.same = same(function, &self.cfg, None);
+    }
+
+    // Scalar and guard consumers only query reachable equivalences.
+    // Rebuild control facts first if any successor changed.
+    pub(super) fn refresh_scalar(&mut self, function: &ir::Function, edges_changed: bool) {
+        if edges_changed {
+            *self = Self::control_only(function);
+        }
+        self.same = same(function, &self.cfg, Some(&self.domtree));
     }
 
     // Control-only clients cannot query incoming-value equivalences.
@@ -442,6 +449,9 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
     // For each block: each incoming edge's arguments (`None` where the pass cannot see one).
     let mut edges: BTreeMap<ir::Block, Vec<Vec<Option<Value>>>> = BTreeMap::new();
     for block in function.layout.blocks() {
+        if dfg.block_params(block).is_empty() {
+            continue;
+        }
         for predecessor in cfg.pred_iter(block) {
             if live.is_some_and(|tree| !tree.is_reachable(predecessor.block)) {
                 continue;
@@ -506,6 +516,11 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
         if !changed {
             break;
         }
+    }
+    // Only heap annotation consumes tagged lanes. They never feed
+    // back into the single-value fixed point above.
+    if live.is_some() {
+        return same;
     }
     // A tagged lane: one value that is no constant, and on every other arm a constant for some
     // other parameter of the join.

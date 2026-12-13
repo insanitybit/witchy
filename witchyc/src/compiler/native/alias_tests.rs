@@ -872,3 +872,41 @@ fn joined_fields_require_available_versions_on_all_paths() {
         optimize(f);
     }
 }
+
+#[test]
+fn argument_and_successor_edits_refresh_distinct_facts() {
+    let (mut f, entry) = function(2);
+    let x = f.dfg.block_params(entry)[0];
+    let y = f.dfg.block_params(entry)[1];
+    let other = f.dfg.make_block();
+    let join = f.dfg.make_block();
+    f.layout.append_block(other);
+    f.layout.append_block(join);
+    let value = f.dfg.append_block_param(join, I64);
+    let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+    let branch = pos.ins().brif(x, join, &[x.into()], other, &[]);
+    pos.goto_bottom(other);
+    let jump = pos.ins().jump(join, &[x.into()]);
+    pos.goto_bottom(join);
+    pos.ins().return_(&[value]);
+
+    let mut flow = Flow::new(&f);
+    assert_eq!(flow.invariant(value), x);
+    let destination = f.dfg.block_call(join, &[y.into()]);
+    f.dfg.insts[jump] = InstructionData::Jump { opcode: Opcode::Jump, destination };
+    flow.refresh_arguments(&f);
+    assert_eq!(flow.invariant(value), value);
+    assert!(flow.domtree.is_reachable(other));
+
+    let destination = f.dfg.block_call(join, &[x.into()]);
+    f.dfg.insts[branch] = InstructionData::Jump { opcode: Opcode::Jump, destination };
+    flow.refresh_scalar(&f, true);
+    assert!(!flow.domtree.is_reachable(other));
+    assert_eq!(flow.cfg.pred_iter(other).count(), 0);
+    assert_eq!(flow.invariant(value), x);
+    // The all-predecessor contract must still see the unreachable input.
+    flow.refresh_arguments(&f);
+    assert_eq!(flow.invariant(value), value);
+    flow.refresh_scalar(&f, false);
+    assert_eq!(flow.invariant(value), x);
+}

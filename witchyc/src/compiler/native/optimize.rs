@@ -774,7 +774,7 @@ impl Pipeline {
     pub(super) fn simplify(
         &mut self,
         f: &mut cranelift_codegen::ir::Function,
-        flow: Option<&super::alias::Flow>,
+        mut flow: Option<super::alias::Flow>,
         index: usize,
         projected_result: bool,
     ) -> Result<(), Diagnostic> {
@@ -782,7 +782,7 @@ impl Pipeline {
         let mut values = self.scalar_settings();
         values.projected_result = projected_result;
         let checked_values = self.checked_values && self.reuse_candidate(f);
-        let status = match flow {
+        let status = match flow.as_ref() {
             _ if !self.scalar => "disabled",
             None => "no-flow",
             Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget, self.executable, checked_values),
@@ -816,19 +816,23 @@ impl Pipeline {
             ))
             .map_err(error)?;
         }
-        let rebuilt = (values.branches + values.pruned != 0).then(|| super::alias::Flow::new(f));
-        let flow = rebuilt.as_ref().or(flow);
+        if values.branches != 0 {
+            flow = Some(super::alias::Flow::new(f));
+        } else if values.pruned != 0 && let Some(current) = &mut flow {
+            current.refresh_arguments(f);
+        }
         // Recheck exposed joins, then discard the old incoming-value facts
         // before any consumer observes the compacted block parameters.
         let merged = self.revisit && self.columns
             && (values.repeated_checks != 0 || values.branches != 0 || !values.joins.is_empty())
-            && self.merge_columns(f, flow, index, "post-scalar",
+            && self.merge_columns(f, flow.as_ref(), index, "post-scalar",
                 (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()))? != 0;
-        let compacted = merged.then(|| super::alias::Flow::reachable(f));
-        let flow = compacted.as_ref().or(flow);
+        if merged && let Some(current) = &mut flow {
+            current.refresh_scalar(f, false);
+        }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut counts = super::guards::Counts::default();
-        let status = match flow {
+        let status = match flow.as_ref() {
             _ if !self.guards => "disabled",
             None => "no-flow",
             Some(_) if f.dfg.num_insts() < 3 => "tiny",
@@ -846,11 +850,12 @@ impl Pipeline {
         // A changed edge or join schedules another scalar wave. Rebuild
         // incoming-value equivalences together with the CFG after each
         // edit. The module budget and per-function limit bound cascades.
-        if let Some(flow) = flow
+        if let Some(mut current) = flow
             && self.revisit && (merged || values.branches + counts.removed > 0)
         {
             const MAX_WAVES: usize = 3;
             let mut guards_changed = counts.removed != 0;
+            let mut dirty_edges = guards_changed;
             let mut candidates = counts.branches - counts.removed;
             for wave in 1..=MAX_WAVES {
                 if f.dfg.num_insts() > self.revisit_budget {
@@ -862,27 +867,34 @@ impl Pipeline {
                     break;
                 }
                 let start = self.report.as_ref().map(|_| Instant::now());
-                let refreshed = (wave > 1 || guards_changed).then(|| super::alias::Flow::reachable(f));
-                let current = refreshed.as_ref().unwrap_or(flow);
+                if dirty_edges {
+                    current.refresh_scalar(f, true);
+                } else if wave > 1 {
+                    current.refresh_scalar(f, false);
+                }
                 let mut next = self.scalar_settings();
                 next.projected_result = projected_result;
                 next.prune = self.columns;
                 let status = super::scalar::run(
-                    f, current, &mut next, &mut self.revisit_budget, true, checked_values,
+                    f, &current, &mut next, &mut self.revisit_budget, true, checked_values,
                 );
                 let scalar_ns = start.map(|t| t.elapsed().as_nanos());
                 // A removed edge can make another comparison dominate
                 // its use. Recheck only if at least two branches survive.
                 candidates = candidates.saturating_sub(next.branches);
+                dirty_edges = next.branches != 0;
                 let mut guards = super::guards::Counts::default();
                 if self.across_joins && candidates >= 2 && (guards_changed || next.branches != 0)
                     && self.guard_budget.min(self.revisit_budget) >= f.dfg.num_insts()
                 {
                     let guard_start = self.report.as_ref().map(|_| Instant::now());
-                    let updated = (next.branches + next.pruned != 0).then(|| super::alias::Flow::reachable(f));
+                    if next.branches + next.pruned != 0 {
+                        current.refresh_scalar(f, dirty_edges);
+                        dirty_edges = false;
+                    }
                     let mut budget = self.guard_budget.min(self.revisit_budget);
                     let outcome = super::guards::simplify(
-                        f, updated.as_ref().unwrap_or(current), &mut guards, &mut budget, true,
+                        f, &current, &mut guards, &mut budget, true,
                     );
                     self.guard_budget -= guards.visits;
                     self.revisit_budget -= guards.visits;
@@ -894,10 +906,11 @@ impl Pipeline {
                     }
                 }
                 guards_changed = guards.removed != 0;
+                dirty_edges |= guards_changed;
                 // An unchanged CFG is sufficient for another exact join
                 // check. After an edge edit defer to the next fresh flow.
                 let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
-                    && self.merge_columns(f, Some(current), index, "revisit", Some(&next.joins))? != 0;
+                    && self.merge_columns(f, Some(&current), index, "revisit", Some(&next.joins))? != 0;
                 let stable = next.branches == 0 && !guards_changed && !joined;
                 if let (Some(report), Some(ns)) = (&mut self.report, scalar_ns) {
                     let outcome = if status == "budget" { "budget" }

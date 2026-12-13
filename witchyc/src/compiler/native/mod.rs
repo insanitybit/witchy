@@ -594,7 +594,7 @@ fn object(
         let (merged, placement) = optimizer.induction(&mut context.func, flow.as_ref(), i)?;
         if merged {
             // Edges remain, but the header argument equivalences changed.
-            flow = Some(alias::Flow::new(&context.func));
+            flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
         }
         // Removing a conditional trap preserves the CFG and block arguments.
         if infer_ranges { ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap(), &range_mode); }
@@ -605,9 +605,9 @@ fn object(
             }
         }
         if !early && optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")? {
-            flow = Some(alias::Flow::new(&context.func));
+            flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
         }
-        optimizer.simplify(&mut context.func, flow.as_ref(), i, function.result_fields.is_some())?;
+        optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some())?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
