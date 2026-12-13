@@ -288,6 +288,8 @@ fn main(console: Console<Write>):
                   if row["instance_key"].startswith("score@") and row["pass"] == "columns"
                   and row["status"] == "applied"]
     assert stages == ["post-scalar", "revisit"], stages
+    assert "dead-arguments=2" in report.read_text()
+    assert all(op not in ir for op in ("brif", "band", "bor")), ir
     for switch in ("revisit", "columns"):
         assert "bxor" in body(columns, "score", WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
     columns.write_text(columns.read_text().replace("17 & b", "16 & b"))

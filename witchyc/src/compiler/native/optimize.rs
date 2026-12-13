@@ -858,6 +858,7 @@ impl Pipeline {
                 let refreshed = (wave > 1 || guards_changed).then(|| super::alias::Flow::reachable(f));
                 let current = refreshed.as_ref().unwrap_or(flow);
                 let mut next = self.scalar_settings();
+                next.prune = self.columns;
                 let status = super::scalar::run(
                     f, current, &mut next, &mut self.revisit_budget, true, checked_values,
                 );
@@ -870,7 +871,7 @@ impl Pipeline {
                     && self.guard_budget.min(self.revisit_budget) >= f.dfg.num_insts()
                 {
                     let guard_start = self.report.as_ref().map(|_| Instant::now());
-                    let updated = (next.branches != 0).then(|| super::alias::Flow::reachable(f));
+                    let updated = (next.branches + next.pruned != 0).then(|| super::alias::Flow::reachable(f));
                     let mut budget = self.guard_budget.min(self.revisit_budget);
                     let outcome = super::guards::simplify(
                         f, updated.as_ref().unwrap_or(current), &mut guards, &mut budget, true,
@@ -895,8 +896,8 @@ impl Pipeline {
                         else if stable { "stable" }
                         else if wave == MAX_WAVES { "limit" }
                         else { "changed" };
-                    let details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={}",
-                        next.comparisons, next.queries, next.proven, next.skipped);
+                    let details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={},dead-arguments={}",
+                        next.comparisons, next.queries, next.proven, next.skipped, next.pruned);
                     report.row(index, "revisit", &details, format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                         next.visits, next.reused, ns, next.branches, next.dead, next.folded))
                         .map_err(error)?;

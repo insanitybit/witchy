@@ -19,6 +19,8 @@ pub(super) struct Counts {
     pub skipped: usize,
     pub joined: bool,
     pub columns: bool,
+    pub prune: bool,
+    pub pruned: usize,
     pub joins: Vec<ir::Block>,
     pub bitfacts: bool,
     pub comparisons: usize,
@@ -870,18 +872,35 @@ pub(super) fn run(
     for i in proven_flags {
         counts.dead += usize::from(discard_unused_flag(f, i, &uses));
     }
-    for i in pure.into_iter().rev() {
+    let retire = |f: &mut Function, i: Inst, uses: &mut [u16]| {
         if f.dfg.inst_results(i).iter().all(|v| uses[v.as_u32() as usize] == 0) {
-            remove_inputs(f, i, &mut uses);
+            remove_inputs(f, i, uses);
             f.layout.remove_inst(i);
-            counts.dead += 1;
+            return 1;
+        }
+        0
+    };
+    // On a revisit, retire consumers before their incoming columns and
+    // producers. Pending branch replacements retain their own argument
+    // lists, so defer column edits until the CFG is stable.
+    if counts.prune && branches.is_empty() {
+        for &block in flow.domtree.cfg_postorder() {
+            while pure.last().is_some_and(|&i| f.layout.inst_block(i) == Some(block)) {
+                counts.dead += retire(f, pure.pop().unwrap(), &mut uses);
+            }
+            counts.pruned += super::induction::prune(f, flow, block, &mut uses);
+        }
+        debug_assert!(pure.is_empty());
+    } else {
+        for i in pure.into_iter().rev() {
+            counts.dead += retire(f, i, &mut uses);
         }
     }
     counts.branches = branches.len();
     for (i, destination) in branches {
         f.dfg.insts[i] = Data::Jump { opcode: Op::Jump, destination };
     }
-    if counts.dead + counts.reused + counts.folded + counts.branches > 0 {
+    if counts.pruned + counts.dead + counts.reused + counts.folded + counts.branches > 0 {
         "applied"
     } else {
         "no-match"

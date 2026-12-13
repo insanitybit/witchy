@@ -179,29 +179,58 @@ impl Header {
         })
     }
 
-    fn apply(&self, f: &mut Function, edits: &[(usize, Value)]) {
+    fn detach(&self, f: &mut Function, from: usize) -> Value {
         let d = &mut f.dfg;
-        for &(from, to) in edits.iter().rev() {
-            let params = d.block_params(self.block);
-            let (remove, keep) = (params[from], to);
-            // A brif can supply both incoming edges. Visit its instruction
-            // once, and edit every arm which targets this header.
-            for (i, edge) in self.inputs.iter().enumerate() {
-                if self.inputs[..i].iter().any(|e| e.inst == edge.inst) {
-                    continue;
-                }
-                for call in d.insts[edge.inst]
-                    .branch_destination_mut(&mut d.jump_tables, &mut d.exception_tables)
-                {
-                    if call.block(&d.value_lists) == self.block {
-                        call.remove(from, &mut d.value_lists);
-                    }
+        let remove = d.block_params(self.block)[from];
+        // A brif can supply both incoming edges. Visit its instruction
+        // once, and edit every arm which targets this header.
+        for (i, edge) in self.inputs.iter().enumerate() {
+            if self.inputs[..i].iter().any(|e| e.inst == edge.inst) {
+                continue;
+            }
+            for call in d.insts[edge.inst]
+                .branch_destination_mut(&mut d.jump_tables, &mut d.exception_tables)
+            {
+                if call.block(&d.value_lists) == self.block {
+                    call.remove(from, &mut d.value_lists);
                 }
             }
-            d.remove_block_param(remove);
-            d.change_to_alias(remove, keep);
+        }
+        d.remove_block_param(remove);
+        remove
+    }
+
+    fn apply(&self, f: &mut Function, edits: &[(usize, Value)]) {
+        for &(from, keep) in edits.iter().rev() {
+            let remove = self.detach(f, from);
+            f.dfg.change_to_alias(remove, keep);
         }
     }
+}
+
+// Use the complete operand census, including unreachable blocks. Validate
+// every incoming arm before editing any argument. Never touch ABI inputs.
+pub(super) fn prune(f: &mut Function, flow: &Flow, block: Block, uses: &mut [u16]) -> usize {
+    let params = f.dfg.block_params(block);
+    if !(1..=12).contains(&params.len()) || Some(block) == f.layout.entry_block()
+        || !params.iter().any(|v| uses[v.as_u32() as usize] == 0)
+    {
+        return 0;
+    }
+    let Some(join) = Header::incoming(f, flow, block, |_| false) else { return 0 };
+    let mut removed = 0;
+    for slot in (0..params.len()).rev() {
+        let param = f.dfg.block_params(block)[slot];
+        if uses[param.as_u32() as usize] != 0 {
+            continue;
+        }
+        for edge in &join.inputs {
+            uses[edge.values[slot].as_u32() as usize] -= 1;
+        }
+        join.detach(f, slot);
+        removed += 1;
+    }
+    removed
 }
 
 // Coalesce columns that agree on every incoming edge. No transitive
@@ -727,7 +756,7 @@ mod tests {
 
     #[test]
     fn columns_check_both_destinations_and_charge_before_editing() {
-        for mode in ["equal", "different", "budget"] {
+        for mode in ["equal", "different", "budget", "unused"] {
             let mut sig = Signature::new(CallConv::SystemV);
             sig.params.push(AbiParam::new(I64));
             sig.returns.push(AbiParam::new(I64));
@@ -759,6 +788,23 @@ mod tests {
                 256
             };
             let before = f.display().to_string();
+            if mode == "unused" {
+                let mut uses = vec![0u16; f.dfg.num_values()];
+                for block in f.layout.blocks() {
+                    for inst in f.layout.block_insts(block) {
+                        for v in f.dfg.inst_values(inst) {
+                            uses[v.as_u32() as usize] += 1;
+                        }
+                    }
+                }
+                assert_eq!(prune(&mut f, &flow, entry, &mut uses), 0);
+                assert_eq!(prune(&mut f, &flow, join, &mut uses), 1);
+                assert_eq!(f.dfg.block_params(join), &[b, c]);
+                assert_eq!(uses[x.as_u32() as usize], 3);
+                assert_eq!(uses[zero.as_u32() as usize], 2);
+                cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+                continue;
+            }
             let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None);
             match mode {
                 "budget" => {
