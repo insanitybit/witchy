@@ -3185,8 +3185,19 @@ fn main(console: Console<Write>):
     log = Path(tmp) / "reductions.tsv"
     split = body(reductions, "weighted", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(log))
     with log.open() as stream:
-        selected = {r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
-                    if r["pass"] == "reductions" and r["status"] == "applied"}
+        rows = {r["instance_key"].split("@")[0]: r for r in csv.DictReader(stream, delimiter="\t")
+                if r["pass"] == "reductions"}
+    selected = {name for name, row in rows.items() if row["status"] == "applied"}
+    assert re.fullmatch(r"\d+#1=applied,proposed=80", rows["weighted"]["decisions"]), rows["weighted"]
+    assert "#1=unsupported-product,proposed=0" in rows["dependent"]["decisions"], rows["dependent"]
+    limited = Path(tmp) / "limited-reductions.tsv"
+    body(reductions, "weighted", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(limited),
+         WITCHY_NATIVE_OPT_BUDGET="32")
+    with limited.open() as stream:
+        row = next(r for r in csv.DictReader(stream, delimiter="\t")
+                   if r["pass"] == "reductions" and r["instance_key"].startswith("weighted@"))
+    assert row["status"] == "budget" and row["expansion_bound"] == "0", row
+    assert row["decisions"] == rows["weighted"]["decisions"].replace("=applied", "=budget"), row
     assert {"weighted", "score", "wrapped", "squares", "mixed", "nonlinear", "indirect", "polynomial"} <= selected, selected
     assert not {"dependent", "evaluated", "nested_check", "feedback"} & selected
     wrapped = body(reductions, "wrapped", **isolated)

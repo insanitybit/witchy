@@ -745,12 +745,13 @@ impl Pipeline {
             let status = if !self.reductions || self.unroll == Some(1) { "disabled" }
                 else if self.unroll.is_some() { "forced-unroll" }
                 else if state.split > 0 { "applied" }
+                else if state.split_budget > 0 { "budget" }
                 else if state.split_refused > 0 { "cost" }
                 else if state.exhausted { "budget" }
                 else if state.split_visits > 0 { "no-recurrence" }
                 else { "no-candidate" };
-            report.row(index, "lower", "", format_args!("reductions\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
-                state.split_visits, state.split_growth, state.split_ns, state.split, state.split_refused)).map_err(error)?;
+            report.row(index, "lower", &state.split_sites, format_args!("reductions\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
+                state.split_visits, state.split_growth, state.split_ns, state.split, state.split_refused + state.split_budget)).map_err(error)?;
             let status = if !self.fold || !self.scan { "disabled" }
                 else if state.folds > 0 { "applied" }
                 else if state.fold_budget != 0 { "budget" }

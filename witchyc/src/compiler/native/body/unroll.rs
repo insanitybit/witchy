@@ -46,6 +46,8 @@ pub(in crate::compiler::native) struct State {
     pub split_growth: usize,
     pub split_ns: u128,
     pub split_refused: usize,
+    pub split_budget: usize,
+    pub split_sites: String,
     pub considered: usize,
     pub unswitched: usize,
     pub peeled: usize,
@@ -839,24 +841,51 @@ impl Body<'_, '_> {
         if census.exits == 0 && self.loops.reductions && self.loops.factor.is_none() {
             self.loops.split_visits += 1;
             let start_time = self.loops.measure.then(std::time::Instant::now);
-            let mut applied = false;
-            if let Some(plan) = split::Sum::of(stmts, index, self.functions, self.loops.canonical) {
-                let growth = plan.expansion();
-                if trip.is_some_and(|n| n < 8) || self.loops.growth + growth > self.loops.available
-                {
-                    self.loops.split_refused += 1;
-                } else {
-                    self.loops.split += 1;
-                    self.loops.split_growth += growth;
-                    self.loops.growth += growth;
-                    plan.emit(self, index, start, limit);
-                    applied = true;
+            let plan = split::Sum::of(stmts, index, self.functions, self.loops.canonical);
+            let mut proposed = 0;
+            let outcome = match plan {
+                Err(reason) => Err(reason),
+                Ok(plan) => {
+                    proposed = plan.expansion();
+                    if trip.is_some_and(|n| n < 8) {
+                        self.loops.split_refused += 1;
+                        Err("short")
+                    } else if self.loops.growth + proposed > self.loops.available {
+                        self.loops.split_budget += 1;
+                        Err("budget")
+                    } else {
+                        self.loops.split += 1;
+                        self.loops.split_growth += proposed;
+                        self.loops.growth += proposed;
+                        plan.emit(self, index, start, limit);
+                        Ok(())
+                    }
                 }
-            }
+            };
             if let Some(t) = start_time {
                 self.loops.split_ns += t.elapsed().as_nanos();
+                // Range conditions have a synthetic site. Anchor the decision
+                // to the first remainder and distinguish emitted copies.
+                if let Logical::Binary(site, ..) = &condition.kind {
+                    use std::fmt::Write;
+                    let sites = &mut self.loops.split_sites;
+                    if sites.len() < 4096 {
+                        if !sites.is_empty() { sites.push('|'); }
+                        let site = stmts.iter().find_map(|stmt| {
+                            if let Stmt::StorePlace(_, _, None, value) = stmt
+                                && let Logical::Binary(id, Binary::Rem, ..) = &value.kind
+                            {
+                                return Some(id);
+                            }
+                            None
+                        }).unwrap_or(site);
+                        let result = outcome.err().unwrap_or("applied");
+                        write!(sites, "{site}#{}={result},proposed={proposed}", self.loops.split_visits).unwrap();
+                        if sites.len() >= 4096 { sites.push_str("|limit"); }
+                    }
+                }
             }
-            if applied {
+            if outcome.is_ok() {
                 // The original loop remains the fallback and scalar tail.
                 self.loops.record("reduction", Some((&census, trip, 0)));
                 return Ok(false);

@@ -64,7 +64,7 @@ impl Sum {
     // The caller established one unit step and no changes to the bound.
     // Every other definition must be the same recurrence, and all terms
     // must read the original index. Accept at most four terms per iteration.
-    pub(super) fn of(stmts: &[Stmt], index: u32, functions: &[Function], canonical: bool) -> Option<Self> {
+    pub(super) fn of(stmts: &[Stmt], index: u32, functions: &[Function], canonical: bool) -> Result<Self, &'static str> {
         let mut sum: Option<Self> = None;
         let mut stepped = false;
         // Range iteration may snapshot the index before the unit step.
@@ -84,34 +84,37 @@ impl Sum {
                     continue;
                 }
                 Stmt::StorePlace(_, p, None, e) => (p.root, e),
-                _ => return None,
+                _ => return Err("statement"),
             };
             if (stepped && shadow.is_none()) || id == index || id == visible {
-                return None;
+                return Err("index-update");
             }
             let Logical::Binary(_, Binary::Rem, add, divisor) = &value.kind else {
-                return None;
+                return Err("missing-remainder");
             };
             let Logical::U64(m) = divisor.kind else {
-                return None;
+                return Err("dynamic-modulus");
             };
             // The horizontal addition of two residues must fit. Powers
             // of two already compile to a single mask.
-            if m < 2 || m.is_power_of_two() || (m - 1).checked_mul(2).is_none() {
-                return None;
+            if m < 2 || m.is_power_of_two() {
+                return Err("trivial-modulus");
+            }
+            if (m - 1).checked_mul(2).is_none() {
+                return Err("combine-overflow");
             }
             let Logical::Binary(_, Binary::Add, a, b) = &add.kind else {
-                return None;
+                return Err("missing-add");
             };
             let k = if variable(a) == Some(id) {
-                scale(b, visible, id, functions)?
+                scale(b, visible, id, functions).ok_or("unsupported-product")?
             } else if variable(b) == Some(id) {
-                scale(a, visible, id, functions)?
+                scale(a, visible, id, functions).ok_or("unsupported-product")?
             } else {
-                return None;
+                return Err("missing-accumulator");
             };
             if matches!(k, Scale::Invariant(id) if id == index) {
-                return None;
+                return Err("changing-scale");
             }
             let plan = sum.get_or_insert_with(|| Self {
                 acc: id,
@@ -124,11 +127,11 @@ impl Sum {
                 || plan.scales.len() == 4
                 || matches!(k, Scale::Literal(0))
             {
-                return None;
+                return Err("incompatible-terms");
             }
             plan.scales.push(k);
         }
-        sum
+        sum.ok_or("empty")
     }
 
     // Charge entry checks, the latch and final reduction, plus both
