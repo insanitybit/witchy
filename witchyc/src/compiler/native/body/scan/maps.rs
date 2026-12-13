@@ -360,9 +360,6 @@ fn kernel<'a>(
         }
         let output = sources.collect(expr, visible, functions, &mut recipe, 0)?;
         recipe.output = output;
-        if sources.first.is_none() {
-            return None;
-        }
         if !zip && (sources.other.is_some() || recipe.steps[..recipe.len].iter().any(|(bits, _)|
             matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul)))
         {
@@ -511,12 +508,23 @@ impl Body<'_, '_> {
         }
         let key = if let Some(key) = k.key {
             let word = self.one(key)?;
-            let byte = self.fb.ins().ireduce(I8, word);
-            Some(self.fb.ins().splat(I8X16, byte))
+            Some(self.fb.ins().ireduce(I8, word))
         } else {
             None
         };
-        let prepared = k.op.map(|recipe| recipe.prepare(self, key));
+        // Without source streams every input is a stable byte or literal.
+        // Evaluate total operations once, but commit locals only inside run.
+        let mut locals = [None; MAX_STEPS];
+        let (prepared, fill) = if k.source.is_none() {
+            let byte = match k.op {
+                Some(recipe) => recipe.fill(self, key, &bindings, &mut locals),
+                None => key.expect("scalar fill"),
+            };
+            (None, Some(self.fb.ins().splat(I8X16, byte)))
+        } else {
+            let vector = key.map(|byte| self.fb.ins().splat(I8X16, byte));
+            (k.op.map(|recipe| recipe.prepare(self, vector)), None)
+        };
         let stop = self.chunk_stop(end, 16);
         let head = self.fb.create_block();
         let run = self.fb.create_block();
@@ -539,11 +547,14 @@ impl Body<'_, '_> {
             });
             map.emit(self, bytes, other, &bindings)
         } else {
-            key.unwrap_or_else(|| load(bases[0]))
+            fill.unwrap_or_else(|| load(bases[0]))
         };
         self.fb.ins().store(MemFlagsData::new(), result, target, 0);
         let last = self.fb.ins().iadd_imm_s(target, 15);
         self.fb.def_var(cell, last);
+        for (var, value) in locals.into_iter().flatten() {
+            self.fb.def_var(var, value);
+        }
         if let Some(v) = saved {
             let lane = self.fb.ins().extractlane(result, 15);
             let wide = self.fb.ins().uextend(I64, lane);
@@ -634,6 +645,41 @@ impl<'a> Transform<'a> {
 }
 
 impl Recipe {
+    // The same bounded recipe as a lane map, evaluated at scalar byte
+    // width. The collector admits only total operations modulo 256.
+    fn fill(
+        self,
+        b: &mut Body<'_, '_>,
+        key: Option<Value>,
+        bindings: &[Option<(cranelift_frontend::Variable, Operand)>],
+        locals: &mut [Option<(cranelift_frontend::Variable, Value)>],
+    ) -> Value {
+        let mut results = [None; MAX_STEPS];
+        let resolve = |b: &mut Body<'_, '_>, operand, results: &[Option<Value>; MAX_STEPS]| match operand {
+            Operand::Literal(n) => b.fb.ins().iconst(I8, i64::from(n)),
+            Operand::Key => key.expect("invariant byte"),
+            Operand::Result(i) => results[usize::from(i)].expect("earlier step"),
+            Operand::First | Operand::Second => unreachable!("fill has no input streams"),
+        };
+        for (step, &(op, inputs)) in self.steps[..self.len].iter().enumerate() {
+            let [x, y] = inputs.map(|arg| resolve(b, arg, &results));
+            results[step] = Some(match op {
+                Bits::WrapAdd => b.fb.ins().iadd(x, y),
+                Bits::WrapSub => b.fb.ins().isub(x, y),
+                Bits::WrapMul => b.fb.ins().imul(x, y),
+                Bits::Xor => b.fb.ins().bxor(x, y),
+                Bits::And => b.fb.ins().band(x, y),
+                Bits::Or => b.fb.ins().bor(x, y),
+                _ => unreachable!(),
+            });
+        }
+        for (slot, &(var, operand)) in locals.iter_mut().zip(bindings.iter().flatten()) {
+            let byte = resolve(b, operand, &results);
+            *slot = Some((var, b.fb.ins().uextend(I64, byte)));
+        }
+        resolve(b, self.output, &results)
+    }
+
     pub(super) fn cost(&self) -> usize {
         8 + 16 * self.len
     }
