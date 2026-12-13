@@ -673,6 +673,7 @@ impl Queries {
         self.refused = false;
         self.remaining -= n;
         let mut changes: Vec<(ir::Inst, ir::Inst)> = Vec::new();
+        let mut invalidated = false;
         let mut argument_limit = if joined { 256 } else { 0 };
         let cfg = (interleaved && f.layout.blocks().nth(1).is_some())
             .then(|| cranelift_codegen::flowgraph::ControlFlowGraph::with_function(f));
@@ -718,13 +719,23 @@ impl Queries {
                                 let facts = self.query(plan, id);
                                 facts.repeatable() && facts.may & READ == 0
                             };
-                            if disjoint || independent() {
+                            let keep = disjoint || independent();
+                            if report {
+                                use std::fmt::Write;
+                                let reason = if disjoint { "disjoint" }
+                                    else if keep { "independent" } else { "invalidate" };
+                                let _ = write!(stats.details, "{inst}/{first}={reason}|");
+                            }
+                            if keep {
                                 recent[kept] = recent[pos];
                                 kept += 1;
-                            } else if recent.get(pos + 1).is_some_and(Option::is_some)
-                                && !self.query(plan, id).repeatable()
-                            {
-                                break;
+                            } else {
+                                invalidated = true;
+                                if recent.get(pos + 1).is_some_and(Option::is_some)
+                                    && !self.query(plan, id).repeatable()
+                                {
+                                    break;
+                                }
                             }
                         }
                         recent[kept..].fill(None);
@@ -826,9 +837,13 @@ impl Queries {
                     && recent[..pos].iter().all(|entry| {
                         entry.is_some_and(|(id, _)| self.query(plan, id).repeatable())
                     });
-                if report && pos != 0 {
+                if report {
                     use std::fmt::Write;
-                    let _ = write!(stats.details, "between={pos},transparent={transparent}|");
+                    if pos != 0 {
+                        let _ = write!(stats.details, "between={pos},transparent={transparent}|");
+                    }
+                    let outcome = if transparent { "reuse" } else { "effects" };
+                    let _ = write!(stats.details, "{inst}={outcome}({first})|");
                 }
                 if transparent {
                     changes.push((inst, first));
@@ -852,6 +867,8 @@ impl Queries {
             "budget"
         } else if stats.considered > 0 {
             "effects"
+        } else if invalidated {
+            "invalidated"
         } else {
             "different-operands"
         }

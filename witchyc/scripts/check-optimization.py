@@ -5401,10 +5401,12 @@ fn main(console: Console<Write>):
     masked = calls.replace("    if (n & 15) > 15:\n        return account.reserve\n    return account.points",
                            "    return account.points | (account.reserve & 0)")
     repeated.write_text(masked)
-    assert body(repeated, "audit", **isolated).count("call fn") == 1
+    audit, sites = reported_body(repeated, "audit", "effects", "pre-inline", **isolated)
+    assert audit.count("call fn") == 1
+    retained = re.search(r"inst\d+/(inst\d+)=disjoint\|", sites)
+    assert retained and f"=reuse({retained[1]})" in sites, sites
     assert body(repeated, "audit", **isolated, WITCHY_NATIVE_OPT_DISABLE="revisit").count("call fn") == 2
     for program, expected in (
-        (masked.replace("reserve & 0", "reserve & 1"), b"9\n9\n"),
         (calls.replace("> 15", "> 14"), b"8\n43\n"),
         (calls.replace("account.reserve +=", "account.points +="), b"9\n11\n"),
         (calls.replace("return account.points", "return account.points + (account.reserve & 1)"), b"9\n9\n"),
@@ -5412,6 +5414,14 @@ fn main(console: Console<Write>):
         repeated.write_text(program)
         repeated.with_suffix(".expected").write_bytes(expected)
         assert body(repeated, "audit", **isolated).count("call fn") == 2
+
+    # A live bit of reserve invalidates reuse despite identical operands.
+    live_bit = Path(tmp) / "live-bit.wy"
+    live_bit.write_text(masked.replace("reserve & 0", "reserve & 1"))
+    live_bit.with_suffix(".expected").write_bytes(b"9\n9\n")
+    audit, sites = reported_body(live_bit, "audit", "effects", "pre-inline", **isolated)
+    assert audit.count("call fn") == 2
+    assert re.search(r"inst\d+/inst\d+=invalidate\|", sites) and "=reuse(" not in sites, sites
 
     # Only the dead return reads unused. Even after both the return
     # and read summaries improve, the divisor remains observable.
