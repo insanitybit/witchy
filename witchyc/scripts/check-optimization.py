@@ -6759,6 +6759,18 @@ fn main(console: Console<Write>):
         assert "popcnt" in baseline and " = -17" in baseline, baseline
         assert " = -17" not in original, original
         direct = scan.read_text()
+        # Widening both bytes directly must preserve the same order as
+        # the extracted helper below, including the reversed comparison.
+        wide = Path(tmp) / "wide-scan.wy"
+        widened = direct.replace("bytes[i] == needle", "U8.to_u64(needle) < U8.to_u64(bytes[i])")
+        wide.write_text(widened)
+        wide.with_suffix(".expected").write_bytes(b"65\n4\n31\n5\n")
+        for name in ("first", "count"):
+            assert_scan(body(wide, name, **isolated), name)
+            assert "load.i8x16" not in body(wide, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+        wide.write_text(widened.replace("U8.to_u64(bytes[i])", "U8.to_u64(bytes[i]) + 1"))
+        wide.with_suffix(".expected").write_bytes(b"31\n6\n31\n68\n")
+        assert "load.i8x16" not in body(wide, "count", **isolated)
         # Inlining both widenings exposes a reversed byte comparison.
         # Feed the relation back into typed scans without copying CLIF.
         late = Path(tmp) / "late-condition.wy"

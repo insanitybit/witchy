@@ -126,7 +126,19 @@ fn evaluate<'a>(
             let right = next & evaluate(b, next, read, target, work, depth - 1)?;
             return Some(if and { right } else { left | right });
         }
-        Logical::Binary(_, op, a, b) => (mask(super::relation(op)?)?, a.as_ref(), b.as_ref()),
+        Logical::Binary(_, op, a, b) => {
+            let bits = mask(super::relation(op)?)?;
+            // Equal unsigned widenings preserve all three byte orderings.
+            // Validate both original inputs through the ordinary byte path.
+            if let (Logical::Widen(x), Logical::Widen(y)) = (&a.kind, &b.kind)
+                && a.ty == Ty::U64 && b.ty == Ty::U64
+            {
+                *work = work.checked_sub(2)?;
+                (bits, x.as_ref(), y.as_ref())
+            } else {
+                (bits, a.as_ref(), b.as_ref())
+            }
+        }
         Logical::Call(call) if call.contract_site.is_none() => {
             let callee = target(call.instance? as usize)?;
             if let Fact::BooleanTable(table) = callee {
