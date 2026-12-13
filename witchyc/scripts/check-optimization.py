@@ -752,6 +752,13 @@ fn main(console: Console<Write>):
     generic = body(choice, "main", WITCHY_NATIVE_OPT_DISABLE="specialize")
     assert nested.count("call fn") + 1 == generic.count("call fn"), nested
 
+    # The two adjacent modes straddle the unsigned boundary. A changing
+    # backedge must keep the generic call even with a constant first trip.
+    choice.write_text(choice.read_text().replace("mode == 7", "mode < 8"))
+    assert "call fn" not in body(choice, "sum")
+    assert "call fn" in body(choice, "sum", WITCHY_NATIVE_OPT_DISABLE="relations")
+    assert "call fn" in body(choice, "oscillate")
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 

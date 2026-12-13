@@ -23,6 +23,7 @@ pub(super) struct Pipeline {
     pairs: bool,
     captures: bool,
     specialize: bool,
+    relations: bool,
     edges: bool,
     literals: bool,
     guards: bool,
@@ -75,6 +76,7 @@ impl Pipeline {
         let mut executable = literals;
         let mut across_joins = literals;
         let mut revisit = literals;
+        let mut relations = literals;
         let mut specialize = literals;
         let mut edges = literals;
         let mut captures = literals;
@@ -93,10 +95,12 @@ impl Pipeline {
                 "scan" => scan = false,
                 "compositional" => {
                     predicates = false;
+                    relations = false;
                     regions = false;
                     executable = false;
                     across_joins = false;
                 }
+                "relations" => relations = false,
                 "regions" => regions = false,
                 "predicates" => predicates = false,
                 "dominators" => across_joins = false,
@@ -131,7 +135,7 @@ impl Pipeline {
             scan,
             predicates: scan && predicates,
             aggregate_budget: if aggregates { 1 << 20 } else { 0 },
-            calls, aggregates, pairs, captures, specialize, edges,
+            calls, aggregates, pairs, captures, specialize, relations, edges,
             literals,
             guards,
             scalar,
@@ -358,6 +362,7 @@ impl Pipeline {
 
     pub(super) fn prepare_calls(&self, candidates: &Candidates, f: &mut cranelift_codegen::ir::Function) -> Stats {
         let mut stats = Stats::default();
+        stats.special.relations = self.relations;
         stats.special.limit = self.special_clones.min(2);
         if stats.special.limit > 0 { stats.special.budget = self.special_budget.min(1024); }
         stats.special.measure = self.report.is_some();

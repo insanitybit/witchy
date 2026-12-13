@@ -100,30 +100,33 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
     }
 }
 
+pub(super) fn compare(cc: ir::condcodes::IntCC, bits: u32, a: i64, b: i64) -> Option<bool> {
+    use ir::condcodes::IntCC::*;
+    if bits == 0 || bits > 64 {
+        return None;
+    }
+    let shift = 64 - bits;
+    let x = (a as u64) << shift;
+    let y = (b as u64) << shift;
+    let (sx, sy) = (x as i64, y as i64);
+    Some(match cc {
+        Equal => x == y,
+        NotEqual => x != y,
+        SignedLessThan => sx < sy,
+        SignedLessThanOrEqual => sx <= sy,
+        SignedGreaterThan => sx > sy,
+        SignedGreaterThanOrEqual => sx >= sy,
+        UnsignedLessThan => x < y,
+        UnsignedLessThanOrEqual => x <= y,
+        UnsignedGreaterThan => x > y,
+        UnsignedGreaterThanOrEqual => x >= y,
+    })
+}
+
 fn fold(f: &Function, k: Key, known: &[Option<i64>]) -> Option<i64> {
     let read = |v: Value| known[v.as_u32() as usize];
     if let Key::Compare(cc, a, b) = k {
-        use ir::condcodes::IntCC::*;
-        let bits = f.dfg.value_type(a).bits();
-        if bits > 64 {
-            return None;
-        }
-        let shift = 64 - bits;
-        let x = (read(a)? as u64) << shift;
-        let y = (read(b)? as u64) << shift;
-        let (sx, sy) = (x as i64, y as i64);
-        return Some(i64::from(match cc {
-            Equal => x == y,
-            NotEqual => x != y,
-            SignedLessThan => sx < sy,
-            SignedLessThanOrEqual => sx <= sy,
-            SignedGreaterThan => sx > sy,
-            SignedGreaterThanOrEqual => sx >= sy,
-            UnsignedLessThan => x < y,
-            UnsignedLessThanOrEqual => x <= y,
-            UnsignedGreaterThan => x > y,
-            UnsignedGreaterThanOrEqual => x >= y,
-        }));
+        return compare(cc, f.dfg.value_type(a).bits(), read(a)?, read(b)?).map(i64::from);
     }
     let Key::Binary(op, a, b) = k else {
         return None;

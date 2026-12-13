@@ -1,4 +1,4 @@
-//! Specialize only an oversized direct helper whose entry test becomes
+//! Specialize only an oversized direct helper whose first test becomes
 //! constant and whose reachable remainder fits the ordinary inline limit.
 //! The original call operands are evaluated before the copied instructions.
 use super::{Candidates, ir};
@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(in crate::compiler::native) struct Work {
+    pub relations: bool,
     pub limit: usize,
     pub budget: usize,
     pub visits: usize,
@@ -153,7 +154,27 @@ impl Work {
     ) -> Option<(ir::Inst, ir::BlockCall, usize)> {
         let d = &body.dfg;
         let entry = body.layout.entry_block()?;
-        let term = body.layout.last_inst(entry)?;
+        // Follow a bounded straight-line prefix. Only entry arguments and
+        // literals are constant here, even if a backedge targets the test.
+        // Keep every prefix instruction, including calls and failures.
+        let mut block = entry;
+        let mut prefix = BTreeSet::new();
+        let mut remaining = 0;
+        let term = loop {
+            if prefix.len() == 8 || !prefix.insert(block) {
+                return None;
+            }
+            remaining += body.layout.block_insts(block).count();
+            if remaining > limit {
+                return None;
+            }
+            let inst = body.layout.last_inst(block)?;
+            if self.relations && let Data::Jump { destination, .. } = d.insts[inst] {
+                block = destination.block(&d.value_lists);
+            } else {
+                break inst;
+            }
+        };
         let Data::Brif { arg, blocks, .. } = d.insts[term] else {
             return None;
         };
@@ -193,16 +214,14 @@ impl Work {
             else {
                 return None;
             };
-            match cond {
-                IntCC::Equal => value(x)? == value(y)?,
-                IntCC::NotEqual => value(x)? != value(y)?,
-                _ => return None,
+            if !self.relations && !matches!(cond, IntCC::Equal | IntCC::NotEqual) {
+                return None;
             }
+            super::super::scalar::compare(cond, 64, value(x)?, value(y)?)?
         };
         let target = blocks[usize::from(!yes)];
         let mut todo = vec![target.block(&d.value_lists)];
-        let mut visited = BTreeSet::from([entry]);
-        let mut remaining = body.layout.block_insts(entry).count();
+        let mut visited = prefix;
         while let Some(b) = todo.pop() {
             if !visited.insert(b) {
                 continue;
