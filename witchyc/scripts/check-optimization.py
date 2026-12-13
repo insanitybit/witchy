@@ -34,6 +34,42 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    # Inlining a branchy reduction forwards its invariant threshold through
+    # two joins. Keep the multiply outside the loop after backend placement.
+    carried = Path(tmp) / "carried.wy"
+    carried.write_text("""import console
+
+fn measure(pixels: &[U8], amount: U64) -> U64:
+    let mut score: U64 = 0
+    let mut cutoff = amount
+    for i in 0..pixels.len():
+        let pixel = U8.to_u64(pixels[i])
+        if pixel < cutoff:
+            score += pixel
+        else:
+            score += 1
+    return score
+
+fn main(console: Console<Write>):
+    let mut row: [U8; 256] = [0; 256]
+    for i in 0..256:
+        row[i] = 37
+    row[93] = 201
+    row[196] = 8
+    let mut result: U64 = 0
+    for j in 0..1200:
+        result += measure(row.slice(), 31 + j % 47)
+    console.print_int(result)
+""")
+    carried.with_suffix(".expected").write_bytes(b"9624192\n")
+    for disabled in ("", "carried"):
+        ir = body(carried, "main", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert (ir.index("umulhi") < ir.index("load.i8 ")) == (not disabled), ir
+    carried.write_text(carried.read_text().replace(
+        "score += pixel", "score += pixel\n            cutoff = (cutoff + 3) % 256"))
+    carried.with_suffix(".expected").write_bytes(b"2913614\n")
+    body(carried, "main")
+
     divisions = Path(tmp) / "divisions.wy"
     divisions.write_text("""import console
 

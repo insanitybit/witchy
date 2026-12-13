@@ -15,6 +15,7 @@ pub(super) struct Counts {
     pub oriented: Vec<Inst>,
     pub headers: usize,
     pub merged: usize,
+    pub forwarded: usize,
     pub declined: usize,
 }
 
@@ -69,6 +70,74 @@ impl Header {
             .then_some(Self { block, inputs })
     }
 
+    // Follow copies through joins back to the header parameter.
+    // A changing latch, a second recurrence or a cycle outside this
+    // header cannot establish an invariant.
+    fn invariant(&self, f: &Function, flow: &Flow, slot: usize, fuel: &mut usize) -> Option<Value> {
+        let d = &f.dfg;
+        let param = d.block_params(self.block)[slot];
+        let seed = self.inputs.iter().find(|edge| !edge.latch)?.values[slot];
+        let ValueDef::Result(i, 0) = d.value_def(seed) else {
+            return None;
+        };
+        if d.value_type(seed) != I64 {
+            return None;
+        }
+        let owner = f.layout.inst_block(i)?;
+        if owner == self.block || !flow.domtree.block_dominates(owner, self.block) {
+            return None;
+        }
+        let mut work = [seed; 16];
+        let mut pending = 0usize;
+        for edge in &self.inputs {
+            let value = edge.values[slot];
+            if value != seed {
+                if !edge.latch {
+                    return None;
+                }
+                *work.get_mut(pending)? = value;
+                pending += 1;
+            }
+        }
+        while pending != 0 {
+            pending -= 1;
+            let v = work[pending];
+            *fuel = fuel.checked_sub(1)?;
+            if v == param || v == seed {
+                continue;
+            }
+            let ValueDef::Param(block, index) = d.value_def(v) else {
+                return None;
+            };
+            if block == self.block || !flow.domtree.block_dominates(self.block, block) {
+                return None;
+            }
+            let mut found = false;
+            for pred in flow.cfg.pred_iter(block) {
+                let data = &d.insts[pred.inst];
+                if !matches!(data.opcode(), Op::Jump | Op::Brif) {
+                    return None;
+                }
+                for call in data.branch_destination(&d.jump_tables, &d.exception_tables) {
+                    *fuel = fuel.checked_sub(1)?;
+                    if call.block(&d.value_lists) == block {
+                        if index >= 12 {
+                            return None;
+                        }
+                        let arg = call.args(&d.value_lists).nth(index as usize)?.as_value()?;
+                        *work.get_mut(pending)? = d.resolve_aliases(arg);
+                        pending += 1;
+                        found = true;
+                    }
+                }
+            }
+            if !found {
+                return None;
+            }
+        }
+        Some(seed)
+    }
+
     fn equivalent(&self, f: &Function, a: usize, b: usize) -> bool {
         let params = f.dfg.block_params(self.block);
         self.inputs.iter().all(|edge| {
@@ -92,11 +161,11 @@ impl Header {
         })
     }
 
-    fn apply(&self, f: &mut Function, edits: &[(usize, usize)]) {
+    fn apply(&self, f: &mut Function, edits: &[(usize, Value)]) {
         let d = &mut f.dfg;
         for &(from, to) in edits.iter().rev() {
             let params = d.block_params(self.block);
-            let (remove, keep) = (params[from], params[to]);
+            let (remove, keep) = (params[from], to);
             // A brif can supply both incoming edges. Visit its instruction
             // once, and edit every arm which targets this header.
             for (i, edge) in self.inputs.iter().enumerate() {
@@ -156,10 +225,35 @@ fn update(f: &Function, v: Value, base: Value) -> Option<(bool, Value)> {
     }
 }
 
+// Estimate placement value on a shallow arithmetic tree only. This
+// never changes what can legally be evaluated before the loop.
+fn costly(f: &Function, seed: Value, depth: usize) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    let d = &f.dfg;
+    let ValueDef::Result(inst, 0) = d.value_def(d.resolve_aliases(seed)) else {
+        return false;
+    };
+    match d.insts[inst].opcode() {
+        Op::Imul | Op::Umulhi | Op::Udiv | Op::Urem => true,
+        Op::Iadd | Op::Isub | Op::Ushr | Op::UaddOverflow | Op::UsubOverflow => {
+            d.inst_args(inst).iter().any(|&v| costly(f, v, depth - 1))
+        }
+        _ => false,
+    }
+}
+
 // Cranelift elaborates dominator children in order. Visiting a loop exit
 // before its sibling body can end the hoisting scope early. Invert only
 // the final test, keeping each argument list attached to its destination.
-fn orient(f: &Function, h: &Header, loops: &LoopAnalysis, lp: Loop) -> bool {
+fn orient(
+    f: &Function,
+    h: &Header,
+    loops: &LoopAnalysis,
+    lp: Loop,
+    forwarded: &[(usize, Value)],
+) -> bool {
     let Some(i) = f.layout.last_inst(h.block) else {
         return false;
     };
@@ -172,11 +266,13 @@ fn orient(f: &Function, h: &Header, loops: &LoopAnalysis, lp: Loop) -> bool {
     {
         return false;
     }
+    if forwarded.iter().any(|&(_, seed)| costly(f, seed, 5)) {
+        return true;
+    }
     let Some(first) = h.inputs.iter().find(|e| !e.latch) else {
         return false;
     };
-    d
-        .block_params(h.block)
+    d.block_params(h.block)
         .iter()
         .enumerate()
         .any(|(index, &param)| {
@@ -222,6 +318,7 @@ pub(super) fn invert(f: &mut Function, i: Inst) -> bool {
 
 pub(super) fn run(
     placement: bool,
+    carried: bool,
     f: &mut Function,
     flow: &Flow,
     remaining: &mut usize,
@@ -269,12 +366,26 @@ pub(super) fn run(
             }
             for a in 0..b {
                 if f.dfg.value_type(params[a]) == I64 && header.equivalent(f, a, b) {
-                    edits.push((b, a));
+                    edits.push((b, params[a]));
                     break;
                 }
             }
         }
-        if placement && edits.is_empty() && orient(f, &header, &loops, lp) {
+        let simple = edits.is_empty();
+        if carried && edits.is_empty() {
+            let start = fuel.min(256);
+            let mut available = start;
+            for slot in 0..params.len() {
+                if let Some(seed) = header.invariant(f, flow, slot, &mut available) {
+                    edits.push((slot, seed));
+                }
+            }
+            fuel -= start - available;
+            *remaining -= start - available;
+            stats.visits += start - available;
+            stats.forwarded += edits.len();
+        }
+        if placement && simple && orient(f, &header, &loops, lp, &edits) {
             stats
                 .oriented
                 .push(f.layout.last_inst(header.block).unwrap());
@@ -344,7 +455,7 @@ mod tests {
             };
             let before = f.display().to_string();
             let mut stats = Counts::default();
-            let status = run(true, &mut f, &flow, &mut fuel, &mut stats);
+            let status = run(true, true, &mut f, &flow, &mut fuel, &mut stats);
             if case == 0 {
                 assert_eq!(status, "applied");
                 assert_eq!(f.dfg.block_params(header), &[a]);
@@ -354,6 +465,72 @@ mod tests {
                 if case >= 3 {
                     assert_eq!(status, "budget");
                 }
+            }
+            cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder()))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn forwarded_invariants_require_all_paths_and_sufficient_fuel() {
+        for case in ["stable", "changed", "other", "entry", "disabled", "fuel"] {
+            let mut sig = Signature::new(CallConv::SystemV);
+            sig.params.push(AbiParam::new(I64));
+            let mut f = Function::with_name_signature(UserFuncName::user(0, 0), sig);
+            let [entry, header, fork, join, exit] = std::array::from_fn(|_| {
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                b
+            });
+            let n = f.dfg.append_block_param(entry, I64);
+            let index = f.dfg.append_block_param(header, I64);
+            let carried = f.dfg.append_block_param(header, I64);
+            let copy = f.dfg.append_block_param(join, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let zero = pos.ins().iconst(I64, 0);
+            let one = pos.ins().iconst(I64, 1);
+            let seed = pos.ins().imul(n, n);
+            let alt = if case == "entry" { one } else { seed };
+            pos.ins().brif(
+                n,
+                header,
+                &[zero.into(), seed.into()],
+                header,
+                &[zero.into(), alt.into()],
+            );
+            pos.goto_bottom(header);
+            pos.ins().brif(index, exit, &[], fork, &[]);
+            pos.goto_bottom(fork);
+            let value = match case {
+                "changed" => pos.ins().iadd(carried, one),
+                "other" => index,
+                _ => carried,
+            };
+            pos.ins()
+                .brif(n, join, &[carried.into()], join, &[value.into()]);
+            pos.goto_bottom(join);
+            let step = pos.ins().iadd(index, one);
+            pos.ins().jump(header, &[step.into(), copy.into()]);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[]);
+            let flow = Flow::new(&f);
+            let mut fuel = if case == "fuel" {
+                f.dfg.num_insts() + 5
+            } else {
+                512
+            };
+            let mut counts = Counts::default();
+            run(
+                false,
+                case != "disabled",
+                &mut f,
+                &flow,
+                &mut fuel,
+                &mut counts,
+            );
+            assert_eq!(counts.merged, usize::from(case == "stable"), "{case}");
+            if case == "stable" {
+                assert_eq!(f.dfg.resolve_aliases(carried), seed);
             }
             cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder()))
                 .unwrap();

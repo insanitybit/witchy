@@ -36,6 +36,7 @@ impl Report {
 pub(super) struct Pipeline {
     effects: Option<super::effects::Queries>,
     placement: bool,
+    carried: bool,
     induction: Option<usize>,
     checked_values: bool,
     intervals: bool,
@@ -135,6 +136,7 @@ impl Pipeline {
             "broad" => true,
             _ => return Err(error("expected WITCHY_NATIVE_REUSE=auto or broad")),
         };
+        let mut carried = literals;
         let mut induction = literals;
         let mut placement = literals;
         let mut checked_values = literals;
@@ -194,6 +196,7 @@ impl Pipeline {
                 "intervals" => intervals = false,
                 "interval-policy" => unrestricted = true,
                 "placement" => placement = false,
+                "carried" => carried = false,
                 "induction" => induction = false,
                 "arithmetic" => arithmetic = false,
                 "reductions" => reductions = false,
@@ -204,6 +207,7 @@ impl Pipeline {
                     shortcuts = false;
                     nested = false;
                     induction = false;
+                    carried = false;
                     checked_values = false;
                     intervals = false;
                     effects = false;
@@ -269,6 +273,7 @@ impl Pipeline {
             unrestricted,
             broad_reuse,
             placement,
+            carried,
             induction: induction.then_some(cap(1 << 18)),
             unswitch,
             peel,
@@ -333,10 +338,14 @@ impl Pipeline {
             (Some(_), Some(_)) if !eligible => "cost",
             (None, _) => "disabled",
             (_, None) => "no-flow",
-            (Some(budget), Some(flow)) => super::induction::run(self.placement, f, flow, budget, &mut stats),
+            (Some(budget), Some(flow)) => super::induction::run(self.placement, self.carried, f, flow, budget, &mut stats),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let decisions = if !stats.oriented.is_empty() { format!("proposed={}", stats.oriented.len()) } else { String::new() };
+            let mut decisions = if !stats.oriented.is_empty() { format!("proposed={}", stats.oriented.len()) } else { String::new() };
+            if stats.forwarded != 0 {
+                if !decisions.is_empty() { decisions.push(','); }
+                decisions.push_str(&format!("invariants={}", stats.forwarded));
+            }
             report.row(index, "post-inline", &decisions, format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
         }
