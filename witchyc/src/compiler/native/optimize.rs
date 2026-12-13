@@ -93,6 +93,7 @@ pub(super) struct Pipeline {
     relations: bool,
     edges: bool,
     shortcuts: bool,
+    relays: bool,
     literals: bool,
     guards: bool,
     scalar: bool,
@@ -187,6 +188,7 @@ impl Pipeline {
         let mut columns = literals;
         let mut selects = literals;
         let mut shortcuts = literals;
+        let mut relays = literals;
         let mut captures = literals;
         let mut fragments = literals;
         let broad_fragments = match setting("WITCHY_NATIVE_PROMOTION")?.as_str() {
@@ -210,6 +212,7 @@ impl Pipeline {
                 "columns" => columns = false,
                 "selects" => selects = false,
                 "shortcuts" => shortcuts = false,
+                "relays" => relays = false,
                 "fragments" => fragments = false,
                 "captures" => captures = false,
                 "pairs" => pairs = false,
@@ -247,6 +250,7 @@ impl Pipeline {
                     columns = false;
                     selects = false;
                     shortcuts = false;
+                    relays = false;
                     nested = false;
                     induction = false;
                     carried = false;
@@ -369,7 +373,7 @@ impl Pipeline {
             local_budget: cap(65536),
             result_budget: if calls && results { cap(8192) } else { 0 },
             expression_budget: if calls && computed { cap(16384) } else { 0 },
-            calls, aggregates, nested, pairs, captures, specialize, relations, edges, shortcuts,
+            calls, aggregates, nested, pairs, captures, specialize, relations, edges, shortcuts, relays,
             literals,
             guards,
             scalar,
@@ -917,7 +921,7 @@ impl Pipeline {
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
-        let (visits, changed) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, decisions.as_mut());
+        let (visits, changed) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, self.relays, decisions.as_mut());
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if changed > 0 { "applied" } else if !self.edges { "disabled" } else if cost < 5 { "tiny" } else if visits == 0 { "budget" } else { "no-dispatch" };
             report.row(index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("edges\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",

@@ -26,6 +26,7 @@ fn thread(
     b: ir::Block,
     cfg: &ControlFlowGraph,
     dom: &DominatorTree,
+    extended: bool,
 ) -> Option<()> {
     let d = &f.dfg;
     let params = d.block_params(b);
@@ -56,8 +57,9 @@ fn thread(
     // literal ahead of the comparison. Neither may escape this block.
     let mut first = f.layout.first_inst(b)?;
     let mut prefix = [None; 2];
-    for slot in &mut prefix {
-        if !matches!(d.insts[first].opcode(), Op::Iconst | Op::StackAddr) {
+    for slot in prefix.iter_mut().take(if extended { 2 } else { 1 }) {
+        let op = d.insts[first].opcode();
+        if op != Op::Iconst && !(extended && op == Op::StackAddr) {
             break;
         }
         *slot = Some(d.first_result(first));
@@ -97,7 +99,7 @@ fn thread(
     // several returns. Only bypass jumps preserving every lane in order.
     let mut join = b;
     let mut relays = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..if extended { 8 } else { 0 } {
         let mut preds = cfg.pred_iter(join);
         let pred = preds.next()?;
         if preds.next().is_some() {
@@ -467,6 +469,7 @@ pub(super) fn run(
     f: &mut ir::Function,
     budget: &mut usize,
     shortcuts: bool,
+    extended: bool,
     mut trace: Option<&mut String>,
 ) -> (usize, usize) {
     let size = f.dfg.num_insts();
@@ -481,6 +484,7 @@ pub(super) fn run(
         }
         *budget -= size;
         spent += size;
+        let max_len = if extended { 4 } else { 3 };
         let mut sites = Vec::new();
         for b in f.layout.blocks() {
             if f.dfg.block_params(b).is_empty() {
@@ -489,7 +493,7 @@ pub(super) fn run(
             let Some(i) = f.layout.last_inst(b) else {
                 continue;
             };
-            if f.dfg.insts[i].opcode() == Op::Brif && f.layout.block_insts(b).take(5).count() <= 4 {
+            if f.dfg.insts[i].opcode() == Op::Brif && f.layout.block_insts(b).take(max_len + 1).count() <= max_len {
                 sites.push(b);
             }
         }
@@ -505,7 +509,7 @@ pub(super) fn run(
             }
             *budget -= size;
             spent += size;
-            if thread(f, b, &cfg, &dom).is_some() {
+            if thread(f, b, &cfg, &dom, extended).is_some() {
                 applied = true;
                 changed += 1;
                 break;
@@ -559,6 +563,7 @@ fn thread_only_proven_inputs_and_local_uses() {
         "identical",
         "live-test",
         "forward",
+        "legacy-forward",
         "permuted",
         "live-relay",
         "relay-store",
@@ -573,7 +578,7 @@ fn thread_only_proven_inputs_and_local_uses() {
         let tag = f.dfg.append_block_param(join, I64);
         let payload = f.dfg.append_block_param(join, I64);
         let depth = match case {
-            "forward" | "permuted" | "live-relay" | "relay-store" => 2,
+            "forward" | "legacy-forward" | "permuted" | "live-relay" | "relay-store" => 2,
             "deep" => 9,
             _ => 0,
         };
@@ -645,7 +650,7 @@ fn thread_only_proven_inputs_and_local_uses() {
         pos.ins().return_(&[]);
         let mut budget = if case == "budget" { 0 } else { 4096 };
         let before = f.display().to_string();
-        let (_, changed) = run(&mut f, &mut budget, true, None);
+        let (_, changed) = run(&mut f, &mut budget, true, !matches!(case, "legacy-forward" | "eq"), None);
         if matches!(case, "eq" | "ne" | "direct" | "forward") {
             assert_eq!(changed, 1, "{case}");
             let redirected = if matches!(case, "eq" | "forward") { b } else { a };
@@ -713,7 +718,7 @@ fn short_circuit_requires_a_pure_join_and_common_payload() {
         }
         let before = f.display().to_string();
         let mut budget = if case == "budget" { 1 } else { 4096 };
-        let (_, changed) = run(&mut f, &mut budget, case != "disabled", None);
+        let (_, changed) = run(&mut f, &mut budget, case != "disabled", true, None);
         if matches!(case, "and" | "or") {
             assert_eq!(changed, 1);
             let Data::Brif { blocks, .. } = f.dfg.insts[branch] else {
@@ -816,7 +821,7 @@ fn carried_exit_requires_a_stable_flag_and_exact_latch_arguments() {
         let ret = c.ins().return_(&[value]);
         let before = f.display().to_string();
         let mut budget = 4096;
-        let (_, changed) = run(&mut f, &mut budget, true, None);
+        let (_, changed) = run(&mut f, &mut budget, true, true, None);
         if matches!(case, "positive" | "inverted") {
             assert_eq!(changed, 1);
             let Data::Jump { destination, .. } = f.dfg.insts[end] else {
