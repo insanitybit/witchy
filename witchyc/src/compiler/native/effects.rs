@@ -1,6 +1,6 @@
 //! Demand-driven queries on the immutable, verified specialization graph.
-//! A completed scalar call can supply a later identical call in the same
-//! block. Its first execution remains observable, including any trap.
+//! A completed scalar call can supply a later identical call across
+//! transparent control flow. Its first execution remains observable, including any trap.
 //! No summary here authorizes speculation, motion or arbitrary deletion.
 use super::Function;
 use crate::compiler::{
@@ -390,10 +390,19 @@ impl Queries {
         }
         self.remaining -= n;
         let mut changes = Vec::new();
+        let cfg = (interleaved && f.layout.blocks().nth(1).is_some())
+            .then(|| cranelift_codegen::flowgraph::ControlFlowGraph::with_function(f));
+        let mut exits = BTreeMap::new();
         for block in f.layout.blocks() {
             // Keep only live calls. Check intervening effects lazily on
             // an operand match, never as a consequence of holding a grant.
-            let mut recent = [None; 4];
+            // All paths must carry the same calls in the same order.
+            // A missing predecessor (including a backedge) closes the window.
+            let mut recent = cfg.as_ref().and_then(|cfg| {
+                let mut preds = cfg.pred_iter(block);
+                let first = exits.get(&preds.next()?.block)?;
+                preds.all(|pred| exits.get(&pred.block) == Some(first)).then_some(*first)
+            }).unwrap_or([None; 4]);
             for inst in f.layout.block_insts(block) {
                 stats.visits += 1;
                 let d = &f.dfg;
@@ -483,6 +492,9 @@ impl Queries {
                     recent.rotate_right(1);
                     recent[0] = Some((i, inst));
                 }
+            }
+            if cfg.is_some() && recent[0].is_some() {
+                exits.insert(block, recent);
             }
         }
         stats.reused = changes.len();

@@ -1367,6 +1367,19 @@ fn read(sample: &Sample) -> U64:
 fn stable(sample: &Sample) -> U64:
     return read(sample) + read(sample)
 
+fn across(sample: &Sample, flag: Bool) -> U64:
+    let a = read(sample)
+    let mut bonus: U64 = 2
+    if flag:
+        bonus = 5
+    return a + bonus + read(sample)
+
+fn conditional(sample: &mut Sample, flag: Bool) -> U64:
+    let a = read(sample)
+    if flag:
+        sample.value += 1
+    return a + read(sample)
+
 fn change(sample: &mut Sample) -> U64:
     let a = read(sample)
     sample.value += 1
@@ -1400,12 +1413,16 @@ fn main(console: Console<Write>):
     let mut s = Sample(6)
     console.print_int(stable(&s))
     console.print_int(change(&mut s))
+    console.print_int(across(&s, true))
+    console.print_int(across(&s, false))
+    console.print_int(conditional(&mut s, false))
+    console.print_int(conditional(&mut s, true))
     console.print_int(repeat(&console, 5))
     console.print_int(repeat(&console, 20))
     let a = emit(&console, 4)
     console.print_int(a + emit(&console, 4))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n12\n13\n20\n40\n4\n4\n8\n")
+    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n12\n13\n19\n16\n14\n15\n20\n40\n4\n4\n8\n")
     enabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off")
     disabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="effects")
@@ -1414,6 +1431,10 @@ fn main(console: Console<Write>):
     assert enabled.count("call ") == 2 and adjacent.count("call ") == 3
     assert disabled.count("call ") == 4
 
+    assert body(repeated, "across", WITCHY_NATIVE_INLINING="off").count("call ") == 1
+    assert body(repeated, "across", WITCHY_NATIVE_INLINING="off",
+                WITCHY_NATIVE_OPT_DISABLE="interleaved").count("call ") == 2
+    assert body(repeated, "conditional", WITCHY_NATIVE_INLINING="off").count("call ") == 2
     assert body(repeated, "stable", WITCHY_NATIVE_INLINING="off").count("call ") == 1
     assert body(repeated, "change", WITCHY_NATIVE_INLINING="off").count("call ") == 2
     assert body(repeated, "twice", WITCHY_NATIVE_INLINING="off").count("call ") == 1
