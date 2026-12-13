@@ -5189,6 +5189,31 @@ fn main(console: Console<Write>):
         repeated.with_suffix(".expected").write_bytes(expected)
         assert body(repeated, "audit", **isolated).count("call fn") == 2
 
+    # Only the dead return reads unused. Even after both the return
+    # and read summaries improve, the divisor remains observable.
+    checked = calls.replace("    reserve: U64", "    reserve: U64\n    unused: U64")
+    checked = checked.replace("return account.reserve", "return account.unused")
+    checked = checked.replace("account.reserve += 1", "account.reserve -= 1")
+    checked = checked.replace("Account(4, 20)", "Account(4, 3, 12)")
+    helper = "fn guarded(row: &Account) -> U64:\n    let _ = 100 / row.reserve\n    return row.points\n\n"
+    indirect = checked.replace("fn pick(", helper + "fn pick(").replace("return account.points", "return guarded(account)")
+    direct = checked.replace("return account.points", "let _ = 100 / account.reserve\n    return account.points")
+    for program in (direct, indirect):
+        repeated.with_suffix(".expected").write_bytes(b"8\n8\n")
+        repeated.write_text(program)
+        assert body(repeated, "audit", **isolated).count("call fn") == 2
+        repeated.write_text(program.replace("account.reserve -=", "account.unused -="))
+        assert body(repeated, "audit", **isolated).count("call fn") == 1
+        repeated.write_text(program.replace("Account(4, 3, 12)", "Account(4, 1, 12)"))
+        outcomes = []
+        for mode in ("off", "on"):
+            run(compiler, "build", repeated, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_OPT=mode, **isolated)
+            result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+            assert result.returncode and not result.stdout, result
+            outcomes.append((result.returncode, result.stderr))
+        assert outcomes[0] == outcomes[1], outcomes
+
     source = Path(tmp) / "fields.wy"
     source.write_text("""import console
 
