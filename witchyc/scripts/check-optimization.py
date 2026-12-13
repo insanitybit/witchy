@@ -2499,6 +2499,61 @@ fn main(console: Console<Write>):
     assert body(counted, "range_sum", WITCHY_NATIVE_OPT_DISABLE="canonical", **isolated).count("brif") == 1
 
 
+def check_returns():
+    source = Path(tmp) / "returns.wy"
+    source.write_text("""import console
+
+fn observe(console: &Console<Write>, x: U64, base: U64) -> U64:
+    console.print_int(x)
+    if x == 0:
+        return base + 1
+    return 10
+
+fn relay(console: &Console<Write>, x: U64) -> U64:
+    let mode = observe(console, x, 9)
+    return mode * 2
+
+fn stable(x: U64, flag: Bool) -> U64:
+    if flag:
+        return x + 3
+    return 1 / x
+
+fn changing(x: U64) -> Bool:
+    if x == 0:
+        return true
+    return false
+
+fn variable(x: U64, flag: Bool) -> U64:
+    if flag:
+        return x + 7
+    return x + 8
+
+fn recursive(n: U64) -> U64:
+    if n == 0:
+        return 3
+    return recursive(n - 1) + 1
+
+fn dynamic(x: U64, delta: U64) -> U64:
+    return x + delta
+
+fn main(console: Console<Write>):
+    for i in 0..9:
+        console.print_int(stable(i, relay(&console, i) == 20))
+        console.print_int(variable(i, changing(i)))
+        console.print_int(dynamic(i, recursive(i)))
+""")
+    expected = [v for i in range(9) for v in (i, i + 3, i + (7 if i == 0 else 8), 2 * i + 3)]
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    for switch in ("", "returns", "computed", "compositional"):
+        code = body(source, "stable", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
+        assert ("brif" in code) == bool(switch), code
+        assert ("(i64) -> i64" in code) == (not switch), code
+    for name in ("variable", "dynamic"):
+        assert "(i64, i64) -> i64" in body(source, name, **isolated)
+    for budget in ("0", "3", "12"):
+        body(source, "stable", **isolated, WITCHY_NATIVE_OPT_BUDGET=budget)
+
+
 def check_computed():
     computed = Path(tmp) / "computed.wy"
     computed.write_text("""import console
@@ -3357,7 +3412,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

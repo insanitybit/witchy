@@ -149,6 +149,8 @@ struct Demand {
     body_fuel: usize,
     extra_nodes: usize,
     operations: BTreeMap<usize, Calculation>,
+    returns: bool,
+    scalar_results: BTreeMap<usize, usize>,
     forwards: Vec<Vec<usize>>,
     changed: Vec<usize>,
     marker: bool,
@@ -169,6 +171,7 @@ pub(super) fn inputs(
     calls: bool,
     local_budget: usize,
     expression_fuel: usize,
+    returns: bool,
     result_fuel: usize,
     track_short: bool,
     mut trace: Option<&mut Vec<(usize, u128)>>,
@@ -234,6 +237,8 @@ pub(super) fn inputs(
         body_fuel: 0,
         extra_nodes: 0,
         operations: BTreeMap::new(),
+        returns,
+        scalar_results: BTreeMap::new(),
         forwards: vec![vec![]; n],
         changed: vec![],
         tasks: BTreeSet::new(),
@@ -398,6 +403,22 @@ impl Demand {
         }
     }
 
+    // A single meet per specialization covers every normal return.
+    // Allocate on either the first use or the first definition. Never
+    // expand a callee into its caller, even in a recursive component.
+    fn scalar_result(&mut self, target: usize) -> Option<usize> {
+        if let Some(&id) = self.scalar_results.get(&target) {
+            return Some(id);
+        }
+        self.expression_fuel = self.expression_fuel.checked_sub(1)?;
+        let id = self.constants.len();
+        self.constants.push(Consensus::Unseen);
+        self.forwards.push(Vec::new());
+        self.extra_nodes += 1;
+        self.scalar_results.insert(target, id);
+        Some(id)
+    }
+
     // Only immutable, unaddressed scalar sources enter the graph. Keep
     // the original call-site evaluation even for a computed constant.
     fn expression(&mut self, e: &Expr, depth: usize) -> Option<usize> {
@@ -423,6 +444,9 @@ impl Demand {
                 self.extra_nodes += 1;
                 self.connect(id, e);
                 return Some(id);
+            }
+            Value::Call(c) if self.returns => {
+                return self.scalar_result(c.instance? as usize);
             }
             Value::Not(x) => (Operator::Not, x.as_ref(), None),
             Value::Binary(_, op, x, y) => (Operator::Binary(*op), x.as_ref(), Some(y.as_ref())),
@@ -608,6 +632,20 @@ impl Demand {
 }
 impl Visit for Demand {
     fn statement(&mut self, stmt: &Stmt) {
+        // The ordinary visitor still visits every call and argument.
+        // A constant result says nothing about effects or termination.
+        if self.returns
+            && let Stmt::Return(e, ..) = stmt
+            && matches!(e.ty, Ty::Bool | Ty::Unsigned(_))
+            && let Some(dest) = self.scalar_result(self.caller)
+        {
+            if let Some(src) = self.expression(e, 8) {
+                self.forwards[src].push(dest);
+            } else {
+                // Even a late failure must invalidate earlier returns.
+                self.incoming(dest, Consensus::Dynamic);
+            }
+        }
         // The visitor enters the outer call before traversing its operands.
         if self.result_fuel != 0
             && self.caller != self.main
