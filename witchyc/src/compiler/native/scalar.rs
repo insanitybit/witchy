@@ -122,6 +122,37 @@ fn key(f: &Function, i: Inst, checked: bool, conversions: bool) -> Option<Key> {
     }
 }
 
+// Before inlining, compare the already evaluated arguments of two
+// calls. Reuse only the scalar key whitelist. This never moves or
+// removes the argument instructions, including their checked traps.
+pub(super) fn same_argument(f: &Function, a: Value, b: Value, fuel: &mut usize) -> bool {
+    fn equal(f: &Function, a: Value, b: Value, depth: usize, fuel: &mut usize) -> bool {
+        if a == b { return true; }
+        if depth == 0 || *fuel == 0 { return false; }
+        *fuel -= 1;
+        let d = &f.dfg;
+        if d.value_type(a) != d.value_type(b) { return false; }
+        let (ir::ValueDef::Result(x, 0), ir::ValueDef::Result(y, 0)) =
+            (d.value_def(a), d.value_def(b)) else { return false };
+        let (Some(left), Some(right)) = (key(f, x, true, true), key(f, y, true, true))
+            else { return false };
+        if left == right { return true; }
+        let mut same = |x, y| equal(f, x, y, depth - 1, fuel);
+        match (left, right) {
+            (Key::Convert(op, _, x), Key::Convert(other, _, y)) => op == other && same(x, y),
+            (Key::Compare(cc, x, y), Key::Compare(other, u, v)) =>
+                cc == other && same(x, u) && same(y, v),
+            (Key::Binary(op, x, y), Key::Binary(other, u, v)) if op == other => {
+                (same(x, u) && same(y, v))
+                    || (!matches!(op, Op::Isub | Op::UsubOverflow | Op::SsubOverflow)
+                        && same(x, v) && same(y, u))
+            }
+            _ => false,
+        }
+    }
+    equal(f, a, b, 3, fuel)
+}
+
 // Track executable destinations until the pending jumps commit. A block
 // is dead only after ruling out every incoming edge. Unseen back edges
 // and unfamiliar terminators stay live. Never use this for dominance.
@@ -1219,6 +1250,28 @@ mod tests {
         condcodes::IntCC,
         types::{I8, I64},
     };
+
+    #[test]
+    fn call_argument_equivalence_is_bounded_and_preserves_operand_order() {
+        let mut f = Function::new();
+        let b = f.dfg.make_block();
+        f.layout.append_block(b);
+        let x = f.dfg.append_block_param(b, I64);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(b);
+        let a = pos.ins().iconst(I64, 9);
+        let b = pos.ins().iconst(I64, 9);
+        let byte = pos.ins().iconst(I8, 9);
+        let (sum, flag) = pos.ins().uadd_overflow(x, a);
+        let (swapped, other_flag) = pos.ins().uadd_overflow(b, x);
+        let left = pos.ins().isub(x, a);
+        let right = pos.ins().isub(b, x);
+        assert!(same_argument(&f, sum, swapped, &mut 8));
+        assert!(!same_argument(&f, sum, swapped, &mut 1));
+        assert!(!same_argument(&f, flag, other_flag, &mut 8));
+        assert!(!same_argument(&f, left, right, &mut 8));
+        assert!(!same_argument(&f, a, byte, &mut 8));
+        assert!(same_argument(&f, x, x, &mut 0));
+    }
 
     #[test]
     fn checked_constant_widths_match_machine_arithmetic() {

@@ -975,7 +975,7 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut counts = super::effects::Counts::default();
         let status = match &mut self.effects {
-            Some(q) => q.run(plan, functions, f, roots, &self.regions, &mut counts, start.is_some(), self.interleaved),
+            Some(q) => q.run(plan, functions, f, roots, &self.regions, &mut counts, start.is_some(), self.interleaved, self.joined),
             None => "disabled",
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {

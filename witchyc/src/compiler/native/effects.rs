@@ -537,6 +537,7 @@ impl Queries {
         stats: &mut Counts,
         report: bool,
         interleaved: bool,
+        joined: bool,
     ) -> &'static str {
         let n = f.dfg.num_insts();
         if f.dfg.ext_funcs.len() < 2 {
@@ -566,7 +567,8 @@ impl Queries {
             return "distinct";
         }
         self.remaining -= n;
-        let mut changes = Vec::new();
+        let mut changes: Vec<(ir::Inst, ir::Inst)> = Vec::new();
+        let mut argument_limit = if joined { 256 } else { 0 };
         let cfg = (interleaved && f.layout.blocks().nth(1).is_some())
             .then(|| cranelift_codegen::flowgraph::ControlFlowGraph::with_function(f));
         let mut exits = BTreeMap::<ir::Block, History>::new();
@@ -667,18 +669,36 @@ impl Queries {
                     continue;
                 }
                 let width = if interleaved { recent.len() } else { 1 };
+                let available = self.remaining.min(argument_limit);
+                let mut argument_fuel = available;
                 let matched = recent[..width]
                     .iter()
                     .enumerate()
                     .find_map(|(pos, &entry)| {
                         let (target, first) = entry?;
-                        (target == i
-                            && d.inst_args(first)
-                                .iter()
-                                .map(|&v| d.resolve_aliases(v))
-                                .eq(args.iter().map(|&v| d.resolve_aliases(v))))
-                        .then_some((pos, first))
+                        if target != i { return None; }
+                        // A pending inner substitution also establishes
+                        // equality for its consumer. Use only completed
+                        // decisions and leave the DFG intact until commit.
+                        let resolve = |v| {
+                            let v = d.resolve_aliases(v);
+                            if joined && let ir::ValueDef::Result(producer, 0) = d.value_def(v)
+                                && let Some(&(_, kept)) = changes.iter().rev().take(4)
+                                    .find(|&&(removed, _)| removed == producer)
+                            {
+                                return d.inst_results(kept)[0];
+                            }
+                            v
+                        };
+                        let earlier = d.inst_args(first);
+                        (earlier.len() == args.len() && earlier.iter().zip(args).all(|(&x, &y)| {
+                            super::scalar::same_argument(f, resolve(x), resolve(y), &mut argument_fuel)
+                        })).then_some((pos, first))
                     });
+                let work = available - argument_fuel;
+                argument_limit -= work;
+                self.remaining -= work;
+                stats.visits += work;
                 let Some((pos, first)) = matched else {
                     recent.rotate_right(1);
                     recent[0] = Some((i, inst));

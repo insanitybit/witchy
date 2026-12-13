@@ -4609,6 +4609,38 @@ fn main(console: Console<Write>):
 
 
 def check_repeated():
+    # The outer calls agree only after matching checked arithmetic
+    # and separately emitted literals at the inner call sites.
+    nested = Path(tmp) / "nested.wy"
+    nested.write_text("""import console
+
+fn combine(x: U64, y: U64) -> U64:
+    return x * 3 + y
+
+fn adjust(x: U64) -> U64:
+    return x + 1
+
+fn repeated(x: U64, y: U64) -> U64:
+    let a = adjust(combine(x + y, 7))
+    let b = adjust(combine(y + x, 7))
+    return a + b
+
+fn changed(x: U64, y: U64) -> U64:
+    return combine(x + y, 7) + combine(y + x, 8)
+
+fn main(console: Console<Write>):
+    for i in 0..16:
+        console.print_int(repeated(i, 3))
+        console.print_int(changed(i, 3))
+""")
+    expected = [v for i in range(16) for v in (6 * i + 34, 6 * i + 33)]
+    nested.with_suffix(".expected").write_bytes("".join(f"{x}\n" for x in expected).encode())
+    for disabled in ("", "joined", "effects"):
+        code = body(nested, "repeated", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert code.count("call ") == (4 if disabled else 2), code
+        assert "trapnz" in code, code
+    assert body(nested, "changed", **isolated).count("call ") == 2
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 
