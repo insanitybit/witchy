@@ -465,7 +465,7 @@ fn checked_constant(op: Op, bits: u32, x: u64, y: u64) -> (i64, bool) {
 
 // Return an existing operand only when the low result is identical
 // and any overflow flag is false. Operand evaluation stays in place.
-fn identity(f: &Function, k: Key, known: &[Option<i64>]) -> Option<Value> {
+fn identity(f: &Function, k: Key, known: &[Option<i64>], mut fuel: Option<&mut usize>) -> Option<Value> {
     if let Key::Convert(Op::Ireduce, ty, wide) = k {
         let ir::ValueDef::Result(i, 0) = f.dfg.value_def(wide) else { return None };
         if let Data::Unary { opcode: Op::Uextend | Op::Sextend, arg } = f.dfg.insts[i]
@@ -491,6 +491,18 @@ fn identity(f: &Function, k: Key, known: &[Option<i64>]) -> Option<Value> {
                 if n == 0 => return Some(constant),
             Op::Band | Op::Bor if n as u64 == u64::MAX >> (64 - f.dfg.value_type(a).bits()) =>
                 return Some(if op == Op::Band { other } else { constant }),
+            // Keep low-bit boolean tests available for instruction selection.
+            Op::Band if n == 1 && f.dfg.value_type(other).bits() == 8 => return None,
+            Op::Band | Op::Bor => {
+                // AND may only clear known zeros. OR may only set known ones.
+                let bits = bounds(f, other, 5, fuel.as_deref_mut()?, None)?;
+                let mask = n as u64 & (u64::MAX >> (64 - f.dfg.value_type(other).bits()));
+                if (op == Op::Band && bits.possible & !mask == 0)
+                    || (op == Op::Bor && mask & !bits.ones == 0)
+                {
+                    return Some(other);
+                }
+            }
             _ => {}
         }
     }
@@ -1073,7 +1085,9 @@ pub(super) fn run(
                 continue;
             }
             let Some(mut k) = key(f, i, checked, counts.joined) else { continue };
-            if counts.joined && let Some(source) = identity(f, k, &known) {
+            if counts.joined
+                && let Some(source) = identity(f, k, &known, counts.bitfacts.then_some(&mut fuel))
+            {
                 remove_inputs(f, i, &mut uses);
                 let low = f.dfg.first_result(i);
                 let flag = f.dfg.inst_results(i).get(1).copied();
@@ -1892,6 +1906,33 @@ mod tests {
             assert_eq!(f.layout.inst_block(multiply).is_none(), joined);
             assert_eq!(f.layout.inst_block(add).is_none(), joined || factor == 2);
             assert!(f.layout.inst_block(last).is_some());
+        }
+    }
+
+    #[test]
+    fn mask_identities_require_complete_bit_evidence() {
+        let mut f = Function::new();
+        let entry = f.dfg.make_block();
+        f.layout.append_block(entry);
+        let x = f.dfg.append_block_param(entry, I8);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let one = pos.ins().iconst(I8, 1);
+        let two = pos.ins().iconst(I8, 2);
+        let low = pos.ins().band(x, two);
+        let odd = pos.ins().bor(x, one);
+        let known = [None, Some(1), Some(2), None, None];
+        for (op, value, constant, different) in [
+            (Op::Band, low, two, one),
+            (Op::Bor, odd, one, two),
+        ] {
+            for key in [Key::Binary(op, value, constant), Key::Binary(op, constant, value)] {
+                assert_eq!(identity(&f, key, &known, Some(&mut 8)), Some(value));
+                assert_eq!(identity(&f, key, &known, Some(&mut 0)), None);
+                assert_eq!(identity(&f, key, &known, None), None);
+            }
+            for key in [Key::Binary(op, value, different), Key::Binary(op, x, constant)] {
+                assert_eq!(identity(&f, key, &known, Some(&mut 8)), None);
+            }
         }
     }
 
