@@ -3010,6 +3010,47 @@ fn main(console: Console<Write>):
         if applied:
             assert code != body(local, "score", WITCHY_NATIVE_OPT_DISABLE="unswitch", **isolated)
 
+    # Every backedge must agree on the next flag, including continues.
+    latch = """import console
+
+fn score(n: U64, initial: Bool) -> U64:
+    let mut flag = initial
+    let mut sum: U64 = 0
+    for i in 0..n:
+        if flag:
+            sum += 10
+            flag = false
+            continue
+        else:
+            if i == 3:
+                break
+            sum += i
+    return sum
+
+fn main(console: Console<Write>):
+    console.print_int(score(0, true))
+    console.print_int(score(1, true))
+    console.print_int(score(5, true))
+    console.print_int(score(5, false))
+"""
+    conditional = latch.replace("flag = false", "if i == 1:\n                flag = false")
+    bypass = latch.replace("if flag:", "if i == 0:\n            continue\n        if flag:")
+    for name, text, expected, peeled in (
+        ("stable", latch, b"0\n10\n13\n3\n", True),
+        ("conditional", conditional, b"0\n10\n22\n3\n", False),
+        ("bypass", bypass, b"0\n0\n12\n3\n", False),
+    ):
+        local.write_text(text)
+        local.with_suffix(".expected").write_bytes(expected)
+        log = Path(tmp) / f"latch-{name}.tsv"
+        code = body(local, "score", WITCHY_NATIVE_OPT_REPORT=str(log), **isolated)
+        with log.open() as stream:
+            decision = next(r for r in csv.DictReader(stream, delimiter="\t")
+                            if r["instance_key"].startswith("score@") and r["pass"] == "unswitch")
+        assert decision["removed"] == str(int(peeled)), decision
+        if peeled:
+            assert code != body(local, "score", WITCHY_NATIVE_OPT_DISABLE="peel", **isolated)
+
     # Only the successful loop test discharges this shift obligation.
     proof = Path(tmp) / "entry.wy"
     proof.write_text("""import console

@@ -15,7 +15,9 @@ struct Census<'a> {
     defined: Option<u64>,
     needs_entry: bool,
     unresolved: bool,
-    exits: bool,
+    peel_root: Option<u32>,
+    wrote_flag: bool,
+    backedges: u8,
     inputs: [u32; 32],
     count: usize,
     work: usize,
@@ -80,6 +82,12 @@ pub(in crate::compiler::native) fn summarize(
         }
     }
 }
+
+// Possible values of the tested flag on paths reaching a statement.
+// Zero denotes no fallthrough. Union at joins retains disagreement.
+const CLEAR: u8 = 1;
+const SET: u8 = 2;
+const UNKNOWN: u8 = CLEAR | SET;
 
 impl Census<'_> {
     fn charge(&mut self, amount: usize) -> Option<()> {
@@ -214,10 +222,20 @@ impl Census<'_> {
         Some(())
     }
 
-    fn block(&mut self, locals: &[Local], stmts: &[Stmt]) -> Option<()> {
+    fn block(&mut self, locals: &[Local], stmts: &[Stmt], mut flags: u8) -> Option<u8> {
         for stmt in stmts {
             self.charge(1)?;
             match stmt {
+                Stmt::StorePlace(_, p, None, e)
+                    if Some(p.root) == self.peel_root && !p.pointer && p.projections.is_empty() =>
+                {
+                    let Logical::Bool(flag) = e.kind else { return None };
+                    self.charge(1)?;
+                    self.wrote_flag = true;
+                    if flags != 0 {
+                        flags = if flag { SET } else { CLEAR };
+                    }
+                }
                 Stmt::StorePlace(_, p, _, e) if !p.pointer && p.projections.is_empty() => {
                     self.guard_or_write(locals, p.root, false)?;
                     self.expr(locals, e, false)?;
@@ -237,14 +255,17 @@ impl Census<'_> {
                     // both paths, including writes and exits on cold edges.
                     self.charge(2)?;
                     self.expr(locals, test, false)?;
-                    self.block(locals, yes)?;
-                    self.block(locals, no)?;
+                    flags = self.block(locals, yes, flags)? | self.block(locals, no, flags)?;
                 }
-                Stmt::Break | Stmt::Continue | Stmt::Trap(_) => self.exits = true,
+                Stmt::Continue => {
+                    self.backedges |= flags;
+                    flags = 0;
+                }
+                Stmt::Break | Stmt::Trap(_) => flags = 0,
                 _ => return None,
             }
         }
-        Some(())
+        Some(flags)
     }
 }
 
@@ -343,35 +364,29 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
         c.charge(c.work - before_test + 2)?;
     }
     let suffix = &stmts[at + 1..];
-    c.block(locals, prefix)?;
-    // A single assignment of a literal to the flag in the suffix
-    // establishes its value at every later header. Account for it
-    // separately so that any other write invalidates the decision.
-    let mut steady = None;
-    for stmt in suffix {
-        if let Logical::ReadPlace(p) = &guard.kind
-            && let Stmt::StorePlace(_, dst, None, value) = stmt
-            && dst.root == p.root
-            && !dst.pointer
-            && dst.projections.is_empty()
-            && let Logical::Bool(flag) = value.kind
-        {
-            if steady.replace(flag).is_some() {
-                return None;
-            }
-            c.charge(2)?;
-        } else {
-            c.block(locals, std::slice::from_ref(stmt))?;
-        }
+    // A prefix continue bypasses the choice. Writes before the
+    // choice are still forbidden, even when every latch agrees.
+    let incoming = c.block(locals, prefix, UNKNOWN)?;
+    if let Logical::ReadPlace(p) = &guard.kind {
+        c.peel_root = Some(p.root);
     }
-    let cost = c.work + 6;
-    c.block(locals, yes)?;
-    c.block(locals, no)?;
-    // Peeling requires all paths that repeat to pass the assignment.
-    // Ordinary unswitching preserves the original exits in each clone.
-    if steady.is_some() && c.exits {
-        return None;
-    }
+    let before_arms = c.work;
+    let taken = c.block(locals, yes, incoming & SET)?;
+    let skipped = c.block(locals, no, incoming & CLEAR)?;
+    let arm_cost = c.work - before_arms;
+    let fallthrough = c.block(locals, suffix, taken | skipped)?;
+    // Peel only if every repeating path establishes the same value.
+    // Break and trap paths have no successor at the loop header.
+    let steady = if c.wrote_flag {
+        Some(match c.backedges | fallthrough {
+            SET => true,
+            CLEAR => false,
+            _ => return None,
+        })
+    } else {
+        None
+    };
+    let cost = c.work - arm_cost + 6;
     Some(Version {
         needs_entry: c.needs_entry,
         guard,
