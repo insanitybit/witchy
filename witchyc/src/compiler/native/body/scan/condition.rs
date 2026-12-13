@@ -205,9 +205,45 @@ fn paths(
     Some(live)
 }
 
+// Seed the same ordering analysis with the item and a single immutable
+// byte copied from the environment. No fact represents the environment
+// itself, so a second field or another use of the receiver fails closed.
+fn captured(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<(IntCC, u32)> {
+    use crate::compiler::{logical_body::Pointee, logical_place::Projection};
+    *fuel = fuel.checked_sub(1)?;
+    let f = &plan.instances[i].function;
+    if !matches!(f.params.as_slice(), [Ty::Borrow {
+        mutable: false, pointee: Pointee::Aggregate(_),
+    }, BYTE]) || f.result != Ty::Bool || f.contract.is_some() || f.suspends
+        || !f.addressed.is_empty() || f.body.len() > 10 || f.locals.len() > 12
+        || f.locals.iter().skip(1).any(|l| l.ty != BYTE && l.ty != Ty::Bool)
+    {
+        return None;
+    }
+    let [Stmt::Set(id, read), rest @ ..] = f.body.as_slice() else { return None };
+    let Logical::ReadPlace(p) = &read.kind else { return None };
+    let [Projection::Field { ordinal }] = p.projections.as_slice() else { return None };
+    if *id < 2 || p.root != 0 || !p.pointer || p.mutable || read.ty != BYTE {
+        return None;
+    }
+    let mut slots = [None; 12];
+    slots[1] = Some(Fact::Byte(0));
+    *slots.get_mut(*id as usize)? = Some(Fact::Byte(1));
+    let mut accepted = 0;
+    path.push(i);
+    let pending = paths(rest, &mut slots, ALL, &mut accepted,
+        &mut |id| summarize(plan, id, path, fuel), &mut 48, 8);
+    path.pop();
+    if pending? != 0 {
+        return None;
+    }
+    Some((relation(accepted)?, *ordinal))
+}
+
 pub(in crate::compiler::native) fn extend(
     plan: &Plan,
     functions: &mut [super::super::super::Function],
+    captures: bool,
 ) {
     let mut remaining = 4096usize;
     let mut path = Vec::new();
@@ -215,14 +251,25 @@ pub(in crate::compiler::native) fn extend(
         if remaining == 0 {
             break;
         }
-        if func.predicate.is_some() || plan.instances[i].function.params.as_slice() != [BYTE, BYTE]
+        let f = &plan.instances[i].function;
+        let plain = f.params.as_slice() == [BYTE, BYTE];
+        if plain {
+            if func.predicate.is_some() {
+                continue;
+            }
+        } else if !captures || func.captured_predicate.is_some()
+            || !matches!(f.params.as_slice(), [Ty::Borrow { mutable: false, .. }, BYTE])
         {
             continue;
         }
         path.clear();
         let limit = remaining.min(16);
         let mut fuel = limit;
-        func.predicate = summarize(plan, i, &mut path, &mut fuel);
+        if plain {
+            func.predicate = summarize(plan, i, &mut path, &mut fuel);
+        } else {
+            func.captured_predicate = captured(plan, i, &mut path, &mut fuel);
+        }
         remaining -= limit - fuel;
     }
 }

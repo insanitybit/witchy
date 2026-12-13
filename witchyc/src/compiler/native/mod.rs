@@ -528,7 +528,7 @@ fn object(
         }
     }
     if optimizer.conditions {
-        body::scan::condition::extend(&plan, &mut functions);
+        body::scan::condition::extend(&plan, &mut functions, optimizer.rangescan);
     }
     times.lower_ns = phase.elapsed().as_nanos();
 
