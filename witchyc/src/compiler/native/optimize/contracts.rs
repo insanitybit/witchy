@@ -274,11 +274,11 @@ pub(super) const GUARDS: Contract = Contract {
 pub(super) const SELECTS: Contract = Contract {
     name: "selects",
     requires: "finished flow queries",
-    reads: "diamonds,arguments",
-    writes: "selects,successors",
+    reads: "diamonds,arguments,return signature",
+    writes: "selects,successors,returns",
     invalidates: "flow,definitions",
     charges: "instruction visits",
-    consumers: "placement,linear",
+    consumers: "placement,linear,quotient,codegen",
 };
 
 pub(super) const PLACEMENT: Contract = Contract {
@@ -298,7 +298,7 @@ pub(super) const LINEAR: Contract = Contract {
     writes: "merged blocks",
     invalidates: "flow,definitions",
     charges: "instruction visits",
-    consumers: "quotient,codegen",
+    consumers: "selects,quotient,codegen",
 };
 
 pub(super) const QUOTIENT: Contract = Contract {

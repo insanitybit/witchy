@@ -848,7 +848,7 @@ fn carried_exit_requires_a_stable_flag_and_exact_latch_arguments() {
     }
 }
 // Plan all diamonds on the original CFG. Each arm belongs to exactly
-// one branch and ends in a jump, so no two plans can remove the same
+// one branch and ends in a jump or return, so no two plans can remove the same
 // block or remove a branch site. A common join has at least two incoming
 // edges and cannot itself be a removable arm.
 pub(super) fn select_diamonds(
@@ -881,35 +881,33 @@ pub(super) fn select_diamonds(
             if !d.block_params(arm).is_empty() || Some(arm) == f.layout.entry_block() {
                 return None;
             }
-            let jump = f.layout.last_inst(arm)?;
-            let Data::Jump { destination, .. } = d.insts[jump] else {
-                return None;
+            let end = f.layout.last_inst(arm)?;
+            let join = match d.insts[end] {
+                Data::Jump { destination, .. } => Some(destination.block(&d.value_lists)),
+                Data::MultiAry { opcode: Op::Return, .. } => None,
+                _ => return None,
             };
             let start = f.layout.first_inst(arm)?;
-            if start != jump
-                && (f.layout.next_inst(start) != Some(jump)
+            if start != end
+                && (f.layout.next_inst(start) != Some(end)
                     || d.insts[start].opcode() != Op::Iconst)
             {
                 return None;
             }
-            Some(destination)
+            Some((end, join))
         };
-        let [Some(left), Some(right)] = arms.map(inspect) else {
+        let [Some((left, join)), Some((right, other))] = arms.map(inspect) else {
             continue;
         };
-        let join = left.block(&d.value_lists);
-        if join != right.block(&d.value_lists)
-            || arms.contains(&join)
-            || d.block_params(join).len() > 4
-        {
+        // Two direct returns share the function's result signature. Never
+        // combine a return with a jump or bypass cleanup on either path.
+        let arity = join.map_or_else(|| f.signature.returns.len(), |j| d.block_params(j).len());
+        if join != other || join.is_some_and(|j| arms.contains(&j)) || arity > 4 {
             continue;
         }
         let mut args = Vec::new();
         let mut selects = 0;
-        for (x, y) in left.args(&d.value_lists).zip(right.args(&d.value_lists)) {
-            let (Some(x), Some(y)) = (x.as_value(), y.as_value()) else {
-                break;
-            };
+        for (x, y) in d.inst_values(left).zip(d.inst_values(right)) {
             let [x, y] = [x, y].map(|v| d.resolve_aliases(v));
             if x != y {
                 if !matches!(
@@ -922,7 +920,7 @@ pub(super) fn select_diamonds(
             }
             args.push((x, y));
         }
-        if args.len() != d.block_params(join).len() || selects > 2 {
+        if args.len() != arity || selects > 2 {
             continue;
         }
         let graph = cfg.get_or_insert_with(|| ControlFlowGraph::with_function(f));
@@ -947,27 +945,28 @@ pub(super) fn select_diamonds(
             f.layout.remove_block_and_insts(arm);
         }
         let mut cursor = FuncCursor::new(f).at_inst(term);
-        let values: Vec<_> = args
-            .into_iter()
-            .map(|(x, y)| {
-                if x == y {
-                    x.into()
-                } else {
-                    cursor.ins().select(arg, x, y).into()
-                }
-            })
-            .collect();
-        let destination = f.dfg.block_call(join, &values);
-        f.dfg.insts[term] = Data::Jump {
-            opcode: Op::Jump,
-            destination,
-        };
+        let values = args.into_iter().map(|(x, y)| {
+            if x == y { x } else { cursor.ins().select(arg, x, y) }
+        });
+        if let Some(join) = join {
+            let args: Vec<_> = values.map(Into::into).collect();
+            let destination = f.dfg.block_call(join, &args);
+            f.dfg.insts[term] = Data::Jump {
+                opcode: Op::Jump,
+                destination,
+            };
+        } else {
+            let results: Vec<_> = values.collect();
+            cursor.ins().return_(&results);
+            f.layout.remove_inst(term);
+        }
         if let Some(log) = trace.as_deref_mut() {
             use std::fmt::Write as _;
             if !log.is_empty() {
                 log.push(',');
             }
-            let _ = write!(log, "{b}=select");
+            let kind = if join.is_some() { "select" } else { "select-return" };
+            let _ = write!(log, "{b}={kind}");
         }
     }
     (size, count)
@@ -976,7 +975,10 @@ pub(super) fn select_diamonds(
 // Collapse straight-line inline continuations after all CFG consumers finish.
 // Count even unreachable edges, but only substitute parameters on paths known
 // reachable from entry. Unreachable cycles need not satisfy SSA dominance.
-pub(super) fn linear(f: &mut ir::Function, budget: &mut usize, mut sites: Option<&mut String>) -> (usize, Option<usize>) {
+pub(super) fn linear(
+    f: &mut ir::Function, budget: &mut usize, mut sites: Option<&mut String>,
+    exposed_return: &mut bool,
+) -> (usize, Option<usize>) {
     let n = f.dfg.num_blocks();
     if n < 3 || n > 1024 || n + f.dfg.num_insts() > *budget {
         return (0, None);
@@ -1056,6 +1058,15 @@ pub(super) fn linear(f: &mut ir::Function, budget: &mut usize, mut sites: Option
                 f.layout.remove_inst(inst);
                 f.layout.append_inst(inst, block);
             }
+            // Only a return with at most one constant can become a
+            // selectable arm. Coalesce notifications across all merges.
+            if !*exposed_return && let Some(end) = f.layout.last_inst(block)
+                && f.dfg.insts[end].opcode() == Op::Return
+                && let Some(first) = f.layout.first_inst(block)
+            {
+                *exposed_return = first == end || (f.dfg.insts[first].opcode() == Op::Iconst
+                    && f.layout.next_inst(first) == Some(end));
+            }
             f.layout.remove_block(next);
             merged += 1;
         } else {
@@ -1090,7 +1101,7 @@ fn linear_charges_before_editing_and_preserves_dead_cycles() {
         let cost = size * 2 + (size - 1) * 2;
         for limit in [0, cost - 1, cost - 1, cost] {
             let mut budget = limit;
-            let (used, merged) = linear(&mut f, &mut budget, None);
+            let (used, merged) = linear(&mut f, &mut budget, None, &mut false);
             assert_eq!(used + budget, limit);
             if size <= 1024 && limit == cost {
                 assert_eq!(merged, Some(size - 1));
@@ -1118,7 +1129,7 @@ fn linear_charges_before_editing_and_preserves_dead_cycles() {
     let before = f.display().to_string();
     let mut budget = 100;
     let mut sites = String::new();
-    assert_eq!(linear(&mut f, &mut budget, Some(&mut sites)), (8, Some(0)));
+    assert_eq!(linear(&mut f, &mut budget, Some(&mut sites), &mut false), (8, Some(0)));
     assert!(sites.ends_with("=unreached"));
     assert_eq!(before, f.display().to_string());
 }
@@ -1149,7 +1160,7 @@ fn linear_counts_table_destinations_before_merging() {
     let before = f.display().to_string();
     for (limit, expected) in [(262, (6, None)), (263, (263, None)), (264, (264, Some(0)))] {
         let mut budget = limit;
-        assert_eq!(linear(&mut f, &mut budget, None), expected);
+        assert_eq!(linear(&mut f, &mut budget, None, &mut false), expected);
         assert_eq!(before, f.display().to_string());
     }
 }

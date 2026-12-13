@@ -974,7 +974,8 @@ impl Pipeline {
     pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
-        let (cost, result) = self.linear.as_mut().map_or((0, None), |budget| super::edges::linear(f, budget, decisions.as_mut()));
+        let mut exposed_return = false;
+        let (cost, result) = self.linear.as_mut().map_or((0, None), |budget| super::edges::linear(f, budget, decisions.as_mut(), &mut exposed_return));
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let merged = result.unwrap_or_default();
             let status = if self.linear.is_none() { "disabled" }
@@ -985,6 +986,9 @@ impl Pipeline {
                 else { "unchanged" };
             report.row(contracts::LINEAR, index, "post-simplify", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
+        }
+        if exposed_return && self.revisit && self.selects {
+            self.select_diamonds(f, index, "post-linear")?;
         }
         Ok(())
     }
@@ -1626,6 +1630,12 @@ impl Pipeline {
             }
         }
         // Consume the simplified graph after all queries using the old flow.
+        self.select_diamonds(f, index, "post-simplify")
+    }
+
+    fn select_diamonds(
+        &mut self, f: &mut cranelift_codegen::ir::Function, index: usize, stage: &str,
+    ) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let (visits, changed) = super::edges::select_diamonds(f, &mut self.select_budget, decisions.as_mut());
@@ -1635,7 +1645,7 @@ impl Pipeline {
                 else if !(4..=2048).contains(&f.dfg.num_insts()) { "size" }
                 else if visits == 0 { "budget" }
                 else { "no-match" };
-            report.row(contracts::SELECTS, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
+            report.row(contracts::SELECTS, index, stage, decisions.as_deref().unwrap_or_default(),
                 format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }

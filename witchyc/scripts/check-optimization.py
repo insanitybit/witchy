@@ -565,6 +565,16 @@ fn choose(x: U64, y: U64, test: Bool) -> U64:
         picked = x
     return picked
 
+fn larger(x: U64, y: U64) -> U64:
+    if x < y:
+        return y
+    return x
+
+fn quotient(x: U64) -> U64:
+    if x == 0:
+        return 17
+    return 98 / x
+
 fn bias(x: U64) -> U64:
     let mut n: U64 = 0
     if x > 12:
@@ -582,14 +592,16 @@ fn guarded(x: U64) -> U64:
 fn main(console: Console<Write>):
     for i in 0..21:
         console.print_int(choose(i, 16, i > 4))
+        console.print_int(larger(i, 11))
+        console.print_int(quotient(i))
         console.print_int(bias(i))
         console.print_int(guarded(i))
 """)
     answers = []
     for i in range(21):
-        answers.extend((i if i > 4 else 16, 21 if i > 12 else 7, 99 // i if i else 7))
+        answers.extend((i if i > 4 else 16, max(i, 11), 98 // i if i else 17, 21 if i > 12 else 7, 99 // i if i else 7))
     expected = "".join(f"{v}\n" for v in answers).encode()
-    for mode in ("auto", "selects", "compositional", "budget"):
+    for mode in ("auto", "selects", "compositional", "budget", "revisit"):
         opts = dict(WITCHY_NATIVE_ARGUMENTS="off", WITCHY_NATIVE_INLINING="off")
         if mode == "budget":
             opts["WITCHY_NATIVE_OPT_BUDGET"] = "1"
@@ -598,11 +610,18 @@ fn main(console: Console<Write>):
         result = run(compiler, "build", choices, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", **opts)
         assert run(exe, "--output").stdout == expected
-        for name in ("choose", "bias", "guarded"):
+        for name in ("choose", "bias", "larger", "quotient", "guarded"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
-            selected = name != "guarded" and mode == "auto"
-            assert ("select" in ir) == selected and ("brif" in ir) != selected, ir
+            selected = name not in ("guarded", "quotient") and (
+                mode == "auto" or (mode == "revisit" and name != "larger")
+            )
+            if name == "larger":
+                lowered = result.stderr.decode().split("; : larger as lowered\n")[1].split("}", 1)[0]
+                assert ("select " in lowered) == selected, lowered
+                assert ("umax " in ir) == selected and ("brif" in ir) != selected, ir
+            else:
+                assert ("select" in ir) == selected and ("brif" in ir) != selected, ir
 
 
 def check_divisions():
