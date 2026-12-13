@@ -3,11 +3,11 @@
 //! trap, so they and all other producers still execute at the call site.
 use crate::compiler::{
     instances::Plan,
-    logical_body::{Expr, Pointee, Stmt, Ty, Value},
+    logical_body::{Binary, Bits, Expr, Pointee, Stmt, Ty, Value},
     logical_place::Place,
 };
 use crate::compiler::{logical_body::InstanceCall, logical_visit::Visit};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn forwarded(arg: &Expr) -> Option<usize> {
     match &arg.kind {
@@ -63,6 +63,67 @@ enum Consensus {
     Dynamic,
 }
 
+// Expression nodes participate in the same monotone meet as forwarded
+// arguments. An input can lose a provisional constant when another caller
+// arrives. Recompute from both current operands on every such change.
+#[derive(Clone, Copy)]
+enum Operator {
+    Binary(Binary),
+    Bits(Bits),
+    Not,
+}
+
+#[derive(Clone, Copy)]
+struct Calculation {
+    op: Operator,
+    left: usize,
+    right: usize,
+    maximum: u64,
+}
+
+impl Calculation {
+    fn evaluate(self, facts: &[Consensus]) -> Consensus {
+        use Consensus::*;
+        let (x, y) = match (facts[self.left], facts[self.right]) {
+            (Literal(x), Literal(y)) => (x, y),
+            (Dynamic | ShortSlice, _) | (_, Dynamic | ShortSlice) => return Dynamic,
+            _ => return Unseen,
+        };
+        let result = match self.op {
+            Operator::Not => Some(x ^ 1),
+            Operator::Binary(op) => match op {
+                Binary::Add => x.checked_add(y),
+                Binary::Sub => x.checked_sub(y),
+                Binary::Mul => x.checked_mul(y),
+                Binary::Div => x.checked_div(y),
+                Binary::Rem => x.checked_rem(y),
+                Binary::Eq => Some(u64::from(x == y)),
+                Binary::Ne => Some(u64::from(x != y)),
+                Binary::Lt => Some(u64::from(x < y)),
+                Binary::Le => Some(u64::from(x <= y)),
+                Binary::Gt => Some(u64::from(x > y)),
+                Binary::Ge => Some(u64::from(x >= y)),
+                Binary::And => Some(x & y),
+                Binary::Or => Some(x | y),
+            },
+            Operator::Bits(op) => Some(
+                match op {
+                    Bits::And => x & y,
+                    Bits::Or => x | y,
+                    Bits::Xor => x ^ y,
+                    Bits::WrapAdd => x.wrapping_add(y),
+                    Bits::WrapSub => x.wrapping_sub(y),
+                    Bits::WrapMul => x.wrapping_mul(y),
+                    _ => return Dynamic,
+                } & self.maximum,
+            ),
+        };
+        result
+            .filter(|&v| v <= self.maximum)
+            .map_or(Dynamic, Literal)
+    }
+}
+
 pub(super) struct Private {
     pub inputs: Vec<Vec<Input>>,
     pub short_slices: Vec<u64>,
@@ -77,6 +138,10 @@ struct Demand {
     // Extra nodes participate only in the constant meet, never in ABI liveness.
     locals: std::ops::Range<usize>,
     constants: Vec<Consensus>,
+    expression_fuel: usize,
+    body_fuel: usize,
+    extra_nodes: usize,
+    operations: BTreeMap<usize, Calculation>,
     forwards: Vec<Vec<usize>>,
     changed: Vec<usize>,
     marker: bool,
@@ -96,6 +161,7 @@ pub(super) fn inputs(
     layout: &super::layout::Layout,
     calls: bool,
     local_budget: usize,
+    expression_fuel: usize,
     track_short: bool,
     mut trace: Option<&mut Vec<(usize, u128)>>,
 ) -> super::Result<Private> {
@@ -115,7 +181,14 @@ pub(super) fn inputs(
                 // Unsigned literals of every width have already passed the
                 // source range check and share the I64 private carrier.
                 if (matches!(*ty, Ty::Unsigned(_) | Ty::Bool)
-                    || track_short && matches!(*ty, Ty::Borrow { pointee: Pointee::Slice(_), .. }))
+                    || track_short
+                        && matches!(
+                            *ty,
+                            Ty::Borrow {
+                                pointee: Pointee::Slice(_),
+                                ..
+                            }
+                        ))
                     && !f.locals[j].mutable
                     && !f.addressed.contains(&(j as u32))
                 {
@@ -142,6 +215,10 @@ pub(super) fn inputs(
         assignment: None,
         locals: 0..0,
         constants,
+        expression_fuel,
+        body_fuel: 0,
+        extra_nodes: 0,
+        operations: BTreeMap::new(),
         forwards: vec![vec![]; n],
         changed: vec![],
         tasks: BTreeSet::new(),
@@ -166,17 +243,28 @@ pub(super) fn inputs(
         for (i, instance) in plan.instances.iter().enumerate() {
             let start_time = trace.as_ref().map(|_| std::time::Instant::now());
             d.caller = i;
+            d.body_fuel = 256;
             let f = &instance.function;
             let start = d.constants.len();
             d.locals = start..start;
             // Limit the total number of extra nodes. A local outside this
             // budget is an unknown source, as in parameter-only propagation.
-            if calls && f.locals.len() <= 4096 && start - n + f.locals.len() <= local_budget {
+            if calls
+                && f.locals.len() <= 4096
+                && start - n - d.extra_nodes + f.locals.len() <= local_budget
+            {
                 d.locals = start..start + f.locals.len();
                 for local in &f.locals {
                     let stable = !local.mutable
                         && (matches!(local.ty, Ty::Unsigned(_) | Ty::Bool)
-                            || track_short && matches!(local.ty, Ty::Borrow { pointee: Pointee::Slice(_), .. }))
+                            || track_short
+                                && matches!(
+                                    local.ty,
+                                    Ty::Borrow {
+                                        pointee: Pointee::Slice(_),
+                                        ..
+                                    }
+                                ))
                         && !f.addressed.contains(&local.id);
                     d.constants.push(if stable {
                         Consensus::Unseen
@@ -227,10 +315,18 @@ pub(super) fn inputs(
         }
     }
     let short_slices = if track_short {
-        d.offsets.windows(2).map(|w| {
-            d.constants[w[0]..w[1]].iter().take(64).enumerate()
-                .fold(0, |mask, (i, v)| mask | (u64::from(*v == Consensus::ShortSlice) << i))
-        }).collect()
+        d.offsets
+            .windows(2)
+            .map(|w| {
+                d.constants[w[0]..w[1]]
+                    .iter()
+                    .take(64)
+                    .enumerate()
+                    .fold(0, |mask, (i, v)| {
+                        mask | (u64::from(*v == Consensus::ShortSlice) << i)
+                    })
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -260,6 +356,73 @@ impl Demand {
         }
     }
 
+    // Only immutable, unaddressed scalar sources enter the graph. Keep
+    // the original call-site evaluation even for a computed constant.
+    fn expression(&mut self, e: &Expr, depth: usize) -> Option<usize> {
+        if depth == 0 || self.expression_fuel == 0 || self.body_fuel == 0 {
+            return None;
+        }
+        self.expression_fuel -= 1;
+        self.body_fuel -= 1;
+        let maximum = match e.ty {
+            Ty::Bool => 1,
+            Ty::Unsigned(scalar) => scalar.layout().maximum(),
+            _ => return None,
+        };
+        let (op, left, right) = match &e.kind {
+            Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
+                let id = self.source(p.root)?;
+                return (self.constants[id] != Consensus::Dynamic).then_some(id);
+            }
+            Value::Bool(_) | Value::U64(_) => {
+                let id = self.constants.len();
+                self.constants.push(Consensus::Unseen);
+                self.forwards.push(Vec::new());
+                self.extra_nodes += 1;
+                self.connect(id, e);
+                return Some(id);
+            }
+            Value::Not(x) => (Operator::Not, x.as_ref(), None),
+            Value::Binary(_, op, x, y) => (Operator::Binary(*op), x.as_ref(), Some(y.as_ref())),
+            Value::Bits(
+                op @ (Bits::And
+                | Bits::Or
+                | Bits::Xor
+                | Bits::WrapAdd
+                | Bits::WrapSub
+                | Bits::WrapMul),
+                args,
+            ) => {
+                let [x, y] = args.as_slice() else { return None };
+                (Operator::Bits(*op), x, Some(y))
+            }
+            _ => return None,
+        };
+        let left = self.expression(left, depth - 1)?;
+        let right = match right {
+            Some(y) => self.expression(y, depth - 1)?,
+            None => left,
+        };
+        let id = self.constants.len();
+        self.constants.push(Consensus::Unseen);
+        self.forwards.push(Vec::new());
+        self.extra_nodes += 1;
+        self.operations.insert(
+            id,
+            Calculation {
+                op,
+                left,
+                right,
+                maximum,
+            },
+        );
+        self.forwards[left].push(id);
+        if right != left {
+            self.forwards[right].push(id);
+        }
+        Some(id)
+    }
+
     fn connect(&mut self, dest: usize, arg: &Expr) {
         if self.constants[dest] == Consensus::Dynamic {
             return;
@@ -272,6 +435,13 @@ impl Demand {
                 if let Some(src) = self.source(p.root)
                     && self.constants[src] != Consensus::Dynamic
                 {
+                    self.forwards[src].push(dest);
+                } else {
+                    self.incoming(dest, Consensus::Dynamic);
+                }
+            }
+            _ if self.expression_fuel != 0 => {
+                if let Some(src) = self.expression(arg, 8) {
                     self.forwards[src].push(dest);
                 } else {
                     self.incoming(dest, Consensus::Dynamic);
@@ -307,7 +477,12 @@ impl Demand {
             }
             while let Some(id) = self.changed.pop() {
                 for j in 0..self.forwards[id].len() {
-                    self.incoming(self.forwards[id][j], self.constants[id]);
+                    let dest = self.forwards[id][j];
+                    let value = self
+                        .operations
+                        .get(&dest)
+                        .map_or(self.constants[id], |op| op.evaluate(&self.constants));
+                    self.incoming(dest, value);
                 }
             }
         }

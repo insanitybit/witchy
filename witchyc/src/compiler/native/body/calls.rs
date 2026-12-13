@@ -52,9 +52,14 @@ impl Body<'_, '_> {
         for (i, arg) in call.args.iter().enumerate() {
             use super::super::demand::Input;
             let keep = callee.inputs[i];
-            // Consensus accepts only literal operands or bare immutable
-            // scalar reads. Both are free of observable evaluation.
-            if matches!(keep, Input::Constant(_)) { continue; }
+            // A computed constant can still have checked subexpressions.
+            // Elide only literal and bare immutable scalar reads.
+            if matches!(keep, Input::Constant(_))
+                && (matches!(arg.kind, Logical::U64(_) | Logical::Bool(_))
+                    || super::super::demand::forwarded(arg).is_some())
+            {
+                continue;
+            }
             if keep == Input::Omit && super::super::demand::forwarded(arg).is_some() { continue; }
             let start = args.len();
             if self.layout.vector_pair(arg.ty)?.is_some() {

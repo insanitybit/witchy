@@ -1641,6 +1641,57 @@ fn main(console: Console<Write>):
     run(compiler, "build", counted, "-o", exe, "--target=native",
         WITCHY_NATIVE_UNROLL="3", reject=b"expected WITCHY_NATIVE_UNROLL")
 
+    computed = Path(tmp) / "computed.wy"
+    computed.write_text("""import console
+
+fn route(x: U64, fast: Bool, offset: U64) -> U64:
+    if fast:
+        return x + offset
+    return offset / x
+
+fn translate(x: U64, mode: U64, enabled: Bool) -> U64:
+    let selected = enabled && (mode & 7) == 2
+    return route(x, selected, mode * 3 + 1)
+
+fn outer(x: U64, base: U64) -> U64:
+    return translate(x, base + 1, base != 0)
+
+fn choose(x: U64, fast: Bool) -> U64:
+    if fast:
+        return x + 1
+    return x + 2
+
+fn varied(x: U64, mode: U64) -> U64:
+    return choose(x, mode == 2)
+
+fn walk(n: U64, mode: U64) -> U64:
+    if n == 0:
+        return mode
+    return walk(n - 1, (mode + 1) % 7)
+
+fn main(console: Console<Write>):
+    for i in 0..32:
+        console.print_int(outer(i, 9))
+        console.print_int(varied(i, 2))
+        console.print_int(varied(i, 3))
+        console.print_int(walk(i, 1))
+""")
+    for disabled in ("", "computed", "calls"):
+        result = run(compiler, "build", computed, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_INLINING="off",
+                     WITCHY_NATIVE_OPT_DISABLE=disabled, WITCHY_NATIVE_CLIF="")
+        assert list(map(int, run(exe, "--output").stdout.splitlines())) == [
+            v for i in range(32) for v in (i + 31, i + 1, i + 2, (i + 1) % 7)]
+        def optimized_function(name):
+            marker = f"; {name} after Cranelift's mid-end\n"
+            return result.stderr.decode().split(marker)[1].split("}", 1)[0]
+        route = optimized_function("route")
+        assert ("(i64) -> i64" in route) == (not disabled), route
+        assert ("brif" in route) == bool(disabled), route
+        for name in ("choose", "walk"):
+            code = optimized_function(name)
+            assert "(i64, i64) -> i64" in code and "brif" in code, code
+
     local_call = Path(tmp) / "local-call.wy"
     local_call.write_text("""import console
 
