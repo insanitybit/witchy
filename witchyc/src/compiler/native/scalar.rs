@@ -148,9 +148,26 @@ impl Pending {
     }
 
     fn joined(&self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize) -> Option<Bounds> {
+        self.joined_path(f, flow, v, fuel, &mut [v; 4], 0)
+    }
+
+    fn joined_path(
+        &self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize, path: &mut [Value; 4], depth: usize,
+    ) -> Option<Bounds> {
+        // Inlined wrappers can forward a payload through several
+        // consecutive block parameters. Follow only parameter copies.
+        // A cycle or depth limit contributes the full unknown range.
+        if depth == path.len() || path[..depth].contains(&v) {
+            return None;
+        }
+        path[depth] = v;
         self.incoming_fact(f, flow, v, fuel, |prior: Option<Bounds>, arg, _, fuel| {
-            // Stop at another parameter so a loop cannot prove its own bound.
-            let next = bounds(f, arg, 4, fuel, None)?;
+            let next = if matches!(f.dfg.value_def(arg), ir::ValueDef::Param(..)) {
+                self.joined_path(f, flow, arg, fuel, path, depth + 1)
+                    .or_else(|| bounds(f, arg, 4, fuel, None))?
+            } else {
+                bounds(f, arg, 4, fuel, None)?
+            };
             Some(prior.map_or(next, |previous| previous.union(next)))
         })
     }
@@ -1426,6 +1443,42 @@ mod tests {
         assert_eq!(decide(IntCC::Equal, b), None);
         assert_eq!(decide(IntCC::UnsignedGreaterThan, b), Some(0));
         assert_eq!(decide(IntCC::UnsignedGreaterThanOrEqual, a), Some(1));
+    }
+
+    #[test]
+    fn forwarded_parameters_require_all_paths_and_reject_cycles() {
+        for (cycle, high, safe) in [(false, 12, true), (false, 128, false), (true, 12, false)] {
+            let mut f = Function::new();
+            let [entry, join, relay, exit] = [(); 4].map(|_| f.dfg.make_block());
+            for block in [entry, join, relay, exit] {
+                f.layout.append_block(block);
+            }
+            let cond = f.dfg.append_block_param(entry, I8);
+            let x = f.dfg.append_block_param(join, I8);
+            let y = f.dfg.append_block_param(relay, I8);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let a = pos.ins().iconst(I8, 1);
+            let b = pos.ins().iconst(I8, high);
+            let two = pos.ins().iconst(I8, 2);
+            pos.ins().brif(cond, join, &[a.into()], join, &[b.into()]);
+            pos.goto_bottom(join);
+            pos.ins().jump(relay, &[x.into()]);
+            pos.goto_bottom(relay);
+            let (low, flag) = pos.ins().umul_overflow(y, two);
+            if cycle {
+                pos.ins().brif(cond, join, &[y.into()], exit, &[]);
+            } else {
+                pos.ins().jump(exit, &[]);
+            }
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[low]);
+            let flow = Flow::new(&f);
+            let pending = Pending::default();
+            let joins = Some((&pending, &flow));
+            assert_eq!(safe_flag(&f, flag, &mut 128, joins), safe);
+            assert!(!safe_flag(&f, flag, &mut 3, joins));
+            assert!(!safe_flag(&f, flag, &mut 128, None));
+        }
     }
 
     #[test]

@@ -744,13 +744,24 @@ fn choose_value(total: U64, i: U64) -> U64:
             marker = f"; accumulate_{name} after Cranelift's mid-end\n"
             code = result.stderr.decode().split(marker)[1].split("}", 1)[0]
             assert "call " not in code
-            # Only the second rolling update consumes a known residue
-            # from the preceding copy. The header and tail stay checked.
-            reduced = name == "rolling" and not setting
-            assert code.count("umul_overflow") == (copies + 1 if unrolled else 1) - int(reduced), code
-            if reduced:
-                assert any(" = imul " in line and line.endswith(" = 11") for line in code.splitlines()), code
+            # The initial seed and every residue fit the multiplication.
+            # The tail inherits that bound through the main loop header.
+            sites = copies + 1 if unrolled else 1
+            reduced = name == "rolling" and setting != "joined"
+            assert code.count("umul_overflow") == (0 if reduced else sites), code
+            if name == "rolling":
+                multiplies = sum(" = imul" in line and line.endswith(" = 11") for line in code.splitlines())
+                assert multiplies == (sites if reduced else 0), code
+                assert code.count("trapnz") == (sites if reduced else 2 * sites), code
 
+    # A large seed can overflow before the first reduction. Keep both
+    # entry checks even if the driver only executes the zero-trip path.
+    arithmetic.write_text(arithmetic.read_text().replace(
+        "accumulate_rolling(0, 17)", "accumulate_rolling(0, 18446744073709551615)"))
+    arithmetic.with_suffix(".expected").write_text("".join(
+        str(18446744073709551615 if i == 4 else value) + "\n" for i, value in enumerate(answers)))
+    code = body(arithmetic, "accumulate_rolling")
+    assert code.count("umul_overflow") == 2, code
 
     recurrence = Path(tmp) / "recurrence.wy"
     recurrence.write_text("""import console
