@@ -87,7 +87,8 @@ impl State {
         if let Some((body, trip, growth)) = cost {
             write!(self.decisions, ",work={},locals={},chain={},growth={growth}",
                 body.cost, body.count, body.recurrence).unwrap();
-            write!(self.decisions, ",live={}", body.peak).unwrap();
+            write!(self.decisions, ",live={},values={},copies={}",
+                body.peak, body.values, body.copies).unwrap();
             if let Some(n) = trip {
                 write!(self.decisions, ",trip={n}").unwrap();
             }
@@ -385,6 +386,8 @@ struct Census<'a> {
     recurrence: u8,
     uses: u16,
     peak: u32,
+    values: u32,
+    copies: usize,
     helper: bool,
     divisions: u8,
     bound_index: u32,
@@ -486,6 +489,8 @@ impl Census<'_> {
         let mut early_step = false;
         let mut written = [None; 16];
         let mut accesses = [(0u16, 0u16); 16];
+        let mut copies = [0u16; 16];
+        let mut after = [0u16; 16];
         // The counter and optional bound were interned before the body.
         let mut exits = (1u16 << self.count) - 1;
         for (slot, s) in stmts.iter().enumerate() {
@@ -518,6 +523,10 @@ impl Census<'_> {
                 return false;
             }
             accesses[slot] = (self.uses, 1 << dst);
+            if op.is_none() && variable(e).is_some() {
+                copies[slot] = self.uses;
+                self.copies += 1;
+            }
             if matches!(s, Stmt::StorePlace(..)) {
                 // Conservatively keep assignments visible after loop exit.
                 exits |= 1 << dst;
@@ -538,10 +547,36 @@ impl Census<'_> {
         let mut live = exits;
         for _ in 0..2 {
             live |= exits;
-            for &(uses, def) in accesses[..stmts.len()].iter().rev() {
+            for (slot, &(uses, def)) in accesses[..stmts.len()].iter().enumerate().rev() {
+                after[slot] = live | def;
                 self.peak = self.peak.max((live | def).count_ones());
                 live = (live & !def) | uses;
                 self.peak = self.peak.max(live.count_ones());
+            }
+        }
+        self.values = self.peak;
+        if self.copies != 0 {
+            // The first sixteen identities are distinct entry values.
+            // Assignments create a fresh value or snapshot the source's
+            // current identity. A later update cannot change an old copy.
+            let mut versions: [u32; 16] = std::array::from_fn(|i| 1 << i);
+            self.values = live.count_ones();
+            for (slot, &(_, def)) in accesses[..stmts.len()].iter().enumerate() {
+                if def == 0 {
+                    continue;
+                }
+                versions[def.trailing_zeros() as usize] = if copies[slot] == 0 {
+                    1 << (16 + slot)
+                } else {
+                    versions[copies[slot].trailing_zeros() as usize]
+                };
+                let mut mask = after[slot];
+                let mut distinct = 0u32;
+                while mask != 0 {
+                    distinct |= versions[mask.trailing_zeros() as usize];
+                    mask &= mask - 1;
+                }
+                self.values = self.values.max(distinct.count_ones());
             }
         }
         // Only the final definition flows around the back edge.
@@ -606,6 +641,8 @@ impl Body<'_, '_> {
             recurrence: 0,
             uses: 0,
             peak: 0,
+            values: 0,
+            copies: 0,
             helper: false,
             divisions: 0,
             bound_index: index,
@@ -657,7 +694,7 @@ impl Body<'_, '_> {
                 return Ok(false);
             }
         }
-        let pressure = if self.loops.arithmetic { census.peak } else { census.count as u32 };
+        let pressure = if self.loops.arithmetic { census.values } else { census.count as u32 };
         let Some(shape) = choose(trip, census.cost, pressure, self.loops.factor) else {
             self.loops.declined += 1;
             self.loops.record("cost", Some((&census, trip, 0)));
@@ -680,7 +717,9 @@ impl Body<'_, '_> {
                 if census.recurrence > 2 {
                     Shape::Chunk(2)
                 } else if pressure <= 5
-                    && census.cost <= 16
+                    // Scalar copies bind existing SSA values. Charge
+                    // their full lowering cost against expansion below.
+                    && census.cost - 2 * census.copies <= 16
                     && trip.is_none_or(|n| n >= 8)
                 {
                     Shape::Chunk(4)

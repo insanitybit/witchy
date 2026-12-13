@@ -698,8 +698,8 @@ fn triple(x: U64) -> U64:
         decision = decisions["rotate_" + name]
         assert f"chain={depth}," in decision and f"partial-{width}," in decision, decision
 
-    # Six locals in each loop. Only the second loop needs three
-    # temporaries at the same point, alongside total, i and n.
+    # Distinguish simultaneously live names from distinct SSA values.
+    # The generated range index and explicit copies cost no arithmetic.
     pressure = Path(tmp) / "pressure.wy"
     pressure.write_text("""import console
 
@@ -725,21 +725,56 @@ fn together(n: U64) -> U64:
         i += 1
     return total
 
+fn ranged(n: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        let x = i + 1
+        let y = x + 1
+        let z = y + 1
+        total += z
+    return total
+
+fn distinct(n: U64, x: U64, y: U64, z: U64) -> U64:
+    let mut total: U64 = 0
+    let mut i: U64 = 0
+    while i < n:
+        total += x + y + z
+        i += 1
+    return total
+
+fn snapshot(n: U64) -> U64:
+    let mut total: U64 = 0
+    let mut i: U64 = 0
+    while i < n:
+        let old = i
+        i += 1
+        total += old + i
+    return total
+
 fn main(console: Console<Write>):
     console.print_int(serial(0))
     console.print_int(serial(13))
     console.print_int(together(0))
     console.print_int(together(13))
+    console.print_int(ranged(0))
+    console.print_int(ranged(13))
+    console.print_int(distinct(13, 1, 2, 3))
+    console.print_int(distinct(0, 3, 2, 1))
+    console.print_int(snapshot(13))
+    console.print_int(snapshot(0))
 """)
     report = Path(tmp) / "pressure.tsv"
     run(compiler, "build", pressure, "-o", exe, "--target=native", "--profile=release",
         WITCHY_NATIVE_OPT_REPORT=str(report))
-    assert run(exe, "--output").stdout == b"0\n117\n0\n247\n"
+    assert run(exe, "--output").stdout == b"0\n117\n0\n247\n0\n117\n78\n0\n169\n0\n"
     decisions = {row["instance_key"].split("@")[0]: row["decisions"]
                  for row in csv.DictReader(report.open(), delimiter="\t") if row["pass"] == "unroll"}
-    for name, live, width in (("serial", 4, 4), ("together", 6, 2)):
+    for name, count, live, values, width in (("serial", 6, 4, 4, 4), ("together", 6, 6, 4, 4),
+                                             ("ranged", 7, 4, 4, 4), ("distinct", 6, 6, 6, 2),
+                                             ("snapshot", 4, 4, 4, 4)):
         decision = decisions[name]
-        assert "locals=6," in decision and f"live={live}" in decision and f"partial-{width}," in decision, decision
+        assert f"locals={count}," in decision and f"partial-{width}," in decision, decision
+        assert f"live={live},values={values}," in decision, decision
 
     # Count variable divisions on both sides of an abstraction boundary.
     split = Path(tmp) / "split.wy"
