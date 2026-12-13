@@ -240,6 +240,12 @@ impl Body<'_, '_> {
             self.loops.conditions,
             self.loops.rangescan,
         ) else {
+            if self.loops.maps && self.map_prefix(test, stmts)? {
+                self.loops.growth += 80;
+                self.loops.scans += 1;
+                self.loops.mapped += 1;
+                return Ok(());
+            }
             if self.loops.stream && self.stream_prefix(test, stmts)? {
                 return Ok(());
             }
@@ -458,3 +464,5 @@ pub(in crate::compiler::native) fn captured(
     };
     Some((cc, *ordinal))
 }
+
+mod maps;

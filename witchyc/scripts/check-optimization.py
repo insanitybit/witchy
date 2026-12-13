@@ -158,6 +158,52 @@ fn main(console: Console<Write>):
         ir = body(bins, "count", WITCHY_NATIVE_OPT_DISABLE=disable)
         assert ir.count("load.i64") == loads, ir
 
+    maps = Path(tmp) / "maps.wy"
+    maps.write_text("""import console
+
+fn transform(bytes: &mut [U8], key: U8):
+    let mut i: U64 = 0
+    while i < bytes.len():
+        bytes[i] = bytes[i] ^ key
+        i += 1
+
+fn merge(dst: &mut [U8], src: &[U8], flags: U8):
+    for i in 0..dst.len():
+        dst[i] = flags | src[i]
+
+fn reset(dst: &mut [U8], value: U8):
+    for i in 0..dst.len():
+        dst[i] = value
+
+fn carry(bytes: &mut [U8], key: U8):
+    let mut i: U64 = 1
+    while i < bytes.len():
+        bytes[i] = bytes[i - 1] ^ key
+        i += 1
+
+fn main(console: Console<Write>):
+    let mut a: [U8; 35] = [65; 35]
+    let mut b: [U8; 35] = [0; 35]
+    transform(a.slice_mut(), 32)
+    merge(b.slice_mut(), a.slice(), 8)
+    reset(a.slice_mut(), 42)
+    console.print_int(U8.to_u64(b[32]) + U8.to_u64(a[14]))
+    carry(b.slice_mut(), 1)
+    console.print_int(U8.to_u64(b[31]))
+""")
+    for disabled in ("", "maps"):
+        result = run(compiler, "build", maps, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert run(exe, "--output").stdout == b"147\n104\n"
+        for name in ("transform", "merge", "reset", "carry"):
+            marker = f"; {name} after Cranelift's mid-end\n"
+            ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
+            packed = name != "carry" and not disabled
+            assert ("i8x16" in ir) == packed, (name, ir)
+            if packed:
+                assert "store " in ir
+                assert ("load.i8x16" in ir) == (name != "reset")
+
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter
