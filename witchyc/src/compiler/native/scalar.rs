@@ -19,6 +19,7 @@ pub(super) struct Counts {
     pub sparse: bool,
     pub skipped: usize,
     pub joined: bool,
+    pub quotient: bool,
     pub columns: bool,
     pub cycles: bool,
     pub projected_result: bool,
@@ -214,6 +215,40 @@ impl Pending {
         self.incoming_fact(f, flow, v, fuel, |prior, arg, _, _| {
             prior.is_none_or(|previous| previous == arg).then_some(arg)
         })
+    }
+
+    // Each incoming remainder has already checked its own divisor.
+    // Match the divisor on that same arm, including duplicate targets.
+    // A value selected by a different join cannot supply this evidence.
+    fn joined_residue(
+        &self, f: &Function, flow: &Flow, block: ir::Block, args: [Value; 2], fuel: &mut usize,
+    ) -> Option<Value> {
+        let d = &f.dfg;
+        let [x, y] = args.map(|v| d.resolve_aliases(v));
+        if d.value_type(x) != ir::types::I64
+            || !matches!(d.value_def(x), ir::ValueDef::Param(owner, _) if owner == block)
+        {
+            return None;
+        }
+        let column = match d.value_def(y) {
+            ir::ValueDef::Param(owner, pos) if owner == block && pos < 16 => Some(pos),
+            ir::ValueDef::Param(owner, _) if Some(owner) == f.layout.entry_block() => None,
+            _ => return None,
+        };
+        self.incoming_fact(f, flow, x, fuel, |_, arg, call, _| {
+            let divisor = match column {
+                Some(pos) => call.args(&d.value_lists).nth(pos as usize)?.as_value()?,
+                None => y,
+            };
+            let ir::ValueDef::Result(source, 0) = d.value_def(flow.resolved(f, arg)) else {
+                return None;
+            };
+            let Data::Binary { opcode: Op::Urem, args: [_, actual] } = d.insts[source] else {
+                return None;
+            };
+            (flow.resolved(f, actual) == flow.resolved(f, divisor)).then_some(())
+        })?;
+        Some(x)
     }
 
     fn joined(&self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize) -> Option<Bounds> {
@@ -1100,6 +1135,25 @@ pub(super) fn run(
                 }
                 continue;
             }
+            if counts.quotient && counts.joined && executable && fuel != 0
+                && let Data::Binary { opcode: op @ (Op::Udiv | Op::Urem), args } = f.dfg.insts[i]
+                && let Some(x) = pending.joined_residue(f, flow, block, args, &mut fuel)
+            {
+                remove_inputs(f, i, &mut uses);
+                if op == Op::Urem {
+                    let result = f.dfg.first_result(i);
+                    uses[x.as_u32() as usize] += std::mem::take(&mut uses[result.as_u32() as usize]);
+                    f.dfg.clear_results(i);
+                    f.dfg.change_to_alias(result, x);
+                    f.layout.remove_inst(i);
+                    record!("{i}=joined-residue({x})");
+                    counts.reused += 1;
+                    continue;
+                }
+                record!("{i}=joined-quotient-zero");
+                f.dfg.insts[i] = Data::UnaryImm { opcode: Op::Iconst, imm: 0.into() };
+                counts.folded += 1;
+            }
             let Some(mut k) = key(f, i, checked, counts.joined) else { continue };
             if counts.joined
                 && let Some(source) = identity(f, k, &known, counts.bitfacts.then_some(&mut fuel))
@@ -1830,6 +1884,38 @@ mod tests {
                     (wrong == "none").then_some(divisor - 1)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn residue_requires_the_matching_divisor_on_each_arm() {
+        for valid in [false, true] {
+            let mut f = Function::new();
+            let [entry, join] = [(); 2].map(|_| f.dfg.make_block());
+            f.layout.append_block(entry);
+            f.layout.append_block(join);
+            let gate = f.dfg.append_block_param(entry, I8);
+            let [v, d, e] = [(); 3].map(|_| f.dfg.append_block_param(entry, I64));
+            let [x, y] = [(); 2].map(|_| f.dfg.append_block_param(join, I64));
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let a = pos.ins().urem(v, d);
+            let b = pos.ins().urem(v, e);
+            let other = if valid { e } else { d };
+            let branch = pos.ins().brif(gate, join, &[a.into(), d.into()], join, &[b.into(), other.into()]);
+            pos.goto_bottom(join);
+            let q = pos.ins().udiv(x, y);
+            pos.ins().return_(&[q]);
+            let flow = Flow::new(&f);
+            let mut pending = Pending::default();
+            let check = |pending: &Pending, fuel: &mut usize| {
+                pending.joined_residue(&f, &flow, join, [x, y], fuel)
+            };
+            assert_eq!(check(&pending, &mut 0), None);
+            assert_eq!(check(&pending, &mut 16), valid.then_some(x));
+            pending.taken.push((branch, 0));
+            assert_eq!(check(&pending, &mut 16), Some(x));
+            pending.taken[0].1 = 1;
+            assert_eq!(check(&pending, &mut 16), valid.then_some(x));
         }
     }
 

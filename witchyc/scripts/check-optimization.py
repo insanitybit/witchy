@@ -5522,12 +5522,52 @@ fn main(console: Console<Write>):
     if platform.machine() in ("aarch64", "arm64", "x86_64", "AMD64"):
         code = body(nested, "normalize")
         assert code.count("urem") == 1 and "udiv" not in code, code
-        assert "udiv" in body(nested, "normalize", WITCHY_NATIVE_OPT_DISABLE="linear")
+        # Either the edge fact or a merged producer exposes the bound.
+        for switch in ("linear", "joined"):
+            assert "udiv" not in body(nested, "normalize", WITCHY_NATIVE_OPT_DISABLE=switch)
+        assert "udiv" in body(nested, "normalize", WITCHY_NATIVE_OPT_DISABLE="linear,joined")
         assert "udiv" in body(nested, "mixed")
         pairs = body(nested, "interleave")
         assert pairs.count("udiv") == 2 and "urem" not in pairs, pairs
         separate = body(nested, "interleave", WITCHY_NATIVE_OPT_DISABLE="quotient")
         assert separate.count("udiv") == separate.count("urem") == 2, separate
+
+        # Neither operand alone identifies the divisor at this join.
+        joined = Path(tmp) / "joined-residues.wy"
+        source = """import console
+
+fn residue(x: U64, d: U64) -> U64:
+    return x % d
+
+fn choose(x: U64, d: U64, y: U64, e: U64, pick: Bool) -> U64:
+    let mut divisor = d
+    let mut r = residue(x, d)
+    if pick:
+        divisor = e
+        r = residue(y, e)
+    return r / divisor + r % divisor
+
+fn main(console: Console<Write>):
+    for i in 1..33:
+        console.print_int(choose(91, i, 64 - i, i + 1, i > 7))
+"""
+        for mismatch in (False, True):
+            joined.write_text(source.replace("divisor = e", "divisor = e - 1") if mismatch else source)
+            expected = []
+            for i in range(1, 33):
+                r = (64 - i) % (i + 1) if i > 7 else 91 % i
+                selected = i if mismatch or i <= 7 else i + 1
+                expected.append(sum(divmod(r, selected)))
+            joined.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+            if mismatch:
+                assert "udiv" in body(joined, "choose")
+                continue
+            chosen, sites = reported_body(joined, "choose", "scalar", "simplify")
+            assert "joined-quotient-zero" in sites and "joined-residue" in sites, sites
+            assert chosen.count("urem") == 2 and "udiv" not in chosen, chosen
+            for switch in ("quotient", "joined"):
+                assert "udiv" in body(joined, "choose", WITCHY_NATIVE_OPT_DISABLE=switch)
+            assert "udiv" in body(joined, "choose", **isolated)
 
     # Reconstructing a remainder from a proved quotient should
     # preserve its bound only for the matching divisor.

@@ -1094,6 +1094,7 @@ impl Pipeline {
             sites: self.report.as_ref().map(|_| String::new()),
             sparse: self.sparse,
             joined: self.joined,
+            quotient: self.quotient,
             columns: self.columns,
             cycles: self.carried && self.columns && self.induction.is_some(),
             bitfacts: self.bitfacts,
