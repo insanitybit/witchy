@@ -1191,6 +1191,15 @@ fn wrapped(dst: &mut [U8], src: &[U8], mask: &[U8]):
     for i in 0..dst.len():
         dst[i] = swap_mix(src[i], mask[i])
 
+fn keyed(dst: &mut [U8], src: &[U8], mask: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = (src[i] ^ mask[i]) | key
+
+fn keyed_helper(dst: &mut [U8], src: &[U8], mask: &[U8], key: U8):
+    for i in 0..dst.len():
+        let flags = key | mask[i]
+        dst[i] = swap_mix(flags, src[i])
+
 fn repeated_input(dst: &mut [U8], src: &[U8], key: U8):
     for i in 0..dst.len():
         dst[i] = same_operand(src[i], key)
@@ -1229,6 +1238,12 @@ fn main(console: Console<Write>):
     console.print_int(U8.to_u64(c[34]))
     wrapped(c.slice_mut(), b.slice(), a.slice())
     console.print_int(U8.to_u64(c[34]))
+    keyed(c.slice_mut(), b.slice(), a.slice(), 16)
+    console.print_int(U8.to_u64(c[31]))
+    console.print_int(U8.to_u64(c[34]))
+    keyed_helper(c.slice_mut(), b.slice(), a.slice(), 80)
+    console.print_int(U8.to_u64(c[31]))
+    console.print_int(U8.to_u64(c[34]))
     repeated_input(c.slice_mut(), a.slice(), 255)
     console.print_int(U8.to_u64(c[31]))
     console.print_int(U8.to_u64(c[34]))
@@ -1241,21 +1256,21 @@ fn main(console: Console<Write>):
     for disabled in ("", "maps", "mapcalls"):
         result = run(compiler, "build", maps, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert run(exe, "--output").stdout == b"147\n104\n42\n66\n67\n67\n42\n42\n84\n208\n210\n"
+        assert run(exe, "--output").stdout == b"147\n104\n42\n66\n67\n67\n82\n83\n18\n19\n42\n42\n84\n208\n210\n"
         for name in ("transform", "merge", "reset", "carry", "duplicate", "zip_bytes", "wrapped",
-                     "repeated_input", "unary", "routed"):
+                     "keyed", "keyed_helper", "repeated_input", "unary", "routed"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
             packed = name != "carry" and disabled != "maps"
-            if name in ("wrapped", "repeated_input", "unary", "routed") and disabled == "mapcalls":
+            if name in ("wrapped", "keyed_helper", "repeated_input", "unary", "routed") and disabled == "mapcalls":
                 packed = False
-            if name in ("duplicate", "zip_bytes", "wrapped"):
+            if name in ("duplicate", "zip_bytes", "wrapped", "keyed", "keyed_helper"):
                 packed = packed and platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64")
             assert ("i8x16" in ir) == packed, (name, ir)
             if packed:
                 assert "store " in ir
                 assert ("load.i8x16" in ir) == (name != "reset")
-                if name in ("zip_bytes", "wrapped"):
+                if name in ("zip_bytes", "wrapped", "keyed", "keyed_helper"):
                     assert ir.count("load.i8x16") == 2 and "bxor" in ir, ir
 
     # The ignored input still has a checked read. Its short extent

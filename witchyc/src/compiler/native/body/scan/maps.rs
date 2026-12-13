@@ -1,6 +1,7 @@
 //! Unit-stride byte stores. Recover the ephemeral cell loan and preserve
 //! every defined scalar on exit, including a rebound cell pointer.
 use super::*;
+use cranelift_codegen::ir::Value;
 use crate::compiler::{
     instances::Plan,
     logical_body::{Bits, Reach},
@@ -11,6 +12,8 @@ use crate::compiler::{
 enum Operand {
     First,
     Second,
+    // A loop-invariant scalar is independent of the two source streams.
+    Key,
     Literal(u8),
     Result(u8),
 }
@@ -208,7 +211,7 @@ impl<'a> Sources<'a> {
             if root(self.first.get_or_insert(src)) == Some(id) {
                 return Some(Operand::First);
             }
-            return (self.key.is_none() && root(self.other.get_or_insert(src)) == Some(id))
+            return (root(self.other.get_or_insert(src)) == Some(id))
                 .then_some(Operand::Second);
         }
         if let Some(id) = root(expr) {
@@ -217,8 +220,8 @@ impl<'a> Sources<'a> {
                     return Some(value);
                 }
             }
-            return (self.other.is_none() && root(self.key.get_or_insert(expr)) == Some(id))
-                .then_some(Operand::Second);
+            return (root(self.key.get_or_insert(expr)) == Some(id))
+                .then_some(Operand::Key);
         }
         let (op, [a, b]) = operation(expr)?;
         let left = self.collect(a, index, functions, recipe, depth + 1)?;
@@ -233,6 +236,7 @@ impl<'a> Sources<'a> {
                 let remap = |arg, results: &[Operand; MAX_STEPS]| match arg {
                     Operand::First => left,
                     Operand::Second => right,
+                    Operand::Key => unreachable!("helper inputs are positional"),
                     Operand::Literal(_) => arg,
                     Operand::Result(j) => results[usize::from(j)],
                 };
@@ -466,17 +470,17 @@ impl Body<'_, '_> {
                 .icmp(IntCC::UnsignedGreaterThanOrEqual, distance, bytes);
             safe = self.fb.ins().band(safe, disjoint);
         }
+        if k.other.is_some() {
+            self.loops.zipped += 1;
+            self.loops.growth += 32;
+        } else if k.op.is_none() && k.key.is_none() {
+            self.loops.copied += 1;
+        }
         let key = if let Some(key) = k.key {
             let word = self.one(key)?;
             let byte = self.fb.ins().ireduce(I8, word);
             Some(self.fb.ins().splat(I8X16, byte))
         } else {
-            if k.other.is_some() {
-                self.loops.zipped += 1;
-                self.loops.growth += 32;
-            } else if k.op.is_none() {
-                self.loops.copied += 1;
-            }
             None
         };
         // Materialize literal vectors outside the loop. Preserve all
@@ -518,17 +522,21 @@ impl Body<'_, '_> {
         };
         let result = if let Some(recipe) = k.op {
             let bytes = load(bases[0]);
-            let key = key.unwrap_or_else(|| {
-                if k.other.is_none() || bases[0] == bases[1] { bytes } else { load(bases[1]) }
+            let other = k.other.map(|_| {
+                if bases[0] == bases[1] { bytes } else { load(bases[1]) }
             });
+            let resolve = |operand, results: &[Value; MAX_STEPS], literal: Option<Value>| {
+                match operand {
+                    Operand::First => bytes,
+                    Operand::Second => other.expect("second source"),
+                    Operand::Key => key.expect("invariant key"),
+                    Operand::Result(i) => results[usize::from(i)],
+                    Operand::Literal(_) => literal.expect("prepared literal"),
+                }
+            };
             let mut results = [bytes; MAX_STEPS];
             for (step, &(op, inputs)) in recipe.steps[..recipe.len].iter().enumerate() {
-                let [bytes, key] = [0, 1].map(|i| match inputs[i] {
-                    Operand::Result(id) => results[usize::from(id)],
-                    Operand::First => bytes,
-                    Operand::Second => key,
-                    Operand::Literal(_) => constants[step][i].expect("prepared literal"),
-                });
+                let [bytes, key] = [0, 1].map(|i| resolve(inputs[i], &results, constants[step][i]));
                 results[step] = match op {
                     Bits::WrapAdd => self.fb.ins().iadd(bytes, key),
                     Bits::WrapSub => self.fb.ins().isub(bytes, key),
@@ -545,23 +553,13 @@ impl Body<'_, '_> {
                 let wide = if let Operand::Literal(n) = operand {
                     self.fb.ins().iconst(I64, i64::from(n))
                 } else {
-                    let vector = match operand {
-                        Operand::First => bytes,
-                        Operand::Second => key,
-                        Operand::Result(i) => results[usize::from(i)],
-                        Operand::Literal(_) => unreachable!(),
-                    };
+                    let vector = resolve(operand, &results, None);
                     let lane = self.fb.ins().extractlane(vector, 15);
                     self.fb.ins().uextend(I64, lane)
                 };
                 self.fb.def_var(var, wide);
             }
-            match recipe.output {
-                Operand::First => bytes,
-                Operand::Second => key,
-                Operand::Result(i) => results[usize::from(i)],
-                Operand::Literal(_) => output_literal.expect("prepared output"),
-            }
+            resolve(recipe.output, &results, output_literal)
         } else {
             key.unwrap_or_else(|| load(bases[0]))
         };
