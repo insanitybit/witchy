@@ -113,7 +113,15 @@ pub(in crate::compiler::native) fn numeric_tree(
     layout: &Layout<'_>, ty: Ty, depth: u8, left: &mut usize,
     extra_leaf: &mut impl FnMut(Ty) -> bool,
 ) -> Result<bool> {
+    numeric_tree_with_budget(layout, ty, depth, left, &mut false, extra_leaf)
+}
+
+pub(in crate::compiler::native) fn numeric_tree_with_budget(
+    layout: &Layout<'_>, ty: Ty, depth: u8, left: &mut usize, refused: &mut bool,
+    extra_leaf: &mut impl FnMut(Ty) -> bool,
+) -> Result<bool> {
     if *left == 0 {
+        *refused = true;
         return Ok(false);
     }
     *left -= 1;
@@ -122,12 +130,16 @@ pub(in crate::compiler::native) fn numeric_tree(
         Ty::Aggregate(_) if depth > 0 => {
             let a = layout.aggregate(ty)?;
             if !matches!(a.kind, Kind::Record(_) | Kind::Array(..))
-                || a.fields.is_empty() || a.fields.len() > *left
+                || a.fields.is_empty()
             {
                 return Ok(false);
             }
+            if a.fields.len() > *left {
+                *refused = true;
+                return Ok(false);
+            }
             for field in &a.fields {
-                if !numeric_tree(layout, field.ty, depth - 1, left, extra_leaf)? {
+                if !numeric_tree_with_budget(layout, field.ty, depth - 1, left, refused, extra_leaf)? {
                     return Ok(false);
                 }
             }

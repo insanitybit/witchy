@@ -1602,14 +1602,20 @@ impl Pipeline {
         roots: &[(cranelift_codegen::ir::Value, super::alias::Root)], index: usize,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.effects.as_ref().map_or(0, |q| q.remaining);
         let mut counts = super::effects::Counts::default();
         let status = match &mut self.effects {
             Some(q) => q.run(plan, functions, f, roots, &self.regions, &mut counts, start.is_some(), self.interleaved, self.joined),
             None => "disabled",
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let remaining = self.effects.as_ref().map_or(0, |q| q.remaining);
+            if self.effects.is_some() {
+                use std::fmt::Write as _;
+                let _ = write!(counts.details, "remaining={remaining}");
+            }
             report.row(contracts::EFFECTS, index, "pre-inline", &counts.details, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
-                counts.visits, counts.considered, start.elapsed().as_nanos(), counts.reused,
+                before - remaining, counts.considered, start.elapsed().as_nanos(), counts.reused,
                 counts.considered - counts.reused)).map_err(error)?;
         }
         Ok(())

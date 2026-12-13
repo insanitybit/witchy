@@ -132,13 +132,21 @@ fn key(f: &Function, i: Inst, checked: bool, conversions: bool) -> Option<Key> {
 pub(super) fn same_value(
     f: &Function, a: Value, b: Value, fuel: &mut usize, resolve: &impl Fn(Value) -> Value,
 ) -> bool {
+    same_value_with_budget(f, a, b, fuel, &mut false, resolve)
+}
+
+pub(super) fn same_value_with_budget(
+    f: &Function, a: Value, b: Value, fuel: &mut usize, refused: &mut bool,
+    resolve: &impl Fn(Value) -> Value,
+) -> bool {
     fn equal(
-        f: &Function, a: Value, b: Value, depth: usize, fuel: &mut usize,
+        f: &Function, a: Value, b: Value, depth: usize, fuel: &mut usize, refused: &mut bool,
         resolve: &impl Fn(Value) -> Value,
     ) -> bool {
         let (a, b) = (resolve(a), resolve(b));
         if a == b { return true; }
-        if depth == 0 || *fuel == 0 { return false; }
+        if depth == 0 { return false; }
+        if *fuel == 0 { *refused = true; return false; }
         *fuel -= 1;
         let d = &f.dfg;
         if d.value_type(a) != d.value_type(b) { return false; }
@@ -147,7 +155,7 @@ pub(super) fn same_value(
         let (Some(left), Some(right)) = (key(f, x, true, true), key(f, y, true, true))
             else { return false };
         if left == right { return true; }
-        let mut same = |x, y| equal(f, x, y, depth - 1, fuel, resolve);
+        let mut same = |x, y| equal(f, x, y, depth - 1, fuel, refused, resolve);
         match (left, right) {
             (Key::Convert(op, _, x), Key::Convert(other, _, y)) => op == other && same(x, y),
             (Key::Compare(cc, x, y), Key::Compare(other, u, v)) =>
@@ -160,7 +168,7 @@ pub(super) fn same_value(
             _ => false,
         }
     }
-    equal(f, a, b, 3, fuel, resolve)
+    equal(f, a, b, 3, fuel, refused, resolve)
 }
 
 // Track executable destinations until the pending jumps commit. A block

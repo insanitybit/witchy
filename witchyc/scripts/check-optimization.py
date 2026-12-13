@@ -4778,6 +4778,12 @@ fn main(console: Console<Write>):
             result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
                          WITCHY_NATIVE_OPT_REPORT=str(report), WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
             if not disabled:
+                remaining = 65536
+                with report.open() as stream:
+                    for event in csv.DictReader(stream, delimiter="\t"):
+                        if event["pass"] == "effects":
+                            remaining -= int(event["visits"])
+                            assert remaining >= 0 and event["decisions"].endswith(f"remaining={remaining}"), event
                 rows = report.read_text().splitlines()
                 assert any("repeated@" in row and "delegated=true,exercised=false,captured=true,reachable=true,ambient=false" in row for row in rows)
                 assert any("observed@" in row and "exercised=true,captured=true" in row for row in rows)
@@ -7373,11 +7379,12 @@ fn above(a: U8, b: U8) -> Bool:
         for name in ("first", "count"):
             assert_scan(body(late, name), name)
             assert "load.i8x16" not in body(late, name, WITCHY_NATIVE_OPT_DISABLE="dependencies")
-        limited = Path(tmp) / "dependency-limit.tsv"
-        body(late, "count", WITCHY_NATIVE_OPT_REPORT=str(limited), WITCHY_NATIVE_OPT_BUDGET="7")
-        with limited.open() as stream:
-            rows = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "dependencies"]
-        assert len(rows) == 1 and rows[0]["status"] == "budget" and int(rows[0]["visits"]) == 7, rows
+        for limit, outcome in ((7, "budget"), (10, "budget"), (11, "applied")):
+            limited = Path(tmp) / f"dependency-{limit}.tsv"
+            body(late, "count", WITCHY_NATIVE_OPT_REPORT=str(limited), WITCHY_NATIVE_OPT_BUDGET=str(limit))
+            with limited.open() as stream:
+                row, = (r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "dependencies")
+            assert row["status"] == outcome and int(row["visits"]) == limit, row
         # A relation exposed by inlining can simplify another helper
         # even when its short-circuit join survives in the lowered body.
         compound = Path(tmp) / "compound-condition.wy"

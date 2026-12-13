@@ -123,6 +123,7 @@ struct Local<'a> {
     facts: Summary,
     calls: Vec<usize>,
     fuel: &'a mut usize,
+    refused: &'a mut bool,
 }
 
 // Scheduling only. No effect or termination fact is inferred from this
@@ -155,7 +156,9 @@ pub(super) fn helper_order(
         let id = ids[edges.len()];
         let f = &plan.instances.get(id)?.function;
         let mut calls = Vec::new();
+        let mut refused = false;
         let mut local = Local {
+            refused: &mut refused,
             projected: false,
             shared_roots: 0,
             live_borrows: 0,
@@ -174,9 +177,9 @@ pub(super) fn helper_order(
                 }
             }
         }
-        // An unsupported body is opaque. A depleted walk must not
-        // publish a partial schedule, even at the last root.
-        if *fuel == 0 {
+        // An unsupported body is opaque. Reject a partial walk even
+        // at the last root, but accept a completed final visit.
+        if refused {
             return None;
         }
         edges.push(calls);
@@ -190,8 +193,17 @@ pub(super) fn helper_order(
 }
 
 impl Local<'_> {
+    fn reserve(&mut self, count: usize) -> Option<()> {
+        let Some(left) = self.fuel.checked_sub(count) else {
+            *self.refused = true;
+            return None;
+        };
+        *self.fuel = left;
+        Some(())
+    }
+
     fn charge(&mut self, depth: usize) -> Option<()> {
-        *self.fuel = self.fuel.checked_sub(1)?;
+        self.reserve(1)?;
         (depth <= 48).then_some(())
     }
 
@@ -211,7 +223,7 @@ impl Local<'_> {
                 Stmt::Return(e, drops, _) if drops.is_empty() => self.expr(e, depth + 1)?,
                 Stmt::Expire(ids) => {
                     if self.live_borrows != 0 {
-                        *self.fuel = self.fuel.checked_sub(ids.len())?;
+                        self.reserve(ids.len())?;
                         for id in ids {
                             self.live_borrows &= !1u64.checked_shl(*id)?;
                         }
@@ -380,7 +392,8 @@ impl Local<'_> {
 pub(super) struct Queries {
     projected: bool,
     cache: BTreeMap<usize, Summary>,
-    remaining: usize,
+    pub(super) remaining: usize,
+    refused: bool,
 }
 
 impl Queries {
@@ -412,6 +425,7 @@ impl Queries {
             let i = ids[summaries.len()];
             let f = &plan.instances.get(i)?.function;
             let mut local = Local {
+                refused: &mut self.refused,
                 projected: self.projected,
                 shared_roots: 0,
                 live_borrows: 0,
@@ -475,8 +489,8 @@ impl Queries {
                         let layout = super::layout::Layout::new(&plan.types);
                         let limit = (*local.fuel).min(32);
                         let mut left = limit;
-                        let plain = super::body::aggregates::numeric_tree(
-                            &layout, pointee.ty(), 4, &mut left,
+                        let plain = super::body::aggregates::numeric_tree_with_budget(
+                            &layout, pointee.ty(), 4, &mut left, local.refused,
                             &mut |ty| {
                                 // A nested capability is held by the shared
                                 // root. Its use still needs an expression
@@ -539,7 +553,6 @@ impl Queries {
 
 #[derive(Default)]
 pub(super) struct Counts {
-    pub visits: usize,
     pub considered: usize,
     pub reused: usize,
     pub details: String,
@@ -657,6 +670,7 @@ impl Queries {
         if !repeat {
             return "distinct";
         }
+        self.refused = false;
         self.remaining -= n;
         let mut changes: Vec<(ir::Inst, ir::Inst)> = Vec::new();
         let mut argument_limit = if joined { 256 } else { 0 };
@@ -678,7 +692,6 @@ impl Queries {
                 Some(common)
             }).unwrap_or([None; 4]);
             for inst in f.layout.block_insts(block) {
-                stats.visits += 1;
                 let d = &f.dfg;
                 let op = d.insts[inst].opcode();
                 if interleaved && recent[0].is_some() && (op.can_store() || op.is_call()) {
@@ -762,6 +775,7 @@ impl Queries {
                 let width = if interleaved { recent.len() } else { 1 };
                 let available = self.remaining.min(argument_limit);
                 let mut argument_fuel = available;
+                let mut denied = false;
                 let matched = recent[..width]
                     .iter()
                     .enumerate()
@@ -783,13 +797,13 @@ impl Queries {
                         };
                         let earlier = d.inst_args(first);
                         (earlier.len() == args.len() && earlier.iter().zip(args).all(|(&x, &y)| {
-                            super::scalar::same_value(f, x, y, &mut argument_fuel, &resolve)
+                            super::scalar::same_value_with_budget(f, x, y, &mut argument_fuel, &mut denied, &resolve)
                         })).then_some((pos, first))
                     });
+                self.refused |= joined && denied && matched.is_none();
                 let work = available - argument_fuel;
                 argument_limit -= work;
                 self.remaining -= work;
-                stats.visits += work;
                 let Some((pos, first)) = matched else {
                     recent.rotate_right(1);
                     recent[0] = Some((i, inst));
@@ -834,7 +848,7 @@ impl Queries {
         }
         if stats.reused > 0 {
             "applied"
-        } else if self.remaining == 0 {
+        } else if self.refused {
             "budget"
         } else if stats.considered > 0 {
             "effects"
