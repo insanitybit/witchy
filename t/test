@@ -57,7 +57,12 @@ fi
 
 host_tests() {
     CARGO_TARGET_DIR="$host_target" mise exec -- mbx test --release --locked \
-        --manifest-path witchyc/tools/wasmtime-host/Cargo.toml
+        --manifest-path witchyc/tools/wasmtime-host/Cargo.toml || return
+    # The tests build the host; Grimoire then needs its crypto library beside it (t/build).
+    if [ "$(uname -s)" = Darwin ]; then
+        mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+            t/publish-host-library.py "$host_target/release"
+    fi
 }
 
 status=0
