@@ -2508,6 +2508,17 @@ fn escape(item: &mut Item, outer: Bool, inner: Bool):
         item.tag = 5
     item.number = 25
 
+fn copy_tag(item: &mut Item):
+    item.number = 5
+    item.number = item.tag
+
+fn choose_tag(item: &mut Item, flag: Bool):
+    item.number = 6
+    if flag:
+        item.number = item.tag
+    else:
+        item.number = 11
+
 fn checked_path(item: &mut Item, flag: Bool, x: U64):
     item.number = 9
     if flag:
@@ -2546,14 +2557,21 @@ fn main(console: Console<Write>):
     escape(&mut item, true, false)
     console.print_int(item.number)
     console.print_int(item.tag)
+    copy_tag(&mut item)
+    console.print_int(item.number)
+    choose_tag(&mut item, true)
+    console.print_int(item.number)
+    choose_tag(&mut item, false)
+    console.print_int(item.number)
     checked_path(&mut item, true, 8)
     console.print_int(item.tag)
     checked_path(&mut item, false, 18446744073709551615)
     console.print_int(item.number)
 """)
-    source.with_suffix(".expected").write_bytes(b"11\n1\n17\n12\n8\n8\n15\n13\n21\n22\n23\n24\n3\n4\n7\n25\n5\n9\n26\n")
+    source.with_suffix(".expected").write_bytes(b"11\n1\n17\n12\n8\n8\n15\n13\n21\n22\n23\n24\n3\n4\n7\n25\n5\n5\n5\n11\n9\n26\n")
     for name, saving in (("replace", 1), ("partial", 0), ("observe", 0),
-                         ("nested", 1), ("joined", 1), ("escape", 0), ("checked_path", 0)):
+                         ("nested", 1), ("joined", 1), ("escape", 0), ("checked_path", 0),
+                         ("copy_tag", 1), ("choose_tag", 1)):
         enabled = body(source, name, **isolated)
         disabled = body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="overwrites")
         assert enabled.count("store ") + saving == disabled.count("store "), (enabled, disabled)

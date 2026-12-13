@@ -155,6 +155,20 @@ impl Field {
         })
     }
 
+    // Only ordinary reads within the checked plain loan can be crossed
+    // without observing a preceding write on a failing access.
+    fn within_loan(self, f: &Function, roots: &[(Value, Root)]) -> bool {
+        let flags = f.dfg.mem_flags[self.flags].with_alias_region(None);
+        if flags != cranelift_codegen::ir::MemFlagsData::new() {
+            return false;
+        }
+        let Some(entry) = f.layout.entry_block() else { return false };
+        let Some(base) = f.dfg.block_params(entry).get(self.root.trailing_zeros() as usize) else {
+            return false;
+        };
+        roots.iter().any(|(v, root)| v == base && root.owners.is_empty() && self.end <= i64::from(root.bytes))
+    }
+
     fn overlaps(self, other: Self) -> bool {
         self.root == other.root && self.start < other.end && other.start < self.end
     }
@@ -180,12 +194,16 @@ impl BlockMemory {
         }
     }
 
-    fn load(&mut self, field: Field, value: Value) -> Option<Value> {
+    fn load(&mut self, field: Field, value: Value, in_bounds: bool) -> Option<Value> {
         if let Some(cell) = self.cells.iter().find(|cell| cell.field == field) {
             return Some(cell.value);
         }
         // Keep earlier stores visible on a failing or overlapping read.
-        self.observe();
+        for cell in &mut self.cells {
+            if !in_bounds || cell.field.overlaps(field) {
+                cell.pending = None;
+            }
+        }
         if self.cells.len() < 8 {
             self.cells.push(Cell {
                 field,
@@ -581,6 +599,15 @@ impl Regions {
                         }
                         continue;
                     }
+                    if let Data::Load { opcode: Op::Load, arg, offset, flags } = *data {
+                        let at = place(f, flow, roots, arg, false)?;
+                        let ty = f.dfg.value_type(f.dfg.first_result(inst));
+                        let read = Field::new(at, offset.into(), ty, flags)?;
+                        if read.overlaps(field) || !read.within_loan(f, roots) {
+                            return None;
+                        }
+                        continue;
+                    }
                     let op = data.opcode();
                     if matches!(op, Op::Jump | Op::Brif) {
                         next = true;
@@ -757,7 +784,7 @@ impl Regions {
                                         list.push(field);
                                     }
                                 }
-                                if let Some(value) = memory.load(field, result) {
+                                if let Some(value) = memory.load(field, result, self.overwrites && field.within_loan(f, roots)) {
                                     edits.push((inst, value));
                                 } else if can_join && joins.len() < 8 && self.transfers >= 32 {
                                     self.transfers -= 32;

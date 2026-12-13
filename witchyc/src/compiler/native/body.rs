@@ -281,7 +281,8 @@ fn alias_root(layout: &Layout, ty: Ty) -> Result<Option<super::alias::Root>> {
             _ => return Ok(None),
         }
     }
-    Ok(Some(super::alias::Root { mutable, owners }))
+    let bytes = if count == 0 { 0 } else { layout.storage(record)?.size };
+    Ok(Some(super::alias::Root { mutable, owners, bytes }))
 }
 
 impl Body<'_, '_> {

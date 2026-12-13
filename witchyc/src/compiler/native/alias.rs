@@ -62,6 +62,7 @@ pub(super) fn enabled() -> bool {
 /// A parameter whose storage the loan rule describes: the byte offsets of its direct allocation fields.
 #[derive(Clone, Debug)]
 pub(super) struct Root {
+    pub bytes: u32,
     pub mutable: bool,
     pub owners: BTreeSet<i64>,
 }

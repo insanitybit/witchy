@@ -9,7 +9,7 @@ use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::{Context, settings, settings::Configurable};
 
 fn root(mutable: bool) -> Root {
-    Root { mutable, owners: [0].into() }
+    Root { bytes: 16, mutable, owners: [0].into() }
 }
 
 /// A function of `params` pointer parameters.
@@ -170,7 +170,7 @@ fn an_access_the_loan_rule_does_not_describe_leaves_no_region() {
 
     // A handle read from a field that is not an owner.
     let (mut function, params) = read_write_read(0, 1);
-    let field = Root { mutable: true, owners: [8].into() };
+    let field = Root { bytes: 16, mutable: true, owners: [8].into() };
     assert!(annotate(&mut function, &[(params[0], root(false)), (params[1], field)]).is_err());
     assert_eq!(loads(&function).1, 0);
 }
@@ -661,7 +661,7 @@ fn a_store_at_a_variable_offset_into_a_record_with_no_owner_keeps_its_regions() 
     let at = pos.ins().iadd(param, offset);
     pos.ins().store(MemFlagsData::new(), index, at, 8);
     pos.ins().return_(&[index]);
-    let numbers = Root { mutable: true, owners: BTreeSet::new() };
+    let numbers = Root { bytes: 16, mutable: true, owners: BTreeSet::new() };
     assert!(annotate(&mut function.clone(), &[(param, numbers)]).is_ok());
     // With an owner field the same store could overwrite it.
     assert!(annotate(&mut function, &[(param, root(true))]).is_err());
@@ -684,7 +684,7 @@ fn field_versions_respect_width_overlap_and_unknown_pointers() {
         pos.ins().return_(&[read]);
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
-        let roots = [(base, Root { mutable: true, owners: Default::default() })];
+        let roots = [(base, Root { bytes: 16, mutable: true, owners: Default::default() })];
         Regions::new(true, true, true, true, true, usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
         assert_eq!((counts.reused, counts.stores), (expected, 0));
         assert_eq!(f.dfg.resolve_aliases(read) == first, expected == 1);
@@ -696,7 +696,7 @@ fn field_versions_respect_width_overlap_and_unknown_pointers() {
 fn exclusive_overwrites_stop_at_a_possible_observation() {
     use super::super::regions::{Counts, Regions};
     use cranelift_module::FuncId;
-    for fence in 0..7 {
+    for fence in 0..11 {
         let (mut f, block) = function(2);
         let [base, other] = *f.dfg.block_params(block) else { unreachable!() };
         let mut pos = FuncCursor::new(&mut f).at_bottom(block);
@@ -706,6 +706,10 @@ fn exclusive_overwrites_stop_at_a_possible_observation() {
         match fence {
             1 => { pos.ins().trapz(other, ir::TrapCode::unwrap_user(1)); }
             2 => { pos.ins().load(I64, MemFlagsData::new(), other, 0); }
+            7..=10 => {
+                let offset = match fence { 8 => 4, 9 => 16, _ => 8 };
+                pos.ins().load(I64, MemFlagsData::new(), base, offset);
+            }
             4 | 5 | 6 => {
                 // Adjacent, partially overlapping, and adjacent with the pass off.
                 let offset = if fence == 5 { 4 } else { 8 };
@@ -717,9 +721,9 @@ fn exclusive_overwrites_stop_at_a_possible_observation() {
         pos.ins().return_(&[other]);
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
-        let roots = [(base, Root { mutable: true, owners: Default::default() })];
-        Regions::new(true, true, true, true, fence != 6, usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
-        assert_eq!(f.layout.inst_block(old).is_none(), fence == 0 || fence == 4);
+        let roots = [(base, Root { bytes: 16, mutable: true, owners: Default::default() })];
+        Regions::new(true, true, true, true, !matches!(fence, 6 | 10), usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
+        assert_eq!(f.layout.inst_block(old).is_none(), matches!(fence, 0 | 4 | 7));
         assert_eq!(f.layout.inst_block(new).is_none(), fence == 3);
         optimize(f);
     }
@@ -769,7 +773,7 @@ fn field_continuations_require_unique_edges_and_valid_versions() {
         pos.ins().return_(&[last]);
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
-        let roots = [(base, Root { mutable: true, owners: Default::default() })];
+        let roots = [(base, Root { bytes: 16, mutable: true, owners: Default::default() })];
         Regions::new(true, true, case != "disabled", case != "backedge", true, usize::MAX)
             .run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
         let expected = match case {
@@ -845,7 +849,7 @@ fn joined_fields_require_available_versions_on_all_paths() {
         pos.ins().return_(&[last]);
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
-        let roots = [(base, Root { mutable: true, owners: Default::default() })];
+        let roots = [(base, Root { bytes: 16, mutable: true, owners: Default::default() })];
         let ceiling = if mode == "budget" { f.dfg.num_insts() } else { usize::MAX };
         Regions::new(true, true, true, mode != "disabled", true, ceiling)
             .run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
