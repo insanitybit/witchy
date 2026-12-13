@@ -53,6 +53,8 @@ pub(super) struct Pipeline {
     special_clones: usize,
     special_budget: usize,
     edge_budget: usize,
+    selects: bool,
+    select_budget: usize,
     capture_budget: usize,
     fragments: bool,
     broad_fragments: bool,
@@ -178,6 +180,7 @@ impl Pipeline {
         let mut relations = literals;
         let mut specialize = literals;
         let mut edges = literals;
+        let mut selects = literals;
         let mut shortcuts = literals;
         let mut captures = literals;
         let mut fragments = literals;
@@ -197,6 +200,7 @@ impl Pipeline {
                 "" => (),
                 "specialize" => specialize = false,
                 "edges" => edges = false,
+                "selects" => selects = false,
                 "shortcuts" => shortcuts = false,
                 "fragments" => fragments = false,
                 "captures" => captures = false,
@@ -230,6 +234,7 @@ impl Pipeline {
                 "sparse" => sparse = false,
                 "compositional" => {
                     sparse = false;
+                    selects = false;
                     shortcuts = false;
                     nested = false;
                     induction = false;
@@ -323,6 +328,8 @@ impl Pipeline {
             loop_visits: cap(16384),
             special_clones: cap(128),
             special_budget: if specialize { cap(65536) } else { 0 },
+            selects: edges && selects,
+            select_budget: if edges && selects { cap(1 << 18) } else { 0 },
             edge_budget: if edges { cap(1 << 20) } else { 0 },
             fragments: fragments && captures,
             broad_fragments,
@@ -731,6 +738,20 @@ impl Pipeline {
                 else { "no-match" };
             report.row(index, "post-simplify", "", format_args!("quotient\t{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
+        }
+        // Consume the simplified graph after all queries using the old flow.
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut decisions = self.report.as_ref().map(|_| String::new());
+        let (visits, changed) = super::edges::select_diamonds(f, &mut self.select_budget, decisions.as_mut());
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if !self.selects { "disabled" }
+                else if changed != 0 { "applied" }
+                else if !(4..=2048).contains(&f.dfg.num_insts()) { "size" }
+                else if visits == 0 { "budget" }
+                else { "no-match" };
+            report.row(index, "post-simplify", decisions.as_deref().unwrap_or_default(),
+                format_args!("selects\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
     }

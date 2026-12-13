@@ -98,7 +98,12 @@ fn main(console: Console<Write>):
     for options in ({}, {"WITCHY_NATIVE_INLINING": "off"}):
         route = body(cascade, "route", **options)
         assert "brif" not in route and "udiv" not in route, route
-        previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse", **options)
+        # Either executable-edge propagation or selecting both constants
+        # can expose the dead division. Check each independently.
+        for disabled in ("selects", "sparse"):
+            single = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE=disabled, **options)
+            assert "brif" not in single and "udiv" not in single, single
+        previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects", **options)
         assert "brif" in previous, previous
 
     masks = Path(tmp) / "masks.wy"
@@ -133,6 +138,54 @@ fn main(console: Console<Write>):
     assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="joined")
     assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="bitfacts")
     assert "brif" in body(masks, "possible")
+
+    choices = Path(tmp) / "choices.wy"
+    choices.write_text("""import console
+
+fn choose(x: U64, y: U64, test: Bool) -> U64:
+    let mut picked = y
+    if test:
+        picked = x
+    return picked
+
+fn bias(x: U64) -> U64:
+    let mut n: U64 = 0
+    if x > 12:
+        n = 21
+    else:
+        n = 7
+    return n
+
+fn guarded(x: U64) -> U64:
+    let mut n: U64 = 7
+    if x > 0:
+        n = 99 / x
+    return n
+
+fn main(console: Console<Write>):
+    for i in 0..21:
+        console.print_int(choose(i, 16, i > 4))
+        console.print_int(bias(i))
+        console.print_int(guarded(i))
+""")
+    answers = []
+    for i in range(21):
+        answers.extend((i if i > 4 else 16, 21 if i > 12 else 7, 99 // i if i else 7))
+    expected = "".join(f"{v}\n" for v in answers).encode()
+    for mode in ("auto", "selects", "compositional", "budget"):
+        opts = dict(WITCHY_NATIVE_ARGUMENTS="off", WITCHY_NATIVE_INLINING="off")
+        if mode == "budget":
+            opts["WITCHY_NATIVE_OPT_BUDGET"] = "1"
+        elif mode != "auto":
+            opts["WITCHY_NATIVE_OPT_DISABLE"] = mode
+        result = run(compiler, "build", choices, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="", **opts)
+        assert run(exe, "--output").stdout == expected
+        for name in ("choose", "bias", "guarded"):
+            marker = f"; {name} after Cranelift's mid-end\n"
+            ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
+            selected = name != "guarded" and mode == "auto"
+            assert ("select" in ir) == selected and ("brif" in ir) != selected, ir
 
     divisions = Path(tmp) / "divisions.wy"
     divisions.write_text("""import console
@@ -2086,7 +2139,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)

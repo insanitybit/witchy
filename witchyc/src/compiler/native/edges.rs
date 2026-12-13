@@ -756,3 +756,128 @@ fn carried_exit_requires_a_stable_flag_and_exact_latch_arguments() {
         }
     }
 }
+// Plan all diamonds on the original CFG. Each arm belongs to exactly
+// one branch and ends in a jump, so no two plans can remove the same
+// block or remove a branch site. A common join has at least two incoming
+// edges and cannot itself be a removable arm.
+pub(super) fn select_diamonds(
+    f: &mut ir::Function,
+    budget: &mut usize,
+    mut trace: Option<&mut String>,
+) -> (usize, usize) {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::InstBuilder;
+    let size = f.dfg.num_insts();
+    if !(4..=2048).contains(&size) || size > *budget {
+        return (0, 0);
+    }
+    *budget -= size;
+    let mut cfg = None;
+    let mut plans = Vec::new();
+    for b in f.layout.blocks() {
+        let Some(term) = f.layout.last_inst(b) else {
+            continue;
+        };
+        let Data::Brif { arg, blocks, .. } = f.dfg.insts[term] else {
+            continue;
+        };
+        let d = &f.dfg;
+        let arms = blocks.map(|edge| edge.block(&d.value_lists));
+        if arms[0] == arms[1] || arms.contains(&b) {
+            continue;
+        }
+        let inspect = |arm| {
+            if !d.block_params(arm).is_empty() || Some(arm) == f.layout.entry_block() {
+                return None;
+            }
+            let jump = f.layout.last_inst(arm)?;
+            let Data::Jump { destination, .. } = d.insts[jump] else {
+                return None;
+            };
+            let start = f.layout.first_inst(arm)?;
+            if start != jump
+                && (f.layout.next_inst(start) != Some(jump)
+                    || d.insts[start].opcode() != Op::Iconst)
+            {
+                return None;
+            }
+            Some(destination)
+        };
+        let [Some(left), Some(right)] = arms.map(inspect) else {
+            continue;
+        };
+        let join = left.block(&d.value_lists);
+        if join != right.block(&d.value_lists)
+            || arms.contains(&join)
+            || d.block_params(join).len() > 4
+        {
+            continue;
+        }
+        let mut args = Vec::new();
+        let mut selects = 0;
+        for (x, y) in left.args(&d.value_lists).zip(right.args(&d.value_lists)) {
+            let (Some(x), Some(y)) = (x.as_value(), y.as_value()) else {
+                break;
+            };
+            let [x, y] = [x, y].map(|v| d.resolve_aliases(v));
+            if x != y {
+                if !matches!(
+                    d.value_type(x),
+                    ir::types::I8 | ir::types::I16 | ir::types::I32 | ir::types::I64
+                ) {
+                    break;
+                }
+                selects += 1;
+            }
+            args.push((x, y));
+        }
+        if args.len() != d.block_params(join).len() || selects > 2 {
+            continue;
+        }
+        let graph = cfg.get_or_insert_with(|| ControlFlowGraph::with_function(f));
+        if arms.iter().any(|&arm| graph.pred_iter(arm).count() != 1) {
+            continue;
+        }
+        plans.push((b, term, arg, arms, join, args));
+        if plans.len() == 16 {
+            break;
+        }
+    }
+    let count = plans.len();
+    for (b, term, arg, arms, join, args) in plans {
+        // Move only total constants. All other values were already
+        // available before the branch. Keep evaluation of its condition.
+        for arm in arms {
+            let start = f.layout.first_inst(arm).unwrap();
+            if f.dfg.insts[start].opcode() == Op::Iconst {
+                f.layout.remove_inst(start);
+                f.layout.insert_inst(start, term);
+            }
+            f.layout.remove_block_and_insts(arm);
+        }
+        let mut cursor = FuncCursor::new(f).at_inst(term);
+        let values: Vec<_> = args
+            .into_iter()
+            .map(|(x, y)| {
+                if x == y {
+                    x.into()
+                } else {
+                    cursor.ins().select(arg, x, y).into()
+                }
+            })
+            .collect();
+        let destination = f.dfg.block_call(join, &values);
+        f.dfg.insts[term] = Data::Jump {
+            opcode: Op::Jump,
+            destination,
+        };
+        if let Some(log) = trace.as_deref_mut() {
+            use std::fmt::Write as _;
+            if !log.is_empty() {
+                log.push(',');
+            }
+            let _ = write!(log, "{b}=select");
+        }
+    }
+    (size, count)
+}
