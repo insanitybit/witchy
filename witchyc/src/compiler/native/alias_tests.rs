@@ -791,10 +791,23 @@ fn field_continuations_require_unique_edges_and_valid_versions() {
             _ => last,
         };
         if let Some(read) = header {
-            assert_eq!(f.dfg.resolve_aliases(read), read, "{case}");
+            if case == "loop-exit" {
+                let d = &f.dfg;
+                let param = d.block_params(middle)[0];
+                assert_eq!(d.resolve_aliases(read), param);
+                let jump = f.layout.last_inst(entry).unwrap();
+                let seed = &d.insts[jump].branch_destination(&d.jump_tables, &d.exception_tables)[0];
+                assert_eq!(seed.args(&d.value_lists).next().unwrap().as_value(), Some(initial));
+                let test = f.layout.last_inst(middle).unwrap();
+                let arms = d.insts[test].branch_destination(&d.jump_tables, &d.exception_tables);
+                assert_eq!(arms[0].args(&d.value_lists).next().unwrap().as_value(), Some(input));
+                assert_eq!(arms[1].args(&d.value_lists).count(), 0);
+            } else {
+                assert_eq!(f.dfg.resolve_aliases(read), read, "{case}");
+            }
         }
         assert_eq!(f.dfg.resolve_aliases(last), expected, "{case}");
-        assert_eq!(counts.reused, usize::from(expected != last), "{case}");
+        assert_eq!(counts.reused, usize::from(expected != last) + usize::from(case == "loop-exit"), "{case}");
         assert_eq!(counts.stores, 0);
         optimize(f);
     }

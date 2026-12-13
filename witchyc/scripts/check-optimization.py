@@ -425,6 +425,47 @@ fn main(console: Console<Write>):
     ir = body(stable_loop, "accumulate", WITCHY_NATIVE_INLINING="off")
     assert ir.count("load.i64") >= 2, ir
 
+    # Carry the stored value around the loop without moving any stores.
+    cursor = Path(tmp) / "cursor.wy"
+    cursor.write_text("""import console
+
+type Cursor:
+    count: U64
+    other: U64
+
+fn advance(row: &mut Cursor, n: U64) -> U64:
+    let before = row.count
+    for i in 0..n:
+        row.count += i + 1
+    return before
+
+fn main(console: Console<Write>):
+    let mut row = Cursor(7, 11)
+    console.print_int(advance(&mut row, 0))
+    console.print_int(row.count)
+    console.print_int(advance(&mut row, 5))
+    console.print_int(row.count)
+""")
+    cursor.with_suffix(".expected").write_bytes(b"7\n7\n7\n22\n")
+    for disabled in ("", "diamonds"):
+        ir = body(cursor, "advance", WITCHY_NATIVE_INLINING="off",
+                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert ir.count("load.i64") == (2 if disabled else 1), ir
+        assert "store " in ir and "uadd_overflow" in ir, ir
+    original = cursor.read_text()
+    cursor.write_text(original.replace("row.count +=", "if i == 2:\n            continue\n        row.count +="))
+    cursor.with_suffix(".expected").write_bytes(b"7\n7\n7\n19\n")
+    body(cursor, "advance", WITCHY_NATIVE_INLINING="off")
+    cursor.write_text(original.replace("Cursor(7,", "Cursor(18446744073709551612,"))
+    outcomes = []
+    for disabled in ("", "diamonds"):
+        run(compiler, "build", cursor, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode
+        outcomes.append((result.returncode, result.stdout))
+    assert outcomes[0] == outcomes[1]
+
     arithmetic = Path(tmp) / "arithmetic.wy"
     arithmetic.write_text("""import console
 

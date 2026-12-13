@@ -230,11 +230,39 @@ impl FieldJoin {
     }
 }
 
+fn clobber(op: Op) -> bool {
+    op.can_store() || op.is_call() || matches!(op, Op::Fence | Op::AtomicLoad | Op::StackSwitch)
+}
+
 impl Transfers {
+    // A loop body often starts after a header test. Walk back through
+    // single-entry blocks only when the entire prefix preserves memory.
+    // No reads move, so the zero-trip path performs no extra evaluation.
+    fn join_block(f: &Function, flow: &Flow, mut block: Block, fuel: &mut usize) -> Option<Block> {
+        for _ in 0..4 {
+            let mut preds = flow.cfg.pred_iter(block);
+            let pred = preds.next()?;
+            if preds.next().is_some() {
+                return (f.dfg.block_params(block).len() < 12).then_some(block);
+            }
+            if pred.block == block || !flow.domtree.block_dominates(pred.block, block) {
+                return None;
+            }
+            block = pred.block;
+            for inst in f.layout.block_insts(block) {
+                *fuel = fuel.checked_sub(1)?;
+                if clobber(f.dfg.insts[inst].opcode()) {
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
     fn parameter(&self, f: &Function, flow: &Flow, block: Block, load: Inst, field: Field) -> Option<FieldJoin> {
         let mut inputs = Vec::new();
         for pred in flow.cfg.pred_iter(block) {
-            if inputs.len() >= 4 || flow.domtree.block_dominates(block, pred.block)
+            if inputs.len() >= 4
                 || !matches!(f.dfg.insts[pred.inst].opcode(), Op::Jump | Op::Brif)
             {
                 return None;
@@ -475,9 +503,7 @@ impl Regions {
             }
             // Only loads before the first possible clobber can consume
             // predecessor values directly. Limit added argument pressure.
-            let mut can_join = merge && transfers.exits.len() >= 2
-                && f.dfg.block_params(block).len() < 12
-                && flow.cfg.pred_iter(block).nth(1).is_some();
+            let mut can_join = merge && !transfers.exits.is_empty();
             previous = Some(block);
             for inst in f.layout.block_insts(block) {
                 stats.visits += 1;
@@ -502,9 +528,10 @@ impl Regions {
                                     edits.push((inst, value));
                                 } else if can_join && joins.len() < 8 && self.transfers >= 32 {
                                     self.transfers -= 32;
-                                    if let Some(join) = transfers.parameter(f, flow, block, inst, field) {
-                                        joins.push(join);
-                                        can_join = false;
+                                    // Backedge snapshots are not available until the
+                                    // end of traversal. Defer all edge validation.
+                                    if let Some(header) = Transfers::join_block(f, flow, block, &mut self.transfers) {
+                                        joins.push((header, inst, field));
                                     }
                                 }
                             } else {
@@ -532,8 +559,7 @@ impl Regions {
                 }
                 if fields {
                     let opcode = d.insts[inst].opcode();
-                    if opcode.can_store() || opcode.is_call() ||
-                        matches!(opcode, Op::Fence | Op::AtomicLoad | Op::StackSwitch) {
+                    if clobber(opcode) {
                         can_join = false;
                     }
                     if let Data::Store {
@@ -609,10 +635,18 @@ impl Regions {
         if let Some(summary) = writes {
             self.writes.insert(id, summary);
         }
-        stats.parameters = joins.len();
-        for join in joins {
-            edits.push(join.apply(f));
+        // Limit pressure to one new parameter per join. A latch may
+        // carry the load itself, which becomes a copy of the parameter.
+        let mut changed = Vec::new();
+        for (header, load, field) in joins {
+            if !changed.contains(&header)
+                && let Some(join) = transfers.parameter(f, flow, header, load, field)
+            {
+                changed.push(header);
+                edits.push(join.apply(f));
+            }
         }
+        stats.parameters = changed.len();
         stats.reused = edits.len();
         for (inst, old) in edits {
             let result = f.dfg.first_result(inst);
