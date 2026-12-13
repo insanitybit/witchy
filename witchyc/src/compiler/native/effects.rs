@@ -6,6 +6,7 @@ use super::{Function, alias::Root, demand::Input, regions::plain_place};
 use crate::compiler::{
     call_graph,
     instances::Plan,
+    logical_place::{Place, Projection},
     logical_body::{Binary, Bits, Expr, Pointee, Stmt, Ty, Value},
 };
 use cranelift_codegen::ir::{self, ExternalName, InstructionData as Data};
@@ -191,6 +192,23 @@ impl Local<'_> {
                 && self.slice_roots & (1u64 << p.root) != 0)
     }
 
+    // Forming a view or reborrow evaluates each subscript even when the
+    // callee never reads the payload. Only follow checked shared roots.
+    fn shared_place(&mut self, p: &Place, depth: usize) -> Option<()> {
+        if !p.pointer || p.mutable || p.root >= 64
+            || self.shared_roots & (1u64 << p.root) == 0 || p.projections.len() > 4
+        {
+            return None;
+        }
+        for step in &p.projections {
+            if let Projection::Index { value, .. } = step {
+                self.facts.may |= TRAP;
+                self.expr(value, depth + 1)?;
+            }
+        }
+        Some(())
+    }
+
     fn expr(&mut self, e: &Expr, depth: usize) -> Option<()> {
         self.charge(depth)?;
         if shared_slice(e.ty) {
@@ -201,6 +219,9 @@ impl Local<'_> {
             // entire chain, including computations of both endpoints.
             // Text boundary validation may itself read payload bytes.
             match &e.kind {
+                Value::SliceOf(place, _) if self.projected => {
+                    return self.shared_place(place, depth);
+                }
                 Value::SlicePart(base, lo, hi, _) | Value::SliceWithin(base, lo, hi, _)
                     if self.projected && base.ty == e.ty =>
                 {
@@ -217,40 +238,16 @@ impl Local<'_> {
         }
         match &e.kind {
             Value::Address(p) if p.projections.is_empty() && grant(e.ty) => {}
-            // A shared field reborrow stays within the already validated
-            // record. The callee contributes its own read effects.
-            Value::Address(p)
-                if self.projected && (shared(e.ty) || grant(e.ty)) && p.pointer && !p.mutable
-                    && p.root < 64 && self.shared_roots & (1u64 << p.root) != 0
-                    && p.projections.len() <= 4
-                    && p.projections.iter().all(|step| matches!(
-                        step, crate::compiler::logical_place::Projection::Field { .. }
-                    )) => {}
+            Value::Address(p) if self.projected && (shared(e.ty) || grant(e.ty)) => {
+                self.shared_place(p, depth)?;
+            }
             Value::Unit | Value::U64(_) | Value::Bool(_) => {}
             Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {}
-            Value::ReadPlace(p)
-                if p.pointer
-                    && !p.mutable
-                    && scalar(p.ty)
-                    && p.root < 64
-                    && self.shared_roots & (1u64 << p.root) != 0
-                    && !p.projections.is_empty()
-                    && p.projections.len() <= 4 =>
-            {
-                use crate::compiler::logical_place::Projection;
-                if !matches!(p.projections.as_slice(), [Projection::Field { .. }]) {
-                    if !self.projected {
-                        return None;
-                    }
-                    // Repeated calls can reuse only completed accesses.
-                    // Each subscript still contributes its own effects.
-                    for step in &p.projections {
-                        if let Projection::Index { value, .. } = step {
-                            self.facts.may |= TRAP;
-                            self.expr(value, depth + 1)?;
-                        }
-                    }
+            Value::ReadPlace(p) if scalar(p.ty) && !p.projections.is_empty() => {
+                if !self.projected && !matches!(p.projections.as_slice(), [Projection::Field { .. }]) {
+                    return None;
                 }
+                self.shared_place(p, depth)?;
                 self.facts.may |= READ;
             }
             Value::SliceLen(slice) if shared_slice(slice.ty) => self.expr(slice, depth + 1)?,

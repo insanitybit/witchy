@@ -3923,6 +3923,33 @@ def check_window_effects():
 fn word(data: &[U8], at: U64) -> U64:
     return data.read_le64(at)
 
+type Packet:
+    bytes: [U8; 10]
+
+fn fixed(data: &Packet, at: U64) -> U64:
+    let view = data.bytes.slice()
+    return word(view, at)
+
+fn twice(data: &Packet, at: U64) -> U64:
+    return fixed(data, at) + fixed(data, at)
+
+fn row(data: &[[U8; 10]; 2], i: U64) -> U64:
+    return word(data[i].slice(), 0)
+
+fn pair(data: &[[U8; 10]; 2], i: U64) -> U64:
+    return row(data, i) + row(data, i)
+
+fn noisy_row(out: &Console<Write>, data: &[[U8; 10]; 2], i: U64) -> U64:
+    return word(data[emit(out, i)].slice(), 0)
+
+fn trace_rows(out: &Console<Write>, data: &[[U8; 10]; 2], i: U64) -> U64:
+    return noisy_row(out, data, i) + noisy_row(out, data, i)
+
+fn update(packet: &mut Packet, at: U64) -> U64:
+    let before = fixed(packet, at)
+    packet.bytes[1] = 9
+    return before + fixed(packet, at)
+
 fn view(data: &[U8], start: U64, end: U64) -> U64:
     return word(data.part(start, end), 0)
 
@@ -3986,11 +4013,17 @@ fn main(console: Console<Write>):
     console.print_int(guarded(data.slice(), 1, 9))
     console.print_int(guarded(data.slice(), 9, 1))
     console.print_int(guarded(data.slice(), 0, 11))
+    let mut packet = Packet(data)
+    let rows: [[U8; 10]; 2] = [data, data]
+    console.print_int(twice(&packet, 1))
+    console.print_int(pair(&rows, 1))
+    console.print_int(trace_rows(&console, &rows, 1))
+    console.print_int(update(&mut packet, 1))
     console.print_int(changed(data.slice_mut(), 1))
     console.print_int(observed(&console, data.slice(), 1, 10))
     console.print_int(named_observed(&console, data.slice(), 0, 8))
 """)
-    expected = b"526\n2\n526\n2\n0\n16\n0\n0\n532\n10\n10\n18\n8\n8\n16\n"
+    expected = b"526\n2\n526\n2\n0\n16\n0\n0\n526\n134656\n1\n1\n134656\n528\n532\n10\n10\n18\n8\n8\n16\n"
     for disabled in ("", "effects", "projections"):
         result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
                      WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
@@ -3998,9 +4031,9 @@ fn main(console: Console<Write>):
         def section(name):
             marker = f"; {name} after Cranelift's mid-end\n"
             return result.stderr.decode().split(marker)[1].split("}", 1)[0]
-        for name in ("repeated", "guarded", "named_pair"):
+        for name in ("repeated", "guarded", "named_pair", "twice", "pair"):
             assert section(name).count(" = call ") == (2 if disabled else 1), section(name)
-        for name in ("changed", "observed", "named_observed"):
+        for name in ("changed", "observed", "named_observed", "trace_rows", "update"):
             assert section(name).count(" = call ") == 2, section(name)
         assert "trap" not in section("width") and "trap" in section("word")
 
