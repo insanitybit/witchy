@@ -150,6 +150,7 @@ pub(super) struct Pipeline {
     pub(super) shifts: bool,
     pub(super) divisors: bool,
     quotient: bool,
+    frame_budget: Option<usize>,
     quotient_budget: usize,
     aggregate_budget: usize,
     calls: bool,
@@ -260,6 +261,7 @@ impl Pipeline {
         let mut rangescan = scan;
         let mut stream = scan;
         let mut stream_conditions = true;
+        let mut frames = literals;
         let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut shifts = literals;
         let mut divisors = literals;
@@ -317,6 +319,7 @@ impl Pipeline {
                 "maps" => maps = false,
                 "fold" => fold = false,
                 "scan" => scan = false,
+                "frames" => frames = false,
                 "quotient" => quotient = false,
                 "shifts" => shifts = false,
                 "divisors" => divisors = false,
@@ -374,6 +377,7 @@ impl Pipeline {
                     fragments = false;
                     shifts = false;
                     divisors = false;
+                    frames = false;
                     quotient = false;
                     predicates = false;
                     relations = false;
@@ -483,6 +487,7 @@ impl Pipeline {
             shifts,
             divisors,
             quotient,
+            frame_budget: frames.then(|| cap(1 << 18)),
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             conditions: scan && predicates && conditions,
             condition_budget: cap(4096),
@@ -848,6 +853,24 @@ impl Pipeline {
                 else { "no-match" };
             report.row(contracts::QUOTIENT, index, "post-simplify", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn frames(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        if f.sized_stack_slots.is_empty() { return Ok(()); }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut decisions = self.report.as_ref().map(|_| String::new());
+        let before = self.frame_budget.unwrap_or(0);
+        let (status, removed) = match &mut self.frame_budget {
+            Some(fuel) => super::frames::compact(f, fuel, decisions.as_mut()),
+            None => ("disabled", 0),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.frame_budget.unwrap_or(0);
+            report.row(contracts::FRAMES, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{removed}\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
     }

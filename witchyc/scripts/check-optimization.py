@@ -2821,6 +2821,12 @@ fn main(console: Console<Write>):
     for name, phase in (("fold_method", "fold"), ("fold_iterator", "scan")):
         code, sites = reported_body(widened, name, phase, stage="lower", WITCHY_NATIVE_INLINING="off")
         assert "load.i8x16" in code and "tail-widen=" in sites, (code, sites)
+    # Promotion consumes both records. Their old physical slots must
+    # disappear as well, even when the iterator stays out of line.
+    compact, slots = reported_body(widened, "fold_iterator", "frames")
+    assert "explicit_slot" not in compact and slots == "ss0=16,ss1=16", (compact, slots)
+    original = body(widened, "fold_iterator", WITCHY_NATIVE_OPT_DISABLE="frames")
+    assert original.count("explicit_slot 16") == 2, original
     # A second constructor argument must still be evaluated.
     widened.write_text(nested.replace("value: U8", "value: U8\n    other: U8")
                        .replace("Sample(bytes[i])", "Sample(bytes[i], bytes[0])")

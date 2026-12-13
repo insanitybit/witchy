@@ -6,6 +6,7 @@ mod effects;
 mod demand;
 mod ranges;
 mod optimize;
+mod frames;
 mod guards;
 mod edges;
 mod scalar;
@@ -688,6 +689,7 @@ fn object(
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
         optimizer.quotients(&mut context.func, i)?;
+        optimizer.frames(&mut context.func, i)?;
         let function_id = function.id;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it

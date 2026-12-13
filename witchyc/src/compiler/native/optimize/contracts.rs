@@ -290,3 +290,13 @@ pub(super) const QUOTIENT: Contract = Contract {
     charges: "instruction visits",
     consumers: "codegen",
 };
+
+pub(super) const FRAMES: Contract = Contract {
+    name: "frames",
+    requires: "final physical body",
+    reads: "stack addresses,operands,stack maps",
+    writes: "physical slots,stack addresses",
+    invalidates: "slot indices,frame layout",
+    charges: "slots,instructions,operands",
+    consumers: "codegen",
+};
