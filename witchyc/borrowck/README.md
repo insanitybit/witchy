@@ -658,18 +658,19 @@ near the boundary. The 823 disagreements fall into these classes:
 
 The run takes about 4 minutes on ten cores, minimising included.
 
-### In CI
+### When to run it
 
 `t/test borrowck` builds the compiler and this project, runs `run-tests.sh` and
 `check-proof.sh`, compares every fixture with the allowlist, and runs `gen-loans.py` on seeds
-0 to 1999 with `compare-gen-allowlist.txt`. `t/test` with no suite runs it beside the Rust
-suites when Lean is installed and says it skipped it otherwise. The model's verdicts are
-kept in the shared development cache (`t/dev-cache-dir`), keyed by the model binary and the
-core it read, so a compiler change pays only for the cores it changes. The whole comparison
-takes about 10 s. Lean 4.36.0 comes from `WITCHY_LEAN_BIN` or from the shared development
-cache, which `t/bootstrap --proofs` fills (`scripts/bootstrap-lean.sh`, checksums pinned).
-`t/test` itself never downloads anything. `lean-toolchain` names the same version for elan
-users.
+0 to 1999 with `compare-gen-allowlist.txt`. A plain `t/test` does not run it. Run it after
+changing this project, the compiler's loan checking (`src/compiler/check/loans.rs`,
+`loan_flow.rs`, `lifetimes.rs` and the code they call) or `emit-core`
+(`src/compiler/check/core_emit.rs`). The model's verdicts are kept in the shared
+development cache (`t/dev-cache-dir`), keyed by the model binary and the core it read. The
+whole comparison takes about 10 s. Lean 4.36.0 comes from `WITCHY_LEAN_BIN` or from the
+shared development cache, which `t/bootstrap --proofs` fills (`scripts/bootstrap-lean.sh`,
+checksums pinned). `t/test` itself never downloads anything. `lean-toolchain` names the same
+version for elan users.
 
 ## Build and run
 

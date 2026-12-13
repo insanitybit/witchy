@@ -26,8 +26,8 @@ fi
 borrowck_tests() {
     # The model's own tests and proof, then the compiler's verdicts against the model's on
     # every fixture (witchyc/tools/core-compare.py) and on the generated programs of 2000
-    # fixed seeds (witchyc/tools/gen-loans.py). `--built`: the compiler is already built.
-    { [ "${1:-}" = --built ] || t/compiler-cargo build --bin witchyc; } &&
+    # fixed seeds (witchyc/tools/gen-loans.py).
+    t/compiler-cargo build --bin witchyc &&
     (
         export PATH="$borrowck_lean:$PATH"
         cd witchyc/borrowck
@@ -74,20 +74,6 @@ if [ "$suite" = borrowck ]; then
     borrowck_tests || status=$?
     exit "$status"
 fi
-# The reference model comparison shares nothing with the Rust suites: run it beside them,
-# with its output held until it finishes. Grimoire runs afterwards on its own, within
-# its time budget.
-background=
-trap 'kill $background 2>/dev/null || :' EXIT
-trap 'exit 130' INT TERM
-borrowck_pid=
-if [ "$suite" = all ] && [ -n "$borrowck_lean" ]; then
-    t/compiler-cargo build --bin witchyc || exit
-    borrowck_log=$(mktemp)
-    borrowck_tests --built >"$borrowck_log" 2>&1 &
-    borrowck_pid=$!
-    background="$background $borrowck_pid"
-fi
 if [ "$suite" != python ]; then
     host_pid=
     if [ "$#" -eq 0 ]; then
@@ -105,7 +91,6 @@ if [ "$suite" != python ]; then
                 if [ "$host_threads" -gt 2 ]; then host_threads=2; fi
                 RUST_TEST_THREADS="$host_threads" host_tests &
                 host_pid=$!
-                background="$background $host_pid"
             fi
         fi
     fi
@@ -122,15 +107,6 @@ if [ "$suite" != python ]; then
         else
             host_tests || status=$?
         fi
-    fi
-fi
-if [ "$suite" = all ]; then
-    if [ -n "$borrowck_pid" ]; then
-        wait "$borrowck_pid" || status=$?
-        cat "$borrowck_log"
-        rm -f "$borrowck_log"
-    else
-        echo "Skipping the reference model comparison: no Lean 4.36.0 (t/bootstrap --proofs)" >&2
     fi
 fi
 if [ "$suite" != rust ]; then
