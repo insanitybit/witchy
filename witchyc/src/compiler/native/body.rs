@@ -790,3 +790,20 @@ impl Body<'_, '_> {
         self.fb.ins().uextend(I64, value)
     }
 }
+
+// Follow a returned value backwards through consecutive local bindings.
+// Callers must account for the entire prefix before bypassing a call.
+// A write to an input could change the meaning of a later formal read.
+fn unbind<'a>(mut e: &'a Expr, prefix: &mut &'a [Stmt], inputs: usize) -> &'a Expr {
+    while let [rest @ .., Stmt::Set(id, value)] = *prefix {
+        let Logical::ReadPlace(p) = &e.kind else { break };
+        if (*id as usize) < inputs || p.pointer || !p.projections.is_empty()
+            || p.root != *id || e.ty != value.ty
+        {
+            break;
+        }
+        e = value;
+        *prefix = rest;
+    }
+    e
+}

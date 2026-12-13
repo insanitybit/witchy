@@ -33,19 +33,7 @@ pub(in crate::compiler::native) enum Widen {
     Field,
 }
 
-// Trace a single-use chain backwards through the exact statement prefix.
-// The caller must consume the entire prefix, so even an unused trapping
-// initializer prevents the summary. Parameter zero is never a binding.
-fn unbind<'a>(mut e: &'a Expr, prefix: &mut &'a [Stmt]) -> &'a Expr {
-    while let [rest @ .., Stmt::Set(id, value)] = *prefix {
-        if *id == 0 || root(e) != Some(*id) || e.ty != value.ty {
-            break;
-        }
-        e = value;
-        *prefix = rest;
-    }
-    e
-}
+use super::super::unbind;
 
 // Compose one field projection with any number of identity steps within
 // the forwarding budget. Only a byte can leave the projected field.
@@ -90,20 +78,20 @@ pub(in crate::compiler::native) fn summary(
             return None;
         }
         let mut prefix = bindings;
-        let e = unbind(e, &mut prefix);
+        let e = unbind(e, &mut prefix, 1);
         match &e.kind {
             Logical::Call(call) if call.contract_site.is_none() => {
                 let [arg] = call.args.as_slice() else {
                     return None;
                 };
-                source = projection(unbind(arg, &mut prefix), source)?;
+                source = projection(unbind(arg, &mut prefix, 1), source)?;
                 if !prefix.is_empty() {
                     return None;
                 }
                 id = call.instance? as usize;
             }
             Logical::Widen(x) if x.ty == Ty::Unsigned(Scalar::U8) => {
-                let x = unbind(x, &mut prefix);
+                let x = unbind(x, &mut prefix, 1);
                 if !prefix.is_empty() {
                     return None;
                 }

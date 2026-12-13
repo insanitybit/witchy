@@ -301,6 +301,19 @@ pub(in crate::compiler::native) fn cost(
         }
         Some(paths)
     }
+    // Pricing and product recognition must see the identical expression.
+    // Refuse any extra initializer, including an unused checked operation.
+    fn returned(f: &super::LogicalFunction) -> Option<(&Expr, u8)> {
+        let [bindings @ .., Stmt::Return(e, drops, _)] = super::scan::body(&f.body) else {
+            return None;
+        };
+        if !drops.is_empty() || bindings.len() > 4 {
+            return None;
+        }
+        let mut prefix = bindings;
+        let value = super::unbind(e, &mut prefix, f.params.len());
+        prefix.is_empty().then_some((value, bindings.len() as u8))
+    }
     fn visit(plan: &Plan, i: usize, fuel: &mut Work, depth: usize) -> Option<Paths> {
         let f = &plan.instances.get(i)?.function;
         if f.result != Ty::U64
@@ -312,14 +325,9 @@ pub(in crate::compiler::native) fn cost(
         {
             return None;
         }
-        match f.body.as_slice() {
-            [Stmt::Return(e, drops, _)] | [Stmt::Return(e, drops, _), Stmt::Expire(_)]
-                if drops.is_empty() =>
-            {
-                price(plan, e, fuel, depth)
-            }
-            _ => None,
-        }
+        let (e, copies) = returned(f)?;
+        fuel.left = fuel.left.checked_sub(copies)?;
+        price(plan, e, fuel, depth)
     }
     let mut fuel = Work { left: 20, divisions: 0 };
     let paths = visit(plan, i, &mut fuel, 0)?;
@@ -329,7 +337,7 @@ pub(in crate::compiler::native) fn cost(
     // Even unused arguments must be total at every forwarding boundary.
     fn product(plan: &Plan, i: usize, depth: usize) -> Option<Product> {
         let f = &plan.instances.get(i)?.function;
-        let [Stmt::Return(e, _, _), ..] = f.body.as_slice() else { return None };
+        let (e, _) = returned(f)?;
         let formal = |arg: &Expr| {
             let id = variable(arg)?;
             (id < f.params.len() as u32).then_some(id as u8)

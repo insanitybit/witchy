@@ -3674,6 +3674,27 @@ fn main(console: Console<Write>):
     assert any(b.count("umulhi") == 2 and "trapnz" not in b
                for b in split.split("\nblock")), split
 
+    # Scalar copies of a product or a forwarded result preserve both
+    # factors. Every initializer still has to be accounted for.
+    bound = reductions.read_text().replace("return b * a",
+        "let value = b * a\n    let copy = value\n    return copy").replace(
+        "return multiply(right, left)", "let term = multiply(right, left)\n    return term")
+    reductions.write_text(bound)
+    fast = body(reductions, "wrapped", **isolated)
+    assert any(b.count("umulhi") == 2 and "call " not in b and "trapnz" not in b
+               for b in fast.split("\nblock")), fast
+    # A zero rate makes the product safe and the unused division fail.
+    # Use an even trip count so no scalar tail can hide a skipped trap.
+    failing = bound.split("fn main(")[0].replace("let value = b * a", "let _ = 1 / b\n    let value = b * a")
+    reductions.write_text(failing + "fn main(console: Console<Write>):\n    console.print_int(wrapped(0, 16, 0))\n")
+    failures = []
+    for mode in ("off", "on"):
+        run(compiler, "build", reductions, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT=mode, **isolated)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        failures.append((result.returncode, result.stdout, result.stderr))
+    assert failures[0] == failures[1] and failures[0][0] < 0, failures
+
 
 def check_versions():
     versions = Path(tmp) / "versions.wy"
