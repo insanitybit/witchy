@@ -580,7 +580,9 @@ impl Queries {
                 if interleaved && recent[0].is_some() && (op.can_store() || op.is_call()) {
                     let change = (roots.len() <= 32)
                         .then(|| regions.change(f, roots, inst)).flatten();
-                    if change.is_some() || matches!(d.insts[inst], Data::Store { .. }) {
+                    if change.is_some() || matches!(d.insts[inst], Data::Store { .. })
+                        || regions.ordinary_writer(f, inst)
+                    {
                         // Invalidate each result against its own read set.
                         // A discarded call still executed. Only look through
                         // it to older results if its effects are transparent.
@@ -599,7 +601,7 @@ impl Queries {
                                 let facts = self.query(plan, id);
                                 facts.repeatable() && facts.may & READ == 0
                             };
-                            if disjoint || (!op.is_call() && independent()) {
+                            if disjoint || independent() {
                                 recent[kept] = recent[pos];
                                 kept += 1;
                             } else if recent.get(pos + 1).is_some_and(Option::is_some)

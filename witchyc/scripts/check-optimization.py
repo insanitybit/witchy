@@ -2960,6 +2960,36 @@ fn observed(out: &Console<Write>, data: &[U64], at: U64) -> U64:
 fn scale(x: U64) -> U64:
     return x * 5 + 1
 
+fn store(data: &mut [U64], at: U64, x: U64):
+    data[at] = x
+
+fn forward(data: &mut [U64], at: U64, x: U64):
+    store(data, at, x)
+
+fn publish(out: &Console<Write>, data: &mut [U64], at: U64, x: U64):
+    data[at] = x
+    out.print_int(data[at])
+
+fn external_write(out: &Console<Write>, data: &mut [U64], at: U64) -> U64:
+    let before = scale(at)
+    publish(out, data, at, before)
+    return before + scale(at)
+
+fn wrapped(data: &mut [U64], at: U64) -> U64:
+    let before = scale(at)
+    forward(data, at, before)
+    return before + scale(at)
+
+fn stable_extent(data: &mut [U64], at: U64) -> U64:
+    let before = extent(data)
+    store(data, at, before)
+    return before + extent(data)
+
+fn mutated(data: &mut [U64], at: U64) -> U64:
+    let before = lookup(data, at)
+    forward(data, at, 19)
+    return before + lookup(data, at)
+
 fn independent(data: &mut [U64], at: U64) -> U64:
     let before = scale(at)
     data[at] = before
@@ -2989,8 +3019,19 @@ fn main(console: Console<Write>):
     console.print_int(independent(data.slice_mut(), 1))
     console.print_int(descriptor(data.slice_mut(), 2))
     console.print_int(data[1] + data[2])
+    console.print_int(wrapped(data.slice_mut(), 2))
+    console.print_int(stable_extent(data.slice_mut(), 1))
+    console.print_int(mutated(data.slice_mut(), 2))
+    console.print_int(data[1] + data[2])
+    console.print_int(external_write(&console, data.slice_mut(), 0))
 """)
-    source.with_suffix(".expected").write_bytes(b"20\n28\n24\n1\n1\n22\n34\n12\n8\n10\n")
+    source.with_suffix(".expected").write_bytes(b"20\n28\n24\n1\n1\n22\n34\n12\n8\n10\n22\n8\n36\n23\n1\n2\n")
+    for name in ("wrapped", "stable_extent"):
+        ir = body(source, name, **isolated)
+        assert ir.count("call ") == 2, ir
+        assert body(source, name, WITCHY_NATIVE_OPT_DISABLE="regions", **isolated).count("call ") == 3
+    for name in ("mutated", "external_write"):
+        assert body(source, name, **isolated).count("call ") == 3
     for name in ("independent", "descriptor"):
         assert body(source, name, **isolated).count("call ") == 1
         assert body(source, name, WITCHY_NATIVE_OPT_DISABLE="interleaved", **isolated).count("call ") == 2

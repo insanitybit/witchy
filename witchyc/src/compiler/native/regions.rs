@@ -17,6 +17,9 @@ pub(super) struct Regions {
     overwrites: bool,
     transfers: usize,
     writes: BTreeMap<FuncId, Writes>,
+    // Ordinary writes with unresolved destinations. Never use these
+    // summaries to retain a memory read, even through a wrapper.
+    unlocated: std::collections::BTreeSet<FuncId>,
     reads: BTreeMap<FuncId, Vec<Field>>,
     returned: BTreeMap<FuncId, Field>,
     remaining: usize,
@@ -471,6 +474,13 @@ impl Regions {
         Some(mapped)
     }
 
+    pub(super) fn ordinary_writer(&self, f: &Function, inst: Inst) -> bool {
+        let Data::Call { func_ref, .. } = f.dfg.insts[inst] else { return false };
+        let ExternalName::User(name) = f.dfg.ext_funcs[func_ref].name else { return false };
+        let name = &f.params.user_named_funcs()[name];
+        name.namespace == 0 && self.unlocated.contains(&FuncId::from_u32(name.index))
+    }
+
     pub(super) fn change(
         &self, f: &Function, roots: &[(Value, Root)], inst: Inst,
     ) -> Option<Change> {
@@ -812,8 +822,9 @@ impl Regions {
             return "budget";
         }
         self.remaining -= n;
-        // Without any eligible local roots the only possible benefit is
-        // a read-only summary for callers. A barrier rules that out too.
+        // A small writer may still preserve memory-independent results
+        // when we cannot assign every destination a root.
+        let mut ordinary = n <= 128;
         let local = roots.iter().any(|(_, root)| root.owners.is_empty());
         let mut writes = Some(Writes::default());
         let mut edits = Vec::new();
@@ -1023,7 +1034,9 @@ impl Regions {
                     }
                     None => {
                         stats.barriers += 1;
-                        if !local {
+                        ordinary &= matches!(d.insts[inst], Data::Store { .. })
+                            || self.ordinary_writer(f, inst);
+                        if !local && !ordinary {
                             return "barrier";
                         }
                         memory.cells.clear();
@@ -1063,6 +1076,8 @@ impl Regions {
         let summarized = writes.is_some();
         if let Some(summary) = writes {
             self.writes.insert(id, summary);
+        } else if ordinary {
+            self.unlocated.insert(id);
         }
         // Compare incoming SSA columns before adding another live value.
         // Every load needs its own field proof, even if two fields happen
