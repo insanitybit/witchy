@@ -1446,6 +1446,31 @@ fn checksum(n: U64, high: Bool) -> U64:
         i += 1
     return sum
 
+fn masked(n: U64, flags: U64) -> U64:
+__LOCALS__
+    let mode = flags
+    let mut total: U64 = 0
+    for i in 0..n:
+        if (mode & 5) == 1:
+            total += i
+        else:
+            total += 3
+    return total
+
+fn moving(n: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if (i & 1) == 0:
+            total += 1
+    return total
+
+fn shifting(n: U64, amount: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if (n >> amount) == 1:
+            total += 1
+    return total
+
 fn alternate(n: U64) -> U64:
     let mut total: U64 = 0
     let mut high = true
@@ -1476,14 +1501,22 @@ fn main(console: Console<Write>):
     console.print_int(checksum(20, true))
     console.print_int(checksum(40, false))
     console.print_int(alternate(11))
-""")
-    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n")
+    console.print_int(masked(6, 1))
+    console.print_int(masked(6, 5))
+    console.print_int(moving(7))
+    console.print_int(shifting(0, 64))
+    console.print_int(shifting(4, 2))
+""".replace("__LOCALS__", "\n".join(f"    let pad{i} = flags" for i in range(65))))
+    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n15\n18\n4\n0\n4\n")
     report = Path(tmp) / "versions.tsv"
     opts = dict(WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
     split = body(versions, "checksum", **opts)
     with report.open() as stream:
         decisions = {(r["instance_key"].split("@")[0], r["pass"]): r
                      for r in csv.DictReader(stream, delimiter="\t")}
+    assert decisions["masked", "unswitch"]["branches"] == "1"
+    for name in ("moving", "shifting"):
+        assert decisions[name, "unswitch"]["status"] == "variant-or-effectful"
     assert decisions["lines", "unswitch"]["removed"] == "1"
     assert decisions["checksum", "unswitch"]["branches"] == "1"
     assert decisions["checksum", "unroll"]["partial"] == "2"

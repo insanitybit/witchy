@@ -5,11 +5,13 @@
 //! loop machinery under the same module budget.
 use super::{Binary, Body, Expr, I64, InstBuilder, Local, Logical, Result, Stmt, Ty};
 
+use crate::compiler::logical_body::Bits;
+
 #[derive(Default)]
 struct Census {
     exits: bool,
-    writes: u64,
-    inputs: u64,
+    inputs: [u32; 32],
+    count: usize,
     work: usize,
 }
 
@@ -19,11 +21,20 @@ impl Census {
         (self.work <= 64).then_some(())
     }
 
-    fn local(locals: &[Local], id: u32) -> Option<u64> {
+    fn guard_or_write(&mut self, locals: &[Local], id: u32, guard: bool) -> Option<()> {
         if !matches!(locals.get(id as usize), Some(Local::Scalar(_, I64))) {
             return None;
         }
-        1u64.checked_shl(id)
+        // The guard is visited first. Record only its distinct roots,
+        // independent of the numbering of unrelated locals in the caller.
+        if self.inputs[..self.count].contains(&id) {
+            return guard.then_some(());
+        }
+        if guard {
+            *self.inputs.get_mut(self.count)? = id;
+            self.count += 1;
+        }
+        Some(())
     }
 
     fn expr(&mut self, locals: &[Local], e: &Expr, guard: bool) -> Option<()> {
@@ -34,9 +45,10 @@ impl Census {
         match &e.kind {
             Logical::U64(_) | Logical::Bool(_) => {}
             Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
-                let bit = Self::local(locals, p.root)?;
                 if guard {
-                    self.inputs |= bit;
+                    self.guard_or_write(locals, p.root, true)?;
+                } else if !matches!(locals.get(p.root as usize), Some(Local::Scalar(_, I64))) {
+                    return None;
                 }
             }
             Logical::Not(x) | Logical::Widen(x) => self.expr(locals, x, guard)?,
@@ -59,9 +71,19 @@ impl Census {
                 self.expr(locals, a, guard)?;
                 self.expr(locals, b, guard)?;
             }
-            Logical::Bits(_, args) if !guard && args.len() <= 2 => {
+            Logical::Bits(op, args) if args.len() <= 2 => {
+                // A guard runs even on zero trips. Shifts can trap and
+                // packed operations have separate lowering rules.
+                if guard && !matches!(
+                    op,
+                    Bits::And | Bits::Or | Bits::Xor | Bits::Not | Bits::WrapAdd
+                        | Bits::WrapSub | Bits::WrapMul | Bits::MulHigh
+                        | Bits::TrailingZeros | Bits::CountOnes
+                ) {
+                    return None;
+                }
                 for arg in args {
-                    self.expr(locals, arg, false)?;
+                    self.expr(locals, arg, guard)?;
                 }
             }
             _ => return None,
@@ -74,17 +96,17 @@ impl Census {
             self.charge(1)?;
             match stmt {
                 Stmt::StorePlace(_, p, _, e) if !p.pointer && p.projections.is_empty() => {
-                    self.writes |= Self::local(locals, p.root)?;
+                    self.guard_or_write(locals, p.root, false)?;
                     self.expr(locals, e, false)?;
                 }
                 Stmt::Set(id, e) => {
-                    self.writes |= Self::local(locals, *id)?;
+                    self.guard_or_write(locals, *id, false)?;
                     self.expr(locals, e, false)?;
                 }
                 Stmt::Expire(ids) if ids.len() <= 16 => {
                     self.charge(ids.len())?;
                     for &id in ids {
-                        self.writes |= Self::local(locals, id)?;
+                        self.guard_or_write(locals, id, false)?;
                     }
                 }
                 Stmt::Break | Stmt::Continue | Stmt::Trap(_) => self.exits = true,
@@ -123,7 +145,7 @@ fn plan<'a>(locals: &[Local], test: &Expr, stmts: &'a [Stmt], at: usize) -> Opti
     };
     let mut c = Census::default();
     c.expr(locals, guard, true)?;
-    if c.inputs == 0 {
+    if c.count == 0 {
         return None;
     }
     c.expr(locals, test, false)?;
@@ -158,7 +180,7 @@ fn plan<'a>(locals: &[Local], test: &Expr, stmts: &'a [Stmt], at: usize) -> Opti
     if steady.is_some() && c.exits {
         return None;
     }
-    (c.writes & c.inputs == 0).then_some(Version {
+    Some(Version {
         guard,
         prefix,
         arms: [yes, no],
