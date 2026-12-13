@@ -2691,6 +2691,36 @@ fn main(console: Console<Write>):
         original = body(exchange, "replace", WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
         assert "stack_addr" in original and original.count("load.i64") > 2, original
 
+    # Multiple definitions in entry retain the exact value at each read.
+    straight = """import console
+
+fn replace(slot: &mut Option<U64>, enabled: Bool) -> U64:
+    let mut next: Option<U64> = None
+    memory.exchange(slot, &mut next)
+    match next:
+        Some(n):
+            return n
+        None:
+            return 0
+
+fn main(console: Console<Write>):
+    let mut slot: Option<U64> = Some(71)
+    console.print_int(replace(&mut slot, false))
+    console.print_int(replace(&mut slot, true))
+    console.print_int(replace(&mut slot, true))
+"""
+    exchange.write_text(straight)
+    exchange.with_suffix(".expected").write_bytes(b"71\n0\n0\n")
+    promoted = body(exchange, "replace", **isolated)
+    assert "stack_addr" not in promoted and promoted.count("load.i64") == 2, promoted
+    original = body(exchange, "replace", WITCHY_NATIVE_OPT_DISABLE="localfields", **isolated)
+    assert "stack_addr" in original, original
+    # A write on one arm cannot supply a value on both paths to the join.
+    split = straight.replace("    match next:", "    if enabled:\n        next = Some(17)\n    match next:")
+    exchange.write_text(split)
+    exchange.with_suffix(".expected").write_bytes(b"71\n17\n17\n")
+    assert "stack_addr" in body(exchange, "replace", **isolated)
+
     # Single-use fields can expose a constant tag on each edge.
     tagged = Path(tmp) / "conditional-result.wy"
     tagged.write_text("""import console

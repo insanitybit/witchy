@@ -147,7 +147,11 @@ pub(super) fn promote_fields(
     }
     let mut refused = BTreeSet::new();
     let mut late = BTreeSet::new();
+    // Retain the first assignment for join promotion. The most recent
+    // assignment is valid only after proving block-local access below.
     let mut stores = BTreeMap::new();
+    let local_candidate = reuse && local_fields && f.sized_stack_slots.len() == 1 && dfg.num_insts() <= 128;
+    let mut repeated_entry = false;
     let mut loads = Vec::new();
     let mut updates = BTreeMap::<_, BTreeMap<_, _>>::new();
     for b in f.layout.blocks() {
@@ -201,21 +205,21 @@ pub(super) fn promote_fields(
                         args,
                     } if j == 1 && dfg.mem_flags[flags] == ir::MemFlagsData::new() => {
                         if let Some(key) = field(offset, dfg.value_type(args[0])) {
-                            if b == entry {
-                                if stores.insert(key, args[0]).is_none() {
+                            if let Some((initial, latest)) = stores.get_mut(&key) {
+                                if max_bytes > 8 && (b != entry || local_candidate)
+                                    && dfg.value_type(*initial) == dfg.value_type(args[0])
+                                {
+                                    repeated_entry |= b == entry;
+                                    *latest = args[0];
+                                    updates.entry(key).or_default().insert(i, args[0]);
                                     continue;
                                 }
-                            } else if typed && !stores.contains_key(&key) {
-                                stores.insert(key, args[0]);
-                                late.insert(key);
-                                updates.entry(key).or_default().insert(i, args[0]);
-                                continue;
-                            } else if max_bytes > 8
-                                && stores
-                                    .get(&key)
-                                    .is_some_and(|&v| dfg.value_type(v) == dfg.value_type(args[0]))
-                            {
-                                updates.entry(key).or_default().insert(i, args[0]);
+                            } else if b == entry || typed {
+                                stores.insert(key, (args[0], args[0]));
+                                if b != entry {
+                                    late.insert(key);
+                                    updates.entry(key).or_default().insert(i, args[0]);
+                                }
                                 continue;
                             }
                         }
@@ -228,7 +232,7 @@ pub(super) fn promote_fields(
                     } if dfg.mem_flags[flags] == ir::MemFlagsData::new() => {
                         let ty = dfg.value_type(dfg.first_result(i));
                         if let Some(key) = field(offset, ty)
-                            && let Some(&value) = stores.get(&key)
+                            && let Some(&(_, value)) = stores.get(&key)
                             && dfg.value_type(value) == ty
                         {
                             loads.push((key, i, value));
@@ -248,7 +252,7 @@ pub(super) fn promote_fields(
         // and offset. One ordered sweep rejects partial overlap between
         // fields, including a byte contained in a wider stored value.
         let mut previous = None;
-        for (&(slot, start), &value) in &stores {
+        for (&(slot, start), &(value, _)) in &stores {
             if let Some((last, end)) = previous
                 && slot == last
                 && start < end
@@ -279,31 +283,49 @@ pub(super) fn promote_fields(
         // fragments where replacing a reload also avoids extending
         // narrow values. Keep the ordinary capture path independent.
         let repeated = reads >= 4 && reads >= 2 * fields.len()
-            && fields.iter().any(|key| dfg.value_type(stores[key]).bytes() < 8);
+            && fields.iter().any(|key| dfg.value_type(stores[key].0).bytes() < 8);
         // Repeated full-word reads can pay for promotion when each
         // field is initialized, exchanged and consumed in one block.
         // No live value then needs a new edge argument. Limit the extra
         // checks to small frames and at most four observed fields.
-        let local = !repeated && local_fields && reads >= 4 && reads >= 2 * fields.len()
-            && fields.len() <= 4 && f.sized_stack_slots.len() == 1 && dfg.num_insts() <= 128
+        let local = local_candidate && (!repeated || repeated_entry) && reads >= 4
+            && reads >= 2 * fields.len() && fields.len() <= 4
             && fields.iter().all(|key| {
                 let Some(writes) = updates.get(key) else { return false };
-                if !late.contains(key) || writes.len() < 2 { return false; }
-                let block = f.layout.inst_block(*writes.keys().next().unwrap());
+                let block = if late.contains(key) {
+                    if writes.len() < 2 { return false; }
+                    f.layout.inst_block(*writes.keys().next().unwrap())
+                } else {
+                    Some(entry)
+                };
+                let mut count = 0;
                 writes.keys().all(|&i| f.layout.inst_block(i) == block)
-                    && loads.iter().filter(|(k, _, _)| k == key)
-                        .all(|&(_, i, _)| f.layout.inst_block(i) == block)
-                    && loads.iter().filter(|(k, _, _)| k == key).count() >= 2
+                    && loads.iter().filter(|(k, _, _)| k == key).all(|&(_, i, _)| {
+                        count += 1;
+                        f.layout.inst_block(i) == block
+                    }) && count >= 2
             });
         if local {
+            // The sole slot survived the complete escape and overlap scan.
+            // Loads were collected in layout order after a matching store.
+            // No predecessor traversal or new block parameters are needed.
             record!("local-fields={}", fields.len());
+            for ((slot, offset), i, value) in loads {
+                record!("{slot}+{offset}/{i}=forward");
+                replace_read(f, i, value);
+            }
+            return reads;
         }
-        if !repeated && !local {
+        if repeated_entry {
+            record!("skip=nonlocal-entry-update");
+            return 0;
+        }
+        if !repeated {
             // Restrict the exception to private slots with constant tag
             // assignments. Carry their payload through the same joins.
             let Some(slot) = loads.iter().find_map(|&(key, load, _)| {
                 (tests.contains(&load) && updates.get(&key).is_some_and(|writes| {
-                    constant(dfg, stores[&key]) && writes.values().all(|&v| constant(dfg, v))
+                    constant(dfg, stores[&key].0) && writes.values().all(|&v| constant(dfg, v))
                 })).then_some(key.0)
             }) else {
                 record!("skip=reuse(reads={reads}/fields={})", fields.len());
@@ -358,7 +380,7 @@ pub(super) fn promote_fields(
             carry_field(
                 f,
                 entry,
-                stores[&key],
+                stores[&key].0,
                 &incoming,
                 writes,
                 &reads,
