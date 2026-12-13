@@ -18,7 +18,9 @@ enum Operand {
     Result(u8),
 }
 
-const DIRECT: [Operand; 2] = [Operand::First, Operand::Second];
+// In a helper these slots denote formal positions. At a loop call
+// site they are substituted with actuals in source order.
+const FORMALS: [Operand; 3] = [Operand::First, Operand::Second, Operand::Key];
 
 const MAX_STEPS: usize = 4;
 
@@ -33,7 +35,7 @@ pub(in crate::compiler::native) struct Recipe {
 
 impl Recipe {
     fn empty() -> Self {
-        Self { steps: [(Bits::Or, DIRECT); MAX_STEPS], len: 0, output: Operand::First }
+        Self { steps: [(Bits::Or, [Operand::First; 2]); MAX_STEPS], len: 0, output: Operand::First }
     }
 
     fn push(&mut self, bits: Bits, inputs: [Operand; 2]) -> Option<Operand> {
@@ -48,7 +50,7 @@ impl Recipe {
     }
 
     fn helper(
-        &mut self, plan: &Plan, id: usize, inputs: [Operand; 2], fuel: &mut usize, depth: usize,
+        &mut self, plan: &Plan, id: usize, inputs: &[Operand], fuel: &mut usize, depth: usize,
     ) -> Option<Operand> {
         *fuel = fuel.checked_sub(1)?;
         if depth >= 8 {
@@ -56,7 +58,7 @@ impl Recipe {
         }
         let byte = Ty::Unsigned(Scalar::U8);
         let f = &plan.instances.get(id)?.function;
-        if f.result != byte || !(1..=2).contains(&f.params.len())
+        if f.result != byte || !(1..=inputs.len()).contains(&f.params.len())
             || !f.params.iter().all(|&ty| ty == byte)
             || f.suspends || f.contract.is_some() || !f.addressed.is_empty()
         {
@@ -66,8 +68,8 @@ impl Recipe {
         if !drops.is_empty() || prefix.len() > MAX_STEPS {
             return None;
         }
-        let mut bindings = [None; MAX_STEPS + 2];
-        for (slot, input) in bindings[..f.params.len()].iter_mut().zip(inputs) {
+        let mut bindings = [None; MAX_STEPS + FORMALS.len()];
+        for (slot, &input) in bindings[..f.params.len()].iter_mut().zip(inputs) {
             *slot = Some(input);
         }
         // Even unused initializers must be total before replacing the call.
@@ -94,15 +96,11 @@ impl Recipe {
         if let Some(i) = root(e) {
             return params.get(i as usize).copied().flatten();
         }
-        let (op, [a, b]) = operation(e)?;
-        let left = self.expr(plan, a, params, fuel, depth + 1)?;
-        // operation represents a unary argument twice. Evaluate it once.
-        let right = if std::ptr::eq(a, b) { left } else {
-            self.expr(plan, b, params, fuel, depth + 1)?
-        };
+        let (op, args) = operation(e)?;
+        let values = args.bind(|arg| self.expr(plan, arg, params, fuel, depth + 1))?;
         match op {
-            Operation::Direct(bits) => self.push(bits, [left, right]),
-            Operation::Call(id) => self.helper(plan, id, [left, right], fuel, depth + 1),
+            Operation::Direct(bits) => self.push(bits, [values[0], values[1]]),
+            Operation::Call(id) => self.helper(plan, id, &values[..args.len], fuel, depth + 1),
         }
     }
 }
@@ -115,7 +113,7 @@ pub(in crate::compiler::native) fn summarize(
             return;
         }
         let mut recipe = Recipe::empty();
-        if let Some(output) = recipe.helper(plan, i, DIRECT, &mut fuel, 0) {
+        if let Some(output) = recipe.helper(plan, i, &FORMALS, &mut fuel, 0) {
             recipe.output = output;
             target.byte_op = Some(Box::new(recipe));
         }
@@ -127,11 +125,31 @@ enum Operation {
     Call(usize),
 }
 
+struct Arguments<'a> {
+    args: [&'a Expr; FORMALS.len()],
+    len: usize,
+}
+
+impl<'a> Arguments<'a> {
+    fn pair(a: &'a Expr, b: &'a Expr) -> Self {
+        Self { args: [a, b, a], len: 2 }
+    }
+
+    // Visit every actual exactly once, even when the callee ignores it.
+    fn bind(&self, mut visit: impl FnMut(&'a Expr) -> Option<Operand>) -> Option<[Operand; FORMALS.len()]> {
+        let mut values = FORMALS;
+        for (slot, &arg) in values.iter_mut().zip(&self.args[..self.len]) {
+            *slot = visit(arg)?;
+        }
+        Some(values)
+    }
+}
+
 // Truncation is represented as a conversion of a remainder. The low
 // byte of wrapping arithmetic depends only on the two byte operands.
 // Widened byte sums and products fit U64. Ordered checked subtraction
 // can underflow before truncation and must stay scalar.
-fn truncated(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
+fn truncated(e: &Expr) -> Option<(Operation, Arguments<'_>)> {
     if e.ty != Ty::Unsigned(Scalar::U8) {
         return None;
     }
@@ -159,10 +177,10 @@ fn truncated(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
         };
         (inner.ty == Ty::Unsigned(Scalar::U8)).then_some(inner)
     }
-    Some((Operation::Direct(op), [byte(a)?, byte(b)?]))
+    Some((Operation::Direct(op), Arguments::pair(byte(a)?, byte(b)?)))
 }
 
-fn operation(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
+fn operation(e: &Expr) -> Option<(Operation, Arguments<'_>)> {
     let (op, args) = match &e.kind {
         Logical::Bits(_, op @ (Bits::Xor | Bits::And | Bits::Or), args) => {
             (Operation::Direct(*op), args.as_slice())
@@ -174,9 +192,11 @@ fn operation(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
         _ => return truncated(e),
     };
     match args {
-        [a, b] => Some((op, [a, b])),
-        // A unary wrapper has only one actual lane source.
-        [a] if matches!(op, Operation::Call(_)) => Some((op, [a, a])),
+        [a, b] => Some((op, Arguments::pair(a, b))),
+        [a] if matches!(op, Operation::Call(_)) => Some((op, Arguments { args: [a; 3], len: 1 })),
+        [a, b, c] if matches!(op, Operation::Call(_)) => {
+            Some((op, Arguments { args: [a, b, c], len: 3 }))
+        }
         _ => None,
     }
 }
@@ -223,11 +243,10 @@ impl<'a> Sources<'a> {
             return (root(self.key.get_or_insert(expr)) == Some(id))
                 .then_some(Operand::Key);
         }
-        let (op, [a, b]) = operation(expr)?;
-        let left = self.collect(a, index, functions, recipe, depth + 1)?;
-        let right = if std::ptr::eq(a, b) { left } else {
-            self.collect(b, index, functions, recipe, depth + 1)?
-        };
+        let (op, args) = operation(expr)?;
+        let [left, right, third] = args.bind(|arg| {
+            self.collect(arg, index, functions, recipe, depth + 1)
+        })?;
         match op {
             Operation::Direct(bits) => recipe.push(bits, [left, right]),
             Operation::Call(id) => {
@@ -236,7 +255,7 @@ impl<'a> Sources<'a> {
                 let remap = |arg, results: &[Operand; MAX_STEPS]| match arg {
                     Operand::First => left,
                     Operand::Second => right,
-                    Operand::Key => unreachable!("helper inputs are positional"),
+                    Operand::Key => third,
                     Operand::Literal(_) => arg,
                     Operand::Result(j) => results[usize::from(j)],
                 };
