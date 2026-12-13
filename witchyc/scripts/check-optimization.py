@@ -4790,6 +4790,12 @@ fn wrapped(data: &mut [U64], at: U64) -> U64:
     forward(data, at, before)
     return before + scale(at)
 
+fn mixed_reads(data: &mut [U64], at: U64) -> U64:
+    let width = extent(data)
+    let old = lookup(data, at)
+    forward(data, at, 23)
+    return width + old + extent(data) + lookup(data, at)
+
 fn stable_extent(data: &mut [U64], at: U64) -> U64:
     let before = extent(data)
     store(data, at, before)
@@ -4834,8 +4840,13 @@ fn main(console: Console<Write>):
     console.print_int(mutated(data.slice_mut(), 2))
     console.print_int(data[1] + data[2])
     console.print_int(external_write(&console, data.slice_mut(), 0))
+    console.print_int(mixed_reads(data.slice_mut(), 0))
 """)
-    source.with_suffix(".expected").write_bytes(b"20\n28\n24\n1\n1\n22\n34\n12\n8\n10\n22\n8\n36\n23\n1\n2\n")
+    source.with_suffix(".expected").write_bytes(b"20\n28\n24\n1\n1\n22\n34\n12\n8\n10\n22\n8\n36\n23\n1\n2\n38\n")
+    # Only the extent survives the wrapped write. Both element reads must run.
+    for disabled, calls in (("", 4), ("regions", 5), ("dependencies", 5)):
+        ir = body(source, "mixed_reads", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert ir.count("call ") == calls, ir
     for name in ("wrapped", "stable_extent"):
         ir = body(source, name, **isolated)
         assert ir.count("call ") == 2, ir

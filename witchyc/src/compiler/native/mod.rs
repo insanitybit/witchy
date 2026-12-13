@@ -587,6 +587,14 @@ fn object(
         }
         predicates = order;
     }
+    rest.retain(|&(i, _)| {
+        if optimizer.early_writer(&plan, source_leaves, i) {
+            predicates.push(i);
+            false
+        } else {
+            true
+        }
+    });
     let mut deferred_filters = Vec::new();
     let ready = first.len() + predicates.len();
     // Source leaves cannot call a map helper. The early dependency

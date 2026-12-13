@@ -145,6 +145,7 @@ pub(super) struct Pipeline {
     late_conditions: bool,
     revisit_conditions: bool,
     published_condition: bool,
+    writer_budget: usize,
     order_budget: Option<usize>,
     pub(super) shifts: bool,
     pub(super) divisors: bool,
@@ -488,6 +489,7 @@ impl Pipeline {
             late_conditions,
             revisit_conditions,
             published_condition: false,
+            writer_budget: if dependencies && regions && effects { cap(256) } else { 0 },
             order_budget: (dependencies && late_conditions).then(|| cap(4096)),
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
@@ -581,6 +583,35 @@ impl Pipeline {
             },
         )?;
         Ok(())
+    }
+
+    // Publish a wrapper's physical write summary before unrelated callers
+    // that happened to discover it first. This grants no alias facts.
+    pub(super) fn early_writer(
+        &mut self, plan: &crate::compiler::instances::Plan, leaves: &[bool], index: usize,
+    ) -> bool {
+        use crate::compiler::logical_body::{Stmt, Ty, Value};
+        let f = &plan.instances[index].function;
+        if self.writer_budget == 0 || f.body.len() > 4 || f.params.len() > 8
+            || !f.params.iter().any(|ty| matches!(ty, Ty::Borrow { mutable: true, .. }))
+        {
+            return false;
+        }
+        self.writer_budget -= 1;
+        let mut found = false;
+        for stmt in &f.body {
+            match stmt {
+                Stmt::Eval(e) if !found => {
+                    let Value::Call(call) = &e.kind else { return false };
+                    let Some(id) = call.instance else { return false };
+                    found = leaves[plan.instances[id as usize].definition.0 as usize];
+                    if !found { return false; }
+                }
+                Stmt::Expire(_) => {}
+                _ => return false,
+            }
+        }
+        found
     }
 
     // One bounded component query for all pending predicate roots.
