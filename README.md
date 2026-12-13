@@ -53,8 +53,11 @@ so Cargo checks the restored state against this checkout's sources.
 
 For repeated compiler and embedded-library edits, use `t/build --incremental`
 or `t/test rust --incremental`. These keep Cargo's incremental state under
-`witchyc/target/compiler-edit` and compile at release optimization. The first
-build and early edits warm that state. To run Grimoire against the incremental binary
+`witchyc/target/compiler-edit` and leave the compiler's own crate unoptimized,
+so an edit is runnable in about 3 seconds. Its dependencies, Cranelift
+included, stay optimized, so the compiler runs about as fast as a release build.
+Measure compiler speed with `t/build`. The first build and early edits warm the
+incremental state. To run Grimoire against the incremental binary
 and an existing Wasmtime host, use:
 
 ```sh

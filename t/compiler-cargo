@@ -7,8 +7,12 @@ shift
 if [ "${1:-}" = "--incremental" ]; then
     shift
     # Keep Cargo's incremental artifacts separate from the shared release build.
+    # The compiler's own crate is not optimized: an edit is runnable in about 3 s
+    # instead of 11 s. Its dependencies, Cranelift included, stay optimized, so
+    # the compiler runs about as fast. Time the compiler with t/build.
     export MBX_INCREMENTAL=true
     set -- --target-dir "$PWD/witchyc/target/compiler-edit" \
-        --config 'profile.release.package.witchy-two.incremental=true' "$@"
+        --config 'profile.release.package.witchy-two.incremental=true' \
+        --config 'profile.release.package.witchy-two.opt-level=0' "$@"
 fi
 exec mise exec -- mbx "$action" --release --locked --manifest-path witchyc/Cargo.toml "$@"
