@@ -49,6 +49,7 @@ pub(super) struct Pipeline {
     capture_budget: usize,
     pair_budget: usize,
     scan: bool,
+    fold: bool,
     unswitch: bool,
     peel: bool,
     reductions: bool,
@@ -123,6 +124,7 @@ impl Pipeline {
         let mut fields = literals;
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
+        let mut fold = scan;
         let mut divisors = literals;
         let mut predicates = scan;
         let mut executable = literals;
@@ -144,6 +146,7 @@ impl Pipeline {
                 "edges" => edges = false,
                 "captures" => captures = false,
                 "pairs" => pairs = false,
+                "fold" => fold = false,
                 "scan" => scan = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
@@ -159,6 +162,7 @@ impl Pipeline {
                     unswitch = false;
                     peel = false;
                     reductions = false;
+                    fold = false;
                     divisors = false;
                     predicates = false;
                     relations = false;
@@ -210,6 +214,7 @@ impl Pipeline {
             capture_budget: if captures { 1 << 18 } else { 0 },
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
+            fold,
             predicates: scan && predicates,
             divisors,
             conditions: scan && predicates && conditions,
@@ -295,14 +300,14 @@ impl Pipeline {
     ) -> super::Result<super::demand::Private> {
         use super::demand::inputs;
         let Some(report) = &mut self.report else {
-            return inputs(plan, marker, layout, self.calls, None);
+            return inputs(plan, marker, layout, self.calls, self.scan && self.fold, None);
         };
         let mut trace = Vec::new();
-        let decisions = inputs(plan, marker, layout, self.calls, Some(&mut trace))?;
+        let decisions = inputs(plan, marker, layout, self.calls, self.scan && self.fold, Some(&mut trace))?;
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, None)?)
+            Some(inputs(plan, marker, layout, false, false, None)?)
         } else {
             None
         };
@@ -378,10 +383,12 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) fn loops(&self) -> super::body::unroll::State {
+    pub(super) fn loops(&self, short_slices: u64) -> super::body::unroll::State {
         super::body::unroll::State {
             measure: self.report.is_some(),
             scan: self.scan,
+            fold: self.fold,
+            short_slices,
             unswitch: self.unswitch,
             peel: self.peel,
             reductions: self.reductions,
@@ -417,9 +424,17 @@ impl Pipeline {
                 else { "no-candidate" };
             report.row(index, "lower", "", format_args!("reductions\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
                 state.split_visits, state.split_growth, state.split_ns, state.split, state.split_refused)).map_err(error)?;
+            let status = if !self.fold || !self.scan { "disabled" }
+                else if state.folds > 0 { "applied" }
+                else if state.fold_budget != 0 { "budget" }
+                else if state.fold_short > 0 { "short" }
+                else if state.fold_visits == 0 { "no-candidate" }
+                else { "no-recurrence" };
+            report.row(index, "lower", "", format_args!("fold\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
+                state.fold_visits, state.fold_growth, state.fold_ns, state.folds, state.fold_budget)).map_err(error)?;
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" } else { "no-scan" };
             report.row(index, "lower", "", format_args!("scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
-                state.scan_visits, state.scans * 40, state.scan_ns, state.scans)).map_err(error)?;
+                state.scan_visits, state.scans * 40, state.scan_ns.saturating_sub(state.fold_ns), state.scans)).map_err(error)?;
             let status = if self.unroll == Some(1) {
                 "disabled"
             } else if state.exhausted || state.available == 0 {
@@ -432,7 +447,7 @@ impl Pipeline {
                 "no-counted-loop"
             };
             report.row(index, "lower", "", format_args!("unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
-                state.visits - state.scan_visits - state.considered, state.growth - state.scans * 40 - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
+                state.visits - state.scan_visits - state.considered, state.growth - state.fold_growth - state.scans * 40 - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
             ))
             .map_err(error)?;
         }

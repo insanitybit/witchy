@@ -2,6 +2,7 @@
 //! initialized bytes and no effects other than changes to scalar SSA locals.
 //! The ordinary scalar loop still executes the tail and all failing paths.
 pub(in crate::compiler::native) mod condition;
+mod fold;
 use super::{
     Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result, Stmt, Ty,
 };
@@ -148,7 +149,16 @@ impl Body<'_, '_> {
     }
     fn emit_scan(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
         let Some(s) = recognize(self.functions, test, stmts, self.loops.conditions) else {
-            return Ok(());
+            if !self.loops.fold {
+                return Ok(());
+            }
+            self.loops.fold_visits += 1;
+            let start = self.loops.measure.then(std::time::Instant::now);
+            let result = self.fold_bytes(test, stmts);
+            if let Some(t) = start {
+                self.loops.fold_ns += t.elapsed().as_nanos();
+            }
+            return result;
         };
         let scalar = |id: u32| match self.locals[id as usize] {
             Local::Scalar(v, I64) => Some(v),

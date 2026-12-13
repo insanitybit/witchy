@@ -1,0 +1,324 @@
+//! A read-only byte stream and a single scalar recurrence. Establish the
+//! full remaining extent before starting, then reduce complete chunks
+//! into one value and let the original loop handle the tail.
+use super::{
+    Binary, Body, Expr, I8X16, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result,
+    Scalar, Stmt, Ty, body, increment, root,
+};
+use crate::compiler::logical_body::Bits;
+use cranelift_codegen::ir::{
+    Endianness, Value,
+    types::{I8, I64X2},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Sum,
+    Wrap,
+    And,
+    Or,
+    Xor,
+    Min,
+    Max,
+}
+
+fn read(e: &Expr, index: u32) -> Option<&Expr> {
+    let Logical::Widen(inner) = &e.kind else {
+        return None;
+    };
+    let Logical::SliceIndex(slice, at, _) = &inner.kind else {
+        return None;
+    };
+    if inner.ty != Ty::Unsigned(Scalar::U8) || e.ty != Ty::U64 || root(at)? != index {
+        return None;
+    }
+    root(slice)?;
+    Some(slice)
+}
+
+fn recurrence(s: &Stmt, index: u32) -> Option<(Kind, u32, &Expr)> {
+    if let Stmt::If(test, yes, no) = s {
+        if !body(no).is_empty() {
+            return None;
+        }
+        let [Stmt::StorePlace(_, p, None, e)] = body(yes) else {
+            return None;
+        };
+        if p.pointer || !p.projections.is_empty() || p.ty != Ty::U64 {
+            return None;
+        }
+        let Logical::Binary(_, op, a, b) = &test.kind else {
+            return None;
+        };
+        let bytes = read(e, index)?;
+        let reversed = if root(b) == Some(p.root) && root(read(a, index)?) == root(bytes) {
+            false
+        } else if root(a) == Some(p.root) && root(read(b, index)?) == root(bytes) {
+            true
+        } else {
+            return None;
+        };
+        return match op {
+            Binary::Lt | Binary::Le => {
+                Some((if reversed { Kind::Max } else { Kind::Min }, p.root, bytes))
+            }
+            Binary::Gt | Binary::Ge => {
+                Some((if reversed { Kind::Min } else { Kind::Max }, p.root, bytes))
+            }
+            _ => None,
+        };
+    }
+    let Stmt::StorePlace(_, p, op, e) = s else {
+        return None;
+    };
+    if p.pointer || !p.projections.is_empty() || p.ty != Ty::U64 {
+        return None;
+    }
+    if let Some(Binary::Add) = op {
+        return Some((Kind::Sum, p.root, read(e, index)?));
+    }
+    if op.is_some() {
+        return None;
+    }
+    let (kind, x, y) = match &e.kind {
+        Logical::Binary(_, Binary::Add, x, y) => (Kind::Sum, x.as_ref(), y.as_ref()),
+        Logical::Bits(op, args) => {
+            let [x, y] = args.as_slice() else { return None };
+            let kind = match op {
+                Bits::WrapAdd => Kind::Wrap,
+                Bits::And => Kind::And,
+                Bits::Or => Kind::Or,
+                Bits::Xor => Kind::Xor,
+                _ => return None,
+            };
+            (kind, x, y)
+        }
+        _ => return None,
+    };
+    let input = if root(x) == Some(p.root) {
+        y
+    } else if root(y) == Some(p.root) {
+        x
+    } else {
+        return None;
+    };
+    Some((kind, p.root, read(input, index)?))
+}
+
+impl Kind {
+    fn merge(self, b: &mut Body<'_, '_>, x: Value, y: Value) -> Value {
+        match self {
+            Self::Sum | Self::Wrap => b.fb.ins().iadd(x, y),
+            Self::Min => b.fb.ins().umin(x, y),
+            Self::Max => b.fb.ins().umax(x, y),
+            Self::And => b.fb.ins().band(x, y),
+            Self::Or => b.fb.ins().bor(x, y),
+            Self::Xor => b.fb.ins().bxor(x, y),
+        }
+    }
+
+    fn chunk(self, b: &mut Body<'_, '_>, bytes: Value) -> Value {
+        if !matches!(self, Self::Sum | Self::Wrap) {
+            return bytes;
+        }
+        // Pairwise partials contain at most four bytes. Widen to
+        // full-width lanes before any inter-iteration accumulation.
+        let mut partial = bytes;
+        for _ in 0..2 {
+            let lo = b.fb.ins().uwiden_low(partial);
+            let hi = b.fb.ins().uwiden_high(partial);
+            partial = b.fb.ins().iadd_pairwise(lo, hi);
+        }
+        let lo = b.fb.ins().uwiden_low(partial);
+        let hi = b.fb.ins().uwiden_high(partial);
+        b.fb.ins().iadd(lo, hi)
+    }
+
+    fn horizontal(self, b: &mut Body<'_, '_>, value: Value) -> Value {
+        if matches!(self, Self::Max | Self::Min) {
+            // Reduce within each 64-bit half, keeping the result at
+            // the low byte. Shifted-in zeros never reach those two
+            // positions. Avoid byte shuffles requiring SSSE3.
+            let flags = MemFlagsData::new().with_endianness(Endianness::Little);
+            let mut v = value;
+            for shift in [32, 16, 8] {
+                let words = b.fb.ins().bitcast(I64X2, flags, v);
+                let shifted = b.fb.ins().ushr_imm_s(words, shift);
+                let other = b.fb.ins().bitcast(I8X16, flags, shifted);
+                v = self.merge(b, v, other);
+            }
+            let lo = b.fb.ins().extractlane(v, 0);
+            let hi = b.fb.ins().extractlane(v, 8);
+            let byte = self.merge(b, lo, hi);
+            return b.fb.ins().uextend(I64, byte);
+        }
+        let sum = matches!(self, Self::Sum | Self::Wrap);
+        let pair = if sum {
+            value
+        } else {
+            let flags = MemFlagsData::new().with_endianness(Endianness::Little);
+            b.fb.ins().bitcast(I64X2, flags, value)
+        };
+        let lo = b.fb.ins().extractlane(pair, 0);
+        let hi = b.fb.ins().extractlane(pair, 1);
+        let mut v = self.merge(b, lo, hi);
+        if sum {
+            return v;
+        }
+        for bits in [32, 16, 8] {
+            let high = b.fb.ins().ushr_imm_s(v, bits);
+            v = self.merge(b, v, high);
+        }
+        let byte = b.fb.ins().ireduce(I8, v);
+        b.fb.ins().uextend(I64, byte)
+    }
+}
+
+impl Body<'_, '_> {
+    pub(super) fn fold_bytes(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
+        let Logical::Binary(_, Binary::Lt, i, n) = &test.kind else {
+            return Ok(());
+        };
+        let Some(id) = root(i) else { return Ok(()) };
+        let (visible, operation) = match body(stmts) {
+            [operation, step] if increment(step) == Some(id) => (id, operation),
+            [Stmt::Set(copy, source), step, operation]
+                if root(source) == Some(id)
+                    && *copy != id
+                    && increment(step) == Some(id)
+                    && matches!(self.locals[*copy as usize], Local::Scalar(_, I64)) =>
+            {
+                (*copy, operation)
+            }
+            _ => return Ok(()),
+        };
+        let Some((kind, total, bytes)) = recurrence(operation, visible) else {
+            return Ok(());
+        };
+        let Some(data) = root(bytes) else {
+            return Ok(());
+        };
+        if (data < 64 && self.loops.short_slices & (1 << data) != 0)
+            || matches!(n.kind, Logical::U64(0..=15))
+        {
+            self.loops.fold_short += 1;
+            return Ok(());
+        }
+        if total == id
+            || total == visible
+            || !matches!(self.locals[data as usize], Local::Words(..))
+            || self.element_stride(bytes.ty)? != 1
+        {
+            return Ok(());
+        }
+        let direct = match &n.kind {
+            Logical::SliceLen(s) if root(s) == Some(data) => true,
+            Logical::U64(_) => false,
+            _ if root(n).is_some_and(|v| {
+                v != id
+                    && v != visible
+                    && v != total
+                    && matches!(self.locals[v as usize], Local::Scalar(_, I64))
+            }) =>
+            {
+                false
+            }
+            _ => return Ok(()),
+        };
+        let Local::Scalar(index, I64) = self.locals[id as usize] else {
+            return Ok(());
+        };
+        let Local::Scalar(acc, I64) = self.locals[total as usize] else {
+            return Ok(());
+        };
+        let cost = if matches!(kind, Kind::Min | Kind::Max) {
+            72
+        } else {
+            56
+        };
+        if self.loops.growth + cost > self.loops.available {
+            self.loops.fold_budget += 1;
+            return Ok(());
+        }
+        self.loops.growth += cost;
+        self.loops.fold_growth += cost;
+        self.loops.folds += 1;
+        let (base, extent) = self.slice(bytes)?;
+        let len = if direct { extent } else { self.one(n)? };
+        let start = self.fb.use_var(index);
+        let seed = self.fb.use_var(acc);
+        let in_range = self.fb.ins().icmp(IntCC::UnsignedLessThan, start, len);
+        let left = self.fb.ins().isub(len, start);
+        let full = self
+            .fb
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, 16);
+        let mut safe = self.fb.ins().band(in_range, full);
+        if !direct {
+            // The original test may use a caller-supplied limit. If
+            // out of range, preserve the exact scalar failure point.
+            let bounded = self
+                .fb
+                .ins()
+                .icmp(IntCC::UnsignedLessThanOrEqual, len, extent);
+            safe = self.fb.ins().band(safe, bounded);
+        }
+        if kind == Kind::Sum {
+            let room = self.fb.ins().bnot(seed);
+            let count = self.unsigned_constant_division(Binary::Div, room, 255);
+            let fits = self
+                .fb
+                .ins()
+                .icmp(IntCC::UnsignedLessThanOrEqual, left, count);
+            safe = self.fb.ins().band(safe, fits);
+        }
+        let head = self.fb.create_block();
+        let finish = self.fb.create_block();
+        let tail = self.fb.create_block();
+        let initial = if matches!(kind, Kind::Sum | Kind::Wrap) {
+            let zero = self.constant(0);
+            self.fb.ins().splat(I64X2, zero)
+        } else {
+            let neutral = self.constant(if matches!(kind, Kind::And | Kind::Min) {
+                255
+            } else {
+                0
+            });
+            let byte = self.fb.ins().ireduce(I8, neutral);
+            self.fb.ins().splat(I8X16, byte)
+        };
+        let ty = self.fb.func.dfg.value_type(initial);
+        let state = self.fb.append_block_param(head, ty);
+        self.fb.ins().brif(safe, head, &[initial.into()], tail, &[]);
+        self.switch_to(head);
+        let at = self.fb.use_var(index);
+        let addr = self.fb.ins().iadd(base, at);
+        let lanes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
+        let part = kind.chunk(self, lanes);
+        let combined = kind.merge(self, state, part);
+        let next = self.fb.ins().iadd_imm_s(at, 16);
+        self.fb.def_var(index, next);
+        let remaining = self.fb.ins().isub(len, next);
+        let again = self
+            .fb
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, remaining, 16);
+        self.fb
+            .ins()
+            .brif(again, head, &[combined.into()], finish, &[]);
+        self.switch_to(finish);
+        if visible != id {
+            let Local::Scalar(copy, _) = self.locals[visible as usize] else {
+                unreachable!()
+            };
+            let last = self.fb.ins().iadd_imm_s(next, -1);
+            self.fb.def_var(copy, last);
+        }
+        let reduced = kind.horizontal(self, combined);
+        let value = kind.merge(self, seed, reduced);
+        self.fb.def_var(acc, value);
+        self.fb.ins().jump(tail, &[]);
+        self.switch_to(tail);
+        Ok(())
+    }
+}

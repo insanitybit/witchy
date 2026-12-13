@@ -8,6 +8,14 @@ mod split;
 #[derive(Default)]
 pub(in crate::compiler::native) struct State {
     pub scan: bool,
+    pub folds: usize,
+    pub fold_growth: usize,
+    pub fold_visits: usize,
+    pub fold_budget: usize,
+    pub fold_ns: u128,
+    pub fold: bool,
+    pub short_slices: u64,
+    pub fold_short: usize,
     pub conditions: bool,
     pub unswitch: bool,
     pub peel: bool,

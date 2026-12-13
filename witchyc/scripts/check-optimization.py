@@ -34,6 +34,68 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    folds = Path(tmp) / "folds.wy"
+    folds.write_text("""import console
+
+fn partial(bytes: &[U8], start: U64, stop: U64, seed: U64) -> U64:
+    let mut sum = seed
+    for i in start..stop:
+        sum += U8.to_u64(bytes[i])
+    return sum
+
+fn least(bytes: &[U8], seed: U64) -> U64:
+    let mut i: U64 = 0
+    let mut value = seed
+    while i < bytes.len():
+        if U8.to_u64(bytes[i]) < value:
+            value = U8.to_u64(bytes[i])
+        i += 1
+    return value
+
+fn tiny(bytes: &[U8]) -> U64:
+    let mut sum: U64 = 0
+    let mut i: U64 = 0
+    while i < bytes.len():
+        sum += U8.to_u64(bytes[i])
+        i += 1
+    return sum
+
+fn forward(bytes: &[U8]) -> U64:
+    return tiny(bytes)
+
+fn shortening(bytes: &[U8], n: U64) -> U64:
+    let mut i: U64 = 0
+    let mut count = n
+    while i < count:
+        count = count & U8.to_u64(bytes[i])
+        i += 1
+    return count
+
+fn main(console: Console<Write>):
+    let mut values: [U8; 33] = [255; 33]
+    values[4] = 11
+    let short: [U8; 7] = [2; 7]
+    console.print_int(forward(short.slice()))
+    console.print_int(partial(values.slice(), 0, 33, 7))
+    console.print_int(partial(values.slice(), 1, 17, 18446744073709547779))
+    console.print_int(partial(values.slice(), 90, 50, 123))
+    console.print_int(least(values.slice(), 700))
+    console.print_int(least(values.slice(), 3))
+    console.print_int(shortening(values.slice(), 33))
+""")
+    folds.with_suffix(".expected").write_bytes(b"14\n8178\n18446744073709551615\n123\n11\n3\n1\n")
+    report = Path(tmp) / "folds.tsv"
+    packed = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
+    with report.open() as stream:
+        decisions = {r["instance_key"].split("@")[0]: r["status"]
+                     for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "fold"}
+    assert decisions["tiny"] == "short"
+    selected = {name for name, status in decisions.items() if status == "applied"}
+    assert {"partial", "least"} <= selected and "shortening" not in selected
+    assert "load.i8x16" in packed and "iadd_pairwise" in packed and "trapnz" in packed
+    assert "load.i8x16" not in body(folds, "partial", WITCHY_NATIVE_INLINING="off",
+                                   WITCHY_NATIVE_OPT_DISABLE="fold")
+
     reductions = Path(tmp) / "reductions.wy"
     reductions.write_text("""import console
 
@@ -1212,7 +1274,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)

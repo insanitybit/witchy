@@ -3,7 +3,7 @@
 //! trap, so they and all other producers still execute at the call site.
 use crate::compiler::{
     instances::Plan,
-    logical_body::{Expr, Stmt, Ty, Value},
+    logical_body::{Expr, Pointee, Stmt, Ty, Value},
     logical_place::Place,
 };
 use crate::compiler::{logical_body::InstanceCall, logical_visit::Visit};
@@ -58,11 +58,14 @@ pub(super) fn marker(arg: &Expr) -> bool {
 enum Consensus {
     Unseen,
     Literal(u64),
+    // Cost hint only. Never becomes an ABI constant or a bounds proof.
+    ShortSlice,
     Dynamic,
 }
 
 pub(super) struct Private {
     pub inputs: Vec<Vec<Input>>,
+    pub short_slices: Vec<u64>,
     pub results: Vec<Option<u64>>,
 }
 
@@ -92,6 +95,7 @@ pub(super) fn inputs(
     marker: bool,
     layout: &super::layout::Layout,
     calls: bool,
+    track_short: bool,
     mut trace: Option<&mut Vec<(usize, u128)>>,
 ) -> super::Result<Private> {
     let mut records = vec![];
@@ -109,7 +113,8 @@ pub(super) fn inputs(
             constants.push(
                 // Unsigned literals of every width have already passed the
                 // source range check and share the I64 private carrier.
-                if matches!(*ty, Ty::Unsigned(_) | Ty::Bool)
+                if (matches!(*ty, Ty::Unsigned(_) | Ty::Bool)
+                    || track_short && matches!(*ty, Ty::Borrow { pointee: Pointee::Slice(_), .. }))
                     && !f.locals[j].mutable
                     && !f.addressed.contains(&(j as u32))
                 {
@@ -169,7 +174,8 @@ pub(super) fn inputs(
                 d.locals = start..start + f.locals.len();
                 for local in &f.locals {
                     let stable = !local.mutable
-                        && matches!(local.ty, Ty::Unsigned(_) | Ty::Bool)
+                        && (matches!(local.ty, Ty::Unsigned(_) | Ty::Bool)
+                            || track_short && matches!(local.ty, Ty::Borrow { pointee: Pointee::Slice(_), .. }))
                         && !f.addressed.contains(&local.id);
                     d.constants.push(if stable {
                         Consensus::Unseen
@@ -219,7 +225,16 @@ pub(super) fn inputs(
             results[i] = Some(bits);
         }
     }
+    let short_slices = if track_short {
+        d.offsets.windows(2).map(|w| {
+            d.constants[w[0]..w[1]].iter().take(64).enumerate()
+                .fold(0, |mask, (i, v)| mask | (u64::from(*v == Consensus::ShortSlice) << i))
+        }).collect()
+    } else {
+        Vec::new()
+    };
     Ok(Private {
+        short_slices,
         results,
         inputs: d
             .offsets
@@ -249,6 +264,7 @@ impl Demand {
             return;
         }
         match &arg.kind {
+            Value::SliceOf(_, n) if *n < 16 => self.incoming(dest, Consensus::ShortSlice),
             Value::U64(n) => self.incoming(dest, Consensus::Literal(*n)),
             Value::Bool(b) => self.incoming(dest, Consensus::Literal(u64::from(*b))),
             Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {

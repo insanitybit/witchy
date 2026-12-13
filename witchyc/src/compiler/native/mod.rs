@@ -519,7 +519,7 @@ fn object(
         let builder = FunctionBuilder::new(&mut context.func, &mut builder);
         let choices = optimizer.aggregates(i, &instance.function, &layout)?;
         let mut pairs = optimizer.pairs();
-        let mut loops = optimizer.loops();
+        let mut loops = optimizer.loops(demanded.short_slices.get(i).copied().unwrap_or_default());
         let lowered = body::lower(
             builder,
             &mut module,
