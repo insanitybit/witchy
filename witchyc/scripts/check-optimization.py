@@ -4692,10 +4692,25 @@ fn first(""")
         else:
             reject = false
     return !reject""")
-        for variant in (compound, wrapped, generic, method, guarded, nested, unreachable, joined, split):
+        disjunction = helper.replace("return left == right", """if left != right:
+        return false
+    return left == right || left + 1 == right""")
+        conjunction = helper.replace("return left == right", """let low = left <= right
+    return low && (right <= left || (left >= right && left + 1 == right))""")
+        direct_paths = direct.replace("bytes[i] == needle",
+            "bytes[i] <= needle && (needle <= bytes[i] || (bytes[i] >= needle && bytes[i] + 1 == needle))")
+        for variant in (compound, wrapped, generic, method, guarded, nested, unreachable,
+                        joined, split, disjunction, conjunction, direct_paths):
             scan.write_text(variant)
             assert_scan(body(scan, "count", **isolated), "count")
             assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+        # One live ordering reaching the checked operand blocks the whole rewrite.
+        for variant in (disjunction.replace("left == right ||", "left < right ||").replace(
+                "left + 1 == right", "left + 1 == right + 1"),
+                conjunction.replace("left >= right &&", "left <= right &&").replace(
+                "left + 1 == right", "left + 1 == right + 1")):
+            scan.write_text(variant)
+            assert "load.i8x16" not in body(scan, "count", **isolated)
         # Reversing the guard makes the checked expression reachable.
         scan.write_text(joined.replace("if left != right:", "if left == right:").replace(
             "return left + 1 == right", "return left + 1 == right + 1"))

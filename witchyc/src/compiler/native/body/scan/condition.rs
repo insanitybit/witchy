@@ -1,6 +1,6 @@
 //! Summarize a total predicate on two bytes by its truth values for
-//! less, equal and greater. Combining masks is legal only after BOTH
-//! operands have been shown total, including the short-circuited side.
+//! less, equal and greater. Validate every reachable operand.
+//! A short-circuit edge can exclude an ordering before its right operand.
 use super::{Binary, Expr, IntCC, Logical, Scalar, Stmt, Ty, body, root};
 use crate::compiler::instances::Plan;
 
@@ -54,6 +54,7 @@ impl Fact {
 
 fn evaluate<'a>(
     e: &'a Expr,
+    live: u8,
     read: &mut impl FnMut(&'a Expr) -> Option<Fact>,
     target: &mut impl FnMut(usize) -> Option<IntCC>,
     work: &mut usize,
@@ -63,17 +64,20 @@ fn evaluate<'a>(
     if depth == 0 || e.ty != Ty::Bool {
         return None;
     }
+    // Results are meaningful only on incoming orderings.
     let (cc, x, y) = match &e.kind {
+        Logical::Bool(v) => return Some(if *v { live } else { 0 }),
         Logical::ReadPlace(_) => return read(e)?.test(),
-        Logical::Not(inner) => return Some(ALL ^ evaluate(inner, read, target, work, depth - 1)?),
+        Logical::Not(inner) => return Some(live & !evaluate(inner, live, read, target, work, depth - 1)?),
         Logical::Binary(_, op @ (Binary::And | Binary::Or), a, b) => {
-            let left = evaluate(a, read, target, work, depth - 1)?;
-            let right = evaluate(b, read, target, work, depth - 1)?;
-            return Some(if matches!(op, Binary::And) {
-                left & right
-            } else {
-                left | right
-            });
+            let left = live & evaluate(a, live, read, target, work, depth - 1)?;
+            let and = matches!(op, Binary::And);
+            let next = if and { left } else { live & !left };
+            if next == 0 {
+                return Some(left);
+            }
+            let right = next & evaluate(b, next, read, target, work, depth - 1)?;
+            return Some(if and { right } else { left | right });
         }
         Logical::Binary(_, op, a, b) => (super::relation(op)?, a.as_ref(), b.as_ref()),
         Logical::Call(call) if call.contract_site.is_none() => {
@@ -158,7 +162,7 @@ fn paths(
         let mut read = |e: &Expr| *slots.get(root(e)? as usize)?;
         let mut test = |e: &Expr| match e.kind {
             Logical::Bool(v) => Some(if v { ALL } else { 0 }),
-            _ => evaluate(e, &mut read, target, work, 10),
+            _ => evaluate(e, live, &mut read, target, work, 10),
         };
         match stmt {
             Stmt::Set(id, e) => {
@@ -261,6 +265,7 @@ pub(super) fn direct<'a>(
     };
     let bits = evaluate(
         check,
+        ALL,
         &mut read,
         &mut |i| functions.get(i)?.predicate,
         &mut 32,
