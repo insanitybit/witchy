@@ -213,6 +213,20 @@ struct Sources<'a> {
 }
 
 impl<'a> Sources<'a> {
+    fn transform(
+        &mut self, expr: &'a Expr, index: u32, functions: &[Function], zip: bool,
+    ) -> Option<Recipe> {
+        let mut recipe = Recipe::empty();
+        let output = self.collect(expr, index, functions, &mut recipe, 0)?;
+        recipe.output = output;
+        if !zip && (self.other.is_some() || recipe.steps[..recipe.len].iter().any(|(bits, _)|
+            matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul)))
+        {
+            return None;
+        }
+        Some(recipe)
+    }
+
     fn collect(
         &mut self, expr: &'a Expr, index: u32, functions: &[Function],
         recipe: &mut Recipe, depth: usize,
@@ -561,19 +575,28 @@ pub(super) struct Prepared {
 }
 
 impl<'a> Transform<'a> {
+    // The iterator adapter has already established the input extent.
+    // Bind both the yielded value and its accepted copy to that load.
+    // Reject any additional access, including an unused argument.
+    pub(super) fn yielded(
+        expr: &'a Expr, item: u32, accepted: u32, functions: &[Function], zip: bool,
+    ) -> Option<Self> {
+        let mut sources = Sources::default();
+        sources.bindings[0] = Some((item, Operand::First));
+        sources.bindings[1] = Some((accepted, Operand::First));
+        let recipe = sources.transform(expr, item, functions, zip)?;
+        if sources.first.is_some() {
+            return None;
+        }
+        Some(Self { recipe, key: sources.key, other: None })
+    }
+
     // Keep both read extents even when a helper ignores an argument.
     pub(super) fn analyze(
         expr: &'a Expr, index: u32, functions: &[Function], zip: bool,
     ) -> Option<(&'a Expr, Self)> {
         let mut sources = Sources::default();
-        let mut recipe = Recipe::empty();
-        let output = sources.collect(expr, index, functions, &mut recipe, 0)?;
-        recipe.output = output;
-        if !zip && (sources.other.is_some() || recipe.steps[..recipe.len].iter().any(|(bits, _)|
-            matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul)))
-        {
-            return None;
-        }
+        let recipe = sources.transform(expr, index, functions, zip)?;
         Some((sources.first?, Self { recipe, key: sources.key, other: sources.other }))
     }
 

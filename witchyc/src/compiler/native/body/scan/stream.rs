@@ -230,6 +230,7 @@ struct Stream<'a> {
     data: u32,
     test: Option<(Needle<'a>, IntCC)>,
     sum: bool,
+    transform: Option<super::maps::Transform<'a>>,
     interval: Option<(u32, &'a Place, u32, u64)>,
     total: u32,
 }
@@ -299,23 +300,35 @@ impl Body<'_, '_> {
                 )
             };
         // A predicate may guard either a unit count or an exact sum.
-        // Require the widened value to be the mapped byte itself.
-        let accumulator = |id: u32, step: &Stmt| -> Option<u32> {
+        let mut transform = None;
+        let mut accumulator = |item: u32, accepted: u32, step: &'a Stmt| -> Option<u32> {
             let Stmt::StorePlace(_, p, Some(Binary::Add), value) = step else {
                 return None;
             };
-            (self.loops.widen
-                && !p.pointer
-                && p.projections.is_empty()
-                && p.ty == Ty::U64
-                && p.root != id
-                && root(super::fold::widened(value, self.functions)?)? == id)
-                .then_some(p.root)
+            if !self.loops.widen || p.pointer || !p.projections.is_empty()
+                || p.ty != Ty::U64 || [item, accepted].contains(&p.root)
+            {
+                return None;
+            }
+            let term = super::fold::widened(value, self.functions)?;
+            if root(term) != Some(accepted) {
+                if !self.loops.maps {
+                    return None;
+                }
+                let map = super::maps::Transform::yielded(
+                    term, item, accepted, self.functions, self.loops.zipmaps,
+                )?;
+                if !map.stable(self, &[item, accepted, p.root]) {
+                    return None;
+                }
+                transform = Some(map);
+            }
+            Some(p.root)
         };
         let mut sum = None;
         let (operation, action) = match operations {
             [Stmt::Set(id, e), step @ Stmt::StorePlace(..)] => {
-                sum = Some(accumulator(*id, step)?);
+                sum = Some(accumulator(*id, *id, step)?);
                 (e, None)
             }
             [Stmt::Set(id, e), Stmt::If(check, yes, no)] if no.is_empty() => {
@@ -400,7 +413,7 @@ impl Body<'_, '_> {
                     let (cc, n, _) = condition::direct(self.functions, check, Some(id), item)?;
                     (Needle::Scalar(n), cc)
                 };
-                sum = accumulator(accepted, step);
+                sum = accumulator(id, accepted, step);
                 let total = sum.or_else(|| increment(step))?;
                 (data, Some(predicate), total)
             }
@@ -428,6 +441,7 @@ impl Body<'_, '_> {
         Some(Stream {
             cursor,
             sum: sum.is_some(),
+            transform,
             interval,
             environment,
             data,
@@ -450,7 +464,7 @@ impl Body<'_, '_> {
             (true, false) if c.interval.is_some() => 128,
             (true, false) => 88,
             (false, _) => 64,
-        };
+        } + c.transform.as_ref().map_or(0, |m| m.cost());
         if self.loops.growth + cost > self.loops.available {
             return Ok(false);
         }
@@ -598,6 +612,7 @@ impl Body<'_, '_> {
         } else {
             None
         };
+        let prepared = c.transform.map(|m| m.prepare(self)).transpose()?;
         let at = self.fb.append_block_param(head, I64);
         let count = self.fb.append_block_param(head, I64);
         self.fb
@@ -609,7 +624,8 @@ impl Body<'_, '_> {
         let delta = if c.sum {
             let kind = super::fold::Kind::Sum;
             let bytes = subtract.map_or(bytes, |origin| self.fb.ins().isub(bytes, origin));
-            let lanes = kind.filtered(self, bytes, bytes, mask);
+            let values = prepared.map_or(bytes, |m| m.transform(self, bytes, None));
+            let lanes = kind.filtered(self, values, bytes, mask);
             let part = kind.chunk(self, lanes);
             kind.horizontal(self, part)
         } else {

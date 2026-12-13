@@ -2001,6 +2001,21 @@ fn adapted(data: &[U8], stop: U64, cutoff: U8, seed: U64) -> U64:
         total += U8.to_u64(byte)
     return total
 
+fn encode_byte(value: U8, key: U8) -> U8:
+    return (value ^ key) & 63
+
+fn encoded_iter(data: &[U8], stop: U64, key: U8) -> U64:
+    let mut total: U64 = 7
+    for byte in map(1..stop, fn(i: U64) -> U8: data[i]):
+        total += U8.to_u64((byte ^ key) & 63)
+    return total
+
+fn encoded_filter(data: &[U8], stop: U64, cutoff: U8, key: U8) -> U64:
+    let mut total: U64 = 7
+    for byte in filter(map(1..stop, fn(i: U64) -> U8: data[i]), fn(x: U8) -> Bool: x > cutoff):
+        total += U8.to_u64(encode_byte(byte, key))
+    return total
+
 fn bits(data: &[U8], cutoff: U8, seed: U64) -> U64:
     let mut total = seed
     let mut i: U64 = 0
@@ -2026,6 +2041,9 @@ fn main(console: Console<Write>):
         console.print_int(filtered(values.slice(), stop, 10, 17))
         console.print_int(mapped_sum(values.slice(), stop, 10, 17))
         console.print_int(adapted(values.slice(), stop, 10, 17))
+    for stop in 0..50:
+        console.print_int(encoded_iter(values.slice(), stop, 19))
+        console.print_int(encoded_filter(values.slice(), stop, 100, 19))
     console.print_int(adapted(values.slice(), 49, 201, 18446744073709551615))
     console.print_int(mapped_sum(values.slice(), 49, 255, 18446744073709551615))
     console.print_int(filtered(values.slice(), 49, 255, 18446744073709551615))
@@ -2037,6 +2055,9 @@ fn main(console: Console<Write>):
     values[9], values[33] = 7, 13
     expected = [17 + sum(x for x in values[1:stop] if x > 10) for stop in range(50)]
     expected = [value for value in expected for _ in range(3)]
+    for stop in range(50):
+        for threshold in (-1, 100):
+            expected.append(7 + sum((x ^ 19) & 63 for x in values[1:stop] if x > threshold))
     expected.extend([2**64 - 1, 2**64 - 1, 2**64 - 1, 65535, 201 & 13, 96])
     masked.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
     isolated = {"WITCHY_NATIVE_INLINING": "off"}
@@ -2044,6 +2065,11 @@ fn main(console: Console<Write>):
         assert "load.i8x16" in body(masked, name, **isolated)
         for switch in ("fold", "conditions"):
             assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
+    for name in ("encoded_iter", "encoded_filter"):
+        ir = body(masked, name, **isolated)
+        assert ir.count("load.i8x16") == 1 and "bxor" in ir and "iadd_pairwise" in ir, ir
+        assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE="maps", **isolated)
+    assert "load.i8x16" not in body(masked, "encoded_filter", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
     assert "load.i8x16" not in body(masked, "different", **isolated)
 
 
