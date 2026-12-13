@@ -124,9 +124,25 @@ impl Local<'_> {
         for statement in body {
             self.charge(depth)?;
             match statement {
-                Stmt::Set(_, e) | Stmt::Eval(e) => self.expr(e, depth + 1)?,
+                Stmt::Set(id, e) => {
+                    // The expression must validate using only earlier bindings.
+                    // Record provenance, never the actual slice value or bounds.
+                    self.expr(e, depth + 1)?;
+                    if shared_slice(e.ty) {
+                        self.slice_roots |= 1u64.checked_shl(*id)?;
+                    }
+                }
+                Stmt::Eval(e) => self.expr(e, depth + 1)?,
                 Stmt::Return(e, drops, _) if drops.is_empty() => self.expr(e, depth + 1)?,
-                Stmt::Expire(_) | Stmt::Break | Stmt::Continue => {}
+                Stmt::Expire(ids) => {
+                    if self.slice_roots != 0 {
+                        *self.fuel = self.fuel.checked_sub(ids.len())?;
+                        for id in ids {
+                            self.slice_roots &= !1u64.checked_shl(*id)?;
+                        }
+                    }
+                }
+                Stmt::Break | Stmt::Continue => {}
                 Stmt::StorePlace(_, p, op, e)
                     if !p.pointer && p.projections.is_empty() && scalar(p.ty) =>
                 {
@@ -137,13 +153,19 @@ impl Local<'_> {
                 }
                 Stmt::If(e, yes, no) => {
                     self.expr(e, depth + 1)?;
+                    let entry = self.slice_roots;
                     self.block(yes, depth + 1)?;
+                    let taken = self.slice_roots;
+                    self.slice_roots = entry;
                     self.block(no, depth + 1)?;
+                    self.slice_roots &= taken;
                 }
                 Stmt::While(e, loop_body, _) => {
                     self.facts.may |= DIVERGE;
                     self.expr(e, depth + 1)?;
+                    let entry = self.slice_roots;
                     self.block(loop_body, depth + 1)?;
+                    self.slice_roots &= entry;
                 }
                 Stmt::Trap(_) => self.facts.may |= TRAP,
                 _ => return None,
@@ -153,8 +175,8 @@ impl Local<'_> {
     }
 
     // Both descriptor lanes are operands of the physical call when
-    // demanded. Limit reads to an immutable scalar slice parameter.
-    fn slice_parameter(&self, e: &Expr) -> bool {
+    // demanded. A named view must derive from a shared scalar slice parameter.
+    fn known_slice(&self, e: &Expr) -> bool {
         shared_slice(e.ty) && matches!(&e.kind, Value::ReadPlace(p)
             if !p.pointer && p.projections.is_empty() && p.root < 64
                 && self.slice_roots & (1u64 << p.root) != 0)
@@ -163,7 +185,7 @@ impl Local<'_> {
     fn expr(&mut self, e: &Expr, depth: usize) -> Option<()> {
         self.charge(depth)?;
         if shared_slice(e.ty) {
-            if self.slice_parameter(e) {
+            if self.known_slice(e) {
                 return Some(());
             }
             // A subview retains its original shared root. Validate the
@@ -325,14 +347,16 @@ impl Queries {
                 return None;
             }
             for (index, l) in f.locals.iter().enumerate() {
-                if self.projected && shared_slice(l.ty) && !l.mutable && f.params.get(index) == Some(&l.ty) {
+                if self.projected && shared_slice(l.ty) && !l.mutable {
                     let Ty::Borrow { pointee: Pointee::Slice(id), .. } = l.ty else {
                         return None;
                     };
                     if !scalar(plan.types.slice_element(id)) {
                         return None;
                     }
-                    local.slice_roots |= 1u64 << index;
+                    if f.params.get(index) == Some(&l.ty) {
+                        local.slice_roots |= 1u64 << index;
+                    }
                 } else if shared(l.ty) && !l.mutable && f.params.get(index) == Some(&l.ty) {
                     let Ty::Borrow { pointee, .. } = l.ty else {
                         return None;

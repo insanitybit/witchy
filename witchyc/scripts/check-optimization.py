@@ -2799,6 +2799,16 @@ nopanic fn width(data: &[U8], start: U64, end: U64) -> U64:
         return 0
     return data.part(start, end).len()
 
+fn named_view(data: &[U8], start: U64, end: U64) -> U64:
+    let region = data.part(start, end)
+    if region.len() == 8:
+        let window = region.part(0, region.len())
+        return word(window, 0)
+    return 0
+
+fn named_pair(data: &[U8], start: U64, end: U64) -> U64:
+    return named_view(data, start, end) + named_view(data, start, end)
+
 fn repeated(data: &[U8], start: U64, end: U64) -> U64:
     return view(data, start, end) + view(data, start, end)
 
@@ -2817,8 +2827,15 @@ fn emit(out: &Console<Write>, x: U64) -> U64:
 fn noisy(out: &Console<Write>, data: &[U8], start: U64, end: U64) -> U64:
     return data.part(start, emit(out, end)).len()
 
+fn named_noisy(out: &Console<Write>, data: &[U8], start: U64, end: U64) -> U64:
+    let region = data.part(start, emit(out, end))
+    return region.len()
+
 fn observed(out: &Console<Write>, data: &[U8], start: U64, end: U64) -> U64:
     return noisy(out, data, start, end) + noisy(out, data, start, end)
+
+fn named_observed(out: &Console<Write>, data: &[U8], start: U64, end: U64) -> U64:
+    return named_noisy(out, data, start, end) + named_noisy(out, data, start, end)
 
 fn main(console: Console<Write>):
     let mut data: [U8; 10] = [0; 10]
@@ -2826,13 +2843,17 @@ fn main(console: Console<Write>):
     data[2] = 1
     console.print_int(repeated(data.slice(), 1, 9))
     console.print_int(repeated(data.slice(), 2, 10))
+    console.print_int(named_pair(data.slice(), 1, 9))
+    console.print_int(named_pair(data.slice(), 2, 10))
+    console.print_int(named_pair(data.slice(), 4, 4))
     console.print_int(guarded(data.slice(), 1, 9))
     console.print_int(guarded(data.slice(), 9, 1))
     console.print_int(guarded(data.slice(), 0, 11))
     console.print_int(changed(data.slice_mut(), 1))
     console.print_int(observed(&console, data.slice(), 1, 10))
+    console.print_int(named_observed(&console, data.slice(), 0, 8))
 """)
-    expected = b"526\n2\n16\n0\n0\n532\n10\n10\n18\n"
+    expected = b"526\n2\n526\n2\n0\n16\n0\n0\n532\n10\n10\n18\n8\n8\n16\n"
     for disabled in ("", "effects", "projections"):
         result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
                      WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
@@ -2840,9 +2861,9 @@ fn main(console: Console<Write>):
         def section(name):
             marker = f"; {name} after Cranelift's mid-end\n"
             return result.stderr.decode().split(marker)[1].split("}", 1)[0]
-        for name in ("repeated", "guarded"):
+        for name in ("repeated", "guarded", "named_pair"):
             assert section(name).count(" = call ") == (2 if disabled else 1), section(name)
-        for name in ("changed", "observed"):
+        for name in ("changed", "observed", "named_observed"):
             assert section(name).count(" = call ") == 2, section(name)
         assert "trap" not in section("width") and "trap" in section("word")
 
