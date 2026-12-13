@@ -5,11 +5,16 @@ use super::{Command, Fixture, fs};
 
 /// Build `main.wy` in the fixture; objects are cached in the fixture, not the user's cache.
 fn build(fixture: &Fixture, output: &str, target: &[&str]) -> std::process::Output {
+    build_caching_in(fixture, &fixture.0.join("cache"), output, target)
+}
+
+/// Build `main.wy` in the fixture with compiled C objects cached under `cache`.
+fn build_caching_in(fixture: &Fixture, cache: &std::path::Path, output: &str, target: &[&str]) -> std::process::Output {
     Command::new(super::compiler_path())
         .current_dir(&fixture.0)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("XDG_CACHE_HOME", fixture.0.join("cache"))
+        .env("XDG_CACHE_HOME", cache)
         .args(["build", "main.wy", "-o", output])
         .args(target)
         .output()
@@ -169,7 +174,12 @@ fn sqlite_is_a_package_that_keeps_its_files_in_a_granted_directory() {
     fs::write(fixture.0.join("main.packages"), format!("sqlite3: {}\n", package.display())).unwrap();
     fs::write(fixture.0.join("main.wy"), NOTES).unwrap();
     fs::create_dir(fixture.0.join("data")).unwrap();
-    let built = build(&fixture, "notes", &["--target=native"]);
+    // Compiling SQLite takes seconds and is not what this test checks. Its objects are keyed by
+    // the package's C sources and flags, so runs share them beside the compiler. The adder tests
+    // keep caches of their own and cover compilation and reuse.
+    let cache = super::compiler_path().parent().unwrap().join("witchy-cli/c-objects");
+    fs::create_dir_all(&cache).unwrap();
+    let built = build_caching_in(&fixture, &cache, "notes", &["--target=native"]);
     assert!(built.status.success(), "{built:?}");
     let run = Command::new(fixture.0.join("notes"))
         .current_dir(&fixture.0)

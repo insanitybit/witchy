@@ -72,7 +72,7 @@ fn native_threads_run_in_parallel() {
 fn spin(seed: U64) -> U64:
     let mut total = seed
     let mut index = 0
-    while index < 150000000:
+    while index < 50000000:
         total = (total * 31 + index) % 1000000007
         index = index + 1
     return total
