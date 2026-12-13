@@ -86,6 +86,31 @@ fn main(console: Console<Write>):
     carried.with_suffix(".expected").write_bytes(b"2913614\n")
     body(carried, "main")
 
+    # A strip and its scalar tail compute one observable final cursor.
+    cursor = Path(tmp) / "cursor.wy"
+    cursor.write_text("""import console
+
+fn finish(start: U64, end: U64) -> U64:
+    let mut i = start
+    while i < end:
+        i += 1
+    return i
+
+fn main(console: Console<Write>):
+    for i in 0..33:
+        console.print_int(finish(i, 32 - i))
+    console.print_int(finish(18446744073709551610, 18446744073709551615))
+    console.print_int(finish(18446744073709551615, 0))
+""")
+    expected = [max(i, 32 - i) for i in range(33)] + [2**64 - 1] * 2
+    cursor.with_suffix(".expected").write_bytes("".join(f"{x}\n" for x in expected).encode())
+    for disabled in ("", "unroll", "carried"):
+        ir = body(cursor, "finish", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        if disabled == "carried":
+            assert "brif" in ir, ir
+        else:
+            assert "brif" not in ir and "umax" in ir, ir
+
 
 def check_cascade():
     cascade = Path(tmp) / "cascade.wy"

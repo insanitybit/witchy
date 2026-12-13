@@ -855,10 +855,21 @@ pub(super) fn run(
     let mut branches = Vec::new();
     let mut pending = Pending::default();
     let mut known = vec![None; f.dfg.num_values()];
+    let mut cursor_loop = false;
     for &block in flow.domtree.cfg_postorder().iter().rev() {
         if pending.exclude(f, flow, block) {
             counts.skipped += 1;
             continue;
+        }
+        // Only charge a second walk when a parameterized header can
+        // branch directly to a latch jumping back to it.
+        if counts.cycles && !cursor_loop && !f.dfg.block_params(block).is_empty()
+            && let Some(term) = f.layout.last_inst(block)
+            && let Data::Brif { blocks, .. } = f.dfg.insts[term]
+            && let Some(back) = f.layout.last_inst(blocks[0].block(&f.dfg.value_lists))
+            && let Data::Jump { destination, .. } = f.dfg.insts[back]
+        {
+            cursor_loop = destination.block(&f.dfg.value_lists) == block;
         }
         incoming(f, flow, block, &mut known, executable, &pending, counts);
         let mut cursor = f.layout.first_inst(block);
@@ -1124,7 +1135,7 @@ pub(super) fn run(
             counts.dead += retire(f, i, &mut uses);
         }
     }
-    if counts.cycles && counts.dead != 0 && branches.is_empty() && cost <= 1024 && cost <= *left {
+    if cursor_loop && branches.is_empty() && cost <= 1024 && cost <= *left {
         *left -= cost;
         counts.visits += cost;
         super::induction::finite(f, flow, &uses, &mut branches);

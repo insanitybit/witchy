@@ -1,6 +1,6 @@
 //! Post-inline natural loop queries. Equivalence is a simultaneous
-//! invariant on the header's incoming edges. Never remove an evaluation
-//! (including the overflow result of a checked latch operation) here.
+//! invariant on the header's incoming edges. Only bypass a latch after proving it
+//! finite, effect free and preserving every observed exit value.
 use super::alias::Flow;
 use cranelift_codegen::{
     ir::{
@@ -382,29 +382,35 @@ fn literal(f: &Function, v: Value) -> Option<u64> {
 // A positive wrapping step terminates under i < end only if the last
 // increment fits. Recognize both constant limits and the saturated
 // end used by strip mining, select(n > k, n - k, 0).
-fn fits_step(f: &Function, end: Value, step: u64) -> bool {
+fn strip_limit(f: &Function, end: Value, step: u64) -> Option<Value> {
     use cranelift_codegen::ir::condcodes::IntCC;
     let d = &f.dfg;
-    if step == 1 { return true; }
-    if let Some(n) = literal(f, end) {
-        return n <= u64::MAX - (step - 1);
-    }
-    let ValueDef::Result(i, 0) = d.value_def(end) else { return false };
-    if d.insts[i].opcode() != Op::Select { return false; }
-    let [test, diff, zero] = d.inst_args(i) else { return false };
-    let ValueDef::Result(c, 0) = d.value_def(d.resolve_aliases(*test)) else { return false };
-    let ValueDef::Result(s, 0) = d.value_def(d.resolve_aliases(*diff)) else { return false };
-    let Data::IntCompare { cond: IntCC::UnsignedGreaterThan, args, .. } = d.insts[c] else { return false };
+    let ValueDef::Result(i, 0) = d.value_def(end) else { return None };
+    if d.insts[i].opcode() != Op::Select { return None; }
+    let [test, diff, zero] = d.inst_args(i) else { return None };
+    let ValueDef::Result(c, 0) = d.value_def(d.resolve_aliases(*test)) else { return None };
+    let ValueDef::Result(s, 0) = d.value_def(d.resolve_aliases(*diff)) else { return None };
+    let Data::IntCompare { cond: IntCC::UnsignedGreaterThan, args, .. } = d.insts[c] else { return None };
     let [n, k] = args.map(|v| d.resolve_aliases(v));
-    d.insts[s].opcode() == Op::Isub
+    (d.insts[s].opcode() == Op::Isub
         && d.inst_args(s).iter().map(|&v| d.resolve_aliases(v)).eq([n, k])
         && literal(f, k).is_some_and(|k| k >= step - 1)
-        && literal(f, *zero) == Some(0)
+        && literal(f, *zero) == Some(0)).then_some(n)
+}
+
+struct Bypass {
+    term: Inst,
+    exit: cranelift_codegen::ir::BlockCall,
+    seed: Value,
+    // A downstream maximum can observe the seed even when we do
+    // not materialize a separate exit value for a strip.
+    observed_above: Option<Value>,
+    maximum: Option<(Inst, Value, Value)>,
 }
 
 fn empty_loop(
-    f: &Function, flow: &Flow, block: Block, uses: &[u16], ignored: &[Value],
-) -> Option<(Inst, cranelift_codegen::ir::BlockCall, Value)> {
+    f: &Function, flow: &Flow, block: Block, uses: &[u16], selected: &[Bypass],
+) -> Option<Bypass> {
     use cranelift_codegen::ir::condcodes::IntCC;
     let d = &f.dfg;
     let term = f.layout.last_inst(block)?;
@@ -433,10 +439,7 @@ fn empty_loop(
     let [index, end] = args.map(|v| d.resolve_aliases(v));
     let params = d.block_params(block);
     let slot = params.iter().position(|&v| v == index)?;
-    // Only the guard and the update observe the cursor. A seed on an
-    // already selected downstream loop is also dead after the batch.
     if d.value_type(index) != I64 || index == end
-        || uses[index.as_u32() as usize] as usize != 2 + ignored.iter().filter(|&&v| v == index).count()
         || params.iter().enumerate().any(|(j, &v)| j != slot && edge.values[j] != v)
         || !f.layout.block_insts(block).all(|i| [term, test, cmp].contains(&i) || d.insts[i].opcode() == Op::Iconst)
         || !f.layout.block_insts(latch).all(|i| i == back || matches!(d.insts[i].opcode(), Op::Iconst | Op::Iadd))
@@ -450,23 +453,54 @@ fn empty_loop(
         step = step.checked_add(literal(f, *b)?)?;
         next = d.resolve_aliases(*a);
         if next == index {
-            return (step != 0 && fits_step(f, end, step)).then_some((term, exit, seed.values[slot]));
+            if step == 0 { return None; }
+            let limit = strip_limit(f, end, step);
+            if step > 1 && limit.is_none()
+                && !literal(f, end).is_some_and(|n| n <= u64::MAX - (step - 1))
+            { return None; }
+
+            // With no observer beyond the test and update, the seed
+            // is irrelevant. Otherwise a unit loop computes max(seed,
+            // end), including the zero-trip case. A preceding strip
+            // bounded by end cannot change that maximum.
+            let consumers = selected.iter().filter(|e| e.seed == index);
+            let other = uses[index.as_u32() as usize] as usize != 2 + consumers.clone().count();
+            let mut bounds = consumers.filter_map(|e| e.observed_above);
+            let bound = bounds.next();
+            let mut plan = Bypass { term, exit, seed: seed.values[slot], observed_above: bound, maximum: None };
+            if other || bound.is_some_and(|n| limit != Some(n) || bounds.any(|b| b != n)) {
+                if step != 1 { return None; }
+                plan.maximum = Some((cmp, index, end));
+                plan.observed_above = Some(end);
+            }
+            return Some(plan);
         }
     }
     None
 }
 
 pub(super) fn finite(
-    f: &Function, flow: &Flow, uses: &[u16],
+    f: &mut Function, flow: &Flow, uses: &[u16],
     branches: &mut Vec<(Inst, cranelift_codegen::ir::BlockCall)>,
 ) {
-    let mut ignored = Vec::new();
+    use cranelift_codegen::{cursor::{Cursor, FuncCursor}, ir::InstBuilder};
+    let mut selected = Vec::new();
     for &block in flow.domtree.cfg_postorder() {
-        if let Some((term, exit, seed)) = empty_loop(f, flow, block, uses, &ignored) {
-            branches.push((term, exit));
-            ignored.push(seed);
-            if ignored.len() == 8 { break; }
+        if let Some(plan) = empty_loop(f, flow, block, uses, &selected) {
+            selected.push(plan);
+            if selected.len() == 8 { break; }
         }
+    }
+    // Collect before creating values outside the original use table.
+    // The header contains only constants before the comparison, so
+    // this definition dominates all original uses of the cursor.
+    for plan in selected {
+        if let Some((cmp, index, end)) = plan.maximum {
+            let start = f.dfg.replace_block_param(index, I64);
+            let result = FuncCursor::new(f).at_inst(cmp).ins().umax(start, end);
+            f.dfg.change_to_alias(index, result);
+        }
+        branches.push((plan.term, plan.exit));
     }
 }
 
@@ -952,9 +986,9 @@ mod tests {
     };
 
     #[test]
-    fn bypass_requires_finite_unobserved_cursor_and_empty_body() {
+    fn bypass_requires_finite_cursor_and_empty_body() {
         use cranelift_codegen::ir::{TrapCode, condcodes::IntCC::*};
-        for case in ["unit", "bounded", "wrap", "stalled", "live", "trap", "signed", "disabled"] {
+        for case in ["unit", "bounded", "wrap", "stalled", "live", "overshoot", "trap", "signed", "disabled"] {
             let mut sig = Signature::new(CallConv::SystemV);
             sig.params.push(AbiParam::new(I64));
             sig.returns.push(AbiParam::new(I64));
@@ -968,7 +1002,7 @@ mod tests {
             let i = f.dfg.append_block_param(header, I64);
             let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
             let zero = pos.ins().iconst(I64, 0);
-            let end = if case == "bounded" { pos.ins().iconst(I64, -2) } else { n };
+            let end = if matches!(case, "bounded" | "overshoot") { pos.ins().iconst(I64, -2) } else { n };
             pos.ins().jump(header, &[zero.into()]);
             pos.goto_bottom(header);
             let cc = if case == "signed" { SignedLessThan } else { UnsignedLessThan };
@@ -979,17 +1013,18 @@ mod tests {
                 pos.ins().trapnz(i, TrapCode::unwrap_user(1));
             }
             pos.ins().iadd(i, n);
-            let step = match case { "bounded" | "wrap" => 2, "stalled" => 0, _ => 1 };
+            let step = match case { "bounded" | "wrap" | "overshoot" => 2, "stalled" => 0, _ => 1 };
             let delta = pos.ins().iconst(I64, step);
             let next = pos.ins().iadd(i, delta);
             pos.ins().jump(header, &[next.into()]);
             pos.goto_bottom(exit);
-            pos.ins().return_(&[if case == "live" { i } else { n }]);
+            pos.ins().return_(&[if matches!(case, "live" | "overshoot") { i } else { n }]);
             let flow = Flow::new(&f);
             let mut stats = super::super::scalar::Counts { cycles: case != "disabled", ..Default::default() };
             let mut budget = 4096;
             super::super::scalar::run(&mut f, &flow, &mut stats, &mut budget, false, false);
-            assert_eq!(f.dfg.insts[branch].opcode() == Op::Jump, matches!(case, "unit" | "bounded"), "{case}");
+            assert_eq!(f.dfg.insts[branch].opcode() == Op::Jump, matches!(case, "unit" | "bounded" | "live"), "{case}");
+            assert_eq!(f.layout.block_insts(header).any(|i| f.dfg.insts[i].opcode() == Op::Umax), case == "live");
             cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
         }
     }
