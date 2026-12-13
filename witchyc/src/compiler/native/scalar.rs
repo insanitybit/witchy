@@ -530,6 +530,24 @@ pub(super) fn sum_bits(
     (first & !varying, first | varying)
 }
 
+// For actual operands A and B, A*B - a*b = (A-a)*B + a*(B-b).
+// Each difference has zeros below its first variable bit. Include
+// the other factor's guaranteed trailing zeros before taking the meet.
+// A constant power of two also preserves noncontiguous fixed bits.
+pub(super) fn product_bits((a, x): (u64, u64), (b, y): (u64, u64)) -> (u64, u64) {
+    if a == x && a.is_power_of_two() {
+        return (b.wrapping_mul(a), y.wrapping_mul(a));
+    }
+    if b == y && b.is_power_of_two() {
+        return (a.wrapping_mul(b), x.wrapping_mul(b));
+    }
+    let left = (a ^ x).trailing_zeros() + y.trailing_zeros();
+    let right = (b ^ y).trailing_zeros() + x.trailing_zeros();
+    let varying = u64::MAX.checked_shl(left.min(right)).unwrap_or(0);
+    let value = a.wrapping_mul(b);
+    (value & !varying, value | varying)
+}
+
 impl Bounds {
     fn union(self, other: Self) -> Self {
         Self {
@@ -747,6 +765,7 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize, joins: Joins<'_>)
                 | Op::Bor
                 | Op::Bxor
                 | Op::Ushr
+                | Op::Ishl
                 | Op::Iadd
                 | Op::Isub
                 | Op::Imul
@@ -774,16 +793,23 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize, joins: Joins<'_>)
                 Op::Ushr if b.lo == b.hi && b.hi < u64::from(ty.bits()) => {
                     Bounds::bits(a.ones >> b.lo, a.possible >> b.lo)
                 }
+                Op::Ishl if b.lo == b.hi && b.hi < u64::from(ty.bits()) => {
+                    Bounds::bits((a.ones << b.lo) & mask, (a.possible << b.lo) & mask)
+                }
                 Op::Urem if b.hi > 0 => Bounds::interval(0, a.hi.min(b.hi - 1)),
                 Op::Udiv => Bounds::interval(0, a.hi / b.lo.max(1)),
                 _ => {
                     let range = a.arithmetic(b, op, mask)
                         .or_else(|| paired_arithmetic(f, joins, [x, y], op, mask, fuel));
-                    if matches!(op, Op::Iadd | Op::Isub | Op::UaddOverflow | Op::UsubOverflow) {
-                        let (ones, possible) = sum_bits(
-                            (a.ones, a.possible), (b.ones, b.possible),
-                            matches!(op, Op::Isub | Op::UsubOverflow),
-                        );
+                    let left = (a.ones, a.possible);
+                    let right = (b.ones, b.possible);
+                    let bits = match op {
+                        Op::Iadd | Op::UaddOverflow => Some(sum_bits(left, right, false)),
+                        Op::Isub | Op::UsubOverflow => Some(sum_bits(left, right, true)),
+                        Op::Imul | Op::UmulOverflow => Some(product_bits(left, right)),
+                        _ => None,
+                    };
+                    if let Some((ones, possible)) = bits {
                         let mut result = range.unwrap_or(unknown);
                         result.ones |= ones & mask;
                         result.possible &= possible;
@@ -1378,13 +1404,16 @@ mod tests {
     }
 
     #[test]
-    fn known_sum_bits_cover_every_four_bit_input_and_wrap() {
+    fn known_arithmetic_bits_cover_every_four_bit_input_and_wrap() {
         for x in 0..16u64 {
             for y in 0..16u64 {
                 for mx in 0..16 {
                     for my in 0..16 {
                         let a = (x & mx, x | (!mx & 15));
                         let b = (y & my, y | (!my & 15));
+                        let (ones, possible) = product_bits(a, b);
+                        assert_eq!((x * y) & ones, ones);
+                        assert_eq!((x * y) & possible, x * y);
                         for (sub, actual) in [(false, x + y), (true, x.wrapping_sub(y))] {
                             let (ones, possible) = sum_bits(a, b, sub);
                             assert_eq!(actual & ones, ones);
@@ -1394,6 +1423,8 @@ mod tests {
                 }
             }
         }
+        assert_eq!(product_bits((0, u64::MAX << 32), (0, u64::MAX << 32)), (0, 0));
+        assert_eq!(product_bits((3, u64::MAX), (3, u64::MAX)), (1, u64::MAX - 2));
         assert_eq!(sum_bits((0, u64::MAX - 7), (5, 5), false), (5, u64::MAX - 2));
     }
 
@@ -1824,7 +1855,12 @@ mod tests {
 
     #[test]
     fn joined_arithmetic_keeps_the_first_possible_overflow() {
-        for joined in [false, true] {
+        // A doubled byte has a clear low bit without join facts, so adding one
+        // always fits. The odd multiplier still requires the joined range.
+        for (joined, factor, upper, offset) in [
+            (false, 2, 127, 1), (true, 2, 127, 1),
+            (false, 3, 84, 3), (true, 3, 84, 3),
+        ] {
             let mut f = Function::new();
             let [entry, join] = [(); 2].map(|_| f.dfg.make_block());
             f.layout.append_block(entry);
@@ -1834,16 +1870,17 @@ mod tests {
             let field = f.dfg.append_block_param(join, I8);
             let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
             let narrow = pos.ins().iconst(I8, 63);
-            let wide = pos.ins().iconst(I8, 127);
+            let wide = pos.ins().iconst(I8, upper);
             let a = pos.ins().band(x, narrow);
             let b = pos.ins().band(x, wide);
             pos.ins().brif(gate, join, &[a.into()], join, &[b.into()]);
             pos.goto_bottom(join);
-            let two = pos.ins().iconst(I8, 2);
-            let (product, carry) = pos.ins().umul_overflow(field, two);
+            let scale = pos.ins().iconst(I8, factor);
+            let (product, carry) = pos.ins().umul_overflow(field, scale);
             let multiply = pos.ins().trapnz(carry, ir::TrapCode::unwrap_user(1));
             let one = pos.ins().iconst(I8, 1);
-            let (sum, carry) = pos.ins().uadd_overflow(product, one);
+            let delta = pos.ins().iconst(I8, offset);
+            let (sum, carry) = pos.ins().uadd_overflow(product, delta);
             let add = pos.ins().trapnz(carry, ir::TrapCode::unwrap_user(2));
             let (next, carry) = pos.ins().uadd_overflow(sum, one);
             let last = pos.ins().trapnz(carry, ir::TrapCode::unwrap_user(3));
@@ -1853,7 +1890,7 @@ mod tests {
             let mut counts = Counts { intervals: true, joined, ..Default::default() };
             run(&mut f, &flow, &mut counts, &mut 512, true, true);
             assert_eq!(f.layout.inst_block(multiply).is_none(), joined);
-            assert_eq!(f.layout.inst_block(add).is_none(), joined);
+            assert_eq!(f.layout.inst_block(add).is_none(), joined || factor == 2);
             assert!(f.layout.inst_block(last).is_some());
         }
     }

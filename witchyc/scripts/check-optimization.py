@@ -5567,17 +5567,47 @@ fn minus(x: U64) -> U64:
         return 99
     return v
 
+fn product(x: U64, y: U64) -> U64:
+    let v = U64.wrapping_mul(x | 3, y | 3)
+    if v & 3 != 1:
+        return 99
+    return v
+
+fn shifted(x: U64) -> U64:
+    let v = (x | 2) << 4
+    if v & 32 == 0:
+        return 99
+    return v
+
+fn uncertain(x: U64, y: U64) -> U64:
+    let v = U64.wrapping_mul(x | 1, y | 3)
+    if v & 3 != 1:
+        return 99
+    return v
+
 fn main(console: Console<Write>):
     for i in 0..256:
         console.print_int(plus(i))
         console.print_int(minus(i))
         console.print_int(decide(i, U64.wrapping_sub(i & 248, 3) & 7 == 5))
         console.print_int(decide(i, U64.wrapping_add(i & 248, 13) & 7 == 5))
+        let y = 18446744073709551615 - i
+        console.print_int(product(i, y))
+        console.print_int(shifted(y))
+        console.print_int(uncertain(i, y))
+        console.print_int(decide(i, U64.wrapping_mul(i | 3, (i + 1) | 3) & 3 == 1))
 """)
-    expected = [v for i in range(256) for v in
-                ((i & 248) + 13, ((i & 248) - 3) % (1 << 64), i, i)]
+    expected = []
+    mask = (1 << 64) - 1
+    for i in range(256):
+        y = mask - i
+        maybe = ((i | 1) * (y | 3)) & mask
+        expected.extend([(i & 248) + 13, ((i & 248) - 3) & mask, i, i,
+                         ((i | 3) * (y | 3)) & mask, ((y | 2) << 4) & mask,
+                         maybe if maybe & 3 == 1 else 99, i])
     carries.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
-    for name in ("plus", "minus"):
+    assert "brif" in body(carries, "uncertain", **isolated)
+    for name in ("plus", "minus", "product", "shifted"):
         assert "brif" not in body(carries, name, **isolated)
         assert "brif" in body(carries, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="bitfacts")
     assert "(i64) -> i64" in body(carries, "decide", **isolated)

@@ -159,6 +159,10 @@ impl Calculation {
             match self.op {
                 Operator::Widen(source) => return Consensus::known(az | !source, ao & source),
                 Operator::Bits(Bits::Not) => return narrow(ao, az),
+                Operator::Bits(Bits::WrapMul) => {
+                    let (ones, possible) = super::scalar::product_bits((ao, !az), (bo, !bz));
+                    return narrow(!possible, ones);
+                }
                 Operator::Bits(op @ (Bits::WrapAdd | Bits::WrapSub)) => {
                     let (ones, possible) = super::scalar::sum_bits(
                         (ao, !az), (bo, !bz), op == Bits::WrapSub,
