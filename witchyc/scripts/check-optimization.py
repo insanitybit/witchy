@@ -132,6 +132,14 @@ def check_masks():
 fn tagged(x: U64) -> U64:
     return (x & 245) | 8
 
+fn merged_masks(x: U64, gate: Bool) -> U64:
+    let mut field = (x & 245) | 8
+    if gate:
+        field = (x & 61) | 16
+    if field == 10:
+        return 120 / x
+    return field
+
 fn through_join(x: U64, gate: Bool) -> U64:
     let mut field = (x & 245) | 8
     if gate:
@@ -154,6 +162,7 @@ fn possible(x: U64) -> U64:
 
 fn main(console: Console<Write>):
     for i in 0..256:
+        console.print_int(merged_masks(i, i < 128))
         console.print_int(through_join(i, false))
         console.print_int(impossible(i))
         console.print_int(possible(i))
@@ -161,8 +170,11 @@ fn main(console: Console<Write>):
     answers = []
     for i in range(256):
         field = (i & 245) | 8
+        answers.append(((i & 61) | 16) if i < 128 else field)
         answers.extend((field, field, i if field == 12 else field))
     masks.with_suffix(".expected").write_text("".join(f"{n}\n" for n in answers))
+    assert "udiv" not in body(masks, "merged_masks", **isolated, WITCHY_NATIVE_OPT_DISABLE="selects")
+    assert "udiv" in body(masks, "merged_masks", **isolated, WITCHY_NATIVE_OPT_DISABLE="selects,joined")
     for disabled in ("selects", "selects,sparse"):
         code = body(masks, "through_join", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert "brif" not in code and "udiv" not in code, code

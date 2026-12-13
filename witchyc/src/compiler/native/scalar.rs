@@ -102,9 +102,12 @@ impl Pending {
         self.taken.iter().find(|(i, _)| *i == inst).map(|(_, arm)| *arm)
     }
 
-    // A pending branch can expose a unique nonconstant argument before
-    // the CFG is rebuilt. Use it only to query facts, never as a new use.
-    fn unique(&self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize) -> Option<Value> {
+    // Query every executable arm, including duplicate destinations. A
+    // missing argument or exhausted query discards the entire result.
+    fn incoming_fact<T>(
+        &self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize,
+        mut combine: impl FnMut(Option<T>, Value, &mut usize) -> Option<T>,
+    ) -> Option<T> {
         let ir::ValueDef::Param(block, pos) = f.dfg.value_def(v) else { return None };
         if pos >= 16 || f.layout.entry_block() == Some(block) {
             return None;
@@ -127,13 +130,24 @@ impl Pending {
                 }
                 let arg = call.args(&f.dfg.value_lists).nth(pos as usize)?.as_value()?;
                 let arg = f.dfg.resolve_aliases(arg);
-                if found.is_some_and(|previous| previous != arg) {
-                    return None;
-                }
-                found = Some(arg);
+                found = Some(combine(found, arg, fuel)?);
             }
         }
         found
+    }
+
+    fn unique(&self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize) -> Option<Value> {
+        self.incoming_fact(f, flow, v, fuel, |prior, arg, _| {
+            prior.is_none_or(|previous| previous == arg).then_some(arg)
+        })
+    }
+
+    fn joined(&self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize) -> Option<Bounds> {
+        self.incoming_fact(f, flow, v, fuel, |prior: Option<Bounds>, arg, fuel| {
+            // Stop at another parameter so a loop cannot prove its own bound.
+            let next = bounds(f, arg, 4, fuel)?;
+            Some(prior.map_or(next, |previous| previous.union(next)))
+        })
     }
 
     fn exclude(&mut self, f: &Function, flow: &Flow, block: ir::Block) -> bool {
@@ -300,6 +314,15 @@ struct Bounds {
 }
 
 impl Bounds {
+    fn union(self, other: Self) -> Self {
+        Self {
+            lo: self.lo.min(other.lo),
+            hi: self.hi.max(other.hi),
+            ones: self.ones & other.ones,
+            possible: self.possible | other.possible,
+        }
+    }
+
     fn bits(ones: u64, possible: u64) -> Self {
         Self {
             lo: ones,
@@ -466,15 +489,24 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize) -> Option<Bounds>
 // A known one in one operand and a known zero in the other disprove
 // equality even when the intervals overlap. For ordering, signed order
 // is monotone on each side of the sign bit separately.
-fn bounded_compare(f: &Function, k: Key, fuel: &mut usize) -> Option<i64> {
+fn bounded_compare(f: &Function, k: Key, fuel: &mut usize, joins: Option<(&Pending, &Flow)>) -> Option<i64> {
     use ir::condcodes::IntCC::*;
     let Key::Compare(cc, x, y) = k else { return None };
     let ty = f.dfg.value_type(x);
     if !ty.is_int() || ty.bits() > 64 || *fuel == 0 {
         return None;
     }
-    let a = bounds(f, x, 4, fuel)?;
-    let b = bounds(f, y, 4, fuel)?;
+    let mut operand = |v| {
+        if let Some((pending, flow)) = joins
+            && matches!(f.dfg.value_def(v), ir::ValueDef::Param(..))
+            && let Some(range) = pending.joined(f, flow, v, fuel)
+        {
+            return Some(range);
+        }
+        bounds(f, v, 4, fuel)
+    };
+    let a = operand(x)?;
+    let b = operand(y)?;
     if matches!(cc, Equal | NotEqual) {
         let different = a.hi < b.lo || b.hi < a.lo
             || a.ones & !b.possible != 0 || b.ones & !a.possible != 0;
@@ -691,7 +723,7 @@ pub(super) fn run(
                 let mut source = |v| {
                     if counts.joined && matches!(f.dfg.value_def(v), ir::ValueDef::Param(..)) {
                         let original = flow.invariant(v);
-                        if original == v {
+                        if !compute && original == v {
                             pending.unique(f, flow, v, &mut fuel).unwrap_or(v)
                         } else {
                             original
@@ -711,7 +743,8 @@ pub(super) fn run(
                         return None;
                     }
                 }
-                let n = bounded_compare(f, Key::Compare(cc, a, b), &mut fuel)?;
+                let joins = (compute && counts.joined).then_some((&pending, flow));
+                let n = bounded_compare(f, Key::Compare(cc, a, b), &mut fuel, joins)?;
                 counts.comparisons += 1;
                 Some(n)
             }) {
@@ -870,7 +903,7 @@ mod tests {
             let zero = pos.ins().iconst(ty, 0);
             let negative = pos.ins().bor(x, sign);
             let positive = pos.ins().band(x, low);
-            let decide = |cc, a, b| bounded_compare(&f, Key::Compare(cc, a, b), &mut 64);
+            let decide = |cc, a, b| bounded_compare(&f, Key::Compare(cc, a, b), &mut 64, None);
             assert_eq!(decide(SignedLessThan, negative, positive), Some(1));
             assert_eq!(decide(UnsignedLessThan, negative, positive), Some(0));
             assert_eq!(decide(SignedGreaterThan, positive, negative), Some(1));
@@ -910,8 +943,8 @@ mod tests {
                 UnsignedLessThanOrEqual, UnsignedGreaterThan, UnsignedGreaterThanOrEqual,
             ] {
                 let key = Key::Compare(cc, tagged, y);
-                assert_eq!(bounded_compare(&f, key, &mut 0), None);
-                let decision = bounded_compare(&f, key, &mut 64);
+                assert_eq!(bounded_compare(&f, key, &mut 0, None), None);
+                let decision = bounded_compare(&f, key, &mut 64, None);
                 if cc == Equal && mask == 245 {
                     assert_eq!(decision, (limit == 10).then_some(0));
                 }
@@ -1195,6 +1228,36 @@ mod tests {
     }
 
     #[test]
+    fn joined_ranges_require_complete_edge_coverage() {
+        let mut f = Function::new();
+        let [entry, join] = [(); 2].map(|_| f.dfg.make_block());
+        f.layout.append_block(entry);
+        f.layout.append_block(join);
+        let x = f.dfg.append_block_param(entry, I8);
+        let param = f.dfg.append_block_param(join, I8);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let a = pos.ins().iconst(I8, 4);
+        let b = pos.ins().iconst(I8, 12);
+        pos.ins().brif(x, join, &[a.into()], join, &[b.into()]);
+        pos.goto_bottom(join);
+        pos.ins().return_(&[param]);
+        let flow = Flow::new(&f);
+        let pending = Pending::default();
+        // One predecessor and one constant fit. The second arm must
+        // never be silently omitted when the remaining fuel runs out.
+        assert!(pending.joined(&f, &flow, param, &mut 2).is_none());
+        let range = pending.joined(&f, &flow, param, &mut 32).unwrap();
+        assert_eq!((range.lo, range.hi, range.ones, range.possible), (4, 12, 4, 12));
+        let decide = |cc, v| bounded_compare(
+            &f, Key::Compare(cc, param, v), &mut 32, Some((&pending, &flow)),
+        );
+        assert_eq!(decide(IntCC::Equal, a), None);
+        assert_eq!(decide(IntCC::Equal, b), None);
+        assert_eq!(decide(IntCC::UnsignedGreaterThan, b), Some(0));
+        assert_eq!(decide(IntCC::UnsignedGreaterThanOrEqual, a), Some(1));
+    }
+
+    #[test]
     fn live_join_bounds_follow_pending_and_committed_arms() {
         for (constant, sparse, joined, expected) in [
             (false, true, true, 0),
@@ -1229,7 +1292,7 @@ mod tests {
             run(&mut f, &flow, &mut first, &mut budget, true, true);
             assert_eq!(first.branches, expected);
             let flow = Flow::control_only(&f);
-            assert_eq!(Pending::default().unique(&f, &flow, param, &mut 0), None);
+            assert!(Pending::default().joined(&f, &flow, param, &mut 0).is_none());
             let mut second = settings();
             run(&mut f, &flow, &mut second, &mut budget, true, true);
             assert_eq!(second.branches, usize::from(constant && joined && !sparse));
