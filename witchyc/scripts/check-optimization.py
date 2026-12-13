@@ -3002,6 +3002,40 @@ fn main(console: Console<Write>):
         body(mixed, "measure", **opts)
         assert binary == Path(exe).read_bytes()
 
+    bound = Path(tmp) / "bound.wy"
+    bound.write_text("""import console
+
+fn expand(x: U8) -> U64:
+    let byte = x
+    let word = U8.to_u64(byte)
+    return word
+
+fn via(x: U8) -> U64:
+    let word = expand(x)
+    return word
+
+fn measure(data: &[U8]) -> U64:
+    let mut total: U64 = 0
+    for i in 0..data.len():
+        total += via(data[i])
+    return total
+
+fn main(console: Console<Write>):
+    let row: [U8; 33] = [3; 33]
+    console.print_int(measure(row.slice()))
+""")
+    bound.with_suffix(".expected").write_bytes(b"99\n")
+    assert "load.i8x16" in body(bound, "measure")
+    assert "load.i8x16" not in body(bound, "measure", WITCHY_NATIVE_OPT_DISABLE="widen")
+    # A skipped binding can fail even if its value never reaches the sum.
+    bound.write_text(bound.read_text().replace("let byte = x", "let unused = 1 / U8.to_u64(x)")
+                     .replace("U8.to_u64(byte)", "U8.to_u64(x)"))
+    assert "load.i8x16" not in body(bound, "measure")
+    bound.write_text(bound.read_text().replace("[3; 33]", "[0; 33]"))
+    run(compiler, "build", bound, "-o", exe, "--target=native", "--profile=release")
+    stopped = subprocess.run([exe, "--output"], env=env, capture_output=True, timeout=10)
+    assert stopped.returncode != 0 and not stopped.stdout, stopped
+
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console
 

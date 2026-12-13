@@ -33,6 +33,20 @@ pub(in crate::compiler::native) enum Widen {
     Field,
 }
 
+// Trace a single-use chain backwards through the exact statement prefix.
+// The caller must consume the entire prefix, so even an unused trapping
+// initializer prevents the summary. Parameter zero is never a binding.
+fn unbind<'a>(mut e: &'a Expr, prefix: &mut &'a [Stmt]) -> &'a Expr {
+    while let [rest @ .., Stmt::Set(id, value)] = *prefix {
+        if *id == 0 || root(e) != Some(*id) || e.ty != value.ty {
+            break;
+        }
+        e = value;
+        *prefix = rest;
+    }
+    e
+}
+
 pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option<Widen> {
     for _ in 0..8 {
         let f = &plan.instances.get(id)?.function;
@@ -45,23 +59,29 @@ pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option
         {
             return None;
         }
-        let [Stmt::Return(e, drops, _)] = body(&f.body) else {
+        let [bindings @ .., Stmt::Return(e, drops, _)] = body(&f.body) else {
             return None;
         };
         if !drops.is_empty() {
             return None;
         }
+        let mut prefix = bindings;
+        let e = unbind(e, &mut prefix);
         match &e.kind {
             Logical::Call(call) if call.contract_site.is_none() => {
                 let [arg] = call.args.as_slice() else {
                     return None;
                 };
-                if root(arg)? != 0 {
+                if root(unbind(arg, &mut prefix))? != 0 || !prefix.is_empty() {
                     return None;
                 }
                 id = call.instance? as usize;
             }
             Logical::Widen(x) if x.ty == Ty::Unsigned(Scalar::U8) => {
+                let x = unbind(x, &mut prefix);
+                if !prefix.is_empty() {
+                    return None;
+                }
                 if root(x) == Some(0) {
                     return Some(Widen::Byte);
                 }
