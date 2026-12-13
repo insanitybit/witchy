@@ -1,7 +1,7 @@
 //! Strip-mine a canonical ascending U64 loop at the original source sites.
 //! Each duplicate uses the original scalar lowering, including traps.
 //! The fast loop precedes the unchanged scalar loop, which covers the tail.
-use super::{Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, Result, Stmt, Ty, Value};
+use super::{Binary, Block, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, Result, Stmt, Ty, Value};
 
 mod split;
 
@@ -92,6 +92,9 @@ impl State {
                 body.peak, body.values, body.copies).unwrap();
             if let Some(n) = trip {
                 write!(self.decisions, ",trip={n}").unwrap();
+            }
+            if body.exits != 0 {
+                write!(self.decisions, ",exits={}", body.exits).unwrap();
             }
             if body.helper || body.divisions != 0 {
                 let n = body.divisions;
@@ -391,6 +394,7 @@ struct Census<'a> {
     copies: usize,
     helper: bool,
     divisions: u8,
+    exits: usize,
     bound_index: u32,
     offset: Option<Operation>,
     invariant: Option<Operation>,
@@ -495,6 +499,28 @@ impl Census<'_> {
         // The counter and optional bound were interned before the body.
         let mut exits = (1u16 << self.count) - 1;
         for (slot, s) in stmts.iter().enumerate() {
+            // A break bypasses every remaining copy and the scalar tail.
+            // Continue must have executed the unique counter step already.
+            // Otherwise it could repeat the same iteration indefinitely.
+            if canonical && let Stmt::If(test, yes, no) = s {
+                let exit = match (yes.as_slice(), no.as_slice()) {
+                    ([exit], []) | ([], [exit]) => exit,
+                    _ => return false,
+                };
+                if !matches!(exit, Stmt::Break) && !(stepped && matches!(exit, Stmt::Continue)) {
+                    return false;
+                }
+                let Logical::Binary(_, Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le
+                    | Binary::Gt | Binary::Ge, a, b) = &test.kind else { return false };
+                self.uses = 0;
+                self.cost += 4;
+                if !self.operand(a, 0) || !self.operand(b, 0) {
+                    return false;
+                }
+                accesses[slot] = (self.uses, 0);
+                self.exits += 1;
+                continue;
+            }
             let (id, op, e) = match s {
                 Stmt::StorePlace(_, p, op, e)
                     if !p.pointer && p.projections.is_empty() && p.ty == Ty::U64 =>
@@ -582,7 +608,13 @@ impl Census<'_> {
         }
         // Only the final definition flows around the back edge.
         self.recurrence = carried_latency(&self.paths, self.count);
-        if early_step {
+        if self.exits != 0 {
+            // A skipped suffix may carry any of the incoming locals.
+            // Price all identities and avoid speculative substitutions.
+            self.values = self.count as u32;
+            self.invariant = None;
+        }
+        if early_step || self.exits != 0 {
             self.offset = None;
         }
         if self
@@ -655,6 +687,19 @@ impl Body<'_, '_> {
         result
     }
 
+    fn unrolled_copy(&mut self, stmts: &[Stmt], exit: Option<Block>) -> Result<()> {
+        if let Some(exit) = exit {
+            let next = self.fb.create_block();
+            if self.block(stmts, Some((next, exit)))? {
+                self.fb.ins().jump(next, &[]);
+            }
+            self.switch_to(next);
+        } else {
+            self.block(stmts, None)?;
+        }
+        Ok(())
+    }
+
     fn unroll_counted(&mut self, condition: &Expr, stmts: &[Stmt]) -> Result<bool> {
         self.loops.visits += 1;
         let Some((a, b)) = ascending(condition, self.loops.canonical) else {
@@ -687,6 +732,7 @@ impl Body<'_, '_> {
             copies: 0,
             helper: false,
             divisions: 0,
+            exits: 0,
             bound_index: index,
             offset: None,
             invariant: None,
@@ -710,7 +756,7 @@ impl Body<'_, '_> {
             .literal_word(start)
             .zip(self.literal_word(limit))
             .map(|(i, n)| n.saturating_sub(i));
-        if self.loops.reductions && self.loops.factor.is_none() {
+        if census.exits == 0 && self.loops.reductions && self.loops.factor.is_none() {
             self.loops.split_visits += 1;
             let start_time = self.loops.measure.then(std::time::Instant::now);
             let mut applied = false;
@@ -756,7 +802,7 @@ impl Body<'_, '_> {
                     self.loops.record("pressure-or-division", Some((&census, trip, 0)));
                     return Ok(false);
                 }
-                if census.recurrence > 2 {
+                if census.exits != 0 || census.recurrence > 2 {
                     Shape::Chunk(2)
                 } else if pressure <= 5
                     // Scalar copies bind existing SSA values. Charge
@@ -819,11 +865,16 @@ impl Body<'_, '_> {
             write!(self.loops.decisions, ",tail={tail}").unwrap();
         }
         self.loops.growth += growth;
+        let exit = (census.exits != 0).then(|| self.fb.create_block());
         match shape {
             Shape::Full(n) => {
                 self.loops.full += 1;
                 for _ in 0..n {
-                    self.block(stmts, None)?;
+                    self.unrolled_copy(stmts, exit)?;
+                }
+                if let Some(exit) = exit {
+                    self.fb.ins().jump(exit, &[]);
+                    self.switch_to(exit);
                 }
                 Ok(true)
             }
@@ -869,7 +920,7 @@ impl Body<'_, '_> {
                     self.reuse.offset = Some((op, self.fb.ins().imul(i, k)));
                 }
                 for lane in 0..width {
-                    self.block(stmts, None)?;
+                    self.unrolled_copy(stmts, exit)?;
                     if lane + 1 < width
                         && let (Some((op, v)), Some(k)) = (self.reuse.offset, stride)
                     {
@@ -881,11 +932,18 @@ impl Body<'_, '_> {
                 self.switch_to(tail);
                 if let Some((_, remainder)) = exact {
                     for _ in 0..remainder {
-                        self.block(stmts, None)?;
+                        self.unrolled_copy(stmts, exit)?;
                     }
-                    return Ok(true);
+                } else if exit.is_some() {
+                    self.scalar_loop(condition, stmts)?;
+                } else {
+                    return Ok(false);
                 }
-                Ok(false)
+                if let Some(exit) = exit {
+                    self.fb.ins().jump(exit, &[]);
+                    self.switch_to(exit);
+                }
+                Ok(true)
             }
         }
     }

@@ -739,6 +739,90 @@ fn fixed_{k}(seed: U64) -> U64:
             assert code.count("brif") == 1, code
 
 
+    # A break must skip the scalar tail too. A continue after the step
+    # enters the next copy. The maximum endpoint must not wrap.
+    exits = Path(tmp) / "counted-exits.wy"
+    template = """fn NAME(start: U64, end: U64, stop: U64, skip: U64) -> U64:
+    let mut total: U64 = 0
+    let mut i = START
+    while i < END:
+        if i == stop:
+            break
+        i += 1
+        if i == skip:
+            continue
+        total += i % 17
+    return total
+
+"""
+    source = "import console\n\n"
+    for name, start, end in (("dynamic", "start", "end"), ("small", "0", "4"), ("odd", "0", "11")):
+        source += template.replace("NAME", name).replace("START", start).replace("END", end)
+    source += """fn main(console: Console<Write>):
+    for n in 0..12:
+        for stop in 0..13:
+            for skip in 0..13:
+                console.print_int(dynamic(0, n, stop, skip))
+                console.print_int(small(0, n, stop, skip))
+                console.print_int(odd(0, n, stop, skip))
+    console.print_int(dynamic(18446744073709551608, 18446744073709551615, 0, 0))
+"""
+    exits.write_text(source)
+    answers = [sum((i + 1) % 17 for i in range(min(limit, stop)) if i + 1 != skip)
+               for n in range(12) for stop in range(13) for skip in range(13) for limit in (n, 4, 11)]
+    answers.append(sum(i % 17 for i in range(2**64 - 7, 2**64)))
+    exits.with_suffix(".expected").write_text("".join(f"{v}\n" for v in answers))
+    for factor in ("auto", "1", "2", "4"):
+        report = Path(tmp) / f"exits-{factor}.tsv"
+        body(exits, "dynamic", **isolated, WITCHY_NATIVE_UNROLL=factor, WITCHY_NATIVE_OPT_REPORT=str(report))
+        with report.open() as stream:
+            rows = {r["instance_key"].split("@")[0]: r for r in csv.DictReader(stream, delimiter="\t")
+                    if r["pass"] == "unroll"}
+        if factor == "1":
+            assert rows["dynamic"]["status"] == "disabled"
+            continue
+        width = "2" if factor == "auto" else factor
+        for name in ("dynamic", "small", "odd"):
+            decision = rows[name]["decisions"]
+            shape = "full" if name == "small" and factor == "auto" else "partial-" + width
+            assert shape in decision and "exits=2" in decision, decision
+        assert f"tail={11 % int(width)}" in rows["odd"]["decisions"]
+
+
+    # The skipped update would divide by zero in the first copy.
+    guarded = "import console\n\n" + template.replace("NAME", "dynamic").replace(
+        "START", "start").replace("END", "end").replace("i % 17", "12 / (i - 2)")
+    guarded += """fn main(console: Console<Write>):
+    console.print_int(dynamic(1, 10, 5, 2))
+    console.print_int(dynamic(1, 10, 1, 3))
+"""
+    exits.write_text(guarded)
+    exits.with_suffix(".expected").write_bytes(b"22\n0\n")
+    log = Path(tmp) / "exit-failure.tsv"
+    body(exits, "dynamic", **isolated, WITCHY_NATIVE_OPT_REPORT=str(log))
+    assert "exits=2" in log.read_text()
+    exits.write_text(guarded.replace("10, 5, 2", "10, 5, 3"))
+    failures = []
+    for factor in ("1", "auto", "4"):
+        run(compiler, "build", exits, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_UNROLL=factor, **isolated)
+        failed = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert failed.returncode and not failed.stdout, failed
+        failures.append(failed.returncode)
+    assert len(set(failures)) == 1
+
+    # A continue before the step can leave the same counter at the header.
+    exits.write_text(guarded.replace("        i += 1\n", "").replace(
+        "        total +=", "        i += 1\n        total +="))
+    log = Path(tmp) / "exit-unstable.tsv"
+    run(compiler, "build", exits, "-o", exe, "--target=native", "--profile=release",
+        WITCHY_NATIVE_OPT_REPORT=str(log), **isolated)
+    with log.open() as stream:
+        row = next(r for r in csv.DictReader(stream, delimiter="\t")
+                   if r["pass"] == "unroll" and r["instance_key"].startswith("dynamic@"))
+    assert "unsupported-body" in row["decisions"], row
+
+
 def check_arithmetic():
     arithmetic = Path(tmp) / "arithmetic.wy"
     arithmetic.write_text("""import console

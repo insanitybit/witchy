@@ -535,6 +535,10 @@ impl Body<'_, '_> {
         if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
             return Ok(());
         }
+        self.scalar_loop(condition, statements)
+    }
+
+    fn scalar_loop(&mut self, condition: &Expr, statements: &[Stmt]) -> Result<()> {
         let (head, run, exit) = (
             self.fb.create_block(),
             self.fb.create_block(),
