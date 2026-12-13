@@ -539,7 +539,7 @@ pub(super) struct Counts {
 
 // A completed call can survive a plain store if every possible
 // memory input comes from another loan. Match the actual private ABI,
-// rejecting hidden carriers, slices and any ambiguous provenance.
+// rejecting hidden carriers and any ambiguous provenance.
 // The ordinary repeatability check still applies at the second call.
 fn separate(
     f: &ir::Function,
@@ -563,7 +563,18 @@ fn separate(
         if scalar(ty) && ty != Ty::Unit {
             continue;
         }
-        if !shared(ty) || !plain_place(f, None, roots, arg, false)
+        // A full shared slice passes address then extent. Only the address
+        // carries a loan. Require it to resolve to a plain entry aggregate
+        // (for example a fixed array field). The later equality check still
+        // compares both operands, including the evaluated length.
+        if shared_slice(ty) {
+            if args.next().is_none() {
+                return false;
+            }
+        } else if !shared(ty) {
+            return false;
+        }
+        if !plain_place(f, None, roots, arg, false)
             .is_some_and(|(read, _)| read & written == 0)
         {
             return false;

@@ -4939,6 +4939,55 @@ fn main(console: Console<Write>):
         assert body(source, name, **isolated).count("call ") == 2
 
 
+    # Full slices carry a base and an extent. A writer to a separate
+    # aggregate cannot change the payload, but a changed extent still
+    # prevents reuse even when the base is identical.
+    views = Path(tmp) / "field-views.wy"
+    views.write_text("""import console
+
+type Row:
+    label: U64
+    cells: [U64; 3]
+
+fn read(data: &[U64], at: U64) -> U64:
+    return data[at] + data.len()
+
+fn write(row: &mut Row, value: U64):
+    row.cells = [value; 3]
+
+fn distinct(source: &Row, target: &mut Row, at: U64) -> U64:
+    let before = read(source.cells.slice(), at)
+    write(target, 42)
+    return before + read(source.cells.slice(), at)
+
+fn shorter(source: &Row, target: &mut Row, at: U64) -> U64:
+    let before = read(source.cells.slice(), at)
+    write(target, 31)
+    return before + read(source.cells.slice().part(0, 2), at)
+
+fn changed(row: &mut Row, at: U64) -> U64:
+    let before = read(row.cells.slice(), at)
+    write(row, 27)
+    return before + read(row.cells.slice(), at)
+
+fn main(console: Console<Write>):
+    let src = Row(1, [7; 3])
+    let mut dst = Row(2, [3; 3])
+    console.print_int(distinct(&src, &mut dst, 1))
+    console.print_int(changed(&mut dst, 1))
+    console.print_int(dst.cells[1])
+    console.print_int(shorter(&src, &mut dst, 0))
+    console.print_int(dst.cells[0])
+""")
+    views.with_suffix(".expected").write_bytes(b"20\n75\n27\n19\n31\n")
+    for disabled in ("", "regions", "effects", "interleaved"):
+        code = body(views, "distinct", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert code.count("call ") == (3 if disabled else 2), code
+    for name in ("changed", "shorter"):
+        code = body(views, name, **isolated)
+        assert code.count("call ") == 3, code
+
+
 def check_branch_overwrites():
     source = Path(tmp) / "branch-writes.wy"
     source.write_text("""import console
