@@ -522,7 +522,7 @@ fn object(
     }
     // Predicate summaries feed byte maps, which in turn feed stream producers.
     if optimizer.conditions {
-        body::scan::condition::extend(&plan, &mut functions, optimizer.rangescan);
+        optimizer.summarize_conditions(&plan, &mut functions)?;
     }
     if optimizer.mapcall_budget != 0 {
         body::scan::maps::summarize(&plan, &mut functions, optimizer.mapcall_budget, optimizer.conditions);

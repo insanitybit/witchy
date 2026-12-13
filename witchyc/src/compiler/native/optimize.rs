@@ -120,6 +120,7 @@ pub(super) struct Pipeline {
     reductions: bool,
     pub(super) predicates: bool,
     pub(super) conditions: bool,
+    condition_budget: usize,
     pub(super) shifts: bool,
     pub(super) divisors: bool,
     quotient: bool,
@@ -441,6 +442,7 @@ impl Pipeline {
             quotient,
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             conditions: scan && predicates && conditions,
+            condition_budget: cap(4096),
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
             result_budget: if calls && results { cap(8192) } else { 0 },
@@ -504,6 +506,30 @@ impl Pipeline {
         // CFG and dominance order and reads all arguments from the live DFG.
         let removed = self.merge_columns(f, flow, index, "post-inline", None)?;
         Ok((stats.merged + removed != 0, stats.oriented))
+    }
+
+    pub(super) fn summarize_conditions(
+        &mut self,
+        plan: &crate::compiler::instances::Plan,
+        functions: &mut [super::Function],
+    ) -> super::Result<()> {
+        let measure = self.report.is_some();
+        super::body::scan::condition::extend(
+            plan, functions, self.rangescan, self.condition_budget, measure,
+            |index, kind, visits, remaining, elapsed| {
+                if let Some(report) = &mut self.report {
+                    let status = match kind {
+                        "budget" | "unsupported" => kind,
+                        _ => "applied",
+                    };
+                    let details = format!("summary={kind},remaining={remaining}");
+                    report.row(index, "summary", &details, format_args!(
+                        "conditions\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{elapsed}\t0\t0\t0\t0\t0\t0"
+                    )).map_err(error)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     fn merge_columns(

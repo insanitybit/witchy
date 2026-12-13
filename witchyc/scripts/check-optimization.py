@@ -6442,6 +6442,23 @@ fn keep(a: Bool, b: Bool) -> Bool:
         for name in ("first", "count"):
             assert_scan(body(tables, name, **isolated), name)
             assert "load.i8x16" not in body(tables, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+        for limit in ("0", "1", "4096"):
+            report = Path(tmp) / f"conditions-{limit}.tsv"
+            options = dict(isolated, WITCHY_NATIVE_OPT_BUDGET=limit)
+            code = body(tables, "first", **options, WITCHY_NATIVE_OPT_REPORT=str(report))
+            with report.open() as stream:
+                rows = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "conditions"]
+            assert rows and sum(int(r["visits"]) for r in rows) <= int(limit), rows
+            if limit == "4096":
+                assert_scan(code, "first")
+                assert any("summary=boolean" in r["decisions"] for r in rows), rows
+                assert any("summary=relation" in r["decisions"] for r in rows), rows
+            else:
+                assert any(r["status"] == "budget" for r in rows), rows
+                assert "load.i8x16" not in code, code
+            binary = Path(exe).read_bytes()
+            body(tables, "first", **options)
+            assert Path(exe).read_bytes() == binary
         # The ignored argument can fail and must still be evaluated.
         tables.write_text(program.replace(composed, "keep(bytes[i] == needle, 31 / initial == 1)"))
         assert "load.i8x16" not in body(tables, "count", **isolated)

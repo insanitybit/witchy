@@ -330,11 +330,13 @@ pub(in crate::compiler::native) fn extend(
     plan: &Plan,
     functions: &mut [super::super::super::Function],
     captures: bool,
-) {
-    let mut remaining = 4096usize;
+    mut remaining: usize,
+    measure: bool,
+    mut record: impl FnMut(usize, &'static str, usize, usize, u128) -> super::super::super::Result<()>,
+) -> super::super::super::Result<()> {
     let mut path = Vec::new();
     for (i, func) in functions.iter_mut().enumerate() {
-        if remaining == 0 {
+        if remaining == 0 && !measure {
             break;
         }
         let f = &plan.instances[i].function;
@@ -348,6 +350,11 @@ pub(in crate::compiler::native) fn extend(
         {
             continue;
         }
+        if remaining == 0 {
+            record(i, "budget", 0, 0, 0)?;
+            continue;
+        }
+        let start = measure.then(std::time::Instant::now);
         path.clear();
         let limit = remaining.min(16);
         let mut fuel = limit;
@@ -361,8 +368,20 @@ pub(in crate::compiler::native) fn extend(
         } else {
             func.captured_predicate = captured(plan, i, &mut path, &mut fuel);
         }
-        remaining -= limit - fuel;
+        let visits = limit - fuel;
+        remaining -= visits;
+        if let Some(start) = start {
+            let kind = if plain {
+                if func.boolean_table.is_some() { "boolean" }
+                else if func.byte_choice.is_some() { "selector" }
+                else if func.predicate.is_some() { "relation" }
+                else { "unsupported" }
+            } else if func.captured_predicate.is_some() { "capture" }
+            else { "unsupported" };
+            record(i, kind, visits, remaining, start.elapsed().as_nanos())?;
+        }
     }
+    Ok(())
 }
 
 // Normalize a total predicate over at most two symbolic byte values.
