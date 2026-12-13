@@ -730,7 +730,7 @@ impl Pipeline {
         index: usize,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
-        let mut values = super::scalar::Counts {
+        let settings = || super::scalar::Counts {
             sparse: self.sparse,
             joined: self.joined,
             columns: self.columns,
@@ -739,6 +739,7 @@ impl Pipeline {
             unrestricted: self.unrestricted,
             ..Default::default()
         };
+        let mut values = settings();
         let checked_values = self.checked_values && self.reuse_candidate(f);
         let status = match flow {
             _ if !self.scalar => "disabled",
@@ -797,12 +798,14 @@ impl Pipeline {
         {
             let start = self.report.as_ref().map(|_| Instant::now());
             let refreshed = (counts.removed > 0).then(|| super::alias::Flow::control_only(f));
-            let mut next = super::scalar::Counts::default();
+            let mut next = settings();
             let status = super::scalar::run(
                 f, refreshed.as_ref().unwrap_or(flow), &mut next, &mut self.revisit_budget, true, checked_values,
             );
             if let (Some(report), Some(start)) = (&mut self.report, start) {
-                report.row(index, "revisit", "", format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+                let details = format!("bounded-comparisons={},bounds={},proven={},dead-blocks={}",
+                    next.comparisons, next.queries, next.proven, next.skipped);
+                report.row(index, "revisit", &details, format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                     next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded))
                     .map_err(error)?;
             }

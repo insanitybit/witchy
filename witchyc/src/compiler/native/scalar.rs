@@ -102,6 +102,40 @@ impl Pending {
         self.taken.iter().find(|(i, _)| *i == inst).map(|(_, arm)| *arm)
     }
 
+    // A pending branch can expose a unique nonconstant argument before
+    // the CFG is rebuilt. Use it only to query facts, never as a new use.
+    fn unique(&self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize) -> Option<Value> {
+        let ir::ValueDef::Param(block, pos) = f.dfg.value_def(v) else { return None };
+        if pos >= 16 || f.layout.entry_block() == Some(block) {
+            return None;
+        }
+        let mut found = None;
+        for edge in flow.cfg.pred_iter(block) {
+            *fuel = fuel.checked_sub(1)?;
+            if !flow.domtree.is_reachable(edge.block) || self.dead.contains(&edge.block) {
+                continue;
+            }
+            let data = &f.dfg.insts[edge.inst];
+            if !matches!(data.opcode(), Op::Jump | Op::Brif) {
+                return None;
+            }
+            let arm = self.arm(edge.inst);
+            let dests = data.branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables);
+            for (k, call) in dests.iter().enumerate() {
+                if arm.is_some_and(|selected| selected != k) || call.block(&f.dfg.value_lists) != block {
+                    continue;
+                }
+                let arg = call.args(&f.dfg.value_lists).nth(pos as usize)?.as_value()?;
+                let arg = f.dfg.resolve_aliases(arg);
+                if found.is_some_and(|previous| previous != arg) {
+                    return None;
+                }
+                found = Some(arg);
+            }
+        }
+        found
+    }
+
     fn exclude(&mut self, f: &Function, flow: &Flow, block: ir::Block) -> bool {
         if self.taken.is_empty() || self.dead.len() == 32 || f.layout.entry_block() == Some(block) {
             return false;
@@ -654,9 +688,14 @@ pub(super) fn run(
                 let Key::Compare(cc, a, b) = k else { return None };
                 // Query the original definition only for a proven single
                 // incoming value. The actual SSA operands stay in place.
-                let source = |v| {
+                let mut source = |v| {
                     if counts.joined && matches!(f.dfg.value_def(v), ir::ValueDef::Param(..)) {
-                        flow.invariant(v)
+                        let original = flow.invariant(v);
+                        if original == v {
+                            pending.unique(f, flow, v, &mut fuel).unwrap_or(v)
+                        } else {
+                            original
+                        }
                     } else {
                         v
                     }
@@ -1153,6 +1192,54 @@ mod tests {
         run(&mut f, &flow, &mut counts, &mut 128, true, true);
         assert_eq!((counts.branches, counts.skipped), (1, 1));
         assert_eq!(f.dfg.insts[test].opcode(), Op::Brif);
+    }
+
+    #[test]
+    fn live_join_bounds_follow_pending_and_committed_arms() {
+        for (constant, sparse, joined, expected) in [
+            (false, true, true, 0),
+            (true, false, false, 1),
+            (true, false, true, 1),
+            (true, true, true, 2),
+        ] {
+            let mut f = Function::new();
+            let [entry, join, yes, no] = [(); 4].map(|_| f.dfg.make_block());
+            for block in [entry, join, yes, no] {
+                f.layout.append_block(block);
+            }
+            let x = f.dfg.append_block_param(entry, I64);
+            let param = f.dfg.append_block_param(join, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let mask = pos.ins().iconst(I64, 15);
+            let masked = pos.ins().band(x, mask);
+            let cond = if constant { pos.ins().iconst(I64, 1) } else { x };
+            pos.ins().brif(cond, join, &[masked.into()], join, &[x.into()]);
+            pos.goto_bottom(join);
+            let small = pos.ins().icmp(IntCC::UnsignedLessThanOrEqual, param, mask);
+            let branch = pos.ins().brif(small, yes, &[], no, &[]);
+            pos.goto_bottom(yes);
+            pos.ins().return_(&[mask]);
+            pos.goto_bottom(no);
+            pos.ins().return_(&[x]);
+
+            let mut budget = 512;
+            let settings = || Counts { sparse, joined, bitfacts: true, intervals: true, ..Default::default() };
+            let mut first = settings();
+            let flow = Flow::new(&f);
+            run(&mut f, &flow, &mut first, &mut budget, true, true);
+            assert_eq!(first.branches, expected);
+            let flow = Flow::control_only(&f);
+            assert_eq!(Pending::default().unique(&f, &flow, param, &mut 0), None);
+            let mut second = settings();
+            run(&mut f, &flow, &mut second, &mut budget, true, true);
+            assert_eq!(second.branches, usize::from(constant && joined && !sparse));
+            if constant && joined {
+                let Data::Jump { destination, .. } = f.dfg.insts[branch] else { panic!() };
+                assert_eq!(destination.block(&f.dfg.value_lists), yes);
+            } else {
+                assert_eq!(f.dfg.insts[branch].opcode(), Op::Brif);
+            }
+        }
     }
 
     #[test]

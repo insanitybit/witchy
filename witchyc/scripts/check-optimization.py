@@ -132,6 +132,14 @@ def check_masks():
 fn tagged(x: U64) -> U64:
     return (x & 245) | 8
 
+fn through_join(x: U64, gate: Bool) -> U64:
+    let mut field = (x & 245) | 8
+    if gate:
+        field = x
+    if field == 10:
+        return 120 / x
+    return field
+
 fn impossible(x: U64) -> U64:
     let field = tagged(x)
     if field == 10:
@@ -146,14 +154,19 @@ fn possible(x: U64) -> U64:
 
 fn main(console: Console<Write>):
     for i in 0..256:
+        console.print_int(through_join(i, false))
         console.print_int(impossible(i))
         console.print_int(possible(i))
 """)
     answers = []
     for i in range(256):
         field = (i & 245) | 8
-        answers.extend((field, i if field == 12 else field))
+        answers.extend((field, field, i if field == 12 else field))
     masks.with_suffix(".expected").write_text("".join(f"{n}\n" for n in answers))
+    for disabled in ("selects", "selects,sparse"):
+        code = body(masks, "through_join", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert "brif" not in code and "udiv" not in code, code
+    assert "udiv" in body(masks, "through_join", **isolated, WITCHY_NATIVE_OPT_DISABLE="selects,joined")
     assert "brif" not in body(masks, "impossible")
     assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="joined")
     assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="bitfacts")
