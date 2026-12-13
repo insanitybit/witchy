@@ -7,10 +7,12 @@ use super::{Binary, Body, Expr, Function, I64, InstBuilder, Local, Logical, Resu
 
 use crate::compiler::logical_body::Bits;
 
+const HELPER_WORK: usize = 14;
+
 #[derive(Default)]
 struct Census<'a> {
     functions: &'a [Function],
-    parameters: Option<usize>,
+    defined: Option<u64>,
     needs_entry: bool,
     unresolved: bool,
     exits: bool,
@@ -43,19 +45,16 @@ pub(in crate::compiler::native) fn summarize(
         {
             return false;
         }
-        let [Stmt::Return(value, drops, _)] = super::scan::body(&f.body) else {
-            return false;
-        };
-        if !drops.is_empty() || remaining < 12 {
+        if f.suspends || !f.addressed.is_empty() || remaining < HELPER_WORK {
             return false;
         }
         let mut census = Census {
             functions,
-            parameters: Some(f.params.len()),
+            defined: Some((1u64 << f.params.len()) - 1),
             ..Default::default()
         };
-        let proved = census.expr(&[], value, true).is_some();
-        remaining -= census.work.min(12);
+        let proved = census.helper_body(&f.body) == Some(true);
+        remaining -= census.work.min(HELPER_WORK);
         if proved {
             functions[i].guard_summary = Some(GuardSummary {
                 work: census.work as u8,
@@ -85,8 +84,44 @@ pub(in crate::compiler::native) fn summarize(
 impl Census<'_> {
     fn charge(&mut self, amount: usize) -> Option<()> {
         self.work += amount;
-        let limit = if self.parameters.is_some() { 12 } else { 64 };
+        let limit = if self.defined.is_some() { HELPER_WORK } else { 64 };
         (self.work <= limit).then_some(())
+    }
+
+    // True means every path returned. Each accepted statement charges at
+    // least one expression. Both arms contribute work and entry restrictions,
+    // but a branch-local definition cannot establish a fact after the join.
+    fn helper_body(&mut self, stmts: &[Stmt]) -> Option<bool> {
+        for stmt in super::scan::body(stmts) {
+            match stmt {
+                Stmt::Set(id, init) => {
+                    self.expr(&[], init, true)?;
+                    let bit = 1u64.checked_shl(*id)?;
+                    let defined = self.defined.as_mut()?;
+                    if *defined & bit != 0 {
+                        return None;
+                    }
+                    *defined |= bit;
+                }
+                Stmt::If(test, yes, no) => {
+                    self.expr(&[], test, true)?;
+                    let incoming = self.defined;
+                    let taken = self.helper_body(yes)?;
+                    self.defined = incoming;
+                    let skipped = self.helper_body(no)?;
+                    self.defined = incoming;
+                    if taken && skipped {
+                        return Some(true);
+                    }
+                }
+                Stmt::Return(value, drops, _) if drops.is_empty() => {
+                    self.expr(&[], value, true)?;
+                    return Some(true);
+                }
+                _ => return None,
+            }
+        }
+        Some(false)
     }
 
     fn guard_or_write(&mut self, locals: &[Local], id: u32, guard: bool) -> Option<()> {
@@ -113,8 +148,8 @@ impl Census<'_> {
         match &e.kind {
             Logical::U64(_) | Logical::Bool(_) => {}
             Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
-                if let Some(params) = self.parameters {
-                    if p.root as usize >= params {
+                if let Some(defined) = self.defined {
+                    if defined & 1u64.checked_shl(p.root)? == 0 {
                         return None;
                     }
                 } else if guard {

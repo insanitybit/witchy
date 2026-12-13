@@ -2889,6 +2889,56 @@ fn main(console: Console<Write>):
                     WITCHY_NATIVE_OPT_DISABLE="unswitch")
     assert split != original
 
+    # Local definitions and early returns in a guard helper. The checked
+    # initializer is reachable only after both the loop and the helper test.
+    local = Path(tmp) / "guard-locals.wy"
+    program = """import console
+
+fn mode(flags: U64, divisor: U64) -> Bool:
+    let bits = flags & 7
+    if bits == 0:
+        return false
+    let ratio = bits / divisor
+    return ratio == 1
+
+fn score(n: U64, flags: U64, divisor: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if mode(flags, divisor):
+            total += i
+        else:
+            total += 3
+    return total
+
+fn main(console: Console<Write>):
+    console.print_int(score(0, 1, 0))
+    console.print_int(score(6, 0, 0))
+    console.print_int(score(6, 5, 3))
+"""
+    for unused in (False, True):
+        text = program
+        if unused:
+            text = text.replace("let ratio = bits / divisor", "let ignored = bits / divisor\n    let ratio = bits")
+        local.write_text(text)
+        local.with_suffix(".expected").write_bytes(b"0\n18\n18\n" if unused else b"0\n18\n15\n")
+        log = Path(tmp) / f"helper-{unused}.tsv"
+        code = body(local, "score", WITCHY_NATIVE_OPT_REPORT=str(log), **isolated)
+        with log.open() as stream:
+            decision = next(r for r in csv.DictReader(stream, delimiter="\t")
+                            if r["instance_key"].startswith("score@") and r["pass"] == "unswitch")
+        assert decision["decisions"] == "entry-guarded=1", decision
+        assert code.index("brif") < code.index("call fn") < code.index("jump block"), code
+        assert code != body(local, "score", WITCHY_NATIVE_OPT_DISABLE="entryguards", **isolated)
+        local.write_text(text.replace("score(0, 1, 0)", "score(1, 1, 0)"))
+        failures = []
+        for mode in ("off", "on"):
+            run(compiler, "build", local, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_OPT=mode, **isolated)
+            result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+            assert result.returncode and not result.stdout, result
+            failures.append(result.returncode)
+        assert failures[0] == failures[1]
+
     # Only the successful loop test discharges this shift obligation.
     proof = Path(tmp) / "entry.wy"
     proof.write_text("""import console
