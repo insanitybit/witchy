@@ -1124,6 +1124,11 @@ pub(super) fn run(
             counts.dead += retire(f, i, &mut uses);
         }
     }
+    if counts.cycles && counts.dead != 0 && branches.is_empty() && cost <= 1024 && cost <= *left {
+        *left -= cost;
+        counts.visits += cost;
+        super::induction::finite(f, flow, &uses, &mut branches);
+    }
     counts.branches = branches.len();
     for (i, destination) in branches {
         f.dfg.insts[i] = Data::Jump { opcode: Op::Jump, destination };
