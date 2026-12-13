@@ -1194,6 +1194,56 @@ fn main(console: Console<Write>):
     assert "i8x16" not in body(source, "from_input", **isolated, WITCHY_NATIVE_OPT_DISABLE="maps")
 
 
+def check_map_formals():
+    source = Path(tmp) / "map-formals.wy"
+    program = """import console
+
+fn mix(x: U8, a: U8, y: U8, b: U8) -> U8:
+    return (x & a) ^ (y | b)
+
+fn route(a: U8, y: U8, b: U8, x: U8, ignored: U8) -> U8:
+    return mix(x, a, y, b)
+
+fn paint(dst: &mut [U8], src: &[U8], flags: &[U8], lo: U8, hi: U8):
+    for i in 0..dst.len():
+        dst[i] = route(lo, flags[i], hi, src[i], src[i])
+
+fn main(console: Console<Write>):
+    let mut src: [U8; 35] = [71; 35]
+    let mut flags: [U8; 35] = [13; 35]
+    let mut dst: [U8; 35] = [0; 35]
+    src[16] = 33
+    flags[34] = 85
+    paint(dst.slice_mut(), src.slice(), flags.slice(), 63, 128)
+    for i in 0..35:
+        console.print_int(U8.to_u64(dst[i]))
+"""
+    source.write_text(program)
+    expected = [((33 if i == 16 else 71) & 63) ^ ((85 if i == 34 else 13) | 128)
+                for i in range(35)]
+    source.with_suffix(".expected").write_bytes("".join(f"{n}\n" for n in expected).encode())
+    code = body(source, "paint", **isolated)
+    assert code.count("load.i8x16") == 2 and "bxor" in code, code
+    assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
+    direct = program.replace("route(lo, flags[i], hi, src[i], src[i])",
+                             "(src[i] & lo) ^ (flags[i] | hi)")
+    source.write_text(direct)
+    assert body(source, "paint", **isolated).count("load.i8x16") == 2
+
+    # Only the ignored actual reads the short stream. Its bounds check must survive.
+    short = program.replace("flags[i], hi, src[i], src[i]", "src[i], hi, src[i], flags[i]")
+    short = short.replace("[13; 35]", "[13; 17]").replace("flags: [U8; 35]", "flags: [U8; 17]")
+    source.write_text(short.replace("flags[34]", "flags[16]"))
+    outcomes = []
+    for mode in ("off", "on"):
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT=mode, **isolated)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode != 0
+        outcomes.append((result.returncode, result.stdout))
+    assert outcomes[0] == outcomes[1], outcomes
+
+
 def check_map_expressions():
     source = Path(tmp) / "expressions.wy"
     source.write_text("""import console
@@ -5561,7 +5611,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

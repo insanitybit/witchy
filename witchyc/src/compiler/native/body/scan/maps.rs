@@ -10,6 +10,7 @@ use crate::compiler::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operand {
+    Formal(u8),
     First,
     Second,
     // A loop-invariant scalar is independent of the two source streams.
@@ -19,10 +20,9 @@ enum Operand {
     Result(u8),
 }
 
-// In a helper these slots denote formal positions. At a loop call
-// site they are substituted with actuals in source order.
-const FORMALS: [Operand; 3] = [Operand::First, Operand::Second, Operand::Key];
-
+// Formal positions are independent of physical streams. A helper may
+// reorder or repeat inputs and receive constants alongside the lane data.
+const MAX_ARGS: usize = 8;
 const MAX_STEPS: usize = 4;
 
 // Steps are topologically ordered. A result index always references
@@ -69,7 +69,7 @@ impl Recipe {
         if !drops.is_empty() || prefix.len() > MAX_STEPS {
             return None;
         }
-        let mut bindings = [None; MAX_STEPS + FORMALS.len()];
+        let mut bindings = [None; MAX_STEPS + MAX_ARGS];
         for (slot, &input) in bindings[..f.params.len()].iter_mut().zip(inputs) {
             *slot = Some(input);
         }
@@ -88,6 +88,7 @@ impl Recipe {
     fn expr(
         &mut self, plan: &Plan, e: &Expr, params: &[Option<Operand>], fuel: &mut usize, depth: usize,
     ) -> Option<Operand> {
+        *fuel = fuel.checked_sub(1)?;
         if e.ty != Ty::Unsigned(Scalar::U8) || depth > 8 {
             return None;
         }
@@ -109,12 +110,13 @@ impl Recipe {
 pub(in crate::compiler::native) fn summarize(
     plan: &Plan, functions: &mut [Function], mut fuel: usize,
 ) {
+    let formals: [_; MAX_ARGS] = std::array::from_fn(|i| Operand::Formal(i as u8));
     for (i, target) in functions.iter_mut().enumerate() {
         if fuel == 0 {
             return;
         }
         let mut recipe = Recipe::empty();
-        if let Some(output) = recipe.helper(plan, i, &FORMALS, &mut fuel, 0) {
+        if let Some(output) = recipe.helper(plan, i, &formals, &mut fuel, 0) {
             recipe.output = output;
             target.byte_op = Some(Box::new(recipe));
         }
@@ -127,18 +129,20 @@ enum Operation {
 }
 
 struct Arguments<'a> {
-    args: [&'a Expr; FORMALS.len()],
+    args: [&'a Expr; MAX_ARGS],
     len: usize,
 }
 
 impl<'a> Arguments<'a> {
     fn pair(a: &'a Expr, b: &'a Expr) -> Self {
-        Self { args: [a, b, a], len: 2 }
+        let mut args = [a; MAX_ARGS];
+        args[1] = b;
+        Self { args, len: 2 }
     }
 
     // Visit every actual exactly once, even when the callee ignores it.
-    fn bind(&self, mut visit: impl FnMut(&'a Expr) -> Option<Operand>) -> Option<[Operand; FORMALS.len()]> {
-        let mut values = FORMALS;
+    fn bind(&self, mut visit: impl FnMut(&'a Expr) -> Option<Operand>) -> Option<[Operand; MAX_ARGS]> {
+        let mut values = [Operand::First; MAX_ARGS];
         for (slot, &arg) in values.iter_mut().zip(&self.args[..self.len]) {
             *slot = visit(arg)?;
         }
@@ -192,14 +196,16 @@ fn operation(e: &Expr) -> Option<(Operation, Arguments<'_>)> {
         ),
         _ => return truncated(e),
     };
-    match args {
-        [a, b] => Some((op, Arguments::pair(a, b))),
-        [a] if matches!(op, Operation::Call(_)) => Some((op, Arguments { args: [a; 3], len: 1 })),
-        [a, b, c] if matches!(op, Operation::Call(_)) => {
-            Some((op, Arguments { args: [a, b, c], len: 3 }))
-        }
-        _ => None,
+    if args.is_empty() || args.len() > MAX_ARGS
+        || matches!(op, Operation::Direct(_)) && args.len() != 2
+    {
+        return None;
     }
+    let mut actuals = [args.first()?; MAX_ARGS];
+    for (slot, arg) in actuals.iter_mut().zip(args) {
+        *slot = arg;
+    }
+    Some((op, Arguments { args: actuals, len: args.len() }))
 }
 
 // Bind direct and helper-derived operations to the same two physical
@@ -207,6 +213,7 @@ fn operation(e: &Expr) -> Option<(Operation, Arguments<'_>)> {
 // the extent and overlap plan before a recipe can be selected.
 #[derive(Default)]
 struct Sources<'a> {
+    visits: usize,
     bindings: [Option<(u32, Operand)>; MAX_STEPS],
     first: Option<&'a Expr>,
     other: Option<&'a Expr>,
@@ -233,7 +240,9 @@ impl<'a> Sources<'a> {
         &mut self, expr: &'a Expr, index: u32, functions: &[Function],
         recipe: &mut Recipe, depth: usize,
     ) -> Option<Operand> {
-        if depth > MAX_STEPS || expr.ty != Ty::Unsigned(Scalar::U8) {
+        // Bound nested calls even when every actual is ignored.
+        self.visits += 1;
+        if self.visits > 64 || depth > MAX_STEPS || expr.ty != Ty::Unsigned(Scalar::U8) {
             return None;
         }
         if let Logical::U64(n) = expr.kind {
@@ -262,19 +271,18 @@ impl<'a> Sources<'a> {
             return (root(self.extra.get_or_insert(expr)) == Some(id)).then_some(Operand::Extra);
         }
         let (op, args) = operation(expr)?;
-        let [left, right, third] = args.bind(|arg| {
+        let actuals = args.bind(|arg| {
             self.collect(arg, index, functions, recipe, depth + 1)
         })?;
         match op {
-            Operation::Direct(bits) => recipe.push(bits, [left, right]),
+            Operation::Direct(bits) => recipe.push(bits, [actuals[0], actuals[1]]),
             Operation::Call(id) => {
                 let callee = functions.get(id)?.byte_op.as_deref()?;
-                let mut results = [left; MAX_STEPS];
+                let mut results = [actuals[0]; MAX_STEPS];
                 let remap = |arg, results: &[Operand; MAX_STEPS]| match arg {
-                    Operand::First => left,
-                    Operand::Second => right,
-                    Operand::Key => third,
-                    Operand::Extra => unreachable!("only three helper formals"),
+                    Operand::Formal(i) => actuals[usize::from(i)],
+                    Operand::First | Operand::Second | Operand::Key | Operand::Extra =>
+                        unreachable!("physical source in helper summary"),
                     Operand::Literal(_) => arg,
                     Operand::Result(j) => results[usize::from(j)],
                 };
@@ -711,6 +719,7 @@ impl Prepared {
         let Self { recipe, keys, constants, invariant, output_literal } = self;
         let resolve = |operand, results: &[Option<Value>; MAX_STEPS], literal: Option<Value>| {
             match operand {
+                Operand::Formal(_) => unreachable!("unbound helper operand"),
                 Operand::First => bytes.expect("first source"),
                 Operand::Second => other.expect("second source"),
                 Operand::Key => keys[0].expect("invariant key"),
