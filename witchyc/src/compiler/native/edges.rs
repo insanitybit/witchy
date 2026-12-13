@@ -88,9 +88,37 @@ fn thread(
         return None;
     }
     let position = params.iter().position(|&p| p == tag)?;
+    // Inlined wrappers can forward the entire result tuple through
+    // several returns. Only bypass jumps preserving every lane in order.
+    let mut join = b;
+    let mut relays = Vec::new();
+    for _ in 0..8 {
+        let mut preds = cfg.pred_iter(join);
+        let pred = preds.next()?;
+        if preds.next().is_some() {
+            break;
+        }
+        let source = pred.block;
+        let Data::Jump { destination, .. } = d.insts[pred.inst] else {
+            return None;
+        };
+        let incoming = d.block_params(source);
+        if Some(source) == f.layout.entry_block()
+            || !dom.is_reachable(source)
+            || f.layout.first_inst(source) != Some(pred.inst)
+            || incoming.len() != params.len()
+            || !destination.args(&d.value_lists)
+                .map(|arg| arg.as_value().map(|v| d.resolve_aliases(v)))
+                .eq(incoming.iter().copied().map(Some))
+        {
+            return None;
+        }
+        relays.push(source);
+        join = source;
+    }
     let mut redirect = Vec::new();
     let mut kept = false;
-    for pred in cfg.pred_iter(b) {
+    for pred in cfg.pred_iter(join) {
         let Data::Jump { destination, .. } = d.insts[pred.inst] else {
             return None;
         };
@@ -109,13 +137,24 @@ fn thread(
     let mut rewrite = Vec::new();
     let mut names = BTreeMap::new();
     for block in f.layout.blocks() {
-        if block == b {
+        if block == b && relays.is_empty() {
             continue;
         }
         for i in f.layout.block_insts(block) {
             let mut change = false;
             for v in d.inst_values(i) {
                 let source = d.resolve_aliases(v);
+                // Redirected paths lose dominance by the skipped jumps.
+                if !relays.is_empty()
+                    && let ValueDef::Param(owner, _) = d.value_def(source)
+                    && relays.contains(&owner)
+                    && owner != block
+                {
+                    return None;
+                }
+                if block == b {
+                    continue;
+                }
                 if (first != term && source == condition)
                     || (start != first && source == d.first_result(start))
                 {
@@ -514,6 +553,11 @@ fn thread_only_proven_inputs_and_local_uses() {
         "budget",
         "identical",
         "live-test",
+        "forward",
+        "permuted",
+        "live-relay",
+        "relay-store",
+        "deep",
     ] {
         let mut f = ir::Function::new();
         let [entry, left, right, join, yes, no, exit] = [(); 7].map(|_| f.dfg.make_block());
@@ -523,19 +567,41 @@ fn thread_only_proven_inputs_and_local_uses() {
         let input = f.dfg.append_block_param(entry, I64);
         let tag = f.dfg.append_block_param(join, I64);
         let payload = f.dfg.append_block_param(join, I64);
+        let depth = match case {
+            "forward" | "permuted" | "live-relay" | "relay-store" => 2,
+            "deep" => 9,
+            _ => 0,
+        };
+        let mut relay = join;
+        let mut original = payload;
+        for _ in 0..depth {
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            let x = f.dfg.append_block_param(block, I64);
+            let y = f.dfg.append_block_param(block, I64);
+            let mut pos = FuncCursor::new(&mut f);
+            pos.goto_bottom(block);
+            if case == "relay-store" {
+                pos.ins().store(ir::MemFlagsData::new(), y, input, 0);
+            }
+            let args = if case == "permuted" { [y, x] } else { [x, y] };
+            pos.ins().jump(relay, &args.map(Into::into));
+            relay = block;
+            original = y;
+        }
         let mut pos = FuncCursor::new(&mut f);
         pos.goto_bottom(entry);
         pos.ins().brif(input, left, &[], right, &[]);
         pos.goto_bottom(left);
         let zero = pos.ins().iconst(I64, 0);
-        let a = pos.ins().jump(join, &[zero.into(), input.into()]);
+        let a = pos.ins().jump(relay, &[zero.into(), input.into()]);
         pos.goto_bottom(right);
         let other = match case {
             "unknown" => input,
             "identical" => pos.ins().iconst(I64, 0),
             _ => pos.ins().iconst(I64, 1),
         };
-        let b = pos.ins().jump(join, &[other.into(), input.into()]);
+        let b = pos.ins().jump(relay, &[other.into(), input.into()]);
         pos.goto_bottom(join);
         let flag = if case == "direct" {
             tag
@@ -560,6 +626,9 @@ fn thread_only_proven_inputs_and_local_uses() {
         pos.ins().jump(exit, &[]);
         pos.goto_bottom(no);
         let use_value = pos.ins().isub(payload, input);
+        if case == "live-relay" {
+            pos.ins().iadd(original, input);
+        }
         if case == "live-test" {
             pos.ins().uextend(I64, flag);
         }
@@ -572,9 +641,9 @@ fn thread_only_proven_inputs_and_local_uses() {
         let mut budget = if case == "budget" { 0 } else { 4096 };
         let before = f.display().to_string();
         let (_, changed) = run(&mut f, &mut budget, true, None);
-        if matches!(case, "eq" | "ne" | "direct") {
+        if matches!(case, "eq" | "ne" | "direct" | "forward") {
             assert_eq!(changed, 1, "{case}");
-            let redirected = if case == "eq" { b } else { a };
+            let redirected = if matches!(case, "eq" | "forward") { b } else { a };
             let Data::Jump { destination, .. } = f.dfg.insts[redirected] else {
                 panic!()
             };
