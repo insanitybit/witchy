@@ -2963,6 +2963,53 @@ fn main(console: Console<Write>):
         if name == "named":
             assert code.index("brif") < code.index("call fn") < code.index("jump block"), code
 
+    # A varying filter can hide a later invariant. The chosen version
+    # must retain the filter, nested exit and any writes on skipped paths.
+    filtered = """import console
+
+fn score(n: U64, high: Bool) -> U64:
+    let mut total: U64 = 0
+    let mut active = high
+    for i in 0..n:
+        if i == 2:
+            continue
+        if active:
+            if i == 4:
+                break
+            total += i
+        else:
+            total += 3
+    return total
+
+fn main(console: Console<Write>):
+    console.print_int(score(0, true))
+    console.print_int(score(6, true))
+    console.print_int(score(6, false))
+"""
+    changed = filtered.replace("continue", "active = false")
+    skipped = (filtered.replace("if i == 2:", "if i == 0:")
+               .replace("if active:", "if n / i == 1:"))
+    # Even an invariant division must stay behind a filter that skips it.
+    guarded = (filtered.replace("if i == 2:", "if i < n:")
+               .replace("if active:", "if n / (n - 6) == 1:"))
+    for name, text, expected, applied in (
+        ("guarded", guarded, b"0\n0\n0\n", False),
+        ("filtered", filtered, b"0\n4\n15\n", True),
+        ("changed", changed, b"0\n13\n18\n", False),
+        ("skipped", skipped, b"0\n9\n9\n", False),
+    ):
+        local.write_text(text)
+        local.with_suffix(".expected").write_bytes(expected)
+        log = Path(tmp) / f"versions-{name}.tsv"
+        code = body(local, "score", WITCHY_NATIVE_OPT_REPORT=str(log), **isolated)
+        with log.open() as stream:
+            decision = next(r for r in csv.DictReader(stream, delimiter="\t")
+                            if r["instance_key"].startswith("score@") and r["pass"] == "unswitch")
+        assert decision["visits"] == "2", decision
+        assert decision["branches"] == str(int(applied)), decision
+        if applied:
+            assert code != body(local, "score", WITCHY_NATIVE_OPT_DISABLE="unswitch", **isolated)
+
     # Only the successful loop test discharges this shift obligation.
     proof = Path(tmp) / "entry.wy"
     proof.write_text("""import console

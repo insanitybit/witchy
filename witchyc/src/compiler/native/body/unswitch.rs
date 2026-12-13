@@ -232,6 +232,14 @@ impl Census<'_> {
                         self.guard_or_write(locals, id, false)?;
                     }
                 }
+                Stmt::If(test, yes, no) => {
+                    // Keep divergent control flow in each version. Count
+                    // both paths, including writes and exits on cold edges.
+                    self.charge(2)?;
+                    self.expr(locals, test, false)?;
+                    self.block(locals, yes)?;
+                    self.block(locals, no)?;
+                }
                 Stmt::Break | Stmt::Continue | Stmt::Trap(_) => self.exits = true,
                 _ => return None,
             }
@@ -384,28 +392,38 @@ impl Body<'_, '_> {
         {
             return Ok(false);
         }
-        let Some(at) = stmts.iter().position(|s| matches!(s, Stmt::If(..))) else {
-            return Ok(false);
-        };
-        self.loops.visits += 1;
-        self.loops.considered += 1;
-        let start = self.loops.measure.then(std::time::Instant::now);
-        let version = plan(self.functions, &self.locals, test, stmts, at);
-        if let Some(start) = start {
-            self.loops.unswitch_ns += start.elapsed().as_nanos();
+        // A varying filter can precede a stable choice. Charge each
+        // candidate separately and stop after selecting one split.
+        let mut selected = None;
+        for (at, stmt) in stmts.iter().enumerate() {
+            if self.loops.visits >= self.loops.visit_limit {
+                break;
+            }
+            if !matches!(stmt, Stmt::If(..)) {
+                continue;
+            }
+            self.loops.visits += 1;
+            self.loops.considered += 1;
+            let start = self.loops.measure.then(std::time::Instant::now);
+            let version = plan(self.functions, &self.locals, test, stmts, at);
+            if let Some(start) = start {
+                self.loops.unswitch_ns += start.elapsed().as_nanos();
+            }
+            let Some(v) = version else { continue };
+            if (v.steady.is_some() && !self.loops.peel)
+                || (v.steady.is_none() && !self.loops.unswitch)
+                || (v.needs_entry && !self.loops.entryguards)
+            {
+                continue;
+            }
+            if v.cost > 36 || self.loops.growth + v.cost > self.loops.available {
+                self.loops.refused += 1;
+                continue;
+            }
+            selected = Some(v);
+            break;
         }
-        let Some(v) = version else { return Ok(false) };
-        if (v.steady.is_some() && !self.loops.peel) || (v.steady.is_none() && !self.loops.unswitch)
-        {
-            return Ok(false);
-        }
-        if v.needs_entry && !self.loops.entryguards {
-            return Ok(false);
-        }
-        if v.cost > 36 || self.loops.growth + v.cost > self.loops.available {
-            self.loops.refused += 1;
-            return Ok(false);
-        }
+        let Some(v) = selected else { return Ok(false) };
         self.loops.growth += v.cost;
         self.loops.unswitch_growth += v.cost;
         if let Some(flag) = v.steady {
