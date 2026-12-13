@@ -219,7 +219,9 @@ fn kernel<'a>(
         return None;
     }
     match &end.kind {
-        Logical::SliceLen(slice) if root(slice) == root(dst) => (),
+        Logical::SliceLen(slice) if [Some(dst.as_ref()), source, other]
+            .into_iter().flatten().any(|access| root(slice) == root(access)) => (),
+        Logical::U64(n) if *n >= 16 => (),
         _ if stable(root(end)?) => (),
         _ => return None,
     }
@@ -273,11 +275,10 @@ impl Body<'_, '_> {
             return Ok(false);
         }
         let (dst, extent) = self.slice(k.dst)?;
-        let end = if root(k.end).is_some() {
-            self.one(k.end)?
-        } else {
-            extent
-        };
+        // All participating descriptors are stable scalar words. The
+        // controlling extent may come from either input or the output.
+        // Each other extent still needs its own check before any access.
+        let end = self.one(k.end)?;
         let mut safe = self
             .fb
             .ins()
@@ -285,18 +286,29 @@ impl Body<'_, '_> {
         // Read-only inputs may overlap each other. Check each against
         // the output separately. Equal roots read the exact lane written.
         let mut bases = [dst; 2];
-        for (addr, src) in bases.iter_mut().zip([k.source, k.other]) {
+        let mut span = None;
+        for (lane, src) in [k.source, k.other].into_iter().enumerate() {
             let Some(src) = src else { continue };
+            if lane == 1 && k.source.and_then(root) == root(src) {
+                bases[1] = bases[0];
+                continue;
+            }
             if root(src) == root(k.dst) {
                 continue;
             }
             self.loops.guarded_maps += 1;
             let (base, len) = self.slice(src)?;
-            *addr = base;
+            bases[lane] = base;
             let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, len);
             safe = self.fb.ins().band(safe, fits);
-            // Absolute address distance avoids forming a one-past pointer.
-            // Distinct descriptors may describe overlapping subslices.
+            // Both streams touch [start, end) relative to their bases.
+            // Only the accessed bytes must be disjoint. A reversed range
+            // cannot enter the vector body even if subtraction wraps.
+            let bytes = *span.get_or_insert_with(|| {
+                let start = self.fb.use_var(index);
+                self.fb.ins().isub(end, start)
+            });
+            // Absolute distance avoids forming a one-past pointer.
             let lower = self.fb.ins().icmp(IntCC::UnsignedLessThan, base, dst);
             let a = self.fb.ins().isub(dst, base);
             let b = self.fb.ins().isub(base, dst);
@@ -304,7 +316,7 @@ impl Body<'_, '_> {
             let disjoint = self
                 .fb
                 .ins()
-                .icmp(IntCC::UnsignedGreaterThanOrEqual, distance, end);
+                .icmp(IntCC::UnsignedGreaterThanOrEqual, distance, bytes);
             safe = self.fb.ins().band(safe, disjoint);
         }
         let key = if let Some(key) = k.key {
@@ -337,7 +349,9 @@ impl Body<'_, '_> {
         };
         let result = if let Some((op, reversed)) = k.op {
             let bytes = load(bases[0]);
-            let key = key.unwrap_or_else(|| load(bases[1]));
+            let key = key.unwrap_or_else(|| {
+                if bases[0] == bases[1] { bytes } else { load(bases[1]) }
+            });
             let (bytes, key) = if reversed { (key, bytes) } else { (bytes, key) };
             match op {
                 Bits::WrapAdd => self.fb.ins().iadd(bytes, key),

@@ -844,6 +844,53 @@ fn parts(n: U64, d: U64) -> U64:
     assert forced.count("udiv") == 3, forced
 
 
+def check_map_extents():
+    source = Path(tmp) / "map-extents.wy"
+    source.write_text("""import console
+
+fn from_input(dst: &mut [U8], src: &[U8], start: U64):
+    let mut i = start
+    while i < src.len():
+        dst[i] = src[i] | src[i]
+        i += 1
+
+fn from_second(dst: &mut [U8], a: &[U8], b: &[U8]):
+    let mut i: U64 = 1
+    while i < b.len():
+        dst[i] = a[i] ^ b[i]
+        i += 1
+
+fn constant_end(dst: &mut [U8], a: &[U8]):
+    let mut i: U64 = 2
+    while i < 34:
+        dst[i] = a[i]
+        i += 1
+
+fn main(console: Console<Write>):
+    let a: [U8; 35] = [11; 35]
+    let b: [U8; 33] = [14; 33]
+    let mut d: [U8; 36] = [42; 36]
+    from_input(d.slice_mut(), a.slice(), 18446744073709551615)
+    console.print_int(U8.to_u64(d[3]))
+    from_input(d.slice_mut(), a.slice(), 2)
+    console.print_int(U8.to_u64(d[1]))
+    console.print_int(U8.to_u64(d[2]))
+    console.print_int(U8.to_u64(d[34]))
+    console.print_int(U8.to_u64(d[35]))
+    from_second(d.slice_mut(), a.slice(), b.slice())
+    console.print_int(U8.to_u64(d[32]))
+    console.print_int(U8.to_u64(d[33]))
+    constant_end(d.slice_mut(), a.slice())
+    console.print_int(U8.to_u64(d[1]))
+    console.print_int(U8.to_u64(d[32]))
+""")
+    source.with_suffix(".expected").write_bytes(b"42\n42\n11\n11\n42\n5\n11\n5\n11\n")
+    for name, loads in (("from_input", 1), ("from_second", 2), ("constant_end", 1)):
+        ir = body(source, name, **isolated)
+        assert ir.count("load.i8x16") == loads and "store " in ir, ir
+    assert "i8x16" not in body(source, "from_input", **isolated, WITCHY_NATIVE_OPT_DISABLE="maps")
+
+
 def check_maps():
     maps = Path(tmp) / "maps.wy"
     maps.write_text("""import console
@@ -3997,7 +4044,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
