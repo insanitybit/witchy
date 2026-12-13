@@ -1772,7 +1772,7 @@ fn main(console: Console<Write>):
         separate = body(quotient, name, WITCHY_NATIVE_INLINING="off",
                         WITCHY_NATIVE_OPT_DISABLE="quotient")
         assert "udiv" in separate and "urem" in separate
-        if platform.machine() in ("aarch64", "arm64"):
+        if platform.machine() in ("aarch64", "arm64", "x86_64", "AMD64"):
             assert shared.count("udiv") == 1 and "urem" not in shared and "isub" in shared, shared
         else:
             assert shared == separate

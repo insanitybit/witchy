@@ -175,7 +175,7 @@ impl Pipeline {
         let mut mapcalls = zipmaps;
         let mut rangescan = scan;
         let mut stream = scan;
-        let mut quotient = literals && cfg!(target_arch = "aarch64");
+        let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut divisors = literals;
         let mut predicates = scan;
         let mut executable = literals;
