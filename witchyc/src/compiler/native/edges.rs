@@ -965,21 +965,41 @@ pub(super) fn select_diamonds(
 // Collapse straight-line inline continuations after all CFG consumers finish.
 // Count even unreachable edges, but only substitute parameters on paths known
 // reachable from entry. Unreachable cycles need not satisfy SSA dominance.
-pub(super) fn linear(f: &mut ir::Function, budget: &mut usize) -> (usize, usize) {
+pub(super) fn linear(f: &mut ir::Function, budget: &mut usize) -> (usize, Option<usize>) {
     let n = f.dfg.num_blocks();
     if n < 3 || n > 1024 || n + f.dfg.num_insts() > *budget {
-        return (0, 0);
+        return (0, None);
     }
-    let cost = n + f.dfg.num_insts();
+    let mut cost = n + f.dfg.num_insts();
     *budget -= cost;
-    let Some(entry) = f.layout.entry_block() else { return (cost, 0) };
-    let mut incoming = vec![(0u8, false); n];
+    let Some(entry) = f.layout.entry_block() else { return (cost, Some(0)) };
+    let mut local = [(0u8, false); 32];
+    let mut large;
+    let incoming = if n <= local.len() {
+        &mut local[..n]
+    } else {
+        large = vec![(0u8, false); n];
+        &mut large[..]
+    };
     incoming[entry.index()].1 = true;
     for block in f.layout.blocks() {
         let live = incoming[block.index()].1;
         let Some(last) = f.layout.last_inst(block) else { continue };
         let d = &f.dfg;
-        for edge in d.insts[last].branch_destination(&d.jump_tables, &d.exception_tables) {
+        // A single table can have many destinations. Reserve their work
+        // before traversing it, including any substitutions a jump may need.
+        let edges = d.insts[last].branch_destination(&d.jump_tables, &d.exception_tables);
+        let args = match d.insts[last] {
+            Data::Jump { destination, .. } => destination.len(&d.value_lists),
+            _ => 0,
+        };
+        let charge = edges.len() + args;
+        if charge > *budget {
+            return (cost, None);
+        }
+        *budget -= charge;
+        cost += charge;
+        for edge in edges {
             let (count, reached) = &mut incoming[edge.block(&d.value_lists).index()];
             *count = count.saturating_add(1);
             *reached |= live;
@@ -1016,5 +1036,92 @@ pub(super) fn linear(f: &mut ir::Function, budget: &mut usize) -> (usize, usize)
             block = next;
         }
     }
-    (cost, merged)
+    (cost, Some(merged))
+}
+
+#[test]
+fn linear_charges_before_editing_and_preserves_dead_cycles() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{InstBuilder, types::I64};
+
+    for size in [3, 32, 33, 1024, 1025] {
+        let mut f = ir::Function::new();
+        let blocks: Vec<_> = (0..size).map(|_| f.dfg.make_block()).collect();
+        for &b in &blocks {
+            f.layout.append_block(b);
+        }
+        let params: Vec<_> = blocks.iter().map(|&b| f.dfg.append_block_param(b, I64)).collect();
+        let mut c = FuncCursor::new(&mut f);
+        for i in 0..size {
+            c.goto_bottom(blocks[i]);
+            if i + 1 == size {
+                c.ins().return_(&[]);
+            } else {
+                c.ins().jump(blocks[i + 1], &[params[i].into()]);
+            }
+        }
+        let before = f.display().to_string();
+        let cost = size * 2 + (size - 1) * 2;
+        for limit in [0, cost - 1, cost - 1, cost] {
+            let mut budget = limit;
+            let (used, merged) = linear(&mut f, &mut budget);
+            assert_eq!(used + budget, limit);
+            if size <= 1024 && limit == cost {
+                assert_eq!(merged, Some(size - 1));
+                assert_eq!(f.layout.blocks().count(), 1);
+                assert_eq!(f.dfg.resolve_aliases(params[size - 1]), params[0]);
+            } else {
+                assert_eq!(merged, None);
+                assert_eq!(before, f.display().to_string());
+            }
+        }
+    }
+
+    let mut f = ir::Function::new();
+    let [entry, a, b] = [(); 3].map(|_| f.dfg.make_block());
+    for block in [entry, a, b] {
+        f.layout.append_block(block);
+    }
+    let mut c = FuncCursor::new(&mut f);
+    c.goto_bottom(entry);
+    c.ins().return_(&[]);
+    c.goto_bottom(a);
+    c.ins().jump(b, &[]);
+    c.goto_bottom(b);
+    c.ins().jump(a, &[]);
+    let before = f.display().to_string();
+    let mut budget = 100;
+    assert_eq!(linear(&mut f, &mut budget), (8, Some(0)));
+    assert_eq!(before, f.display().to_string());
+}
+
+#[test]
+fn linear_counts_table_destinations_before_merging() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{InstBuilder, types::I32};
+
+    let mut f = ir::Function::new();
+    let [entry, middle, exit] = [(); 3].map(|_| f.dfg.make_block());
+    for block in [entry, middle, exit] {
+        f.layout.append_block(block);
+    }
+    let index = f.dfg.append_block_param(entry, I32);
+    let default = f.dfg.block_call(middle, &[]);
+    let other = f.dfg.block_call(exit, &[]);
+    // With a wrapping byte counter the following jump would appear to
+    // be the only predecessor of exit.
+    let table = f.create_jump_table(ir::JumpTableData::new(default, &[other; 256]));
+    let mut c = FuncCursor::new(&mut f);
+    c.goto_bottom(entry);
+    c.ins().br_table(index, table);
+    c.goto_bottom(middle);
+    c.ins().jump(exit, &[]);
+    c.goto_bottom(exit);
+    c.ins().return_(&[]);
+    let before = f.display().to_string();
+    for (limit, expected) in [(262, (6, None)), (263, (263, None)), (264, (264, Some(0)))] {
+        let mut budget = limit;
+        assert_eq!(linear(&mut f, &mut budget), expected);
+        assert_eq!(before, f.display().to_string());
+    }
 }

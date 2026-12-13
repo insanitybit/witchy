@@ -493,12 +493,13 @@ impl Pipeline {
 
     pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
-        let (cost, merged) = self.linear.as_mut().map_or((0, 0), |budget| super::edges::linear(f, budget));
+        let (cost, result) = self.linear.as_mut().map_or((0, None), |budget| super::edges::linear(f, budget));
         if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let merged = result.unwrap_or_default();
             let status = if self.linear.is_none() { "disabled" }
                 else if merged > 0 { "applied" }
                 else if f.dfg.num_blocks() < 3 { "tiny" }
-                else if cost == 0 { "budget" }
+                else if result.is_none() { "budget" }
                 else { "unchanged" };
             report.row(index, "post-simplify", "", format_args!("linear\t{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
