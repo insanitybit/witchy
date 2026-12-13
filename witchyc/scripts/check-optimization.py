@@ -925,6 +925,31 @@ fn main(console: Console<Write>):
     assert promoted.count("store ") < unpromoted.count("store ")
 
 
+def check_tagged():
+    # Single-use fields can expose a constant tag on each edge.
+    tagged = Path(tmp) / "conditional-result.wy"
+    tagged.write_text("""import console
+
+fn main(console: Console<Write>):
+    let mut sum: U64 = 0
+    for k in 0..100:
+        let mut selected: Option<U64> = None
+        if k < 37:
+            selected = Some(k + 2)
+        match selected:
+            Some(value):
+                sum += value
+            None:
+                sum += 3
+    console.print_int(sum)
+""")
+    tagged.with_suffix(".expected").write_bytes(b"929\n")
+    threaded = body(tagged, "main")
+    for switch in ("fragments", "edges"):
+        original = body(tagged, "main", WITCHY_NATIVE_OPT_DISABLE=switch)
+        assert threaded.count("brif ") + 2 == original.count("brif "), (switch, threaded, original)
+
+
 def check_widened():
     widened = Path(tmp) / "widened.wy"
     widened.write_text("""import console
@@ -1781,8 +1806,12 @@ def check_promises_and_arguments():
         full = Path(__file__).with_name("sparse-full.wy")
         run(compiler, "build", full, "-o", exe, "--target=native", "--profile=release", **settings)
         assert run(exe, "--output", "--allocator").stdout == b"1113\n"
-        # The indirect result pointer stays first. Only depth varies.
-        ir = body(consensus, "repeat_value", **settings)
+        # Recursive projection returns the two observed fields directly.
+        if mode == "on":
+            projected = body(consensus, "repeat_value", **settings)
+            assert "(i64) -> i64, i64 " in projected.splitlines()[0], projected
+        # With projection disabled the indirect result pointer stays first.
+        ir = body(consensus, "repeat_value", WITCHY_NATIVE_OPT_DISABLE="results", **settings)
         count = 2 if mode == "on" else 5
         assert ir.splitlines()[0].count("i64") == count, ir
         # All callers agree on three unsigned maxima. The fourth
@@ -2795,7 +2824,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

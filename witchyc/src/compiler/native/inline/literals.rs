@@ -99,25 +99,43 @@ pub(super) fn promote_fields(
     let Some(entry) = f.layout.entry_block() else {
         return 0;
     };
-    // Newly admitted frames require a narrow read. Most aggregate
-    // temporaries carry only full words. Reject them before tracing
-    // address expressions or allocating any per-field state.
-    if reuse
-        && !f.layout.blocks().any(|b| {
-            f.layout.block_insts(b).any(|i| {
-                f.dfg.insts[i].opcode() == Op::Load
-                    && f.dfg.value_type(f.dfg.first_result(i)).bytes() < 8
-            })
-        })
-    {
-        return 0;
+    // A single load can pay for promotion when it controls dispatch.
+    // Find the tested load cheaply before tracing private addresses.
+    let dfg = &f.dfg;
+    let mut tests = BTreeSet::new();
+    if reuse {
+        let mut narrow = false;
+        for block in f.layout.blocks() {
+            narrow |= !narrow && f.layout.block_insts(block).any(|i| {
+                dfg.insts[i].opcode() == Op::Load && dfg.value_type(dfg.first_result(i)).bytes() < 8
+            });
+            let Some(term) = f.layout.last_inst(block) else { continue };
+            let Data::Brif { arg, .. } = dfg.insts[term] else { continue };
+            let ir::ValueDef::Result(cmp, 0) = dfg.value_def(dfg.resolve_aliases(arg)) else {
+                continue;
+            };
+            let Data::IntCompare { args: [x, y], cond, .. } = dfg.insts[cmp] else {
+                continue;
+            };
+            use ir::condcodes::IntCC;
+            if matches!(cond, IntCC::Equal | IntCC::NotEqual)
+                && dfg.value_type(x) == I64
+                && constant(dfg, y)
+                && let ir::ValueDef::Result(load, 0) = dfg.value_def(dfg.resolve_aliases(x))
+                && dfg.insts[load].opcode() == Op::Load
+            {
+                tests.insert(load);
+            }
+        }
+        if !narrow && tests.is_empty() {
+            return 0;
+        }
     }
     let mut refused = BTreeSet::new();
     let mut late = BTreeSet::new();
     let mut stores = BTreeMap::new();
     let mut loads = Vec::new();
     let mut updates = BTreeMap::<_, BTreeMap<_, _>>::new();
-    let dfg = &f.dfg;
     for b in f.layout.blocks() {
         for i in f.layout.block_insts(b) {
             let data = dfg.insts[i];
@@ -233,9 +251,6 @@ pub(super) fn promote_fields(
             .iter()
             .filter(|((slot, _), _, _)| !refused.contains(slot))
             .count();
-        if reads < 4 {
-            return 0;
-        }
         let fields = loads
             .iter()
             .filter_map(|&(key, _, _)| (!refused.contains(&key.0)).then_some(key))
@@ -243,12 +258,20 @@ pub(super) fn promote_fields(
         // Full words already have a cheap scalar carrier. Prefer
         // fragments where replacing a reload also avoids extending
         // narrow values. Keep the ordinary capture path independent.
-        if !fields
-            .iter()
-            .any(|key| dfg.value_type(stores[key]).bytes() < 8)
-            || reads < 2 * fields.len()
-        {
-            return 0;
+        let repeated = reads >= 4 && reads >= 2 * fields.len()
+            && fields.iter().any(|key| dfg.value_type(stores[key]).bytes() < 8);
+        if !repeated {
+            // Restrict the exception to private slots with constant tag
+            // assignments. Carry their payload through the same joins.
+            let Some(slot) = loads.iter().find_map(|&(key, load, _)| {
+                (tests.contains(&load) && updates.get(&key).is_some_and(|writes| {
+                    constant(dfg, stores[&key]) && writes.values().all(|&v| constant(dfg, v))
+                })).then_some(key.0)
+            }) else {
+                return 0;
+            };
+            loads.retain(|(key, _, _)| key.0 == slot);
+            updates.retain(|key, _| key.0 == slot);
         }
     }
     let mut count = 0;

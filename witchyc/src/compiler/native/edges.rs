@@ -52,12 +52,17 @@ fn thread(
     {
         return None;
     }
-    let start = f.layout.first_inst(b)?;
-    let first = if d.insts[start].opcode() == Op::Iconst {
-        f.layout.next_inst(start)?
-    } else {
-        start
-    };
+    // Promotion can leave the private stack address and a tag
+    // literal ahead of the comparison. Neither may escape this block.
+    let mut first = f.layout.first_inst(b)?;
+    let mut prefix = [None; 2];
+    for slot in &mut prefix {
+        if !matches!(d.insts[first].opcode(), Op::Iconst | Op::StackAddr) {
+            break;
+        }
+        *slot = Some(d.first_result(first));
+        first = f.layout.next_inst(first)?;
+    }
     let condition = d.resolve_aliases(arg);
     let (tag, literal, equal) = if first == term {
         (condition, 0, false)
@@ -156,7 +161,7 @@ fn thread(
                     continue;
                 }
                 if (first != term && source == condition)
-                    || (start != first && source == d.first_result(start))
+                    || prefix.contains(&Some(source))
                 {
                     return None;
                 }
@@ -484,7 +489,7 @@ pub(super) fn run(
             let Some(i) = f.layout.last_inst(b) else {
                 continue;
             };
-            if f.dfg.insts[i].opcode() == Op::Brif && f.layout.block_insts(b).take(4).count() <= 3 {
+            if f.dfg.insts[i].opcode() == Op::Brif && f.layout.block_insts(b).take(5).count() <= 4 {
                 sites.push(b);
             }
         }
