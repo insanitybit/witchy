@@ -2536,19 +2536,48 @@ fn recursive(n: U64) -> U64:
 fn dynamic(x: U64, delta: U64) -> U64:
     return x + delta
 
+fn policy(mode: U64, x: U64) -> U64:
+    let enabled = mode == 2
+    if enabled:
+        if mode > 1:
+            return 7
+        else:
+            return 8
+    return 50 / x
+
+fn dispatch(x: U64, fast: Bool) -> U64:
+    if fast:
+        return x + 11
+    return x + 12
+
+fn alternate(flag: Bool) -> U64:
+    if flag:
+        return 4
+    return 6
+
+fn mixed(x: U64, amount: U64) -> U64:
+    return x + amount
+
 fn main(console: Console<Write>):
     for i in 0..9:
         console.print_int(stable(i, relay(&console, i) == 20))
         console.print_int(variable(i, changing(i)))
         console.print_int(dynamic(i, recursive(i)))
+        console.print_int(dispatch(i, policy(2, i) == 7))
+        console.print_int(mixed(i, alternate(true)))
+        console.print_int(mixed(i, alternate(false)))
 """)
-    expected = [v for i in range(9) for v in (i, i + 3, i + (7 if i == 0 else 8), 2 * i + 3)]
+    expected = [v for i in range(9) for v in (i, i + 3, i + (7 if i == 0 else 8), 2 * i + 3, i + 11, i + 4, i + 6)]
     source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
     for switch in ("", "returns", "computed", "compositional"):
         code = body(source, "stable", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
         assert ("brif" in code) == bool(switch), code
         assert ("(i64) -> i64" in code) == (not switch), code
-    for name in ("variable", "dynamic"):
+    for switch in ("", "returns"):
+        code = body(source, "dispatch", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
+        assert ("brif" in code) == bool(switch), code
+        assert ("(i64) -> i64" in code) == (not switch), code
+    for name in ("variable", "dynamic", "mixed"):
         assert "(i64, i64) -> i64" in body(source, name, **isolated)
     for budget in ("0", "3", "12"):
         body(source, "stable", **isolated, WITCHY_NATIVE_OPT_BUDGET=budget)

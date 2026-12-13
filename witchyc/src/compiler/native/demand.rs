@@ -68,6 +68,7 @@ enum Consensus {
 // arrives. Recompute from both current operands on every such change.
 #[derive(Clone, Copy)]
 enum Operator {
+    Choice(usize),
     Binary(Binary),
     Bits(Bits),
     Not,
@@ -84,12 +85,24 @@ struct Calculation {
 impl Calculation {
     fn evaluate(self, facts: &[Consensus]) -> Consensus {
         use Consensus::*;
+        if let Operator::Choice(test) = self.op {
+            let (yes, no) = (facts[self.left], facts[self.right]);
+            return match facts[test] {
+                Literal(0) => no,
+                Literal(1) => yes,
+                _ if yes == no => yes,
+                Unseen => Unseen,
+                _ if yes == Unseen || no == Unseen => Unseen,
+                _ => Dynamic,
+            };
+        }
         let (x, y) = match (facts[self.left], facts[self.right]) {
             (Literal(x), Literal(y)) => (x, y),
             (Dynamic | ShortSlice, _) | (_, Dynamic | ShortSlice) => return Dynamic,
             _ => return Unseen,
         };
         let result = match self.op {
+            Operator::Choice(_) => unreachable!(),
             Operator::Not => Some(x ^ 1),
             Operator::Binary(op) => match op {
                 Binary::Add => x.checked_add(y),
@@ -151,6 +164,7 @@ struct Demand {
     operations: BTreeMap<usize, Calculation>,
     returns: bool,
     scalar_results: BTreeMap<usize, usize>,
+    structured_return: bool,
     forwards: Vec<Vec<usize>>,
     changed: Vec<usize>,
     marker: bool,
@@ -239,6 +253,7 @@ pub(super) fn inputs(
         operations: BTreeMap::new(),
         returns,
         scalar_results: BTreeMap::new(),
+        structured_return: false,
         forwards: vec![vec![]; n],
         changed: vec![],
         tasks: BTreeSet::new(),
@@ -296,6 +311,15 @@ pub(super) fn inputs(
             }
             d.reads.clear();
             d.reads.resize(d.locals.len(), 0);
+            d.structured_return = returns
+                && matches!(f.result, Ty::Bool | Ty::Unsigned(_))
+                && f.body.len() <= 16
+                && f.body.iter().any(|s| matches!(s, Stmt::If(..)))
+                && d.return_tree(&f.body, 8).is_some_and(|src| {
+                    let Some(dest) = d.scalar_result(i) else { return false };
+                    d.forwards[src].push(dest);
+                    true
+                });
             d.block(&f.body);
             let exposed = |id: usize| f.locals[id].mutable || f.addressed.contains(&(id as u32));
             for (&local, &node) in &d.local_results {
@@ -417,6 +441,59 @@ impl Demand {
         self.extra_nodes += 1;
         self.scalar_results.insert(target, id);
         Some(id)
+    }
+
+    // An unknown operand affects only the paths using it. It must
+    // still wake a choice when every other operand is unresolved.
+    fn path_value(&mut self, e: &Expr) -> Option<usize> {
+        if let Some(id) = self.expression(e, 8) {
+            return Some(id);
+        }
+        self.expression_fuel = self.expression_fuel.checked_sub(1)?;
+        self.body_fuel = self.body_fuel.checked_sub(1)?;
+        let id = self.constants.len();
+        self.constants.push(Consensus::Dynamic);
+        self.forwards.push(Vec::new());
+        self.extra_nodes += 1;
+        self.changed.push(id);
+        Some(id)
+    }
+
+    // Cover every return or leave the ordinary all-returns meet in
+    // charge. The normal visitor still traverses both arms, including
+    // local definitions, side effects, argument demand and cleanup.
+    fn return_tree(&mut self, mut body: &[Stmt], depth: usize) -> Option<usize> {
+        if depth == 0 {
+            return None;
+        }
+        while let Some((stmt, rest)) = body.split_first() {
+            self.expression_fuel = self.expression_fuel.checked_sub(1)?;
+            self.body_fuel = self.body_fuel.checked_sub(1)?;
+            match stmt {
+                Stmt::Set(..) | Stmt::Eval(_) | Stmt::Expire(_) => body = rest,
+                Stmt::Return(e, ..) => return self.path_value(e),
+                Stmt::If(test, yes, no) => {
+                    let test = self.path_value(test)?;
+                    let left = self.return_tree(yes, depth - 1)?;
+                    // An empty else falls through to the original suffix.
+                    // Otherwise both arms must independently terminate.
+                    let right = self.return_tree(if no.is_empty() { rest } else { no }, depth - 1)?;
+                    let id = self.constants.len();
+                    self.constants.push(Consensus::Unseen);
+                    self.forwards.push(Vec::new());
+                    self.extra_nodes += 1;
+                    self.operations.insert(id, Calculation {
+                        op: Operator::Choice(test), left, right, maximum: u64::MAX,
+                    });
+                    for source in [test, left, right] {
+                        self.forwards[source].push(id);
+                    }
+                    return Some(id);
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     // Only immutable, unaddressed scalar sources enter the graph. Keep
@@ -635,6 +712,7 @@ impl Visit for Demand {
         // The ordinary visitor still visits every call and argument.
         // A constant result says nothing about effects or termination.
         if self.returns
+            && !self.structured_return
             && let Stmt::Return(e, ..) = stmt
             && matches!(e.ty, Ty::Bool | Ty::Unsigned(_))
             && let Some(dest) = self.scalar_result(self.caller)
