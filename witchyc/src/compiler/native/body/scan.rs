@@ -282,11 +282,30 @@ impl Body<'_, '_> {
             }
             self.loops.fold_visits += 1;
             let start = self.loops.measure.then(std::time::Instant::now);
-            let result = self.fold_bytes(test, stmts);
+            let previous = self.loops.fold_growth;
+            let mut site = None;
+            let outcome = self.fold_bytes(test, stmts, &mut site)?;
             if let Some(t) = start {
                 self.loops.fold_ns += t.elapsed().as_nanos();
+                // Generated range tests may share a sentinel. Use the
+                // accumulator update when available and number copies.
+                let sites = &mut self.loops.fold_sites;
+                if sites.len() < 4096 {
+                    use std::fmt::Write;
+                    if !sites.is_empty() { sites.push('|'); }
+                    if let Some(site) = site {
+                        write!(sites, "{site}").unwrap();
+                    } else if let Logical::Binary(site, ..) = &test.kind {
+                        write!(sites, "{site}").unwrap();
+                    } else {
+                        sites.push_str("loop");
+                    }
+                    let growth = self.loops.fold_growth - previous;
+                    write!(sites, "#{}={outcome},growth={growth}", self.loops.fold_visits).unwrap();
+                    if sites.len() >= 4096 { sites.push_str("|limit"); }
+                }
             }
-            return result;
+            return Ok(());
         };
         if !s.bounds.valid(self, [s.index, s.copy.unwrap_or(s.index),
             s.binding.unwrap_or(s.index), s.total.unwrap_or(s.index)]) {

@@ -826,7 +826,7 @@ impl Pipeline {
                 else if state.fold_short > 0 { "short" }
                 else if state.fold_visits == 0 { "no-candidate" }
                 else { "no-recurrence" };
-            report.row(index, "lower", "", format_args!("fold\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
+            report.row(index, "lower", &state.fold_sites, format_args!("fold\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
                 state.fold_visits, state.fold_growth, state.fold_ns, state.folds, state.fold_budget)).map_err(error)?;
             let mut detail = if state.mapped + state.map_limits > 0 {
                 format!("range={},stream={},maps={},distance-guards={},map-budget={}",

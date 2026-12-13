@@ -429,12 +429,12 @@ impl Kind {
 }
 
 impl Body<'_, '_> {
-    pub(super) fn fold_bytes(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
+    pub(super) fn fold_bytes(&mut self, test: &Expr, stmts: &[Stmt], site: &mut Option<u32>) -> Result<&'static str> {
         let canonical = self.loops.canonical;
         let Some((i, n)) = ascending(test, canonical) else {
-            return Ok(());
+            return Ok("condition");
         };
-        let Some(id) = root(i) else { return Ok(()) };
+        let Some(id) = root(i) else { return Ok("index") };
         let (visible, operations) = match body(stmts) {
             [ops @ .., step] if unit_step(step, canonical) == Some(id) => (id, ops),
             [Stmt::Set(copy, source), step, ops @ ..]
@@ -445,7 +445,7 @@ impl Body<'_, '_> {
             {
                 (*copy, ops)
             }
-            _ => return Ok(()),
+            _ => return Ok("step"),
         };
         let mut guards = super::condition::Bounds::default();
         let operations = if self.loops.conditions {
@@ -457,12 +457,24 @@ impl Body<'_, '_> {
             [op] => (op, None),
             [binding, op] if self.loops.conditions && self.loops.widen => {
                 let Some(plan) = window(binding, op, visible, self.functions) else {
-                    return Ok(());
+                    return Ok("window");
                 };
                 (op, Some(plan))
             }
-            _ => return Ok(()),
+            _ => return Ok("body"),
         };
+        if self.loops.measure {
+            // A filtered extremum has two nested conditional arms.
+            let mut current = operation;
+            for _ in 0..2 {
+                let Stmt::If(_, yes, _) = current else { break };
+                let [inner] = body(yes) else { break };
+                current = inner;
+            }
+            if let Stmt::StorePlace(id, ..) = current {
+                *site = Some(*id);
+            }
+        }
         // A filter can reuse the reduction load only when both expressions
         // read the same byte. The predicate summary admits total comparisons
         // only, so inactive lanes can contribute the reduction identity.
@@ -478,7 +490,7 @@ impl Body<'_, '_> {
             if !matches!(needle.kind, Logical::U64(_))
                 && !root(needle).is_some_and(|v| matches!(self.locals[v as usize], Local::Scalar(_, I64)))
             {
-                return Ok(());
+                return Ok("filter-operand");
             }
             filter = Some((cc, needle, source));
             update = step;
@@ -496,7 +508,7 @@ impl Body<'_, '_> {
                             && matches!(self.locals[v as usize], Local::Scalar(_, I64))))
                 })
             {
-                return Ok(());
+                return Ok("window-binding");
             }
             interval = Some(bounds);
             (Kind::Sum, total, bytes)
@@ -506,32 +518,32 @@ impl Body<'_, '_> {
         ) {
             plan
         } else {
-            return Ok(());
+            return Ok("recurrence");
         };
         let Some(data) = root(bytes) else {
-            return Ok(());
+            return Ok("source");
         };
         if !guards.valid(self, [id, visible, total, binding]) {
-            return Ok(());
+            return Ok("guard");
         }
         let other = map.as_ref().and_then(|m| m.other);
         let second = other.and_then(root);
         if let Some(slice) = other {
-            let Some(v) = second else { return Ok(()) };
+            let Some(v) = second else { return Ok("second-root") };
             if !matches!(self.locals[v as usize], Local::Words(..))
                 || self.element_stride(slice.ty)? != 1
             {
-                return Ok(());
+                return Ok("second-layout");
             }
         }
         let mut test_second = false;
         if let Some((_, needle, source)) = filter {
             if root(needle).is_some_and(|v| [id, visible, total].contains(&v)) {
-                return Ok(());
+                return Ok("filter-mutated");
             }
-            let Some(v) = root(source) else { return Ok(()) };
+            let Some(v) = root(source) else { return Ok("filter-source") };
             if v != data && Some(v) != second {
-                return Ok(());
+                return Ok("filter-alias");
             }
             test_second = Some(v) == second;
         }
@@ -540,17 +552,17 @@ impl Body<'_, '_> {
             || matches!(n.kind, Logical::U64(0..=15))
         {
             self.loops.fold_short += 1;
-            return Ok(());
+            return Ok("short");
         }
         if map.as_ref().is_some_and(|m| !m.stable(self, &[id, visible, total])) {
-            return Ok(());
+            return Ok("map-mutated");
         }
         if total == id
             || total == visible
             || !matches!(self.locals[data as usize], Local::Words(..))
             || self.element_stride(bytes.ty)? != 1
         {
-            return Ok(());
+            return Ok("layout");
         }
         let direct = match &n.kind {
             Logical::SliceLen(s) if root(s) == Some(data) => true,
@@ -565,14 +577,31 @@ impl Body<'_, '_> {
             {
                 false
             }
-            _ => return Ok(()),
+            _ => return Ok("changing-limit"),
         };
         let Local::Scalar(index, I64) = self.locals[id as usize] else {
-            return Ok(());
+            return Ok("index-storage");
         };
         let Local::Scalar(acc, I64) = self.locals[total as usize] else {
-            return Ok(());
+            return Ok("accumulator-storage");
         };
+        // Range lowering binds the endpoint once. Recover constant
+        // bounds from those SSA locals before reserving a vector prefix.
+        let bound = match n.kind {
+            Logical::U64(end) => Some(end),
+            _ => root(n).and_then(|v| {
+                let Local::Scalar(var, I64) = self.locals[v as usize] else { return None };
+                let value = self.fb.use_var(var);
+                self.literal_word(value)
+            }),
+        };
+        if let Some(end) = bound {
+            let start = self.fb.use_var(index);
+            if end.saturating_sub(self.literal_word(start).unwrap_or(0)) < 16 {
+                self.loops.fold_short += 1;
+                return Ok("short");
+            }
+        }
         let cost = if interval.is_some() {
             98
         } else if filter.is_some() && matches!(kind, Kind::Min | Kind::Max | Kind::And) {
@@ -584,7 +613,7 @@ impl Body<'_, '_> {
         } + map.as_ref().map_or(0, |m| m.cost());
         if self.loops.growth + cost > self.loops.available {
             self.loops.fold_budget += 1;
-            return Ok(());
+            return Ok("budget");
         }
         self.loops.growth += cost;
         self.loops.fold_growth += cost;
@@ -687,6 +716,14 @@ impl Body<'_, '_> {
         self.fb.def_var(acc, value);
         self.fb.ins().jump(tail, &[]);
         self.switch_to(tail);
-        Ok(())
+        Ok(match kind {
+            Kind::Sum => "sum",
+            Kind::Wrap => "wrapping-sum",
+            Kind::And => "and",
+            Kind::Or => "or",
+            Kind::Xor => "xor",
+            Kind::Min => "min",
+            Kind::Max => "max",
+        })
     }
 }

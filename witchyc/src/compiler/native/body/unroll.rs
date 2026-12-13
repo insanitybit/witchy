@@ -12,6 +12,7 @@ pub(in crate::compiler::native) struct State {
     pub fold_growth: usize,
     pub fold_visits: usize,
     pub fold_budget: usize,
+    pub fold_sites: String,
     pub fold_ns: u128,
     pub widen: bool,
     pub lanes: bool,

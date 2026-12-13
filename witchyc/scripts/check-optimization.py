@@ -2727,6 +2727,44 @@ fn main(console: Console<Write>):
 
 
 def check_folds():
+    # Per-loop outcomes must survive an applied sibling in the same function.
+    mixed = Path(tmp) / "mixed.wy"
+    mixed.write_text("""import console
+
+fn measure(data: &[U8], limit: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..data.len():
+        total += U8.to_u64(data[i])
+    let mut prefix: U64 = 0
+    for i in 0..7:
+        prefix += U8.to_u64(data[i])
+    let mut stop = limit
+    let mut at: U64 = 0
+    while at < stop:
+        stop = stop & U8.to_u64(data[at])
+        at += 1
+    return total + prefix + stop
+
+fn main(console: Console<Write>):
+    let row: [U8; 33] = [3; 33]
+    console.print_int(measure(row.slice(), 5))
+""")
+    mixed.with_suffix(".expected").write_bytes(b"121\n")
+    for budget, outcome in (("48", "budget"), ("4096", "sum")):
+        report = Path(tmp) / f"mixed-{budget}.tsv"
+        opts = dict(WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_BUDGET=budget)
+        code = body(mixed, "measure", **opts, WITCHY_NATIVE_OPT_REPORT=str(report))
+        with report.open() as stream:
+            row = next(r for r in csv.DictReader(stream, delimiter="\t")
+                       if r["pass"] == "fold" and r["instance_key"].startswith("measure@"))
+        sites = row["decisions"].split("|")
+        assert len({s.split("#")[0] for s in sites}) == 3, sites
+        assert [s.split("=")[1].split(",")[0] for s in sites] == [outcome, "short", "changing-limit"], sites
+        assert code.count("load.i8x16") == int(outcome == "sum"), code
+        binary = Path(exe).read_bytes()
+        body(mixed, "measure", **opts)
+        assert binary == Path(exe).read_bytes()
+
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console
 
