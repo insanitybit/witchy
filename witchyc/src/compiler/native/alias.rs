@@ -106,17 +106,24 @@ impl Flow {
     // Argument edits retain the same terminators and destinations.
     // Heap annotation still needs all predecessors and tagged lanes.
     pub(super) fn refresh_arguments(&mut self, function: &ir::Function) {
-        self.same = same(function, &self.cfg, None, self.canonical);
+        self.refresh(function, false, false);
     }
 
     // Scalar and guard consumers only query reachable equivalences.
     // Rebuild control facts first if any successor changed.
     pub(super) fn refresh_scalar(&mut self, function: &ir::Function, edges_changed: bool) {
+        self.refresh(function, edges_changed, true);
+    }
+
+    // Only consumers that skip unreachable blocks can discard their
+    // incoming values. Keep every predecessor for heap annotation and
+    // for the original guard walk when dominator reasoning is disabled.
+    pub(super) fn refresh(&mut self, function: &ir::Function, edges_changed: bool, reachable_only: bool) {
         if edges_changed {
             self.cfg.compute(function);
             self.domtree.compute(function, &self.cfg);
         }
-        self.same = same(function, &self.cfg, Some(&self.domtree), self.canonical);
+        self.same = same(function, &self.cfg, reachable_only.then_some(&self.domtree), self.canonical);
     }
 
     // Control-only clients cannot query incoming-value equivalences.

@@ -824,10 +824,10 @@ impl Pipeline {
             ))
             .map_err(error)?;
         }
-        if values.branches != 0 {
-            flow = Some(self.flow(f));
-        } else if values.pruned != 0 && let Some(current) = &mut flow {
-            current.refresh_arguments(f);
+        // Refresh before the first guard walk. A stable revisit may
+        // never run guards again, even after a dead edge exposed a join.
+        if values.branches + values.pruned != 0 && let Some(current) = &mut flow {
+            current.refresh(f, values.branches != 0, self.across_joins);
         }
         // Recheck exposed joins, then discard the old incoming-value facts
         // before any consumer observes the compacted block parameters.
@@ -836,7 +836,7 @@ impl Pipeline {
             && self.merge_columns(f, flow.as_ref(), index, "post-scalar",
                 (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()))? != 0;
         if merged && let Some(current) = &mut flow {
-            current.refresh_scalar(f, false);
+            current.refresh(f, false, self.across_joins);
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut counts = super::guards::Counts::default();

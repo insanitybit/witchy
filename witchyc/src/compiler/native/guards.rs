@@ -49,6 +49,11 @@ pub(super) fn simplify(
     let mut read_only = true;
     let mut pending = Vec::new();
     for b in f.layout.blocks() {
+        // A discarded arm cannot clobber loads on an executable path.
+        // Match the scope of the dominance walk below.
+        if across_joins && !flow.domtree.is_reachable(b) {
+            continue;
+        }
         for i in f.layout.block_insts(b) {
             if *remaining == 0 || counts.visits == 8192 {
                 return "budget";
@@ -390,7 +395,7 @@ mod tests {
     fn repeat_requires_the_same_edge_and_stable_operands() {
         for truth in [false, true] {
             for case in [
-                "same", "inverse", "swapped", "write", "other", "join", "budget",
+                "same", "inverse", "swapped", "write", "dead-write", "other", "join", "budget",
             ] {
                 let mut f = Function::new();
                 let [entry, next, hit, miss] = [(); 4].map(|_| f.dfg.make_block());
@@ -425,6 +430,13 @@ mod tests {
                     pos.goto_bottom(exit);
                     pos.ins().return_(&[]);
                 }
+                if case == "dead-write" {
+                    let dead = f.dfg.make_block();
+                    f.layout.append_block(dead);
+                    let mut pos = FuncCursor::new(&mut f).at_bottom(dead);
+                    pos.ins().store(MemFlagsData::new(), index, base, 8);
+                    pos.ins().jump(next, &[]);
+                }
                 let flow = Flow::new(&f);
                 let mut counts = Counts::default();
                 let mut budget = if case == "budget" { 4 } else { 100 };
@@ -432,7 +444,7 @@ mod tests {
                 assert_eq!(status == "budget", case == "budget");
                 match f.dfg.insts[branch] {
                     Data::Jump { destination, .. } => {
-                        assert!(matches!(case, "same" | "inverse" | "swapped"));
+                        assert!(matches!(case, "same" | "inverse" | "swapped" | "dead-write"));
                         assert_eq!(
                             destination.block(&f.dfg.value_lists),
                             if truth != (case == "inverse") {
@@ -442,7 +454,7 @@ mod tests {
                             }
                         );
                     }
-                    Data::Brif { .. } => assert!(!matches!(case, "same" | "inverse" | "swapped")),
+                    Data::Brif { .. } => assert!(!matches!(case, "same" | "inverse" | "swapped" | "dead-write")),
                     _ => panic!("unexpected terminator"),
                 }
             }

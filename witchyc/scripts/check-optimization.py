@@ -6364,6 +6364,34 @@ fn main(console: Console<Write>):
     assert "udiv" in body(repeated, "weak", **isolated)
 
 
+    # The unreachable arm still supplies a conflicting argument until
+    # the guard walk switches to executable predecessor facts.
+    join = Path(tmp) / "refresh.wy"
+    join.write_text("""import console
+
+fn choose(x: U64, y: U64, limit: U64) -> U64:
+    if x < limit:
+        let mut selected = x
+        if x - x != 0:
+            selected = y
+        if selected < limit:
+            return 11
+        return 22
+    return 33
+
+fn main(console: Console<Write>):
+    for i in 0..32:
+        console.print_int(choose(i, 32 - i, 16))
+""")
+    join.with_suffix(".expected").write_bytes(b"11\n" * 16 + b"33\n" * 16)
+    for disabled in ("", "dominators"):
+        code = body(join, "choose", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert code.count("brif") == (2 if disabled else 1), code
+    join.write_text(join.read_text().replace("x - x != 0", "y != 0"))
+    join.with_suffix(".expected").write_bytes(b"22\n" * 16 + b"33\n" * 16)
+    body(join, "choose", **isolated)
+
+
 def check_ledger_calls():
     # Retain the call and its possible traps. Only an independent field
     # can survive this update through a mutable parameter.
