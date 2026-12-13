@@ -495,7 +495,10 @@ are not checked, so `reborrow_own` (`self-borrow.core`), which stores a reborrow
 `witchyc emit-core FILE` checks the program as a build does and writes, for each function
 of the program's own files (not the standard library's), one line with the compiler's
 verdict and either the core name of the function or why it is outside the model, then the
-core text of every function inside it:
+core text of every function inside it. `witchyc emit-core --batch FILE...` does the same for
+several programs in one process: for each in turn a line `ok N` or `error N`, then the N
+bytes the single form writes on standard output or standard error. The comparison tools use
+it to avoid starting the compiler once per program:
 
 ```
 ;; function main core=main compiler=refused W0401 this value is lent: ...

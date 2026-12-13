@@ -81,6 +81,8 @@ def shown(path):
 # Checker results kept across runs (`--cache`). The model's verdicts depend only on the
 # checker and the core it reads, and most compiler changes leave a program's core as it was.
 CACHE = None
+# Programs a `witchyc emit-core --batch` process reads: enough to make its start-up cost small.
+BATCH = 16
 _checker_digests = {}
 
 
@@ -119,11 +121,44 @@ def check_core(core, checker):
     return checked
 
 
-def compare(path, witchyc, checker):
-    """Each function of one program: (name, category, detail)."""
+def emit_batch(paths, witchyc):
+    """`witchyc emit-core FILE`'s result for each of `paths`, from one `--batch` process. A
+    file the batch did not report (it crashed or ran out of time) is emitted on its own."""
+    found = {}
     try:
-        emitted = subprocess.run([witchyc, "emit-core", path], capture_output=True, text=True, timeout=300)
+        batch = subprocess.run([witchyc, "emit-core", "--batch", *paths], capture_output=True, timeout=300)
+        out, at = batch.stdout, 0
+        for path in paths:
+            end = out.find(b"\n", at)
+            header = out[at:end].split(b" ") if end >= 0 else []
+            if len(header) != 2 or header[0] not in (b"ok", b"error") or not header[1].isdigit():
+                break
+            status, size = header[0], int(header[1])
+            if end + 1 + size > len(out):
+                break
+            text = out[end + 1:end + 1 + size].decode()
+            at = end + 1 + size
+            found[path] = subprocess.CompletedProcess([witchyc, "emit-core", path], 0 if status == b"ok" else 1,
+                                                      text if status == b"ok" else "", "" if status == b"ok" else text)
     except subprocess.TimeoutExpired:
+        pass
+    return {path: found[path] if path in found else emit(path, witchyc) for path in paths}
+
+
+def emit(path, witchyc):
+    """`witchyc emit-core FILE`, or None when it ran out of time."""
+    try:
+        return subprocess.run([witchyc, "emit-core", path], capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def compare(path, witchyc, checker, emitted=None):
+    """Each function of one program: (name, category, detail). `emitted`: `emit`'s result
+    when the caller already has it."""
+    if emitted is None:
+        emitted = emit(path, witchyc)
+    if emitted is None:
         return [("-", "outside: emit-core timed out", "")]
     if emitted.returncode != 0:
         return [("-", "outside: program not read", emitted.stderr.strip().splitlines()[0] if emitted.stderr.strip() else "")]
@@ -206,9 +241,14 @@ def main():
     allowed = read_allowlist(args.allow)
     files = programs(args.paths)
     results = {}
+    def batch(paths):
+        emitted = emit_batch(paths, args.witchyc)
+        return [compare(p, args.witchyc, args.checker, emitted[p]) for p in paths]
+    batches = [files[i:i + BATCH] for i in range(0, len(files), BATCH)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for path, rows in zip(files, pool.map(lambda p: compare(p, args.witchyc, args.checker), files)):
-            results[shown(path)] = rows
+        for paths, rows in zip(batches, pool.map(batch, batches)):
+            for path, program in zip(paths, rows):
+                results[shown(path)] = program
     counts = collections.Counter()
     failures = []
     seen = set()

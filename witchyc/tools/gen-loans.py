@@ -30,6 +30,7 @@ the compiler's message (compiler refuses). See borrowck/README.md, "Generated pr
 import argparse
 import collections
 import concurrent.futures
+import itertools
 import importlib.util
 import os
 import random
@@ -969,10 +970,25 @@ def execute(text, witchyc, host, directory):
     return out
 
 
-def run_seed(seed, args, rules):
-    text = generate(seed)
+def run_seeds(seeds, args, rules):
+    """`run_seed` for each of `seeds`, emitting their programs' core in one batch."""
+    texts = [generate(seed) for seed in seeds]
     with tempfile.TemporaryDirectory(prefix="gen-loans-") as d:
-        rows = compare_text(text, args.witchyc, args.checker, d)
+        paths = []
+        for seed, text in zip(seeds, texts):
+            paths.append(os.path.join(d, f"{seed}.wy"))
+            with open(paths[-1], "w") as f:
+                f.write(text)
+        emitted = core_compare.emit_batch(paths, args.witchyc)
+        rows = [core_compare.compare(path, args.witchyc, args.checker, emitted[path]) for path in paths]
+    return [run_seed(seed, args, rules, text, program) for seed, text, program in zip(seeds, texts, rows)]
+
+
+def run_seed(seed, args, rules, text=None, rows=None):
+    text = generate(seed) if text is None else text
+    with tempfile.TemporaryDirectory(prefix="gen-loans-") as d:
+        if rows is None:
+            rows = compare_text(text, args.witchyc, args.checker, d)
         found = []
         for name, category, detail in rows:
             if category in core_compare.DISAGREE:
@@ -1023,7 +1039,8 @@ def main():
     if args.save:
         os.makedirs(args.save, exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for seed, text, rows, found in pool.map(lambda s: run_seed(s, args, rules), range(a, b)):
+        chunks = [range(start, min(start + core_compare.BATCH, b)) for start in range(a, b, core_compare.BATCH)]
+        for seed, text, rows, found in itertools.chain.from_iterable(pool.map(lambda c: run_seeds(c, args, rules), chunks)):
             mutations[text.split("\n", 1)[0].split("mutation ")[-1]] += 1
             for name, category, _ in rows:
                 counts[category] += 1
