@@ -47,7 +47,21 @@ fn unbind<'a>(mut e: &'a Expr, prefix: &mut &'a [Stmt]) -> &'a Expr {
     e
 }
 
+// Compose one field projection with any number of identity steps within
+// the forwarding budget. Only a byte can leave the projected field.
+fn projection(x: &Expr, source: Widen) -> Option<Widen> {
+    if root(x) == Some(0) {
+        return Some(source);
+    }
+    let Logical::ReadPlace(p) = &x.kind else { return None };
+    (matches!(source, Widen::Byte) && x.ty == Ty::Unsigned(Scalar::U8)
+        && !p.pointer && p.root == 0
+        && matches!(p.projections.as_slice(), [Projection::Field { ordinal: 0 }]))
+        .then_some(Widen::Field)
+}
+
 pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option<Widen> {
+    let mut source = Widen::Byte;
     for _ in 0..8 {
         let f = &plan.instances.get(id)?.function;
         if f.contract.is_some()
@@ -72,7 +86,8 @@ pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option
                 let [arg] = call.args.as_slice() else {
                     return None;
                 };
-                if root(unbind(arg, &mut prefix))? != 0 || !prefix.is_empty() {
+                source = projection(unbind(arg, &mut prefix), source)?;
+                if !prefix.is_empty() {
                     return None;
                 }
                 id = call.instance? as usize;
@@ -82,19 +97,7 @@ pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option
                 if !prefix.is_empty() {
                     return None;
                 }
-                if root(x) == Some(0) {
-                    return Some(Widen::Byte);
-                }
-                let Logical::ReadPlace(p) = &x.kind else {
-                    return None;
-                };
-                if !p.pointer
-                    && p.root == 0
-                    && matches!(p.projections.as_slice(), [Projection::Field { ordinal: 0 }])
-                {
-                    return Some(Widen::Field);
-                }
-                return None;
+                return projection(x, source);
             }
             _ => return None,
         }
@@ -102,7 +105,7 @@ pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option
     None
 }
 
-pub(super) fn widened<'a>(
+pub(in crate::compiler::native::body) fn widened<'a>(
     e: &'a Expr,
     functions: &[super::super::super::Function],
 ) -> Option<&'a Expr> {

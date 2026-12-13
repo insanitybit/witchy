@@ -2812,6 +2812,22 @@ fn main(console: Console<Write>):
         scalar = body(widened, name, WITCHY_NATIVE_OPT_DISABLE="widen")
         assert "load.i8x16" not in scalar and "load.i8 " in scalar, scalar
 
+    # The method delegates through a named byte. Both reduction forms must
+    # consume the same projection in their vector prefix and scalar tail.
+    nested = widened.read_text().replace(
+        "return U8.to_u64(self.value)", "let byte = self.value\n        return forward(byte)"
+    ).replace("total += U8.to_u64(byte)", "total += Sample(byte).widen()")
+    widened.write_text(nested)
+    for name, phase in (("fold_method", "fold"), ("fold_iterator", "scan")):
+        code, sites = reported_body(widened, name, phase, stage="lower", WITCHY_NATIVE_INLINING="off")
+        assert "load.i8x16" in code and "tail-widen=" in sites, (code, sites)
+    # A second constructor argument must still be evaluated.
+    widened.write_text(nested.replace("value: U8", "value: U8\n    other: U8")
+                       .replace("Sample(bytes[i])", "Sample(bytes[i], bytes[0])")
+                       .replace("Sample(byte)", "Sample(byte, byte)"))
+    for name in ("fold_method", "fold_iterator"):
+        assert "load.i8x16" not in body(widened, name, WITCHY_NATIVE_INLINING="off")
+
 
 def check_modified():
     modified = Path(tmp) / "modified.wy"

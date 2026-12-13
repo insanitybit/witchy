@@ -531,18 +531,24 @@ impl Body<'_, '_> {
     }
 
     fn lower_loop(&mut self, condition: &Expr, statements: &[Stmt]) -> Result<()> {
-        let folds = self.loops.folds;
+        let (folds, streams) = (self.loops.folds, self.loops.streams);
         self.scan_prefix(condition, statements)?;
         if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
             return Ok(());
         }
-        if self.loops.folds != folds && self.loops.widen {
-            let previous = std::mem::replace(&mut self.loops.fold_tail, true);
-            let result = self.scalar_loop(condition, statements);
-            self.loops.fold_tail = previous;
-            return result;
-        }
-        self.scalar_loop(condition, statements)
+        let tail = if !self.loops.widen {
+            None
+        } else if self.loops.folds != folds {
+            Some(unroll::Tail::Fold)
+        } else if self.loops.streams != streams {
+            Some(unroll::Tail::Stream)
+        } else {
+            None
+        };
+        let previous = std::mem::replace(&mut self.loops.fold_tail, tail);
+        let result = self.scalar_loop(condition, statements);
+        self.loops.fold_tail = previous;
+        result
     }
 
     fn scalar_loop(&mut self, condition: &Expr, statements: &[Stmt]) -> Result<()> {
