@@ -1039,6 +1039,36 @@ fn main(console: Console<Write>):
                     WITCHY_NATIVE_OPT_DISABLE="unswitch")
     assert split != original
 
+    # Equal counters and a cycle of forwarded values share a header.
+    exchange = Path(tmp) / "exchange.wy"
+    exchange.write_text("""import console
+
+fn run(n: U64, seed: U64) -> U64:
+    let mut a: U64 = 0
+    let mut b: U64 = 0
+    let mut left: U64 = 0
+    let mut right: U64 = 0
+    let mut sum: U64 = 0
+    while left < n:
+        let old = a
+        a = b
+        b = old
+        sum += (seed + a) ^ (b + right)
+        left += 1
+        right += 1
+    return sum
+
+fn main(console: Console<Write>):
+    console.print_int(run(0, 9))
+    console.print_int(run(5, 4))
+    console.print_int(run(7, 3))
+""")
+    exchange.with_suffix(".expected").write_bytes(b"0\n22\n24\n")
+    for disabled in ("unroll", "unroll,carried"):
+        ir = body(exchange, "run", WITCHY_NATIVE_INLINING="off",
+                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert ir.count("uadd_overflow") == (1 if disabled == "unroll" else 3), ir
+
     loops = Path(tmp) / "loops.wy"
     loops.write_text("""import console
 

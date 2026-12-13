@@ -79,48 +79,40 @@ impl Header {
         (!inputs.is_empty()).then_some(Self { block, inputs })
     }
 
-    // Follow copies through joins back to the header parameter.
-    // A changing latch, a second recurrence or a cycle outside this
-    // header cannot establish an invariant.
+    // Every path into this set of block parameters must carry the same
+    // dominating value. Cycles only copy an already established value.
+    // No instruction (including a potentially trapping seed) moves.
     fn invariant(&self, f: &Function, flow: &Flow, slot: usize, fuel: &mut usize) -> Option<Value> {
         let d = &f.dfg;
-        let param = d.block_params(self.block)[slot];
         let seed = self.inputs.iter().find(|edge| !edge.latch)?.values[slot];
-        let ValueDef::Result(i, 0) = d.value_def(seed) else {
-            return None;
+        let owner = match d.value_def(seed) {
+            ValueDef::Result(i, _) => f.layout.inst_block(i)?,
+            ValueDef::Param(block, _) => block,
+            _ => return None,
         };
-        if d.value_type(seed) != I64 {
-            return None;
-        }
-        let owner = f.layout.inst_block(i)?;
         if owner == self.block || !flow.domtree.block_dominates(owner, self.block) {
             return None;
         }
         let mut work = [seed; 16];
-        let mut pending = 0usize;
-        for edge in &self.inputs {
-            let value = edge.values[slot];
-            if value != seed {
-                if !edge.latch {
-                    return None;
-                }
-                *work.get_mut(pending)? = value;
-                pending += 1;
-            }
-        }
+        let mut seen = [seed; 16];
+        let mut count = 0;
+        work[0] = d.block_params(self.block)[slot];
+        let mut pending = 1usize;
         while pending != 0 {
             pending -= 1;
             let v = work[pending];
             *fuel = fuel.checked_sub(1)?;
-            if v == param || v == seed {
+            if same(f, v, seed) || seen[..count].contains(&v) {
                 continue;
             }
             let ValueDef::Param(block, index) = d.value_def(v) else {
                 return None;
             };
-            if block == self.block || !flow.domtree.block_dominates(self.block, block) {
+            if block != self.block && !flow.domtree.block_dominates(self.block, block) {
                 return None;
             }
+            *seen.get_mut(count)? = v;
+            count += 1;
             let mut found = false;
             for pred in flow.cfg.pred_iter(block) {
                 let data = &d.insts[pred.inst];
@@ -442,21 +434,29 @@ pub(super) fn run(
                 }
             }
         }
-        let simple = edits.is_empty();
-        if carried && edits.is_empty() {
+        if carried {
             let start = fuel.min(256);
             let mut available = start;
+            let merged = edits.len();
             for slot in 0..params.len() {
+                if edits[..merged].iter().any(|&(from, _)| from == slot) {
+                    continue;
+                }
                 if let Some(seed) = header.invariant(f, flow, slot, &mut available) {
                     edits.push((slot, seed));
                 }
             }
+            // Remove larger columns first. Recurrence aliases point only
+            // to earlier parameters, which can themselves become seeds.
+            if merged != 0 {
+                edits.sort_unstable_by_key(|&(slot, _)| slot);
+            }
             fuel -= start - available;
             *remaining -= start - available;
             stats.visits += start - available;
-            stats.forwarded += edits.len();
+            stats.forwarded += edits.len() - merged;
         }
-        if placement && simple && orient(f, &header, &loops, lp, &edits) {
+        if placement && orient(f, &header, &loops, lp, &edits) {
             stats
                 .oriented
                 .push(f.layout.last_inst(header.block).unwrap());
@@ -480,6 +480,70 @@ mod tests {
         isa::CallConv,
         settings,
     };
+
+    #[test]
+    fn carried_cycles_and_equal_counters_compose() {
+        use cranelift_codegen::ir::types::F64;
+        for case in ["stable", "different", "disabled", "update"] {
+            let mut sig = Signature::new(CallConv::SystemV);
+            for ty in [F64, F64] {
+                sig.params.push(AbiParam::new(ty));
+            }
+            sig.returns.push(AbiParam::new(F64));
+            let mut f = Function::with_name_signature(UserFuncName::user(0, 0), sig);
+            let [entry, header, latch, exit] = std::array::from_fn(|_| {
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                b
+            });
+            let seed = f.dfg.append_block_param(entry, F64);
+            let other = f.dfg.append_block_param(entry, F64);
+            let [x, i, y, j] = [F64, I64, F64, I64].map(|ty| f.dfg.append_block_param(header, ty));
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let zero = pos.ins().iconst(I64, 0);
+            let one = pos.ins().iconst(I64, 1);
+            let alt = if case == "different" { other } else { seed };
+            pos.ins()
+                .jump(header, &[seed.into(), zero.into(), alt.into(), zero.into()]);
+            pos.goto_bottom(header);
+            pos.ins().brif(i, exit, &[], latch, &[]);
+            pos.goto_bottom(latch);
+            let a = pos.ins().iadd(i, one);
+            let b = pos.ins().iadd(j, one);
+            let next = if case == "update" {
+                pos.ins().fadd(x, other)
+            } else {
+                x
+            };
+            pos.ins()
+                .jump(header, &[y.into(), a.into(), next.into(), b.into()]);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[x]);
+            let flow = Flow::new(&f);
+            let mut counts = Counts::default();
+            let mut fuel = 512;
+            run(
+                false,
+                case != "disabled",
+                &mut f,
+                &flow,
+                &mut fuel,
+                &mut counts,
+            );
+            assert_eq!(f.dfg.resolve_aliases(j), i);
+            if case == "stable" {
+                assert_eq!(counts.forwarded, 2);
+                assert_eq!(f.dfg.block_params(header), &[i]);
+                assert_eq!(f.dfg.resolve_aliases(x), seed);
+                assert_eq!(f.dfg.resolve_aliases(y), seed);
+            } else {
+                assert_eq!(counts.forwarded, 0);
+                assert_eq!(f.dfg.block_params(header), &[x, i, y]);
+            }
+            cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder()))
+                .unwrap();
+        }
+    }
 
     #[test]
     fn columns_check_both_destinations_and_charge_before_editing() {
