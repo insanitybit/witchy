@@ -121,6 +121,43 @@ fn main(console: Console<Write>):
         assert ("explicit_slot" in ir) == stack, ir
         assert ("load.i64" in ir) == stack and ("store " in ir) == stack, ir
 
+    # Both sides update a different field of the same mutable loan.
+    bins = Path(tmp) / "bins.wy"
+    bins.write_text("""import console
+
+type Stats:
+    threshold: U64
+    low: U64
+    high: U64
+
+fn classify(stats: &mut Stats, weight: U64) -> U64:
+    let threshold = stats.threshold
+    if weight < threshold:
+        stats.low += weight
+    else:
+        stats.high += weight
+    return stats.threshold + weight
+
+fn count(stats: &mut Stats, rounds: U64) -> U64:
+    let mut result: U64 = 0
+    let mut weight: U64 = 29
+    for i in 0..rounds:
+        weight = (weight * 37 + 19) & 65535
+        result += classify(&mut *stats, weight)
+    return result
+
+fn main(console: Console<Write>):
+    let mut s = Stats(22000, 0, 0)
+    console.print_int(count(&mut s, 0))
+    console.print_int(count(&mut s, 5))
+    console.print_int(s.low)
+    console.print_int(s.high)
+""")
+    bins.with_suffix(".expected").write_bytes(b'0\n264522\n1092\n153430\n')
+    for disable, loads in [("", 3), ("diamonds", 4)]:
+        ir = body(bins, "count", WITCHY_NATIVE_OPT_DISABLE=disable)
+        assert ir.count("load.i64") == loads, ir
+
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter

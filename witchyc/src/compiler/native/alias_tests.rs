@@ -685,7 +685,7 @@ fn field_versions_respect_width_overlap_and_unknown_pointers() {
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
         let roots = [(base, Root { mutable: true, owners: Default::default() })];
-        Regions::new(true, true, true, usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
+        Regions::new(true, true, true, true, usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
         assert_eq!((counts.reused, counts.stores), (expected, 0));
         assert_eq!(f.dfg.resolve_aliases(read) == first, expected == 1);
         optimize(f);
@@ -713,7 +713,7 @@ fn exclusive_overwrites_stop_at_a_possible_observation() {
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
         let roots = [(base, Root { mutable: true, owners: Default::default() })];
-        Regions::new(true, true, true, usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
+        Regions::new(true, true, true, true, usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
         assert_eq!(f.layout.inst_block(old).is_none(), fence == 0);
         assert_eq!(f.layout.inst_block(new).is_none(), fence == 3);
         optimize(f);
@@ -724,7 +724,7 @@ fn exclusive_overwrites_stop_at_a_possible_observation() {
 fn field_continuations_require_unique_edges_and_valid_versions() {
     use super::super::regions::{Counts, Regions};
     use cranelift_module::FuncId;
-    for case in ["straight", "reordered", "disabled", "join", "backedge", "overwrite", "unknown", "disjoint"] {
+    for case in ["straight", "reordered", "disabled", "join", "backedge", "loop-exit", "overwrite", "unknown", "disjoint"] {
         let (mut f, entry) = function(2);
         let [base, input] = *f.dfg.block_params(entry) else { unreachable!() };
         let [middle, end] = [f.dfg.make_block(), f.dfg.make_block()];
@@ -743,18 +743,20 @@ fn field_continuations_require_unique_edges_and_valid_versions() {
             pos.ins().jump(middle, &[]);
         }
         pos.goto_bottom(middle);
+        let mut header = None;
         match case {
             "unknown" => { pos.ins().store(MemFlagsData::new(), initial, input, 0); }
             "overwrite" | "join" => { pos.ins().store(MemFlagsData::new(), input, base, 0); }
             "disjoint" => { pos.ins().store(MemFlagsData::new(), input, base, 8); }
-            "backedge" => {
+            "backedge" | "loop-exit" => {
                 let read = pos.ins().load(I64, MemFlagsData::new(), base, 0);
                 pos.ins().store(MemFlagsData::new(), input, base, 0);
+                header = Some(read);
                 pos.ins().brif(read, middle, &[], end, &[]);
             }
             _ => {}
         }
-        if case != "backedge" {
+        if header.is_none() {
             pos.ins().jump(end, &[]);
         }
         pos.goto_bottom(end);
@@ -763,15 +765,66 @@ fn field_continuations_require_unique_edges_and_valid_versions() {
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
         let roots = [(base, Root { mutable: true, owners: Default::default() })];
-        Regions::new(true, true, case != "disabled", usize::MAX)
+        Regions::new(true, true, case != "disabled", case != "backedge", usize::MAX)
             .run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
         let expected = match case {
             "straight" | "reordered" | "disjoint" => initial,
-            "overwrite" => input,
+            // The store dominates the loop exit, but not the header read.
+            "overwrite" | "loop-exit" => input,
             _ => last,
         };
+        if let Some(read) = header {
+            assert_eq!(f.dfg.resolve_aliases(read), read, "{case}");
+        }
         assert_eq!(f.dfg.resolve_aliases(last), expected, "{case}");
         assert_eq!(counts.reused, usize::from(expected != last), "{case}");
+        assert_eq!(counts.stores, 0);
+        optimize(f);
+    }
+}
+
+#[test]
+fn joined_fields_require_identical_versions_on_all_paths() {
+    use super::super::regions::{Counts, Regions};
+    use cranelift_module::FuncId;
+    for mode in ["same", "changed", "unknown", "disabled", "budget", "both", "partial"] {
+        let (mut f, entry) = function(2);
+        let [base, x] = *f.dfg.block_params(entry) else { unreachable!() };
+        let [a, b, end] = [f.dfg.make_block(), f.dfg.make_block(), f.dfg.make_block()];
+        for block in [end, a, b] {
+            f.layout.append_block(block);
+        }
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let initial = pos.ins().load(I64, MemFlagsData::new(), base, 0);
+        pos.ins().brif(x, a, &[], b, &[]);
+        pos.goto_bottom(a);
+        let offset = if mode == "both" { 0 } else { 8 };
+        pos.ins().store(MemFlagsData::new(), x, base, offset);
+        pos.ins().jump(end, &[]);
+        pos.goto_bottom(b);
+        let offset = match mode {
+            "both" | "changed" => 0,
+            "partial" => 4,
+            _ => 16,
+        };
+        let address = if mode == "unknown" { x } else { base };
+        pos.ins().store(MemFlagsData::new(), x, address, offset);
+        pos.ins().jump(end, &[]);
+        pos.goto_bottom(end);
+        let last = pos.ins().load(I64, MemFlagsData::new(), base, 0);
+        pos.ins().return_(&[last]);
+        let flow = Flow::new(&f);
+        let mut counts = Counts::default();
+        let roots = [(base, Root { mutable: true, owners: Default::default() })];
+        let ceiling = if mode == "budget" { f.dfg.num_insts() } else { usize::MAX };
+        Regions::new(true, true, true, mode != "disabled", ceiling)
+            .run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
+        let expected = match mode {
+            "same" => initial,
+            "both" => x,
+            _ => last,
+        };
+        assert_eq!(f.dfg.resolve_aliases(last), expected, "{mode}");
         assert_eq!(counts.stores, 0);
         optimize(f);
     }

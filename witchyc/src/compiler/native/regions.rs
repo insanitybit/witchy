@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 pub(super) struct Regions {
     fields: bool,
     continuations: bool,
+    diamonds: bool,
+    transfers: usize,
     writes: BTreeMap<FuncId, u64>,
     remaining: usize,
 }
@@ -24,6 +26,7 @@ pub(super) struct Counts {
     pub stores: usize,
     pub barriers: usize,
     pub carried: usize,
+    pub merged: usize,
 }
 
 // Only a direct borrow of plain storage and constant field offsets.
@@ -162,11 +165,46 @@ impl BlockMemory {
     }
 }
 
+// Keep only facts with the same reaching SSA value on every edge.
+// An unseen predecessor (including a back edge) is a complete barrier.
+// Pending stores never participate in cross-block dead store removal.
+#[derive(Default)]
+struct Transfers {
+    exits: Vec<(cranelift_codegen::ir::Block, Vec<Cell>)>,
+}
+
+impl Transfers {
+    fn enter(&self, flow: &Flow, block: cranelift_codegen::ir::Block, memory: &mut BlockMemory) {
+        for (index, pred) in flow.cfg.pred_iter(block).enumerate() {
+            if index >= 4 {
+                memory.cells.clear();
+                return;
+            }
+            let Some((_, facts)) = self.exits.iter().find(|(b, _)| *b == pred.block) else {
+                memory.cells.clear();
+                return;
+            };
+            if index == 0 {
+                memory.cells.extend_from_slice(facts);
+            } else {
+                memory.cells.retain(|cell| facts.iter().any(|other|
+                    other.field == cell.field && other.value == cell.value));
+            }
+            if memory.cells.is_empty() {
+                return;
+            }
+        }
+        memory.observe();
+    }
+}
+
 impl Regions {
-    pub(super) fn new(enabled: bool, fields: bool, continuations: bool, ceiling: usize) -> Self {
+    pub(super) fn new(enabled: bool, fields: bool, continuations: bool, diamonds: bool, ceiling: usize) -> Self {
         Self {
             fields,
             continuations,
+            diamonds,
+            transfers: ceiling.min(65536),
             remaining: if enabled { ceiling.min(1 << 20) } else { 0 },
             ..Self::default()
         }
@@ -246,6 +284,8 @@ impl Regions {
         let mut edits = Vec::new();
         let mut dead = Vec::new();
         let fields = local && self.fields;
+        let merge = fields && self.continuations && self.diamonds && n <= 1024;
+        let mut transfers = Transfers::default();
         let mut previous = None;
         let mut memory = BlockMemory::default();
         // In reverse postorder a unique jump successor follows its
@@ -274,6 +314,13 @@ impl Regions {
                 } else {
                     memory.cells.clear();
                 }
+            }
+            if merge && memory.cells.is_empty() && !transfers.exits.is_empty()
+                && Some(block) != f.layout.entry_block() && self.transfers >= 32
+            {
+                self.transfers -= 32;
+                transfers.enter(flow, block, &mut memory);
+                stats.merged += memory.cells.len();
             }
             previous = Some(block);
             for inst in f.layout.block_insts(block) {
@@ -369,6 +416,21 @@ impl Regions {
                         writes = None;
                     }
                 }
+            }
+            if merge && !memory.cells.is_empty() && transfers.exits.len() < 16
+                && self.transfers >= memory.cells.len()
+                && f.layout.last_inst(block).is_some_and(|last| {
+                    match f.dfg.insts[last].opcode() {
+                        Op::Brif => true,
+                        // The continuation pass already handles single-input jumps.
+                        Op::Jump => flow.cfg.succ_iter(block).any(|target|
+                            flow.cfg.pred_iter(target).nth(1).is_some()),
+                        _ => false,
+                    }
+                })
+            {
+                self.transfers -= memory.cells.len();
+                transfers.exits.push((block, memory.cells.clone()));
             }
         }
         if let Some(mask) = writes {
