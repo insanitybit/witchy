@@ -12,6 +12,7 @@ use cranelift_codegen::{
 #[derive(Default)]
 pub(super) struct Counts {
     pub visits: usize,
+    pub oriented: Vec<Inst>,
     pub headers: usize,
     pub merged: usize,
     pub declined: usize,
@@ -155,7 +156,72 @@ fn update(f: &Function, v: Value, base: Value) -> Option<(bool, Value)> {
     }
 }
 
+// Cranelift elaborates dominator children in order. Visiting a loop exit
+// before its sibling body can end the hoisting scope early. Invert only
+// the final test, keeping each argument list attached to its destination.
+fn orient(f: &Function, h: &Header, loops: &LoopAnalysis, lp: Loop) -> bool {
+    let Some(i) = f.layout.last_inst(h.block) else {
+        return false;
+    };
+    let d = &f.dfg;
+    let Data::Brif { blocks, .. } = d.insts[i] else {
+        return false;
+    };
+    if !loops.is_in_loop(blocks[0].block(&d.value_lists), lp)
+        || loops.is_in_loop(blocks[1].block(&d.value_lists), lp)
+    {
+        return false;
+    }
+    let Some(first) = h.inputs.iter().find(|e| !e.latch) else {
+        return false;
+    };
+    d
+        .block_params(h.block)
+        .iter()
+        .enumerate()
+        .any(|(index, &param)| {
+            let seed = first.values[index];
+            let ValueDef::Result(inst, 0) = d.value_def(seed) else {
+                return false;
+            };
+            matches!(d.insts[inst].opcode(), Op::Imul | Op::Fmul | Op::Fdiv)
+                && h.inputs.iter().all(|edge| {
+                    edge.values[index] == seed || (edge.latch && edge.values[index] == param)
+                })
+        })
+}
+
+pub(super) fn invert(f: &mut Function, i: Inst) -> bool {
+    use cranelift_codegen::{
+        cursor::{Cursor, FuncCursor},
+        ir::{InstBuilder, condcodes::IntCC},
+    };
+    if f.layout.inst_block(i).is_none() {
+        return false;
+    }
+    let Data::Brif {
+        arg,
+        mut blocks,
+        opcode,
+    } = f.dfg.insts[i]
+    else {
+        return false;
+    };
+    blocks.swap(0, 1);
+    let inverse = FuncCursor::new(f)
+        .at_inst(i)
+        .ins()
+        .icmp_imm_u(IntCC::Equal, arg, 0);
+    f.dfg.insts[i] = Data::Brif {
+        arg: inverse,
+        blocks,
+        opcode,
+    };
+    true
+}
+
 pub(super) fn run(
+    placement: bool,
     f: &mut Function,
     flow: &Flow,
     remaining: &mut usize,
@@ -207,6 +273,11 @@ pub(super) fn run(
                     break;
                 }
             }
+        }
+        if placement && edits.is_empty() && orient(f, &header, &loops, lp) {
+            stats
+                .oriented
+                .push(f.layout.last_inst(header.block).unwrap());
         }
         stats.merged += edits.len();
         header.apply(f, &edits);
@@ -273,7 +344,7 @@ mod tests {
             };
             let before = f.display().to_string();
             let mut stats = Counts::default();
-            let status = run(&mut f, &flow, &mut fuel, &mut stats);
+            let status = run(true, &mut f, &flow, &mut fuel, &mut stats);
             if case == 0 {
                 assert_eq!(status, "applied");
                 assert_eq!(f.dfg.block_params(header), &[a]);

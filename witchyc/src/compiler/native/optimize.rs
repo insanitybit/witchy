@@ -35,6 +35,7 @@ impl Report {
 
 pub(super) struct Pipeline {
     effects: Option<super::effects::Queries>,
+    placement: bool,
     induction: Option<usize>,
     checked_values: bool,
     broad_reuse: bool,
@@ -126,6 +127,7 @@ impl Pipeline {
             _ => return Err(error("expected WITCHY_NATIVE_REUSE=auto or broad")),
         };
         let mut induction = literals;
+        let mut placement = literals;
         let mut checked_values = literals;
         let mut fields = literals;
         let mut regions = literals && super::alias::enabled();
@@ -169,6 +171,7 @@ impl Pipeline {
                 "scan" => scan = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
+                "placement" => placement = false,
                 "induction" => induction = false,
                 "reductions" => reductions = false,
                 "peel" => peel = false,
@@ -220,6 +223,7 @@ impl Pipeline {
         Ok(Self {
             checked_values,
             broad_reuse,
+            placement,
             induction: induction.then_some(1 << 18),
             unswitch,
             peel,
@@ -272,7 +276,7 @@ impl Pipeline {
         f: &mut cranelift_codegen::ir::Function,
         flow: Option<&super::alias::Flow>,
         index: usize,
-    ) -> super::Result<bool> {
+    ) -> super::Result<(bool, Vec<cranelift_codegen::ir::Inst>)> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut stats = super::induction::Counts::default();
         let eligible = self.induction.is_some() && self.reuse_candidate(f);
@@ -280,13 +284,37 @@ impl Pipeline {
             (Some(_), Some(_)) if !eligible => "cost",
             (None, _) => "disabled",
             (_, None) => "no-flow",
-            (Some(budget), Some(flow)) => super::induction::run(f, flow, budget, &mut stats),
+            (Some(budget), Some(flow)) => super::induction::run(self.placement, f, flow, budget, &mut stats),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(index, "post-inline", "", format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            let decisions = if !stats.oriented.is_empty() { format!("proposed={}", stats.oriented.len()) } else { String::new() };
+            report.row(index, "post-inline", &decisions, format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
         }
-        Ok(stats.merged != 0)
+        Ok((stats.merged != 0, stats.oriented))
+    }
+
+    pub(super) fn place(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        index: usize,
+        pending: Vec<cranelift_codegen::ir::Inst>,
+    ) -> super::Result<()> {
+        if pending.is_empty() && self.report.is_none() {
+            return Ok(());
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let proposed = pending.len();
+        let applied = pending.into_iter().filter(|&i| super::induction::invert(f, i)).count();
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if !self.placement || self.induction.is_none() { "disabled" }
+                else if applied > 0 { "applied" }
+                else if proposed > 0 { "simplified" }
+                else { "unchanged" };
+            report.row(index, "post-simplify", "", format_args!("placement\t{index}\t{status}\t{proposed}\t0\t0\t0\t0\t{}\t{applied}\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn early_fields(

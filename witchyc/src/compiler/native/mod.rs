@@ -567,7 +567,8 @@ fn object(
         optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
         let alias_enabled = alias::enabled();
         let mut flow = (alias_enabled || infer_ranges).then(|| alias::Flow::new(&context.func));
-        if optimizer.induction(&mut context.func, flow.as_ref(), i)? {
+        let (merged, placement) = optimizer.induction(&mut context.func, flow.as_ref(), i)?;
+        if merged {
             // Edges remain, but the header argument equivalences changed.
             flow = Some(alias::Flow::new(&context.func));
         }
@@ -583,6 +584,7 @@ fn object(
             optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")?;
         }
         optimizer.simplify(&mut context.func, flow.as_ref(), i)?;
+        optimizer.place(&mut context.func, i, placement)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {

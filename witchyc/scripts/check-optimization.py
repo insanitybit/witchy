@@ -277,6 +277,39 @@ fn main(console: Console<Write>):
     for name in ("fold_chain", "fold_method", "fold_iterator"):
         assert "load.i8x16" not in body(modified, name)
 
+    placement = Path(tmp) / "invariant.wy"
+    placement.write_text("""import console
+
+fn difference(bytes: &[U8], target: U64) -> U64:
+    let mask = U64.wrapping_mul(target & 255, 72340172838076673)
+    let mut at: U64 = 0
+    let mut diff: U64 = 0
+    while bytes.len() - at >= 8:
+        let word = bytes.read_le64(at)
+        diff = diff | (word ^ mask)
+        at += 8
+    return diff
+
+fn main(console: Console<Write>):
+    let mut a: [U8; 255] = [55; 255]
+    a[29] = 91
+    let mut acc: U64 = 0
+    for i in 0..47:
+        acc = U64.wrapping_add(acc, difference(a.slice(), i))
+    console.print_int(acc)
+""")
+    placement.with_suffix(".expected").write_bytes(b"6297742394772641616\n")
+    placed = body(placement, "main")
+    sunk = body(placement, "main", WITCHY_NATIVE_OPT_DISABLE="placement")
+    # The replicated byte must be available before the inner header.
+    # Keep range elimination intact when inverting its branch.
+    def location(ir, op):
+        return ir[:ir.index(op)].count("\nblock")
+
+    assert location(placed, " = imul") < location(placed, " = load.i64"), placed
+    assert location(sunk, " = imul") == location(sunk, " = load.i64"), sunk
+    assert placed.count("trap") == sunk.count("trap")
+
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console
 
@@ -1517,7 +1550,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold", "placement"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
