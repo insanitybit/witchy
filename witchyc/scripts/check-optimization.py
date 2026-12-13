@@ -7046,6 +7046,12 @@ fn main(console: Console<Write>):
         with trace.open() as stream:
             rows = list(csv.DictReader(stream, delimiter="\t"))
         assert all(row["instance_key"] and row["symbol"] and row["stage"] for row in rows)
+        fields = ("requires", "reads", "writes", "invalidates", "charges", "consumers")
+        assert all(None not in row and all(row[k] for k in fields) for row in rows)
+        contracts = {row["pass"]: tuple(row[k] for k in fields) for row in rows}
+        assert "flow" in contracts["guards"][3].split(",")
+        assert "columns" in contracts["guards"][5].split(",")
+        assert all(tuple(row[k] for k in fields) == contracts[row["pass"]] for row in rows)
         decisions = [(row["instance_key"], row["symbol"], row["decisions"])
                      for row in rows if row["pass"] == "specialize" and row["decisions"]]
         assert any("=applied" in events for _, _, events in decisions), decisions

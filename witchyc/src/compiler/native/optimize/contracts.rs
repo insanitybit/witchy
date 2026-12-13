@@ -1,0 +1,272 @@
+//! Potential changes for each reported pass. A concrete edit may affect
+//! only a subset. Logical inputs remain immutable during native lowering.
+//! Invalidations name facts that must be refreshed or discarded before reuse.
+pub(super) struct Contract {
+    pub name: &'static str,
+    pub requires: &'static str,
+    pub reads: &'static str,
+    pub writes: &'static str,
+    pub invalidates: &'static str,
+    pub charges: &'static str,
+    pub consumers: &'static str,
+}
+
+pub(super) const CALLS: Contract = Contract {
+    name: "calls",
+    requires: "admitted plan",
+    reads: "arguments,uses,layout",
+    writes: "private signatures",
+    invalidates: "physical demand,call costs",
+    charges: "logical nodes",
+    consumers: "storage,lower,inline",
+};
+
+pub(super) const CONDITIONS: Contract = Contract {
+    name: "conditions",
+    requires: "verified functions",
+    reads: "predicates,callees",
+    writes: "predicate summaries",
+    invalidates: "dependent predicate summaries",
+    charges: "summary visits",
+    consumers: "scan,fold,unswitch",
+};
+
+pub(super) const AGGREGATES: Contract = Contract {
+    name: "aggregates",
+    requires: "private layout",
+    reads: "places,loans,lifetimes",
+    writes: "storage plan",
+    invalidates: "physical roots,escape",
+    charges: "place visits",
+    consumers: "lower,regions",
+};
+
+pub(super) const DIVISORS: Contract = Contract {
+    name: "divisors",
+    requires: "proved operation",
+    reads: "operands,proof sites",
+    writes: "division sequence",
+    invalidates: "definitions,ranges",
+    charges: "expression visits",
+    consumers: "scalar,quotient",
+};
+
+pub(super) const SHIFTS: Contract = Contract {
+    name: "shifts",
+    requires: "typed operands",
+    reads: "width,shift count",
+    writes: "shift sequence",
+    invalidates: "definitions,ranges",
+    charges: "expression visits",
+    consumers: "scalar",
+};
+
+pub(super) const PAIRS: Contract = Contract {
+    name: "pairs",
+    requires: "private carriers",
+    reads: "lane dependencies,types",
+    writes: "packed values",
+    invalidates: "definitions,uses",
+    charges: "tree visits",
+    consumers: "scalar,codegen",
+};
+
+pub(super) const UNSWITCH: Contract = Contract {
+    name: "unswitch",
+    requires: "typed loop",
+    reads: "conditions,writes,exits",
+    writes: "versioned control",
+    invalidates: "flow,loop facts,uses",
+    charges: "loop visits,growth",
+    consumers: "lower,induction",
+};
+
+pub(super) const REDUCTIONS: Contract = Contract {
+    name: "reductions",
+    requires: "typed recurrence",
+    reads: "bounds,dependencies,trip",
+    writes: "partial accumulators",
+    invalidates: "induction,ranges,uses",
+    charges: "loop visits,growth",
+    consumers: "induction,scalar",
+};
+
+pub(super) const FOLD: Contract = Contract {
+    name: "fold",
+    requires: "typed loop",
+    reads: "extent,accesses,recurrence",
+    writes: "vector prefix,tail",
+    invalidates: "loop facts,definitions,memory",
+    charges: "loop visits,growth",
+    consumers: "induction,scalar",
+};
+
+pub(super) const SCAN: Contract = Contract {
+    name: "scan",
+    requires: "typed loop",
+    reads: "extent,predicates,accesses",
+    writes: "vector prefix,tail",
+    invalidates: "loop facts,definitions,memory",
+    charges: "loop visits,growth",
+    consumers: "induction,scalar",
+};
+
+pub(super) const UNROLL: Contract = Contract {
+    name: "unroll",
+    requires: "typed loop",
+    reads: "trip,exits,local pressure",
+    writes: "loop copies",
+    invalidates: "loop facts,definitions,memory",
+    charges: "loop visits,growth",
+    consumers: "induction,scalar",
+};
+
+pub(super) const EFFECTS: Contract = Contract {
+    name: "effects",
+    requires: "verified summaries",
+    reads: "arguments,clobbers,roots",
+    writes: "call results",
+    invalidates: "uses,call costs",
+    charges: "call analysis visits",
+    consumers: "regions,inline",
+};
+
+pub(super) const REGIONS: Contract = Contract {
+    name: "regions",
+    requires: "fresh flow",
+    reads: "roots,offsets,writes",
+    writes: "memory operations,write summaries",
+    invalidates: "forwarding,uses,caller clobbers",
+    charges: "region visits",
+    consumers: "scalar,callers",
+};
+
+pub(super) const LITERALS: Contract = Contract {
+    name: "literals",
+    requires: "lowered calls",
+    reads: "symbols,arguments",
+    writes: "inlined definitions",
+    invalidates: "flow,uses,roots",
+    charges: "instructions,calls,expansion",
+    consumers: "captures,edges",
+};
+
+pub(super) const SPECIALIZE: Contract = Contract {
+    name: "specialize",
+    requires: "private callee",
+    reads: "arguments,reachable blocks",
+    writes: "inlined residual",
+    invalidates: "flow,uses,call costs,roots",
+    charges: "callee visits,clones,growth",
+    consumers: "captures,edges",
+};
+
+pub(super) const CAPTURES: Contract = Contract {
+    name: "captures",
+    requires: "inlined body",
+    reads: "slots,accesses,escapes",
+    writes: "SSA fields,arguments",
+    invalidates: "flow,definitions,memory",
+    charges: "instructions,edge arguments",
+    consumers: "edges,regions",
+};
+
+pub(super) const EDGES: Contract = Contract {
+    name: "edges",
+    requires: "lowered control",
+    reads: "tags,dispatch targets",
+    writes: "successors,arguments",
+    invalidates: "flow,joins,loops",
+    charges: "instruction visits",
+    consumers: "induction,columns",
+};
+
+pub(super) const INDUCTION: Contract = Contract {
+    name: "induction",
+    requires: "current flow",
+    reads: "latches,updates,exits",
+    writes: "arguments,definitions,proposals",
+    invalidates: "equivalences,uses,loop facts",
+    charges: "loop visits",
+    consumers: "columns,scalar,placement",
+};
+
+pub(super) const COLUMNS: Contract = Contract {
+    name: "columns",
+    requires: "current predecessors",
+    reads: "incoming arguments,types",
+    writes: "arguments,aliases",
+    invalidates: "equivalences,uses",
+    charges: "instructions,column comparisons",
+    consumers: "scalar,guards",
+};
+
+pub(super) const SCALAR: Contract = Contract {
+    name: "scalar",
+    requires: "current flow",
+    reads: "definitions,joins,ranges,loads",
+    writes: "definitions,arguments,successors",
+    invalidates: "uses,flow,ranges,forwarding",
+    charges: "instruction visits",
+    consumers: "columns,guards,revisit",
+};
+
+pub(super) const REVISIT: Contract = Contract {
+    name: "revisit",
+    requires: "changed facts",
+    reads: "definitions,joins,ranges,loads",
+    writes: "definitions,arguments,successors",
+    invalidates: "uses,flow,ranges,forwarding",
+    charges: "instruction visits,waves",
+    consumers: "columns,guards,revisit",
+};
+
+pub(super) const GUARDS: Contract = Contract {
+    name: "guards",
+    requires: "current flow",
+    reads: "dominance,predicates,barriers",
+    writes: "successors",
+    invalidates: "flow,joins,loops,reachable writes",
+    charges: "instruction visits",
+    consumers: "regions,induction,columns,revisit",
+};
+
+pub(super) const SELECTS: Contract = Contract {
+    name: "selects",
+    requires: "finished flow queries",
+    reads: "diamonds,arguments",
+    writes: "selects,successors",
+    invalidates: "flow,definitions",
+    charges: "instruction visits",
+    consumers: "placement,linear",
+};
+
+pub(super) const PLACEMENT: Contract = Contract {
+    name: "placement",
+    requires: "surviving proposal",
+    reads: "branch operands,targets",
+    writes: "branch orientation",
+    invalidates: "edge ordering",
+    charges: "induction proposals",
+    consumers: "linear,codegen",
+};
+
+pub(super) const LINEAR: Contract = Contract {
+    name: "linear",
+    requires: "simplified control",
+    reads: "predecessors,arguments",
+    writes: "merged blocks",
+    invalidates: "flow,definitions",
+    charges: "instruction visits",
+    consumers: "quotient,codegen",
+};
+
+pub(super) const QUOTIENT: Contract = Contract {
+    name: "quotient",
+    requires: "final definitions",
+    reads: "division,remainder operands",
+    writes: "arithmetic values",
+    invalidates: "uses,ranges",
+    charges: "instruction visits",
+    consumers: "codegen",
+};

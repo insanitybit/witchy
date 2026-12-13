@@ -1,4 +1,6 @@
 //! Per-module work budgets and effects of finalized private functions.
+mod contracts;
+
 use super::{Diagnostic, error, inline::Candidates};
 use cranelift_codegen::Context;
 use cranelift_module::FuncId;
@@ -65,9 +67,10 @@ impl Report {
         Self { file, names }
     }
 
-    fn row(&mut self, index: usize, stage: &str, decisions: &str, row: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+    fn row(&mut self, pass: contracts::Contract, index: usize, stage: &str, decisions: &str, row: std::fmt::Arguments<'_>) -> std::io::Result<()> {
         let (key, symbol) = &self.names[index];
-        writeln!(self.file, "{row}\t{stage}\t{key}\t{symbol}\t{decisions}")
+        let contracts::Contract { name, requires, reads, writes, invalidates, charges, consumers } = pass;
+        writeln!(self.file, "{name}\t{row}\t{stage}\t{key}\t{symbol}\t{decisions}\t{requires}\t{reads}\t{writes}\t{invalidates}\t{charges}\t{consumers}")
     }
 }
 
@@ -386,7 +389,7 @@ impl Pipeline {
             .map(|path| File::create_new(path).map_err(error))
             .transpose()?;
         if let Some(file) = &mut report {
-            writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved\tfolded\tfull\tpartial\tdeclined\tstage\tinstance_key\tsymbol\tdecisions").map_err(error)?;
+            writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved\tfolded\tfull\tpartial\tdeclined\tstage\tinstance_key\tsymbol\tdecisions\trequires\treads\twrites\tinvalidates\tcharges\tconsumers").map_err(error)?;
         }
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
@@ -500,7 +503,7 @@ impl Pipeline {
                 if !decisions.is_empty() { decisions.push(','); }
                 decisions.push_str(&format!("joins={}", stats.joins));
             }
-            report.row(index, if revisit { "revisit" } else { "post-inline" }, &decisions, format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::INDUCTION, index, if revisit { "revisit" } else { "post-inline" }, &decisions, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
         }
         if revisit {
@@ -527,8 +530,8 @@ impl Pipeline {
                         _ => "applied",
                     };
                     let details = format!("summary={kind},remaining={remaining}");
-                    report.row(index, "summary", &details, format_args!(
-                        "conditions\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{elapsed}\t0\t0\t0\t0\t0\t0"
+                    report.row(contracts::CONDITIONS, index, "summary", &details, format_args!(
+                        "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{elapsed}\t0\t0\t0\t0\t0\t0"
                     )).map_err(error)?;
                 }
                 Ok(())
@@ -558,8 +561,8 @@ impl Pipeline {
                 else if !(3..=2048).contains(&f.dfg.num_insts()) { "size" }
                 else if visits == 0 { "budget" }
                 else { "no-match" };
-            report.row(index, stage, trace.as_deref().unwrap_or_default(),
-                format_args!("columns\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{removed}\t0\t0\t0\t0",
+            report.row(contracts::COLUMNS, index, stage, trace.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{removed}\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(removed)
@@ -582,7 +585,7 @@ impl Pipeline {
                 else if applied > 0 { "applied" }
                 else if proposed > 0 { "simplified" }
                 else { "unchanged" };
-            report.row(index, "post-simplify", "", format_args!("placement\t{index}\t{status}\t{proposed}\t0\t0\t0\t0\t{}\t{applied}\t0\t0\t0\t0\t0",
+            report.row(contracts::PLACEMENT, index, "post-simplify", "", format_args!("{index}\t{status}\t{proposed}\t0\t0\t0\t0\t{}\t{applied}\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -598,7 +601,7 @@ impl Pipeline {
                 else if f.dfg.num_blocks() < 3 { "tiny" }
                 else if result.is_none() { "budget" }
                 else { "unchanged" };
-            report.row(index, "post-simplify", "", format_args!("linear\t{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
+            report.row(contracts::LINEAR, index, "post-simplify", "", format_args!("{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -619,7 +622,7 @@ impl Pipeline {
                 else if !(3..=2048).contains(&f.dfg.num_insts()) { "size" }
                 else if visits == 0 { "budget" }
                 else { "no-match" };
-            report.row(index, "post-simplify", "", format_args!("quotient\t{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+            report.row(contracts::QUOTIENT, index, "post-simplify", "", format_args!("{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -659,7 +662,7 @@ impl Pipeline {
                 if !detail.is_empty() { detail.push(','); }
                 detail.push_str(&format!("pressure={}", stats.pressure));
             }
-            report.row(index, stage, &detail, format_args!("regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::REGIONS, index, stage, &detail, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.reused, start.elapsed().as_nanos(), stats.stores, stats.barriers)).map_err(error)?;
         }
         Ok(stats.parameters != 0)
@@ -698,7 +701,7 @@ impl Pipeline {
                 else if changed + projected > 0 { "applied" }
                 else if nodes == 0 && !instance.function.locals.is_empty() { "budget" }
                 else { "unchanged" };
-            report.row(index, "signature", "", format_args!("calls\t{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0"))
+            report.row(contracts::CALLS, index, "signature", "", format_args!("{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0"))
                 .map_err(error)?;
         }
         Ok(decisions)
@@ -720,7 +723,7 @@ impl Pipeline {
                 else if plan.refused > 0 { "ineligible" }
                 else { "no-candidate" };
             let detail = if plan.nested == 0 { String::new() } else { format!("nested={}", plan.nested) };
-            report.row(index, "storage", &detail, format_args!("aggregates\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
+            report.row(contracts::AGGREGATES, index, "storage", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
                 plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused)).map_err(error)?;
         }
         Ok(plan)
@@ -737,7 +740,7 @@ impl Pipeline {
                 else if counts.exhausted { "budget" }
                 else if counts.visits > 0 { "no-identity" }
                 else { "no-proved-divisor" };
-            report.row(index, "lower", "", format_args!("divisors\t{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::DIVISORS, index, "lower", "", format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
                 counts.visits, counts.reduced, usize::from(counts.exhausted))).map_err(error)?;
         }
         Ok(())
@@ -752,7 +755,7 @@ impl Pipeline {
                 else if state.declined > 0 { "incompatible" }
                 else { "no-pairs" };
             let detail = if state.copied == 0 { String::new() } else { format!("snapshot-bytes={}", state.copied) };
-            report.row(index, "lower", &detail, format_args!("pairs\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::PAIRS, index, "lower", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 state.visits, state.elapsed, state.packed, state.declined)).map_err(error)?;
         }
         Ok(())
@@ -797,7 +800,7 @@ impl Pipeline {
                 else if state.shifts_removed != 0 { "applied" }
                 else if state.shift_visits != 0 { "missing-proof" }
                 else { "no-shift" };
-            report.row(index, "lower", &state.shift_sites, format_args!("shifts\t{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::SHIFTS, index, "lower", &state.shift_sites, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
                 state.shift_visits, state.shifts_removed, state.shift_visits - state.shifts_removed)).map_err(error)?;
             let status = if !self.unswitch && !self.peel { "disabled" }
                 else if state.unswitched + state.peeled != 0 { "applied" }
@@ -809,7 +812,7 @@ impl Pipeline {
             } else {
                 String::new()
             };
-            report.row(index, "lower", &detail, format_args!("unswitch\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t{}",
+            report.row(contracts::UNSWITCH, index, "lower", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t{}",
                 state.considered, state.unswitch_growth, state.unswitch_ns, state.unswitched, state.peeled, state.refused)).map_err(error)?;
             let status = if !self.reductions || self.unroll == Some(1) { "disabled" }
                 else if self.unroll.is_some() { "forced-unroll" }
@@ -819,7 +822,7 @@ impl Pipeline {
                 else if state.exhausted { "budget" }
                 else if state.split_visits > 0 { "no-recurrence" }
                 else { "no-candidate" };
-            report.row(index, "lower", &state.split_sites, format_args!("reductions\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::REDUCTIONS, index, "lower", &state.split_sites, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
                 state.split_visits, state.split_growth, state.split_ns, state.split, state.split_refused + state.split_budget)).map_err(error)?;
             let status = if !self.fold || !self.scan { "disabled" }
                 else if state.folds > 0 { "applied" }
@@ -827,7 +830,7 @@ impl Pipeline {
                 else if state.fold_short > 0 { "short" }
                 else if state.fold_visits == 0 { "no-candidate" }
                 else { "no-recurrence" };
-            report.row(index, "lower", &state.fold_sites, format_args!("fold\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::FOLD, index, "lower", &state.fold_sites, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
                 state.fold_visits, state.fold_growth, state.fold_ns, state.folds, state.fold_budget)).map_err(error)?;
             let mut detail = if state.mapped + state.map_limits > 0 {
                 format!("range={},stream={},maps={},distance-guards={},map-budget={}",
@@ -854,7 +857,7 @@ impl Pipeline {
                 else if state.scan_budget + state.map_limits != 0 { "budget" }
                 else if state.scan_short != 0 { "short" }
                 else { "no-scan" };
-            report.row(index, "lower", &detail, format_args!("scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
+            report.row(contracts::SCAN, index, "lower", &detail, format_args!("{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
                 state.scan_visits, scan_growth, state.scan_ns.saturating_sub(state.fold_ns), state.scans)).map_err(error)?;
             let status = if self.unroll == Some(1) {
                 "disabled"
@@ -867,7 +870,7 @@ impl Pipeline {
             } else {
                 "no-counted-loop"
             };
-            report.row(index, "lower", &state.decisions, format_args!("unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
+            report.row(contracts::UNROLL, index, "lower", &state.decisions, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
                 state.visits - state.scan_visits - state.considered, state.growth - state.fold_growth - scan_growth - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
             ))
             .map_err(error)?;
@@ -930,7 +933,7 @@ impl Pipeline {
                 if !details.is_empty() { details.push(','); }
                 details.push_str(&format!("dead-blocks={}", values.skipped));
             }
-            report.row(index, "simplify", &details, format_args!("scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+            report.row(contracts::SCALAR, index, "simplify", &details, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                 values.visits,
                 values.reused,
                 start.elapsed().as_nanos(),
@@ -970,7 +973,7 @@ impl Pipeline {
             Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget, self.across_joins),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(index, "simplify", "", format_args!("guards\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
+            report.row(contracts::GUARDS, index, "simplify", "", format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
                 counts.visits,
                 start.elapsed().as_nanos(),
                 counts.branches,
@@ -995,7 +998,7 @@ impl Pipeline {
                 if f.dfg.num_insts() > self.revisit_budget {
                     if let Some(report) = &mut self.report {
                         let details = format!("wave={wave},remaining={}", self.revisit_budget);
-                        report.row(index, "revisit", &details, format_args!("revisit\t{index}\tbudget\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0"))
+                        report.row(contracts::REVISIT, index, "revisit", &details, format_args!("{index}\tbudget\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0"))
                             .map_err(error)?;
                     }
                     break;
@@ -1014,8 +1017,8 @@ impl Pipeline {
                         && let (Some(report), Some(start)) = (&mut self.report, start)
                     {
                         let details = format!("wave={wave},writes={outcome}");
-                        report.row(index, "revisit", &details, format_args!(
-                            "regions\t{index}\t{outcome}\t{cost}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                        report.row(contracts::REGIONS, index, "revisit", &details, format_args!(
+                            "{index}\t{outcome}\t{cost}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                             start.elapsed().as_nanos())).map_err(error)?;
                     }
                 }
@@ -1058,7 +1061,7 @@ impl Pipeline {
                     candidates = guards.branches - guards.removed;
                     if let (Some(report), Some(begin)) = (&mut self.report, guard_start) {
                         let details = format!("wave={wave}");
-                        report.row(index, "revisit", &details, format_args!("guards\t{index}\t{outcome}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
+                        report.row(contracts::GUARDS, index, "revisit", &details, format_args!("{index}\t{outcome}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
                             guards.visits, begin.elapsed().as_nanos(), guards.branches, guards.removed)).map_err(error)?;
                     }
                 }
@@ -1078,7 +1081,7 @@ impl Pipeline {
                         else { "changed" };
                     let details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={},dead-arguments={},converged-inputs={}",
                         next.comparisons, next.queries, next.proven, next.skipped, next.pruned, next.converged);
-                    report.row(index, "revisit", &details, format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+                    report.row(contracts::REVISIT, index, "revisit", &details, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                         next.visits, next.reused, ns, next.branches, next.dead, next.folded))
                         .map_err(error)?;
                 }
@@ -1097,8 +1100,8 @@ impl Pipeline {
                 else if !(4..=2048).contains(&f.dfg.num_insts()) { "size" }
                 else if visits == 0 { "budget" }
                 else { "no-match" };
-            report.row(index, "post-simplify", decisions.as_deref().unwrap_or_default(),
-                format_args!("selects\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
+            report.row(contracts::SELECTS, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -1115,7 +1118,7 @@ impl Pipeline {
             None => "disabled",
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(index, "pre-inline", &counts.details, format_args!("effects\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::EFFECTS, index, "pre-inline", &counts.details, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 counts.visits, counts.considered, start.elapsed().as_nanos(), counts.reused,
                 counts.considered - counts.reused)).map_err(error)?;
         }
@@ -1172,7 +1175,7 @@ impl Pipeline {
             } else {
                 skipped.unwrap_or("no-symbol-leaf")
             };
-            report.row(index, "inline", "", format_args!("literals\t{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t0",
+            report.row(contracts::LITERALS, index, "inline", "", format_args!("{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t0",
                 stats.visits,
                 stats.loads,
                 stats.prepared,
@@ -1189,7 +1192,7 @@ impl Pipeline {
             let status = if work.clones > 0 { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 || work.exhausted > 0 { "budget" }
                 else if work.oversized_arguments > 0 { "argument-limit" }
                 else if work.attempts > 0 { "unknown-or-large" } else { "no-large-call" };
-            report.row(index, "inline", &work.decisions, format_args!("specialize\t{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
+            report.row(contracts::SPECIALIZE, index, "inline", &work.decisions, format_args!("{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
                 work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts - work.clones + work.exhausted + work.oversized_arguments)).map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
@@ -1221,7 +1224,7 @@ impl Pipeline {
             (if removed > 0 { "applied" } else { "no-private-word" }, cost, removed)
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(index, "post-inline", "", format_args!("captures\t{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+            report.row(contracts::CAPTURES, index, "post-inline", "", format_args!("{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
@@ -1229,7 +1232,7 @@ impl Pipeline {
         let (visits, changed) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, self.relays, decisions.as_mut());
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if changed > 0 { "applied" } else if !self.edges { "disabled" } else if cost < 5 { "tiny" } else if visits == 0 { "budget" } else { "no-dispatch" };
-            report.row(index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("edges\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
+            report.row(contracts::EDGES, index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
