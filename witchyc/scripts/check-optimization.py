@@ -5126,6 +5126,47 @@ fn main(console: Console<Write>):
 
 
 def check_field_repeats():
+    # A range proof removes the only return of the other field.
+    # Preserve the getter call and reuse its result in the caller.
+    live = Path(tmp) / "live-getter.wy"
+    getter = """import console
+
+type Account:
+    points: U64
+    reserve: U64
+
+fn pick(account: &Account, amount: U8) -> U64:
+    let n = U8.to_u64(amount)
+    if (n & 15) > 15:
+        return account.reserve
+    return account.points
+
+fn audit(account: &Account, amount: U8) -> U64:
+    let before = pick(account, amount)
+    return before + account.points
+
+fn main(console: Console<Write>):
+    let row = Account(4, 20)
+    console.print_int(audit(&row, 7))
+    console.print_int(audit(&row, 255))
+"""
+    live.write_text(getter)
+    live.with_suffix(".expected").write_bytes(b"8\n8\n")
+    code, sites = reported_body(live, "pick", "regions", "revisit", **isolated)
+    assert "returned-field=applied" in sites and "brif" not in code, (sites, code)
+    audit = body(live, "audit", **isolated)
+    assert "call fn" in audit and "load.i64" not in audit, audit
+    for disabled in ("revisit", "fields"):
+        assert "load.i64" in body(live, "audit", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+    joined = getter.replace("    if (n", "    let mut result = account.points\n    if (n")
+    joined = joined.replace("return account.reserve", "result = account.reserve").replace("return account.points", "return result")
+    live.write_text(joined)
+    assert "load.i64" not in body(live, "audit", **isolated)
+    assert "load.i64" in body(live, "audit", WITCHY_NATIVE_OPT_DISABLE="revisit", **isolated)
+    live.write_text(getter.replace("> 15", "> 14"))
+    live.with_suffix(".expected").write_bytes(b"8\n24\n")
+    assert "load.i64" in body(live, "audit", **isolated)
+
     source = Path(tmp) / "fields.wy"
     source.write_text("""import console
 

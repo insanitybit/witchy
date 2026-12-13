@@ -547,7 +547,7 @@ impl Regions {
     ) -> Option<Field> {
         let d = &f.dfg;
         let mut result = None;
-        for block in f.layout.blocks() {
+        for &block in flow.domtree.cfg_postorder() {
             *fuel = fuel.checked_sub(1)?;
             let ret = f.layout.last_inst(block)?;
             if d.insts[ret].opcode() != Op::Return {
@@ -581,6 +581,7 @@ impl Regions {
                         let mut found = false;
                         for edge in flow.cfg.pred_iter(owner) {
                             *fuel = fuel.checked_sub(1)?;
+                            if !flow.domtree.is_reachable(edge.block) { continue; }
                             let data = &d.insts[edge.inst];
                             if !matches!(data.opcode(), Op::Jump | Op::Brif) {
                                 return None;
@@ -687,6 +688,35 @@ impl Regions {
             }
             _ => Some(Writes::default()),
         }
+    }
+
+    // A dead return or incoming arm can expose a common field. Only
+    // revisit previously surveyed readers with no possible writes.
+    // Keep their conservative read sets for intervening store checks.
+    pub(super) fn refresh_result(
+        &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
+    ) -> Option<(usize, &'static str)> {
+        if !self.fields || !self.reads.contains_key(&id) || self.returned.contains_key(&id) {
+            return None;
+        }
+        let writes = self.writes.get(&id)?;
+        if writes.whole != 0 || !writes.spans.is_empty() {
+            return None;
+        }
+        let limit = self.transfers.min(64);
+        let mut fuel = limit;
+        let result = self.common_result(f, flow, roots, &mut fuel);
+        let cost = limit - fuel;
+        self.transfers -= cost;
+        let outcome = if let Some(field) = result {
+            self.returned.insert(id, field);
+            "applied"
+        } else if fuel == 0 {
+            "budget"
+        } else {
+            "no-common-result"
+        };
+        Some((cost, outcome))
     }
 
     // After edge removal, later callers need only account for reachable
