@@ -4776,9 +4776,29 @@ fn wrapped(x: U64) -> U64:
 fn ambient(x: U64) -> U64:
     return wrapped(x) + wrapped(x)
 
+fn score(data: &[U8]) -> U64:
+    return U8.to_u64(data[0])
+
+fn through(data: &[U8]) -> U64:
+    return score(data) + wrapped(7) + score(data)
+
+fn branch(data: &[U8], flag: Bool) -> U64:
+    let mut v = score(data)
+    if flag:
+        v += wrapped(7)
+    return v + score(data)
+
+fn consume(data: &[U8], input: &Console<Read>) -> U64:
+    return score(data) + take(input) + score(data)
+
 fn main(out: Console<Write>, input: Console<Read>):
     out.print_int(pair(&input))
     out.print_int(ambient(7))
+    let data: [U8; 2] = [5; 2]
+    out.print_int(through(data.slice()))
+    out.print_int(branch(data.slice(), true))
+    out.print_int(branch(data.slice(), false))
+    out.print_int(consume(data.slice(), &input))
 """)
     data = Path(tmp).resolve() / "bytes"
     report = Path(tmp) / "authority-reads.tsv"
@@ -4789,13 +4809,23 @@ fn main(out: Console<Write>, input: Console<Read>):
                  for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "effects"}
     assert "may=1,held=false,delegated=false,exercised=false,captured=false,reachable=true,ambient=true" in facts["ambient"], facts
     assert "may=10b83,held=true,delegated=false,exercised=true,captured=false,reachable=true,ambient=false" in facts["pair"], facts
-    for name in ("pair", "ambient"):
+    assert "between=1,transparent=true" in facts["through"], facts
+    assert "between=1,transparent=false" in facts["consume"], facts
+    for name in ("pair", "ambient", "through", "branch", "consume"):
         section = result.stderr.decode().split(f"; {name} after Cranelift's mid-end")[1].split("}", 1)[0]
-        assert section.count(" = call ") == 2, section
-    for payload, expected in ((b"AB", 65066), (b"A", 65256), (b"", 256256)):
+        assert section.count(" = call ") == (3 if name == "consume" else 2), section
+    for payload, expected, last in ((b"ABC", 65066, 77), (b"AB", 65066, 266), (b"A", 65256, 266), (b"", 256256, 266)):
         data.write_bytes(payload)
-        assert run(exe, "--output", f"--input={data}").stdout == f"{expected}\n0\n".encode()
+        assert run(exe, "--output", f"--input={data}").stdout == f"{expected}\n0\n10\n10\n10\n{last}\n".encode()
     assert not run(exe, "--output", reject=b"Console<Read> requires --input").stdout
+
+    baseline = run(compiler, "build", probe, "-o", exe, "--target=native", "--profile=release",
+                   WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE="interleaved", **isolated)
+    for name in ("through", "branch"):
+        section = baseline.stderr.decode().split(f"; {name} after Cranelift's mid-end")[1].split("}", 1)[0]
+        assert section.count(" = call ") == 3, section
+    data.write_bytes(b"ABC")
+    assert run(exe, "--output", f"--input={data}").stdout == b"65066\n0\n10\n10\n10\n77\n"
 
     source = Path(tmp) / "logger.wy"
     source.write_text("""import console

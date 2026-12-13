@@ -79,8 +79,14 @@ impl Summary {
         self.exercised |= other.exercised;
     }
 
+    // A completed task-context read cannot change an earlier result.
+    // Keep the query itself, including any dependent trap or control flow.
+    fn preserves_results(self) -> bool {
+        !self.exercised && self.may & !(TRAP | READ) == 0
+    }
+
     fn repeatable(self) -> bool {
-        !self.ambient && !self.exercised && self.may & !(TRAP | READ) == 0
+        !self.ambient && self.preserves_results()
     }
 }
 
@@ -633,7 +639,7 @@ impl Queries {
         }
         let mut transparent = |history: &History| {
             history.iter().take_while(|entry| {
-                entry.is_some_and(|(id, _)| self.query(plan, id).repeatable())
+                entry.is_some_and(|(id, _)| self.query(plan, id).preserves_results())
             }).count()
         };
         let a = transparent(&left);
@@ -745,7 +751,7 @@ impl Queries {
                             } else {
                                 invalidated = true;
                                 if recent.get(pos + 1).is_some_and(Option::is_some)
-                                    && !self.query(plan, id).repeatable()
+                                    && !self.query(plan, id).preserves_results()
                                 {
                                     break;
                                 }
@@ -844,11 +850,11 @@ impl Queries {
                         summary.captured, summary.reachable, summary.ambient
                     );
                 }
-                // A completed read or checked arithmetic call leaves all
-                // prior operands valid. Retain every intervening evaluation.
+                // Only the candidate disappears. Intervening calls need
+                // to preserve its operands, even if their own results vary.
                 let transparent = summary.repeatable()
                     && recent[..pos].iter().all(|entry| {
-                        entry.is_some_and(|(id, _)| self.query(plan, id).repeatable())
+                        entry.is_some_and(|(id, _)| self.query(plan, id).preserves_results())
                     });
                 if report {
                     use std::fmt::Write;
