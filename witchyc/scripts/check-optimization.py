@@ -7139,6 +7139,20 @@ fn main(console: Console<Write>):
         named.write_text(fixed.replace("let other = x", "let other = x + 1"))
         named.with_suffix(".expected").write_bytes(b"31\n6\n31\n5\n")
         assert "load.i8x16" not in body(named, "count")
+        # first uses one visit. With one left, above may finish, decline
+        # on shape, or need a further visit to a private dependency.
+        nested_helper = fixed.replace("fn above", "fn inner").replace(
+            "fn first", "fn above(a: U8, b: U8) -> Bool:\n    return inner(a, b)\n\nfn first")
+        for outcome, text in (("unsupported", named.read_text()), ("applied", fixed), ("budget", nested_helper)):
+            named.write_text(text)
+            if outcome != "unsupported":
+                named.with_suffix(".expected").write_bytes(b"31\n5\n31\n4\n")
+            limit_report = Path(tmp) / f"summary-{outcome}.tsv"
+            body(named, "first", WITCHY_NATIVE_OPT_BUDGET="2", WITCHY_NATIVE_OPT_REPORT=str(limit_report))
+            with limit_report.open() as stream:
+                rows = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "conditions"
+                        and r["stage"] == "summary" and r["instance_key"].startswith("above@")]
+            assert len(rows) == 1 and rows[0]["visits"] == "1" and rows[0]["status"] == outcome, rows
         # Inlining both widenings exposes a reversed byte comparison.
         # Feed the relation back into typed scans without copying CLIF.
         late = Path(tmp) / "late-condition.wy"

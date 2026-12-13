@@ -199,8 +199,26 @@ struct Summaries<'a> {
     compose: bool,
 }
 
-fn summarize(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<Fact> {
-    *fuel = fuel.checked_sub(1)?;
+// Consuming the final unit is legal. Report exhaustion only when a
+// further summary or operand visit was actually refused.
+struct SummaryFuel {
+    left: usize,
+    refused: bool,
+}
+
+impl SummaryFuel {
+    fn charge(&mut self) -> Option<()> {
+        if self.left == 0 {
+            self.refused = true;
+            return None;
+        }
+        self.left -= 1;
+        Some(())
+    }
+}
+
+fn summarize(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut SummaryFuel) -> Option<Fact> {
+    fuel.charge()?;
     if path.len() >= 8 || path.contains(&i) {
         return None;
     }
@@ -383,9 +401,9 @@ fn paths(
 // Seed the same ordering analysis with the item and a single immutable
 // byte copied from the environment. No fact represents the environment
 // itself, so a second field or another use of the receiver fails closed.
-fn captured(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<(IntCC, u32)> {
+fn captured(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut SummaryFuel) -> Option<(IntCC, u32)> {
     use crate::compiler::{logical_body::Pointee, logical_place::Projection};
-    *fuel = fuel.checked_sub(1)?;
+    fuel.charge()?;
     let f = &ctx.plan.instances[i].function;
     if !matches!(f.params.as_slice(), [Ty::Borrow {
         mutable: false, pointee: Pointee::Aggregate(_),
@@ -417,8 +435,8 @@ fn captured(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut usi
 
 // A private constant erases a formal from CLIF. Recover the original
 // relation only from typed operands, never by matching an equal literal.
-fn widened_operand(plan: &Plan, e: &Expr, fuel: &mut usize, depth: usize) -> Option<u32> {
-    *fuel = fuel.checked_sub(1)?;
+fn widened_operand(plan: &Plan, e: &Expr, fuel: &mut SummaryFuel, depth: usize) -> Option<u32> {
+    fuel.charge()?;
     if depth == 0 || e.ty != Ty::U64 {
         return None;
     }
@@ -442,7 +460,7 @@ fn widened_operand(plan: &Plan, e: &Expr, fuel: &mut usize, depth: usize) -> Opt
     }
 }
 
-fn specialized_relation(plan: &Plan, i: usize, fuel: &mut usize) -> Option<IntCC> {
+fn specialized_relation(plan: &Plan, i: usize, fuel: &mut SummaryFuel) -> Option<IntCC> {
     use cranelift_codegen::ir::condcodes::CondCode;
     let f = &plan.instances[i].function;
     if !eligible(f) || f.suspends || !f.addressed.is_empty() {
@@ -495,7 +513,7 @@ pub(in crate::compiler::native) fn extend(
         let start = measure.then(std::time::Instant::now);
         path.clear();
         let limit = remaining.min(16);
-        let mut fuel = limit;
+        let mut fuel = SummaryFuel { left: limit, refused: false };
         let ctx = Summaries { plan, functions, compose };
         if plain {
             match summarize(&ctx, i, &mut path, &mut fuel) {
@@ -508,7 +526,7 @@ pub(in crate::compiler::native) fn extend(
             functions[i].captured_predicate = captured(&ctx, i, &mut path, &mut fuel);
         }
         let func = &functions[i];
-        let visits = limit - fuel;
+        let visits = limit - fuel.left;
         remaining -= visits;
         if let Some(start) = start {
             let kind = if plain {
@@ -518,6 +536,7 @@ pub(in crate::compiler::native) fn extend(
                 else { "unsupported" }
             } else if func.captured_predicate.is_some() { "capture" }
             else { "unsupported" };
+            let kind = if kind == "unsupported" && fuel.refused { "budget" } else { kind };
             record(i, kind, visits, remaining, start.elapsed().as_nanos())?;
         }
     }
