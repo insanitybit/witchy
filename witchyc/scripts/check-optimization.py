@@ -759,6 +759,24 @@ fn main(console: Console<Write>):
     assert "call fn" in body(choice, "sum", WITCHY_NATIVE_OPT_DISABLE="relations")
     assert "call fn" in body(choice, "oscillate")
 
+    # Site identities and decisions must survive a second build. Time
+    # varies, but the same specialization sees the same call instructions.
+    observations = []
+    for run_index in range(2):
+        trace = Path(tmp) / f"choice-{run_index}.tsv"
+        body(choice, "sum", WITCHY_NATIVE_OPT_REPORT=str(trace))
+        with trace.open() as stream:
+            rows = list(csv.DictReader(stream, delimiter="\t"))
+        assert all(row["instance_key"] and row["symbol"] and row["stage"] for row in rows)
+        decisions = [(row["instance_key"], row["symbol"], row["decisions"])
+                     for row in rows if row["pass"] == "specialize" and row["decisions"]]
+        assert any("=applied" in events for _, _, events in decisions), decisions
+        assert any("=unknown-" in events for _, _, events in decisions), decisions
+        observations.append((decisions, exe.read_bytes()))
+    assert observations[0] == observations[1]
+    body(choice, "sum")
+    assert exe.read_bytes() == observations[0][1]
+
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
 
@@ -865,6 +883,7 @@ fn main(console: Console<Write>):
     with disabled.open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert {row["status"] for row in rows} == {"disabled"}
+    assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
               "specialize", "captures", "edges", "scalar", "guards", "regions"}
     for instance in {row["instance"] for row in rows}:

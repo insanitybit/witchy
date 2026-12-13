@@ -4,6 +4,35 @@ use cranelift_codegen::Context;
 use cranelift_module::FuncId;
 use std::{fs::File, io::Write, time::Instant};
 
+// Allocate names and format site decisions only for a requested report.
+// Keep the numeric instance column for direct joins with existing tools.
+struct Report {
+    file: File,
+    names: Vec<(String, String)>,
+}
+
+impl Report {
+    fn new(file: File, plan: &crate::compiler::instances::Plan) -> Self {
+        let names = plan.instances.iter().enumerate().map(|(i, instance)| {
+            let name = &instance.function.name;
+            let symbol = if i == plan.main as usize {
+                "witchy_entry_status".to_owned()
+            } else {
+                super::private_symbol(i, name)
+            };
+            let key = format!("{}@{}:{}:{:?}", name.escape_default(), instance.function.span.0,
+                instance.definition.0, instance.arguments);
+            (key, symbol)
+        }).collect();
+        Self { file, names }
+    }
+
+    fn row(&mut self, index: usize, stage: &str, decisions: &str, row: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+        let (key, symbol) = &self.names[index];
+        writeln!(self.file, "{row}\t{stage}\t{key}\t{symbol}\t{decisions}")
+    }
+}
+
 pub(super) struct Pipeline {
     regions: super::regions::Regions,
     regions_enabled: bool,
@@ -34,7 +63,7 @@ pub(super) struct Pipeline {
     revisit_budget: usize,
     guard_budget: usize,
     remaining: usize,
-    report: Option<File>,
+    report: Option<Box<Report>>,
 }
 
 #[derive(Default)]
@@ -49,7 +78,7 @@ pub(super) struct Stats {
 }
 
 impl Pipeline {
-    pub(super) fn new() -> Result<Self, Diagnostic> {
+    pub(super) fn new(plan: &crate::compiler::instances::Plan) -> Result<Self, Diagnostic> {
         let setting = |key| match std::env::var(key) {
             Ok(s) => Ok(s),
             Err(std::env::VarError::NotPresent) => Ok(String::new()),
@@ -119,8 +148,9 @@ impl Pipeline {
             .map(|path| File::create_new(path).map_err(error))
             .transpose()?;
         if let Some(file) = &mut report {
-            writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved\tfolded\tfull\tpartial\tdeclined").map_err(error)?;
+            writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved\tfolded\tfull\tpartial\tdeclined\tstage\tinstance_key\tsymbol\tdecisions").map_err(error)?;
         }
+        let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
             regions: super::regions::Regions::new(regions),
             regions_enabled: regions,
@@ -165,8 +195,8 @@ impl Pipeline {
             "disabled"
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            writeln!(report, "regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t{}",
-                stats.visits, stats.reused, start.elapsed().as_nanos(), stats.barriers).map_err(error)?;
+            report.row(index, "memory", "", format_args!("regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t{}",
+                stats.visits, stats.reused, start.elapsed().as_nanos(), stats.barriers)).map_err(error)?;
         }
         Ok(())
     }
@@ -204,7 +234,7 @@ impl Pipeline {
                 else if changed + projected > 0 { "applied" }
                 else if nodes == 0 && !instance.function.locals.is_empty() { "budget" }
                 else { "unchanged" };
-            writeln!(report, "calls\t{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0")
+            report.row(index, "signature", "", format_args!("calls\t{index}\t{status}\t{nodes}\t{changed}\t0\t0\t0\t{ns}\t0\t0\t{projected}\t0\t0\t0"))
                 .map_err(error)?;
         }
         Ok(decisions)
@@ -225,8 +255,8 @@ impl Pipeline {
                 else if function.locals.len() > 1024 || function.checked_nodes.saturating_add(function.locals.len()) > before.min(8192) { "budget" }
                 else if plan.refused > 0 { "ineligible" }
                 else { "no-candidate" };
-            writeln!(report, "aggregates\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
-                plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused).map_err(error)?;
+            report.row(index, "storage", "", format_args!("aggregates\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
+                plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused)).map_err(error)?;
         }
         Ok(plan)
     }
@@ -243,8 +273,8 @@ impl Pipeline {
                 else if state.visits == state.limit { "budget" }
                 else if state.declined > 0 { "incompatible" }
                 else { "no-pairs" };
-            writeln!(report, "pairs\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
-                state.visits, state.elapsed, state.packed, state.declined).map_err(error)?;
+            report.row(index, "lower", "", format_args!("pairs\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+                state.visits, state.elapsed, state.packed, state.declined)).map_err(error)?;
         }
         Ok(())
     }
@@ -269,8 +299,8 @@ impl Pipeline {
         self.loop_visits -= state.visits;
         if let Some(report) = &mut self.report {
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" } else { "no-scan" };
-            writeln!(report, "scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
-                state.scan_visits, state.scans * 40, state.scan_ns, state.scans).map_err(error)?;
+            report.row(index, "lower", "", format_args!("scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
+                state.scan_visits, state.scans * 40, state.scan_ns, state.scans)).map_err(error)?;
             let status = if self.unroll == Some(1) {
                 "disabled"
             } else if state.exhausted || state.available == 0 {
@@ -282,11 +312,9 @@ impl Pipeline {
             } else {
                 "no-counted-loop"
             };
-            writeln!(
-                report,
-                "unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
+            report.row(index, "lower", "", format_args!("unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
                 state.visits - state.scan_visits, state.growth - state.scans * 40, state.ns, state.full, state.partial, state.declined
-            )
+            ))
             .map_err(error)?;
         }
         Ok(())
@@ -306,16 +334,14 @@ impl Pipeline {
             Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget, self.executable),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            writeln!(
-                report,
-                "scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+            report.row(index, "simplify", "", format_args!("scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                 values.visits,
                 values.reused,
                 start.elapsed().as_nanos(),
                 values.branches,
                 values.dead,
                 values.folded
-            )
+            ))
             .map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
@@ -329,14 +355,12 @@ impl Pipeline {
             Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget, self.across_joins),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            writeln!(
-                report,
-                "guards\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
+            report.row(index, "simplify", "", format_args!("guards\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
                 counts.visits,
                 start.elapsed().as_nanos(),
                 counts.branches,
                 counts.removed
-            )
+            ))
             .map_err(error)?;
         }
         // One extra wave only on changed functions. A guard edit expires
@@ -352,8 +376,8 @@ impl Pipeline {
                 f, refreshed.as_ref().unwrap_or(flow), &mut next, &mut self.revisit_budget, true,
             );
             if let (Some(report), Some(start)) = (&mut self.report, start) {
-                writeln!(report, "revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
-                    next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded)
+                report.row(index, "revisit", "", format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+                    next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded))
                     .map_err(error)?;
             }
         }
@@ -365,7 +389,7 @@ impl Pipeline {
         stats.special.relations = self.relations;
         stats.special.limit = self.special_clones.min(2);
         if stats.special.limit > 0 { stats.special.budget = self.special_budget.min(1024); }
-        stats.special.measure = self.report.is_some();
+        stats.special.measure = self.specialize && self.report.is_some();
         if stats.special.budget > 0 && candidates.enabled() && !f.dfg.ext_funcs.is_empty() {
             stats.special.prepare(candidates, f);
         }
@@ -410,16 +434,14 @@ impl Pipeline {
             } else {
                 skipped.unwrap_or("no-symbol-leaf")
             };
-            writeln!(
-                report,
-                "literals\t{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t0",
+            report.row(index, "inline", "", format_args!("literals\t{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t0",
                 stats.visits,
                 stats.loads,
                 stats.prepared,
                 stats.inlined,
                 stats.expansion,
                 start.elapsed().as_nanos()
-            )
+            ))
             .map_err(error)?;
         }
         let work = &stats.special;
@@ -428,8 +450,8 @@ impl Pipeline {
         if let Some(report) = &mut self.report {
             let status = if work.clones > 0 { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 { "budget" }
                 else if work.attempts > 0 { "unknown-or-large" } else { "no-large-call" };
-            writeln!(report, "specialize\t{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
-                work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts-work.clones).map_err(error)?;
+            report.row(index, "inline", &work.decisions, format_args!("specialize\t{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
+                work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts-work.clones)).map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let f = &mut context.func;
@@ -446,15 +468,15 @@ impl Pipeline {
             (if removed > 0 { "applied" } else { "no-private-word" }, cost, removed)
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            writeln!(report, "captures\t{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
-                start.elapsed().as_nanos()).map_err(error)?;
+            report.row(index, "post-inline", "", format_args!("captures\t{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let (visits, changed) = super::edges::run(f, &mut self.edge_budget);
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if changed > 0 { "applied" } else if !self.edges { "disabled" } else if cost < 5 { "tiny" } else if visits == 0 { "budget" } else { "no-dispatch" };
-            writeln!(report, "edges\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
-                start.elapsed().as_nanos()).map_err(error)?;
+            report.row(index, "post-inline", "", format_args!("edges\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
     }

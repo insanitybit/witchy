@@ -16,6 +16,7 @@ pub(in crate::compiler::native) struct Work {
     pub attempts: usize,
     pub elapsed: u128,
     pub measure: bool,
+    pub decisions: String,
     known: BTreeMap<Value, i64>,
 }
 
@@ -114,22 +115,37 @@ impl Work {
         }
     }
 
+    fn record(&mut self, site: ir::Inst, reason: &str) {
+        if self.measure {
+            use std::fmt::Write;
+            if !self.decisions.is_empty() {
+                self.decisions.push(',');
+            }
+            write!(self.decisions, "{site}={reason}").expect("formatting into a string");
+        }
+    }
+
     pub(super) fn specialize(
         &mut self,
         caller: &ir::Function,
+        site: ir::Inst,
         args: &[Value],
         body: &ir::Function,
         limit: usize,
     ) -> Option<ir::Function> {
         let cost = body.dfg.num_insts();
         if self.clones >= self.limit || self.visits + cost > self.budget || args.len() > 16 {
+            self.record(site, if self.clones >= self.limit { "clone-limit" }
+                else if self.visits + cost > self.budget { "work-limit" }
+                else { "argument-limit" });
             return None;
         }
         self.visits += cost;
         self.attempts += 1;
         let start = self.measure.then(std::time::Instant::now);
         let choice = self.choose(caller, args, body, limit);
-        let result = choice.map(|(term, target, remaining)| {
+        self.record(site, choice.as_ref().err().copied().unwrap_or("applied"));
+        let result = choice.ok().map(|(term, target, remaining)| {
             let mut copy = body.clone();
             copy.dfg.insts[term] = Data::Jump {
                 opcode: Op::Jump,
@@ -151,9 +167,9 @@ impl Work {
         args: &[Value],
         body: &ir::Function,
         limit: usize,
-    ) -> Option<(ir::Inst, ir::BlockCall, usize)> {
+    ) -> Result<(ir::Inst, ir::BlockCall, usize), &'static str> {
         let d = &body.dfg;
-        let entry = body.layout.entry_block()?;
+        let entry = body.layout.entry_block().ok_or("missing-entry")?;
         // Follow a bounded straight-line prefix. Only entry arguments and
         // literals are constant here, even if a backedge targets the test.
         // Keep every prefix instruction, including calls and failures.
@@ -162,13 +178,13 @@ impl Work {
         let mut remaining = 0;
         let term = loop {
             if prefix.len() == 8 || !prefix.insert(block) {
-                return None;
+                return Err("prefix-limit-or-cycle");
             }
             remaining += body.layout.block_insts(block).count();
             if remaining > limit {
-                return None;
+                return Err("prefix-cost");
             }
-            let inst = body.layout.last_inst(block)?;
+            let inst = body.layout.last_inst(block).ok_or("no-terminator")?;
             if self.relations && let Data::Jump { destination, .. } = d.insts[inst] {
                 block = destination.block(&d.value_lists);
             } else {
@@ -176,7 +192,7 @@ impl Work {
             }
         };
         let Data::Brif { arg, blocks, .. } = d.insts[term] else {
-            return None;
+            return Err("no-condition");
         };
         let value = |v: Value| {
             let v = d.resolve_aliases(v);
@@ -204,7 +220,7 @@ impl Work {
             n != 0
         } else {
             let ValueDef::Result(i, 0) = d.value_def(test) else {
-                return None;
+                return Err("unknown-test");
             };
             let Data::IntCompare {
                 opcode: Op::Icmp,
@@ -212,12 +228,12 @@ impl Work {
                 args: [x, y],
             } = d.insts[i]
             else {
-                return None;
+                return Err("unsupported-test");
             };
             if !self.relations && !matches!(cond, IntCC::Equal | IntCC::NotEqual) {
-                return None;
+                return Err("relation-disabled");
             }
-            super::super::scalar::compare(cond, 64, value(x)?, value(y)?)?
+            super::super::scalar::compare(cond, 64, value(x).ok_or("unknown-left")?, value(y).ok_or("unknown-right")?).ok_or("width")?
         };
         let target = blocks[usize::from(!yes)];
         let mut todo = vec![target.block(&d.value_lists)];
@@ -228,16 +244,16 @@ impl Work {
             }
             remaining += body.layout.block_insts(b).count();
             if remaining > limit {
-                return None;
+                return Err("residual-cost");
             }
-            let exits = d.insts[body.layout.last_inst(b)?]
+            let exits = d.insts[body.layout.last_inst(b).ok_or("no-terminator")?]
                 .branch_destination(&d.jump_tables, &d.exception_tables);
             if exits.len() > 2 {
-                return None;
+                return Err("fanout");
             }
             todo.extend(exits.iter().map(|e| e.block(&d.value_lists)));
         }
         (remaining <= limit && remaining * 2 <= body.dfg.num_insts())
-            .then_some((term, target, remaining))
+            .then_some((term, target, remaining)).ok_or("insufficient-shrinkage")
     }
 }

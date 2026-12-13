@@ -205,7 +205,7 @@ impl Inline for Caller<'_> {
     fn inline(
         &mut self,
         caller: &ir::Function,
-        _: ir::Inst,
+        site: ir::Inst,
         _: ir::Opcode,
         callee: ir::FuncRef,
         arguments: &[ir::Value],
@@ -258,7 +258,7 @@ impl Inline for Caller<'_> {
                 .any(|&value| stack_address(&caller.dfg, value).is_some());
         let exposes_stack = self.candidates.selective && (*indirect_result || stack_argument);
         let chosen = if cost > *limit && !exposes_stack {
-            let Some(copy) = self.stats.special.specialize(caller, arguments, body, *limit) else {
+            let Some(copy) = self.stats.special.specialize(caller, site, arguments, body, *limit) else {
                 return InlineCommand::KeepCall;
             };
             Cow::Owned(copy)

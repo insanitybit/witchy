@@ -322,6 +322,15 @@ fn secret_slot_tag(kind: super::host::SlotKind) -> u8 {
     }
 }
 
+// Keep report identities aligned with local symbols even for named profiles.
+fn private_symbol(index: usize, name: &str) -> String {
+    if std::env::var_os("WITCHY_NATIVE_NAMES").is_none() {
+        return format!("witchy_function_{index}");
+    }
+    let label: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("witchy_function_{index}_{label}")
+}
+
 fn object(
     plan: instances::Plan,
     grants: u64,
@@ -403,7 +412,7 @@ fn object(
     let layout = layout::Layout::new(&plan.types);
     let allocator_marker = grants & 2 != 0 && !checked()
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
-    let mut optimizer = optimize::Pipeline::new()?;
+    let mut optimizer = optimize::Pipeline::new(&plan)?;
     let mut demanded = optimizer.demand(&plan, allocator_marker, &layout)?;
     let functions = plan
         .instances
@@ -450,11 +459,7 @@ fn object(
                         signature.params.extend((0..layout.lanes(*ty)?).map(|_| AbiParam::new(I64)));
                     }
                 }
-                // WITCHY_NATIVE_NAMES=1 adds each function's source name to its symbol, so a
-                // sampling profiler's report can be read. Symbols are local: nothing links by them.
-                let named = std::env::var_os("WITCHY_NATIVE_NAMES").is_some();
-                let label: String = function.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-                (if named { format!("witchy_function_{i}_{label}") } else { format!("witchy_function_{i}") }, Linkage::Local)
+                (private_symbol(i, &function.name), Linkage::Local)
             };
             if i != plan.main as usize {
                 if let Some(carrier) = pair {
@@ -547,7 +552,7 @@ fn object(
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {
-            eprintln!("; {want}: {} as lowered\n{}", instance.function.name, context.func.display());
+            eprintln!("; witchy-instance {i}\n; {want}: {} as lowered\n{}", instance.function.name, context.func.display());
             let mut optimized = cranelift_codegen::Context::for_function(context.func.clone());
             optimized.optimize(module.isa(), &mut Default::default()).map_err(error)?;
             eprintln!("; {} after Cranelift's mid-end\n{}", instance.function.name, optimized.func.display());
