@@ -4544,6 +4544,22 @@ fn live_join(x: U64, limit: U64, gate: Bool) -> U64:
         return 2
     return 100 / x
 
+fn ordered(x: U64, limit: U64) -> U64:
+    if x > limit:
+        return 1
+    if x == limit:
+        return 2
+    if limit > x:
+        return 3
+    return 70 / x
+
+fn weak(x: U64, limit: U64) -> U64:
+    if x > limit:
+        return 1
+    if limit > x:
+        return 3
+    return 70 / x
+
 fn main(console: Console<Write>):
     console.print_int(classify(9, 7, 1))
     console.print_int(classify(3, 7, 0))
@@ -4554,8 +4570,13 @@ fn main(console: Console<Write>):
     console.print_int(live_join(0, 3, true))
     console.print_int(live_join(5, 3, true))
     console.print_int(live_join(5, 7, false))
+    console.print_int(ordered(0, 18446744073709551615))
+    console.print_int(ordered(18446744073709551615, 0))
+    console.print_int(ordered(0, 0))
+    console.print_int(weak(5, 5))
+    console.print_int(weak(0, 1))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"4\n5\n6\n1\n2\n2\n1\n2\n20\n")
+    repeated.with_suffix(".expected").write_bytes(b"4\n5\n6\n1\n2\n2\n1\n2\n20\n3\n1\n2\n14\n3\n")
     for settings in ({}, {"WITCHY_NATIVE_INLINING": "off"}):
         fast = body(repeated, "classify", **settings)
         slow = body(repeated, "classify", WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
@@ -4564,6 +4585,10 @@ fn main(console: Console<Write>):
     assert cascade.count("brif") == 1 and "udiv" not in cascade, cascade
     assert "udiv" in body(repeated, "cascade", WITCHY_NATIVE_OPT_DISABLE="revisit", **isolated)
     assert "udiv" in body(repeated, "live_join", **isolated)
+    ordered = body(repeated, "ordered", **isolated)
+    assert "udiv" not in ordered and ordered.count("brif") == 2, ordered
+    assert "udiv" in body(repeated, "ordered", WITCHY_NATIVE_OPT_DISABLE="dominators", **isolated)
+    assert "udiv" in body(repeated, "weak", **isolated)
 
 
 def check_ledger_calls():

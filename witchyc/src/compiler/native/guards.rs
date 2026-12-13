@@ -2,8 +2,34 @@
 //! when pending edits commit. No instruction preceding a branch is moved.
 use super::alias::Flow;
 use cranelift_codegen::ir::{
-    Function, InstructionData as Data, Opcode as Op, ValueDef, condcodes::CondCode,
+    Function, InstructionData as Data, Opcode as Op, ValueDef, condcodes::{CondCode, IntCC},
 };
+
+// Same-width integers have five possible joint orderings. When sign
+// bits differ the signed and unsigned comparisons point opposite ways.
+const EQ: u8 = 1;
+const BOTH_LT: u8 = 2;
+const BOTH_GT: u8 = 4;
+const ONLY_SIGNED_LT: u8 = 8;
+const ONLY_UNSIGNED_LT: u8 = 16;
+const ALL: u8 = EQ | BOTH_LT | BOTH_GT | ONLY_SIGNED_LT | ONLY_UNSIGNED_LT;
+
+fn orders(cc: IntCC) -> u8 {
+    use IntCC::*;
+    match cc {
+        Equal => EQ,
+        NotEqual => ALL ^ EQ,
+        SignedLessThan => BOTH_LT | ONLY_SIGNED_LT,
+        SignedGreaterThan => BOTH_GT | ONLY_UNSIGNED_LT,
+        UnsignedLessThan => BOTH_LT | ONLY_UNSIGNED_LT,
+        UnsignedGreaterThan => BOTH_GT | ONLY_SIGNED_LT,
+        SignedLessThanOrEqual => EQ | BOTH_LT | ONLY_SIGNED_LT,
+        SignedGreaterThanOrEqual => EQ | BOTH_GT | ONLY_UNSIGNED_LT,
+        UnsignedLessThanOrEqual => EQ | BOTH_LT | ONLY_UNSIGNED_LT,
+        UnsignedGreaterThanOrEqual => EQ | BOTH_GT | ONLY_SIGNED_LT,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Counts {
     pub visits: usize,
@@ -116,6 +142,7 @@ pub(super) fn simplify(
         // Only a unique incoming edge proves an outcome. At a join skip
         // both arms and resume at the common dominator. No conclusion
         // about the direction taken at the fork survives the join.
+        let mut possible = ALL;
         let mut child = block;
         for _ in 0..8 {
             let mut incoming = None;
@@ -167,7 +194,17 @@ pub(super) fn simplify(
                         };
                         if let Some(cc) = cc {
                             let known = if child == yes { cc } else { cc.complement() };
-                            if test.0 == known || test.0 == known.complement() {
+                            if across_joins {
+                                possible &= orders(known);
+                                let accepted = possible & orders(test.0);
+                                if possible == 0 {
+                                    break;
+                                }
+                                if accepted == 0 || accepted == possible {
+                                    pending.push((i, blocks[usize::from(accepted == 0)]));
+                                    break;
+                                }
+                            } else if test.0 == known || test.0 == known.complement() {
                                 pending.push((i, blocks[usize::from(test.0 != known)]));
                                 break;
                             }
@@ -202,6 +239,33 @@ mod tests {
         cursor::{Cursor, FuncCursor},
         ir::{InstBuilder, MemFlagsData, condcodes::IntCC::UnsignedLessThan, types::I64},
     };
+
+    #[test]
+    fn signed_and_unsigned_order_intersections_match_scalar_comparisons() {
+        use IntCC::*;
+        let conditions = [
+            Equal, NotEqual, SignedLessThan, SignedGreaterThan, UnsignedLessThan,
+            UnsignedGreaterThan, SignedLessThanOrEqual, SignedGreaterThanOrEqual,
+            UnsignedLessThanOrEqual, UnsignedGreaterThanOrEqual,
+        ];
+        for width in [8, 16, 32, 64] {
+            let sign = 1i64 << (width - 1);
+            let samples = [0, 1, sign.wrapping_sub(1), sign, -1];
+            let mut covered = 0;
+            for a in samples {
+                for b in samples {
+                    let holds = |cc| super::super::scalar::compare(cc, width, a, b).unwrap();
+                    let mut possible = ALL;
+                    for cc in conditions {
+                        possible &= orders(if holds(cc) { cc } else { cc.complement() });
+                    }
+                    assert_eq!(possible.count_ones(), 1);
+                    covered |= possible;
+                }
+            }
+            assert_eq!(covered, ALL);
+        }
+    }
 
     #[test]
     fn outer_guard_dominates_both_arms_but_inner_test_does_not() {
