@@ -158,7 +158,7 @@ struct Stream<'a> {
 
 #[derive(Clone, Copy)]
 enum Needle<'a> {
-    Captured(u32),
+    Captured(&'a Place, u32),
     Scalar(&'a Expr),
 }
 
@@ -261,11 +261,38 @@ impl Body<'_, '_> {
         let (data, test, total) = match (self.functions.get(op.instance? as usize)?.stream?, action)
         {
             (Summary::Map(data), Some((id, check, yes))) => {
-                let [step] = body(yes) else { return None };
-                let (cc, n, _) = condition::direct(self.functions, check, Some(id), item)?;
-                sum = accumulator(id, step);
+                // A filter adapter can bind its accepted byte to a new
+                // local. Only follow a plain copy of the mapped value.
+                let (accepted, step) = match body(yes) {
+                    [step] => (id, step),
+                    [Stmt::Set(copy, value), step]
+                        if root(value) == Some(id)
+                            && value.ty == Ty::Unsigned(Scalar::U8)
+                            && matches!(self.locals[*copy as usize], Local::Scalar(_, I64)) =>
+                    {
+                        (*copy, step)
+                    }
+                    _ => return None,
+                };
+                let predicate = if let Logical::Call(call) = &check.kind
+                    && call.contract_site.is_none()
+                    && let [env, value] = call.args.as_slice()
+                    && root(value) == Some(id)
+                    && let Some((cc, field)) =
+                        self.functions.get(call.instance? as usize)?.captured_predicate
+                {
+                    let filter = receiver(env)?;
+                    if matches!(cursor, Cursor::Record(p, ..) if p.root == filter.root) {
+                        return None;
+                    }
+                    (Needle::Captured(filter, field), cc)
+                } else {
+                    let (cc, n, _) = condition::direct(self.functions, check, Some(id), item)?;
+                    (Needle::Scalar(n), cc)
+                };
+                sum = accumulator(accepted, step);
                 let total = sum.or_else(|| increment(step))?;
-                (data, Some((Needle::Scalar(n), cc)), total)
+                (data, Some(predicate), total)
             }
             (Summary::Map(data), None) => (data, None, sum?),
             (Summary::Filter(data, n, cc), None) if sum.is_none() => {
@@ -281,7 +308,7 @@ impl Body<'_, '_> {
                     }
                     _ => return None,
                 };
-                (data, Some((Needle::Captured(n), cc)), increment(step)?)
+                (data, Some((Needle::Captured(environment, n), cc)), increment(step)?)
             }
             _ => return None,
         };
@@ -327,8 +354,11 @@ impl Body<'_, '_> {
         }
         let captured = match c.test {
             None => None,
-            Some((Needle::Captured(n), _)) => {
-                let f = self.layout.field(c.environment.root_ty, n)?;
+            Some((Needle::Captured(place, n), _)) => {
+                if !matches!(self.locals[place.root as usize], Local::Stack(..)) {
+                    return Ok(false);
+                }
+                let f = self.layout.field(place.root_ty, n)?;
                 if f.ty != Ty::Unsigned(Scalar::U8) {
                     return Ok(false);
                 }
@@ -426,8 +456,9 @@ impl Body<'_, '_> {
                     let v = self.one(n)?;
                     self.fb.ins().ireduce(I8, v)
                 }
-                Needle::Captured(_) => {
-                    let p = self.fb.ins().iadd_imm_s(env, i64::from(captured.unwrap()));
+                Needle::Captured(place, _) => {
+                    let receiver = self.place(place)?;
+                    let p = self.fb.ins().iadd_imm_s(receiver, i64::from(captured.unwrap()));
                     self.fb.ins().load(I8, MemFlagsData::new(), p, 0)
                 }
             };

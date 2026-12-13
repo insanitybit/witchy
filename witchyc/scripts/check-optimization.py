@@ -1249,6 +1249,12 @@ fn mapped_sum(data: &[U8], stop: U64, cutoff: U8, seed: U64) -> U64:
             total += U8.to_u64(byte)
     return total
 
+fn adapted(data: &[U8], stop: U64, cutoff: U8, seed: U64) -> U64:
+    let mut total = seed
+    for byte in filter(map(1..stop, fn(i: U64) -> U8: data[i]), fn(x: U8) -> Bool: cutoff < x):
+        total += U8.to_u64(byte)
+    return total
+
 fn bits(data: &[U8], cutoff: U8, seed: U64) -> U64:
     let mut total = seed
     let mut i: U64 = 0
@@ -1273,6 +1279,8 @@ fn main(console: Console<Write>):
     for stop in 0..50:
         console.print_int(filtered(values.slice(), stop, 10, 17))
         console.print_int(mapped_sum(values.slice(), stop, 10, 17))
+        console.print_int(adapted(values.slice(), stop, 10, 17))
+    console.print_int(adapted(values.slice(), 49, 201, 18446744073709551615))
     console.print_int(mapped_sum(values.slice(), 49, 255, 18446744073709551615))
     console.print_int(filtered(values.slice(), 49, 255, 18446744073709551615))
     console.print_int(bits(same.slice(), 2, 65535))
@@ -1282,15 +1290,30 @@ fn main(console: Console<Write>):
     values = [201] * 49
     values[9], values[33] = 7, 13
     expected = [17 + sum(x for x in values[1:stop] if x > 10) for stop in range(50)]
-    expected = [value for value in expected for _ in range(2)]
-    expected.extend([2**64 - 1, 2**64 - 1, 65535, 201 & 13, 96])
+    expected = [value for value in expected for _ in range(3)]
+    expected.extend([2**64 - 1, 2**64 - 1, 2**64 - 1, 65535, 201 & 13, 96])
     masked.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
     isolated = {"WITCHY_NATIVE_INLINING": "off"}
-    for name in ("filtered", "bits", "mapped_sum"):
+    for name in ("filtered", "bits", "mapped_sum", "adapted"):
         assert "load.i8x16" in body(masked, name, **isolated)
         for switch in ("fold", "conditions"):
             assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
     assert "load.i8x16" not in body(masked, "different", **isolated)
+
+
+    # The filter callback must still fail on the first zero byte.
+    masked.write_text(masked.read_text().replace("cutoff < x",
+        "U8.to_u64(cutoff) / U8.to_u64(x) > 0").replace("values[9] = 7", "values[9] = 0"))
+    outcomes = []
+    for disabled in ("", "stream"):
+        result = run(compiler, "build", masked, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="adapted",
+                     WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert b"load.i8x16" not in result.stderr
+        stopped = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert stopped.returncode != 0
+        outcomes.append((stopped.returncode, stopped.stdout))
+    assert outcomes[0] == outcomes[1]
 
 
 def check_reductions():
