@@ -6641,12 +6641,15 @@ fn main(console: Console<Write>):
                          ((i | 3) * (y | 3)) & mask, ((y | 2) << 4) & mask,
                          maybe if maybe & 3 == 1 else 99, i])
     carries.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
-    assert "brif" in body(carries, "uncertain", **isolated)
+    uncertain = body(carries, "uncertain", **isolated)
+    assert "select " in uncertain and "icmp" in uncertain, uncertain
+    assert "brif" in body(carries, "uncertain", **isolated, WITCHY_NATIVE_OPT_DISABLE="selects")
     for name in ("plus", "minus", "product", "shifted"):
-        assert "brif" not in body(carries, name, **isolated)
-        assert "brif" in body(carries, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="bitfacts")
+        proven = body(carries, name, **isolated)
+        assert "brif" not in proven and "select " not in proven, proven
+        assert "brif" in body(carries, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="bitfacts,selects")
     assert "(i64) -> i64" in body(carries, "decide", **isolated)
-    assert "brif" in body(carries, "decide", **isolated, WITCHY_NATIVE_OPT_DISABLE="computed")
+    assert "brif" in body(carries, "decide", **isolated, WITCHY_NATIVE_OPT_DISABLE="computed,selects")
 
     source = Path(tmp) / "argument_ranges.wy"
     source.write_text("""import console
@@ -7092,7 +7095,8 @@ fn main(console: Console<Write>):
     producer = body(copied, "make", **isolated)
     assert "(i64) -> i64, i64" in producer and "udiv" in producer, producer
     wrapper = body(copied, "wrap", **isolated)
-    assert "(i64) -> i64" in wrapper and "brif" in wrapper, wrapper
+    assert "(i64) -> i64" in wrapper.splitlines()[0] and "select " in wrapper, wrapper
+    assert "brif" in body(copied, "wrap", WITCHY_NATIVE_OPT_DISABLE="selects", **isolated)
     assert "store" in body(copied, "make", WITCHY_NATIVE_OPT_DISABLE="results", **isolated)
     original = copied.read_text()
     copied.write_text(original.replace("let duplicate = row", "let mut duplicate = row"))
@@ -7415,6 +7419,15 @@ fn above(a: U8, b: U8) -> Bool:
         for name in ("first", "count"):
             assert_scan(body(late, name), name)
             assert "load.i8x16" not in body(late, name, WITCHY_NATIVE_OPT_DISABLE="joined")
+        # Merging the fallthrough return exposes a selected Boolean.
+        selected = identity.replace("return y < (other | 0)",
+                                    "if y < (other | 0):\n        return true\n    return false")
+        late.write_text(selected)
+        assert_scan(body(late, "first"), "first")
+        assert "load.i8x16" not in body(late, "first", WITCHY_NATIVE_OPT_DISABLE="selects")
+        late.write_text(selected.replace("return true\n    return false", "return false\n    return true"))
+        late.with_suffix(".expected").write_bytes(b"0\n69\n0\n66\n")
+        assert_scan(body(late, "count"), "count")
         late.write_text(identity.replace("other | 0", "other | 1"))
         late.with_suffix(".expected").write_bytes(b"65\n4\n31\n68\n")
         assert "load.i8x16" not in body(late, "count")
@@ -8061,7 +8074,8 @@ fn main(console: Console<Write>):
     assert "udiv" in body(repeated, "cascade", WITCHY_NATIVE_OPT_DISABLE="revisit", **isolated)
     assert "udiv" in body(repeated, "live_join", **isolated)
     ordered = body(repeated, "ordered", **isolated)
-    assert "udiv" not in ordered and ordered.count("brif") == 2, ordered
+    assert "udiv" not in ordered and ordered.count("brif") == ordered.count("select ") == 1, ordered
+    assert body(repeated, "ordered", WITCHY_NATIVE_OPT_DISABLE="selects", **isolated).count("brif") == 2
     assert "udiv" in body(repeated, "ordered", WITCHY_NATIVE_OPT_DISABLE="dominators", **isolated)
     assert "udiv" in body(repeated, "weak", **isolated)
 
@@ -8088,7 +8102,7 @@ fn main(console: Console<Write>):
     join.with_suffix(".expected").write_bytes(b"11\n" * 16 + b"33\n" * 16)
     for disabled in ("", "dominators"):
         code = body(join, "choose", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
-        assert code.count("brif") == (2 if disabled else 1), code
+        assert code.count("brif") + code.count("select ") == (2 if disabled else 1), code
     join.write_text(join.read_text().replace("x - x != 0", "y != 0"))
     join.with_suffix(".expected").write_bytes(b"22\n" * 16 + b"33\n" * 16)
     body(join, "choose", **isolated)
@@ -8117,7 +8131,7 @@ fn main(console: Console<Write>):
     join.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
     for disabled in ("", "joined"):
         code = body(join, "choose", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert code.count("brif") == (2 if disabled else 1), code
+        assert code.count("brif") + code.count("select ") == (2 if disabled else 1), code
     # Range analysis drops the second overflow check. The resulting
     # ordinary add can reuse the checked sum and expose the same join.
     checked = Path(tmp) / "checked-join.wy"
@@ -8126,7 +8140,7 @@ fn main(console: Console<Write>):
     checked.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
     for disabled in ("", "joined"):
         code = body(checked, "choose", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert code.count("brif") == (3 if disabled else 1) and "trapnz" in code, code
+        assert code.count("brif") + code.count("select ") == (3 if disabled else 1) and "trapnz" in code, code
     join.write_text(join.read_text().replace("selected = y ^ x", "selected = (y ^ x) ^ 32"))
     expected = [33 if x ^ y >= limit else 22 if x < y else 11 for x, y, limit in inputs]
     assert set(expected) == {11, 22, 33}
@@ -8292,7 +8306,9 @@ fn main(console: Console<Write>):
     route.with_suffix(".expected").write_bytes(b"19\n0\n7\n")
     fast = body(route, "choose", **isolated)
     slow = body(route, "choose", WITCHY_NATIVE_OPT_DISABLE="dominators", **isolated)
-    assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
+    assert fast.count("brif") == slow.count("brif") == 1, (fast, slow)
+    assert fast.count("select ") == 1 and slow.count("select ") == 2, (fast, slow)
+    assert fast.count("icmp") + 1 == slow.count("icmp"), (fast, slow)
 
 
 def check_literal():
@@ -8322,7 +8338,17 @@ def check_literal():
     with disabled.open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert {row["status"] for row in rows} == {"disabled"}
+    # Candidate summaries report their untouched allowance under global off.
+    summaries = [r for r in rows if r["pass"] == "arithmetic"]
+    assert summaries and all(r["stage"] == "summary" and r["visits"] == "0"
+                             and r["decisions"] == "remaining=65536" for r in summaries)
+    rows = [r for r in rows if r["pass"] != "arithmetic"]
     assert all(not row["decisions"] for row in rows)
+    # Scheduling and frame checks only report candidate instances.
+    for name, stage in (("writers", "schedule"), ("frames", "post-simplify")):
+        candidates = [r for r in rows if r["pass"] == name]
+        assert candidates and all(r["stage"] == stage and r["visits"] == "0" for r in candidates)
+        rows = [r for r in rows if r["pass"] != name]
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
               "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "shifts", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects", "columns", "linear"}
     for instance in {row["instance"] for row in rows}:

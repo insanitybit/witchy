@@ -576,17 +576,39 @@ pub(in crate::compiler::native) fn lowered(
     if d.value_type(left) != I64 || d.value_type(right) != I64 {
         return None;
     }
-    let mut insts = f.layout.block_insts(block);
+    // A direct return from each arm can become select(test, 1, 0)
+    // after linear merging. Constants can precede the comparison through
+    // value numbering. Ignore only total integer constants in the stream.
+    let mut insts = f.layout.block_insts(block).filter(|&i| d.insts[i].opcode() != Opcode::Iconst);
     let cmp = insts.next()?;
     let extend = insts.next()?;
-    let ret = insts.next()?;
-    let Data::IntCompare { cond, args: [a, b], .. } = d.insts[cmp] else { return None };
+    let Data::IntCompare { mut cond, args: [a, b], .. } = d.insts[cmp] else { return None };
     let Data::Unary { opcode: Opcode::Uextend, arg } = d.insts[extend] else { return None };
+    if d.resolve_aliases(arg) != d.first_result(cmp) {
+        return None;
+    }
+    let mut value = d.first_result(extend);
+    let mut ret = insts.next()?;
+    if let Data::Ternary { opcode: Opcode::Select, args: [test, yes, no] } = d.insts[ret] {
+        if d.resolve_aliases(test) != value {
+            return None;
+        }
+        let literal = |v| {
+            let i = d.value_def(d.resolve_aliases(v)).inst()?;
+            let Data::UnaryImm { opcode: Opcode::Iconst, imm } = d.insts[i] else { return None };
+            Some(imm.bits())
+        };
+        match (literal(yes)?, literal(no)?) {
+            (1, 0) => {}
+            (0, 1) => cond = cond.complement(),
+            _ => return None,
+        }
+        value = d.first_result(ret);
+        ret = insts.next()?;
+    }
     let &[result] = d.inst_args(ret) else { return None };
     if insts.next().is_some() || d.insts[ret].opcode() != Opcode::Return
-        || d.resolve_aliases(arg) != d.first_result(cmp)
-        || d.resolve_aliases(result) != d.first_result(extend)
-        || d.value_type(result) != I64
+        || d.resolve_aliases(result) != value || d.value_type(result) != I64
     {
         return None;
     }
