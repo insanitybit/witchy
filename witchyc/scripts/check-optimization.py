@@ -7466,6 +7466,14 @@ fn above(a: U8, b: U8) -> Bool:
         for name in ("first", "count"):
             assert_scan(body(compound, name), name)
             assert "load.i8x16" not in body(compound, name, WITCHY_NATIVE_OPT_DISABLE="revisitconditions")
+        # The wrapper fits the remaining work even below the per-body ceiling.
+        limited = Path(tmp) / "typed-revisit.tsv"
+        body(compound, "count", WITCHY_NATIVE_OPT_REPORT=str(limited), WITCHY_NATIVE_OPT_BUDGET="50")
+        with limited.open() as stream:
+            row, = (r for r in csv.DictReader(stream, delimiter="\t")
+                    if r["pass"] == "conditions" and r["stage"] == "post-inline"
+                    and r["instance_key"].startswith("meets@"))
+        assert row["status"] == "applied" and row["visits"] == "4" and "typed-revisit=true" in row["decisions"], row
         # A partial operation remains observable on the second arm.
         compound.write_text(joined.replace("|| a == b", "|| 10 / widen(a) == widen(b)"))
         traps = []

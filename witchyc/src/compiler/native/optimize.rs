@@ -857,21 +857,21 @@ impl Pipeline {
         };
         let mut retried = false;
         if functions[index].predicate.is_none() && self.revisit_conditions && self.published_condition {
-            // The typed interpreter has its own depth and statement bounds.
-            // Reserve its full allowance before following short-circuit arms.
-            if self.condition_budget >= 48 {
-                retried = true;
-                let mut work = 48;
-                self.condition_budget -= work;
-                functions[index].predicate = super::body::scan::condition::revisit(source, functions, &mut work);
-                self.condition_budget += work;
-                visits += 48 - work;
-                status = if functions[index].predicate.is_some() { "applied" }
-                    else if work == 0 { "budget" }
-                    else { "unsupported" };
+            let before = self.condition_budget;
+            retried = before != 0;
+            status = if retried {
+                match super::body::scan::condition::revisit(source, functions, &mut self.condition_budget) {
+                    Ok(Some(cc)) => {
+                        functions[index].predicate = Some(cc);
+                        "applied"
+                    }
+                    Ok(None) => "unsupported",
+                    Err(()) => "budget",
+                }
             } else {
-                status = "budget";
-            }
+                "budget"
+            };
+            visits += before - self.condition_budget;
         }
         self.published_condition |= functions[index].predicate.is_some();
         if let (Some(report), Some(start)) = (&mut self.report, start) {

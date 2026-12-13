@@ -70,7 +70,7 @@ fn byte<'a>(
     e: &'a Expr,
     read: &mut impl FnMut(&'a Expr) -> Option<Fact>,
     target: &mut impl FnMut(usize) -> Option<Fact>,
-    work: &mut usize,
+    work: &mut SummaryFuel,
     depth: usize,
 ) -> Option<u8> {
     if depth == 0 || e.ty != BYTE {
@@ -81,7 +81,7 @@ fn byte<'a>(
         && let [x, y] = call.args.as_slice()
         && let Some(Fact::Byte(select)) = target(call.instance? as usize)
     {
-        *work = work.checked_sub(1)?;
+        work.charge()?;
         let a = byte(x, read, target, work, depth - 1)?;
         let b = byte(y, read, target, work, depth - 1)?;
         let second = compare(select, a, b);
@@ -108,10 +108,10 @@ fn widened<'a>(
     e: &'a Expr,
     read: &mut impl FnMut(&'a Expr) -> Option<Fact>,
     target: &mut impl FnMut(usize) -> Option<Fact>,
-    work: &mut usize,
+    work: &mut SummaryFuel,
     depth: usize,
 ) -> Option<u8> {
-    *work = work.checked_sub(1)?;
+    work.charge()?;
     if depth == 0 || e.ty != Ty::U64 {
         return None;
     }
@@ -135,10 +135,10 @@ fn evaluate<'a>(
     live: u8,
     read: &mut impl FnMut(&'a Expr) -> Option<Fact>,
     target: &mut impl FnMut(usize) -> Option<Fact>,
-    work: &mut usize,
+    work: &mut SummaryFuel,
     depth: usize,
 ) -> Option<u8> {
-    *work = work.checked_sub(1)?;
+    work.charge()?;
     if depth == 0 || e.ty != Ty::Bool {
         return None;
     }
@@ -213,6 +213,10 @@ struct SummaryFuel {
 }
 
 impl SummaryFuel {
+    fn new(left: usize) -> Self {
+        Self { left, refused: false }
+    }
+
     fn charge(&mut self) -> Option<()> {
         if self.left == 0 {
             self.refused = true;
@@ -242,7 +246,7 @@ fn summarize(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut Su
         return Some(Fact::ByteExtension);
     }
     path.push(i);
-    let result = interpret(f, &mut |id| summarize(ctx, id, path, fuel), &mut 48);
+    let result = interpret(f, &mut |id| summarize(ctx, id, path, fuel), &mut SummaryFuel::new(48));
     path.pop();
     // Resolve a constant-specialized callee at the point of use. Its
     // standalone summary may be scheduled after this wrapper. Read only
@@ -266,22 +270,29 @@ fn summarize(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut Su
 pub(in crate::compiler::native) fn revisit(
     source: &crate::compiler::logical_body::Function,
     functions: &[super::super::super::Function],
-    work: &mut usize,
-) -> Option<IntCC> {
+    remaining: &mut usize,
+) -> Result<Option<IntCC>, ()> {
+    // Each step is charged before use. Publish only a completed
+    // interpretation, even when the final visit consumes the last unit.
+    let limit = (*remaining).min(48);
+    let mut work = SummaryFuel::new(limit);
     let mut used = false;
     let fact = interpret(source, &mut |id| {
         let fact = summary(functions.get(id)?)?;
         used = true;
         Some(fact)
-    }, work)?;
-    if !used { return None; }
-    relation(fact.test()?)
+    }, &mut work);
+    *remaining -= limit - work.left;
+    if work.refused {
+        return Err(());
+    }
+    Ok(fact.filter(|_| used).and_then(Fact::test).and_then(relation))
 }
 
 fn interpret(
     f: &crate::compiler::logical_body::Function,
     target: &mut impl FnMut(usize) -> Option<Fact>,
-    work: &mut usize,
+    work: &mut SummaryFuel,
 ) -> Option<Fact> {
     let boolean = matches!(f.params.as_slice(), [Ty::Bool] | [Ty::Bool, Ty::Bool]);
     if (!boolean && f.params.as_slice() != [BYTE, BYTE])
@@ -331,7 +342,7 @@ fn paths(
     mut live: u8,
     accepted: &mut u8,
     target: &mut impl FnMut(usize) -> Option<Fact>,
-    work: &mut usize,
+    work: &mut SummaryFuel,
     depth: usize,
 ) -> Option<u8> {
     if depth == 0 {
@@ -341,7 +352,7 @@ fn paths(
         if live == 0 {
             break;
         }
-        *work = work.checked_sub(1)?;
+        work.charge()?;
         let mut read = |e: &Expr| *slots.get(root(e)? as usize)?;
         let mut test = |e: &Expr| match e.kind {
             Logical::Bool(v) => Some(if v { live } else { 0 }),
@@ -440,7 +451,7 @@ fn captured(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut Sum
     let mut accepted = 0;
     path.push(i);
     let pending = paths(rest, &mut slots, ALL, &mut accepted,
-        &mut |id| summarize(ctx, id, path, fuel), &mut 48, 8);
+        &mut |id| summarize(ctx, id, path, fuel), &mut SummaryFuel::new(48), 8);
     path.pop();
     if pending? != 0 {
         return None;
@@ -528,7 +539,7 @@ pub(in crate::compiler::native) fn extend(
         let start = measure.then(std::time::Instant::now);
         path.clear();
         let limit = remaining.min(16);
-        let mut fuel = SummaryFuel { left: limit, refused: false };
+        let mut fuel = SummaryFuel::new(limit);
         let ctx = Summaries { plan, functions, compose };
         if plain {
             match summarize(&ctx, i, &mut path, &mut fuel) {
@@ -643,7 +654,7 @@ pub(super) fn pair<'a, T: Copy + Eq>(
             Some(Fact::Byte(if slot == 0 { 0 } else { ALL }))
         },
         &mut |i| summary(functions.get(i)?),
-        &mut 32,
+        &mut SummaryFuel::new(32),
         10,
     )?;
     Some((relation(bits)?, values[0]?, values[1]?))
@@ -831,7 +842,7 @@ pub(super) fn direct<'a>(
         ALL,
         &mut read,
         &mut |i| summary(functions.get(i)?),
-        &mut 32,
+        &mut SummaryFuel::new(32),
         10,
     )?;
     Some((relation(bits)?, needle?, source))
