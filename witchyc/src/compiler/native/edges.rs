@@ -510,7 +510,16 @@ pub(super) fn run(
             }
             *budget -= size;
             spent += size;
-            if thread(f, b, &cfg, &dom, extended).is_some() {
+            let threaded = thread(f, b, &cfg, &dom, extended).is_some();
+            if let Some(log) = trace.as_deref_mut() {
+                use std::fmt::Write as _;
+                if !log.is_empty() {
+                    log.push(',');
+                }
+                let outcome = if threaded { "thread" } else { "no-thread" };
+                let _ = write!(log, "{b}={outcome}");
+            }
+            if threaded {
                 applied = true;
                 changed += 1;
                 break;
@@ -651,7 +660,9 @@ fn thread_only_proven_inputs_and_local_uses() {
         pos.ins().return_(&[]);
         let mut budget = if case == "budget" { 0 } else { 4096 };
         let before = f.display().to_string();
-        let (_, changed) = run(&mut f, &mut budget, true, !matches!(case, "legacy-forward" | "eq"), None);
+        let mut trace = String::new();
+        let (_, changed) = run(&mut f, &mut budget, true, !matches!(case, "legacy-forward" | "eq"), Some(&mut trace));
+        assert_eq!(trace.matches("=thread").count(), changed, "{case}: {trace}");
         if matches!(case, "eq" | "ne" | "direct" | "forward") {
             assert_eq!(changed, 1, "{case}");
             let redirected = if matches!(case, "eq" | "forward") { b } else { a };

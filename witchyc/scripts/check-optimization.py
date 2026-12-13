@@ -37,14 +37,14 @@ def body(source, name, *flags, **options):
     return result.stderr.decode().split(marker)[1].split("}", 1)[0]
 
 
-def reported_body(source, name, phase, **options):
+def reported_body(source, name, phase, stage="post-simplify", **options):
     report = source.with_suffix(f".{name}.{phase}.tsv")
     code = body(source, name, WITCHY_NATIVE_OPT_REPORT=str(report), **options)
     image = exe.read_bytes()
     with report.open() as stream:
         row, = [r for r in csv.DictReader(stream, delimiter="\t")
                 if r["pass"] == phase and r["instance_key"].startswith(name + "@")]
-    assert row["stage"] == "post-simplify", row
+    assert row["stage"] == stage, row
     assert body(source, name, **options) == code and exe.read_bytes() == image
     return code, row["decisions"]
 
@@ -5574,7 +5574,12 @@ fn main(console: Console<Write>):
         expected.append(q ^ (r // e) ^ (r % e))
     expected.extend([0, 5, 7])
     residue.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
-    same = body(residue, "same", **isolated)
+    same, trace = reported_body(residue, "same", "divisors", "lower", **isolated)
+    events = trace.split(",")
+    assert [e.split("=")[-1] for e in events] == [
+        "no-identity", "from-quotient", "residue", "residue"
+    ], trace
+    assert len(set(re.findall(r"(?:div|rem)@([0-9]+)", trace))) == 4, trace
     changed = body(residue, "changed", **isolated)
     assert same.count("udiv") == 1 and "urem" not in same, same
     assert changed.count("udiv") == 2, changed

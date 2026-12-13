@@ -213,7 +213,7 @@ impl Body<'_, '_> {
             Logical::Binary(site, op, left, right) => {
                 let left = self.one(left)?;
                 let right = self.one(right)?;
-                self.binary_typed(*op, left, right, expr.ty, self.proved_operation(*op, *site))
+                self.binary_typed(*op, left, right, expr.ty, *site, false)
             }
             Logical::Bits(_, Bits::Packed(packed), operands) => return self.packed(*packed, operands),
             Logical::Bits(site, op, operands) => {

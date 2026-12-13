@@ -589,9 +589,9 @@ impl Body<'_, '_> {
                     self.set(*local, &values)?;
                 }
                 Stmt::StorePlace(_, place, _, value) | Stmt::Replace(_, place, value) => {
-                    let (op, proved) = match statement {
-                        Stmt::StorePlace(site, _, op, _) => (*op, op.is_some_and(|op| self.proved_operation(op, *site))),
-                        _ => (None, false),
+                    let op = match statement {
+                        Stmt::StorePlace(site, _, op, _) => op.map(|op| (op, *site)),
+                        _ => None,
                     };
                     // A token written to a token place: erased, so only the value's own effects
                     // remain (docs/pointer-memory.md, "Permission tokens").
@@ -605,13 +605,13 @@ impl Body<'_, '_> {
                         self.fb.def_var(var, vector);
                         continue;
                     }
-                    let values = if let Some(op) = op {
+                    let values = if let Some((op, site)) = op {
                         let old = self.read_location(location)?[0];
                         let step = matches!(op, Binary::Add) && place.projections.is_empty() && !place.pointer
                             && self.steps.contains(&place.root) && place.ty == Ty::U64
                             && matches!(value.kind, Logical::U64(1));
                         let right = self.one(value)?;
-                        vec![self.binary_typed(op, old, right, place.ty, step || proved)]
+                        vec![self.binary_typed(op, old, right, place.ty, site, step)]
                     } else {
                         self.expr(value)?
                     };
@@ -696,11 +696,12 @@ impl Body<'_, '_> {
         Ok(true)
     }
 
-    fn binary_typed(&mut self, op: Binary, left: Value, right: Value, ty: Ty, proved_site: bool) -> Value {
+    fn binary_typed(&mut self, op: Binary, left: Value, right: Value, ty: Ty, site: u32, step: bool) -> Value {
+        let proved_site = step || self.proved_operation(op, site);
         // Both operands have already executed. Only the exact division
         // site can establish nonzero. Preserve any traps in its inputs.
         if proved_site && matches!(op, Binary::Div | Binary::Rem) && matches!(ty, Ty::Unsigned(_)) {
-            return self.proved_division(op, left, right);
+            return self.proved_division(op, left, right, site);
         }
         if (proved_site || self.abi.proved_arithmetic) && matches!(ty, Ty::Unsigned(_)) {
             match op {

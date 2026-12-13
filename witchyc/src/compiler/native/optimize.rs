@@ -945,7 +945,7 @@ impl Pipeline {
                 else if counts.exhausted { "budget" }
                 else if counts.visits > 0 { "no-identity" }
                 else { "no-proved-divisor" };
-            report.row(contracts::DIVISORS, index, "lower", "", format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
+            report.row(contracts::DIVISORS, index, "lower", &counts.decisions, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
                 counts.visits, counts.reduced, usize::from(counts.exhausted))).map_err(error)?;
         }
         Ok(())
