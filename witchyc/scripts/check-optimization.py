@@ -1033,6 +1033,20 @@ fn subtract(a: U8, b: U8) -> U8:
 fn reverse(a: U8, b: U8) -> U8:
     return subtract(b, a)
 
+fn biased(a: U8) -> U8:
+    return reverse(a, 197)
+
+fn invert(a: U8) -> U8:
+    return a ^ 165
+
+fn shift_bytes(dst: &mut [U8], src: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = biased(src[i])
+
+fn mask_bytes(dst: &mut [U8], src: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = invert(src[i])
+
 fn mix(dst: &mut [U8], key: U8):
     for i in 0..dst.len():
         let value = reverse(dst[i], key)
@@ -1073,6 +1087,12 @@ fn main(console: Console<Write>):
     checked(c.slice_mut(), a.slice(), 255)
     for i in 0..35:
         console.print_int(U8.to_u64(c[i]))
+    shift_bytes(c.slice_mut(), a.slice())
+    for i in 0..35:
+        console.print_int(U8.to_u64(c[i]))
+    mask_bytes(c.slice_mut(), a.slice())
+    for i in 0..35:
+        console.print_int(U8.to_u64(c[i]))
     mix(a.slice_mut(), 3)
     for i in 0..35:
         console.print_int(U8.to_u64(a[i]))
@@ -1080,17 +1100,18 @@ fn main(console: Console<Write>):
     x, y = [250] * 35, [13] * 35
     x[15], x[31], y[17] = 0, 255, 97
     expected = ([a * b for a, b in zip(x, y)] + [a + 63 for a in x] +
-                [3 - a for a in x] + [255 - a for a in x] + [3 - a for a in x])
+                [3 - a for a in x] + [255 - a for a in x] + [197 - a for a in x] +
+                [a ^ 165 for a in x] + [3 - a for a in x])
     for disabled in ("", "mapcalls", "zipmaps", "maps"):
         result = run(compiler, "build", arithmetic_maps, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert list(map(int, run(exe, "--output").stdout.splitlines())) == [v % 256 for v in expected]
-        for name in ("product", "plus", "delta", "mix", "checked"):
+        for name in ("product", "plus", "delta", "mix", "checked", "shift_bytes", "mask_bytes"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
             packed = (platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64") and
                       disabled not in ("maps", "zipmaps") and name != "checked" and
-                      not (disabled == "mapcalls" and name == "mix"))
+                      not (disabled == "mapcalls" and name in ("mix", "shift_bytes", "mask_bytes")))
             assert ("load.i8x16" in ir) == packed, (name, ir)
     arithmetic_maps.write_text(arithmetic_maps.read_text().replace("a.slice(), 255)", "a.slice(), 250)"))
     traps = []

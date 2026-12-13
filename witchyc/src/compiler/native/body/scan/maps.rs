@@ -7,6 +7,25 @@ use crate::compiler::{
     native::Function,
 };
 
+#[derive(Clone, Copy)]
+pub(in crate::compiler::native) enum Operand {
+    First,
+    Second,
+    Literal(u8),
+}
+
+impl Operand {
+    fn swapped(self) -> Self {
+        match self {
+            Self::First => Self::Second,
+            Self::Second => Self::First,
+            Self::Literal(_) => self,
+        }
+    }
+}
+
+const DIRECT: [Operand; 2] = [Operand::First, Operand::Second];
+
 // Track operand order through every total wrapper, including subtraction.
 // The caller still has to prove both lane accesses safe before packing.
 pub(in crate::compiler::native) fn summarize(
@@ -17,7 +36,7 @@ pub(in crate::compiler::native) fn summarize(
     let byte = Ty::Unsigned(Scalar::U8);
     for (i, target) in functions.iter_mut().enumerate() {
         let mut id = i;
-        let mut inputs = [0u8, 1];
+        let mut inputs = DIRECT;
         for _ in 0..8 {
             if fuel == 0 {
                 return;
@@ -48,6 +67,12 @@ pub(in crate::compiler::native) fn summarize(
             // Map each operand back to its original actual argument.
             // A wrapper may permute, repeat or ignore a parameter.
             let route = |arg: &Expr| {
+                if arg.ty != byte {
+                    return None;
+                }
+                if let Logical::U64(n) = arg.kind {
+                    return Some(Operand::Literal(u8::try_from(n).ok()?));
+                }
                 let i = root(arg)? as usize;
                 (i < f.params.len()).then(|| inputs[i])
             };
@@ -133,7 +158,7 @@ struct Kernel<'a> {
     source: Option<&'a Expr>,
     other: Option<&'a Expr>,
     key: Option<&'a Expr>,
-    op: Option<(Bits, [u8; 2])>,
+    op: Option<(Bits, [Operand; 2])>,
 }
 
 fn kernel<'a>(
@@ -191,7 +216,7 @@ fn kernel<'a>(
     let (source, other, key, op) = match operation(expr) {
         Some((operation, [a, b])) => {
             let (bits, inputs) = match operation {
-                Operation::Direct(bits) => (bits, [0, 1]),
+                Operation::Direct(bits) => (bits, DIRECT),
                 Operation::Call(id) => functions.get(id)?.byte_op?,
             };
             if !zip && matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul) {
@@ -201,7 +226,7 @@ fn kernel<'a>(
             let (read, key) = if swap { (b, a) } else { (a, b) };
             // Keep both actuals in the access plan even if one is
             // unused. Its evaluation may still fail in the scalar loop.
-            let op = (bits, inputs.map(|i| i ^ u8::from(swap)));
+            let op = (bits, if swap { inputs.map(Operand::swapped) } else { inputs });
             let src = input(read)?;
             if zip && matches!(key.kind, Logical::SliceIndex(..)) {
                 (Some(src), Some(input(key)?), None, Some(op))
@@ -342,6 +367,16 @@ impl Body<'_, '_> {
             }
             None
         };
+        // Materialize literal vectors outside the loop. Preserve all
+        // input extent checks even for a constant result.
+        let constants = k.op.map(|(_, inputs)| inputs.map(|operand| {
+            if let Operand::Literal(n) = operand {
+                let byte = self.fb.ins().iconst(I8, i64::from(n));
+                Some(self.fb.ins().splat(I8X16, byte))
+            } else {
+                None
+            }
+        }));
         let stop = self.chunk_stop(end, 16);
         let head = self.fb.create_block();
         let run = self.fb.create_block();
@@ -362,8 +397,12 @@ impl Body<'_, '_> {
             let key = key.unwrap_or_else(|| {
                 if bases[0] == bases[1] { bytes } else { load(bases[1]) }
             });
-            let operands = [bytes, key];
-            let [bytes, key] = inputs.map(|i| operands[usize::from(i)]);
+            let constants = constants.expect("operation has prepared operands");
+            let [bytes, key] = [0, 1].map(|i| match inputs[i] {
+                Operand::First => bytes,
+                Operand::Second => key,
+                Operand::Literal(_) => constants[i].expect("prepared literal"),
+            });
             match op {
                 Bits::WrapAdd => self.fb.ins().iadd(bytes, key),
                 Bits::WrapSub => self.fb.ins().isub(bytes, key),
