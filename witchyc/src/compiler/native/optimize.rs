@@ -639,6 +639,12 @@ impl Pipeline {
         self.expansion -= state.growth;
         self.loop_visits -= state.visits;
         if let Some(report) = &mut self.report {
+            let status = if !self.shifts { "disabled" }
+                else if state.shifts_removed != 0 { "applied" }
+                else if state.shift_visits != 0 { "missing-proof" }
+                else { "no-shift" };
+            report.row(index, "lower", &state.shift_sites, format_args!("shifts\t{index}\t{status}\t{}\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t{}",
+                state.shift_visits, state.shifts_removed, state.shift_visits - state.shifts_removed)).map_err(error)?;
             let status = if !self.unswitch && !self.peel { "disabled" }
                 else if state.unswitched + state.peeled != 0 { "applied" }
                 else if state.refused != 0 { "cost" }

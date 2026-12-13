@@ -236,7 +236,24 @@ impl Body<'_, '_> {
                         Bits::Xor => self.fb.ins().bxor(left, right),
                         Bits::Shl | Bits::Shr => {
                             let key = CheckSite::Shift(*site, *op == Bits::Shl, width.bits);
-                            if !self.abi.shifts || !self.abi.proved_sites.contains(&key) {
+                            let proved = self.abi.shifts && self.abi.proved_sites.contains(&key);
+                            if self.loops.measure && self.abi.shifts {
+                                use std::fmt::Write;
+                                self.loops.shift_visits += 1;
+                                self.loops.shifts_removed += usize::from(proved);
+                                let sites = &mut self.loops.shift_sites;
+                                if sites.len() < 4096 {
+                                    if !sites.is_empty() {
+                                        sites.push('|');
+                                    }
+                                    let direction = if *op == Bits::Shl { "shl" } else { "shr" };
+                                    let outcome = if proved { "proved" } else { "missing-proof" };
+                                    write!(sites, "{site}={direction}{},{outcome}", width.bits).unwrap();
+                                } else if !sites.ends_with("|truncated") {
+                                    sites.push_str("|truncated");
+                                }
+                            }
+                            if !proved {
                                 let past = self.fb.ins().icmp_imm_s(
                                     super::IntCC::UnsignedGreaterThanOrEqual,
                                     right,

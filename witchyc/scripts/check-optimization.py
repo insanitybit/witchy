@@ -1965,9 +1965,22 @@ fn main(console: Console<Write>):
     console.print_int(ordinary(1, 63))
 """)
     source.with_suffix(".expected").write_text("64\n9223372036854775808\n" * 2)
-    code = body(source, "proved", **isolated)
+    report = Path(tmp) / "shifts.tsv"
+    code = body(source, "proved", **isolated, WITCHY_NATIVE_OPT_REPORT=str(report))
+    reported = exe.read_bytes()
+    with report.open() as stream:
+        rows = {row["instance_key"].split("@")[0]: row
+                for row in csv.DictReader(stream, delimiter="\t") if row["pass"] == "shifts"}
+    for name, status, removed, outcome in (("proved", "applied", "2", "proved"),
+                                            ("ordinary", "missing-proof", "0", "missing-proof")):
+        row = rows[name]
+        assert (row["status"], row["visits"], row["removed"]) == (status, "2", removed), row
+        sites = [entry.split("=") for entry in row["decisions"].split("|")]
+        assert len({int(site) for site, _ in sites}) == 2, row
+        assert [detail for _, detail in sites] == [f"shl64,{outcome}", f"shr64,{outcome}"], row
     assert "ishl" in code and "ushr" in code and "trapnz" not in code, code
     assert "trapnz" in body(source, "ordinary", **isolated)
+    assert reported == exe.read_bytes()
     for switch in ("shifts", "compositional"):
         assert "trapnz" in body(source, "proved", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
     assert "trapnz" in body(source, "proved", **isolated, WITCHY_NATIVE_CHECKED="1")
@@ -3247,7 +3260,7 @@ def check_literal():
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects", "columns"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "shifts", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects", "columns"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
