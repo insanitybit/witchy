@@ -6415,6 +6415,37 @@ fn main(console: Console<Write>):
         assert "popcnt" in baseline and " = -17" in baseline, baseline
         assert " = -17" not in original, original
         direct = scan.read_text()
+        tables = Path(tmp) / "scan-tables.wy"
+        helpers = """fn invert(a: Bool) -> Bool:
+    if a:
+        return false
+    return true
+
+fn either(a: Bool, b: Bool) -> Bool:
+    if a:
+        return true
+    return b
+
+fn same_key(a: U8, b: U8) -> Bool:
+    return invert(either(a < b, b < a))
+
+fn keep(a: Bool, b: Bool) -> Bool:
+    return a
+
+"""
+        program = direct.replace("fn first", helpers + "fn first")
+        equality = "bytes[i] == needle"
+        composed = "invert(either(bytes[i] < needle, bytes[i] > needle))"
+        program = program.replace(equality, "same_key(bytes[i], needle)", 1).replace(equality, composed)
+        tables.write_text(program)
+        tables.with_suffix(".expected").write_bytes(scan.with_suffix(".expected").read_bytes())
+        for name in ("first", "count"):
+            assert_scan(body(tables, name, **isolated), name)
+            assert "load.i8x16" not in body(tables, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+        # The ignored argument can fail and must still be evaluated.
+        tables.write_text(program.replace(composed, "keep(bytes[i] == needle, 31 / initial == 1)"))
+        assert "load.i8x16" not in body(tables, "count", **isolated)
+
         # A constant discards the checked arm in the helper. The range
         # endpoint is copied before the loop and guards the visible index.
         guarded = Path(tmp) / "scan-guards.wy"

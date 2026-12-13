@@ -41,6 +41,7 @@ enum Fact {
     // One bit per ordering. Set means the second byte, clear the first.
     Byte(u8),
     Test(u8),
+    BooleanTable(u8),
 }
 
 impl Fact {
@@ -89,6 +90,9 @@ fn byte<'a>(
 }
 
 fn summary(f: &super::super::super::Function) -> Option<Fact> {
+    if let Some(bits) = f.boolean_table {
+        return Some(Fact::BooleanTable(bits));
+    }
     if let Some(bits) = f.byte_choice {
         return Some(Fact::Byte(bits));
     }
@@ -124,10 +128,28 @@ fn evaluate<'a>(
         }
         Logical::Binary(_, op, a, b) => (mask(super::relation(op)?)?, a.as_ref(), b.as_ref()),
         Logical::Call(call) if call.contract_site.is_none() => {
+            let callee = target(call.instance? as usize)?;
+            if let Fact::BooleanTable(table) = callee {
+                // Call arguments are eager even when the table ignores a column.
+                let (first, rest) = call.args.split_first()?;
+                let a = evaluate(first, live, read, target, work, depth - 1)?;
+                let b = match rest {
+                    [] => 0,
+                    [second] => evaluate(second, live, read, target, work, depth - 1)?,
+                    _ => return None,
+                };
+                let mut result = 0;
+                for (i, row) in [!a & !b, a & !b, !a & b, a & b].into_iter().enumerate() {
+                    if table & (1 << i) != 0 {
+                        result |= row;
+                    }
+                }
+                return Some(result & live);
+            }
             let [a, b] = call.args.as_slice() else {
                 return None;
             };
-            (target(call.instance? as usize)?.test()?, a, b)
+            (callee.test()?, a, b)
         }
         _ => return None,
     };
@@ -144,34 +166,48 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
         return None;
     }
     let f = &plan.instances.get(i)?.function;
-    if f.params.as_slice() != [BYTE, BYTE]
-        || (f.result != Ty::Bool && f.result != BYTE)
+    let boolean = matches!(f.params.as_slice(), [Ty::Bool] | [Ty::Bool, Ty::Bool]);
+    if (!boolean && f.params.as_slice() != [BYTE, BYTE])
+        || (f.result != Ty::Bool && (boolean || f.result != BYTE))
         || f.contract.is_some()
         || f.suspends
         || !f.addressed.is_empty()
         || f.body.len() > 10
         || f.locals.len() > 12
-        || f.locals.iter().any(|l| l.ty != BYTE && l.ty != Ty::Bool)
+        || f.locals.iter().any(|l| l.ty != Ty::Bool && (boolean || l.ty != BYTE))
     {
         return None;
     }
     path.push(i);
     let mut slots = [None; 12];
-    slots[0] = Some(Fact::Byte(0));
-    slots[1] = Some(Fact::Byte(ALL));
+    let live = if boolean {
+        // Row index = first + 2 * second. Unary functions repeat both rows.
+        slots[0] = Some(Fact::Test(0b1010));
+        if f.params.len() == 2 {
+            slots[1] = Some(Fact::Test(0b1100));
+        }
+        0b1111
+    } else {
+        slots[0] = Some(Fact::Byte(0));
+        slots[1] = Some(Fact::Byte(ALL));
+        ALL
+    };
     let mut accepted = 0;
     let pending = paths(
-        &f.body, &mut slots, ALL, &mut accepted,
+        &f.body, &mut slots, live, &mut accepted,
         &mut |id| summarize(plan, id, path, fuel), &mut 48, 8,
     );
     path.pop();
     if pending? != 0 {
         return None;
     }
+    if boolean {
+        return Some(Fact::BooleanTable(accepted));
+    }
     Some(if f.result == BYTE { Fact::Byte(accepted) } else { Fact::Test(accepted) })
 }
 
-// Each bit denotes one possible ordering of the two parameters.
+// Each bit denotes one byte ordering or Boolean input combination.
 // A return consumes its incoming orderings. Only fallthrough bits
 // reach the suffix. Branch-local definitions never escape their arm.
 fn paths(
@@ -193,7 +229,7 @@ fn paths(
         *work = work.checked_sub(1)?;
         let mut read = |e: &Expr| *slots.get(root(e)? as usize)?;
         let mut test = |e: &Expr| match e.kind {
-            Logical::Bool(v) => Some(if v { ALL } else { 0 }),
+            Logical::Bool(v) => Some(if v { live } else { 0 }),
             _ => evaluate(e, live, &mut read, target, work, 10),
         };
         match stmt {
@@ -302,7 +338,7 @@ pub(in crate::compiler::native) fn extend(
             break;
         }
         let f = &plan.instances[i].function;
-        let plain = f.params.as_slice() == [BYTE, BYTE];
+        let plain = matches!(f.params.as_slice(), [BYTE, BYTE] | [Ty::Bool] | [Ty::Bool, Ty::Bool]);
         if plain {
             if func.predicate.is_some() {
                 continue;
@@ -317,6 +353,7 @@ pub(in crate::compiler::native) fn extend(
         let mut fuel = limit;
         if plain {
             match summarize(plan, i, &mut path, &mut fuel) {
+                Some(Fact::BooleanTable(bits)) => func.boolean_table = Some(bits),
                 Some(Fact::Byte(bits)) => func.byte_choice = Some(bits),
                 Some(Fact::Test(bits)) => func.predicate = relation(bits),
                 None => {}
