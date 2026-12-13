@@ -42,6 +42,11 @@ pub(in crate::compiler::native) struct Recipe {
     output: Operand,
 }
 
+struct Helpers<'a> {
+    plan: &'a Plan,
+    predicates: Option<&'a [Function]>,
+}
+
 impl Recipe {
     fn empty() -> Self {
         Self { steps: [(Step::Binary(Bits::Or), [Operand::First; 2]); MAX_STEPS], len: 0, output: Operand::First }
@@ -59,14 +64,14 @@ impl Recipe {
     }
 
     fn helper(
-        &mut self, plan: &Plan, id: usize, inputs: &[Operand], fuel: &mut usize, depth: usize,
+        &mut self, helpers: &Helpers<'_>, id: usize, inputs: &[Operand], fuel: &mut usize, depth: usize,
     ) -> Option<Operand> {
         *fuel = fuel.checked_sub(1)?;
         if depth >= 8 {
             return None;
         }
         let byte = Ty::Unsigned(Scalar::U8);
-        let f = &plan.instances.get(id)?.function;
+        let f = &helpers.plan.instances.get(id)?.function;
         if f.result != byte || !(1..=inputs.len()).contains(&f.params.len())
             || !f.params.iter().all(|&ty| ty == byte)
             || f.suspends || f.contract.is_some() || !f.addressed.is_empty()
@@ -90,7 +95,7 @@ impl Recipe {
         for stmt in prefix {
             *fuel = fuel.checked_sub(1)?;
             let Stmt::Set(local, init) = stmt else { return None };
-            let value = self.expr(plan, init, &bindings, fuel, depth)?;
+            let value = self.expr(helpers, init, &bindings, fuel, depth)?;
             if bindings.get_mut(*local as usize)?.replace(value).is_some() {
                 return None;
             }
@@ -98,7 +103,7 @@ impl Recipe {
         let returned = |recipe: &mut Self, stmt: &Stmt, fuel: &mut usize| {
             let Stmt::Return(expr, drops, _) = stmt else { return None };
             if !drops.is_empty() { return None; }
-            recipe.expr(plan, expr, &bindings, fuel, depth)
+            recipe.expr(helpers, expr, &bindings, fuel, depth)
         };
         let (last, fallback) = tail;
         let Stmt::If(test, yes, no) = last else { return returned(self, last, fuel) };
@@ -107,10 +112,16 @@ impl Recipe {
             ([], Some(stmt)) | ([stmt], None) => stmt,
             _ => return None,
         };
-        let Logical::Binary(_, op, left, right) = &test.kind else { return None };
-        let cc = super::relation(op)?;
-        let x = self.expr(plan, left, &bindings, fuel, depth)?;
-        let y = self.expr(plan, right, &bindings, fuel, depth)?;
+        let (cc, x, y) = match &test.kind {
+            Logical::Binary(_, op, left, right) if super::relation(op).is_some() => (
+                super::relation(op)?,
+                self.expr(helpers, left, &bindings, fuel, depth)?,
+                self.expr(helpers, right, &bindings, fuel, depth)?,
+            ),
+            _ => super::condition::pair(helpers.predicates?, test, |e| {
+                self.expr(helpers, e, &bindings, fuel, depth)
+            })?,
+        };
         let Operand::Result(mask) = self.push(Step::Mask(cc), [x, y])? else { return None };
         // Speculation is limited to the same total operations as straight-line
         // recipes. A failure, effect or unsupported arm rejects the entire call.
@@ -120,7 +131,7 @@ impl Recipe {
     }
 
     fn expr(
-        &mut self, plan: &Plan, e: &Expr, params: &[Option<Operand>], fuel: &mut usize, depth: usize,
+        &mut self, helpers: &Helpers<'_>, e: &Expr, params: &[Option<Operand>], fuel: &mut usize, depth: usize,
     ) -> Option<Operand> {
         *fuel = fuel.checked_sub(1)?;
         if e.ty != Ty::Unsigned(Scalar::U8) || depth > 8 {
@@ -133,26 +144,27 @@ impl Recipe {
             return params.get(i as usize).copied().flatten();
         }
         let (op, args) = operation(e)?;
-        let values = args.bind(|arg| self.expr(plan, arg, params, fuel, depth + 1))?;
+        let values = args.bind(|arg| self.expr(helpers, arg, params, fuel, depth + 1))?;
         match op {
             Operation::Direct(bits) => self.push(Step::Binary(bits), [values[0], values[1]]),
-            Operation::Call(id) => self.helper(plan, id, &values[..args.len], fuel, depth + 1),
+            Operation::Call(id) => self.helper(helpers, id, &values[..args.len], fuel, depth + 1),
         }
     }
 }
 
 pub(in crate::compiler::native) fn summarize(
-    plan: &Plan, functions: &mut [Function], mut fuel: usize,
+    plan: &Plan, functions: &mut [Function], mut fuel: usize, conditions: bool,
 ) {
     let formals: [_; MAX_ARGS] = std::array::from_fn(|i| Operand::Formal(i as u8));
-    for (i, target) in functions.iter_mut().enumerate() {
+    for i in 0..functions.len() {
         if fuel == 0 {
             return;
         }
         let mut recipe = Recipe::empty();
-        if let Some(output) = recipe.helper(plan, i, &formals, &mut fuel, 0) {
+        let helpers = Helpers { plan, predicates: conditions.then_some(&*functions) };
+        if let Some(output) = recipe.helper(&helpers, i, &formals, &mut fuel, 0) {
             recipe.output = output;
-            target.byte_op = Some(Box::new(recipe));
+            functions[i].byte_op = Some(Box::new(recipe));
         }
     }
 }

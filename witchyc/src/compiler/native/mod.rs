@@ -516,8 +516,12 @@ fn object(
     if optimizer.guard_budget_calls != 0 {
         body::unswitch::summarize(&plan, &mut functions, optimizer.guard_budget_calls);
     }
+    // Predicate summaries feed byte maps, which in turn feed stream producers.
+    if optimizer.conditions {
+        body::scan::condition::extend(&plan, &mut functions, optimizer.rangescan);
+    }
     if optimizer.mapcall_budget != 0 {
-        body::scan::maps::summarize(&plan, &mut functions, optimizer.mapcall_budget);
+        body::scan::maps::summarize(&plan, &mut functions, optimizer.mapcall_budget, optimizer.conditions);
     }
     if optimizer.stream {
         // Producer closures can compose the completed byte helper summaries.
@@ -526,9 +530,6 @@ fn object(
                 &instance.function, &plan, &functions, optimizer.mapcall_budget != 0,
             );
         }
-    }
-    if optimizer.conditions {
-        body::scan::condition::extend(&plan, &mut functions, optimizer.rangescan);
     }
     times.lower_ns = phase.elapsed().as_nanos();
 

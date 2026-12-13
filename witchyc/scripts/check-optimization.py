@@ -1229,6 +1229,47 @@ fn main(console: Console<Write>):
     code = check(program, [x ^ 91 if x < 124 else x & 127 for x in raw])
     assert "load.i8x16" in code and "bitselect" in code, code
     assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
+    # Resolve the same ordering through a branchy callee and reversed arguments.
+    earlier = program.replace("fn classify(", """fn earlier(limit: U8, x: U8) -> Bool:
+    if x == limit:
+        return false
+    return limit > x
+
+fn classify(""").replace("x < threshold", "earlier(threshold, x)")
+    code = check(earlier, [x ^ 91 if x < 124 else x & 127 for x in raw])
+    assert "load.i8x16" in code and "bitselect" in code, code
+    for disabled in ("predicates", "conditions"):
+        assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+    combined = earlier.replace("if earlier(threshold, x):", "if earlier(threshold, x) || x == threshold:")
+    code = check(combined, [x ^ 91 if x <= 124 else x & 127 for x in raw])
+    assert "load.i8x16" in code and "bitselect" in code, code
+    # The same summary must reach an iterator producer before stream planning.
+    pipeline = earlier.split("fn paint")[0].replace("import console", "import console\nimport iter")
+    pipeline += """fn screened(src: &[U8], stop: U64, threshold: U8, key: U8, cutoff: U8) -> U64:
+    let mut total: U64 = 0
+    for byte in filter(map(0..stop, fn(i: U64) -> U8: route(key, src[i], threshold)), fn(x: U8) -> Bool: x > cutoff):
+        total += U8.to_u64(byte)
+    return total
+
+fn main(console: Console<Write>):
+    let mut src: [U8; 67] = [0; 67]
+    for i in 0..67:
+        src[i] = U8.truncate(i * 31)
+    for n in 0..68:
+        console.print_int(screened(src.slice(), n, 124, 91, 65))
+"""
+    mapped = [x ^ 91 if x < 124 else x & 127 for x in raw]
+    source.write_text(pipeline)
+    source.with_suffix(".expected").write_text("".join(
+        f"{sum(x for x in mapped[:n] if x > 65)}\n" for n in range(68)))
+    code = body(source, "screened", **isolated)
+    assert "load.i8x16" in code and "bitselect" in code, code
+
+    # A third independent operand cannot use a two-value ordering table.
+    three = combined.replace("|| x == threshold", "|| x == key").replace("124, 91", "124, 155")
+    code = check(three, [x ^ 155 if x < 124 or x == 155 else x & 127 for x in raw])
+    assert "load.i8x16" not in code, code
+
     # An earlier caller operation shifts the select's mask index.
     changed = program.replace("src[i], threshold", "src[i] ^ 7, threshold")
     changed = changed.replace("return x ^ key", "return key").replace("return x & 127", "return 33")
