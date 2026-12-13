@@ -207,7 +207,7 @@ struct Summaries<'a> {
 
 // Consuming the final unit is legal. Report exhaustion only when a
 // further summary or operand visit was actually refused.
-struct SummaryFuel {
+pub(super) struct SummaryFuel {
     left: usize,
     refused: bool,
 }
@@ -215,6 +215,16 @@ struct SummaryFuel {
 impl SummaryFuel {
     fn new(left: usize) -> Self {
         Self { left, refused: false }
+    }
+
+    pub(super) fn bounded<T>(
+        remaining: &mut usize, ceiling: usize, run: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Result<Option<T>, ()> {
+        let limit = (*remaining).min(ceiling);
+        let mut work = Self::new(limit);
+        let result = run(&mut work);
+        *remaining -= limit - work.left;
+        if work.refused { Err(()) } else { Ok(result) }
     }
 
     fn charge(&mut self) -> Option<()> {
@@ -274,19 +284,16 @@ pub(in crate::compiler::native) fn revisit(
 ) -> Result<Option<IntCC>, ()> {
     // Each step is charged before use. Publish only a completed
     // interpretation, even when the final visit consumes the last unit.
-    let limit = (*remaining).min(48);
-    let mut work = SummaryFuel::new(limit);
-    let mut used = false;
-    let fact = interpret(source, &mut |id| {
-        let fact = summary(functions.get(id)?)?;
-        used = true;
-        Some(fact)
-    }, &mut work);
-    *remaining -= limit - work.left;
-    if work.refused {
-        return Err(());
-    }
-    Ok(fact.filter(|_| used).and_then(Fact::test).and_then(relation))
+    SummaryFuel::bounded(remaining, 48, |work| {
+        let mut used = false;
+        let fact = interpret(source, &mut |id| {
+            let fact = summary(functions.get(id)?)?;
+            used = true;
+            Some(fact)
+        }, work)?;
+        if !used { return None; }
+        relation(fact.test()?)
+    })
 }
 
 fn interpret(
@@ -641,7 +648,16 @@ pub(in crate::compiler::native) fn eligible(f: &crate::compiler::logical_body::F
 pub(super) fn pair<'a, T: Copy + Eq>(
     functions: &[super::super::super::Function],
     check: &'a Expr,
+    operand: impl FnMut(&'a Expr) -> Option<T>,
+) -> Option<(IntCC, T, T)> {
+    pair_with_fuel(functions, check, operand, &mut SummaryFuel::new(32))
+}
+
+pub(super) fn pair_with_fuel<'a, T: Copy + Eq>(
+    functions: &[super::super::super::Function],
+    check: &'a Expr,
     mut operand: impl FnMut(&'a Expr) -> Option<T>,
+    work: &mut SummaryFuel,
 ) -> Option<(IntCC, T, T)> {
     let mut values = [None; 2];
     let bits = evaluate(
@@ -654,7 +670,7 @@ pub(super) fn pair<'a, T: Copy + Eq>(
             Some(Fact::Byte(if slot == 0 { 0 } else { ALL }))
         },
         &mut |i| summary(functions.get(i)?),
-        &mut SummaryFuel::new(32),
+        work,
         10,
     )?;
     Some((relation(bits)?, values[0]?, values[1]?))

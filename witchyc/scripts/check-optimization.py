@@ -2378,6 +2378,17 @@ fn below(a: U8, b: U8) -> Bool:
         assert "load.i8x16" not in body(ranges, name, WITCHY_NATIVE_OPT_DISABLE="lateconditions")
     for switch in ("streamconditions", "stream"):
         assert "load.i8x16" not in body(ranges, "filtered", WITCHY_NATIVE_OPT_DISABLE=switch)
+    # Finish on the last visit, but never publish a partially evaluated filter.
+    ranges.write_text(nested.replace("widen(a) < widen(b)", "a < b").replace(
+        "below(needle, bytes[at])", "below(needle, bytes[at]) && true"))
+    for limit, outcome in ((4, "budget"), (5, "applied")):
+        report = Path(tmp) / f"filter-work-{limit}.tsv"
+        body(ranges, "filtered", WITCHY_NATIVE_OPT_REPORT=str(report), WITCHY_NATIVE_OPT_BUDGET=str(limit))
+        with report.open() as stream:
+            row, = (r for r in csv.DictReader(stream, delimiter="\t")
+                    if r["pass"] == "conditions" and r["stage"] == "stream")
+        assert row["status"] == outcome and int(row["visits"]) == limit - 2, row
+        assert "remaining=0" in row["decisions"], row
     # A checked operation on the selected byte is not a bare operand.
     ranges.write_text(nested.replace("below(needle, bytes[at])", "below(needle, bytes[at] + 1)"))
     ranges.with_suffix(".expected").write_bytes(b"3\n39\n")

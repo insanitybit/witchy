@@ -887,17 +887,19 @@ impl Pipeline {
         &mut self, index: usize, pending: super::body::scan::stream::PendingFilter,
         source: &crate::compiler::logical_body::Function, functions: &mut [super::Function],
     ) -> super::Result<()> {
-        // Reserve the full bounded pair interpreter before evaluating.
         let start = self.report.as_ref().map(|_| Instant::now());
-        let (status, visits) = if self.condition_budget < 32 {
-            ("budget", 0)
-        } else {
-            self.condition_budget -= 32;
-            functions[index].stream = pending.resolve(source, functions);
-            (if functions[index].stream.is_some() { "applied" } else { "unsupported" }, 32)
+        let before = self.condition_budget;
+        let status = match pending.resolve(source, functions, &mut self.condition_budget) {
+            Ok(Some(stream)) => {
+                functions[index].stream = Some(stream);
+                "applied"
+            }
+            Ok(None) => "unsupported",
+            Err(()) => "budget",
         };
+        let visits = before - self.condition_budget;
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let detail = format!("filter-reservation={visits},remaining={}", self.condition_budget);
+            let detail = format!("filter-visits={visits},remaining={}", self.condition_budget);
             report.row(contracts::CONDITIONS, index, "stream", &detail, format_args!(
                 "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
             )).map_err(error)?;

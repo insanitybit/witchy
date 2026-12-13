@@ -116,9 +116,17 @@ pub(in crate::compiler::native) struct PendingFilter {
 impl PendingFilter {
     pub(in crate::compiler::native) fn resolve(
         self, f: &Function, functions: &[super::super::super::Function],
+        remaining: &mut usize,
+    ) -> std::result::Result<Option<Summary>, ()> {
+        condition::SummaryFuel::bounded(remaining, 32, |work| self.interpret(f, functions, work))
+    }
+
+    fn interpret(
+        self, f: &Function, functions: &[super::super::super::Function],
+        work: &mut condition::SummaryFuel,
     ) -> Option<Summary> {
         let Stmt::Return(value, _, _) = body(&f.body).last()? else { return None };
-        let (cc, left, right) = condition::pair(functions, value, |operand| {
+        let (cc, left, right) = condition::pair_with_fuel(functions, value, |operand| {
             if byte(operand, self.slice) {
                 Some(true)
             } else if root(operand) == Some(self.key) {
@@ -126,7 +134,7 @@ impl PendingFilter {
             } else {
                 None
             }
-        })?;
+        }, work)?;
         let cc = match (left, right) {
             (true, false) => cc,
             (false, true) => cc.swap_args(),
