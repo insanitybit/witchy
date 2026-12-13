@@ -2888,6 +2888,26 @@ fn main(console: Console<Write>):
         code = body(source, "measure", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
         assert "imul" in code and ("store" in code) == (disabled == "results"), code
 
+    # Remap output ordinals through a constructor, including repeated reads.
+    repacked = program.replace("return measure(x, n)",
+                               "let row = measure(x, n)\n    return Stats(row.count, row.digest, row.total)")
+    repacked = repacked.replace(").total", ").count")
+    source.write_text(repacked)
+    code = body(source, "measure", **isolated)
+    assert "imul" not in code and "store" not in code, code
+    assert "imul" in body(source, "measure", WITCHY_NATIVE_OPT_DISABLE="results", **isolated)
+    source.write_text(repacked.replace("row.count", "row.total") +
+                      "    console.print_int(relay(7, 2).total)\n")
+    expected.write_bytes(b"0\n4005\n1\n")
+    assert "imul" not in body(source, "measure", **isolated)
+
+    # All three output fields are observable across these calls.
+    source.write_text(repacked + "    console.print_int(relay(7, 2).total)\n"
+                      "    console.print_int(relay(7, 2).digest)\n")
+    expected.write_bytes(b"0\n4005\n2\n65766\n")
+    code = body(source, "measure", **isolated)
+    assert "imul" in code and "store" in code, code
+
     # Demand from another caller must keep both fields, including a nested argument.
     source.write_text(program + "    console.print_int(relay(relay(1, 0).total + 7, 2).digest)\n")
     expected.write_bytes(b"0\n4005\n65766\n")

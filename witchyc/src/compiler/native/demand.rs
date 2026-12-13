@@ -245,9 +245,16 @@ pub(super) struct Private {
     pub results: Vec<Option<u64>>,
 }
 
+enum ResultEdge {
+    Copy(usize),
+    Field { target: usize, output: u32, input: u32 },
+}
+
 struct Demand {
     results: Vec<u64>,
-    return_edges: BTreeMap<usize, Vec<usize>>,
+    return_edges: BTreeMap<usize, Vec<ResultEdge>>,
+    scalar_return: bool,
+    repacked_reads: usize,
     returning: bool,
     projection: Option<u64>,
     copy_read: bool,
@@ -339,6 +346,8 @@ pub(super) fn inputs(
     let mut d = Demand {
         results: vec![0; plan.instances.len()],
         return_edges: BTreeMap::new(),
+        scalar_return: false,
+        repacked_reads: 0,
         returning: false,
         projection: None,
         copy_read: false,
@@ -424,7 +433,10 @@ pub(super) fn inputs(
                     d.forwards[src].push(dest);
                     true
                 });
+            d.scalar_return = d.result_fuel != 0 && i != d.main && !d.locals.is_empty()
+                && layout.scalar_record(f.result)? && layout.vector_pair(f.result)?.is_none();
             d.block(&f.body);
+            debug_assert_eq!(d.repacked_reads, 0);
             let exposed = |id: usize| f.locals[id].mutable || f.addressed.contains(&(id as u32));
             for (&local, &node) in &d.local_results {
                 d.results[node] = if exposed(local) {
@@ -439,7 +451,7 @@ pub(super) fn inputs(
                         d.results[target] = u64::MAX;
                     } else {
                         d.result_fuel -= 1;
-                        d.return_edges.entry(node).or_default().push(target);
+                        d.return_edges.entry(node).or_default().push(ResultEdge::Copy(target));
                     }
                 } else {
                     d.results[target] |= if exposed(local) {
@@ -772,8 +784,20 @@ impl Demand {
                 let Some(targets) = self.return_edges.get(&id) else {
                     continue;
                 };
-                for &target in targets {
-                    let bits = self.results[target] | self.results[id];
+                let demand = self.results[id];
+                for edge in targets {
+                    let (target, required) = match *edge {
+                        ResultEdge::Copy(target) => (target, demand),
+                        ResultEdge::Field { target, output, input } => {
+                            if demand.count_ones() <= super::DIRECT_RESULT_WORDS
+                                && demand & (1 << output) == 0
+                            {
+                                continue;
+                            }
+                            (target, 1 << input)
+                        }
+                    };
+                    let bits = self.results[target] | required;
                     if bits != self.results[target] {
                         self.results[target] = if bits.count_ones() > super::DIRECT_RESULT_WORDS {
                             u64::MAX
@@ -836,6 +860,13 @@ impl Demand {
         }
     }
 }
+fn field_read(e: &Expr) -> Option<(usize, u32)> {
+    let Value::ReadPlace(p) = &e.kind else { return None };
+    let [crate::compiler::logical_place::Projection::Field { ordinal }] = p.projections.as_slice()
+        else { return None };
+    (!p.pointer && *ordinal < 64).then_some((p.root as usize, *ordinal))
+}
+
 impl Visit for Demand {
     fn operation(&mut self, e: &Expr) {
         // Project visits its immediate producer next, before any call arguments.
@@ -878,6 +909,26 @@ impl Visit for Demand {
         if self.locals.is_empty() {
             return;
         }
+        // A flat constructor made entirely of field reads has one root visit
+        // per argument in order. Record dependencies before visiting those
+        // roots. Parameter liveness still sees every read, including repeats.
+        if self.scalar_return
+            && let Stmt::Return(e, ..) = stmt
+            && let Value::Aggregate(args) = &e.kind
+            && args.len() <= self.result_fuel
+            && args.len() <= 64
+            && args.iter().all(|arg| field_read(arg).is_some())
+        {
+            self.result_fuel -= args.len();
+            self.repacked_reads = args.len();
+            for (output, arg) in args.iter().enumerate() {
+                let (local, input) = field_read(arg).unwrap();
+                let target = self.local_result(local);
+                self.return_edges.entry(self.caller).or_default().push(ResultEdge::Field {
+                    target, output: output as u32, input,
+                });
+            }
+        }
         // Visit calls root immediately for a bare read. Suppress only the
         // whole-record local read, retaining ordinary parameter liveness.
         if self.result_fuel != 0
@@ -894,7 +945,7 @@ impl Visit for Demand {
                 return;
             };
             let source = self.local_result(src);
-            self.return_edges.entry(dest).or_default().push(source);
+            self.return_edges.entry(dest).or_default().push(ResultEdge::Copy(source));
             self.result_fuel -= 1;
             self.copy_read = true;
         }
@@ -924,7 +975,9 @@ impl Visit for Demand {
         }
     }
     fn root(&mut self, p: &Place) {
-        if !std::mem::take(&mut self.copy_read)
+        if self.repacked_reads != 0 {
+            self.repacked_reads -= 1;
+        } else if !std::mem::take(&mut self.copy_read)
             && let Some(bits) = self.reads.get_mut(p.root as usize)
         {
             *bits |= match p.projections.as_slice() {
@@ -965,7 +1018,7 @@ impl Visit for Demand {
             self.return_edges
                 .entry(self.caller)
                 .or_default()
-                .push(target);
+                .push(ResultEdge::Copy(target));
         } else if let Some(param) = self.argument.take() {
             self.consumers.push((param, target));
         } else if let Some(local) = self.assignment.take() {
