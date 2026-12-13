@@ -126,6 +126,18 @@ impl Flow {
         Self { cfg, domtree, same: BTreeMap::new(), canonical: false }
     }
 
+    // Value numbering can replace the incoming definition after the
+    // forwarding map was built. Resolve that replacement at the point
+    // of use. Argument or successor edits still require a refresh.
+    pub(super) fn resolved(&self, f: &ir::Function, value: Value) -> Value {
+        let v = f.dfg.resolve_aliases(value);
+        if !matches!(f.dfg.value_def(v), ir::ValueDef::Param(..)) {
+            return v;
+        }
+        let root = self.invariant(v);
+        if root == v || !self.canonical { root } else { f.dfg.resolve_aliases(root) }
+    }
+
     pub(super) fn invariant(&self, mut value: Value) -> Value {
         for _ in 0..if self.canonical { 1 } else { 16 } {
             let Some(Join::One(next)) = self.same.get(&value) else { break };

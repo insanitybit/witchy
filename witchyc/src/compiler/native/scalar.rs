@@ -41,6 +41,24 @@ enum Key {
     Compare(ir::condcodes::IntCC, Value, Value),
 }
 
+// Compare expressions through forwarded operands without rewriting
+// their SSA uses. Range queries still see the original correlated edges.
+fn forwarded_key(f: &Function, flow: &Flow, key: Key) -> Key {
+    let root = |v| flow.resolved(f, v);
+    match key {
+        Key::Binary(op, a, b) => {
+            let [mut x, mut y] = [a, b].map(root);
+            if x > y && !matches!(op, Op::Isub | Op::UsubOverflow | Op::SsubOverflow) {
+                std::mem::swap(&mut x, &mut y);
+            }
+            Key::Binary(op, x, y)
+        }
+        Key::Compare(cc, a, b) => Key::Compare(cc, root(a), root(b)),
+        Key::Passed(op, v) => Key::Passed(op, root(v)),
+        Key::Constant(..) => key,
+    }
+}
+
 fn key(f: &Function, i: Inst, checked: bool) -> Option<Key> {
     let dfg = &f.dfg;
     if checked && let Data::Binary {
@@ -819,6 +837,7 @@ pub(super) fn run(
             if checked && matches!(f.dfg.insts[i].opcode(), Op::Trapnz | Op::Trapz) {
                 let flag = f.dfg.resolve_aliases(f.dfg.inst_args(i)[0]);
                 let k = Key::Passed(f.dfg.insts[i].opcode(), flag);
+                let k = if counts.joined { forwarded_key(f, flow, k) } else { k };
                 if seen.get(&k).is_some_and(|&(origin, _)| {
                     origin == block || flow.domtree.block_dominates(origin, block)
                 }) {
@@ -851,7 +870,7 @@ pub(super) fn run(
                 // incoming value. The actual SSA operands stay in place.
                 let mut source = |v| {
                     if counts.joined && matches!(f.dfg.value_def(v), ir::ValueDef::Param(..)) {
-                        let original = flow.invariant(v);
+                        let original = flow.resolved(f, v);
                         if !compute && original == v {
                             pending.unique(f, flow, v, &mut fuel).unwrap_or(v)
                         } else {
@@ -888,6 +907,9 @@ pub(super) fn run(
             }
             if let Key::Constant(_, n) = k {
                 known[f.dfg.first_result(i).as_u32() as usize] = Some(n);
+            }
+            if counts.joined {
+                k = forwarded_key(f, flow, k);
             }
             if let Some(&(origin, old)) = seen.get(&k)
                 && (origin == block || flow.domtree.block_dominates(origin, block))
@@ -1364,6 +1386,40 @@ mod tests {
             assert!(f.layout.inst_block(again).is_none());
             assert!(f.layout.inst_block(last).is_some());
             assert_eq!(f.display().to_string().contains("umul_overflow"), keep);
+        }
+    }
+
+    #[test]
+    fn checked_reuse_requires_agreement_on_every_forwarding_edge() {
+        for (enabled, conflict) in [(true, false), (true, true), (false, false)] {
+            let mut f = Function::new();
+            let [start, join] = std::array::from_fn(|_| {
+                let block = f.dfg.make_block();
+                f.layout.append_block(block);
+                block
+            });
+            let x = f.dfg.append_block_param(start, I64);
+            let y = f.dfg.append_block_param(start, I64);
+            let arg = f.dfg.append_block_param(join, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(start);
+            let (first, flag) = pos.ins().usub_overflow(x, y);
+            let check = pos.ins().trapnz(flag, ir::TrapCode::unwrap_user(1));
+            let other = if conflict { y } else { x };
+            pos.ins().brif(y, join, &[x.into()], join, &[other.into()]);
+            pos.goto_bottom(join);
+            let (second, repeated) = pos.ins().usub_overflow(arg, y);
+            let again = pos.ins().trapnz(repeated, ir::TrapCode::unwrap_user(2));
+            let (reverse, _) = pos.ins().usub_overflow(y, arg);
+            pos.ins().return_(&[first, second, reverse, flag, repeated]);
+            let flow = Flow::new(&f);
+            let mut counts = Counts { joined: enabled, ..Counts::default() };
+            run(&mut f, &flow, &mut counts, &mut 512, true, true);
+            let reuse = enabled && !conflict;
+            assert_eq!(f.dfg.resolve_aliases(second) == first, reuse);
+            assert_eq!(f.dfg.resolve_aliases(repeated) == flag, reuse);
+            assert_eq!(f.layout.inst_block(again).is_none(), reuse);
+            assert!(f.layout.inst_block(check).is_some());
+            assert_ne!(f.dfg.resolve_aliases(reverse), first);
         }
     }
 

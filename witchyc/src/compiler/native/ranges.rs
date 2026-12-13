@@ -165,7 +165,7 @@ impl Facts {
     // A zero-extended mask has no bits above the source width. Intersection
     // (including m & (m - 1)) cannot introduce any new set bits.
     fn width(f: &Function, flow: &super::alias::Flow, v: Value, depth: usize) -> u32 {
-        let v = flow.invariant(f.dfg.resolve_aliases(v));
+        let v = flow.resolved(f, v);
         if depth > 4 {
             return 64;
         }
@@ -207,7 +207,7 @@ impl Facts {
     // masked by AND preserves any high-zero prefix proved at entry.
     fn mask_width(f: &Function, flow: &super::alias::Flow, arg: Value) -> u32 {
         let dfg = &f.dfg;
-        let value = |v| flow.invariant(dfg.resolve_aliases(v));
+        let value = |v| flow.resolved(f, v);
         let v = value(arg);
         let ValueDef::Param(block, index) = dfg.value_def(v) else {
             return Self::width(f, flow, v, 0);
@@ -400,7 +400,7 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow, mode: 
                 break;
             }
             if dfg.value_type(param) == I64 {
-                let value = flow.invariant(param);
+                let value = flow.resolved(f, param);
                 if value != param {
                     facts.forms.insert(param, facts.form(f, value));
                 }

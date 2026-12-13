@@ -93,10 +93,7 @@ pub(super) fn plain_place(
     write: bool,
 ) -> Option<(u64, i64)> {
     let d = &f.dfg;
-    let base_of = |v| {
-        let v = d.resolve_aliases(v);
-        flow.map_or(v, |flow| flow.invariant(v))
-    };
+    let base_of = |v| flow.map_or_else(|| d.resolve_aliases(v), |flow| flow.resolved(f, v));
     let mut delta = 0i64;
     let mut base = base_of(addr);
     // Nested record projections form a chain of constant displacements.

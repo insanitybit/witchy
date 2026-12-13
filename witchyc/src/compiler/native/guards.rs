@@ -67,7 +67,7 @@ pub(super) fn simplify(
     if counts.branches < 2 {
         return "few-branches";
     }
-    let canonical = |v| flow.invariant(f.dfg.resolve_aliases(v));
+    let canonical = |v| flow.resolved(f, v);
     let def = |v| match f.dfg.value_def(canonical(v)) {
         ValueDef::Result(i, 0) => Some(&f.dfg.insts[i]),
         _ => None,
@@ -297,6 +297,43 @@ mod tests {
             let mut budget = 100;
             simplify(&mut f, &flow, &mut Counts::default(), &mut budget, true);
             assert_eq!(f.dfg.insts[branch].opcode(), if outer { Op::Jump } else { Op::Brif });
+        }
+    }
+
+    #[test]
+    fn forwarded_guard_tracks_scalar_reuse_without_a_cfg_edit() {
+        for distinct in [false, true] {
+            let mut f = Function::new();
+            let [entry, pass, join, hit, miss] = [(); 5].map(|_| f.dfg.make_block());
+            for b in [entry, pass, join, hit, miss] {
+                f.layout.append_block(b);
+            }
+            let x = f.dfg.append_block_param(entry, I64);
+            let y = f.dfg.append_block_param(entry, I64);
+            let limit = f.dfg.append_block_param(entry, I64);
+            let forwarded = f.dfg.append_block_param(join, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let first = pos.ins().bxor(x, y);
+            let condition = pos.ins().icmp(UnsignedLessThan, first, limit);
+            pos.ins().brif(condition, pass, &[], miss, &[]);
+            pos.goto_bottom(pass);
+            let second = pos.ins().bxor(x, if distinct { limit } else { y });
+            pos.ins().jump(join, &[second.into()]);
+            pos.goto_bottom(join);
+            let test = pos.ins().icmp(UnsignedLessThan, forwarded, limit);
+            let branch = pos.ins().brif(test, hit, &[], miss, &[]);
+            for b in [hit, miss] {
+                pos.goto_bottom(b);
+                pos.ins().return_(&[]);
+            }
+            let flow = Flow::new(&f);
+            assert_eq!(flow.invariant(forwarded), second);
+            let mut values = super::super::scalar::Counts::default();
+            super::super::scalar::run(&mut f, &flow, &mut values, &mut 512, true, false);
+            assert_eq!(values.branches + values.pruned, 0);
+            assert_eq!(f.dfg.resolve_aliases(second) == first, !distinct);
+            simplify(&mut f, &flow, &mut Counts::default(), &mut 512, true);
+            assert_eq!(f.dfg.insts[branch].opcode(), if distinct { Op::Brif } else { Op::Jump });
         }
     }
 
