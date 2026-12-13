@@ -37,6 +37,7 @@ pub(in crate::compiler::native) struct State {
     pub guarded_versions: usize,
     pub peel: bool,
     pub arithmetic: bool,
+    pub canonical: bool,
     pub reductions: bool,
     pub split: usize,
     pub split_visits: usize,
@@ -127,6 +128,31 @@ fn choose(trip: Option<u64>, cost: usize, locals: u32, factor: Option<usize>) ->
         return None;
     }
     Some(Shape::Chunk(width))
+}
+
+// Inspect typed operands without rewriting the source tree. The counter
+// is a bare local, so reversing the comparison cannot reorder effects.
+pub(super) fn ascending(test: &Expr, canonical: bool) -> Option<(&Expr, &Expr)> {
+    match &test.kind {
+        Logical::Binary(_, Binary::Lt, i, n) => Some((i, n)),
+        Logical::Binary(_, Binary::Gt, n, i) if canonical && variable(i).is_some() => Some((i, n)),
+        _ => None,
+    }
+}
+
+pub(super) fn increment(stmt: &Stmt, canonical: bool) -> Option<u32> {
+    let Stmt::StorePlace(_, p, op, e) = stmt else { return None };
+    if p.pointer || !p.projections.is_empty() || p.ty != Ty::U64 {
+        return None;
+    }
+    let one = |v: &Expr| matches!(v.kind, Logical::U64(1));
+    match (op, &e.kind) {
+        (Some(Binary::Add), _) if one(e) => Some(p.root),
+        (None, Logical::Binary(_, Binary::Add, a, b)) if canonical
+            && ((variable(a) == Some(p.root) && one(b))
+                || (one(a) && variable(b) == Some(p.root))) => Some(p.root),
+        _ => None,
+    }
 }
 
 fn variable(expr: &Expr) -> Option<u32> {
@@ -359,7 +385,7 @@ impl Census<'_> {
         }
     }
 
-    fn legal(&mut self, stmts: &[Stmt], index: u32, end: Option<u32>) -> bool {
+    fn legal(&mut self, stmts: &[Stmt], index: u32, end: Option<u32>, canonical: bool) -> bool {
         let mut stepped = false;
         let mut early_step = false;
         let mut written = [None; 16];
@@ -385,7 +411,7 @@ impl Census<'_> {
             }
             self.cost += 1;
             if id == index {
-                if stepped || !matches!(op, Some(Binary::Add)) || !matches!(e.kind, Logical::U64(1))
+                if stepped || increment(s, canonical) != Some(index)
                 {
                     return false;
                 }
@@ -426,7 +452,7 @@ impl Body<'_, '_> {
 
     fn unroll_counted(&mut self, condition: &Expr, stmts: &[Stmt]) -> Result<bool> {
         self.loops.visits += 1;
-        let Logical::Binary(_, Binary::Lt, a, b) = &condition.kind else {
+        let Some((a, b)) = ascending(condition, self.loops.canonical) else {
             self.loops.record("condition", None);
             return Ok(false);
         };
@@ -457,7 +483,7 @@ impl Body<'_, '_> {
         };
         if !census.add(index)
             || end.is_some_and(|id| !census.add(id))
-            || !census.legal(stmts, index, end)
+            || !census.legal(stmts, index, end, self.loops.canonical)
             || !census.ids[..census.count]
                 .iter()
                 .all(|id| matches!(self.locals[*id as usize], Local::Scalar(_, I64)))

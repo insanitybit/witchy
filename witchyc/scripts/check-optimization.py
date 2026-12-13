@@ -2455,6 +2455,10 @@ fn main(console: Console<Write>):
     run(compiler, "build", counted, "-o", exe, "--target=native",
         WITCHY_NATIVE_UNROLL="3", reject=b"expected WITCHY_NATIVE_UNROLL")
 
+    counted.write_text(counted.read_text().replace("i < stop", "stop > i").replace("i += 1", "i = 1 + i"))
+    assert body(counted, "range_sum", **isolated).count("brif") == 2
+    assert body(counted, "range_sum", WITCHY_NATIVE_OPT_DISABLE="canonical", **isolated).count("brif") == 1
+
 
 def check_computed():
     computed = Path(tmp) / "computed.wy"
@@ -2824,6 +2828,17 @@ fn main(console: Console<Write>):
         original = body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolated)
         assert "vhigh_bits" in original and "popcnt" in original, original
         direct = scan.read_text()
+        explicit = direct.replace("i < bytes.len()", "bytes.len() > i").replace(
+            "i += 1", "i = i + 1").replace("total += 1", "total = 1 + total")
+        scan.write_text(explicit)
+        assert_scan(body(scan, "count", **isolated), "count")
+        assert_scan(body(scan, "first", **isolated), "first")
+        for switch in ("canonical", "compositional"):
+            assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
+        scan.write_text(explicit.replace("i = i + 1", "i = i + 2"))
+        scan.with_suffix(".expected").write_bytes(b"65\n4\n65\n36\n")
+        assert "load.i8x16" not in body(scan, "count", **isolated)
+        scan.with_suffix(".expected").write_bytes(b"31\n6\n65\n66\n")
         # The lane reduction costs four extra CLIF instructions. Keep
         # a vectorized leaf inlineable when the caller repeats the count.
         repeated = direct.replace("fn main(", """fn repeat(bytes: &[U8], target: U8, times: U64) -> U64:

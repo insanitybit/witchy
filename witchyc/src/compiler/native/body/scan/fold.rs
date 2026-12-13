@@ -3,7 +3,7 @@
 //! into one value and let the original loop handle the tail.
 use super::{
     Binary, Body, Expr, I8X16, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result,
-    Scalar, Stmt, Ty, body, increment, root,
+    Scalar, Stmt, Ty, ascending, body, root, unit_step,
 };
 use crate::compiler::{instances::Plan, logical_body::Bits, logical_place::Projection};
 use cranelift_codegen::ir::{
@@ -361,16 +361,17 @@ impl Kind {
 
 impl Body<'_, '_> {
     pub(super) fn fold_bytes(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
-        let Logical::Binary(_, Binary::Lt, i, n) = &test.kind else {
+        let canonical = self.loops.canonical;
+        let Some((i, n)) = ascending(test, canonical) else {
             return Ok(());
         };
         let Some(id) = root(i) else { return Ok(()) };
         let (visible, operations) = match body(stmts) {
-            [ops @ .., step] if increment(step) == Some(id) => (id, ops),
+            [ops @ .., step] if unit_step(step, canonical) == Some(id) => (id, ops),
             [Stmt::Set(copy, source), step, ops @ ..]
                 if root(source) == Some(id)
                     && *copy != id
-                    && increment(step) == Some(id)
+                    && unit_step(step, canonical) == Some(id)
                     && matches!(self.locals[*copy as usize], Local::Scalar(_, I64)) =>
             {
                 (*copy, ops)

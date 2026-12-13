@@ -76,6 +76,7 @@ pub(super) struct Pipeline {
     pub(super) guard_budget_calls: usize,
     peel: bool,
     pub(super) arithmetic: bool,
+    canonical: bool,
     reductions: bool,
     pub(super) predicates: bool,
     pub(super) conditions: bool,
@@ -152,6 +153,7 @@ impl Pipeline {
         let mut entryguards = literals;
         let mut peel = literals;
         let mut arithmetic = literals;
+        let mut canonical = literals;
         let mut reductions = literals;
         let broad_reuse = match setting("WITCHY_NATIVE_REUSE")?.as_str() {
             "" | "auto" => false,
@@ -242,6 +244,7 @@ impl Pipeline {
                 "carried" => carried = false,
                 "induction" => induction = false,
                 "arithmetic" => arithmetic = false,
+                "canonical" => canonical = false,
                 "reductions" => reductions = false,
                 "peel" => peel = false,
                 "entryguards" => entryguards = false,
@@ -270,6 +273,7 @@ impl Pipeline {
                     unswitch = false;
                     peel = false;
                     arithmetic = false;
+                    canonical = false;
                     reductions = false;
                     fold = false;
                     rangescan = false;
@@ -345,6 +349,7 @@ impl Pipeline {
             guard_budget_calls: if unswitch { cap(4096) } else { 0 },
             peel,
             arithmetic,
+            canonical,
             reductions,
             interleaved,
             effects: effects.then(|| super::effects::Queries::new(ceiling, projections)),
@@ -622,6 +627,7 @@ impl Pipeline {
             entryguards: self.entryguards,
             peel: self.peel,
             arithmetic: self.arithmetic,
+            canonical: self.canonical,
             reductions: self.reductions,
             conditions: self.conditions,
             factor: self.unroll,

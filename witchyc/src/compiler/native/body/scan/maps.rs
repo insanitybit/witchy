@@ -131,17 +131,18 @@ struct Kernel<'a> {
 fn kernel<'a>(
     functions: &[Function],
     zip: bool,
+    canonical: bool,
     test: &'a Expr,
     stmts: &'a [Stmt],
 ) -> Option<Kernel<'a>> {
-    let Logical::Binary(_, Binary::Lt, start, end) = &test.kind else {
+    let Some((start, end)) = ascending(test, canonical) else {
         return None;
     };
     let index = root(start)?;
     let (visible, ops) = match body(stmts) {
-        [ops @ .., step] if increment(step) == Some(index) => (index, ops),
+        [ops @ .., step] if unit_step(step, canonical) == Some(index) => (index, ops),
         [Stmt::Set(copy, e), step, ops @ ..]
-            if root(e) == Some(index) && *copy != index && increment(step) == Some(index) =>
+            if root(e) == Some(index) && *copy != index && unit_step(step, canonical) == Some(index) =>
         {
             (*copy, ops)
         }
@@ -238,7 +239,7 @@ fn kernel<'a>(
 
 impl Body<'_, '_> {
     pub(super) fn map_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<bool> {
-        let Some(k) = kernel(self.functions, self.loops.zipmaps, test, stmts) else {
+        let Some(k) = kernel(self.functions, self.loops.zipmaps, self.loops.canonical, test, stmts) else {
             return Ok(false);
         };
         let scalar = |id: u32| match self.locals[id as usize] {

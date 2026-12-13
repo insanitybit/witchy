@@ -17,18 +17,10 @@ fn root(e: &Expr) -> Option<u32> {
     }
 }
 
+use super::unroll::{ascending, increment as unit_step};
+
 fn increment(s: &Stmt) -> Option<u32> {
-    match s {
-        Stmt::StorePlace(_, p, Some(Binary::Add), e)
-            if !p.pointer
-                && p.projections.is_empty()
-                && p.ty == Ty::U64
-                && matches!(e.kind, Logical::U64(1)) =>
-        {
-            Some(p.root)
-        }
-        _ => None,
-    }
+    unit_step(s, false)
 }
 
 pub(super) fn body(stmts: &[Stmt]) -> &[Stmt] {
@@ -89,18 +81,19 @@ fn recognize<'a>(
     stmts: &'a [Stmt],
     conditions: bool,
     extended: bool,
+    canonical: bool,
 ) -> Option<Scan<'a>> {
-    let Logical::Binary(_, Binary::Lt, i, n) = &test.kind else {
+    let Some((i, n)) = ascending(test, canonical) else {
         return None;
     };
     let index = root(i)?;
     let (copy, operation) = match body(stmts) {
-        [rest @ .., step] if increment(step) == Some(index) => (None, rest),
+        [rest @ .., step] if unit_step(step, canonical) == Some(index) => (None, rest),
         [Stmt::Set(id, source), step, rest @ ..]
             if extended
                 && root(source) == Some(index)
                 && *id != index
-                && increment(step) == Some(index) =>
+                && unit_step(step, canonical) == Some(index) =>
         {
             (Some(*id), rest)
         }
@@ -176,13 +169,13 @@ fn recognize<'a>(
     let data = root(bytes)?;
     let limit = match &n.kind {
         Logical::SliceLen(slice) if root(slice)? == data => None,
-        Logical::U64(16..) if extended => Some(n.as_ref()),
-        _ if extended && root(n)? != index && root(n)? != visible => Some(n.as_ref()),
+        Logical::U64(16..) if extended => Some(n),
+        _ if extended && root(n)? != index && root(n)? != visible => Some(n),
         _ => return None,
     };
     let total = match body(yes) {
         [Stmt::Return(val, _, _)] if root(val)? == visible => None,
-        [s] => Some(increment(s)?),
+        [s] => Some(unit_step(s, canonical)?),
         _ => return None,
     };
     if total == Some(index)
@@ -262,6 +255,7 @@ impl Body<'_, '_> {
             stmts,
             self.loops.conditions,
             self.loops.rangescan,
+            self.loops.canonical,
         ) else {
             if self.loops.maps && self.map_prefix(test, stmts)? {
                 self.loops.growth += 80;
