@@ -60,9 +60,19 @@ fn projection(x: &Expr, source: Widen) -> Option<Widen> {
         .then_some(Widen::Field)
 }
 
-pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option<Widen> {
+pub(in crate::compiler::native) fn summary(
+    plan: &Plan,
+    mut id: usize,
+    remaining: &mut usize,
+    refusal: &mut &'static str,
+) -> Option<Widen> {
     let mut source = Widen::Byte;
     for _ in 0..8 {
+        if *remaining == 0 {
+            *refusal = "budget";
+            return None;
+        }
+        *remaining -= 1;
         let f = &plan.instances.get(id)?.function;
         if f.contract.is_some()
             || f.suspends
@@ -102,6 +112,7 @@ pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option
             _ => return None,
         }
     }
+    *refusal = "depth";
     None
 }
 

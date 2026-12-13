@@ -121,7 +121,8 @@ pub(super) struct Pipeline {
     fragment_budget: usize,
     pair_budget: usize,
     scan: bool,
-    pub(super) widen: bool,
+    widen: bool,
+    widen_budget: usize,
     lanes: bool,
     original_scan: bool,
     maps: bool,
@@ -474,6 +475,7 @@ impl Pipeline {
             pair_budget: if pairs { cap(65536) } else { 0 },
             scan,
             widen: widen && scan && fold,
+            widen_budget: cap(4096),
             lanes: lanes && scan,
             original_scan,
             maps: maps && scan,
@@ -571,6 +573,39 @@ impl Pipeline {
         // CFG and dominance order and reads all arguments from the live DFG.
         let removed = self.merge_columns(f, flow, index, "post-inline", None, false)?;
         Ok((stats.merged + removed != 0, stats.oriented))
+    }
+
+    pub(super) fn summarize_widen(
+        &mut self,
+        plan: &crate::compiler::instances::Plan,
+        index: usize,
+    ) -> super::Result<Option<super::body::scan::fold::Widen>> {
+        use super::body::scan::fold::{self, Widen};
+        if !self.widen && self.report.is_none() {
+            return Ok(None);
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.widen_budget;
+        let mut refusal = "unsupported";
+        let result = if self.widen {
+            fold::summary(plan, index, &mut self.widen_budget, &mut refusal)
+        } else {
+            refusal = "disabled";
+            None
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.widen_budget;
+            let (status, kind) = match result {
+                Some(Widen::Byte) => ("applied", "byte"),
+                Some(Widen::Field) => ("applied", "field"),
+                None => (refusal, "none"),
+            };
+            let detail = format!("summary={kind},remaining={}", self.widen_budget);
+            report.row(contracts::WIDEN, index, "summary", &detail, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+            )).map_err(error)?;
+        }
+        Ok(result)
     }
 
     pub(super) fn summarize_conditions(

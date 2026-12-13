@@ -41,10 +41,20 @@ pub(super) const DEPENDENCIES: Contract = Contract {
     consumers: "inline,conditions",
 };
 
+pub(super) const WIDEN: Contract = Contract {
+    name: "widen",
+    requires: "verified functions",
+    reads: "private targets,bindings,fields,conversions",
+    writes: "unsigned extension summaries",
+    invalidates: "dependent predicates,fold recipes",
+    charges: "wrapper bodies",
+    consumers: "conditions,fold,stream",
+};
+
 pub(super) const CONDITIONS: Contract = Contract {
     name: "conditions",
     requires: "verified functions",
-    reads: "predicates,callees,final private CLIF",
+    reads: "predicates,callees,private inputs,unsigned extension summaries,final private CLIF",
     writes: "predicate summaries",
     invalidates: "dependent predicate summaries",
     charges: "summary visits,lowered instructions",

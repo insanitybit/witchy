@@ -2821,6 +2821,22 @@ fn main(console: Console<Write>):
         scalar = body(widened, name, WITCHY_NATIVE_OPT_DISABLE="widen")
         assert "load.i8x16" not in scalar and "load.i8 " in scalar, scalar
 
+    # The first forwarding chain needs two bodies. Never publish a
+    # partial result or charge a later candidate after exhaustion.
+    for limit in (0, 1, 2, 4096):
+        report = Path(tmp) / f"widen-budget-{limit}.tsv"
+        body(widened, "fold_chain", WITCHY_NATIVE_OPT_REPORT=str(report), WITCHY_NATIVE_OPT_BUDGET=str(limit))
+        with report.open() as stream:
+            rows = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "widen"]
+        assert sum(int(r["visits"]) for r in rows) <= limit, rows
+        forward = next(r for r in rows if r["instance_key"].startswith("forward@"))
+        assert forward["visits"] == str(min(limit, 2)), rows
+        assert forward["status"] == ("applied" if limit >= 2 else "budget"), rows
+        assert ("summary=byte" in forward["decisions"]) == (limit >= 2), rows
+        assert all("conditions" in r["consumers"].split(",") for r in rows), rows
+        if limit == 4096:
+            assert any("summary=field" in r["decisions"] for r in rows), rows
+
     # The method delegates through a named byte. Both reduction forms must
     # consume the same projection in their vector prefix and scalar tail.
     nested = widened.read_text().replace(

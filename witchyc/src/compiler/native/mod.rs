@@ -513,8 +513,8 @@ fn object(
                 .map_err(error)?;
             Ok(Function {
                 arithmetic: if optimizer.arithmetic { body::unroll::cost(&plan, i) } else { None },
-                widen: if optimizer.widen && function.params.len() == 1 && function.result == super::logical_body::Ty::U64 {
-                    body::scan::fold::summary(&plan, i)
+                widen: if function.params.len() == 1 && function.result == super::logical_body::Ty::U64 {
+                    optimizer.summarize_widen(&plan, i)?
                 } else {
                     None
                 },
