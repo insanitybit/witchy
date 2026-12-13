@@ -14,7 +14,7 @@ use cranelift_codegen::ir::{condcodes::CondCode, types::I8};
 pub(in crate::compiler::native) enum Summary {
     Cursor(u32, u32),
     Map(u32),
-    Producer(u32, Option<u32>, Box<super::maps::Recipe>),
+    Producer(u32, [Option<u32>; 2], Box<super::maps::Recipe>),
     Translate(u32, u32),
     Interval(u64, u32),
     Filter(u32, u32, IntCC),
@@ -171,6 +171,7 @@ pub(in crate::compiler::native) fn summary(
             }
             let mut slice = None;
             let mut needle = None;
+            let mut extra = None;
             let mut bound = None;
             for s in assignments {
                 let Stmt::Set(id, e) = s else { return None };
@@ -184,6 +185,7 @@ pub(in crate::compiler::native) fn summary(
                     } if slice.is_none() => slice = Some((*id, read(e)?)),
                     Ty::U64 if bound.is_none() => bound = Some((*id, read(e)?)),
                     t if t == ty && needle.is_none() => needle = Some((*id, read(e)?)),
+                    t if t == ty && extra.is_none() => extra = Some((*id, read(e)?)),
                     _ => return None,
                 }
             }
@@ -198,15 +200,17 @@ pub(in crate::compiler::native) fn summary(
                 return Some(Summary::Map(data));
             }
             if producers && value.ty == ty && !f.suspends && f.addressed.is_empty()
-                && !needle.is_some_and(|(local, _)| local == id)
+                && ![needle, extra].into_iter().flatten().any(|(local, _)| local == id)
+                && !matches!((needle, extra), (Some((a, _)), Some((b, _))) if a == b)
             {
                 let (source, map) = super::maps::Transform::analyze(value, 1, functions, true)?;
                 if root(source)? != id {
                     return None;
                 }
-                let (recipe, capture) = map.producer(needle)?;
+                let (recipe, capture) = map.producer([needle, extra])?;
                 return Some(Summary::Producer(data, capture, Box::new(recipe)));
             }
+            if extra.is_some() { return None; }
             let (v, n) = needle?;
             let Logical::Binary(_, op, x, y) = &value.kind else {
                 return None;
@@ -242,7 +246,7 @@ struct Stream<'a> {
     data: u32,
     test: Option<(Needle<'a>, IntCC)>,
     sum: bool,
-    producer: Option<(super::maps::Recipe, Option<u32>)>,
+    producer: Option<(super::maps::Recipe, [Option<u32>; 2])>,
     transform: Option<super::maps::Transform<'a>>,
     interval: Option<(u32, &'a Place, u32, u64)>,
     total: u32,
@@ -488,7 +492,9 @@ impl Body<'_, '_> {
             (true, false) => 88,
             (false, _) => 64,
         } + c.transform.as_ref().map_or(0, |m| m.cost())
-            + c.producer.as_ref().map_or(0, |(recipe, _)| recipe.cost());
+            + c.producer.as_ref().map_or(0, |(recipe, keys)| {
+                recipe.cost() + 8 * usize::from(keys[1].is_some())
+            });
         if self.loops.growth + cost > self.loops.available {
             return Ok(false);
         }
@@ -502,15 +508,18 @@ impl Body<'_, '_> {
         if self.element_stride(data.ty)? != 1 {
             return Ok(false);
         }
-        let key_offset = if let Some((_, Some(field))) = c.producer {
-            let key = self.layout.field(c.environment.root_ty, field)?;
-            if key.ty != Ty::Unsigned(Scalar::U8) {
-                return Ok(false);
+        let mut key_offsets = [None; 2];
+        if let Some((_, fields)) = c.producer {
+            for (slot, field) in key_offsets.iter_mut().zip(fields) {
+                if let Some(field) = field {
+                    let key = self.layout.field(c.environment.root_ty, field)?;
+                    if key.ty != Ty::Unsigned(Scalar::U8) {
+                        return Ok(false);
+                    }
+                    *slot = Some(key.byte_offset);
+                }
             }
-            Some(key.byte_offset)
-        } else {
-            None
-        };
+        }
         let interval = if let Some((bias, filter, high, low)) = c.interval {
             let b = self.layout.field(c.environment.root_ty, bias)?;
             let h = self.layout.field(filter.root_ty, high)?;
@@ -646,11 +655,11 @@ impl Body<'_, '_> {
             None
         };
         let producer = c.producer.map(|(recipe, _)| {
-            let key = key_offset.map(|offset| {
+            let keys = key_offsets.map(|field| field.map(|offset| {
                 let addr = self.fb.ins().iadd_imm_s(env, i64::from(offset));
                 self.fb.ins().load(I8, MemFlagsData::new(), addr, 0)
-            });
-            recipe.prepare(self, [key, None])
+            }));
+            recipe.prepare(self, keys)
         });
         let prepared = c.transform.map(|m| m.prepare(self)).transpose()?;
         let sum = super::fold::Kind::Sum;

@@ -605,16 +605,23 @@ impl<'a> Transform<'a> {
         Some((sources.first?, Self { recipe, key: sources.key, extra: sources.extra, other: sources.other }))
     }
 
-    pub(super) fn producer(self, key: Option<(u32, u32)>) -> Option<(Recipe, Option<u32>)> {
-        if self.other.is_some() || self.extra.is_some() {
+    pub(super) fn producer(
+        self, mut captures: [Option<(u32, u32)>; 2],
+    ) -> Option<(Recipe, [Option<u32>; 2])> {
+        if self.other.is_some() {
             return None;
         }
-        let capture = match (self.key, key) {
-            (None, None) => None,
-            (Some(e), Some((id, field))) if root(e) == Some(id) => Some(field),
-            _ => return None,
-        };
-        Some((self.recipe, capture))
+        // Capture layout and first use need not have the same order.
+        // Consume each source binding exactly once by logical local ID.
+        let mut fields = [None; 2];
+        for (slot, key) in fields.iter_mut().zip([self.key, self.extra]) {
+            if let Some(e) = key {
+                let id = root(e)?;
+                let entry = captures.iter_mut().find(|c| c.is_some_and(|(local, _)| local == id))?;
+                *slot = Some(entry.take()?.1);
+            }
+        }
+        captures.iter().all(Option::is_none).then_some((self.recipe, fields))
     }
 
     pub(super) fn cost(&self) -> usize {

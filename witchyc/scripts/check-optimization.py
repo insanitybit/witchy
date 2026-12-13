@@ -991,6 +991,24 @@ fn pipeline(src: &[U8], stop: U64, key: U8, mask: U8) -> U64:
         total += U8.to_u64(mix(byte, key, mask))
     return total
 
+fn producer(src: &[U8], stop: U64, key: U8, mask: U8) -> U64:
+    let mut total: U64 = 0
+    for byte in map(0..stop, fn(i: U64) -> U8: mix(src[i], key, mask)):
+        total += U8.to_u64(byte)
+    return total
+
+fn screened(src: &[U8], stop: U64, key: U8, mask: U8, cutoff: U8) -> U64:
+    let mut total: U64 = 0
+    for byte in filter(map(0..stop, fn(i: U64) -> U8: mix(src[i], mask, key)), fn(x: U8) -> Bool: x > cutoff):
+        total += U8.to_u64(byte)
+    return total
+
+fn three_captures(src: &[U8], n: U64, a: U8, b: U8, c: U8) -> U64:
+    let mut total: U64 = 0
+    for byte in map(0..n, fn(i: U64) -> U8: ((src[i] ^ a) | b) & c):
+        total += U8.to_u64(byte)
+    return total
+
 fn three(dst: &mut [U8], src: &[U8], a: U8, b: U8, c: U8):
     for i in 0..dst.len():
         dst[i] = ((src[i] ^ a) | b) & c
@@ -1007,6 +1025,9 @@ fn main(console: Console<Write>):
         console.print_int(U8.to_u64(dst[34]))
         console.print_int(sum(src.slice(), key, mask))
         console.print_int(pipeline(src.slice(), i, key, mask))
+        console.print_int(producer(src.slice(), i, key, mask))
+        console.print_int(screened(src.slice(), i, key, mask, 96))
+        console.print_int(three_captures(src.slice(), i, key, mask, U8.truncate(i)))
     three(dst.slice_mut(), src.slice(), 18, 23, 91)
     console.print_int(U8.to_u64(dst[17]))
 """)
@@ -1015,16 +1036,21 @@ fn main(console: Console<Write>):
         invariant = ((n + 197) ^ 11) * (n + 129) % 256
         values = [(79 & 63) ^ invariant] * 35
         values[17] = (99 & 63) ^ invariant
-        expected.extend([values[17], values[34], sum(values), sum(values[:n])])
+        expected.extend([values[17], values[34], sum(values), sum(values[:n]), sum(values[:n])])
+        swapped = ((n + 129) ^ 11) * (n + 197) % 256
+        filtered = [(v ^ invariant) ^ swapped for v in values[:n]]
+        expected.append(sum(v for v in filtered if v > 96))
+        expected.append(sum((((99 if j == 17 else 79) ^ (n + 197)) | (n + 129)) & n for j in range(n)))
     expected.append(((99 ^ 18) | 23) & 91)
     source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
-    for name in ("paint", "sum", "pipeline"):
+    for name in ("paint", "sum", "pipeline", "producer", "screened"):
         ir = body(source, name, **isolated)
         assert ir.count("load.i8x16") == 1, ir
         prefix = ir.split("load.i8x16")[0]
         assert "imul " in prefix and "splat.i8x16" in prefix, ir
         assert "load.i8x16" not in body(source, name, WITCHY_NATIVE_OPT_DISABLE="zipmaps", **isolated)
-    assert "load.i8x16" not in body(source, "three", **isolated)
+    for name in ("three", "three_captures"):
+        assert "load.i8x16" not in body(source, name, **isolated)
 
 
 def check_computed_fill():
