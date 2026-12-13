@@ -799,6 +799,8 @@ impl Pipeline {
             && self.revisit && values.branches + counts.removed > 0
         {
             const MAX_WAVES: usize = 3;
+            let mut guards_changed = counts.removed != 0;
+            let mut candidates = counts.branches - counts.removed;
             for wave in 1..=MAX_WAVES {
                 if f.dfg.num_insts() > self.revisit_budget {
                     if let Some(report) = &mut self.report {
@@ -809,23 +811,49 @@ impl Pipeline {
                     break;
                 }
                 let start = self.report.as_ref().map(|_| Instant::now());
-                let refreshed = (wave > 1 || counts.removed > 0).then(|| super::alias::Flow::new(f));
+                let refreshed = (wave > 1 || guards_changed).then(|| super::alias::Flow::reachable(f));
+                let current = refreshed.as_ref().unwrap_or(flow);
                 let mut next = settings();
                 let status = super::scalar::run(
-                    f, refreshed.as_ref().unwrap_or(flow), &mut next, &mut self.revisit_budget, true, checked_values,
+                    f, current, &mut next, &mut self.revisit_budget, true, checked_values,
                 );
-                if let (Some(report), Some(start)) = (&mut self.report, start) {
+                let scalar_ns = start.map(|t| t.elapsed().as_nanos());
+                // A removed edge can make another comparison dominate
+                // its use. Recheck only if at least two branches survive.
+                candidates = candidates.saturating_sub(next.branches);
+                let mut guards = super::guards::Counts::default();
+                if self.across_joins && candidates >= 2 && (guards_changed || next.branches != 0)
+                    && self.guard_budget.min(self.revisit_budget) >= f.dfg.num_insts()
+                {
+                    let guard_start = self.report.as_ref().map(|_| Instant::now());
+                    let updated = (next.branches != 0).then(|| super::alias::Flow::reachable(f));
+                    let mut budget = self.guard_budget.min(self.revisit_budget);
+                    let outcome = super::guards::simplify(
+                        f, updated.as_ref().unwrap_or(current), &mut guards, &mut budget, true,
+                    );
+                    self.guard_budget -= guards.visits;
+                    self.revisit_budget -= guards.visits;
+                    candidates = guards.branches - guards.removed;
+                    if let (Some(report), Some(begin)) = (&mut self.report, guard_start) {
+                        let details = format!("wave={wave}");
+                        report.row(index, "revisit", &details, format_args!("guards\t{index}\t{outcome}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
+                            guards.visits, begin.elapsed().as_nanos(), guards.branches, guards.removed)).map_err(error)?;
+                    }
+                }
+                guards_changed = guards.removed != 0;
+                let stable = next.branches == 0 && !guards_changed;
+                if let (Some(report), Some(ns)) = (&mut self.report, scalar_ns) {
                     let outcome = if status == "budget" { "budget" }
-                        else if next.branches == 0 { "stable" }
+                        else if stable { "stable" }
                         else if wave == MAX_WAVES { "limit" }
                         else { "changed" };
                     let details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={}",
                         next.comparisons, next.queries, next.proven, next.skipped);
                     report.row(index, "revisit", &details, format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
-                        next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded))
+                        next.visits, next.reused, ns, next.branches, next.dead, next.folded))
                         .map_err(error)?;
                 }
-                if next.branches == 0 {
+                if stable {
                     break;
                 }
             }

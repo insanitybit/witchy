@@ -92,7 +92,15 @@ pub(super) struct Flow {
 impl Flow {
     pub(super) fn new(function: &ir::Function) -> Self {
         let mut flow = Self::control_only(function);
-        flow.same = same(function, &flow.cfg);
+        flow.same = same(function, &flow.cfg, None);
+        flow
+    }
+
+    // Scalar and guard consumers after an edge edit only reason about
+    // reachable code. Keep heap annotation on its all-block contract.
+    pub(super) fn reachable(function: &ir::Function) -> Self {
+        let mut flow = Self::control_only(function);
+        flow.same = same(function, &flow.cfg, Some(&flow.domtree));
         flow
     }
 
@@ -429,12 +437,15 @@ enum Join {
 /// classified only after the single-value parameters, so no lane is classified through another.
 /// A parameter may still stand for a lane (it receives the lane on every edge); `resolve` follows
 /// it to the lane and takes the lane's step only where its test covers the use (see `resolve`).
-fn same(function: &ir::Function, cfg: &ControlFlowGraph) -> BTreeMap<Value, Join> {
+fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&DominatorTree>) -> BTreeMap<Value, Join> {
     let dfg = &function.dfg;
     // For each block: each incoming edge's arguments (`None` where the pass cannot see one).
     let mut edges: BTreeMap<ir::Block, Vec<Vec<Option<Value>>>> = BTreeMap::new();
     for block in function.layout.blocks() {
         for predecessor in cfg.pred_iter(block) {
+            if live.is_some_and(|tree| !tree.is_reachable(predecessor.block)) {
+                continue;
+            }
             let data = &dfg.insts[predecessor.inst];
             for call in data.branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
                 if call.block(&dfg.value_lists) != block {

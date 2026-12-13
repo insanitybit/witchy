@@ -4528,16 +4528,42 @@ fn classify(x: U64, limit: U64, extra: U64) -> U64:
         return 6
     return 7
 
+fn cascade(x: U64, limit: U64) -> U64:
+    if x < limit:
+        if x < limit:
+            return 1
+    if x >= limit:
+        return 2
+    return 100 / x
+
+fn live_join(x: U64, limit: U64, gate: Bool) -> U64:
+    if x < limit:
+        if gate:
+            return 1
+    if x >= limit:
+        return 2
+    return 100 / x
+
 fn main(console: Console<Write>):
     console.print_int(classify(9, 7, 1))
     console.print_int(classify(3, 7, 0))
     console.print_int(classify(3, 7, 1))
+    console.print_int(cascade(0, 3))
+    console.print_int(cascade(0, 0))
+    console.print_int(cascade(5, 3))
+    console.print_int(live_join(0, 3, true))
+    console.print_int(live_join(5, 3, true))
+    console.print_int(live_join(5, 7, false))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"4\n5\n6\n")
+    repeated.with_suffix(".expected").write_bytes(b"4\n5\n6\n1\n2\n2\n1\n2\n20\n")
     for settings in ({}, {"WITCHY_NATIVE_INLINING": "off"}):
         fast = body(repeated, "classify", **settings)
         slow = body(repeated, "classify", WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
         assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
+    cascade = body(repeated, "cascade", **isolated)
+    assert cascade.count("brif") == 1 and "udiv" not in cascade, cascade
+    assert "udiv" in body(repeated, "cascade", WITCHY_NATIVE_OPT_DISABLE="revisit", **isolated)
+    assert "udiv" in body(repeated, "live_join", **isolated)
 
 
 def check_ledger_calls():

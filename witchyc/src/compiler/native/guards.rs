@@ -101,6 +101,9 @@ pub(super) fn simplify(
                     || (read_only && address(a).is_some_and(|x| Some(x) == address(b)))))
     };
     for block in f.layout.blocks() {
+        if across_joins && !flow.domtree.is_reachable(block) {
+            continue;
+        }
         let Some(i) = f.layout.last_inst(block) else {
             continue;
         };
@@ -115,9 +118,25 @@ pub(super) fn simplify(
         // about the direction taken at the fork survives the join.
         let mut child = block;
         for _ in 0..8 {
-            let mut preds = flow.cfg.pred_iter(child);
-            let Some(pred) = preds.next() else { break };
-            if preds.next().is_some() {
+            let mut incoming = None;
+            let mut joined = false;
+            for edge in flow.cfg.pred_iter(child) {
+                if across_joins && !flow.domtree.is_reachable(edge.block) {
+                    if *remaining == 0 || counts.visits == 8192 {
+                        return "budget";
+                    }
+                    *remaining -= 1;
+                    counts.visits += 1;
+                    continue;
+                }
+                if incoming.is_some() {
+                    joined = true;
+                    break;
+                }
+                incoming = Some(edge);
+            }
+            let Some(pred) = incoming else { break };
+            if joined {
                 if across_joins && flow.domtree.is_reachable(child)
                     && let Some(parent) = flow.domtree.idom(child)
                 {
