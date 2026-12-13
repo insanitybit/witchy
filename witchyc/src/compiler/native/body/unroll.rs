@@ -31,6 +31,7 @@ pub(in crate::compiler::native) struct State {
     pub conditions: bool,
     pub unswitch: bool,
     pub peel: bool,
+    pub arithmetic: bool,
     pub reductions: bool,
     pub split: usize,
     pub split_visits: usize,
@@ -131,16 +132,120 @@ pub(super) struct Reuse {
     pub offset: Option<(Operation, Value)>,
 }
 
-struct Census {
+// Estimate the longest arithmetic path from each argument to the result.
+// Zero means unused. These weights affect profitability only. Calls and
+// their checked operations are still emitted at their original sites.
+#[derive(Clone, Copy)]
+pub(in crate::compiler::native) struct Arithmetic {
+    nodes: u8,
+    divisions: u8,
+    paths: [u8; 4],
+}
+
+fn latency(op: Binary) -> u8 {
+    match op {
+        Binary::Div | Binary::Rem => 8,
+        Binary::Mul => 3,
+        _ => 1,
+    }
+}
+
+pub(in crate::compiler::native) fn cost(
+    plan: &crate::compiler::instances::Plan,
+    i: usize,
+) -> Option<Arithmetic> {
+    use crate::compiler::instances::Plan;
+    type Paths = [u8; 4];
+    struct Work {
+        left: u8,
+        divisions: u8,
+    }
+    fn price(plan: &Plan, e: &Expr, fuel: &mut Work, depth: usize) -> Option<Paths> {
+        fuel.left = fuel.left.checked_sub(1)?;
+        if e.ty != Ty::U64 {
+            return None;
+        }
+        let mut paths = [0; 4];
+        match &e.kind {
+            Logical::U64(_) => {}
+            Logical::ReadPlace(_) => *paths.get_mut(variable(e)? as usize)? = 1,
+            Logical::Binary(
+                _,
+                op @ (Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem),
+                a,
+                b,
+            ) => {
+                if matches!(op, Binary::Div | Binary::Rem) && !matches!(b.kind, Logical::U64(_)) {
+                    fuel.divisions += 1;
+                }
+                let x = price(plan, a, fuel, depth)?;
+                let y = price(plan, b, fuel, depth)?;
+                for j in 0..4 {
+                    let p = x[j].max(y[j]);
+                    if p != 0 {
+                        paths[j] = p.saturating_add(latency(*op));
+                    }
+                }
+            }
+            Logical::Call(c) if depth < 3 && c.contract_site.is_none() => {
+                let next = visit(plan, c.instance? as usize, fuel, depth + 1)?;
+                for (k, arg) in c.args.iter().enumerate() {
+                    let x = price(plan, arg, fuel, depth)?;
+                    let p = *next.get(k)?;
+                    for j in 0..4 {
+                        if p != 0 && x[j] != 0 {
+                            paths[j] = paths[j].max(x[j].saturating_add(p - 1));
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(paths)
+    }
+    fn visit(plan: &Plan, i: usize, fuel: &mut Work, depth: usize) -> Option<Paths> {
+        let f = &plan.instances.get(i)?.function;
+        if f.result != Ty::U64
+            || f.params.len() > 4
+            || f.params.iter().any(|t| *t != Ty::U64)
+            || f.contract.is_some()
+            || f.suspends
+            || !f.addressed.is_empty()
+        {
+            return None;
+        }
+        match f.body.as_slice() {
+            [Stmt::Return(e, drops, _)] | [Stmt::Return(e, drops, _), Stmt::Expire(_)]
+                if drops.is_empty() =>
+            {
+                price(plan, e, fuel, depth)
+            }
+            _ => None,
+        }
+    }
+    let mut fuel = Work { left: 20, divisions: 0 };
+    let paths = visit(plan, i, &mut fuel, 0)?;
+    Some(Arithmetic {
+        nodes: 20 - fuel.left,
+        divisions: fuel.divisions,
+        paths,
+    })
+}
+
+struct Census<'a> {
+    functions: &'a [super::Function],
     ids: [u32; 16],
     count: usize,
     cost: usize,
+    destination: u32,
+    recurrence: u8,
+    helper_divisions: Option<u8>,
     bound_index: u32,
     offset: Option<Operation>,
     invariant: Option<Operation>,
 }
 
-impl Census {
+impl Census<'_> {
     fn add(&mut self, id: u32) -> bool {
         if self.ids[..self.count].contains(&id) {
             return true;
@@ -152,7 +257,7 @@ impl Census {
         self.count += 1;
         true
     }
-    fn operand(&mut self, e: &Expr) -> bool {
+    fn operand(&mut self, e: &Expr, path: u8) -> bool {
         if let Some(op) = Operation::of(e) {
             match op.op {
                 Binary::Mul if op.id == self.bound_index && op.constant > 1 => {
@@ -169,14 +274,38 @@ impl Census {
             return false;
         }
         match &e.kind {
+            Logical::Call(c) if c.contract_site.is_none() => {
+                let Some(cost) = c
+                    .instance
+                    .and_then(|i| self.functions.get(i as usize)?.arithmetic)
+                else {
+                    return false;
+                };
+                *self.helper_divisions.get_or_insert(0) += cost.divisions;
+                self.cost += usize::from(cost.nodes);
+                self.cost <= 40
+                    && c.args.len() <= 4
+                    && c.args
+                        .iter()
+                        .zip(cost.paths)
+                        .all(|(arg, p)| self.operand(arg, path.saturating_add(p.saturating_sub(1))))
+            }
             Logical::U64(_) => true,
-            Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => self.add(p.root),
+            Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
+                if p.root == self.destination {
+                    self.recurrence = self.recurrence.max(path);
+                }
+                self.add(p.root)
+            }
             Logical::Binary(
                 _,
-                Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem,
+                op @ (Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem),
                 a,
                 b,
-            ) => self.operand(a) && self.operand(b),
+            ) => {
+                let next = path.saturating_add(latency(*op));
+                self.operand(a, next) && self.operand(b, next)
+            }
             _ => false,
         }
     }
@@ -198,7 +327,8 @@ impl Census {
             };
             early_step |= stepped;
             written[slot] = Some(id);
-            if Some(id) == end || !self.add(id) || !self.operand(e) {
+            self.destination = id;
+            if Some(id) == end || !self.add(id) || !self.operand(e, op.map_or(0, latency)) {
                 return false;
             }
             self.cost += 1;
@@ -257,9 +387,13 @@ impl Body<'_, '_> {
             return Ok(false);
         }
         let mut census = Census {
+            functions: self.functions,
             ids: [0; 16],
             count: 0,
             cost: 0,
+            destination: index,
+            recurrence: 0,
+            helper_divisions: None,
             bound_index: index,
             offset: None,
             invariant: None,
@@ -288,7 +422,8 @@ impl Body<'_, '_> {
             let mut applied = false;
             if let Some(plan) = split::Sum::of(stmts, index) {
                 let growth = plan.expansion();
-                if trip.is_some_and(|n| n < 8) || self.loops.growth + growth > self.loops.available {
+                if trip.is_some_and(|n| n < 8) || self.loops.growth + growth > self.loops.available
+                {
                     self.loops.split_refused += 1;
                 } else {
                     self.loops.split += 1;
@@ -309,6 +444,31 @@ impl Body<'_, '_> {
         let Some(shape) = choose(trip, census.cost, census.count as u32, self.loops.factor) else {
             self.loops.declined += 1;
             return Ok(false);
+        };
+        // The usual cost includes actual arguments and the specialized
+        // expression. Pay that full expansion cost even if inlining removes
+        // the calls. Allow a larger chunk only when the useful work can
+        // overlap a short carried path, with few locals and room for a tail.
+        let shape = match shape {
+            Shape::Chunk(_) if self.loops.arithmetic && self.loops.factor.is_none() => {
+                // Multiple variable divisors duplicate serial work in each
+                // copy. Limit the extra live values introduced by helpers
+                // without shrinking the existing local-only domain.
+                if census.helper_divisions.is_some_and(|n| n >= 2 || census.count > 7) {
+                    self.loops.declined += 1;
+                    return Ok(false);
+                }
+                if census.recurrence <= 2
+                    && census.count <= 5
+                    && census.cost <= 16
+                    && trip.is_none_or(|n| n >= 8)
+                {
+                    Shape::Chunk(4)
+                } else {
+                    shape
+                }
+            }
+            _ => shape,
         };
         let growth = match shape {
             Shape::Full(n) => n.saturating_sub(1) * census.cost,

@@ -63,6 +63,7 @@ pub(super) struct Pipeline {
     pub(super) stream: bool,
     unswitch: bool,
     peel: bool,
+    pub(super) arithmetic: bool,
     reductions: bool,
     pub(super) predicates: bool,
     pub(super) conditions: bool,
@@ -127,6 +128,7 @@ impl Pipeline {
         let mut effects = literals;
         let mut unswitch = literals;
         let mut peel = literals;
+        let mut arithmetic = literals;
         let mut reductions = literals;
         let broad_reuse = match setting("WITCHY_NATIVE_REUSE")?.as_str() {
             "" | "auto" => false,
@@ -193,6 +195,7 @@ impl Pipeline {
                 "interval-policy" => unrestricted = true,
                 "placement" => placement = false,
                 "induction" => induction = false,
+                "arithmetic" => arithmetic = false,
                 "reductions" => reductions = false,
                 "peel" => peel = false,
                 "unswitch" => unswitch = false,
@@ -206,6 +209,7 @@ impl Pipeline {
                     effects = false;
                     unswitch = false;
                     peel = false;
+                    arithmetic = false;
                     reductions = false;
                     fold = false;
                     rangescan = false;
@@ -268,6 +272,7 @@ impl Pipeline {
             induction: induction.then_some(cap(1 << 18)),
             unswitch,
             peel,
+            arithmetic,
             reductions,
             effects: effects.then(|| super::effects::Queries::new(ceiling)),
             regions: super::regions::Regions::new(regions, fields, continuations, diamonds, ceiling),
@@ -498,6 +503,7 @@ impl Pipeline {
             short_slices,
             unswitch: self.unswitch,
             peel: self.peel,
+            arithmetic: self.arithmetic,
             reductions: self.reductions,
             conditions: self.conditions,
             factor: self.unroll,

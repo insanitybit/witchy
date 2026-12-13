@@ -158,6 +158,58 @@ fn main(console: Console<Write>):
         ir = body(bins, "count", WITCHY_NATIVE_OPT_DISABLE=disable)
         assert ir.count("load.i64") == loads, ir
 
+    arithmetic = Path(tmp) / "arithmetic.wy"
+    arithmetic.write_text("""import console
+
+fn weighted(total: U64, i: U64) -> U64:
+    return total + i * 7 + 11
+
+fn rolling(total: U64, i: U64) -> U64:
+    return (total * 11 + i) % 65521
+
+fn fractions(total: U64, i: U64) -> U64:
+    return total + i / (i + 1) + i % (i + 2)
+
+fn choose_value(total: U64, i: U64) -> U64:
+    if i < 3:
+        return total
+    return total + i
+
+""" + "".join(f"""fn accumulate_{name}(n: U64, start: U64) -> U64:
+    let mut total = start
+    for i in 0..n:
+        total = {name}(total, i)
+    return total
+
+""" for name in ("weighted", "rolling", "fractions", "choose_value")) +
+        "fn main(console: Console<Write>):\n" +
+        "".join(f"    console.print_int(accumulate_{name}({n}, 17))\n"
+                for name in ("weighted", "rolling", "fractions", "choose_value") for n in (0, 3, 4, 9)))
+    answers = []
+    for step in (lambda t, i: t + i * 7 + 11, lambda t, i: (t * 11 + i) % 65521,
+                 lambda t, i: t + i // (i + 1) + i % (i + 2), lambda t, i: t if i < 3 else t + i):
+        for n in (0, 3, 4, 9):
+            total = 17
+            for i in range(n):
+                total = step(total, i)
+            answers.append(total)
+    for setting in ("", "arithmetic"):
+        report = Path(tmp) / ("arithmetic-" + setting + ".tsv")
+        result = run(compiler, "build", arithmetic, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="accumulate_",
+                     WITCHY_NATIVE_OPT_DISABLE=setting, WITCHY_NATIVE_OPT_REPORT=str(report))
+        assert list(map(int, run(exe, "--output").stdout.split())) == answers
+        loops = {row["instance_key"].split("@")[0]: row["status"]
+                 for row in csv.DictReader(report.open(), delimiter="\t") if row["pass"] == "unroll"}
+        assert loops["accumulate_fractions"] != "applied"
+        assert loops["accumulate_choose_value"] != "applied"
+        for name, copies in (("weighted", 4), ("rolling", 2)):
+            assert (loops["accumulate_" + name] == "applied") == (not setting)
+            marker = f"; accumulate_{name} after Cranelift's mid-end\n"
+            code = result.stderr.decode().split(marker)[1].split("}", 1)[0]
+            assert "call " not in code
+            assert code.count("umul_overflow") == (1 if setting else copies + 1), code
+
     maps = Path(tmp) / "maps.wy"
     maps.write_text("""import console
 

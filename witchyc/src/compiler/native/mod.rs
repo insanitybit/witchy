@@ -227,6 +227,7 @@ pub(super) fn checked() -> bool {
 }
 
 struct Function {
+    arithmetic: Option<body::unroll::Arithmetic>,
     widen: Option<body::scan::fold::Widen>,
     stream: Option<body::scan::stream::Summary>,
     captured_predicate: Option<(cranelift_codegen::ir::condcodes::IntCC, u32)>,
@@ -478,6 +479,7 @@ fn object(
                 .declare_function(&name, linkage, &signature)
                 .map_err(error)?;
             Ok(Function {
+                arithmetic: if optimizer.arithmetic { body::unroll::cost(&plan, i) } else { None },
                 widen: if optimizer.widen && function.params.len() == 1 && function.result == super::logical_body::Ty::U64 {
                     body::scan::fold::summary(&plan, i)
                 } else {
