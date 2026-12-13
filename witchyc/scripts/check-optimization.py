@@ -6154,13 +6154,43 @@ fn main(console: Console<Write>):
         for length in (12, 13, 18):
             snapshot.write_text(program.replace("12]", f"{length}]"))
             fast = body(snapshot, "snapshot", **isolated)
-            assert fast.count("load.i8x16") == (6 if length == 12 else 0), fast
+            assert fast.count("load.i8x16") == (6 if length in (12, 13) else 0), fast
         snapshot.write_text(program)
         for disabled in ("snapshots", "pairs", "compositional"):
             slow = body(snapshot, "snapshot", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
             assert "load.i8x16" not in slow, slow
         limited = body(snapshot, "snapshot", WITCHY_NATIVE_OPT_BUDGET="4", **isolated)
         assert "load.i8x16" not in limited, limited
+
+        # The last byte must be loaded alone, with no rounded-up access.
+        octets = program.replace("12]", "31]").replace("[U64;", "[U8;").replace("11", "30")
+        snapshot.write_text(octets.replace("a[i] * 100 + b[j]", "U8.to_u64(a[i]) * 100 + U8.to_u64(b[j])"))
+        tail = body(snapshot, "snapshot", **isolated)
+        assert re.findall(r"load\.(i\w+) ", tail)[:5] == ["i8x16", "i64", "i32", "i16", "i8"], tail
+
+        # A nested numeric array is contiguous only in the first layout.
+        records = """import console
+
+type Cell:
+    x: U64
+    y: U64
+
+fn trial(i: U64, j: U64) -> U64:
+    let mut a: [Cell; 5] = [Cell(3, 4); 5]
+    a[i] = Cell(17, 11)
+    let mut b = a
+    a[j] = Cell(51, 12)
+    b[i] = Cell(18, 13)
+    return a[i].x * 100 + b[j].x
+
+fn main(console: Console<Write>):
+    console.print_int(trial(0, 4))
+    console.print_int(trial(4, 4))
+"""
+        snapshot.write_text(records)
+        assert body(snapshot, "trial", **isolated).count("load.i8x16") == 5
+        snapshot.write_text(records.replace("y: U64", "y: U8"))
+        assert "load.i8x16" not in body(snapshot, "trial", **isolated)
 
 
 def check_local_slots():

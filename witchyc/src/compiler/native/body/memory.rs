@@ -1,12 +1,11 @@
 use super::{Body, I64, InstBuilder, MemFlagsData, Result, Ty, Value};
 
 impl Body<'_, '_> {
-    // A whole, initialized local array has no index evaluation or loan
+    // A whole, initialized local aggregate has no index evaluation or loan
     // traversal. Copy only complete numeric cells, never aggregate padding.
-    pub(super) fn array_snapshot(&mut self, dest: u32, value: &super::Expr) -> Result<bool> {
+    pub(super) fn numeric_snapshot(&mut self, dest: u32, value: &super::Expr) -> Result<bool> {
         use super::{Local, Logical};
-        use crate::compiler::semantic_types::Kind;
-        use cranelift_codegen::ir::types::I8X16;
+        use cranelift_codegen::ir::types::{I8, I8X16, I16, I32};
 
         let Logical::ReadPlace(place) = &value.kind else { return Ok(false) };
         if place.pointer || !place.projections.is_empty() || !matches!(value.ty, Ty::Aggregate(_))
@@ -17,16 +16,21 @@ impl Body<'_, '_> {
             return Ok(false);
         }
         self.pairs.visits += 1;
-        let Kind::Array(Ty::Unsigned(_) | Ty::I64 | Ty::F64, length) = self.layout.aggregate(value.ty)?.kind
-            else { return Ok(false) };
-        if !(4..=128).contains(&length) || length as usize > self.pairs.limit - self.pairs.visits {
-            return Ok(false);
-        }
         let storage = self.layout.storage(value.ty)?;
-        if !(16..=128).contains(&storage.size) || storage.size % 16 != 0 {
+        let bytes = storage.size;
+        // Cover the suffix exactly with scalar transfers. Avoid packing
+        // when the original fields would use no more instructions.
+        let transfers = bytes / 16 + (bytes % 16).count_ones();
+        if !(16..=128).contains(&bytes) || storage.cells.len() <= transfers as usize {
             return Ok(false);
         }
-        self.pairs.visits += length as usize;
+        let limit = (self.pairs.limit - self.pairs.visits).min(160);
+        let mut left = limit;
+        let numeric = super::aggregates::numeric_tree(self.layout, value.ty, 4, &mut left, &mut |_| false)?;
+        self.pairs.visits += limit - left;
+        if !numeric {
+            return Ok(false);
+        }
         let mut end = 0;
         for cell in &storage.cells {
             if cell.offset != end {
@@ -42,12 +46,21 @@ impl Body<'_, '_> {
         let from = self.local_address(place.root)?;
         let to = self.local_address(dest)?;
         // Read the full source before publishing any destination word.
-        let mut chunks = [None; 8];
-        for (i, chunk) in chunks.iter_mut().take(end as usize / 16).enumerate() {
-            *chunk = Some(self.fb.ins().load(I8X16, MemFlagsData::new(), from, (16 * i) as i32));
+        // Up to eight full vectors or seven vectors and four suffixes.
+        let mut chunks = [None; 11];
+        let mut offset = 0;
+        let mut count = 0;
+        for ty in [I8X16, I64, I32, I16, I8] {
+            while end - offset >= ty.bytes() {
+                let part = self.fb.ins().load(ty, MemFlagsData::new(), from, offset as i32);
+                chunks[count] = Some((part, offset));
+                count += 1;
+                offset += ty.bytes();
+            }
         }
-        for (i, chunk) in chunks.into_iter().flatten().enumerate() {
-            self.fb.ins().store(MemFlagsData::new(), chunk, to, (16 * i) as i32);
+        debug_assert_eq!(offset, end);
+        for (part, at) in chunks.into_iter().take(count).flatten() {
+            self.fb.ins().store(MemFlagsData::new(), part, to, at as i32);
         }
         self.pairs.packed += 1;
         self.pairs.copied += end as usize;

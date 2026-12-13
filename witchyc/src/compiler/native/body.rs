@@ -568,7 +568,7 @@ impl Body<'_, '_> {
                         self.fb.def_var(var, vector);
                         continue;
                     }
-                    if self.pairs.snapshots && self.array_snapshot(*local, value)? {
+                    if self.pairs.snapshots && self.numeric_snapshot(*local, value)? {
                         continue;
                     }
                     if matches!(self.locals[*local as usize], Local::Stack(..))
