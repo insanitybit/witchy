@@ -543,13 +543,8 @@ impl Body<'_, '_> {
         let check = self.fb.create_block();
         let head = self.fb.create_block();
         let finish = self.fb.create_block();
-        let ordered = self.fb.ins().icmp(IntCC::UnsignedLessThan, start, limit);
-        let left = self.fb.ins().isub(limit, start);
-        let full = self
-            .fb
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, 16);
-        let long = self.fb.ins().band(ordered, full);
+        let stop = self.chunk_stop(limit, 16);
+        let long = self.chunk_fits(start, limit, 16, stop);
         self.fb.ins().brif(long, check, &[], tail, &[]);
         self.switch_to(check);
         let env = self.place(c.environment)?;
@@ -563,6 +558,7 @@ impl Body<'_, '_> {
         let seed = self.fb.use_var(total);
         // A byte contributes at most 255 to a sum or one to a count. If the remaining
         // range might overflow, let the scalar loop find the first trap.
+        let left = self.fb.ins().isub(limit, start);
         let room = self.fb.ins().bnot(seed);
         let room = if c.sum {
             self.unsigned_constant_division(Binary::Div, room, 255)
@@ -622,11 +618,7 @@ impl Body<'_, '_> {
         };
         let acc = self.fb.ins().iadd(count, delta);
         let next = self.fb.ins().iadd_imm_s(at, 16);
-        let remaining = self.fb.ins().isub(limit, next);
-        let more = self
-            .fb
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, remaining, 16);
+        let more = self.another_chunk(next, limit, 16, stop);
         self.fb
             .ins()
             .brif(more, head, &[next.into(), acc.into()], finish, &[]);

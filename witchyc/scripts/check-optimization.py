@@ -1493,11 +1493,16 @@ fn main(console: Console<Write>):
     console.print_int(partial(values.slice(), 0, 33, 7))
     console.print_int(partial(values.slice(), 1, 17, 18446744073709547779))
     console.print_int(partial(values.slice(), 90, 50, 123))
+    console.print_int(partial(values.slice(), 18446744073709551615, 0, 42))
+    for end in 15..34:
+        console.print_int(partial(values.slice(), 1, end, 9))
     console.print_int(least(values.slice(), 700))
     console.print_int(least(values.slice(), 3))
     console.print_int(shortening(values.slice(), 33))
 """)
-    folds.with_suffix(".expected").write_bytes(b"14\n8178\n18446744073709551615\n123\n11\n3\n1\n")
+    expected = [14, 8178, 2**64 - 1, 123, 42]
+    expected += [9 + (end - 1) * 255 - 244 for end in range(15, 34)]
+    folds.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected + [11, 3, 1]))
     report = Path(tmp) / "folds.tsv"
     packed = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
     with report.open() as stream:
@@ -1507,6 +1512,10 @@ fn main(console: Console<Write>):
     selected = {name for name, status in decisions.items() if status == "applied"}
     assert {"partial", "least"} <= selected and "shortening" not in selected
     assert "load.i8x16" in packed and "iadd_pairwise" in packed and "trapnz" in packed
+    original = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_DISABLE="arithmetic")
+    for code, test in ((packed, "icmp ult"), (original, "icmp uge")):
+        chunk = next(block for block in code.split("\nblock") if "load.i8x16" in block)
+        assert test in chunk, chunk
     assert "load.i8x16" not in body(folds, "partial", WITCHY_NATIVE_INLINING="off",
                                    WITCHY_NATIVE_OPT_DISABLE="fold")
 

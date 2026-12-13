@@ -192,6 +192,7 @@ impl Sum {
             .ins()
             .icmp(IntCC::UnsignedLessThan, initial, divisor);
         let fast = body.fb.ins().band(extent, seed);
+        let stop = body.chunk_stop(limit, 2);
         body.fb.ins().brif(fast, head, &[zero.into()], tail, &[]);
         body.switch_to(head);
         let i = body.fb.use_var(counter);
@@ -217,11 +218,7 @@ impl Sum {
             body.fb.def_var(var, j);
         }
         body.fb.def_var(acc, first);
-        let left = body.fb.ins().isub(limit, next);
-        let more = body
-            .fb
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, left, 2);
+        let more = body.another_chunk(next, limit, 2, stop);
         body.fb
             .ins()
             .brif(more, head, &[other.into()], combine, &[]);

@@ -623,6 +623,19 @@ impl Body<'_, '_> {
         self.fb.ins().band(ordered, fits)
     }
 
+    // The first chunk was guarded and every update advances by exactly
+    // width, so next <= limit even when the threshold is disabled.
+    pub(super) fn another_chunk(
+        &mut self, next: Value, limit: Value, width: u64, stop: Option<Value>,
+    ) -> Value {
+        if let Some(end) = stop {
+            return self.fb.ins().icmp(IntCC::UnsignedLessThan, next, end);
+        }
+        let remaining = self.fb.ins().isub(limit, next);
+        let k = self.constant(width);
+        self.fb.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, remaining, k)
+    }
+
     pub(super) fn unroll(&mut self, condition: &Expr, stmts: &[Stmt]) -> Result<bool> {
         if self.loops.factor == Some(1) {
             return Ok(false);

@@ -485,13 +485,8 @@ impl Body<'_, '_> {
         let len = if direct { extent } else { self.one(n)? };
         let start = self.fb.use_var(index);
         let seed = self.fb.use_var(acc);
-        let in_range = self.fb.ins().icmp(IntCC::UnsignedLessThan, start, len);
-        let left = self.fb.ins().isub(len, start);
-        let full = self
-            .fb
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, 16);
-        let mut safe = self.fb.ins().band(in_range, full);
+        let stop = self.chunk_stop(len, 16);
+        let mut safe = self.chunk_fits(start, len, 16, stop);
         if !direct {
             // The original test may use a caller-supplied limit. If
             // out of range, preserve the exact scalar failure point.
@@ -502,6 +497,7 @@ impl Body<'_, '_> {
             safe = self.fb.ins().band(safe, bounded);
         }
         if kind == Kind::Sum {
+            let left = self.fb.ins().isub(len, start);
             let room = self.fb.ins().bnot(seed);
             let count = self.unsigned_constant_division(Binary::Div, room, 255);
             let fits = self
@@ -560,11 +556,7 @@ impl Body<'_, '_> {
         let combined = kind.merge(self, state, part);
         let next = self.fb.ins().iadd_imm_s(at, 16);
         self.fb.def_var(index, next);
-        let remaining = self.fb.ins().isub(len, next);
-        let again = self
-            .fb
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, remaining, 16);
+        let again = self.another_chunk(next, len, 16, stop);
         self.fb
             .ins()
             .brif(again, head, &[combined.into()], finish, &[]);
