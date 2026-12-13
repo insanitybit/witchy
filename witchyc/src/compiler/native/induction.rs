@@ -342,6 +342,13 @@ fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8,
         {
             continue;
         }
+        // Two parameters of the same continuation always come from
+        // the same edge. Compare the corresponding columns together,
+        // including both destinations of a branch to the same block.
+        let column = match d.value_def(other) {
+            ValueDef::Param(owner, index) if owner == block && index < 12 => Some(index),
+            _ => None,
+        };
         let mut found = false;
         for pred in ctx.flow.cfg.pred_iter(block) {
             let data = &d.insts[pred.inst];
@@ -354,13 +361,30 @@ fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8,
                 }
                 let Some(arg) = call.args(&d.value_lists).nth(index as usize).and_then(|a| a.as_value())
                     else { return false };
-                if !congruent(ctx, pair, arg, other, depth - 1, fuel) {
+                let peer = if let Some(slot) = column {
+                    let Some(peer) = call.args(&d.value_lists).nth(slot as usize).and_then(|a| a.as_value())
+                        else { return false };
+                    peer
+                } else {
+                    other
+                };
+                if !congruent(ctx, pair, arg, peer, depth - 1, fuel) {
                     return false;
                 }
                 found = true;
             }
         }
         return found;
+    }
+    // Branch simplification may have expressed the same join as
+    // two selects. Require the identical SSA condition and arm order.
+    if let (ValueDef::Result(i, 0), ValueDef::Result(j, 0)) = (d.value_def(x), d.value_def(y))
+        && d.insts[i].opcode() == Op::Select && d.insts[j].opcode() == Op::Select
+    {
+        let ([cond, a, b], [test, c, e]) = (d.inst_args(i), d.inst_args(j)) else { return false };
+        return d.resolve_aliases(*cond) == d.resolve_aliases(*test)
+            && congruent(ctx, pair, *a, *c, depth - 1, fuel)
+            && congruent(ctx, pair, *b, *e, depth - 1, fuel);
     }
     let parts = |v| {
         let ValueDef::Result(i, 0) = d.value_def(v) else { return None };
@@ -586,6 +610,52 @@ mod tests {
         isa::CallConv,
         settings,
     };
+
+    #[test]
+    fn correlated_latch_requires_matching_arms_and_condition() {
+        for case in ["edges", "selects", "swapped", "different-test", "different-edge", "disabled"] {
+            let mut sig = Signature::new(CallConv::SystemV);
+            sig.params.push(AbiParam::new(I64));
+            let mut f = Function::with_name_signature(UserFuncName::user(0, 0), sig);
+            let [entry, header, latch] = std::array::from_fn(|_| {
+                let block = f.dfg.make_block();
+                f.layout.append_block(block);
+                block
+            });
+            let seed = f.dfg.append_block_param(entry, I64);
+            let a = f.dfg.append_block_param(header, I64);
+            let b = f.dfg.append_block_param(header, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            pos.ins().jump(header, &[seed.into(), seed.into()]);
+            pos.goto_bottom(header);
+            let one = pos.ins().iconst(I64, 1);
+            let x = pos.ins().iadd(a, one);
+            let y = pos.ins().iadd(b, one);
+            let u = pos.ins().isub(a, one);
+            let v = pos.ins().isub(b, one);
+            if matches!(case, "edges" | "different-edge" | "disabled") {
+                let last = if case == "different-edge" { y } else { v };
+                pos.ins().brif(a, latch, &[x.into(), y.into()], latch, &[u.into(), last.into()]);
+                let p = f.dfg.append_block_param(latch, I64);
+                let q = f.dfg.append_block_param(latch, I64);
+                let mut pos = FuncCursor::new(&mut f).at_bottom(latch);
+                pos.ins().jump(header, &[p.into(), q.into()]);
+            } else {
+                let test = if case == "different-test" { seed } else { a };
+                let (y, v) = if case == "swapped" { (v, y) } else { (y, v) };
+                let p = pos.ins().select(a, x, u);
+                let q = pos.ins().select(test, y, v);
+                pos.ins().jump(latch, &[]);
+                pos.goto_bottom(latch);
+                pos.ins().jump(header, &[p.into(), q.into()]);
+            }
+            let flow = Flow::new(&f);
+            let mut counts = Counts::default();
+            run(false, case != "disabled", &mut f, &flow, &mut 512, &mut counts);
+            assert_eq!(f.dfg.resolve_aliases(b) == a, matches!(case, "edges" | "selects"), "{case}");
+            cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+        }
+    }
 
     #[test]
     fn carried_cycles_and_equal_counters_compose() {

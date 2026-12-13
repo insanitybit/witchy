@@ -2768,6 +2768,44 @@ fn main(console: Console<Write>):
         assert merged.count("uadd_overflow") < separate.count("uadd_overflow"), (merged, separate)
 
 
+    # Latch columns agree on each incoming edge but differ across arms.
+    loops.write_text("""import console
+
+fn channels(end: U64, seed: U64) -> U64:
+    let mut left = seed
+    let mut right = seed
+    let mut sum: U64 = 0
+    for i in 0..end:
+        if i & 1 == 0:
+            left += 1
+            right += 1
+        else:
+            left += 3
+            right += 3
+        sum += left ^ right
+    return sum
+
+fn main(console: Console<Write>):
+    console.print_int(channels(32, 1))
+    console.print_int(channels(19, 7))
+""")
+    loops.with_suffix(".expected").write_bytes(b"0\n0\n")
+    merged = body(loops, "channels", **isolated)
+    separate = body(loops, "channels", WITCHY_NATIVE_OPT_DISABLE="carried", **isolated)
+    assert merged.count("uadd_overflow") < separate.count("uadd_overflow"), (merged, separate)
+    loops.write_text(loops.read_text().replace("right += 3", "right += 2"))
+    def oracle(end, seed):
+        left = right = seed
+        total = 0
+        for i in range(end):
+            left += 3 if i % 2 else 1
+            right += 2 if i % 2 else 1
+            total += left ^ right
+        return total
+    loops.with_suffix(".expected").write_text(f"{oracle(32, 1)}\n{oracle(19, 7)}\n")
+    body(loops, "channels", **isolated)
+
+
 def check_checked_values():
     loops = Path(tmp) / "loops.wy"
     loops.write_text("""import console
