@@ -520,8 +520,10 @@ impl Regions {
     }
 
     // Only query read-only bodies. Trace every normal result back to
-    // the same physical loan interval. Revisiting a cycle spends fuel
-    // instead of treating the cycle as evidence for its own result.
+    // the same physical loan interval. On any finite execution the
+    // returned value originates at a concrete definition. Joins and
+    // selects only copy it, so visit each once and require a concrete
+    // source per return, including the initial values of loop phis.
     fn common_result(
         &self, f: &Function, flow: &Flow, roots: &[(Value, Root)], fuel: &mut usize,
     ) -> Option<Field> {
@@ -535,11 +537,19 @@ impl Regions {
             }
             let [value] = d.inst_args(ret) else { return None };
             let mut work = [*value; 16];
+            let mut seen = [*value; 32];
+            let mut visited = 0;
+            let mut grounded = false;
             let mut count = 1usize;
             while count != 0 {
                 *fuel = fuel.checked_sub(1)?;
                 count -= 1;
                 let v = d.resolve_aliases(work[count]);
+                if seen[..visited].contains(&v) {
+                    continue;
+                }
+                *seen.get_mut(visited)? = v;
+                visited += 1;
                 let mut push = |arg| {
                     *work.get_mut(count)? = arg;
                     count += 1;
@@ -590,6 +600,10 @@ impl Regions {
                     return None;
                 }
                 result = Some(field);
+                grounded = true;
+            }
+            if !grounded {
+                return None;
             }
         }
         result
