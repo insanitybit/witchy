@@ -512,7 +512,11 @@ fn object(
                 .declare_function(&name, linkage, &signature)
                 .map_err(error)?;
             Ok(Function {
-                arithmetic: if optimizer.arithmetic { body::unroll::cost(&plan, i) } else { None },
+                arithmetic: if function.result == super::logical_body::Ty::U64 && function.params.len() <= 4 {
+                    optimizer.summarize_arithmetic(&plan, i)?
+                } else {
+                    None
+                },
                 widen: if function.params.len() == 1 && function.result == super::logical_body::Ty::U64 {
                     optimizer.summarize_widen(&plan, i)?
                 } else {

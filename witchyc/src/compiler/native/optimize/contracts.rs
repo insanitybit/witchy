@@ -41,6 +41,16 @@ pub(super) const DEPENDENCIES: Contract = Contract {
     consumers: "inline,conditions",
 };
 
+pub(super) const ARITHMETIC: Contract = Contract {
+    name: "arithmetic",
+    requires: "verified functions",
+    reads: "bindings,operands,callee bodies",
+    writes: "argument latency,division counts,product factors",
+    invalidates: "loop costs,reduction recipes",
+    charges: "expressions,bindings",
+    consumers: "unroll,reductions",
+};
+
 pub(super) const WIDEN: Contract = Contract {
     name: "widen",
     requires: "verified functions",

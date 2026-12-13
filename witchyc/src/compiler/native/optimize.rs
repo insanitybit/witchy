@@ -137,7 +137,8 @@ pub(super) struct Pipeline {
     entryguards: bool,
     pub(super) guard_budget_calls: usize,
     peel: bool,
-    pub(super) arithmetic: bool,
+    arithmetic: bool,
+    arithmetic_budget: usize,
     canonical: bool,
     reductions: bool,
     pub(super) predicates: bool,
@@ -450,6 +451,7 @@ impl Pipeline {
             guard_budget_calls: if unswitch || (canonical && unroll != Some(1)) { cap(4096) } else { 0 },
             peel,
             arithmetic,
+            arithmetic_budget: cap(65536),
             canonical,
             reductions,
             interleaved,
@@ -573,6 +575,41 @@ impl Pipeline {
         // CFG and dominance order and reads all arguments from the live DFG.
         let removed = self.merge_columns(f, flow, index, "post-inline", None, false)?;
         Ok((stats.merged + removed != 0, stats.oriented))
+    }
+
+    pub(super) fn summarize_arithmetic(
+        &mut self,
+        plan: &crate::compiler::instances::Plan,
+        index: usize,
+    ) -> super::Result<Option<super::body::unroll::Arithmetic>> {
+        if self.report.is_none() && (!self.arithmetic || self.arithmetic_budget == 0) {
+            return Ok(None);
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.arithmetic_budget;
+        let mut status = "unsupported";
+        let result = if !self.arithmetic {
+            status = "disabled";
+            None
+        } else if before == 0 {
+            status = "budget";
+            None
+        } else {
+            super::body::unroll::cost(plan, index, &mut self.arithmetic_budget, &mut status)
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.arithmetic_budget;
+            let mut detail = format!("remaining={}", self.arithmetic_budget);
+            if let Some(summary) = result {
+                status = "applied";
+                detail.push(',');
+                detail.push_str(&summary.describe());
+            }
+            report.row(contracts::ARITHMETIC, index, "summary", &detail, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+            )).map_err(error)?;
+        }
+        Ok(result)
     }
 
     pub(super) fn summarize_widen(

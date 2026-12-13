@@ -3683,6 +3683,19 @@ fn main(console: Console<Write>):
     fast = body(reductions, "wrapped", **isolated)
     assert any(b.count("umulhi") == 2 and "call " not in b and "trapnz" not in b
                for b in fast.split("\nblock")), fast
+    # The outer wrapper costs nine nodes including bindings and both
+    # actuals. Finishing the inner product alone cannot license a split.
+    for limit in (0, 8, 9):
+        trace = Path(tmp) / f"arithmetic-work-{limit}.tsv"
+        body(reductions, "wrapped", **isolated, WITCHY_NATIVE_OPT_REPORT=str(trace),
+             WITCHY_NATIVE_OPT_BUDGET=str(limit))
+        with trace.open() as stream:
+            costs = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "arithmetic"]
+        assert sum(int(r["visits"]) for r in costs) == limit, costs
+        outer = next(r for r in costs if r["instance_key"].startswith("reversed@"))
+        assert outer["status"] == ("applied" if limit == 9 else "budget"), outer
+        assert ("product=pair" in outer["decisions"]) == (limit == 9), outer
+        assert all(r["status"] != "applied" for r in costs if r is not outer), costs
     # A zero rate makes the product safe and the unused division fail.
     # Use an even trip count so no scalar tail can hide a skipped trap.
     failing = bound.split("fn main(")[0].replace("let value = b * a", "let _ = 1 / b\n    let value = b * a")

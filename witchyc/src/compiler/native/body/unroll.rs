@@ -251,15 +251,31 @@ pub(super) fn variable_division(op: Binary, divisor: &Expr) -> bool {
 pub(in crate::compiler::native) fn cost(
     plan: &crate::compiler::instances::Plan,
     i: usize,
+    remaining: &mut usize,
+    refusal: &mut &'static str,
 ) -> Option<Arithmetic> {
     use crate::compiler::instances::Plan;
     type Paths = [u8; 4];
     struct Work {
         left: u8,
         divisions: u8,
+        exhausted: bool,
     }
-    fn price(plan: &Plan, e: &Expr, fuel: &mut Work, depth: usize) -> Option<Paths> {
-        fuel.left = fuel.left.checked_sub(1)?;
+    impl Work {
+        fn charge(&mut self, nodes: u8) -> Option<()> {
+            if nodes > self.left {
+                self.exhausted = true;
+                return None;
+            }
+            self.left -= nodes;
+            Some(())
+        }
+    }
+    fn price(plan: &Plan, e: &Expr, fuel: &mut Work, depth: usize) -> Option<(Paths, Option<Product>)> {
+        fuel.charge(1)?;
+        // Only a call at the root of a returned expression can forward a
+        // product. Never propagate one from an arithmetic operand.
+        let mut callee = None;
         if e.ty != Ty::U64 {
             return None;
         }
@@ -276,8 +292,8 @@ pub(in crate::compiler::native) fn cost(
                 if variable_division(*op, b) {
                     fuel.divisions += 1;
                 }
-                let x = price(plan, a, fuel, depth)?;
-                let y = price(plan, b, fuel, depth)?;
+                let (x, _) = price(plan, a, fuel, depth)?;
+                let (y, _) = price(plan, b, fuel, depth)?;
                 for j in 0..4 {
                     let p = x[j].max(y[j]);
                     if p != 0 {
@@ -286,9 +302,10 @@ pub(in crate::compiler::native) fn cost(
                 }
             }
             Logical::Call(c) if depth < 3 && c.contract_site.is_none() => {
-                let next = visit(plan, c.instance? as usize, fuel, depth + 1)?;
+                let (next, product) = visit(plan, c.instance? as usize, fuel, depth + 1)?;
+                callee = product;
                 for (k, arg) in c.args.iter().enumerate() {
-                    let x = price(plan, arg, fuel, depth)?;
+                    let (x, _) = price(plan, arg, fuel, depth)?;
                     let p = *next.get(k)?;
                     for j in 0..4 {
                         if p != 0 && x[j] != 0 {
@@ -299,7 +316,7 @@ pub(in crate::compiler::native) fn cost(
             }
             _ => return None,
         }
-        Some(paths)
+        Some((paths, callee))
     }
     // Pricing and product recognition must see the identical expression.
     // Refuse any extra initializer, including an unused checked operation.
@@ -314,7 +331,7 @@ pub(in crate::compiler::native) fn cost(
         let value = super::unbind(e, &mut prefix, f.params.len());
         prefix.is_empty().then_some((value, bindings.len() as u8))
     }
-    fn visit(plan: &Plan, i: usize, fuel: &mut Work, depth: usize) -> Option<Paths> {
+    fn visit(plan: &Plan, i: usize, fuel: &mut Work, depth: usize) -> Option<(Paths, Option<Product>)> {
         let f = &plan.instances.get(i)?.function;
         if f.result != Ty::U64
             || f.params.len() > 4
@@ -326,21 +343,16 @@ pub(in crate::compiler::native) fn cost(
             return None;
         }
         let (e, copies) = returned(f)?;
-        fuel.left = fuel.left.checked_sub(copies)?;
-        price(plan, e, fuel, depth)
+        fuel.charge(copies)?;
+        let (paths, callee) = price(plan, e, fuel, depth)?;
+        Some((paths, product(e, f.params.len(), callee)))
     }
-    let mut fuel = Work { left: 20, divisions: 0 };
-    let paths = visit(plan, i, &mut fuel, 0)?;
-    // The completed cost walk excluded contracts, effects, suspension,
-    // escaping locals and cleanup throughout this chain. Map the actual
-    // factors back to the original formals, including repeated operands.
-    // Even unused arguments must be total at every forwarding boundary.
-    fn product(plan: &Plan, i: usize, depth: usize) -> Option<Product> {
-        let f = &plan.instances.get(i)?.function;
-        let (e, _) = returned(f)?;
+    // Resolve factors while unwinding the same checked walk. Even
+    // discarded arguments must be total at every forwarding boundary.
+    fn product(e: &Expr, inputs: usize, callee: Option<Product>) -> Option<Product> {
         let formal = |arg: &Expr| {
             let id = variable(arg)?;
-            (id < f.params.len() as u32).then_some(id as u8)
+            (id < inputs as u32).then_some(id as u8)
         };
         // At least one factor must still name a formal. A constant-only
         // product could itself trap when the original helper executes.
@@ -351,10 +363,10 @@ pub(in crate::compiler::native) fn cost(
         };
         match &e.kind {
             Logical::Binary(_, Binary::Mul, x, y) => bind(x, y),
-            Logical::Call(c) if depth < 3 && c.args.iter().all(|arg|
+            Logical::Call(c) if c.args.iter().all(|arg|
                 formal(arg).is_some() || matches!(arg.kind, Logical::U64(_))) => {
                 let arg = |id: u8| c.args.get(id as usize);
-                match product(plan, c.instance? as usize, depth + 1)? {
+                match callee? {
                     Product::Pair(x, y) => bind(arg(x)?, arg(y)?),
                     Product::Scaled(x, k) => Some(Product::Scaled(formal(arg(x)?)?, k)),
                 }
@@ -362,12 +374,27 @@ pub(in crate::compiler::native) fn cost(
             _ => None,
         }
     }
-    Some(Arithmetic {
-        product: product(plan, i, 0),
-        nodes: 20 - fuel.left,
-        divisions: fuel.divisions,
-        paths,
-    })
+    let limit = (*remaining).min(20) as u8;
+    let mut fuel = Work { left: limit, divisions: 0, exhausted: false };
+    let result = visit(plan, i, &mut fuel, 0);
+    let nodes = limit - fuel.left;
+    *remaining -= usize::from(nodes);
+    if fuel.exhausted {
+        *refusal = "budget";
+    }
+    let (paths, product) = result?;
+    Some(Arithmetic { product, nodes, divisions: fuel.divisions, paths })
+}
+
+impl Arithmetic {
+    pub(in crate::compiler::native) fn describe(self) -> String {
+        let kind = match self.product {
+            Some(Product::Pair(..)) => "pair",
+            Some(Product::Scaled(..)) => "scaled",
+            None => "none",
+        };
+        format!("product={kind},divisions={},paths={:?}", self.divisions, self.paths)
+    }
 }
 
 // Each edge crosses one iteration. A cycle of k edges therefore
