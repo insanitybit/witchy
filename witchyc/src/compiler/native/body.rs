@@ -641,6 +641,13 @@ impl Body<'_, '_> {
                         self.fb.create_block(),
                     );
                     self.branch(condition, then, otherwise)?;
+                    // All incoming edges to these arms are now present.
+                    // Resolve unchanged operands before querying arithmetic
+                    // facts. Loop headers remain open for their backedges.
+                    if self.divisions.has_facts() {
+                        self.fb.seal_block(then);
+                        self.fb.seal_block(otherwise);
+                    }
                     self.switch_to(then);
                     let yes = self.block(yes, loop_blocks)?;
                     if yes {
@@ -653,6 +660,9 @@ impl Body<'_, '_> {
                     }
                     if !(yes || no) {
                         return Ok(false);
+                    }
+                    if self.divisions.has_facts() {
+                        self.fb.seal_block(join);
                     }
                     self.switch_to(join);
                 }

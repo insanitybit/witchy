@@ -23,6 +23,10 @@ pub(super) struct Facts {
 }
 
 impl Facts {
+    pub(super) fn has_facts(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
     fn remember(&mut self, fact: Fact) {
         if self.entries.len() < 32 {
             self.entries.push(fact);
@@ -105,7 +109,12 @@ impl Body<'_, '_> {
                     }
                     // floor(x / y) * y <= x, so neither step can overflow.
                     let product = self.fb.ins().imul(q, y);
-                    return Some(self.fb.ins().isub(x, product));
+                    let residue = self.fb.ins().isub(x, product);
+                    // The fresh subtraction inherits the strict bound
+                    // against this divisor. Never attach it to a reused
+                    // input that might also reach an unrelated path.
+                    self.divisions.remember(Fact::Residue(residue, y));
+                    return Some(residue);
                 }
                 _ => {}
             }

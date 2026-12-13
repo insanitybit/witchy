@@ -5126,6 +5126,66 @@ fn main(console: Console<Write>):
         separate = body(nested, "interleave", WITCHY_NATIVE_OPT_DISABLE="quotient")
         assert separate.count("udiv") == separate.count("urem") == 2, separate
 
+    # Reconstructing a remainder from a proved quotient should
+    # preserve its bound only for the matching divisor.
+    residue = Path(tmp) / "reconstructed.wy"
+    residue.write_text("""import console
+
+fn same(x: U64, d: U64) -> U64:
+    requires d > 0
+    ensures true
+    proof:
+        auto
+    let q = x / d
+    let r = x % d
+    return q ^ (r / d) ^ (r % d)
+
+fn changed(x: U64, d: U64, e: U64) -> U64:
+    requires d > 0 && e > 0
+    ensures true
+    proof:
+        auto
+    let q = x / d
+    let r = x % d
+    if x < 40:
+        return r / d
+    return q ^ (r / e) ^ (r % e)
+
+fn reassigned(x: U64, d: U64) -> U64:
+    requires d > 0
+    ensures true
+    proof:
+        auto
+    let q = x / d
+    let mut r = x % d
+    if x < 40:
+        r = d
+    return q ^ (r / d)
+
+fn main(console: Console<Write>):
+    console.print_int(same(18446744073709551615, 7))
+    console.print_int(same(83, 11))
+    console.print_int(changed(18446744073709551615, 7, 2))
+    console.print_int(changed(83, 11, 3))
+    console.print_int(changed(17, 4, 2))
+    console.print_int(reassigned(17, 4))
+    console.print_int(reassigned(83, 11))
+""")
+    expected = []
+    for x, d, e in ((2**64-1, 7, 7), (83, 11, 11), (2**64-1, 7, 2), (83, 11, 3)):
+        q, r = divmod(x, d)
+        expected.append(q ^ (r // e) ^ (r % e))
+    expected.extend([0, 5, 7])
+    residue.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    same = body(residue, "same", **isolated)
+    changed = body(residue, "changed", **isolated)
+    assert same.count("udiv") == 1 and "urem" not in same, same
+    assert changed.count("udiv") == 2, changed
+    reassigned = body(residue, "reassigned", **isolated)
+    assert reassigned.count("udiv") == 2, reassigned
+    fallback = body(residue, "same", WITCHY_NATIVE_OPT_DISABLE="divisors,quotient", **isolated)
+    assert fallback.count("udiv") == 2 and "urem" in fallback, fallback
+
     # The checked product carries exactness through the local binding.
     # The wrapping product has the same CLIF opcode but no such proof.
     divisor.write_text("""import console
