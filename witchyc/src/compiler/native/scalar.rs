@@ -374,6 +374,34 @@ fn integer(f: &Function, known: &[Option<i64>], v: Value) -> Option<i64> {
     Some(known[v.as_u32() as usize]? & mask as i64)
 }
 
+// Keep the mathematical result and the wrapped low word distinct. The
+// full unsigned product fits u128, including MAX times MAX.
+fn checked_constant(op: Op, bits: u32, x: u64, y: u64) -> (i64, bool) {
+    let mask = u64::MAX >> (64 - bits);
+    let (x, y) = (x & mask, y & mask);
+    let (word, overflow) = match op {
+        Op::UaddOverflow => (x.wrapping_add(y), x > mask - y),
+        Op::UsubOverflow => (x.wrapping_sub(y), x < y),
+        Op::UmulOverflow => {
+            let product = u128::from(x) * u128::from(y);
+            (product as u64, product > u128::from(mask))
+        }
+        _ => {
+            let signed = |n: u64| i128::from(((n << (64 - bits)) as i64) >> (64 - bits));
+            let (a, b) = (signed(x), signed(y));
+            let result = match op {
+                Op::SaddOverflow => a + b,
+                Op::SsubOverflow => a - b,
+                Op::SmulOverflow => a * b,
+                _ => unreachable!(),
+            };
+            let bound = 1i128 << (bits - 1);
+            (result as u64, result < -bound || result >= bound)
+        }
+    };
+    ((word & mask) as i64, overflow)
+}
+
 // Return an existing operand only when the low result is identical
 // and any overflow flag is false. Operand evaluation stays in place.
 fn identity(f: &Function, k: Key, known: &[Option<i64>]) -> Option<Value> {
@@ -1009,6 +1037,23 @@ pub(super) fn run(
                 f.layout.remove_inst(i);
                 counts.reused += 1;
             } else {
+                // Preserve the producer until every consumer of the flag
+                // has been visited, including traps and outgoing arguments.
+                if counts.joined && let [low, flag] = *f.dfg.inst_results(i)
+                    && let Key::Binary(op, a, b) = k
+                {
+                    let result = if a == b && matches!(op, Op::UsubOverflow | Op::SsubOverflow) {
+                        Some((0, false))
+                    } else {
+                        integer(f, &known, a).zip(integer(f, &known, b)).map(|(x, y)| {
+                            checked_constant(op, f.dfg.value_type(low).bits(), x as u64, y as u64)
+                        })
+                    };
+                    if let Some((word, overflow)) = result {
+                        known[low.as_u32() as usize] = Some(word);
+                        known[flag.as_u32() as usize] = Some(i64::from(overflow));
+                    }
+                }
                 seen.insert(k, (block, i));
                 pure.push(i);
             }
@@ -1045,11 +1090,21 @@ pub(super) fn run(
         counts.visits += cost;
         counts.pruned += super::induction::dead_cycles(f, flow, &pure, &mut uses);
     }
-    let retire = |f: &mut Function, i: Inst, uses: &mut [u16]| {
+    let mut retire = |f: &mut Function, i: Inst, uses: &mut [u16]| {
         if f.dfg.inst_results(i).iter().all(|v| uses[v.as_u32() as usize] == 0) {
             remove_inputs(f, i, uses);
             f.layout.remove_inst(i);
             return 1;
+        }
+        if counts.joined && let [low, flag] = *f.dfg.inst_results(i)
+            && uses[flag.as_u32() as usize] == 0
+            && let Some(word) = known[low.as_u32() as usize]
+        {
+            remove_inputs(f, i, uses);
+            let ty = f.dfg.value_type(low);
+            f.dfg.insts[i] = Data::UnaryImm { opcode: Op::Iconst, imm: word.into() };
+            f.dfg.make_inst_results_reusing(i, ty, std::iter::once(Some(low)));
+            counts.folded += 1;
         }
         0
     };
@@ -1148,6 +1203,70 @@ mod tests {
         condcodes::IntCC,
         types::{I8, I64},
     };
+
+    #[test]
+    fn checked_constant_widths_match_machine_arithmetic() {
+        macro_rules! verify {
+            ($unsigned:ty, $signed:ty) => {{
+                let max = <$unsigned>::MAX;
+                let sign = max / 2 + 1;
+                let values = [0, 1, 2, sign - 1, sign, sign + 1, max - 1, max];
+                for x in values {
+                    for y in values {
+                        let (a, b) = (x as $signed, y as $signed);
+                        for (op, (word, flag)) in [
+                            (Op::UaddOverflow, x.overflowing_add(y)),
+                            (Op::UsubOverflow, x.overflowing_sub(y)),
+                            (Op::UmulOverflow, x.overflowing_mul(y)),
+                        ] {
+                            assert_eq!(checked_constant(op, <$unsigned>::BITS, x as u64, y as u64),
+                                (word as i64, flag));
+                        }
+                        for (op, (word, flag)) in [
+                            (Op::SaddOverflow, a.overflowing_add(b)),
+                            (Op::SsubOverflow, a.overflowing_sub(b)),
+                            (Op::SmulOverflow, a.overflowing_mul(b)),
+                        ] {
+                            assert_eq!(checked_constant(op, <$signed>::BITS, a as u64, b as u64),
+                                (word as $unsigned as i64, flag));
+                        }
+                    }
+                }
+            }};
+        }
+        verify!(u8, i8);
+        verify!(u16, i16);
+        verify!(u32, i32);
+        verify!(u64, i64);
+    }
+
+    #[test]
+    fn checked_constants_keep_failure_and_live_flag_uses() {
+        for (x, overflow, keep) in [(5, false, false), (5, false, true), (127, true, false)] {
+            let mut f = Function::new();
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(b);
+            let input = pos.ins().iconst(I8, x);
+            let scale = pos.ins().iconst(I8, 2);
+            let (low, flag) = pos.ins().smul_overflow(input, scale);
+            let trap = pos.ins().trapnz(flag, ir::TrapCode::unwrap_user(1));
+            let wide = pos.ins().uextend(I64, low);
+            if keep {
+                pos.ins().return_(&[low, wide, flag]);
+            } else {
+                pos.ins().return_(&[low, wide]);
+            }
+            let flow = Flow::new(&f);
+            let mut counts = Counts { joined: true, ..Counts::default() };
+            run(&mut f, &flow, &mut counts, &mut 512, true, true);
+            assert_eq!(f.layout.inst_block(trap).is_some(), overflow);
+            let ir::ValueDef::Result(i, _) = f.dfg.value_def(low) else { unreachable!() };
+            assert_eq!(f.dfg.insts[i].opcode(), if keep || overflow { Op::SmulOverflow } else { Op::Iconst });
+            let ir::ValueDef::Result(j, _) = f.dfg.value_def(wide) else { unreachable!() };
+            assert!(matches!(key(&f, j, true, true), Some(Key::Constant(I64, n)) if n == x * 2));
+        }
+    }
 
     #[test]
     fn checked_identities_preserve_live_flags_and_subtraction_order() {
