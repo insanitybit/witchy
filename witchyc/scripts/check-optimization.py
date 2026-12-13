@@ -34,6 +34,55 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    loops = Path(tmp) / "loops.wy"
+    loops.write_text("""import console
+
+fn channels(end: U64, seed: U64) -> U64:
+    let mut left: U64 = 0
+    let mut right: U64 = 0
+    let mut sum = seed
+    while left < end:
+        sum = U64.wrapping_add(sum, (left * 7) ^ (right * 31))
+        left += 1
+        right += 1
+    return sum
+
+fn main(console: Console<Write>):
+    console.print_int(channels(32, 1))
+    console.print_int(channels(19, 7))
+""")
+    loops.with_suffix(".expected").write_bytes(b'15233\n5199\n')
+    for name, opts in [("channels", {"WITCHY_NATIVE_INLINING": "off"}), ("main", {})]:
+        merged = body(loops, name, **opts)
+        separate = body(loops, name, WITCHY_NATIVE_OPT_DISABLE="induction", **opts)
+        assert merged.count("uadd_overflow") < separate.count("uadd_overflow"), (merged, separate)
+
+    loops = Path(tmp) / "loops.wy"
+    loops.write_text("""import console
+
+fn collect(x: U64, end: U64) -> U64:
+    let mut at = x
+    let mut index = x
+    let mut total: U64 = 0
+    while at < end:
+        if index & 7 == 0:
+            total += at
+        else:
+            total += index
+        at += 2
+        index += 2
+    return total
+
+fn main(console: Console<Write>):
+    console.print_int(collect(0, 30))
+    console.print_int(collect(5, 20))
+""")
+    loops.with_suffix(".expected").write_bytes(b'210\n96\n')
+    shared = body(loops, "collect", WITCHY_NATIVE_INLINING="off")
+    separate = body(loops, "collect", WITCHY_NATIVE_INLINING="off",
+                    WITCHY_NATIVE_OPT_DISABLE="checked-values")
+    assert shared.count("trapnz") < separate.count("trapnz"), (shared, separate)
+
     ledger = Path(tmp) / "ledger.wy"
     ledger.write_text("""import console
 
@@ -1052,7 +1101,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)

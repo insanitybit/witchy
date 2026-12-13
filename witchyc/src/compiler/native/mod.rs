@@ -1,6 +1,7 @@
 //! Native lowering starts from selected logical instances after source admission.
 mod alias;
 mod regions;
+mod induction;
 mod effects;
 mod demand;
 mod ranges;
@@ -555,7 +556,11 @@ fn object(
         let phase = Instant::now();
         optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
         let alias_enabled = alias::enabled();
-        let flow = (alias_enabled || infer_ranges).then(|| alias::Flow::new(&context.func));
+        let mut flow = (alias_enabled || infer_ranges).then(|| alias::Flow::new(&context.func));
+        if optimizer.induction(&mut context.func, flow.as_ref(), i)? {
+            // Edges remain, but the header argument equivalences changed.
+            flow = Some(alias::Flow::new(&context.func));
+        }
         // Removing a conditional trap preserves the CFG and block arguments.
         if infer_ranges { ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap(), &range_mode); }
         if alias_enabled {

@@ -14,17 +14,34 @@ pub(super) struct Counts {
     pub folded: usize,
     pub dead: usize,
     pub branches: usize,
+    pub repeated_checks: usize,
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Key {
     Constant(Type, i64),
+    Passed(Op, Value),
     Binary(Op, Value, Value),
     Compare(ir::condcodes::IntCC, Value, Value),
 }
 
-fn key(f: &Function, i: Inst) -> Option<Key> {
+fn key(f: &Function, i: Inst, checked: bool) -> Option<Key> {
     let dfg = &f.dfg;
+    if checked && let Data::Binary {
+        opcode: op @ (Op::UaddOverflow | Op::SaddOverflow | Op::UsubOverflow
+            | Op::SsubOverflow | Op::UmulOverflow | Op::SmulOverflow),
+        args,
+    } = dfg.insts[i] {
+        let [mut a, mut b] = args.map(|v| dfg.resolve_aliases(v));
+        let ty = dfg.value_type(a);
+        if !ty.is_int() || ty.bits() > 64 {
+            return None;
+        }
+        if a > b && !matches!(op, Op::UsubOverflow | Op::SsubOverflow) {
+            std::mem::swap(&mut a, &mut b);
+        }
+        return Some(Key::Binary(op, a, b));
+    }
     let [result] = dfg.inst_results(i) else {
         return None;
     };
@@ -200,6 +217,7 @@ pub(super) fn run(
     counts: &mut Counts,
     left: &mut usize,
     executable: bool,
+    checked: bool,
 ) -> &'static str {
     let n = f.dfg.num_insts();
     if n < 6 {
@@ -252,7 +270,24 @@ pub(super) fn run(
                     _ => {}
                 }
             }
-            let Some(mut k) = key(f, i) else { continue };
+            // A normally completed trap proves its predicate for every
+            // dominated use of that same SSA flag, even across calls.
+            if checked && matches!(f.dfg.insts[i].opcode(), Op::Trapnz | Op::Trapz) {
+                let flag = f.dfg.resolve_aliases(f.dfg.inst_args(i)[0]);
+                let k = Key::Passed(f.dfg.insts[i].opcode(), flag);
+                if seen.get(&k).is_some_and(|&(origin, _)| {
+                    origin == block || flow.domtree.block_dominates(origin, block)
+                }) {
+                    remove_inputs(f, i, &mut uses);
+                    f.layout.remove_inst(i);
+                    counts.repeated_checks += 1;
+                    counts.dead += 1;
+                } else {
+                    seen.insert(k, (block, i));
+                }
+                continue;
+            }
+            let Some(mut k) = key(f, i, checked) else { continue };
             if let Some(n) = fold(f, k, &known) {
                 let ty = f.dfg.value_type(f.dfg.first_result(i));
                 remove_inputs(f, i, &mut uses);
@@ -272,10 +307,12 @@ pub(super) fn run(
                 // Existing uses now resolve to the dominating definition.
                 // A folded instruction has already lost its inputs.
                 remove_inputs(f, i, &mut uses);
-                let replaced = f.dfg.first_result(i).as_u32() as usize;
-                let kept = f.dfg.first_result(old).as_u32() as usize;
-                let transferred = std::mem::take(&mut uses[replaced]);
-                uses[kept] += transferred;
+                // Overflow arithmetic carries both the low word and a flag.
+                // Matching opcodes and operands imply identical result lists.
+                for (&replaced, &kept) in f.dfg.inst_results(i).iter().zip(f.dfg.inst_results(old)) {
+                    let transferred = std::mem::take(&mut uses[replaced.as_u32() as usize]);
+                    uses[kept.as_u32() as usize] += transferred;
+                }
                 f.dfg.replace_with_aliases(i, old);
                 f.layout.remove_inst(i);
                 counts.reused += 1;
@@ -301,7 +338,7 @@ pub(super) fn run(
         assert_eq!(uses, expected);
     }
     for i in pure.into_iter().rev() {
-        if uses[f.dfg.first_result(i).as_u32() as usize] == 0 {
+        if f.dfg.inst_results(i).iter().all(|v| uses[v.as_u32() as usize] == 0) {
             remove_inputs(f, i, &mut uses);
             f.layout.remove_inst(i);
             counts.dead += 1;
@@ -329,6 +366,43 @@ mod tests {
     };
 
     #[test]
+    fn checked_values_include_the_flag_and_respect_dominance() {
+        for enabled in [false, true] {
+            let mut f = Function::new();
+            let [start, taken, join] = std::array::from_fn(|_| {
+                let block = f.dfg.make_block();
+                f.layout.append_block(block);
+                block
+            });
+            let x = f.dfg.append_block_param(start, I64);
+            let y = f.dfg.append_block_param(start, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(start);
+            pos.ins().brif(x, taken, &[], join, &[]);
+            pos.goto_bottom(taken);
+            let (_, flag) = pos.ins().uadd_overflow(x, y);
+            pos.ins().trapnz(flag, ir::TrapCode::unwrap_user(1));
+            pos.ins().jump(join, &[]);
+            pos.goto_bottom(join);
+            let (first, a) = pos.ins().uadd_overflow(x, y);
+            let check = pos.ins().trapnz(a, ir::TrapCode::unwrap_user(2));
+            let (second, b) = pos.ins().uadd_overflow(y, x);
+            let repeat = pos.ins().trapnz(b, ir::TrapCode::unwrap_user(3));
+            let (signed, c) = pos.ins().sadd_overflow(x, y);
+            let other = pos.ins().trapnz(c, ir::TrapCode::unwrap_user(4));
+            pos.ins().return_(&[first, second, signed, a, b]);
+            let flow = Flow::new(&f);
+            let mut counts = Counts::default();
+            run(&mut f, &flow, &mut counts, &mut 512, true, enabled);
+            assert_eq!(f.dfg.resolve_aliases(second) == first, enabled);
+            assert_eq!(f.dfg.resolve_aliases(b) == a, enabled);
+            assert_eq!(f.layout.inst_block(repeat).is_none(), enabled);
+            assert!(f.layout.inst_block(check).is_some());
+            assert!(f.layout.inst_block(other).is_some());
+            assert_eq!(counts.repeated_checks, usize::from(enabled));
+        }
+    }
+
+    #[test]
     fn merging_a_folded_value_keeps_all_edge_and_overflow_uses() {
         let mut f = Function::new();
         let entry = f.dfg.make_block();
@@ -349,7 +423,7 @@ mod tests {
         pos.ins().return_(&[output]);
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
-        run(&mut f, &flow, &mut counts, &mut 128, true);
+        run(&mut f, &flow, &mut counts, &mut 128, true, true);
         assert_eq!(f.dfg.resolve_aliases(folded), two);
         assert_eq!(f.dfg.resolve_aliases(b), a);
         assert_eq!(counts.reused, 2);
@@ -387,7 +461,7 @@ mod tests {
         for (inst, target) in [(first, live), (second, yes)] {
             let flow = Flow::new(&f);
             let mut counts = Counts::default();
-            run(&mut f, &flow, &mut counts, &mut budget, true);
+            run(&mut f, &flow, &mut counts, &mut budget, true, true);
             assert_eq!(counts.branches, 1);
             let Data::Jump { destination, .. } = f.dfg.insts[inst] else { panic!() };
             assert_eq!(destination.block(&f.dfg.value_lists), target);
@@ -416,7 +490,7 @@ mod tests {
             let flow = Flow::new(&f);
             let mut c = Counts::default();
             let mut budget = 100;
-            run(&mut f, &flow, &mut c, &mut budget, true);
+            run(&mut f, &flow, &mut c, &mut budget, true, true);
             assert_eq!(c.folded, if same { 3 } else { 0 });
             if same {
                 for (v, n) in [(signed, 1), (unsigned, 0), (sum, 0)] {
@@ -424,7 +498,7 @@ mod tests {
                     else {
                         panic!()
                     };
-                    assert!(matches!(key(&f,i),Some(Key::Constant(I8,m)) if n==m));
+                    assert!(matches!(key(&f,i,true),Some(Key::Constant(I8,m)) if n==m));
                 }
             }
         }
@@ -457,10 +531,10 @@ mod tests {
         let mut counts = Counts::default();
         let before = f.display().to_string();
         let mut budget = 1;
-        assert_eq!(run(&mut f, &flow, &mut counts, &mut budget, true), "budget");
+        assert_eq!(run(&mut f, &flow, &mut counts, &mut budget, true, true), "budget");
         assert_eq!(f.display().to_string(), before);
         budget = 100;
-        run(&mut f, &flow, &mut counts, &mut budget, true);
+        run(&mut f, &flow, &mut counts, &mut budget, true, true);
         assert_eq!(counts.dead, 3);
         assert_eq!(counts.reused, 1);
         assert_eq!(f.dfg.resolve_aliases(z), live);

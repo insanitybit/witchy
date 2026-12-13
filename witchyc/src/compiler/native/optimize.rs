@@ -35,6 +35,9 @@ impl Report {
 
 pub(super) struct Pipeline {
     effects: Option<super::effects::Queries>,
+    induction: Option<usize>,
+    checked_values: bool,
+    broad_reuse: bool,
     regions: super::regions::Regions,
     regions_enabled: bool,
     unroll: Option<usize>,
@@ -104,6 +107,13 @@ impl Pipeline {
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut effects = literals;
+        let broad_reuse = match setting("WITCHY_NATIVE_REUSE")?.as_str() {
+            "" | "auto" => false,
+            "broad" => true,
+            _ => return Err(error("expected WITCHY_NATIVE_REUSE=auto or broad")),
+        };
+        let mut induction = literals;
+        let mut checked_values = literals;
         let mut fields = literals;
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
@@ -130,8 +140,12 @@ impl Pipeline {
                 "pairs" => pairs = false,
                 "scan" => scan = false,
                 "divisors" => divisors = false,
+                "checked-values" => checked_values = false,
+                "induction" => induction = false,
                 "effects" => effects = false,
                 "compositional" => {
+                    induction = false;
+                    checked_values = false;
                     effects = false;
                     divisors = false;
                     predicates = false;
@@ -166,6 +180,9 @@ impl Pipeline {
         }
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
+            checked_values,
+            broad_reuse,
+            induction: induction.then_some(1 << 18),
             effects: effects.then(super::effects::Queries::new),
             regions: super::regions::Regions::new(regions, fields),
             regions_enabled: regions,
@@ -194,6 +211,34 @@ impl Pipeline {
             remaining: 1 << 20,
             report,
         })
+    }
+
+    // Avoid extending live ranges in large call-heavy bodies. This
+    // conservative cost screen is independent of the legality checks.
+    fn reuse_candidate(&self, f: &cranelift_codegen::ir::Function) -> bool {
+        self.broad_reuse || f.dfg.ext_funcs.is_empty() || f.layout.blocks().nth(16).is_none()
+    }
+
+    pub(super) fn induction(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        flow: Option<&super::alias::Flow>,
+        index: usize,
+    ) -> super::Result<bool> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut stats = super::induction::Counts::default();
+        let eligible = self.induction.is_some() && self.reuse_candidate(f);
+        let status = match (&mut self.induction, flow) {
+            (Some(_), Some(_)) if !eligible => "cost",
+            (None, _) => "disabled",
+            (_, None) => "no-flow",
+            (Some(budget), Some(flow)) => super::induction::run(f, flow, budget, &mut stats),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            report.row(index, "post-inline", "", format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+                stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
+        }
+        Ok(stats.merged != 0)
     }
 
     pub(super) fn early_fields(
@@ -368,13 +413,17 @@ impl Pipeline {
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = super::scalar::Counts::default();
+        let checked_values = self.checked_values && self.reuse_candidate(f);
         let status = match flow {
             _ if !self.scalar => "disabled",
             None => "no-flow",
-            Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget, self.executable),
+            Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget, self.executable, checked_values),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(index, "simplify", "", format_args!("scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+            let details = if values.repeated_checks == 0 { String::new() } else {
+                format!("repeated-checks={}", values.repeated_checks)
+            };
+            report.row(index, "simplify", &details, format_args!("scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                 values.visits,
                 values.reused,
                 start.elapsed().as_nanos(),
@@ -413,7 +462,7 @@ impl Pipeline {
             let refreshed = (counts.removed > 0).then(|| super::alias::Flow::control_only(f));
             let mut next = super::scalar::Counts::default();
             let status = super::scalar::run(
-                f, refreshed.as_ref().unwrap_or(flow), &mut next, &mut self.revisit_budget, true,
+                f, refreshed.as_ref().unwrap_or(flow), &mut next, &mut self.revisit_budget, true, checked_values,
             );
             if let (Some(report), Some(start)) = (&mut self.report, start) {
                 report.row(index, "revisit", "", format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
