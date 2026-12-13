@@ -904,7 +904,10 @@ fn delegate(out: &Console<Write>, x: U64) -> U64:
 
 fn repeat(out: &Console<Write>, x: U64) -> U64:
     let a = delegate(out, x)
-    return a + delegate(out, x)
+    let b = delegate(out, x)
+    let c = classify(out, x)
+    let d = delegate(out, x)
+    return a + b + c + d
 
 fn emit(out: &Console<Write>, x: U64) -> U64:
     out.print_int(x)
@@ -919,11 +922,14 @@ fn main(console: Console<Write>):
     let a = emit(&console, 4)
     console.print_int(a + emit(&console, 4))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"12\n13\n10\n20\n4\n4\n8\n")
+    repeated.with_suffix(".expected").write_bytes(b"12\n13\n20\n40\n4\n4\n8\n")
     enabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off")
     disabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="effects")
-    assert enabled.count("call ") == 1 and disabled.count("call ") == 2
+    adjacent = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
+                    WITCHY_NATIVE_OPT_DISABLE="interleaved")
+    assert enabled.count("call ") == 2 and adjacent.count("call ") == 3
+    assert disabled.count("call ") == 4
 
     assert body(repeated, "stable", WITCHY_NATIVE_INLINING="off").count("call ") == 1
     assert body(repeated, "change", WITCHY_NATIVE_INLINING="off").count("call ") == 2

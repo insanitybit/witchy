@@ -34,6 +34,7 @@ impl Report {
 }
 
 pub(super) struct Pipeline {
+    interleaved: bool,
     effects: Option<super::effects::Queries>,
     placement: bool,
     carried: bool,
@@ -126,6 +127,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut interleaved = literals;
         let mut effects = literals;
         let mut unswitch = literals;
         let mut peel = literals;
@@ -202,6 +204,7 @@ impl Pipeline {
                 "reductions" => reductions = false,
                 "peel" => peel = false,
                 "unswitch" => unswitch = false,
+                "interleaved" => interleaved = false,
                 "effects" => effects = false,
                 "compositional" => {
                     shortcuts = false;
@@ -211,6 +214,7 @@ impl Pipeline {
                     checked_values = false;
                     intervals = false;
                     effects = false;
+                    interleaved = false;
                     unswitch = false;
                     peel = false;
                     arithmetic = false;
@@ -279,6 +283,7 @@ impl Pipeline {
             peel,
             arithmetic,
             reductions,
+            interleaved,
             effects: effects.then(|| super::effects::Queries::new(ceiling)),
             regions: super::regions::Regions::new(regions, fields, continuations, diamonds, ceiling),
             regions_enabled: regions,
@@ -669,7 +674,7 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut counts = super::effects::Counts::default();
         let status = match &mut self.effects {
-            Some(q) => q.run(plan, functions, f, &mut counts, start.is_some()),
+            Some(q) => q.run(plan, functions, f, &mut counts, start.is_some(), self.interleaved),
             None => "disabled",
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {

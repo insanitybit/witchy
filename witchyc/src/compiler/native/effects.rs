@@ -331,6 +331,7 @@ impl Queries {
         f: &mut ir::Function,
         stats: &mut Counts,
         report: bool,
+        interleaved: bool,
     ) -> &'static str {
         let n = f.dfg.num_insts();
         if f.dfg.ext_funcs.len() < 2 {
@@ -362,14 +363,15 @@ impl Queries {
         self.remaining -= n;
         let mut changes = Vec::new();
         for block in f.layout.blocks() {
-            let mut previous = None;
+            // Keep only live calls. Check intervening effects lazily on
+            // an operand match, never as a consequence of holding a grant.
+            let mut recent = [None; 4];
             for inst in f.layout.block_insts(block) {
                 stats.visits += 1;
                 let d = &f.dfg;
                 let op = d.insts[inst].opcode();
                 let Data::Call { func_ref, args, .. } = d.insts[inst] else {
-                    // No intervening store is allowed, even via a different
-                    // address. Every call replaces or clears the candidate.
+                    // Unknown storage, atomics and indirect calls end the window.
                     if op.is_call()
                         || op.can_store()
                         || matches!(
@@ -377,19 +379,21 @@ impl Queries {
                             ir::Opcode::Fence | ir::Opcode::AtomicLoad | ir::Opcode::StackSwitch
                         )
                     {
-                        previous = None;
+                        recent.fill(None);
                     }
                     continue;
                 };
-                let old = previous.take();
                 let ExternalName::User(name) = d.ext_funcs[func_ref].name else {
+                    recent.fill(None);
                     continue;
                 };
                 let name = &f.params.user_named_funcs()[name];
                 if name.namespace != 0 {
+                    recent.fill(None);
                     continue;
                 }
                 let Ok(i) = functions.binary_search_by_key(&name.index, |v| v.id.as_u32()) else {
+                    recent.fill(None);
                     continue;
                 };
                 let callee = &functions[i];
@@ -399,23 +403,32 @@ impl Queries {
                     || !scalar(callee.result)
                     || d.inst_results(inst).len() != 1
                 {
+                    recent.fill(None);
                     continue;
                 }
                 let args = args.as_slice(&d.value_lists);
                 if args.len() > 8 {
+                    recent.fill(None);
                     continue;
                 }
-                previous = Some((i, inst));
-                let Some((target, first)) = old else { continue };
-                if target != i
-                    || !d
-                        .inst_args(first)
-                        .iter()
-                        .map(|&v| d.resolve_aliases(v))
-                        .eq(args.iter().map(|&v| d.resolve_aliases(v)))
-                {
+                let width = if interleaved { recent.len() } else { 1 };
+                let matched = recent[..width]
+                    .iter()
+                    .enumerate()
+                    .find_map(|(pos, &entry)| {
+                        let (target, first) = entry?;
+                        (target == i
+                            && d.inst_args(first)
+                                .iter()
+                                .map(|&v| d.resolve_aliases(v))
+                                .eq(args.iter().map(|&v| d.resolve_aliases(v))))
+                        .then_some((pos, first))
+                    });
+                let Some((pos, first)) = matched else {
+                    recent.rotate_right(1);
+                    recent[0] = Some((i, inst));
                     continue;
-                }
+                };
                 let summary = self.query(plan, i);
                 stats.considered += 1;
                 if report {
@@ -426,9 +439,21 @@ impl Queries {
                         summary.may, summary.held, summary.delegated, summary.exercised
                     );
                 }
-                if summary.repeatable() {
+                // A completed read or checked arithmetic call leaves all
+                // prior operands valid. Retain every intervening evaluation.
+                let transparent = summary.repeatable()
+                    && recent[..pos].iter().all(|entry| {
+                        entry.is_some_and(|(id, _)| self.query(plan, id).repeatable())
+                    });
+                if report && pos != 0 {
+                    use std::fmt::Write;
+                    let _ = write!(stats.details, "between={pos},transparent={transparent}|");
+                }
+                if transparent {
                     changes.push((inst, first));
-                    previous = Some((i, first));
+                } else {
+                    recent.rotate_right(1);
+                    recent[0] = Some((i, inst));
                 }
             }
         }
