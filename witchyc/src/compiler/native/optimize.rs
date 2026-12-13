@@ -1411,13 +1411,14 @@ impl Pipeline {
                 let aggregate = !stats.capture_candidate && slot.size > 8;
                 slot.size <= 64 && (partial_word || aggregate)
             })));
+        let mut decisions = self.report.as_ref().map(|_| String::new());
         let (status, visits, removed) = if self.capture_budget == 0 {
             (if self.captures { "budget" } else { "disabled" }, 0, 0)
         } else if !stats.capture_candidate && fragments && cost <= 512
             && cost <= self.fragment_budget && f.sized_stack_slots.values().any(|slot| slot.size <= 64)
         {
             self.fragment_budget -= cost;
-            let removed = super::inline::captures(f, true, !self.broad_fragments);
+            let removed = super::inline::captures(f, true, !self.broad_fragments, decisions.as_mut());
             (if removed > 0 { "applied" } else { "no-private-field" }, cost, removed)
         } else if !stats.capture_candidate || f.sized_stack_slots.is_empty() {
             ("no-environment", 0, 0)
@@ -1425,11 +1426,11 @@ impl Pipeline {
             ("budget", 0, 0)
         } else {
             self.capture_budget -= cost;
-            let removed = super::inline::captures(f, fragments, false);
+            let removed = super::inline::captures(f, fragments, false, decisions.as_mut());
             (if removed > 0 { "applied" } else { "no-private-word" }, cost, removed)
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(contracts::CAPTURES, index, "post-inline", "", format_args!("{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+            report.row(contracts::CAPTURES, index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());

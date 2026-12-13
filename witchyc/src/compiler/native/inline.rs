@@ -456,8 +456,8 @@ mod tests {
 
 // Once direct callbacks have been inlined their private environment can
 // become visible across loop back edges. Keep the original call order.
-pub(super) fn captures(f: &mut ir::Function, typed: bool, reuse: bool) -> usize {
-    let loads = literals::promote_fields(f, 64, typed, reuse);
+pub(super) fn captures(f: &mut ir::Function, typed: bool, reuse: bool, sites: Option<&mut String>) -> usize {
+    let loads = literals::promote_fields(f, 64, typed, reuse, sites);
     if loads != 0 {
         remove_unobserved_stack_stores(f, typed);
     }

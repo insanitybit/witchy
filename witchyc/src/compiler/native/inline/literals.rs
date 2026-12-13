@@ -85,7 +85,7 @@ impl Candidates {
 // Only an ordinary, unaliased word initialized once in the entry block.
 // Reject other uses of its address including passing it as a block argument.
 fn promote(f: &mut ir::Function) -> usize {
-    promote_fields(f, 8, false, false)
+    promote_fields(f, 8, false, false, None)
 }
 
 // A capture record may contain several words. Each must be initialized
@@ -95,7 +95,19 @@ pub(super) fn promote_fields(
     max_bytes: u32,
     typed: bool,
     reuse: bool,
+    mut sites: Option<&mut String>,
 ) -> usize {
+    // Keep formatting and traversal of diagnostic operands off the
+    // ordinary path. A refusal for one access rejects its entire slot.
+    macro_rules! record {
+        ($($args:tt)*) => {
+            if let Some(log) = sites.as_deref_mut() {
+                use std::fmt::Write as _;
+                if !log.is_empty() { log.push(','); }
+                write!(log, $($args)*).unwrap();
+            }
+        };
+    }
     let Some(entry) = f.layout.entry_block() else {
         return 0;
     };
@@ -128,6 +140,7 @@ pub(super) fn promote_fields(
             }
         }
         if !narrow && tests.is_empty() {
+            record!("skip=no-narrow-load-or-tag");
             return 0;
         }
     }
@@ -142,7 +155,9 @@ pub(super) fn promote_fields(
             if let Some(slot) = data.stack_slot()
                 && data.opcode() != Op::StackAddr
             {
-                refused.insert(slot);
+                if refused.insert(slot) {
+                    record!("{slot}/{i}=direct-access");
+                }
             }
             for (j, v) in dfg.inst_values(i).enumerate() {
                 let Some((slot, base)) = field_address(dfg, v, typed) else {
@@ -221,7 +236,9 @@ pub(super) fn promote_fields(
                     }
                     _ => {}
                 }
-                refused.insert(slot);
+                if refused.insert(slot) {
+                    record!("{slot}/{i}=unsupported-access");
+                }
             }
         }
     }
@@ -235,7 +252,9 @@ pub(super) fn promote_fields(
                 && slot == last
                 && start < end
             {
-                refused.insert(slot);
+                if refused.insert(slot) {
+                    record!("{slot}+{start}=overlap");
+                }
             }
             previous = Some((slot, start + dfg.value_type(value).bytes()));
         }
@@ -268,8 +287,10 @@ pub(super) fn promote_fields(
                     constant(dfg, stores[&key]) && writes.values().all(|&v| constant(dfg, v))
                 })).then_some(key.0)
             }) else {
+                record!("skip=reuse(reads={reads}/fields={})", fields.len());
                 return 0;
             };
+            record!("{slot}=tag");
             loads.retain(|(key, _, _)| key.0 == slot);
             updates.retain(|key, _| key.0 == slot);
         }
@@ -283,6 +304,7 @@ pub(super) fn promote_fields(
                 let data = dfg.insts[inst];
                 let targets = data.branch_destination(&dfg.jump_tables, &dfg.exception_tables);
                 if !targets.is_empty() && !matches!(data, Data::Jump { .. } | Data::Brif { .. }) {
+                    record!("{block}/{inst}=unsupported-edge");
                     return 0;
                 }
                 for target in targets {
@@ -292,6 +314,7 @@ pub(super) fn promote_fields(
             }
         }
         if incoming.contains_key(&entry) || updates.len() > 4 || edges * updates.len() > 128 {
+            record!("skip=joins(entry={}/fields={}/edges={edges})", incoming.contains_key(&entry), updates.len());
             return 0;
         }
         for (&key, writes) in &updates {
@@ -300,16 +323,19 @@ pub(super) fn promote_fields(
                 .filter_map(|&(k, i, _)| (k == key).then_some(i))
                 .collect();
             if reads.is_empty() {
+                record!("{}+{}=unread", key.0, key.1);
                 continue;
             }
             let live = if late.contains(&key) {
                 let Some(blocks) = live_inputs(f, entry, writes, &reads) else {
+                    record!("{}+{}=uninitialized", key.0, key.1);
                     continue;
                 };
                 Some(blocks)
             } else {
                 None
             };
+            record!("{}+{}=carry(reads={}/updates={})", key.0, key.1, reads.len(), writes.len());
             carry_field(
                 f,
                 entry,
@@ -326,6 +352,7 @@ pub(super) fn promote_fields(
         if refused.contains(&key.0) || updates.contains_key(&key) {
             continue;
         }
+        record!("{}+{}/{i}=forward", key.0, key.1);
         replace_read(f, i, value);
         count += 1;
     }
@@ -567,7 +594,7 @@ fn promotion_requires_exact_private_field_accesses() {
         pos.ins().return_(&[read]);
         let expected = matches!(case, "byte" | "half" | "scaled" | "mixed" | "late");
         assert_eq!(
-            promote_fields(&mut f, 64, true, false),
+            promote_fields(&mut f, 64, true, false, None),
             usize::from(expected),
             "{case}"
         );
@@ -603,7 +630,10 @@ fn late_initialization_requires_coverage_on_both_arms() {
         pos.goto_bottom(join);
         let value = pos.ins().load(I8, flags, ptr, 0);
         pos.ins().return_(&[value]);
-        assert_eq!(promote_fields(&mut f, 64, true, false), usize::from(both));
+        let mut sites = String::new();
+        assert_eq!(promote_fields(&mut f, 64, true, false, Some(&mut sites)), usize::from(both));
+        let decision = if both { "carry(reads=1/updates=2)" } else { "uninitialized" };
+        assert_eq!(sites, format!("{slot}+0={decision}"));
         assert_eq!(f.dfg.block_params(join).len(), usize::from(both));
         if both {
             assert_eq!(f.dfg.resolve_aliases(value), f.dfg.block_params(join)[0]);
