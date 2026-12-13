@@ -1768,6 +1768,47 @@ fn main(console: Console<Write>):
         failures.append(result.returncode)
     assert failures[0] == failures[1], failures
 
+    # Result demand flows from both projections through a recursive wrapper.
+    wrapped = Path(tmp) / "wrapped-result.wy"
+    wrapped.write_text(projected.read_text().split("fn main")[0] + """fn via(x: U64, depth: U64) -> Stats:
+    if depth == 0:
+        return stats(x)
+    return via(x, depth - 1)
+
+fn relay_stats(x: U64) -> Stats:
+    return via(x, x)
+
+fn main(console: Console<Write>):
+    for n in 1..4:
+        let row = relay_stats(n)
+        let second = via(n, 0)
+        console.print_int(row.high)
+        console.print_int(second.low)
+""")
+    wrapped.with_suffix(".expected").write_bytes(b"6\n2\n7\n3\n8\n4\n")
+    leaf = body(wrapped, "stats", **isolate)
+    assert "(i64) -> i64, i64" in leaf and "udiv" in leaf and "store" not in leaf, leaf
+    recursive = body(wrapped, "via", **isolate)
+    assert "(i64, i64) -> i64, i64" in recursive and "store" not in recursive, recursive
+    relay = body(wrapped, "relay_stats", **isolate)
+    assert "(i64) -> i64" in relay and "store" not in relay, relay
+    for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "results"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
+        leaf = body(wrapped, "stats", **isolate, **opts)
+        assert "store" in leaf, leaf
+    # An unused wrapper keeps a full return slot even when a sibling projects.
+    original = wrapped.read_text()
+    wrapped.write_text(original.replace("fn main", """fn unused(x: U64) -> Stats:
+    return stats(x)
+
+fn main""").replace("let row =", "let ignored = unused(n)\n        let row ="))
+    assert "store" in body(wrapped, "stats", **isolate)
+    wrapped.write_text(original.replace("1..4", "0..4"))
+    for disabled in ("results", ""):
+        run(compiler, "build", wrapped, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=disabled, **isolate)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode == failures[0] and not result.stdout, result
+
     aggregate = Path(tmp) / "local-array.wy"
     aggregate.write_text("""import console
 

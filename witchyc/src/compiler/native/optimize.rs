@@ -83,6 +83,7 @@ pub(super) struct Pipeline {
     aggregate_budget: usize,
     calls: bool,
     local_budget: usize,
+    result_budget: usize,
     expression_budget: usize,
     aggregates: bool,
     nested: bool,
@@ -196,6 +197,7 @@ impl Pipeline {
         let mut pairs = scan;
         let mut aggregates = literals;
         let mut nested = literals;
+        let mut results = literals;
         let mut computed = literals;
         let mut calls = literals;
         let mut guards = literals;
@@ -240,6 +242,7 @@ impl Pipeline {
                 "sparse" => sparse = false,
                 "compositional" => {
                     sparse = false;
+                    results = false;
                     computed = false;
                     columns = false;
                     selects = false;
@@ -289,6 +292,7 @@ impl Pipeline {
                 "revisit" => revisit = false,
                 "aggregates" => aggregates = false,
                 "nested" => nested = false,
+                "results" => results = false,
                 "computed" => computed = false,
                 "calls" => calls = false,
                 "scalar" => scalar = false,
@@ -363,6 +367,7 @@ impl Pipeline {
             conditions: scan && predicates && conditions,
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
+            result_budget: if calls && results { cap(8192) } else { 0 },
             expression_budget: if calls && computed { cap(16384) } else { 0 },
             calls, aggregates, nested, pairs, captures, specialize, relations, edges, shortcuts,
             literals,
@@ -494,14 +499,14 @@ impl Pipeline {
     ) -> super::Result<super::demand::Private> {
         use super::demand::inputs;
         let Some(report) = &mut self.report else {
-            return inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.scan && (self.fold || self.rangescan), None);
+            return inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.result_budget, self.scan && (self.fold || self.rangescan), None);
         };
         let mut trace = Vec::new();
-        let decisions = inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.scan && (self.fold || self.rangescan), Some(&mut trace))?;
+        let decisions = inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.result_budget, self.scan && (self.fold || self.rangescan), Some(&mut trace))?;
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, 0, false, None)?)
         } else {
             None
         };

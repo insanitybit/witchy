@@ -132,6 +132,9 @@ pub(super) struct Private {
 
 struct Demand {
     results: Vec<u64>,
+    return_edges: BTreeMap<usize, Vec<usize>>,
+    returning: bool,
+    result_fuel: usize,
     reads: Vec<u64>,
     captures: Vec<(usize, usize)>,
     assignment: Option<usize>,
@@ -162,6 +165,7 @@ pub(super) fn inputs(
     calls: bool,
     local_budget: usize,
     expression_fuel: usize,
+    result_fuel: usize,
     track_short: bool,
     mut trace: Option<&mut Vec<(usize, u128)>>,
 ) -> super::Result<Private> {
@@ -210,6 +214,9 @@ pub(super) fn inputs(
     let n = *offsets.last().unwrap();
     let mut d = Demand {
         results: vec![0; plan.instances.len()],
+        return_edges: BTreeMap::new(),
+        returning: false,
+        result_fuel,
         reads: vec![],
         captures: vec![],
         assignment: None,
@@ -300,6 +307,7 @@ pub(super) fn inputs(
                 d.mark(d.users[id][j], d.live[id]);
             }
         }
+        d.resolve_results();
         d.resolve_constants();
     }
     let mut results = vec![None; plan.instances.len()];
@@ -464,6 +472,43 @@ impl Demand {
         self.changed.push(id);
     }
 
+    // A direct return passes the same logical record unchanged. All callers
+    // contribute to the union, including recursive cycles and task adapters.
+    // A mask can grow at most twice before requiring the full private ABI.
+    fn resolve_results(&mut self) {
+        if self.return_edges.is_empty() {
+            return;
+        }
+        for finalize in [false, true] {
+            for &id in self.return_edges.keys() {
+                // Unused wrapper results still use the original return slot.
+                // Wait until all projected callers have propagated first.
+                if finalize == (self.results[id] == 0) {
+                    if finalize {
+                        self.results[id] = u64::MAX;
+                    }
+                    self.work.push(id);
+                }
+            }
+            while let Some(id) = self.work.pop() {
+                let Some(targets) = self.return_edges.get(&id) else {
+                    continue;
+                };
+                for &target in targets {
+                    let bits = self.results[target] | self.results[id];
+                    if bits != self.results[target] {
+                        self.results[target] = if bits.count_ones() > super::DIRECT_RESULT_WORDS {
+                            u64::MAX
+                        } else {
+                            bits
+                        };
+                        self.work.push(target);
+                    }
+                }
+            }
+        }
+    }
+
     fn resolve_constants(&mut self) {
         // Each node changes at most twice. Any root without a literal
         // reaching it must poison downstream candidates too.
@@ -515,6 +560,15 @@ impl Demand {
 }
 impl Visit for Demand {
     fn statement(&mut self, stmt: &Stmt) {
+        // The visitor enters the outer call before traversing its operands.
+        if self.result_fuel != 0
+            && self.caller != self.main
+            && let Stmt::Return(e, ..) = stmt
+            && matches!(e.ty, Ty::Aggregate(_))
+            && matches!(e.kind, Value::Call(_))
+        {
+            self.returning = true;
+        }
         if self.locals.is_empty() {
             return;
         }
@@ -578,7 +632,13 @@ impl Visit for Demand {
             return;
         }
         let target = c.instance.expect("specialized call") as usize;
-        if let Some(local) = self.assignment.take() {
+        if std::mem::take(&mut self.returning) {
+            self.result_fuel -= 1;
+            self.return_edges
+                .entry(self.caller)
+                .or_default()
+                .push(target);
+        } else if let Some(local) = self.assignment.take() {
             self.captures.push((target, local));
         } else {
             self.results[target] = u64::MAX;
