@@ -1164,6 +1164,36 @@ fn main(console: Console<Write>):
     assert direct.count("uadd_overflow") == 2
 
 
+    # Exercise vector chunks and every scalar tail with separate
+    # environments for the map bias and the filter upper bound.
+    prefix = pipeline.read_text().split("fn main(")[0]
+    prefix = prefix.replace("offset: U64, ceiling", "stop: U64, offset: U64, ceiling")
+    prefix = prefix.replace("0..data.len()", "0..stop")
+    data = [i * 73 % 256 for i in range(49)]
+    limits = [(0, 255), (3, 1000), (48, 51), (52, 100), (1, 47)]
+    driver = ("fn main(console: Console<Write>):\n"
+              f"    let data: [U8; 49] = {data}\n"
+              "    for stop in 0..50:\n" +
+              "".join(f"        console.print_int(select_sum(data.slice(), stop, {b}, {h}))\n"
+                      for b, h in limits))
+    expected = [sum(x + b - 48 for x in data[:stop] if 48 <= x + b <= h)
+                for stop in range(50) for b, h in limits]
+    pipeline.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+    inline = prefix.replace("decode(data[i], offset)", "U8.to_u64(data[i]) + offset")
+    inline = inline.replace("eligible(n, ceiling)", "n >= 48 && n <= ceiling")
+    for shape in (prefix, inline):
+        pipeline.write_text(shape + driver)
+        code = body(pipeline, "select_sum")
+        assert "load.i8x16" in code and "iadd_pairwise" in code, code
+        scalar = body(pipeline, "select_sum", WITCHY_NATIVE_OPT_DISABLE="stream")
+        assert "load.i8x16" not in scalar, scalar
+    pipeline.write_text(prefix.replace("value - 48", "value - 47") + driver)
+    expected = [sum(x + b - 47 for x in data[:stop] if 48 <= x + b <= h)
+                for stop in range(50) for b, h in limits]
+    pipeline.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+    assert "load.i8x16" not in body(pipeline, "select_sum")
+
+
 def check_folds():
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console

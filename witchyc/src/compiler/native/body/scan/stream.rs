@@ -15,6 +15,8 @@ use cranelift_codegen::ir::{condcodes::CondCode, types::I8};
 pub(in crate::compiler::native) enum Summary {
     Cursor(u32, u32),
     Map(u32),
+    Translate(u32, u32),
+    Interval(u64, u32),
     Filter(u32, u32, IntCC),
 }
 
@@ -37,7 +39,74 @@ fn byte(e: &Expr, capture: u32) -> bool {
         && e.ty == Ty::Unsigned(Scalar::U8)
 }
 
-pub(in crate::compiler::native) fn summary(f: &Function) -> Option<Summary> {
+// Match a checked byte translation or an inclusive interval. A forwarding
+// call must pass exactly the original input and captured scalar in order.
+fn interval_summary(
+    plan: &crate::compiler::instances::Plan,
+    value: &Expr,
+    slice: Option<(u32, u32)>,
+    (local, ordinal): (u32, u32),
+) -> Option<Summary> {
+    let input = |e: &Expr| match slice {
+        Some((id, _)) => byte(e, id),
+        None => root(e) == Some(1),
+    };
+    let mut value = value;
+    let mut forwarded = false;
+    for _ in 0..4 {
+        let Logical::Call(call) = &value.kind else { break };
+        let [x, y] = call.args.as_slice() else { return None };
+        let exact = if forwarded {
+            root(x) == Some(0) && root(y) == Some(1)
+        } else {
+            input(x) && root(y) == Some(local)
+        };
+        if !exact || call.contract_site.is_some() {
+            return None;
+        }
+        let f = &plan.instances.get(call.instance? as usize)?.function;
+        if f.contract.is_some() || f.suspends || f.params.len() != 2 || !f.addressed.is_empty() {
+            return None;
+        }
+        let [Stmt::Return(result, drops, _)] = body(&f.body) else { return None };
+        if !drops.is_empty() {
+            return None;
+        }
+        value = result;
+        forwarded = true;
+    }
+    let source = |e: &Expr| if forwarded { root(e) == Some(0) } else { input(e) };
+    let limit = |e: &Expr| root(e) == Some(if forwarded { 1 } else { local });
+    if let Some((_, data)) = slice {
+        let Logical::Binary(_, Binary::Add, x, y) = &value.kind else { return None };
+        let widened = |e: &Expr| matches!(&e.kind, Logical::Widen(v) if source(v));
+        return ((widened(x) && limit(y)) || (widened(y) && limit(x)))
+            .then_some(Summary::Translate(data, ordinal));
+    }
+    let Logical::Binary(_, Binary::And, x, y) = &value.kind else { return None };
+    let mut lower = None;
+    let mut upper = false;
+    for term in [x, y] {
+        let (a, b) = match &term.kind {
+            Logical::Binary(_, Binary::Le, a, b) => (a, b),
+            Logical::Binary(_, Binary::Ge, a, b) => (b, a),
+            _ => return None,
+        };
+        if source(a) && limit(b) {
+            upper = true;
+        } else if source(b) && let Logical::U64(n) = a.kind {
+            lower = Some(n);
+        } else {
+            return None;
+        }
+    }
+    upper.then_some(Summary::Interval(lower?, ordinal))
+}
+
+pub(in crate::compiler::native) fn summary(
+    f: &Function,
+    plan: &crate::compiler::instances::Plan,
+) -> Option<Summary> {
     if f.contract.is_some() || f.body.len() > 4 {
         return None;
     }
@@ -100,6 +169,7 @@ pub(in crate::compiler::native) fn summary(f: &Function) -> Option<Summary> {
             }
             let mut slice = None;
             let mut needle = None;
+            let mut bound = None;
             for s in assignments {
                 let Stmt::Set(id, e) = s else { return None };
                 if *id < 2 {
@@ -110,9 +180,16 @@ pub(in crate::compiler::native) fn summary(f: &Function) -> Option<Summary> {
                         mutable: false,
                         pointee: Pointee::Slice(_),
                     } if slice.is_none() => slice = Some((*id, read(e)?)),
+                    Ty::U64 if bound.is_none() => bound = Some((*id, read(e)?)),
                     t if t == ty && needle.is_none() => needle = Some((*id, read(e)?)),
                     _ => return None,
                 }
+            }
+            if let Some(scalar) = bound {
+                if needle.is_some() || f.suspends || slice.is_some_and(|s| s.0 == scalar.0) {
+                    return None;
+                }
+                return interval_summary(plan, value, slice, scalar);
             }
             let (id, data) = slice?;
             if byte(value, id) && needle.is_none() {
@@ -153,6 +230,7 @@ struct Stream<'a> {
     data: u32,
     test: Option<(Needle<'a>, IntCC)>,
     sum: bool,
+    interval: Option<(u32, &'a Place, u32, u64)>,
     total: u32,
 }
 
@@ -258,8 +336,39 @@ impl Body<'_, '_> {
         {
             return None;
         }
+        let mut interval = None;
         let (data, test, total) = match (self.functions.get(op.instance? as usize)?.stream?, action)
         {
+            (Summary::Translate(data, bias), Some((id, check, yes))) if self.loops.widen => {
+                let Logical::Call(call) = &check.kind else { return None };
+                let [env, arg] = call.args.as_slice() else { return None };
+                let filter = receiver(env)?;
+                let Summary::Interval(low, high) = self.functions.get(call.instance? as usize)?.stream?
+                    else { return None };
+                if call.contract_site.is_some() || root(arg)? != id
+                    || matches!(cursor, Cursor::Record(p, ..) if p.root == filter.root)
+                    || !matches!(self.locals[id as usize], Local::Scalar(_, I64))
+                {
+                    return None;
+                }
+                let (accepted, step) = match body(yes) {
+                    [step] => (id, step),
+                    [Stmt::Set(copy, e), step] if root(e) == Some(id)
+                        && matches!(self.locals[*copy as usize], Local::Scalar(_, I64)) => (*copy, step),
+                    _ => return None,
+                };
+                let Stmt::StorePlace(_, p, Some(Binary::Add), e) = step else { return None };
+                let Logical::Binary(_, Binary::Sub, x, y) = &e.kind else { return None };
+                if p.pointer || !p.projections.is_empty() || p.ty != Ty::U64
+                    || p.root == id || p.root == accepted || root(x)? != accepted
+                    || !matches!(y.kind, Logical::U64(n) if n == low)
+                {
+                    return None;
+                }
+                interval = Some((bias, filter, high, low));
+                sum = Some(p.root);
+                (data, None, p.root)
+            }
             (Summary::Map(data), Some((id, check, yes))) => {
                 // A filter adapter can bind its accepted byte to a new
                 // local. Only follow a plain copy of the mapped value.
@@ -318,6 +427,7 @@ impl Body<'_, '_> {
         Some(Stream {
             cursor,
             sum: sum.is_some(),
+            interval,
             environment,
             data,
             test,
@@ -336,6 +446,7 @@ impl Body<'_, '_> {
         };
         let cost = match (c.sum, c.test.is_some()) {
             (true, true) => 96,
+            (true, false) if c.interval.is_some() => 128,
             (true, false) => 88,
             (false, _) => 64,
         };
@@ -352,6 +463,18 @@ impl Body<'_, '_> {
         if self.element_stride(data.ty)? != 1 {
             return Ok(false);
         }
+        let interval = if let Some((bias, filter, high, low)) = c.interval {
+            let b = self.layout.field(c.environment.root_ty, bias)?;
+            let h = self.layout.field(filter.root_ty, high)?;
+            if b.ty != Ty::U64 || h.ty != Ty::U64
+                || !matches!(self.locals[filter.root as usize], Local::Stack(..))
+            {
+                return Ok(false);
+            }
+            Some((b.byte_offset, filter, h.byte_offset, low))
+        } else {
+            None
+        };
         let captured = match c.test {
             None => None,
             Some((Needle::Captured(place, n), _)) => {
@@ -449,8 +572,20 @@ impl Body<'_, '_> {
             .fb
             .ins()
             .icmp(IntCC::UnsignedLessThanOrEqual, left, room);
-        let safe = self.fb.ins().band(authorized, fits);
-        let mask = if let Some((needle, cc)) = c.test {
+        let mut safe = self.fb.ins().band(authorized, fits);
+        let mut subtract = None;
+        let mask = if let Some((bias, filter, high, low)) = interval {
+            let receiver = self.place(filter)?;
+            let bias = self.fb.ins().iadd_imm_s(env, i64::from(bias));
+            let high = self.fb.ins().iadd_imm_s(receiver, i64::from(high));
+            let bias = self.load_word(bias);
+            let high = self.load_word(high);
+            let low = self.constant(low);
+            let (guard, origin, width) = self.reduction_window(bias, low, high, safe);
+            safe = guard;
+            subtract = Some(origin);
+            Some((IntCC::UnsignedLessThanOrEqual, width))
+        } else if let Some((needle, cc)) = c.test {
             let target = match needle {
                 Needle::Scalar(n) => {
                     let v = self.one(n)?;
@@ -476,6 +611,7 @@ impl Body<'_, '_> {
         let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), ptr, 0);
         let delta = if c.sum {
             let kind = super::fold::Kind::Sum;
+            let bytes = subtract.map_or(bytes, |origin| self.fb.ins().isub(bytes, origin));
             let lanes = kind.filtered(self, bytes, mask);
             let part = kind.chunk(self, lanes);
             kind.horizontal(self, part)

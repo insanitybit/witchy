@@ -486,7 +486,7 @@ fn object(
                 } else {
                     None
                 },
-                stream: if optimizer.stream { body::scan::stream::summary(function) } else { None },
+                stream: if optimizer.stream { body::scan::stream::summary(function, &plan) } else { None },
                 byte_op: None,
                 captured_predicate: if optimizer.rangescan && optimizer.predicates { body::scan::captured(function) } else { None },
                 predicate: if optimizer.predicates { body::scan::predicate(function) } else { None },
