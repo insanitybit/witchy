@@ -58,15 +58,28 @@ impl Recipe {
         {
             return None;
         }
-        let [Stmt::Return(expr, drops, _)] = body(&f.body) else { return None };
-        if !drops.is_empty() {
+        let [prefix @ .., Stmt::Return(expr, drops, _)] = body(&f.body) else { return None };
+        if !drops.is_empty() || prefix.len() > MAX_STEPS {
             return None;
         }
-        self.expr(plan, expr, &inputs[..f.params.len()], fuel, depth)
+        let mut bindings = [None; MAX_STEPS + 2];
+        for (slot, input) in bindings[..f.params.len()].iter_mut().zip(inputs) {
+            *slot = Some(input);
+        }
+        // Even unused initializers must be total before replacing the call.
+        for stmt in prefix {
+            *fuel = fuel.checked_sub(1)?;
+            let Stmt::Set(local, init) = stmt else { return None };
+            let value = self.expr(plan, init, &bindings, fuel, depth)?;
+            if bindings.get_mut(*local as usize)?.replace(value).is_some() {
+                return None;
+            }
+        }
+        self.expr(plan, expr, &bindings, fuel, depth)
     }
 
     fn expr(
-        &mut self, plan: &Plan, e: &Expr, params: &[Operand], fuel: &mut usize, depth: usize,
+        &mut self, plan: &Plan, e: &Expr, params: &[Option<Operand>], fuel: &mut usize, depth: usize,
     ) -> Option<Operand> {
         if e.ty != Ty::Unsigned(Scalar::U8) || depth > 8 {
             return None;
@@ -75,7 +88,7 @@ impl Recipe {
             return Some(Operand::Literal(u8::try_from(n).ok()?));
         }
         if let Some(i) = root(e) {
-            return params.get(i as usize).copied();
+            return params.get(i as usize).copied().flatten();
         }
         let (op, [a, b]) = operation(e)?;
         let left = self.expr(plan, a, params, fuel, depth + 1)?;

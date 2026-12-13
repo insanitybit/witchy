@@ -901,6 +901,16 @@ fn square_byte(x: U8) -> U8:
 fn encode(key: U8, x: U8) -> U8:
     return square_byte((x & 63) ^ key) | 128
 
+fn named_encode(key: U8, x: U8) -> U8:
+    let masked = x & 63
+    let toggled = masked ^ key
+    let product = square_byte(toggled)
+    return product | 128
+
+fn named(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = named_encode(key, src[i])
+
 fn oversized(key: U8, x: U8) -> U8:
     return encode(key, x) ^ 7
 
@@ -934,19 +944,50 @@ fn main(console: Console<Write>):
     mixed(b.slice_mut(), a.slice(), 75)
     for i in 0..35:
         console.print_int(U8.to_u64(b[i]))
+    named(b.slice_mut(), a.slice(), 75)
+    for i in 0..35:
+        console.print_int(U8.to_u64(b[i]))
     fallback(b.slice_mut(), a.slice(), 75)
     for i in 0..35:
         console.print_int(U8.to_u64(b[i]))
 """)
     encoded = [((((i * 23) & 63) ^ 75) ** 2 & 255) | 128 for i in range(35)]
-    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in encoded * 3 + [v ^ 7 for v in encoded]))
-    for name in ("direct", "mixed", "packed"):
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in encoded * 4 + [v ^ 7 for v in encoded]))
+    for name in ("direct", "mixed", "packed", "named"):
         ir = body(source, name, **isolated)
         assert ir.count("load.i8x16") == 1 and "bxor" in ir and "bor" in ir, ir
     assert "load.i8x16" in body(source, "direct", **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
     assert "load.i8x16" not in body(source, "mixed", **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
     assert "load.i8x16" not in body(source, "packed", **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
+    assert "load.i8x16" not in body(source, "named", **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
     assert "load.i8x16" not in body(source, "fallback", **isolated)
+
+
+    source.write_text("""import console
+
+fn checked_byte(key: U8, x: U8) -> U8:
+    let ignored = U8.truncate(U8.to_u64(x) - U8.to_u64(key))
+    return x ^ key
+
+fn transform(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = checked_byte(key, src[i])
+
+fn main(console: Console<Write>):
+    let mut dst: [U8; 32] = [0; 32]
+    let src: [U8; 32] = [1; 32]
+    transform(dst.slice_mut(), src.slice(), 2)
+    console.print_int(U8.to_u64(dst[0]))
+""")
+    failures = []
+    for disabled in ("", "mapcalls"):
+        result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="transform", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert b"load.i8x16" not in result.stderr
+        stopped = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert stopped.returncode != 0 and not stopped.stdout, stopped
+        failures.append(stopped.returncode)
+    assert failures[0] == failures[1]
 
 
 def check_maps():
