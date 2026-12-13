@@ -143,6 +143,36 @@ fn main(console: Console<Write>):
 
 
 def check_masks():
+    # Forward the payload through more wrappers than the scalar join
+    # depth. Only the two checked accumulations should survive.
+    relay = Path(tmp) / "range-relay.wy"
+    chain = """import console
+
+fn choose(n: U64) -> Option<U64>:
+    if n < 117:
+        return Some(n + 1)
+    return None
+
+"""
+    target = "choose"
+    for i in range(7):
+        chain += f"fn step{i}(n: U64) -> Option<U64>:\n    return {target}(n)\n\n"
+        target = f"step{i}"
+    relay.write_text(chain + f"""fn main(console: Console<Write>):
+    let mut total: U64 = 0
+    for i in 0..512:
+        match {target}(i % 256):
+            Some(v):
+                total += v * 2
+            None:
+                total += 7
+    console.print_int(total)
+""")
+    relay.with_suffix(".expected").write_text(f"{2 * (117 * 118 + 139 * 7)}\n")
+    code = body(relay, "main")
+    assert "umul_overflow" not in code and code.count("trapnz ") == 2, code
+    assert "umul_overflow" in body(relay, "main", WITCHY_NATIVE_OPT_DISABLE="joined")
+
     masks = Path(tmp) / "masks.wy"
     masks.write_text("""import console
 

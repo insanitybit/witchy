@@ -162,6 +162,7 @@ impl Pending {
         }
         path[depth] = v;
         self.incoming_fact(f, flow, v, fuel, |prior: Option<Bounds>, arg, _, fuel| {
+            let arg = range_root(f, flow, arg);
             let next = if matches!(f.dfg.value_def(arg), ir::ValueDef::Param(..)) {
                 self.joined_path(f, flow, arg, fuel, path, depth + 1)
                     .or_else(|| bounds(f, arg, 4, fuel, None))?
@@ -515,6 +516,17 @@ fn paired_arithmetic(
     })
 }
 
+// Skip proved single-value forwarding before spending the join depth
+// on a real choice. Scalar reuse can alias a root during this wave.
+// Keep paired queries on the original edges to preserve correlation.
+fn range_root(f: &Function, flow: &Flow, v: Value) -> Value {
+    if matches!(f.dfg.value_def(v), ir::ValueDef::Param(..)) {
+        f.dfg.resolve_aliases(flow.invariant(v))
+    } else {
+        v
+    }
+}
+
 fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize, joins: Joins<'_>) -> Option<Bounds> {
     let d = &f.dfg;
     let v = d.resolve_aliases(v);
@@ -528,6 +540,7 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize, joins: Joins<'_>)
         return Some(unknown);
     }
     *fuel = fuel.checked_sub(1)?;
+    let v = joins.map_or(v, |(_, flow)| range_root(f, flow, v));
     let ir::ValueDef::Result(i, 0) = d.value_def(v) else {
         if let Some((pending, flow)) = joins
             && matches!(d.value_def(v), ir::ValueDef::Param(..))
@@ -1545,6 +1558,51 @@ mod tests {
             assert_eq!(safe_flag(&f, flag, &mut 128, joins), safe);
             assert!(!safe_flag(&f, flag, &mut 3, joins));
             assert!(!safe_flag(&f, flag, &mut 128, None));
+        }
+    }
+
+    #[test]
+    fn range_depth_counts_choices_instead_of_forwarding_blocks() {
+        for (inner, outer, safe) in [(127, 126, true), (128, 126, false), (127, 128, false)] {
+            let mut f = Function::new();
+            let entry = f.dfg.make_block();
+            f.layout.append_block(entry);
+            let gate = f.dfg.append_block_param(entry, I8);
+            let chain: Vec<_> = (0..32).map(|_| f.dfg.make_block()).collect();
+            let join = f.dfg.make_block();
+            f.layout.append_block(join);
+            let choice = f.dfg.append_block_param(join, I8);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let one = pos.ins().iconst(I8, 1);
+            let two = pos.ins().iconst(I8, 2);
+            let a = pos.ins().iconst(I8, inner);
+            let b = pos.ins().iconst(I8, outer);
+            pos.ins().brif(gate, join, &[one.into()], join, &[a.into()]);
+            let mut block = join;
+            let mut arg = choice;
+            for &next in chain.iter().rev() {
+                f.layout.append_block(next);
+                FuncCursor::new(&mut f).at_bottom(block).ins().jump(next, &[arg.into()]);
+                arg = f.dfg.append_block_param(next, I8);
+                block = next;
+            }
+            let end = f.dfg.make_block();
+            f.layout.append_block(end);
+            let last = f.dfg.append_block_param(end, I8);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+            let (_, first) = pos.ins().umul_overflow(arg, two);
+            pos.ins().brif(gate, end, &[arg.into()], end, &[b.into()]);
+            pos.goto_bottom(end);
+            let (result, second) = pos.ins().umul_overflow(last, two);
+            pos.ins().return_(&[result]);
+            let pending = Pending::default();
+            let flow = Flow::new(&f);
+            let joins = Some((&pending, &flow));
+            assert_eq!(safe_flag(&f, first, &mut 32, joins), inner < 128);
+            assert_eq!(safe_flag(&f, second, &mut 32, joins), safe);
+            assert!(!safe_flag(&f, second, &mut 4, joins));
+            let control = Flow::control_only(&f);
+            assert!(!safe_flag(&f, first, &mut 128, Some((&pending, &control))));
         }
     }
 
