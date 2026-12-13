@@ -5650,6 +5650,69 @@ fn main(console: Console<Write>):
         original = body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolated)
         assert "vhigh_bits" in original and "popcnt" in original, original
         direct = scan.read_text()
+        # A constant discards the checked arm in the helper. The range
+        # endpoint is copied before the loop and guards the visible index.
+        guarded = Path(tmp) / "scan-guards.wy"
+        program = """import console
+
+fn matches_key(a: U8, b: U8) -> Bool:
+    let enabled = true
+    let mut key = a
+    if enabled:
+        key = b
+    else:
+        key = a + 1
+    return a == key
+
+fn count(data: &[U8], stop: U64, key: U8) -> U64:
+    let mut n: U64 = 0
+    for i in 0..stop:
+        if i < stop && matches_key(data[i], key):
+            n += 1
+    return n
+
+fn sum(data: &[U8], stop: U64, key: U8) -> U64:
+    let mut n: U64 = 0
+    for i in 0..stop:
+        if stop <= i:
+            return 999
+        else:
+            if matches_key(data[i], key) && i != stop:
+                n += U8.to_u64(data[i])
+    return n
+
+fn first(data: &[U8], stop: U64, key: U8) -> U64:
+    let mut i: U64 = 0
+    while i < stop:
+        if i >= stop || matches_key(data[i], key):
+            return i
+        i += 1
+    return stop
+
+fn main(console: Console<Write>):
+    let mut data: [U8; 65] = [255; 65]
+    data[31] = 7
+    data[63] = 7
+    console.print_int(first(data.slice(), 65, 7))
+    console.print_int(count(data.slice(), 65, 255))
+    console.print_int(sum(data.slice(), 65, 7))
+"""
+        guarded.write_text(program)
+        guarded.with_suffix(".expected").write_bytes(b"31\n63\n14\n")
+        for name in ("first", "count", "sum"):
+            assert "load.i8x16" in body(guarded, name, **isolated)
+            assert "load.i8x16" not in body(guarded, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+
+        # A different endpoint or a changing accumulator cannot supply
+        # the loop test, even if the initial SSA values agree.
+        guarded.write_text(program.replace("i < stop &&", "i < 32 &&"))
+        guarded.with_suffix(".expected").write_bytes(b"31\n31\n14\n")
+        assert "load.i8x16" not in body(guarded, "count", **isolated)
+        guarded.write_text(program.replace("let mut n: U64 = 0", "let mut n = stop", 1)
+                           .replace("i < stop &&", "i < n &&"))
+        guarded.with_suffix(".expected").write_bytes(b"31\n128\n14\n")
+        assert "load.i8x16" not in body(guarded, "count", **isolated)
+
         # The remaining length is a conservative count bound. Sparse
         # matches can reach the exact maximum through scalar fallback.
         scan.write_text(direct.split("fn main(")[0] + """fn main(console: Console<Write>):

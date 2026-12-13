@@ -27,6 +27,7 @@ pub(super) fn body(stmts: &[Stmt]) -> &[Stmt] {
 }
 
 struct Scan<'a> {
+    bounds: condition::Bounds,
     index: u32,
     copy: Option<u32>,
     binding: Option<u32>,
@@ -108,12 +109,15 @@ fn recognize<'a>(
         }
         _ => (None, None, operation),
     };
+    let mut bounds = condition::Bounds::default();
+    let operation = if conditions { bounds.reached(operation, visible, n) } else { operation };
     let [Stmt::If(check, yes, no)] = operation else {
         return None;
     };
     if !no.is_empty() {
         return None;
     }
+    let check = if conditions { bounds.residual(check, visible, n) } else { check };
     let mut field = None;
     let (relation, y, bytes) = if extended
         && let Logical::Call(call) = &check.kind
@@ -181,6 +185,7 @@ fn recognize<'a>(
         return None;
     }
     Some(Scan {
+        bounds,
         index,
         copy,
         binding,
@@ -273,6 +278,10 @@ impl Body<'_, '_> {
             }
             return result;
         };
+        if !s.bounds.valid(self, &[s.index, s.copy.unwrap_or(s.index),
+            s.binding.unwrap_or(s.index), s.total.unwrap_or(s.index)]) {
+            return Ok(());
+        }
         let scalar = |id: u32| match self.locals[id as usize] {
             Local::Scalar(v, I64) => Some(v),
             _ => None,

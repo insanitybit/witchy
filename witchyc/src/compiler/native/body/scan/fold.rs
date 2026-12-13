@@ -416,6 +416,12 @@ impl Body<'_, '_> {
             }
             _ => return Ok(()),
         };
+        let mut guards = super::condition::Bounds::default();
+        let operations = if self.loops.conditions {
+            guards.reached(operations, visible, n)
+        } else {
+            operations
+        };
         let (operation, range) = match operations {
             [op] => (op, None),
             [binding, op] if self.loops.conditions && self.loops.widen => {
@@ -436,7 +442,7 @@ impl Body<'_, '_> {
             && body(no).is_empty()
             && let [step @ Stmt::StorePlace(..)] = body(yes)
             && let Some((cc, needle, Some(source))) =
-                super::condition::direct(self.functions, check, None, visible)
+                super::condition::direct(self.functions, guards.residual(check, visible, n), None, visible)
         {
             if !matches!(needle.kind, Logical::U64(_))
                 && !root(needle).is_some_and(|v| matches!(self.locals[v as usize], Local::Scalar(_, I64)))
@@ -446,6 +452,7 @@ impl Body<'_, '_> {
             filter = Some((cc, needle, source));
             update = step;
         }
+        let binding = range.as_ref().map_or(id, |r| r.1);
         let mut map = None;
         let mut interval = None;
         let (kind, total, bytes) = if let Some((bounds, value, total, bytes)) = range {
@@ -473,6 +480,9 @@ impl Body<'_, '_> {
         let Some(data) = root(bytes) else {
             return Ok(());
         };
+        if !guards.valid(self, &[id, visible, total, binding]) {
+            return Ok(());
+        }
         let other = map.as_ref().and_then(|m| m.other);
         let second = other.and_then(root);
         if let Some(slice) = other {

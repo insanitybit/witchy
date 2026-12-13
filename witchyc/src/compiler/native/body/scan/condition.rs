@@ -353,6 +353,92 @@ pub(super) fn pair<'a, T: Copy + Eq>(
     Some((relation(bits)?, values[0]?, values[1]?))
 }
 
+// A range can snapshot the endpoint into a private local. Defer the
+// identity check until the complete set of written locals is known.
+#[derive(Default)]
+pub(super) struct Bounds(Option<(u32, u32)>);
+
+impl Bounds {
+    pub(super) fn valid(&self, body: &mut super::Body<'_, '_>, writes: &[u32]) -> bool {
+        let Some((a, b)) = self.0 else { return true };
+        if writes.contains(&a) || writes.contains(&b) {
+            return false;
+        }
+        let (super::Local::Scalar(x, super::I64), super::Local::Scalar(y, super::I64)) =
+            (&body.locals[a as usize], &body.locals[b as usize]) else { return false };
+        let (x, y) = (body.fb.use_var(*x), body.fb.use_var(*y));
+        let d = &body.fb.func.dfg;
+        d.resolve_aliases(x) == d.resolve_aliases(y)
+    }
+
+    // The loop test established visible < limit. In a range loop visible
+    // is the pre-step copy, never the advanced counter. Both consumers check
+    // that the limit is a stable scalar, literal or matching slice extent.
+    fn established(&mut self, test: &Expr, visible: u32, limit: &Expr) -> Option<bool> {
+        let Logical::Binary(_, op, a, b) = &test.kind else { return None };
+        if a.ty != Ty::U64 || b.ty != Ty::U64 {
+            return None;
+        }
+        let (bound, reversed) = if root(a) == Some(visible) {
+            (b, false)
+        } else if root(b) == Some(visible) {
+            (a, true)
+        } else {
+            return None;
+        };
+        let same = match (&bound.kind, &limit.kind) {
+            (Logical::SliceLen(x), Logical::SliceLen(y)) => root(x)? == root(y)?,
+            (Logical::U64(x), Logical::U64(y)) => x == y,
+            _ => {
+                let (candidate, endpoint) = (root(bound)?, root(limit)?);
+                if candidate != endpoint {
+                    if self.0.is_some_and(|pair| pair != (candidate, endpoint)) {
+                        return None;
+                    }
+                    self.0 = Some((candidate, endpoint));
+                }
+                true
+            }
+        };
+        if !same {
+            return None;
+        }
+        Some(match op {
+            Binary::Lt | Binary::Le => !reversed,
+            Binary::Gt | Binary::Ge => reversed,
+            Binary::Eq => false,
+            Binary::Ne => true,
+            _ => return None,
+        })
+    }
+
+    // Only skip a branch when its test is total and has a known outcome.
+    // Keep the scalar loop unchanged for every failed entry guard and tail.
+    pub(super) fn reached<'a>(&mut self, mut ops: &'a [Stmt], visible: u32, limit: &Expr) -> &'a [Stmt] {
+        for _ in 0..4 {
+            let [Stmt::If(test, yes, no)] = ops else { break };
+            let Some(taken) = self.established(test, visible, limit) else { break };
+            ops = body(if taken { yes } else { no });
+        }
+        ops
+    }
+
+    pub(super) fn residual<'a>(&mut self, mut test: &'a Expr, visible: u32, limit: &Expr) -> &'a Expr {
+        for _ in 0..4 {
+            let Logical::Binary(_, op @ (Binary::And | Binary::Or), a, b) = &test.kind else { break };
+            let identity = Some(matches!(op, Binary::And));
+            if self.established(a, visible, limit) == identity {
+                test = b;
+            } else if self.established(b, visible, limit) == identity {
+                test = a;
+            } else {
+                break;
+            }
+        }
+        test
+    }
+}
+
 pub(super) fn direct<'a>(
     functions: &[super::super::super::Function],
     check: &'a Expr,
