@@ -585,11 +585,20 @@ def longest_first(cases, history):
 
 
 def record_durations(runs, history):
-    """Keep each test's seconds from `runs` (as `run_cases` yields them) for `longest_first`."""
+    """Keep each test's seconds from `runs` (as `run_cases` yields them) for `longest_first`,
+    beside the times of tests this run did not include (another suite's, or a filtered run's)."""
+    try:
+        with open(history) as stream:
+            seconds = json.load(stream)
+    except (OSError, ValueError):
+        seconds = {}
+    if not isinstance(seconds, dict):
+        seconds = {}
+    seconds.update({case[1]: seconds_taken for case, _, _, seconds_taken in runs})
     try:
         staged = f"{history}.{os.getpid()}"
         with open(staged, "w") as stream:
-            json.dump({case[1]: seconds for case, _, _, seconds in runs}, stream)
+            json.dump(seconds, stream)
         os.replace(staged, history)
     except OSError:
         pass
