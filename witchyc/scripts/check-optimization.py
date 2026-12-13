@@ -2901,6 +2901,17 @@ fn main(console: Console<Write>):
     expected.write_bytes(b"0\n4005\n1\n")
     assert "imul" not in body(source, "measure", **isolated)
 
+    # A named intermediate and an unrelated computed field keep the mapping.
+    named = repacked.replace("return Stats(row.count, row.digest, row.total)",
+                             "let result = Stats(row.count + 1, row.digest, row.total)\n    return result")
+    source.write_text(named)
+    expected.write_bytes(b"0\n4005\n")
+    code = body(source, "measure", **isolated)
+    assert "imul" not in code and "store" not in code, code
+    # An unused checked expression still consumes its input.
+    source.write_text(named.replace("row.count + 1", "row.digest + 1"))
+    assert "imul" in body(source, "measure", **isolated)
+
     # All three output fields are observable across these calls.
     source.write_text(repacked + "    console.print_int(relay(7, 2).total)\n"
                       "    console.print_int(relay(7, 2).digest)\n")

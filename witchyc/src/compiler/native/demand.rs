@@ -254,7 +254,7 @@ struct Demand {
     results: Vec<u64>,
     return_edges: BTreeMap<usize, Vec<ResultEdge>>,
     scalar_return: bool,
-    repacked_reads: usize,
+    constructor: Option<usize>,
     returning: bool,
     projection: Option<u64>,
     copy_read: bool,
@@ -347,7 +347,7 @@ pub(super) fn inputs(
         results: vec![0; plan.instances.len()],
         return_edges: BTreeMap::new(),
         scalar_return: false,
-        repacked_reads: 0,
+        constructor: None,
         returning: false,
         projection: None,
         copy_read: false,
@@ -436,7 +436,7 @@ pub(super) fn inputs(
             d.scalar_return = d.result_fuel != 0 && i != d.main && !d.locals.is_empty()
                 && layout.scalar_record(f.result)? && layout.vector_pair(f.result)?.is_none();
             d.block(&f.body);
-            debug_assert_eq!(d.repacked_reads, 0);
+            debug_assert!(d.constructor.is_none());
             let exposed = |id: usize| f.locals[id].mutable || f.addressed.contains(&(id as u32));
             for (&local, &node) in &d.local_results {
                 d.results[node] = if exposed(local) {
@@ -868,6 +868,24 @@ fn field_read(e: &Expr) -> Option<(usize, u32)> {
 }
 
 impl Visit for Demand {
+    fn aggregate_fields(&mut self, fields: &[Expr]) {
+        let dest = self.constructor.take();
+        for (output, field) in fields.iter().enumerate() {
+            // Only direct field reads inherit demand. Computed fields keep
+            // every operand live, including values needed to detect failure.
+            if let Some(dest) = dest
+                && let Some((local, input)) = field_read(field)
+            {
+                let target = self.local_result(local);
+                self.return_edges.entry(dest).or_default().push(ResultEdge::Field {
+                    target, output: output as u32, input,
+                });
+                self.copy_read = true;
+            }
+            self.expr(field);
+        }
+    }
+
     fn operation(&mut self, e: &Expr) {
         // Project visits its immediate producer next, before any call arguments.
         // ABI planning only accepts flat records with one lane per field.
@@ -909,24 +927,24 @@ impl Visit for Demand {
         if self.locals.is_empty() {
             return;
         }
-        // A flat constructor made entirely of field reads has one root visit
-        // per argument in order. Record dependencies before visiting those
-        // roots. Parameter liveness still sees every read, including repeats.
-        if self.scalar_return
-            && let Stmt::Return(e, ..) = stmt
+        // The immediate constructor consumes the destination before visiting
+        // any nested expressions. Local nodes also collect reads and escapes.
+        if self.result_fuel != 0
+            && let Stmt::Set(_, e) | Stmt::Return(e, ..) = stmt
+            && matches!(e.ty, Ty::Aggregate(_))
             && let Value::Aggregate(args) = &e.kind
             && args.len() <= self.result_fuel
             && args.len() <= 64
-            && args.iter().all(|arg| field_read(arg).is_some())
+            && args.iter().all(|a| matches!(a.ty, Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool))
+            && args.iter().any(|arg| field_read(arg).is_some())
         {
-            self.result_fuel -= args.len();
-            self.repacked_reads = args.len();
-            for (output, arg) in args.iter().enumerate() {
-                let (local, input) = field_read(arg).unwrap();
-                let target = self.local_result(local);
-                self.return_edges.entry(self.caller).or_default().push(ResultEdge::Field {
-                    target, output: output as u32, input,
-                });
+            self.constructor = match stmt {
+                Stmt::Set(id, _) => Some(self.local_result(*id as usize)),
+                _ if self.scalar_return => Some(self.caller),
+                _ => None,
+            };
+            if self.constructor.is_some() {
+                self.result_fuel -= args.len();
             }
         }
         // Visit calls root immediately for a bare read. Suppress only the
@@ -975,9 +993,7 @@ impl Visit for Demand {
         }
     }
     fn root(&mut self, p: &Place) {
-        if self.repacked_reads != 0 {
-            self.repacked_reads -= 1;
-        } else if !std::mem::take(&mut self.copy_read)
+        if !std::mem::take(&mut self.copy_read)
             && let Some(bits) = self.reads.get_mut(p.root as usize)
         {
             *bits |= match p.projections.as_slice() {

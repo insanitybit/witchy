@@ -9,6 +9,11 @@ pub(super) trait Visit {
     fn allocator(&mut self, e: &Expr) {
         self.expr(e);
     }
+    fn aggregate_fields(&mut self, fields: &[Expr]) {
+        for field in fields {
+            self.expr(field);
+        }
+    }
     fn operation(&mut self, _: &Expr) {}
     fn statement(&mut self, _: &Stmt) {}
     fn call(&mut self, c: &InstanceCall, task: bool);
@@ -88,8 +93,8 @@ pub(super) trait Visit {
                     self.expr(a);
                 }
             }
-            Aggregate(args)
-            | Signed(_, args)
+            Aggregate(args) => self.aggregate_fields(args),
+            Signed(_, args)
             | Float(_, args)
             | Bits(_, _, args)
             | BoxOp(_, _, args) => {
