@@ -87,6 +87,7 @@ pub(super) struct Pipeline {
     scalar_budget: usize,
     executable: bool,
     across_joins: bool,
+    sparse: bool,
     revisit_budget: usize,
     guard_budget: usize,
     remaining: usize,
@@ -126,6 +127,7 @@ impl Pipeline {
         if !literals {
             unroll = Some(1);
         }
+        let mut sparse = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
         let mut effects = literals;
@@ -207,7 +209,9 @@ impl Pipeline {
                 "unswitch" => unswitch = false,
                 "interleaved" => interleaved = false,
                 "effects" => effects = false,
+                "sparse" => sparse = false,
                 "compositional" => {
+                    sparse = false;
                     shortcuts = false;
                     nested = false;
                     induction = false;
@@ -320,6 +324,7 @@ impl Pipeline {
             scalar_budget: cap(1 << 22),
             executable: executable && scalar,
             across_joins,
+            sparse: sparse && executable && revisit,
             revisit_budget: if revisit && executable && scalar { cap(1 << 18) } else { 0 },
             guard_budget: cap(1 << 22),
             remaining: cap(1 << 20),
@@ -604,6 +609,7 @@ impl Pipeline {
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = super::scalar::Counts {
+            sparse: self.sparse,
             intervals: self.intervals,
             unrestricted: self.unrestricted,
             ..Default::default()
@@ -615,12 +621,16 @@ impl Pipeline {
             Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget, self.executable, checked_values),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let details = if values.queries + values.deferred > 0 {
+            let mut details = if values.queries + values.deferred > 0 {
                 format!("repeated-checks={},deferred={},bounds={},proven={}",
                     values.repeated_checks, values.deferred, values.queries, values.proven)
             } else if values.repeated_checks == 0 { String::new() } else {
                 format!("repeated-checks={}", values.repeated_checks)
             };
+            if values.skipped != 0 {
+                if !details.is_empty() { details.push(','); }
+                details.push_str(&format!("dead-blocks={}", values.skipped));
+            }
             report.row(index, "simplify", &details, format_args!("scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                 values.visits,
                 values.reused,

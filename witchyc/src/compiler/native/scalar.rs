@@ -15,6 +15,8 @@ pub(super) struct Counts {
     pub dead: usize,
     pub branches: usize,
     pub repeated_checks: usize,
+    pub sparse: bool,
+    pub skipped: usize,
     pub intervals: bool,
     pub unrestricted: bool,
     pub deferred: usize,
@@ -82,10 +84,43 @@ fn key(f: &Function, i: Inst, checked: bool) -> Option<Key> {
     }
 }
 
+// Track executable destinations until the pending jumps commit. A block
+// is dead only after ruling out every incoming edge. Unseen back edges
+// and unfamiliar terminators stay live. Never use this for dominance.
+#[derive(Default)]
+struct Pending {
+    dead: Vec<ir::Block>,
+    taken: Vec<(Inst, usize)>,
+}
+
+impl Pending {
+    fn arm(&self, inst: Inst) -> Option<usize> {
+        self.taken.iter().find(|(i, _)| *i == inst).map(|(_, arm)| *arm)
+    }
+
+    fn exclude(&mut self, f: &Function, flow: &Flow, block: ir::Block) -> bool {
+        if self.taken.is_empty() || self.dead.len() == 32 || f.layout.entry_block() == Some(block) {
+            return false;
+        }
+        for edge in flow.cfg.pred_iter(block) {
+            if self.dead.contains(&edge.block) || !flow.domtree.is_reachable(edge.block) {
+                continue;
+            }
+            let Some(arm) = self.arm(edge.inst) else { return false; };
+            let Data::Brif { blocks, .. } = f.dfg.insts[edge.inst] else { return false; };
+            if blocks[arm].block(&f.dfg.value_lists) == block {
+                return false;
+            }
+        }
+        self.dead.push(block);
+        true
+    }
+}
+
 // Constants can cross a join even when the incoming definitions are
 // distinct. Read every edge, including both arms targeting the same block.
 // A back edge without a known value prevents the deduction.
-fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64>], executable: bool) {
+fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64>], executable: bool, pending: &Pending) {
     let params = f.dfg.block_params(block);
     if params.is_empty() || params.len() > 16 {
         return;
@@ -93,14 +128,16 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
     let mut values = [None; 16];
     let mut first = true;
     for edge in flow.cfg.pred_iter(block) {
-        if executable && !flow.domtree.is_reachable(edge.block) {
+        if executable && (!flow.domtree.is_reachable(edge.block) || pending.dead.contains(&edge.block)) {
             continue;
         }
         let data = &f.dfg.insts[edge.inst];
         if !matches!(data.opcode(), Op::Jump | Op::Brif) {
             return;
         }
-        for call in data.branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables) {
+        let arm = pending.arm(edge.inst);
+        for (k, call) in data.branch_destination(&f.dfg.jump_tables, &f.dfg.exception_tables).iter().enumerate() {
+            if arm.is_some_and(|selected| k != selected) { continue; }
             if call.block(&f.dfg.value_lists) != block {
                 continue;
             }
@@ -489,9 +526,14 @@ pub(super) fn run(
     let mut seen = HashMap::<Key, (ir::Block, Inst)>::new();
     let mut pure = Vec::new();
     let mut branches = Vec::new();
+    let mut pending = Pending::default();
     let mut known = vec![None; f.dfg.num_values()];
     for &block in flow.domtree.cfg_postorder().iter().rev() {
-        incoming(f, flow, block, &mut known, executable);
+        if pending.exclude(f, flow, block) {
+            counts.skipped += 1;
+            continue;
+        }
+        incoming(f, flow, block, &mut known, executable, &pending);
         let mut cursor = f.layout.first_inst(block);
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
@@ -501,7 +543,11 @@ pub(super) fn run(
                 match f.dfg.insts[i] {
                     Data::Brif { arg, blocks, .. } => {
                         if let Some(n) = integer(f, &known, arg) {
-                            branches.push((i, blocks[usize::from(n == 0)]));
+                            let arm = usize::from(n == 0);
+                            if counts.sparse && pending.taken.len() < 32 {
+                                pending.taken.push((i, arm));
+                            }
+                            branches.push((i, blocks[arm]));
                         }
                     }
                     Data::Unary { opcode: Op::Uextend, arg } => {
@@ -786,6 +832,68 @@ mod tests {
         assert_eq!(counts.reused, 2);
         assert_eq!(counts.dead, 1);
         assert!(f.display().to_string().contains("uadd_overflow"));
+    }
+
+    #[test]
+    fn pending_edges_filter_arguments_without_assuming_unknown_branches() {
+        for choice in [Some(0), Some(1), None] {
+            let mut f = Function::new();
+            let [entry, join, yes, no] = [(); 4].map(|_| f.dfg.make_block());
+            for block in [entry, join, yes, no] {
+                f.layout.append_block(block);
+            }
+            let input = f.dfg.append_block_param(entry, I8);
+            let arg = f.dfg.append_block_param(join, I8);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let zero = pos.ins().iconst(I8, 0);
+            let one = pos.ins().iconst(I8, 1);
+            let flag = choice.map_or(input, |v| if v == 0 { zero } else { one });
+            pos.ins().brif(flag, join, &[one.into()], join, &[zero.into()]);
+            pos.goto_bottom(join);
+            let last = pos.ins().brif(arg, yes, &[], no, &[]);
+            pos.goto_bottom(yes);
+            pos.ins().return_(&[one]);
+            pos.goto_bottom(no);
+            pos.ins().return_(&[zero]);
+            let flow = Flow::new(&f);
+            let mut counts = Counts { sparse: true, ..Default::default() };
+            run(&mut f, &flow, &mut counts, &mut 128, true, true);
+            if let Some(taken) = choice {
+                assert_eq!(counts.branches, 2);
+                assert_eq!(counts.skipped, 1);
+                let Data::Jump { destination, .. } = f.dfg.insts[last] else { panic!() };
+                assert_eq!(destination.block(&f.dfg.value_lists), if taken == 0 { no } else { yes });
+            } else {
+                assert_eq!((counts.branches, counts.skipped), (0, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn pending_edges_keep_unvisited_loop_latches() {
+        let mut f = Function::new();
+        let [entry, cold, head, body, end] = [(); 5].map(|_| f.dfg.make_block());
+        for b in [entry, cold, head, body, end] {
+            f.layout.append_block(b);
+        }
+        let arg = f.dfg.append_block_param(head, I8);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let one = pos.ins().iconst(I8, 1);
+        let zero = pos.ins().iconst(I8, 0);
+        pos.ins().brif(one, head, &[one.into()], cold, &[]);
+        pos.goto_bottom(cold);
+        pos.ins().jump(head, &[one.into()]);
+        pos.goto_bottom(head);
+        let test = pos.ins().brif(arg, body, &[], end, &[]);
+        pos.goto_bottom(body);
+        pos.ins().jump(head, &[zero.into()]);
+        pos.goto_bottom(end);
+        pos.ins().return_(&[arg]);
+        let flow = Flow::new(&f);
+        let mut counts = Counts { sparse: true, ..Default::default() };
+        run(&mut f, &flow, &mut counts, &mut 128, true, true);
+        assert_eq!((counts.branches, counts.skipped), (1, 1));
+        assert_eq!(f.dfg.insts[test].opcode(), Op::Brif);
     }
 
     #[test]

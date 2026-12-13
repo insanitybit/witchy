@@ -70,6 +70,37 @@ fn main(console: Console<Write>):
     carried.with_suffix(".expected").write_bytes(b"2913614\n")
     body(carried, "main")
 
+    cascade = Path(tmp) / "cascade.wy"
+    cascade.write_text("""import console
+
+fn route(value: U64, gate: Bool) -> U64:
+    let mut mode: U64 = 3
+    if gate:
+        mode = 10
+    if mode == 3:
+        mode = 15
+    else:
+        mode = 2
+    if mode == 15:
+        mode = 7
+    else:
+        mode = 8
+    if mode == 7:
+        return value + 1
+    return 120 / value
+
+fn main(console: Console<Write>):
+    console.print_int(route(0, false))
+    console.print_int(route(11, false))
+""")
+    cascade.with_suffix(".expected").write_bytes(b"1\n12\n")
+    # A discarded predecessor would divide by zero on the first call.
+    for options in ({}, {"WITCHY_NATIVE_INLINING": "off"}):
+        route = body(cascade, "route", **options)
+        assert "brif" not in route and "udiv" not in route, route
+        previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse", **options)
+        assert "brif" in previous, previous
+
     divisions = Path(tmp) / "divisions.wy"
     divisions.write_text("""import console
 
