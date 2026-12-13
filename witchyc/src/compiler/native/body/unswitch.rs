@@ -274,6 +274,7 @@ struct Version<'a> {
     needs_entry: bool,
     prefix: &'a [Stmt],
     bindings: &'a [Stmt],
+    inverted_bindings: u16,
     arms: [&'a [Stmt]; 2],
     suffix: &'a [Stmt],
     cost: usize,
@@ -286,9 +287,10 @@ impl Version<'_> {
     fn body(&self, taken: bool) -> Vec<Stmt> {
         // Keep the assignment at its original position on every iteration.
         // Later reads and mutations see exactly the selected guard value.
-        let definitions = self.bindings.iter().map(|stmt| {
+        let definitions = self.bindings.iter().enumerate().map(|(i, stmt)| {
             let Stmt::Set(id, _) = stmt else { unreachable!() };
-            Stmt::Set(*id, Expr { ty: Ty::Bool, kind: Logical::Bool(taken) })
+            let value = taken ^ (self.inverted_bindings & (1 << i) != 0);
+            Stmt::Set(*id, Expr { ty: Ty::Bool, kind: Logical::Bool(value) })
         });
         self.prefix.iter().cloned()
             .chain(definitions)
@@ -329,21 +331,53 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
     let Stmt::If(guard, yes, no) = &stmts[at] else {
         return None;
     };
-    // Follow adjacent Boolean copies to the expression actually tested.
-    // A write or an intervening computation ends the chain. The ordinary
-    // stability check still covers every destination, including these sets.
+    // Normalize total Boolean wrappers and adjacent bindings together.
+    // Track each definition relative to the original condition while
+    // walking backwards, then convert to the normalized guard below.
+    let mut c = Census { functions, ..Default::default() };
     let mut guard = guard;
     let mut split = at;
-    while let Logical::ReadPlace(p) = &guard.kind
-        && !p.pointer && p.projections.is_empty()
-        && let Some(Stmt::Set(id, init)) = stmts[..split].last()
-        && p.root == *id && init.ty == Ty::Bool
-    {
-        guard = init;
-        split -= 1;
+    let mut inverted = false;
+    let mut inverted_bindings = 0u16;
+    loop {
+        match &guard.kind {
+            Logical::Not(x) if x.ty == Ty::Bool => {
+                c.charge(1)?;
+                inverted = !inverted;
+                guard = x;
+            }
+            Logical::Binary(_, op @ (Binary::Eq | Binary::Ne), a, b)
+                if a.ty == Ty::Bool && b.ty == Ty::Bool =>
+            {
+                let (next, literal) = match (&a.kind, &b.kind) {
+                    (Logical::Bool(v), _) => (b, *v),
+                    (_, Logical::Bool(v)) => (a, *v),
+                    _ => break,
+                };
+                c.charge(2)?;
+                inverted ^= matches!(op, Binary::Eq) != literal;
+                guard = next;
+            }
+            Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
+                let Some(Stmt::Set(id, init)) = stmts[..split].last() else { break };
+                if p.root != *id || init.ty != Ty::Bool {
+                    break;
+                }
+                // The candidate has at most sixteen statements.
+                inverted_bindings = (inverted_bindings << 1) | u16::from(inverted);
+                guard = init;
+                split -= 1;
+            }
+            _ => break,
+        }
     }
+    let (yes, no) = if inverted {
+        inverted_bindings = !inverted_bindings;
+        (no, yes)
+    } else {
+        (yes, no)
+    };
     let (prefix, bindings) = stmts[..at].split_at(split);
-    let mut c = Census { functions, ..Default::default() };
     c.expr(locals, guard, true)?;
     for stmt in bindings {
         let Stmt::Set(id, _) = stmt else { return None };
@@ -392,6 +426,7 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
         guard,
         prefix,
         bindings,
+        inverted_bindings,
         arms: [yes, no],
         suffix,
         steady,

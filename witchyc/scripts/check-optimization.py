@@ -3035,7 +3035,15 @@ fn main(console: Console<Write>):
 """
     conditional = latch.replace("flag = false", "if i == 1:\n                flag = false")
     bypass = latch.replace("if flag:", "if i == 0:\n            continue\n        if flag:")
+    negated = latch.replace("if flag:", "if !flag:").replace("flag = false", "flag = true")
+    mixed = (negated.replace("if !flag:", "let opposite = !flag\n        let copy = false == opposite\n        if copy != true:")
+             .replace("            continue\n", "").replace("if i == 3:", "if opposite:"))
+    toggled = (mixed.replace("flag = true", "flag = !flag")
+               .replace("if opposite:\n                break", "flag = false"))
     for name, text, expected, peeled in (
+        ("negated", negated, b"0\n0\n3\n13\n", True),
+        ("mixed", mixed, b"0\n0\n10\n20\n", True),
+        ("toggled", toggled, b"0\n0\n26\n34\n", False),
         ("stable", latch, b"0\n10\n13\n3\n", True),
         ("conditional", conditional, b"0\n10\n22\n3\n", False),
         ("bypass", bypass, b"0\n0\n12\n3\n", False),
