@@ -230,7 +230,7 @@ struct Function {
     arithmetic: Option<body::unroll::Arithmetic>,
     widen: Option<body::scan::fold::Widen>,
     stream: Option<body::scan::stream::Summary>,
-    byte_op: Option<(super::logical_body::Bits, [body::scan::maps::Operand; 2])>,
+    byte_op: Option<Box<body::scan::maps::Recipe>>,
     guard_summary: Option<body::unswitch::GuardSummary>,
     captured_predicate: Option<(cranelift_codegen::ir::condcodes::IntCC, u32)>,
     predicate: Option<cranelift_codegen::ir::condcodes::IntCC>,

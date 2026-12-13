@@ -8,10 +8,11 @@ use crate::compiler::{
 };
 
 #[derive(Clone, Copy)]
-pub(in crate::compiler::native) enum Operand {
+enum Operand {
     First,
     Second,
     Literal(u8),
+    Result(u8),
 }
 
 impl Operand {
@@ -19,72 +20,93 @@ impl Operand {
         match self {
             Self::First => Self::Second,
             Self::Second => Self::First,
-            Self::Literal(_) => self,
+            Self::Literal(_) | Self::Result(_) => self,
         }
     }
 }
 
 const DIRECT: [Operand; 2] = [Operand::First, Operand::Second];
 
-// Track operand order through every total wrapper, including subtraction.
-// The caller still has to prove both lane accesses safe before packing.
+const MAX_STEPS: usize = 4;
+
+// Steps are topologically ordered. A result index always references
+// a completed earlier step, even when a wrapper repeats a computed input.
+#[derive(Clone, Copy)]
+pub(in crate::compiler::native) struct Recipe {
+    steps: [(Bits, [Operand; 2]); MAX_STEPS],
+    len: usize,
+}
+
+impl Recipe {
+    fn empty() -> Self {
+        Self { steps: [(Bits::Or, DIRECT); MAX_STEPS], len: 0 }
+    }
+
+    fn push(&mut self, bits: Bits, inputs: [Operand; 2]) -> Option<Operand> {
+        *self.steps.get_mut(self.len)? = (bits, inputs);
+        self.len += 1;
+        Some(Operand::Result((self.len - 1) as u8))
+    }
+
+    fn helper(
+        &mut self, plan: &Plan, id: usize, inputs: [Operand; 2], fuel: &mut usize, depth: usize,
+    ) -> Option<Operand> {
+        *fuel = fuel.checked_sub(1)?;
+        if depth >= 8 {
+            return None;
+        }
+        let byte = Ty::Unsigned(Scalar::U8);
+        let f = &plan.instances.get(id)?.function;
+        if f.result != byte || !(1..=2).contains(&f.params.len())
+            || !f.params.iter().all(|&ty| ty == byte)
+            || f.suspends || f.contract.is_some() || !f.addressed.is_empty()
+        {
+            return None;
+        }
+        let [Stmt::Return(expr, drops, _)] = body(&f.body) else { return None };
+        if !drops.is_empty() {
+            return None;
+        }
+        self.expr(plan, expr, &inputs[..f.params.len()], fuel, depth)
+    }
+
+    fn expr(
+        &mut self, plan: &Plan, e: &Expr, params: &[Operand], fuel: &mut usize, depth: usize,
+    ) -> Option<Operand> {
+        if e.ty != Ty::Unsigned(Scalar::U8) || depth > 8 {
+            return None;
+        }
+        if let Logical::U64(n) = e.kind {
+            return Some(Operand::Literal(u8::try_from(n).ok()?));
+        }
+        if let Some(i) = root(e) {
+            return params.get(i as usize).copied();
+        }
+        let (op, [a, b]) = operation(e)?;
+        let left = self.expr(plan, a, params, fuel, depth + 1)?;
+        // operation represents a unary argument twice. Evaluate it once.
+        let right = if std::ptr::eq(a, b) { left } else {
+            self.expr(plan, b, params, fuel, depth + 1)?
+        };
+        match op {
+            Operation::Direct(bits) => self.push(bits, [left, right]),
+            Operation::Call(id) => self.helper(plan, id, [left, right], fuel, depth + 1),
+        }
+    }
+}
+
 pub(in crate::compiler::native) fn summarize(
-    plan: &Plan,
-    functions: &mut [Function],
-    mut fuel: usize,
+    plan: &Plan, functions: &mut [Function], mut fuel: usize,
 ) {
-    let byte = Ty::Unsigned(Scalar::U8);
     for (i, target) in functions.iter_mut().enumerate() {
-        let mut id = i;
-        let mut inputs = DIRECT;
-        for _ in 0..8 {
-            if fuel == 0 {
-                return;
-            }
-            fuel -= 1;
-            let Some(instance) = plan.instances.get(id) else {
-                break;
-            };
-            let f = &instance.function;
-            if f.result != byte
-                || !(1..=2).contains(&f.params.len())
-                || !f.params.iter().all(|&ty| ty == byte)
-                || f.suspends
-                || f.contract.is_some()
-                || !f.addressed.is_empty()
-            {
-                break;
-            }
-            let [Stmt::Return(expr, drops, _)] = body(&f.body) else {
-                break;
-            };
-            if !drops.is_empty() {
-                break;
-            }
-            let Some((op, args)) = operation(expr) else {
-                break;
-            };
-            // Map each operand back to its original actual argument.
-            // A wrapper may permute, repeat or ignore a parameter.
-            let route = |arg: &Expr| {
-                if arg.ty != byte {
-                    return None;
-                }
-                if let Logical::U64(n) = arg.kind {
-                    return Some(Operand::Literal(u8::try_from(n).ok()?));
-                }
-                let i = root(arg)? as usize;
-                (i < f.params.len()).then(|| inputs[i])
-            };
-            let (Some(a), Some(b)) = (route(args[0]), route(args[1])) else { break };
-            inputs = [a, b];
-            match op {
-                Operation::Direct(bits) => {
-                    target.byte_op = Some((bits, inputs));
-                    break;
-                }
-                Operation::Call(callee) => id = callee,
-            }
+        if fuel == 0 {
+            return;
+        }
+        let mut recipe = Recipe::empty();
+        if let Some(Operand::Result(last)) = recipe.helper(plan, i, DIRECT, &mut fuel, 0)
+            && usize::from(last) + 1 == recipe.len
+        {
+            target.byte_op = Some(Box::new(recipe));
         }
     }
 }
@@ -158,7 +180,7 @@ struct Kernel<'a> {
     source: Option<&'a Expr>,
     other: Option<&'a Expr>,
     key: Option<&'a Expr>,
-    op: Option<(Bits, [Operand; 2])>,
+    op: Option<Recipe>,
 }
 
 fn kernel<'a>(
@@ -215,18 +237,28 @@ fn kernel<'a>(
     };
     let (source, other, key, op) = match operation(expr) {
         Some((operation, [a, b])) => {
-            let (bits, inputs) = match operation {
-                Operation::Direct(bits) => (bits, DIRECT),
-                Operation::Call(id) => functions.get(id)?.byte_op?,
+            let mut op = match operation {
+                Operation::Direct(bits) => {
+                    let mut recipe = Recipe::empty();
+                    recipe.push(bits, DIRECT)?;
+                    recipe
+                }
+                Operation::Call(id) => *functions.get(id)?.byte_op.as_deref()?,
             };
-            if !zip && matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul) {
+            if !zip && op.steps[..op.len].iter().any(|(bits, _)|
+                matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul))
+            {
                 return None;
             }
             let swap = !matches!(a.kind, Logical::SliceIndex(..));
             let (read, key) = if swap { (b, a) } else { (a, b) };
             // Keep both actuals in the access plan even if one is
             // unused. Its evaluation may still fail in the scalar loop.
-            let op = (bits, if swap { inputs.map(Operand::swapped) } else { inputs });
+            if swap {
+                for (_, inputs) in &mut op.steps[..op.len] {
+                    *inputs = inputs.map(Operand::swapped);
+                }
+            }
             let src = input(read)?;
             if zip && matches!(key.kind, Logical::SliceIndex(..)) {
                 (Some(src), Some(input(key)?), None, Some(op))
@@ -305,10 +337,13 @@ impl Body<'_, '_> {
                 return Ok(false);
             }
         }
-        if self.loops.growth + 80 + 32 * usize::from(k.other.is_some()) > self.loops.available {
+        let extra = k.op.map_or(0, |op| (op.len - 1) * 16);
+        if self.loops.growth + extra + 80 + 32 * usize::from(k.other.is_some()) > self.loops.available {
             self.loops.map_limits += 1;
             return Ok(false);
         }
+        self.loops.growth += extra;
+        self.loops.map_extra += extra;
         let (dst, extent) = self.slice(k.dst)?;
         // All participating descriptors are stable scalar words. The
         // controlling extent may come from either input or the output.
@@ -369,14 +404,19 @@ impl Body<'_, '_> {
         };
         // Materialize literal vectors outside the loop. Preserve all
         // input extent checks even for a constant result.
-        let constants = k.op.map(|(_, inputs)| inputs.map(|operand| {
-            if let Operand::Literal(n) = operand {
-                let byte = self.fb.ins().iconst(I8, i64::from(n));
-                Some(self.fb.ins().splat(I8X16, byte))
-            } else {
-                None
+        let mut constants = [[None; 2]; MAX_STEPS];
+        if let Some(recipe) = k.op {
+            for (slot, (_, inputs)) in constants.iter_mut().zip(&recipe.steps[..recipe.len]) {
+                *slot = inputs.map(|operand| {
+                    if let Operand::Literal(n) = operand {
+                        let byte = self.fb.ins().iconst(I8, i64::from(n));
+                        Some(self.fb.ins().splat(I8X16, byte))
+                    } else {
+                        None
+                    }
+                });
             }
-        }));
+        }
         let stop = self.chunk_stop(end, 16);
         let head = self.fb.create_block();
         let run = self.fb.create_block();
@@ -392,26 +432,30 @@ impl Body<'_, '_> {
             let addr = self.fb.ins().iadd(base, at);
             self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0)
         };
-        let result = if let Some((op, inputs)) = k.op {
+        let result = if let Some(recipe) = k.op {
             let bytes = load(bases[0]);
             let key = key.unwrap_or_else(|| {
                 if bases[0] == bases[1] { bytes } else { load(bases[1]) }
             });
-            let constants = constants.expect("operation has prepared operands");
-            let [bytes, key] = [0, 1].map(|i| match inputs[i] {
-                Operand::First => bytes,
-                Operand::Second => key,
-                Operand::Literal(_) => constants[i].expect("prepared literal"),
-            });
-            match op {
-                Bits::WrapAdd => self.fb.ins().iadd(bytes, key),
-                Bits::WrapSub => self.fb.ins().isub(bytes, key),
-                Bits::WrapMul => self.byte_product(bytes, key),
-                Bits::Xor => self.fb.ins().bxor(bytes, key),
-                Bits::And => self.fb.ins().band(bytes, key),
-                Bits::Or => self.fb.ins().bor(bytes, key),
-                _ => unreachable!(),
+            let mut results = [bytes; MAX_STEPS];
+            for (step, &(op, inputs)) in recipe.steps[..recipe.len].iter().enumerate() {
+                let [bytes, key] = [0, 1].map(|i| match inputs[i] {
+                    Operand::Result(id) => results[usize::from(id)],
+                    Operand::First => bytes,
+                    Operand::Second => key,
+                    Operand::Literal(_) => constants[step][i].expect("prepared literal"),
+                });
+                results[step] = match op {
+                    Bits::WrapAdd => self.fb.ins().iadd(bytes, key),
+                    Bits::WrapSub => self.fb.ins().isub(bytes, key),
+                    Bits::WrapMul => self.byte_product(bytes, key),
+                    Bits::Xor => self.fb.ins().bxor(bytes, key),
+                    Bits::And => self.fb.ins().band(bytes, key),
+                    Bits::Or => self.fb.ins().bor(bytes, key),
+                    _ => unreachable!(),
+                };
             }
+            results[recipe.len - 1]
         } else {
             key.unwrap_or_else(|| load(bases[0]))
         };

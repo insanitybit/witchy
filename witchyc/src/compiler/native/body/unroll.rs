@@ -21,6 +21,7 @@ pub(in crate::compiler::native) struct State {
     pub zipped: usize,
     pub copied: usize,
     pub mapped: usize,
+    pub map_extra: usize,
     pub guarded_maps: usize,
     pub map_limits: usize,
     pub fold: bool,

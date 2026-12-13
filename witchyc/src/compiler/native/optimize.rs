@@ -700,7 +700,7 @@ impl Pipeline {
                 if !detail.is_empty() { detail.push(','); }
                 let _ = write!(detail, "lane-counts={}", state.lane_counts);
             }
-            let scan_growth = state.scans * 40 + state.stream_extra + state.ranged * 16 + state.mapped * 40 + state.zipped * 32;
+            let scan_growth = state.scans * 40 + state.stream_extra + state.ranged * 16 + state.mapped * 40 + state.zipped * 32 + state.map_extra;
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" } else { "no-scan" };
             report.row(index, "lower", &detail, format_args!("scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
                 state.scan_visits, scan_growth, state.scan_ns.saturating_sub(state.fold_ns), state.scans)).map_err(error)?;

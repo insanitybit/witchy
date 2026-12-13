@@ -891,6 +891,47 @@ fn main(console: Console<Write>):
     assert "i8x16" not in body(source, "from_input", **isolated, WITCHY_NATIVE_OPT_DISABLE="maps")
 
 
+def check_map_expressions():
+    source = Path(tmp) / "expressions.wy"
+    source.write_text("""import console
+
+fn square_byte(x: U8) -> U8:
+    return U8.truncate(U8.to_u64(x) * U8.to_u64(x))
+
+fn encode(key: U8, x: U8) -> U8:
+    return square_byte((x & 63) ^ key) | 128
+
+fn oversized(key: U8, x: U8) -> U8:
+    return encode(key, x) ^ 7
+
+fn packed(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = encode(key, src[i])
+
+fn fallback(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = oversized(key, src[i])
+
+fn main(console: Console<Write>):
+    let mut a: [U8; 35] = [0; 35]
+    let mut b: [U8; 35] = [0; 35]
+    for i in 0..35:
+        a[i] = U8.truncate(i * 23)
+    packed(b.slice_mut(), a.slice(), 75)
+    for i in 0..35:
+        console.print_int(U8.to_u64(b[i]))
+    fallback(b.slice_mut(), a.slice(), 75)
+    for i in 0..35:
+        console.print_int(U8.to_u64(b[i]))
+""")
+    encoded = [((((i * 23) & 63) ^ 75) ** 2 & 255) | 128 for i in range(35)]
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in encoded + [v ^ 7 for v in encoded]))
+    ir = body(source, "packed", **isolated)
+    assert ir.count("load.i8x16") == 1 and "bxor" in ir and "bor" in ir, ir
+    assert "load.i8x16" not in body(source, "packed", **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
+    assert "load.i8x16" not in body(source, "fallback", **isolated)
+
+
 def check_maps():
     maps = Path(tmp) / "maps.wy"
     maps.write_text("""import console
@@ -4107,7 +4148,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
