@@ -72,6 +72,8 @@ pub(super) struct Pipeline {
     pub(super) predicates: bool,
     pub(super) conditions: bool,
     pub(super) divisors: bool,
+    quotient: bool,
+    quotient_budget: usize,
     aggregate_budget: usize,
     calls: bool,
     local_budget: usize,
@@ -162,6 +164,7 @@ impl Pipeline {
         let mut maps = scan;
         let mut rangescan = scan;
         let mut stream = scan;
+        let mut quotient = literals && cfg!(target_arch = "aarch64");
         let mut divisors = literals;
         let mut predicates = scan;
         let mut executable = literals;
@@ -200,6 +203,7 @@ impl Pipeline {
                 "maps" => maps = false,
                 "fold" => fold = false,
                 "scan" => scan = false,
+                "quotient" => quotient = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
                 "joined" => joined = false,
@@ -239,6 +243,7 @@ impl Pipeline {
                     maps = false;
                     fragments = false;
                     divisors = false;
+                    quotient = false;
                     predicates = false;
                     relations = false;
                     fields = false;
@@ -324,6 +329,8 @@ impl Pipeline {
             stream,
             predicates: scan && predicates,
             divisors,
+            quotient,
+            quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             conditions: scan && predicates && conditions,
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
@@ -693,6 +700,21 @@ impl Pipeline {
                     next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded))
                     .map_err(error)?;
             }
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let (visits, changed) = if self.quotient_budget != 0 {
+            super::scalar::remainders(f, &mut self.quotient_budget)
+        } else {
+            (0, 0)
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if !self.quotient { "disabled" }
+                else if changed != 0 { "applied" }
+                else if !(3..=2048).contains(&f.dfg.num_insts()) { "size" }
+                else if visits == 0 { "budget" }
+                else { "no-match" };
+            report.row(index, "post-simplify", "", format_args!("quotient\t{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
     }

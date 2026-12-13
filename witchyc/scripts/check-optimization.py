@@ -1058,11 +1058,40 @@ fn main(console: Console<Write>):
 """)
     divisor.with_suffix(".expected").write_bytes(b"1\n" * 4)
     proved = body(divisor, "normalize", WITCHY_NATIVE_INLINING="off")
-    unproved = body(divisor, "unchecked", WITCHY_NATIVE_INLINING="off")
+    unproved = body(divisor, "unchecked", WITCHY_NATIVE_INLINING="off",
+                    WITCHY_NATIVE_OPT_DISABLE="quotient")
     fallback = body(divisor, "normalize", WITCHY_NATIVE_INLINING="off",
-                    WITCHY_NATIVE_OPT_DISABLE="divisors")
+                    WITCHY_NATIVE_OPT_DISABLE="divisors,quotient")
     for opcode in ("udiv", "urem"):
         assert opcode not in proved and opcode in fallback and opcode in unproved
+    # With quotient reuse the unproved path must still trap on a zero divisor.
+    checked_divide = body(divisor, "unchecked", WITCHY_NATIVE_INLINING="off")
+    assert "udiv" in checked_divide
+    quotient = Path(tmp) / "quotient.wy"
+    quotient.write_text("""import console
+
+fn low_first(x: U64, y: U64) -> U64:
+    return x % y + x / y
+
+fn high_first(x: U64, y: U64) -> U64:
+    return x / y + x % y
+
+fn main(console: Console<Write>):
+    console.print_int(low_first(21, 8))
+    console.print_int(low_first(99, 7))
+    console.print_int(high_first(21, 8))
+    console.print_int(high_first(99, 7))
+""")
+    quotient.with_suffix(".expected").write_bytes(b"7\n15\n" * 2)
+    for name in ("low_first", "high_first"):
+        shared = body(quotient, name, WITCHY_NATIVE_INLINING="off")
+        separate = body(quotient, name, WITCHY_NATIVE_INLINING="off",
+                        WITCHY_NATIVE_OPT_DISABLE="quotient")
+        assert "udiv" in separate and "urem" in separate
+        if platform.machine() in ("aarch64", "arm64"):
+            assert shared.count("udiv") == 1 and "urem" not in shared and "isub" in shared, shared
+        else:
+            assert shared == separate
     # The checked product carries exactness through the local binding.
     # The wrapping product has the same CLIF opcode but no such proof.
     divisor.write_text("""import console
@@ -1988,7 +2017,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold", "placement"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)

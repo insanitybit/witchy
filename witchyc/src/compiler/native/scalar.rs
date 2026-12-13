@@ -742,6 +742,65 @@ pub(super) fn run(
     }
 }
 
+// Unsigned quotient and remainder have the same zero-divisor trap. Keep
+// that trap at the first operation, with its original operands and site.
+// Once it completes, q*y <= x and x - q*y is the exact remainder.
+pub(super) fn remainders(f: &mut Function, budget: &mut usize) -> (usize, usize) {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::InstBuilder;
+    let size = f.dfg.num_insts();
+    if !(3..=2048).contains(&size) || size > *budget {
+        return (0, 0);
+    }
+    *budget -= size;
+    let mut changed = 0;
+    let mut block = f.layout.entry_block();
+    while let Some(b) = block {
+        block = f.layout.next_block(b);
+        let mut last = None;
+        let mut cursor = f.layout.first_inst(b);
+        while let Some(i) = cursor {
+            cursor = f.layout.next_inst(i);
+            let Data::Binary {
+                opcode: op @ (Op::Udiv | Op::Urem),
+                args,
+            } = f.dfg.insts[i]
+            else {
+                continue;
+            };
+            let [x, y] = args.map(|v| f.dfg.resolve_aliases(v));
+            if f.dfg.value_type(x) != ir::types::I64 {
+                continue;
+            }
+            let Some((a, d, prev, first)) = last.replace((x, y, op, i)) else {
+                continue;
+            };
+            if (a, d) != (x, y) || prev == op {
+                continue;
+            }
+            let (rem, q) = if prev == Op::Udiv {
+                (i, f.dfg.first_result(first))
+            } else {
+                let site = f.srcloc(first);
+                let q = FuncCursor::new(f).with_srcloc(site).at_inst(first).ins().udiv(x, y);
+                let result = f.dfg.first_result(i);
+                f.dfg.clear_results(i);
+                f.dfg.change_to_alias(result, q);
+                f.layout.remove_inst(i);
+                (first, q)
+            };
+            let product = FuncCursor::new(f).at_inst(rem).ins().imul(q, y);
+            f.dfg.insts[rem] = Data::Binary { opcode: Op::Isub, args: [x, product] };
+            last = None;
+            changed += 1;
+            if changed == 8 {
+                return (size, changed);
+            }
+        }
+    }
+    (size, changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -830,6 +889,53 @@ mod tests {
                         assert_eq!(answer, i64::from(truth), "{cc:?} {byte} {mask} {tag} {limit}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn quotient_reuse_preserves_order_width_and_budget() {
+        for ty in [I8, I64] {
+            for reverse in [false, true] {
+                let mut f = Function::new();
+                let entry = f.dfg.make_block();
+                let exit = f.dfg.make_block();
+                f.layout.append_block(entry);
+                f.layout.append_block(exit);
+                let x = f.dfg.append_block_param(entry, ty);
+                let y = f.dfg.append_block_param(entry, ty);
+                let mut p = FuncCursor::new(&mut f).at_bottom(entry);
+                p.ins().sdiv(x, y);
+                p.ins().srem(x, y);
+                p.ins().udiv(x, y);
+                p.ins().jump(exit, &[]);
+                p.goto_bottom(exit);
+                p.ins().urem(x, y);
+                p.ins().udiv(y, x);
+                for _ in 0..9 {
+                    let (q, r) = if reverse {
+                        let r = p.ins().urem(x, y);
+                        (p.ins().udiv(x, y), r)
+                    } else {
+                        (p.ins().udiv(x, y), p.ins().urem(x, y))
+                    };
+                    p.ins().bxor(q, r);
+                }
+                p.ins().return_(&[]);
+                let size = f.dfg.num_insts();
+                let original = f.display().to_string();
+                let mut fuel = size - 1;
+                assert_eq!(remainders(&mut f, &mut fuel), (0, 0));
+                assert_eq!(original, f.display().to_string());
+                fuel = size;
+                let expected = if ty == I64 { 8 } else { 0 };
+                assert_eq!(remainders(&mut f, &mut fuel), (size, expected));
+                assert_eq!(fuel, 0);
+                let code = f.display().to_string();
+                assert_eq!(code.matches("urem").count(), 10 - expected);
+                assert_eq!(code.matches("udiv").count(), 11);
+                assert_eq!(code.matches("srem").count(), 1);
+                assert_eq!(code.matches("sdiv").count(), 1);
             }
         }
     }
