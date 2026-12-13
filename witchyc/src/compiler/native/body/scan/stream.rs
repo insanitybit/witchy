@@ -11,10 +11,10 @@ use crate::compiler::{
 };
 use cranelift_codegen::ir::{condcodes::CondCode, types::I8};
 
-#[derive(Clone, Copy)]
 pub(in crate::compiler::native) enum Summary {
     Cursor(u32, u32),
     Map(u32),
+    Producer(u32, Option<u32>, Box<super::maps::Recipe>),
     Translate(u32, u32),
     Interval(u64, u32),
     Filter(u32, u32, IntCC),
@@ -106,6 +106,8 @@ fn interval_summary(
 pub(in crate::compiler::native) fn summary(
     f: &Function,
     plan: &crate::compiler::instances::Plan,
+    functions: &[super::super::super::Function],
+    producers: bool,
 ) -> Option<Summary> {
     if f.contract.is_some() || f.body.len() > 4 {
         return None;
@@ -195,6 +197,16 @@ pub(in crate::compiler::native) fn summary(
             if byte(value, id) && needle.is_none() {
                 return Some(Summary::Map(data));
             }
+            if producers && value.ty == ty && !f.suspends && f.addressed.is_empty()
+                && !needle.is_some_and(|(local, _)| local == id)
+            {
+                let (source, map) = super::maps::Transform::analyze(value, 1, functions, true)?;
+                if root(source)? != id {
+                    return None;
+                }
+                let (recipe, capture) = map.producer(needle)?;
+                return Some(Summary::Producer(data, capture, Box::new(recipe)));
+            }
             let (v, n) = needle?;
             let Logical::Binary(_, op, x, y) = &value.kind else {
                 return None;
@@ -230,6 +242,7 @@ struct Stream<'a> {
     data: u32,
     test: Option<(Needle<'a>, IntCC)>,
     sum: bool,
+    producer: Option<(super::maps::Recipe, Option<u32>)>,
     transform: Option<super::maps::Transform<'a>>,
     interval: Option<(u32, &'a Place, u32, u64)>,
     total: u32,
@@ -272,7 +285,7 @@ impl Body<'_, '_> {
                 };
                 let cursor = receiver(arg)?;
                 let Summary::Cursor(position, end) =
-                    self.functions.get(call.instance? as usize)?.stream?
+                    *self.functions.get(call.instance? as usize)?.stream.as_ref()?
                 else {
                     return None;
                 };
@@ -351,13 +364,22 @@ impl Body<'_, '_> {
             return None;
         }
         let mut interval = None;
-        let (data, test, total) = match (self.functions.get(op.instance? as usize)?.stream?, action)
-        {
-            (Summary::Translate(data, bias), Some((id, check, yes))) if self.loops.widen => {
+        let summary = self.functions.get(op.instance? as usize)?.stream.as_ref()?;
+        let mut producer = None;
+        let mapped;
+        let summary = if let Summary::Producer(data, key, recipe) = summary {
+            producer = Some((**recipe, *key));
+            mapped = Summary::Map(*data);
+            &mapped
+        } else {
+            summary
+        };
+        let (data, test, total) = match (summary, action) {
+            (&Summary::Translate(data, bias), Some((id, check, yes))) if self.loops.widen => {
                 let Logical::Call(call) = &check.kind else { return None };
                 let [env, arg] = call.args.as_slice() else { return None };
                 let filter = receiver(env)?;
-                let Summary::Interval(low, high) = self.functions.get(call.instance? as usize)?.stream?
+                let Summary::Interval(low, high) = *self.functions.get(call.instance? as usize)?.stream.as_ref()?
                     else { return None };
                 if call.contract_site.is_some() || root(arg)? != id
                     || matches!(cursor, Cursor::Record(p, ..) if p.root == filter.root)
@@ -383,7 +405,7 @@ impl Body<'_, '_> {
                 sum = Some(p.root);
                 (data, None, p.root)
             }
-            (Summary::Map(data), Some((id, check, yes))) => {
+            (&Summary::Map(data), Some((id, check, yes))) => {
                 // A filter adapter can bind its accepted byte to a new
                 // local. Only follow a plain copy of the mapped value.
                 let (accepted, step) = match body(yes) {
@@ -417,8 +439,8 @@ impl Body<'_, '_> {
                 let total = sum.or_else(|| increment(step))?;
                 (data, Some(predicate), total)
             }
-            (Summary::Map(data), None) => (data, None, sum?),
-            (Summary::Filter(data, n, cc), None) if sum.is_none() => {
+            (&Summary::Map(data), None) => (data, None, sum?),
+            (&Summary::Filter(data, n, cc), None) if sum.is_none() => {
                 let [Stmt::If(_, yes, _)] = operations else {
                     return None;
                 };
@@ -441,6 +463,7 @@ impl Body<'_, '_> {
         Some(Stream {
             cursor,
             sum: sum.is_some(),
+            producer,
             transform,
             interval,
             environment,
@@ -464,7 +487,8 @@ impl Body<'_, '_> {
             (true, false) if c.interval.is_some() => 128,
             (true, false) => 88,
             (false, _) => 64,
-        } + c.transform.as_ref().map_or(0, |m| m.cost());
+        } + c.transform.as_ref().map_or(0, |m| m.cost())
+            + c.producer.as_ref().map_or(0, |(recipe, _)| recipe.cost());
         if self.loops.growth + cost > self.loops.available {
             return Ok(false);
         }
@@ -478,6 +502,15 @@ impl Body<'_, '_> {
         if self.element_stride(data.ty)? != 1 {
             return Ok(false);
         }
+        let key_offset = if let Some((_, Some(field))) = c.producer {
+            let key = self.layout.field(c.environment.root_ty, field)?;
+            if key.ty != Ty::Unsigned(Scalar::U8) {
+                return Ok(false);
+            }
+            Some(key.byte_offset)
+        } else {
+            None
+        };
         let interval = if let Some((bias, filter, high, low)) = c.interval {
             let b = self.layout.field(c.environment.root_ty, bias)?;
             let h = self.layout.field(filter.root_ty, high)?;
@@ -612,6 +645,14 @@ impl Body<'_, '_> {
         } else {
             None
         };
+        let producer = c.producer.map(|(recipe, _)| {
+            let key = key_offset.map(|offset| {
+                let addr = self.fb.ins().iadd_imm_s(env, i64::from(offset));
+                let byte = self.fb.ins().load(I8, MemFlagsData::new(), addr, 0);
+                self.fb.ins().splat(I8X16, byte)
+            });
+            recipe.prepare(self, key)
+        });
         let prepared = c.transform.map(|m| m.prepare(self)).transpose()?;
         let at = self.fb.append_block_param(head, I64);
         let count = self.fb.append_block_param(head, I64);
@@ -621,6 +662,9 @@ impl Body<'_, '_> {
         self.switch_to(head);
         let ptr = self.fb.ins().iadd(base, at);
         let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), ptr, 0);
+        // A producer runs before the predicate. Consumer transformations
+        // below contribute only where that predicate accepts the byte.
+        let bytes = producer.map_or(bytes, |m| m.transform(self, bytes, None));
         let delta = if c.sum {
             let kind = super::fold::Kind::Sum;
             let bytes = subtract.map_or(bytes, |origin| self.fb.ins().isub(bytes, origin));

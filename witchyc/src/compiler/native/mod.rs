@@ -488,7 +488,7 @@ fn object(
                 } else {
                     None
                 },
-                stream: if optimizer.stream { body::scan::stream::summary(function, &plan) } else { None },
+                stream: None,
                 byte_op: None,
                 guard_summary: None,
                 captured_predicate: if optimizer.rangescan && optimizer.predicates { body::scan::captured(function) } else { None },
@@ -518,6 +518,14 @@ fn object(
     }
     if optimizer.mapcall_budget != 0 {
         body::scan::maps::summarize(&plan, &mut functions, optimizer.mapcall_budget);
+    }
+    if optimizer.stream {
+        // Producer closures can compose the completed byte helper summaries.
+        for (i, instance) in plan.instances.iter().enumerate() {
+            functions[i].stream = body::scan::stream::summary(
+                &instance.function, &plan, &functions, optimizer.mapcall_budget != 0,
+            );
+        }
     }
     if optimizer.conditions {
         body::scan::condition::extend(&plan, &mut functions);

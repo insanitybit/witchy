@@ -2016,6 +2016,19 @@ fn encoded_filter(data: &[U8], stop: U64, cutoff: U8, key: U8) -> U64:
         total += U8.to_u64(encode_byte(byte, key))
     return total
 
+fn produced(data: &[U8], stop: U64, key: U8, threshold: U8) -> U64:
+    let mut total: U64 = 7
+    for byte in filter(map(1..stop, fn(i: U64) -> U8: encode_byte(data[i], key)), fn(x: U8) -> Bool: x > threshold):
+        total += U8.to_u64(byte ^ 3)
+    return total
+
+fn produced_count(data: &[U8], stop: U64, threshold: U8) -> U64:
+    let mut count: U64 = 0
+    for byte in map(1..stop, fn(i: U64) -> U8: data[i] & 63):
+        if byte > threshold:
+            count += 1
+    return count
+
 fn bits(data: &[U8], cutoff: U8, seed: U64) -> U64:
     let mut total = seed
     let mut i: U64 = 0
@@ -2044,6 +2057,8 @@ fn main(console: Console<Write>):
     for stop in 0..50:
         console.print_int(encoded_iter(values.slice(), stop, 19))
         console.print_int(encoded_filter(values.slice(), stop, 100, 19))
+        console.print_int(produced(values.slice(), stop, 19, 25))
+        console.print_int(produced_count(values.slice(), stop, 10))
     console.print_int(adapted(values.slice(), 49, 201, 18446744073709551615))
     console.print_int(mapped_sum(values.slice(), 49, 255, 18446744073709551615))
     console.print_int(filtered(values.slice(), 49, 255, 18446744073709551615))
@@ -2058,6 +2073,9 @@ fn main(console: Console<Write>):
     for stop in range(50):
         for threshold in (-1, 100):
             expected.append(7 + sum((x ^ 19) & 63 for x in values[1:stop] if x > threshold))
+        mapped = [(x ^ 19) & 63 for x in values[1:stop]]
+        expected.append(7 + sum(v ^ 3 for v in mapped if v > 25))
+        expected.append(sum((x & 63) > 10 for x in values[1:stop]))
     expected.extend([2**64 - 1, 2**64 - 1, 2**64 - 1, 65535, 201 & 13, 96])
     masked.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
     isolated = {"WITCHY_NATIVE_INLINING": "off"}
@@ -2070,6 +2088,11 @@ fn main(console: Console<Write>):
         assert ir.count("load.i8x16") == 1 and "bxor" in ir and "iadd_pairwise" in ir, ir
         assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE="maps", **isolated)
     assert "load.i8x16" not in body(masked, "encoded_filter", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
+    for name in ("produced", "produced_count"):
+        ir = body(masked, name, **isolated)
+        assert ir.count("load.i8x16") == 1 and "band" in ir, ir
+        for switch in ("stream", "mapcalls"):
+            assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
     assert "load.i8x16" not in body(masked, "different", **isolated)
 
 

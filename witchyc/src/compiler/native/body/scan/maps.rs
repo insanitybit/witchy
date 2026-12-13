@@ -600,8 +600,20 @@ impl<'a> Transform<'a> {
         Some((sources.first?, Self { recipe, key: sources.key, other: sources.other }))
     }
 
+    pub(super) fn producer(self, key: Option<(u32, u32)>) -> Option<(Recipe, Option<u32>)> {
+        if self.other.is_some() {
+            return None;
+        }
+        let capture = match (self.key, key) {
+            (None, None) => None,
+            (Some(e), Some((id, field))) if root(e) == Some(id) => Some(field),
+            _ => return None,
+        };
+        Some((self.recipe, capture))
+    }
+
     pub(super) fn cost(&self) -> usize {
-        8 + 16 * self.recipe.len + 16 * usize::from(self.other.is_some())
+        self.recipe.cost() + 16 * usize::from(self.other.is_some())
     }
 
     pub(super) fn stable(&self, b: &Body<'_, '_>, changed: &[u32]) -> bool {
@@ -622,7 +634,11 @@ impl<'a> Transform<'a> {
 }
 
 impl Recipe {
-    fn prepare(self, b: &mut Body<'_, '_>, key: Option<Value>) -> Prepared {
+    pub(super) fn cost(&self) -> usize {
+        8 + 16 * self.len
+    }
+
+    pub(super) fn prepare(self, b: &mut Body<'_, '_>, key: Option<Value>) -> Prepared {
         let mut literal = |operand| match operand {
             Operand::Literal(n) => {
                 let byte = b.fb.ins().iconst(I8, i64::from(n));
