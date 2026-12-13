@@ -438,6 +438,21 @@ fn main(console: Console<Write>):
     for disabled in ("", "diamonds"):
         ir = body(assigned, "route", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert "call fn" in ir and ir.count("load.i64") == int(bool(disabled)), ir
+    if arm_counts:
+        # Nine checked products survive the call. Keeping the field in
+        # another register competes with them for callee-saved registers.
+        products = "\n".join(f"    let p{i} = n * {i}" for i in range(5, 14))
+        uses = " + ".join(f"p{i}" for i in range(5, 14))
+        assigned.write_text(helper.replace("    if n < 8:", products + "\n    if n < 8:")
+                            .replace("return row.x + 1", f"return {uses} + row.x"))
+        assigned.with_suffix(".expected").write_bytes(b"253\n10\n924\n33\n")
+        report = Path(tmp) / "pressure.tsv"
+        ir = body(assigned, "route", **isolated, WITCHY_NATIVE_OPT_REPORT=str(report))
+        assert "call fn" in ir and "load.i64" in ir, ir
+        with report.open() as stream:
+            assert any(row["pass"] == "regions" and row["instance_key"].startswith("route@")
+                       and "pressure=1" in row["decisions"]
+                       for row in csv.DictReader(stream, delimiter="\t"))
     assigned.write_text(helper.replace("row.y += 1", "row.x += 1"))
     assigned.with_suffix(".expected").write_bytes(b"12\n11\n35\n34\n")
     assert "load.i64" in body(assigned, "route", **isolated)

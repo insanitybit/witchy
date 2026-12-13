@@ -495,6 +495,10 @@ impl Pipeline {
                 if !detail.is_empty() { detail.push(','); }
                 detail.push_str(&format!("parameters={}", stats.parameters));
             }
+            if stats.pressure != 0 {
+                if !detail.is_empty() { detail.push(','); }
+                detail.push_str(&format!("pressure={}", stats.pressure));
+            }
             report.row(index, stage, &detail, format_args!("regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.reused, start.elapsed().as_nanos(), stats.stores, stats.barriers)).map_err(error)?;
         }

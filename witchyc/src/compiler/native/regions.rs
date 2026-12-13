@@ -55,6 +55,7 @@ pub(super) struct Counts {
     pub carried: usize,
     pub merged: usize,
     pub parameters: usize,
+    pub pressure: usize,
 }
 
 // Only a direct borrow of plain storage and constant field offsets.
@@ -234,6 +235,43 @@ fn clobber(op: Op) -> bool {
     op.can_store() || op.is_call() || matches!(op, Op::Fence | Op::AtomicLoad | Op::StackSwitch)
 }
 
+// A retained call forces live integer values into callee-saved
+// registers or spill slots. Count distinct incoming operands used
+// after it, leaving headroom for the loan address and call setup.
+// This bounded estimate affects profitability only.
+fn crowded_call(f: &Function, call: Inst, fuel: &mut usize) -> bool {
+    let Some(block) = f.layout.inst_block(call) else { return true };
+    let d = &f.dfg;
+    let mut live = [None; 8];
+    let mut count = 0;
+    let mut cursor = call;
+    for _ in 0..32 {
+        let Some(next) = f.layout.next_inst(cursor) else { break };
+        cursor = next;
+        if *fuel == 0 {
+            return true;
+        }
+        *fuel -= 1;
+        for &arg in d.inst_args(next).iter().take(8) {
+            let value = d.resolve_aliases(arg);
+            if !d.value_type(value).is_int() || live[..count].contains(&Some(value)) {
+                continue;
+            }
+            if let ValueDef::Result(def, _) = d.value_def(value)
+                && (f.layout.inst_block(def) == Some(block) || d.insts[def].opcode() == Op::Iconst)
+            {
+                continue;
+            }
+            live[count] = Some(value);
+            count += 1;
+            if count == live.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl Transfers {
     // A loop body often starts after a header test. Walk back through
     // single-entry blocks only when the entire prefix preserves memory.
@@ -244,7 +282,7 @@ impl Transfers {
         mut block: Block,
         prefix: Option<Inst>,
         fuel: &mut usize,
-        preserves: impl Fn(Inst) -> bool,
+        mut preserves: impl FnMut(Inst) -> bool,
     ) -> Option<Block> {
         // A store or call may leave the requested bytes untouched. Check
         // only the prefix before the load in its own block, then every
@@ -548,6 +586,7 @@ impl Regions {
                                     // Backedge snapshots are not available until the
                                     // end of traversal. Defer all edge validation.
                                     let mut fuel = self.transfers;
+                                    let mut call = None;
                                     let header = Transfers::join_block(
                                         f, flow, block, check_prefix.then_some(inst), &mut fuel,
                                         |i| {
@@ -556,13 +595,16 @@ impl Regions {
                                                     .and_then(|at| Field::new(at, offset.into(), d.value_type(v), flags))
                                                     .is_some_and(|store| !store.overlaps(field));
                                             }
+                                            if d.insts[i].opcode().is_call() {
+                                                call = Some(i);
+                                            }
                                             self.effects(f, flow, roots, i)
                                                 .is_some_and(|writes| !writes.clobbers(field))
                                         },
                                     );
                                     self.transfers = fuel;
                                     if let Some(header) = header {
-                                        joins.push((header, inst, field));
+                                        joins.push((header, inst, field, call));
                                     }
                                 }
                             } else {
@@ -671,7 +713,7 @@ impl Regions {
         // to carry identical values. Latch inputs may reference these
         // loads, so install all arguments before replacing any result.
         let mut columns: Vec<(FieldJoin, Value)> = Vec::new();
-        for (header, load, field) in joins {
+        for (header, load, field, call) in joins {
             let Some(join) = transfers.parameter(f, flow, header, load, field) else {
                 continue;
             };
@@ -693,6 +735,12 @@ impl Regions {
             } else if words + field.ty.bytes().div_ceil(8) <= 4
                 && f.dfg.block_params(header).len() < 12
             {
+                if cfg!(target_arch = "aarch64")
+                    && call.is_some_and(|i| crowded_call(f, i, &mut self.transfers))
+                {
+                    stats.pressure += 1;
+                    continue;
+                }
                 let param = join.apply(f);
                 columns.push((join, param));
                 edits.push((load, param));
