@@ -5696,6 +5696,65 @@ fn main(console: Console<Write>):
     source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
     assert "brif" in body(source, "route", **isolated)
 
+    # Different values lose high bits at multiple direct and forwarded
+    # calls. The low tag survives until a late caller disagrees.
+    many = Path(tmp) / "many.wy"
+    many.write_text("""import console
+
+fn route(x: U64, flag: Bool) -> U64:
+    if flag:
+        return x + 1
+    return x + 2
+
+fn masked(x: U64, flags: U64) -> U64:
+    return route(x, (flags & 3) == 1)
+
+fn relay(x: U64, flags: U64) -> U64:
+    return masked(x, flags)
+
+fn main(console: Console<Write>):
+    for i in 0..9:
+        console.print_int(masked(i, 5))
+        console.print_int(masked(i, 9))
+        console.print_int(masked(i, 17))
+        console.print_int(relay(i, 33))
+        console.print_int(relay(i, 65))
+""")
+    many.with_suffix(".expected").write_text("".join(f"{i + 1}\n" * 5 for i in range(9)))
+    code = body(many, "route", **isolated)
+    assert "brif" not in code and "(i64) -> i64" in code, code
+    assert "brif" in body(many, "route", **isolated, WITCHY_NATIVE_OPT_BUDGET="0")
+    many.write_text(many.read_text().replace("relay(i, 65)", "relay(i, 66)"))
+    many.with_suffix(".expected").write_text("".join(f"{i + 1}\n" * 4 + f"{i + 2}\n" for i in range(9)))
+    assert "brif" in body(many, "route", **isolated)
+
+    # Repeated weakening around a cycle preserves the low two bits
+    # for a stride of four. A stride of two changes the predicate.
+    cycle = Path(tmp) / "cycle.wy"
+    program = """import console
+
+fn choose(n: U64, active: Bool) -> U64:
+    if active:
+        return n + 1
+    return n + 2
+
+fn walk(n: U64, flags: U64) -> U64:
+    if n == 0:
+        return choose(flags, flags & 3 == 1)
+    return walk(n - 1, U64.wrapping_add(flags, 4))
+
+fn main(console: Console<Write>):
+    for n in 0..64:
+        console.print_int(walk(n, 5))
+"""
+    for step in (4, 2):
+        cycle.write_text(program.replace("flags, 4", f"flags, {step}"))
+        expected = [5 + n * step + (1 if n * step % 4 == 0 else 2) for n in range(64)]
+        cycle.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+        code = body(cycle, "choose", **isolated)
+        assert ("brif" in code) == (step == 2), code
+        body(cycle, "choose", **isolated, WITCHY_NATIVE_OPT_BUDGET="32")
+
 
 def check_returns():
     source = Path(tmp) / "returns.wy"

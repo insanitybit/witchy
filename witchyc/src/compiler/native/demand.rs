@@ -289,6 +289,7 @@ struct Demand {
     structured_return: bool,
     forwards: Vec<Vec<usize>>,
     changed: Vec<usize>,
+    propagating: bool,
     marker: bool,
     tasks: BTreeSet<usize>,
     records: Vec<bool>,
@@ -382,6 +383,7 @@ pub(super) fn inputs(
         structured_return: false,
         forwards: vec![vec![]; n],
         changed: vec![],
+        propagating: false,
         tasks: BTreeSet::new(),
         marker,
         offsets,
@@ -800,8 +802,26 @@ impl Demand {
             if common == old {
                 return;
             }
-            // Widen on a second loss of precision to bound cyclic work.
-            if matches!(old, Consensus::Partial(..) | Consensus::Bounds(..)) { Consensus::Dynamic } else { common }
+            // Before propagation the first change is still queued. Fold
+            // all caller literals into it without another graph traversal.
+            // During propagation every extra weakening beyond the original
+            // three-state budget must pay for all outgoing edges up front.
+            if matches!(old, Consensus::Partial(..) | Consensus::Bounds(..))
+                && common != Consensus::Dynamic
+            {
+                let cost = if self.propagating { 1 + self.forwards[id].len() } else { 1 };
+                if self.expression_fuel < cost {
+                    self.constants[id] = Consensus::Dynamic;
+                } else {
+                    self.expression_fuel -= cost;
+                    self.constants[id] = common;
+                }
+                if self.propagating {
+                    self.changed.push(id);
+                }
+                return;
+            }
+            common
         };
         self.constants[id] = next;
         self.changed.push(id);
@@ -869,8 +889,10 @@ impl Demand {
     }
 
     fn resolve_constants(&mut self) {
-        // Each node changes at most three times. Any root without a literal
-        // reaching it must poison downstream candidates too.
+        // Each node gets at most three uncharged updates. Subsequent
+        // partial meets consume the remaining expression budget. Always
+        // propagate a final unknown, including on budget exhaustion.
+        self.propagating = true;
         for finalize in [false, true] {
             if finalize {
                 for id in 0..self.constants.len() {
