@@ -145,7 +145,7 @@ pub(super) struct Pipeline {
     late_conditions: bool,
     revisit_conditions: bool,
     published_condition: bool,
-    writer_budget: usize,
+    writer_budget: Option<usize>,
     order_budget: Option<usize>,
     pub(super) shifts: bool,
     pub(super) divisors: bool,
@@ -489,7 +489,7 @@ impl Pipeline {
             late_conditions,
             revisit_conditions,
             published_condition: false,
-            writer_budget: if dependencies && regions && effects { cap(256) } else { 0 },
+            writer_budget: (dependencies && regions && effects).then(|| cap(256)),
             order_budget: (dependencies && late_conditions).then(|| cap(4096)),
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
@@ -585,33 +585,59 @@ impl Pipeline {
         Ok(())
     }
 
-    // Publish a wrapper's physical write summary before unrelated callers
-    // that happened to discover it first. This grants no alias facts.
+    pub(super) fn schedule_writers(&self) -> bool {
+        self.writer_budget.is_some_and(|fuel| fuel > 0) || self.report.is_some()
+    }
+
+    // Only change availability. The physical summary still has to prove
+    // noninterference separately for every use in the caller.
     pub(super) fn early_writer(
         &mut self, plan: &crate::compiler::instances::Plan, leaves: &[bool], index: usize,
-    ) -> bool {
+    ) -> super::Result<bool> {
         use crate::compiler::logical_body::{Stmt, Ty, Value};
         let f = &plan.instances[index].function;
-        if self.writer_budget == 0 || f.body.len() > 4 || f.params.len() > 8
+        if f.body.len() > 4 || f.params.len() > 8
             || !f.params.iter().any(|ty| matches!(ty, Ty::Borrow { mutable: true, .. }))
         {
-            return false;
+            return Ok(false);
         }
-        self.writer_budget -= 1;
-        let mut found = false;
-        for stmt in &f.body {
-            match stmt {
-                Stmt::Eval(e) if !found => {
-                    let Value::Call(call) = &e.kind else { return false };
-                    let Some(id) = call.instance else { return false };
-                    found = leaves[plan.instances[id as usize].definition.0 as usize];
-                    if !found { return false; }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let decide = || {
+            let mut target = None;
+            for stmt in &f.body {
+                match stmt {
+                    Stmt::Eval(e) if target.is_none() => {
+                        let Value::Call(call) = &e.kind else { return Err("expression") };
+                        let id = call.instance.ok_or("unknown-target")? as usize;
+                        if !leaves[plan.instances[id].definition.0 as usize] {
+                            return Err("nonleaf");
+                        }
+                        target = Some(id);
+                    }
+                    Stmt::Expire(_) => {}
+                    _ => return Err("body"),
                 }
-                Stmt::Expire(_) => {}
-                _ => return false,
             }
+            target.ok_or("no-call")
+        };
+        let (visits, decision) = match &mut self.writer_budget {
+            None => (0, Err("disabled")),
+            Some(0) => (0, Err("budget")),
+            Some(fuel) => {
+                *fuel -= 1;
+                (1, decide())
+            }
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let (status, detail) = match decision {
+                Ok(id) => ("applied", format!("leaf={id}")),
+                Err(reason) => (reason, String::new()),
+            };
+            report.row(contracts::WRITERS, index, "schedule", &detail, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+            )).map_err(error)?;
         }
-        found
+        Ok(decision.is_ok())
     }
 
     // One bounded component query for all pending predicate roots.

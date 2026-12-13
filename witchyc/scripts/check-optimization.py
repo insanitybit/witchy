@@ -4844,9 +4844,17 @@ fn main(console: Console<Write>):
 """)
     source.with_suffix(".expected").write_bytes(b"20\n28\n24\n1\n1\n22\n34\n12\n8\n10\n22\n8\n36\n23\n1\n2\n38\n")
     # Only the extent survives the wrapped write. Both element reads must run.
-    for disabled, calls in (("", 4), ("regions", 5), ("dependencies", 5)):
-        ir = body(source, "mixed_reads", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+    for mode, status, calls in (("", "applied", 4), ("regions", "disabled", 5),
+                                ("dependencies", "disabled", 5), ("zero", "budget", 5)):
+        report = Path(tmp) / f"writers-{mode}.tsv"
+        options = {"WITCHY_NATIVE_OPT_BUDGET": "0"} if mode == "zero" else {"WITCHY_NATIVE_OPT_DISABLE": mode}
+        ir = body(source, "mixed_reads", WITCHY_NATIVE_OPT_REPORT=str(report), **options, **isolated)
         assert ir.count("call ") == calls, ir
+        with report.open() as stream:
+            writer, = (r for r in csv.DictReader(stream, delimiter="\t")
+                       if r["pass"] == "writers" and r["instance_key"].startswith("forward@"))
+        assert writer["status"] == status and int(writer["visits"]) == (status == "applied"), writer
+        assert writer["decisions"].startswith("leaf=") == (status == "applied"), writer
     for name in ("wrapped", "stable_extent"):
         ir = body(source, name, **isolated)
         assert ir.count("call ") == 2, ir

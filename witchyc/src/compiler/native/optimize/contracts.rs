@@ -21,6 +21,16 @@ pub(super) const CALLS: Contract = Contract {
     consumers: "storage,lower,inline,scan",
 };
 
+pub(super) const WRITERS: Contract = Contract {
+    name: "writers",
+    requires: "private signatures,source leaves",
+    reads: "mutable parameters,wrapper statements,call targets",
+    writes: "lowering order",
+    invalidates: "candidate availability",
+    charges: "candidate bodies",
+    consumers: "regions,effects,inline",
+};
+
 pub(super) const DEPENDENCIES: Contract = Contract {
     name: "dependencies",
     requires: "private signatures,unresolved predicates",
