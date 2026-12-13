@@ -233,6 +233,76 @@ pub(super) fn prune(f: &mut Function, flow: &Flow, block: Block, uses: &mut [u16
     removed
 }
 
+// Removing a final consumer can leave a loop-carried computation alive
+// solely through its own backedge. Treat every use outside the validated
+// columns and scalar whitelist as observable, then propagate demand back
+// through both kinds of definition. Detach dead columns before scalar DCE.
+pub(super) fn dead_cycles(
+    f: &mut Function, flow: &Flow, pure: &[Inst], uses: &mut [u16],
+) -> usize {
+    let d = &f.dfg;
+    let order = flow.domtree.cfg_postorder();
+    if !order.iter().any(|&b| !d.block_params(b).is_empty()
+        && flow.cfg.pred_iter(b).any(|p| flow.domtree.block_dominates(b, p.block)))
+    {
+        return 0;
+    }
+    let mut joins = Vec::new();
+    let mut external = uses.to_vec();
+    let mut inputs = Vec::new();
+    let mut ranges = vec![0..0; uses.len()];
+    let mut record = |result: Value, args: &mut dyn Iterator<Item = Value>| {
+        let start = inputs.len();
+        for v in args {
+            let id = d.resolve_aliases(v).as_u32() as usize;
+            external[id] -= 1;
+            inputs.push(id);
+        }
+        ranges[result.as_u32() as usize] = start..inputs.len();
+    };
+    for &inst in pure {
+        // Multi-result operations can have live overflow flags.
+        if let &[result] = d.inst_results(inst) {
+            record(result, &mut d.inst_values(inst));
+        }
+    }
+    for &block in order {
+        if Some(block) == f.layout.entry_block() {
+            continue;
+        }
+        let Some(join) = Header::incoming(f, flow, block, |_| false) else { continue };
+        for (slot, &param) in d.block_params(block).iter().enumerate() {
+            record(param, &mut join.inputs.iter().map(|edge| edge.values[slot]));
+        }
+        joins.push(join);
+    }
+    let mut work: Vec<_> = external.iter().enumerate()
+        .filter_map(|(id, &n)| (n != 0).then_some(id)).collect();
+    while let Some(id) = work.pop() {
+        for &arg in &inputs[ranges[id].clone()] {
+            if external[arg] == 0 {
+                external[arg] = 1;
+                work.push(arg);
+            }
+        }
+    }
+    let mut removed = 0;
+    for join in joins {
+        for slot in (0..f.dfg.block_params(join.block).len()).rev() {
+            let param = f.dfg.block_params(join.block)[slot];
+            if external[param.as_u32() as usize] != 0 {
+                continue;
+            }
+            for edge in &join.inputs {
+                uses[edge.values[slot].as_u32() as usize] -= 1;
+            }
+            join.detach(f, slot);
+            removed += 1;
+        }
+    }
+    removed
+}
+
 // Coalesce columns that agree on every incoming edge. No transitive
 // loop assumption is needed. Even different inputs on successive
 // iterations are fine if both columns carry the same value each time.

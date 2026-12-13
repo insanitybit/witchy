@@ -19,6 +19,7 @@ pub(super) struct Counts {
     pub skipped: usize,
     pub joined: bool,
     pub columns: bool,
+    pub cycles: bool,
     pub prune: bool,
     pub pruned: usize,
     pub joins: Vec<ir::Block>,
@@ -871,6 +872,15 @@ pub(super) fn run(
     // Changing the producer earlier would invalidate expression keys.
     for i in proven_flags {
         counts.dead += usize::from(discard_unused_flag(f, i, &uses));
+    }
+    // Reuse preflight's operand charge for a bounded demand walk.
+    let cost = charge + uses.len();
+    if counts.cycles && counts.folded != 0 && branches.is_empty()
+        && cost <= 1024 && cost <= *left
+    {
+        *left -= cost;
+        counts.visits += cost;
+        counts.pruned += super::induction::dead_cycles(f, flow, &pure, &mut uses);
     }
     let retire = |f: &mut Function, i: Inst, uses: &mut [u16]| {
         if f.dfg.inst_results(i).iter().all(|v| uses[v.as_u32() as usize] == 0) {

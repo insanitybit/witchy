@@ -763,6 +763,7 @@ impl Pipeline {
             sparse: self.sparse,
             joined: self.joined,
             columns: self.columns,
+            cycles: self.carried && self.columns && self.induction.is_some(),
             bitfacts: self.bitfacts,
             intervals: self.intervals,
             unrestricted: self.unrestricted,
@@ -791,6 +792,10 @@ impl Pipeline {
             } else if values.repeated_checks == 0 { String::new() } else {
                 format!("repeated-checks={}", values.repeated_checks)
             };
+            if values.pruned != 0 {
+                if !details.is_empty() { details.push(','); }
+                details.push_str(&format!("dead-arguments={}", values.pruned));
+            }
             if values.comparisons != 0 {
                 if !details.is_empty() { details.push(','); }
                 details.push_str(&format!("bounded-comparisons={}", values.comparisons));
@@ -809,7 +814,7 @@ impl Pipeline {
             ))
             .map_err(error)?;
         }
-        let rebuilt = (values.branches != 0).then(|| super::alias::Flow::new(f));
+        let rebuilt = (values.branches + values.pruned != 0).then(|| super::alias::Flow::new(f));
         let flow = rebuilt.as_ref().or(flow);
         // Recheck exposed joins, then discard the old incoming-value facts
         // before any consumer observes the compacted block parameters.
