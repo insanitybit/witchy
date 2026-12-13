@@ -3939,6 +3939,27 @@ fn row(data: &[[U8; 10]; 2], i: U64) -> U64:
 fn pair(data: &[[U8; 10]; 2], i: U64) -> U64:
     return row(data, i) + row(data, i)
 
+fn selected(packets: &[Packet; 2], i: U64) -> U64:
+    let item = &packets[i]
+    if i == 0:
+        return fixed(item, 1)
+    return word(item.bytes.slice(), 1)
+
+fn combined(packets: &[Packet; 2], i: U64) -> U64:
+    return selected(packets, i) + selected(packets, i)
+
+fn noisy_item(out: &Console<Write>, packets: &[Packet; 2], i: U64) -> U64:
+    let item = &packets[emit(out, i)]
+    return fixed(item, 1)
+
+fn trace_items(out: &Console<Write>, packets: &[Packet; 2], i: U64) -> U64:
+    return noisy_item(out, packets, i) + noisy_item(out, packets, i)
+
+fn rewrite(packets: &mut [Packet; 2], i: U64) -> U64:
+    let before = selected(packets, i)
+    packets[i].bytes[1] = 10
+    return before + selected(packets, i)
+
 fn noisy_row(out: &Console<Write>, data: &[[U8; 10]; 2], i: U64) -> U64:
     return word(data[emit(out, i)].slice(), 0)
 
@@ -4015,6 +4036,11 @@ fn main(console: Console<Write>):
     console.print_int(guarded(data.slice(), 0, 11))
     let mut packet = Packet(data)
     let rows: [[U8; 10]; 2] = [data, data]
+    let mut packets: [Packet; 2] = [packet, packet]
+    console.print_int(combined(&packets, 0))
+    console.print_int(combined(&packets, 1))
+    console.print_int(trace_items(&console, &packets, 1))
+    console.print_int(rewrite(&mut packets, 0))
     console.print_int(twice(&packet, 1))
     console.print_int(pair(&rows, 1))
     console.print_int(trace_rows(&console, &rows, 1))
@@ -4023,7 +4049,7 @@ fn main(console: Console<Write>):
     console.print_int(observed(&console, data.slice(), 1, 10))
     console.print_int(named_observed(&console, data.slice(), 0, 8))
 """)
-    expected = b"526\n2\n526\n2\n0\n16\n0\n0\n526\n134656\n1\n1\n134656\n528\n532\n10\n10\n18\n8\n8\n16\n"
+    expected = b"526\n2\n526\n2\n0\n16\n0\n0\n526\n526\n1\n1\n526\n529\n526\n134656\n1\n1\n134656\n528\n532\n10\n10\n18\n8\n8\n16\n"
     for disabled in ("", "effects", "projections"):
         result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
                      WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
@@ -4031,9 +4057,9 @@ fn main(console: Console<Write>):
         def section(name):
             marker = f"; {name} after Cranelift's mid-end\n"
             return result.stderr.decode().split(marker)[1].split("}", 1)[0]
-        for name in ("repeated", "guarded", "named_pair", "twice", "pair"):
+        for name in ("repeated", "guarded", "named_pair", "twice", "pair", "combined"):
             assert section(name).count(" = call ") == (2 if disabled else 1), section(name)
-        for name in ("changed", "observed", "named_observed", "trace_rows", "update"):
+        for name in ("changed", "observed", "named_observed", "trace_rows", "update", "trace_items", "rewrite"):
             assert section(name).count(" = call ") == 2, section(name)
         assert "trap" not in section("width") and "trap" in section("word")
 

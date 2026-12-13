@@ -117,8 +117,9 @@ fn shared_slice(ty: Ty) -> bool {
 
 struct Local<'a> {
     projected: bool,
+    // Fixed local types distinguish record places from slice descriptors.
     shared_roots: u64,
-    slice_roots: u64,
+    live_borrows: u64,
     facts: Summary,
     calls: Vec<usize>,
     fuel: &'a mut usize,
@@ -136,19 +137,19 @@ impl Local<'_> {
             match statement {
                 Stmt::Set(id, e) => {
                     // The expression must validate using only earlier bindings.
-                    // Record provenance, never the actual slice value or bounds.
+                    // Keep provenance only after validating the complete initializer.
                     self.expr(e, depth + 1)?;
-                    if shared_slice(e.ty) {
-                        self.slice_roots |= 1u64.checked_shl(*id)?;
+                    if shared_slice(e.ty) || shared(e.ty) {
+                        self.live_borrows |= 1u64.checked_shl(*id)?;
                     }
                 }
                 Stmt::Eval(e) => self.expr(e, depth + 1)?,
                 Stmt::Return(e, drops, _) if drops.is_empty() => self.expr(e, depth + 1)?,
                 Stmt::Expire(ids) => {
-                    if self.slice_roots != 0 {
+                    if self.live_borrows != 0 {
                         *self.fuel = self.fuel.checked_sub(ids.len())?;
                         for id in ids {
-                            self.slice_roots &= !1u64.checked_shl(*id)?;
+                            self.live_borrows &= !1u64.checked_shl(*id)?;
                         }
                     }
                 }
@@ -163,19 +164,19 @@ impl Local<'_> {
                 }
                 Stmt::If(e, yes, no) => {
                     self.expr(e, depth + 1)?;
-                    let entry = self.slice_roots;
+                    let entry = self.live_borrows;
                     self.block(yes, depth + 1)?;
-                    let taken = self.slice_roots;
-                    self.slice_roots = entry;
+                    let taken = self.live_borrows;
+                    self.live_borrows = entry;
                     self.block(no, depth + 1)?;
-                    self.slice_roots &= taken;
+                    self.live_borrows &= taken;
                 }
                 Stmt::While(e, loop_body, _) => {
                     self.facts.may |= DIVERGE;
                     self.expr(e, depth + 1)?;
-                    let entry = self.slice_roots;
+                    let entry = self.live_borrows;
                     self.block(loop_body, depth + 1)?;
-                    self.slice_roots &= entry;
+                    self.live_borrows &= entry;
                 }
                 Stmt::Trap(_) => self.facts.may |= TRAP,
                 _ => return None,
@@ -184,19 +185,18 @@ impl Local<'_> {
         Some(())
     }
 
-    // Both descriptor lanes are operands of the physical call when
-    // demanded. A named view must derive from a shared scalar slice parameter.
-    fn known_slice(&self, e: &Expr) -> bool {
-        shared_slice(e.ty) && matches!(&e.kind, Value::ReadPlace(p)
+    // Named borrows must derive from admitted parameters on every path.
+    fn known_borrow(&self, e: &Expr) -> bool {
+        matches!(&e.kind, Value::ReadPlace(p)
             if !p.pointer && p.projections.is_empty() && p.root < 64
-                && self.slice_roots & (1u64 << p.root) != 0)
+                && self.live_borrows & (1u64 << p.root) != 0)
     }
 
     // Forming a view or reborrow evaluates each subscript even when the
     // callee never reads the payload. Only follow checked shared roots.
     fn shared_place(&mut self, p: &Place, depth: usize) -> Option<()> {
         if !p.pointer || p.mutable || p.root >= 64
-            || self.shared_roots & (1u64 << p.root) == 0 || p.projections.len() > 4
+            || self.shared_roots & self.live_borrows & (1u64 << p.root) == 0 || p.projections.len() > 4
         {
             return None;
         }
@@ -211,10 +211,16 @@ impl Local<'_> {
 
     fn expr(&mut self, e: &Expr, depth: usize) -> Option<()> {
         self.charge(depth)?;
+        if (shared_slice(e.ty) || shared(e.ty)) && self.known_borrow(e) {
+            return Some(());
+        }
+        if shared(e.ty) {
+            return match &e.kind {
+                Value::Address(p) if self.projected => self.shared_place(p, depth),
+                _ => None,
+            };
+        }
         if shared_slice(e.ty) {
-            if self.known_slice(e) {
-                return Some(());
-            }
             // A subview retains its original shared root. Validate the
             // entire chain, including computations of both endpoints.
             // Text boundary validation may itself read payload bytes.
@@ -233,12 +239,12 @@ impl Local<'_> {
                 _ => return None,
             }
         }
-        if !scalar(e.ty) && !grant(e.ty) && !shared(e.ty) {
+        if !scalar(e.ty) && !grant(e.ty) {
             return None;
         }
         match &e.kind {
             Value::Address(p) if p.projections.is_empty() && grant(e.ty) => {}
-            Value::Address(p) if self.projected && (shared(e.ty) || grant(e.ty)) => {
+            Value::Address(p) if self.projected && grant(e.ty) => {
                 self.shared_place(p, depth)?;
             }
             Value::Unit | Value::U64(_) | Value::Bool(_) => {}
@@ -336,7 +342,7 @@ impl Queries {
             let mut local = Local {
                 projected: self.projected,
                 shared_roots: 0,
-                slice_roots: 0,
+                live_borrows: 0,
                 facts: Summary::default(),
                 calls: Vec::new(),
                 fuel,
@@ -361,9 +367,17 @@ impl Queries {
                         return None;
                     }
                     if f.params.get(index) == Some(&l.ty) {
-                        local.slice_roots |= 1u64 << index;
+                        local.live_borrows |= 1u64 << index;
                     }
-                } else if shared(l.ty) && !l.mutable && f.params.get(index) == Some(&l.ty) {
+                } else if shared(l.ty) && !l.mutable {
+                    local.shared_roots |= 1u64 << index;
+                    if f.params.get(index) != Some(&l.ty) {
+                        if !self.projected {
+                            return None;
+                        }
+                        // Only validated copies and projections can bind this local.
+                        continue;
+                    }
                     let Ty::Borrow { pointee, .. } = l.ty else {
                         return None;
                     };
@@ -397,7 +411,7 @@ impl Queries {
                             return None;
                         }
                     }
-                    local.shared_roots |= 1u64 << index;
+                    local.live_borrows |= 1u64 << index;
                 } else if !scalar(l.ty) && !grant(l.ty) {
                     return None;
                 }
