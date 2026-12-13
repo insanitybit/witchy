@@ -7,7 +7,7 @@ use crate::compiler::{
     native::Function,
 };
 
-// Only total, commutative byte operations can forget argument order.
+// Track operand order through every total wrapper, including subtraction.
 // The caller still has to prove both lane accesses safe before packing.
 pub(in crate::compiler::native) fn summarize(
     plan: &Plan,
@@ -17,6 +17,7 @@ pub(in crate::compiler::native) fn summarize(
     let byte = Ty::Unsigned(Scalar::U8);
     for (i, target) in functions.iter_mut().enumerate() {
         let mut id = i;
+        let mut reversed = false;
         for _ in 0..8 {
             if fuel == 0 {
                 return;
@@ -43,15 +44,14 @@ pub(in crate::compiler::native) fn summarize(
             let Some((op, args)) = operation(expr) else {
                 break;
             };
-            if !matches!(
-                (root(&args[0]), root(&args[1])),
-                (Some(0), Some(1)) | (Some(1), Some(0))
-            ) {
-                break;
+            match (root(args[0]), root(args[1])) {
+                (Some(0), Some(1)) => (),
+                (Some(1), Some(0)) => reversed = !reversed,
+                _ => break,
             }
             match op {
                 Operation::Direct(bits) => {
-                    target.byte_op = Some(bits);
+                    target.byte_op = Some((bits, reversed));
                     break;
                 }
                 Operation::Call(callee) => id = callee,
@@ -65,17 +65,54 @@ enum Operation {
     Call(usize),
 }
 
-fn operation(e: &Expr) -> Option<(Operation, &[Expr; 2])> {
-    match &e.kind {
-        Logical::Bits(op @ (Bits::Xor | Bits::And | Bits::Or), args) => {
-            Some((Operation::Direct(*op), args.as_slice().try_into().ok()?))
-        }
-        Logical::Call(call) if call.contract_site.is_none() => Some((
-            Operation::Call(call.instance? as usize),
-            call.args.as_slice().try_into().ok()?,
-        )),
-        _ => None,
+// Truncation is represented as a conversion of a remainder. The low
+// byte of wrapping arithmetic depends only on the two byte operands.
+// Widened byte sums and products fit U64. Ordered checked subtraction
+// can underflow before truncation and must stay scalar.
+fn truncated(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
+    if e.ty != Ty::Unsigned(Scalar::U8) {
+        return None;
     }
+    let Logical::Widen(low) = &e.kind else {
+        return None;
+    };
+    let Logical::Binary(_, Binary::Rem, value, modulus) = &low.kind else {
+        return None;
+    };
+    if !matches!(modulus.kind, Logical::U64(256)) || value.ty != Ty::U64 {
+        return None;
+    }
+    let (op, a, b) = match &value.kind {
+        Logical::Bits(bits @ (Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul), args) => {
+            let [a, b] = args.as_slice() else { return None };
+            (*bits, a, b)
+        }
+        Logical::Binary(_, Binary::Add, a, b) => (Bits::WrapAdd, a.as_ref(), b.as_ref()),
+        Logical::Binary(_, Binary::Mul, a, b) => (Bits::WrapMul, a.as_ref(), b.as_ref()),
+        _ => return None,
+    };
+    fn byte(e: &Expr) -> Option<&Expr> {
+        let Logical::Widen(inner) = &e.kind else {
+            return None;
+        };
+        (inner.ty == Ty::Unsigned(Scalar::U8)).then_some(inner)
+    }
+    Some((Operation::Direct(op), [byte(a)?, byte(b)?]))
+}
+
+fn operation(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
+    let (op, args) = match &e.kind {
+        Logical::Bits(op @ (Bits::Xor | Bits::And | Bits::Or), args) => {
+            (Operation::Direct(*op), args.as_slice())
+        }
+        Logical::Call(call) if call.contract_site.is_none() => (
+            Operation::Call(call.instance? as usize),
+            call.args.as_slice(),
+        ),
+        _ => return truncated(e),
+    };
+    let [a, b] = args else { return None };
+    Some((op, [a, b]))
 }
 
 struct Kernel<'a> {
@@ -88,7 +125,7 @@ struct Kernel<'a> {
     source: Option<&'a Expr>,
     other: Option<&'a Expr>,
     key: Option<&'a Expr>,
-    op: Option<Bits>,
+    op: Option<(Bits, bool)>,
 }
 
 fn kernel<'a>(
@@ -144,15 +181,16 @@ fn kernel<'a>(
     };
     let (source, other, key, op) = match operation(expr) {
         Some((operation, [a, b])) => {
-            let op = match operation {
-                Operation::Direct(bits) => bits,
+            let (bits, reversed) = match operation {
+                Operation::Direct(bits) => (bits, false),
                 Operation::Call(id) => functions.get(id)?.byte_op?,
             };
-            let (read, key) = if matches!(a.kind, Logical::SliceIndex(..)) {
-                (a, b)
-            } else {
-                (b, a)
-            };
+            if !zip && matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul) {
+                return None;
+            }
+            let swap = !matches!(a.kind, Logical::SliceIndex(..));
+            let (read, key) = if swap { (b, a) } else { (a, b) };
+            let op = (bits, reversed ^ swap);
             let src = input(read)?;
             if zip && matches!(key.kind, Logical::SliceIndex(..)) {
                 (Some(src), Some(input(key)?), None, Some(op))
@@ -301,10 +339,14 @@ impl Body<'_, '_> {
             let addr = self.fb.ins().iadd(base, at);
             self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0)
         };
-        let result = if let Some(op) = k.op {
+        let result = if let Some((op, reversed)) = k.op {
             let bytes = load(bases[0]);
             let key = key.unwrap_or_else(|| load(bases[1]));
+            let (bytes, key) = if reversed { (key, bytes) } else { (bytes, key) };
             match op {
+                Bits::WrapAdd => self.fb.ins().iadd(bytes, key),
+                Bits::WrapSub => self.fb.ins().isub(bytes, key),
+                Bits::WrapMul => self.fb.ins().imul(bytes, key),
                 Bits::Xor => self.fb.ins().bxor(bytes, key),
                 Bits::And => self.fb.ins().band(bytes, key),
                 Bits::Or => self.fb.ins().bor(bytes, key),

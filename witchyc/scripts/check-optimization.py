@@ -491,6 +491,84 @@ fn main(console: Console<Write>):
                 if name in ("zip_bytes", "wrapped"):
                     assert ir.count("load.i8x16") == 2 and "bxor" in ir, ir
 
+    arithmetic_maps = Path(tmp) / "arithmetic-maps.wy"
+    arithmetic_maps.write_text("""import console
+
+fn subtract(a: U8, b: U8) -> U8:
+    return U8.truncate(U64.wrapping_sub(U8.to_u64(a), U8.to_u64(b)))
+
+fn reverse(a: U8, b: U8) -> U8:
+    return subtract(b, a)
+
+fn mix(dst: &mut [U8], key: U8):
+    for i in 0..dst.len():
+        let value = reverse(dst[i], key)
+        dst[i] = value
+
+fn product(dst: &mut [U8], x: &[U8], y: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = U8.truncate(U8.to_u64(x[i]) * U8.to_u64(y[i]))
+
+fn plus(dst: &mut [U8], x: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = U8.truncate(U8.to_u64(x[i]) + U8.to_u64(key))
+
+fn delta(dst: &mut [U8], x: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = U8.truncate(U64.wrapping_sub(U8.to_u64(key), U8.to_u64(x[i])))
+
+fn checked(dst: &mut [U8], x: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = U8.truncate(U8.to_u64(key) - U8.to_u64(x[i]))
+
+fn main(console: Console<Write>):
+    let mut a: [U8; 35] = [250; 35]
+    let mut b: [U8; 35] = [13; 35]
+    let mut c: [U8; 35] = [0; 35]
+    a[15] = 0
+    a[31] = 255
+    b[17] = 97
+    product(c.slice_mut(), a.slice(), b.slice())
+    for i in 0..35:
+        console.print_int(U8.to_u64(c[i]))
+    plus(c.slice_mut(), a.slice(), 63)
+    for i in 0..35:
+        console.print_int(U8.to_u64(c[i]))
+    delta(c.slice_mut(), a.slice(), 3)
+    for i in 0..35:
+        console.print_int(U8.to_u64(c[i]))
+    checked(c.slice_mut(), a.slice(), 255)
+    for i in 0..35:
+        console.print_int(U8.to_u64(c[i]))
+    mix(a.slice_mut(), 3)
+    for i in 0..35:
+        console.print_int(U8.to_u64(a[i]))
+""")
+    x, y = [250] * 35, [13] * 35
+    x[15], x[31], y[17] = 0, 255, 97
+    expected = ([a * b for a, b in zip(x, y)] + [a + 63 for a in x] +
+                [3 - a for a in x] + [255 - a for a in x] + [3 - a for a in x])
+    for disabled in ("", "mapcalls", "zipmaps", "maps"):
+        result = run(compiler, "build", arithmetic_maps, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert list(map(int, run(exe, "--output").stdout.splitlines())) == [v % 256 for v in expected]
+        for name in ("product", "plus", "delta", "mix", "checked"):
+            marker = f"; {name} after Cranelift's mid-end\n"
+            ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
+            packed = (platform.machine() in ("arm64", "aarch64") and
+                      disabled not in ("maps", "zipmaps") and name != "checked" and
+                      not (disabled == "mapcalls" and name == "mix"))
+            assert ("load.i8x16" in ir) == packed, (name, ir)
+    arithmetic_maps.write_text(arithmetic_maps.read_text().replace("a.slice(), 255)", "a.slice(), 250)"))
+    traps = []
+    for disabled in ("maps", ""):
+        run(compiler, "build", arithmetic_maps, "-o", exe, "--target=native",
+            "--profile=release", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode
+        traps.append((result.returncode, result.stdout))
+    assert traps[0] == traps[1]
+
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter
