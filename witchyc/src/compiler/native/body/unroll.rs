@@ -210,7 +210,7 @@ pub(super) struct Reuse {
 #[derive(Clone, Copy)]
 pub(in crate::compiler::native) struct Arithmetic {
     nodes: u8,
-    product: bool,
+    product: Option<[u8; 2]>,
     divisions: u8,
     paths: [u8; 4],
 }
@@ -303,24 +303,23 @@ pub(in crate::compiler::native) fn cost(
     let mut fuel = Work { left: 20, divisions: 0 };
     let paths = visit(plan, i, &mut fuel, 0)?;
     // The completed cost walk excluded contracts, effects, suspension,
-    // escaping locals and cleanup throughout this chain. Recognize exactly
-    // the product of both inputs, allowing only argument permutations.
-    fn product(plan: &Plan, i: usize, depth: usize) -> bool {
-        let f = &plan.instances[i].function;
-        let [Stmt::Return(e, _, _), ..] = f.body.as_slice() else { return false };
-        if f.params.len() != 2 {
-            return false;
-        }
-        let both = |x: &Expr, y: &Expr| matches!(
-            (variable(x), variable(y)), (Some(0), Some(1)) | (Some(1), Some(0))
-        );
+    // escaping locals and cleanup throughout this chain. Map the actual
+    // factors back to the original formals, including repeated operands.
+    // Even unused arguments must be total at every forwarding boundary.
+    fn product(plan: &Plan, i: usize, depth: usize) -> Option<[u8; 2]> {
+        let f = &plan.instances.get(i)?.function;
+        let [Stmt::Return(e, _, _), ..] = f.body.as_slice() else { return None };
+        let formal = |arg: &Expr| {
+            let id = variable(arg)?;
+            (id < f.params.len() as u32).then_some(id as u8)
+        };
         match &e.kind {
-            Logical::Binary(_, Binary::Mul, x, y) => both(x, y),
-            Logical::Call(c) if depth < 3 => {
-                matches!(c.args.as_slice(), [x, y] if both(x, y))
-                    && c.instance.is_some_and(|j| product(plan, j as usize, depth + 1))
+            Logical::Binary(_, Binary::Mul, x, y) => Some([formal(x)?, formal(y)?]),
+            Logical::Call(c) if depth < 3 && c.args.iter().all(|arg| formal(arg).is_some()) => {
+                let [x, y] = product(plan, c.instance? as usize, depth + 1)?;
+                Some([formal(c.args.get(x as usize)?)?, formal(c.args.get(y as usize)?)?])
             }
-            _ => false,
+            _ => None,
         }
     }
     Some(Arithmetic {

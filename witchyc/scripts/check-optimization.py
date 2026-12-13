@@ -3057,6 +3057,34 @@ fn nonlinear(n: U64) -> U64:
         value = (value + square(i, n)) % 97
     return value
 
+fn squared(x: U64) -> U64:
+    return x * x
+
+fn project(a: U64, b: U64, c: U64) -> U64:
+    return reversed(c, a)
+
+fn indirect(n: U64, rate: U64) -> U64:
+    let mut total: U64 = 2
+    for i in 0..n:
+        total = (total + squared(i)) % 97
+        total = (total + project(rate, 5, i)) % 97
+    return total
+
+fn evaluated(n: U64, bias: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        total = (total + square(i, bias + i)) % 97
+    return total
+
+fn checked_wrapper(x: U64, y: U64) -> U64:
+    return square(x, y + x)
+
+fn nested_check(n: U64, bias: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        total = (total + checked_wrapper(i, bias)) % 97
+    return total
+
 fn squares(lo: U64, hi: U64, seed: U64) -> U64:
     let mut i = lo
     let mut value = seed
@@ -3093,6 +3121,9 @@ fn main(console: Console<Write>):
     console.print_int(wrapped(3, 20, 19))
     console.print_int(wrapped(18446744073709551600, 18446744073709551615, 0))
     console.print_int(nonlinear(19))
+    console.print_int(evaluated(19, 11))
+    console.print_int(nested_check(19, 11))
+    console.print_int(indirect(19, 11))
     console.print_int(score(35))
     console.print_int(score(36))
     for n in 0..18:
@@ -3103,7 +3134,8 @@ fn main(console: Console<Write>):
     console.print_int(dependent(19))
 """)
     expected = [61 + sum(i * 19 for i in range(3, 20)), 61, 61, 61]
-    expected += [expected[0], 61, sum(i * i for i in range(19)) % 97]
+    expected += [expected[0], 61] + [sum(i * i for i in range(19)) % 97] * 3
+    expected += [(2 + sum(i*i + 11*i for i in range(19))) % 97]
     expected += [(9 + sum(range(n)) * 12) % 97 for n in (35, 36)]
     expected += [(29 + sum(i*i + 7*i for i in range(n))) % 100003 for n in range(18)]
     expected += [(100002 + sum(i*i for i in range(2**32 - 9, 2**32))) % 100003,
@@ -3117,8 +3149,8 @@ fn main(console: Console<Write>):
     with log.open() as stream:
         selected = {r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
                     if r["pass"] == "reductions" and r["status"] == "applied"}
-    assert {"weighted", "score", "wrapped", "squares", "mixed"} <= selected, selected
-    assert not {"dependent", "nonlinear"} & selected
+    assert {"weighted", "score", "wrapped", "squares", "mixed", "nonlinear", "indirect"} <= selected, selected
+    assert not {"dependent", "evaluated", "nested_check"} & selected
     wrapped = body(reductions, "wrapped", **isolated)
     assert any(b.count("umulhi") == 2 and "call " not in b and "trapnz" not in b
                for b in wrapped.split("\nblock")), wrapped
