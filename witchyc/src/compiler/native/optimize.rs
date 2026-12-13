@@ -141,6 +141,8 @@ pub(super) struct Pipeline {
     pub(super) conditions: bool,
     condition_budget: usize,
     late_conditions: bool,
+    revisit_conditions: bool,
+    published_condition: bool,
     order_budget: Option<usize>,
     pub(super) shifts: bool,
     pub(super) divisors: bool,
@@ -241,6 +243,7 @@ impl Pipeline {
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
         let mut late_conditions = true;
+        let mut revisit_conditions = true;
         let mut dependencies = true;
         let mut fold = scan;
         let mut widen = scan;
@@ -384,6 +387,7 @@ impl Pipeline {
                 "regions" => regions = false,
                 "conditions" => conditions = false,
                 "lateconditions" => late_conditions = false,
+                "revisitconditions" => revisit_conditions = false,
                 "dependencies" => dependencies = false,
                 "predicates" => predicates = false,
                 "dominators" => across_joins = false,
@@ -475,6 +479,8 @@ impl Pipeline {
             conditions: scan && predicates && conditions,
             condition_budget: cap(4096),
             late_conditions,
+            revisit_conditions,
+            published_condition: false,
             order_budget: (dependencies && late_conditions).then(|| cap(4096)),
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
@@ -610,24 +616,43 @@ impl Pipeline {
 
     pub(super) fn publish_condition(
         &mut self, index: usize, source: &crate::compiler::logical_body::Function,
-        function: &mut super::Function, f: &cranelift_codegen::ir::Function,
+        functions: &mut [super::Function], f: &cranelift_codegen::ir::Function,
     ) -> super::Result<()> {
-        if !self.pending_condition(source, function) {
+        if !self.pending_condition(source, &functions[index]) {
             return Ok(());
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let cost = f.dfg.num_insts();
-        let (status, visits) = if cost > 16 {
+        let (mut status, mut visits) = if cost > 16 {
             ("size", 0)
         } else if cost > self.condition_budget {
             ("budget", 0)
         } else {
             self.condition_budget -= cost;
-            function.predicate = super::body::scan::condition::lowered(f);
-            (if function.predicate.is_some() { "applied" } else { "unsupported" }, cost)
+            functions[index].predicate = super::body::scan::condition::lowered(f);
+            (if functions[index].predicate.is_some() { "applied" } else { "unsupported" }, cost)
         };
+        let mut retried = false;
+        if functions[index].predicate.is_none() && self.revisit_conditions && self.published_condition {
+            // The typed interpreter has its own depth and statement bounds.
+            // Reserve its full allowance before following short-circuit arms.
+            if self.condition_budget >= 48 {
+                retried = true;
+                let mut work = 48;
+                self.condition_budget -= work;
+                functions[index].predicate = super::body::scan::condition::revisit(source, functions, &mut work);
+                self.condition_budget += work;
+                visits += 48 - work;
+                status = if functions[index].predicate.is_some() { "applied" }
+                    else if work == 0 { "budget" }
+                    else { "unsupported" };
+            } else {
+                status = "budget";
+            }
+        }
+        self.published_condition |= functions[index].predicate.is_some();
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let detail = format!("relation={:?},remaining={}", function.predicate, self.condition_budget);
+            let detail = format!("relation={:?},typed-revisit={retried},remaining={}", functions[index].predicate, self.condition_budget);
             report.row(contracts::CONDITIONS, index, "post-inline", &detail, format_args!(
                 "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
             )).map_err(error)?;

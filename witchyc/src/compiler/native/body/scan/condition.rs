@@ -166,6 +166,34 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
         return None;
     }
     let f = &plan.instances.get(i)?.function;
+    path.push(i);
+    let result = interpret(f, &mut |id| summarize(plan, id, path, fuel), &mut 48);
+    path.pop();
+    result
+}
+
+// Once a dependency has published a relation, interpret only this
+// wrapper. Never recursively lower a callee or retain its CLIF values.
+pub(in crate::compiler::native) fn revisit(
+    source: &crate::compiler::logical_body::Function,
+    functions: &[super::super::super::Function],
+    work: &mut usize,
+) -> Option<IntCC> {
+    let mut used = false;
+    let fact = interpret(source, &mut |id| {
+        let fact = summary(functions.get(id)?)?;
+        used = true;
+        Some(fact)
+    }, work)?;
+    if !used { return None; }
+    relation(fact.test()?)
+}
+
+fn interpret(
+    f: &crate::compiler::logical_body::Function,
+    target: &mut impl FnMut(usize) -> Option<Fact>,
+    work: &mut usize,
+) -> Option<Fact> {
     let boolean = matches!(f.params.as_slice(), [Ty::Bool] | [Ty::Bool, Ty::Bool]);
     if (!boolean && f.params.as_slice() != [BYTE, BYTE])
         || (f.result != Ty::Bool && (boolean || f.result != BYTE))
@@ -178,7 +206,6 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
     {
         return None;
     }
-    path.push(i);
     let mut slots = [None; 12];
     let live = if boolean {
         // Row index = first + 2 * second. Unary functions repeat both rows.
@@ -195,9 +222,8 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
     let mut accepted = 0;
     let pending = paths(
         &f.body, &mut slots, live, &mut accepted,
-        &mut |id| summarize(plan, id, path, fuel), &mut 48, 8,
+        target, work, 8,
     );
-    path.pop();
     if pending? != 0 {
         return None;
     }

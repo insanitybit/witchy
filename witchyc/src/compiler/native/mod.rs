@@ -671,7 +671,7 @@ fn object(
         optimizer.linear(&mut context.func, i)?;
         optimizer.quotients(&mut context.func, i)?;
         let function_id = function.id;
-        optimizer.publish_condition(i, &instance.function, &mut functions[i], &context.func)?;
+        optimizer.publish_condition(i, &instance.function, &mut functions, &context.func)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {

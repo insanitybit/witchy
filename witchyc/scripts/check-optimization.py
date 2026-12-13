@@ -6712,6 +6712,25 @@ fn above(a: U8, b: U8) -> Bool:
         with limited.open() as stream:
             rows = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "dependencies"]
         assert len(rows) == 1 and rows[0]["status"] == "budget" and int(rows[0]["visits"]) == 7, rows
+        # A relation exposed by inlining can simplify another helper
+        # even when its short-circuit join survives in the lowered body.
+        compound = Path(tmp) / "compound-condition.wy"
+        joined = nested.replace("if above(", "if meets(").replace(
+            "fn first", "fn meets(a: U8, b: U8) -> Bool:\n    return above(a, b) || a == b\n\nfn first")
+        compound.write_text(joined)
+        compound.with_suffix(".expected").write_bytes(b"31\n6\n31\n68\n")
+        for name in ("first", "count"):
+            assert_scan(body(compound, name), name)
+            assert "load.i8x16" not in body(compound, name, WITCHY_NATIVE_OPT_DISABLE="revisitconditions")
+        # A partial operation remains observable on the second arm.
+        compound.write_text(joined.replace("|| a == b", "|| 10 / widen(a) == widen(b)"))
+        traps = []
+        for mode in ("off", "on"):
+            run(compiler, "build", compound, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_OPT=mode)
+            result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+            traps.append((result.returncode, result.stdout, result.stderr))
+        assert traps[0] == traps[1] and traps[0][0] < 0 and not traps[0][1], traps
         # A cycle is never itself evidence for eliminating a call.
         late.write_text(nested.replace("    return widened(x)",
             "    if x == 255:\n        return widen(x)\n    return widened(x)"))
