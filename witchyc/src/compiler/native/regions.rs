@@ -69,9 +69,25 @@ fn place(
     addr: Value,
     write: bool,
 ) -> Option<(u64, i64)> {
+    plain_place(f, Some(flow), roots, addr, write)
+}
+
+// Before inlining there need not be a flow graph yet. In that case
+// trace only direct entry arguments and their constant projections.
+pub(super) fn plain_place(
+    f: &Function,
+    flow: Option<&Flow>,
+    roots: &[(Value, Root)],
+    addr: Value,
+    write: bool,
+) -> Option<(u64, i64)> {
     let d = &f.dfg;
+    let base_of = |v| {
+        let v = d.resolve_aliases(v);
+        flow.map_or(v, |flow| flow.invariant(v))
+    };
     let mut delta = 0i64;
-    let mut base = flow.invariant(d.resolve_aliases(addr));
+    let mut base = base_of(addr);
     // Nested record projections form a chain of constant displacements.
     // Keep the same root throughout and reject dynamic or excessive offsets.
     for _ in 0..8 {
@@ -91,7 +107,7 @@ fn place(
             return None;
         };
         delta = delta.checked_add(imm.bits())?;
-        base = flow.invariant(d.resolve_aliases(ptr));
+        base = base_of(ptr);
     }
     let ValueDef::Param(block, index) = d.value_def(base) else {
         return None;

@@ -840,12 +840,13 @@ impl Pipeline {
     }
 
     pub(super) fn repeated(&mut self, plan: &crate::compiler::instances::Plan,
-        functions: &[super::Function], f: &mut cranelift_codegen::ir::Function, index: usize,
+        functions: &[super::Function], f: &mut cranelift_codegen::ir::Function,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)], index: usize,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut counts = super::effects::Counts::default();
         let status = match &mut self.effects {
-            Some(q) => q.run(plan, functions, f, &mut counts, start.is_some(), self.interleaved),
+            Some(q) => q.run(plan, functions, f, roots, &mut counts, start.is_some(), self.interleaved),
             None => "disabled",
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {

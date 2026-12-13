@@ -565,7 +565,7 @@ fn object(
         requires_aws_lc |= lowered.requires_aws_lc;
         foreign |= lowered.foreign;
         let frame = lowered.frame_bytes;
-        optimizer.repeated(&plan, &functions, &mut context.func, i)?;
+        optimizer.repeated(&plan, &functions, &mut context.func, &lowered.roots, i)?;
         let early = candidates.enabled() && i != plan.main as usize
             && optimizer.early_fields(&context.func, &lowered.roots);
         if early {

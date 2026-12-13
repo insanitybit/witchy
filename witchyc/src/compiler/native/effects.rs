@@ -2,7 +2,7 @@
 //! A completed scalar call can supply a later identical call across
 //! transparent control flow. Its first execution remains observable, including any trap.
 //! No summary here authorizes speculation, motion or arbitrary deletion.
-use super::Function;
+use super::{Function, alias::Root, demand::Input, regions::plain_place};
 use crate::compiler::{
     call_graph,
     instances::Plan,
@@ -380,12 +380,48 @@ pub(super) struct Counts {
     pub details: String,
 }
 
+// A completed call can survive a plain store if every possible
+// memory input comes from another loan. Match the actual private ABI,
+// rejecting hidden carriers, slices and any ambiguous provenance.
+// The ordinary repeatability check still applies at the second call.
+fn separate(
+    f: &ir::Function,
+    roots: &[(ir::Value, Root)],
+    written: u64,
+    call: ir::Inst,
+    params: &[Ty],
+    inputs: &[Input],
+) -> bool {
+    if params.len() != inputs.len() || params.len() > 8 {
+        return false;
+    }
+    let mut args = f.dfg.inst_args(call).iter();
+    for (&ty, &input) in params.iter().zip(inputs) {
+        match input {
+            Input::Constant(_) | Input::Omit => continue,
+            Input::Fields(_) => return false,
+            Input::All => {}
+        }
+        let Some(&arg) = args.next() else { return false };
+        if scalar(ty) && ty != Ty::Unit {
+            continue;
+        }
+        if !shared(ty) || !plain_place(f, None, roots, arg, false)
+            .is_some_and(|(read, _)| read != written)
+        {
+            return false;
+        }
+    }
+    args.next().is_none()
+}
+
 impl Queries {
     pub(super) fn run(
         &mut self,
         plan: &Plan,
         functions: &[Function],
         f: &mut ir::Function,
+        roots: &[(ir::Value, Root)],
         stats: &mut Counts,
         report: bool,
         interleaved: bool,
@@ -421,7 +457,7 @@ impl Queries {
         let mut changes = Vec::new();
         let cfg = (interleaved && f.layout.blocks().nth(1).is_some())
             .then(|| cranelift_codegen::flowgraph::ControlFlowGraph::with_function(f));
-        let mut exits = BTreeMap::new();
+        let mut exits = BTreeMap::<ir::Block, [Option<(usize, ir::Inst)>; 4]>::new();
         for block in f.layout.blocks() {
             // Keep only live calls. Check intervening effects lazily on
             // an operand match, never as a consequence of holding a grant.
@@ -437,6 +473,23 @@ impl Queries {
                 let d = &f.dfg;
                 let op = d.insts[inst].opcode();
                 let Data::Call { func_ref, args, .. } = d.insts[inst] else {
+                    if interleaved && recent[0].is_some() && roots.len() <= 32
+                        && let Data::Store { opcode: ir::Opcode::Store, args: [_, addr], .. } = d.insts[inst]
+                        && let Some((written, _)) = plain_place(f, None, roots, addr, true)
+                    {
+                        // Never leave holes. An intervening call whose
+                        // inputs are unknown must still block older calls.
+                        for pos in 0..recent.len() {
+                            let Some((id, first)) = recent[pos] else { break };
+                            if !separate(f, roots, written, first,
+                                &plan.instances[id].function.params, &functions[id].inputs)
+                            {
+                                recent[pos..].fill(None);
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                     // Unknown storage, atomics and indirect calls end the window.
                     if op.is_call()
                         || op.can_store()

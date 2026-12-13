@@ -1951,6 +1951,17 @@ fn noisy(out: &Console<Write>, row: &Row, index: U64) -> U64:
 fn read(sample: &Sample) -> U64:
     return sample.value
 
+fn separate(source: &Sample, target: &mut Sample) -> U64:
+    let a = read(source)
+    target.value += a
+    return a + read(source)
+
+fn intervening(source: &Sample, target: &mut Sample) -> U64:
+    let a = read(source)
+    let b = read(target)
+    target.value += 1
+    return a + b + read(source) + read(target)
+
 fn stable(sample: &Sample) -> U64:
     return read(sample) + read(sample)
 
@@ -1997,6 +2008,12 @@ fn main(console: Console<Write>):
     console.print_int(twice(&row, 0))
     let first = noisy(&console, &row, 1)
     console.print_int(first + noisy(&console, &row, 1))
+    let source = Sample(3)
+    let mut target = Sample(4)
+    console.print_int(separate(&source, &mut target))
+    console.print_int(target.value)
+    console.print_int(intervening(&source, &mut target))
+    console.print_int(target.value)
     let mut s = Sample(6)
     console.print_int(stable(&s))
     console.print_int(change(&mut s))
@@ -2009,7 +2026,7 @@ fn main(console: Console<Write>):
     let a = emit(&console, 4)
     console.print_int(a + emit(&console, 4))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n12\n13\n19\n16\n14\n15\n20\n40\n4\n4\n8\n")
+    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n6\n7\n21\n8\n12\n13\n19\n16\n14\n15\n20\n40\n4\n4\n8\n")
     enabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off")
     disabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="effects")
@@ -2018,6 +2035,11 @@ fn main(console: Console<Write>):
     assert enabled.count("call ") == 2 and adjacent.count("call ") == 3
     assert disabled.count("call ") == 4
 
+    assert body(repeated, "separate", **isolated).count("call ") == 1
+    for switch in ("effects", "interleaved", "compositional"):
+        assert body(repeated, "separate", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch).count("call ") == 2
+    # A potentially interfering newer call closes the window for older calls too.
+    assert body(repeated, "intervening", **isolated).count("call ") == 4
     assert body(repeated, "across", WITCHY_NATIVE_INLINING="off").count("call ") == 1
     assert body(repeated, "across", WITCHY_NATIVE_INLINING="off",
                 WITCHY_NATIVE_OPT_DISABLE="interleaved").count("call ") == 2
