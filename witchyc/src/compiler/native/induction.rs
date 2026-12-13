@@ -45,7 +45,7 @@ impl Header {
     ) -> Option<Self> {
         let d = &f.dfg;
         let width = d.block_params(block).len();
-        if !(2..=12).contains(&width) {
+        if !(1..=12).contains(&width) {
             return None;
         }
         let mut inputs = Vec::new();
@@ -103,6 +103,21 @@ impl Header {
             let v = work[pending];
             *fuel = fuel.checked_sub(1)?;
             if same(f, v, seed) || seen[..count].contains(&v) {
+                continue;
+            }
+            // A select copies one of two already evaluated inputs. Prove
+            // both with the same worklist, leaving the condition and all
+            // operand evaluations in place, even on a cyclic latch.
+            if let ValueDef::Result(i, 0) = d.value_def(v)
+                && d.insts[i].opcode() == Op::Select
+            {
+                *seen.get_mut(count)? = v;
+                count += 1;
+                let [_, yes, no] = d.inst_args(i) else { return None };
+                for arg in [yes, no] {
+                    *work.get_mut(pending)? = d.resolve_aliases(*arg);
+                    pending += 1;
+                }
                 continue;
             }
             let ValueDef::Param(block, index) = d.value_def(v) else {
@@ -397,7 +412,7 @@ pub(super) fn run(
     *remaining -= n;
     stats.visits = n;
     if !f.layout.blocks().any(|b| {
-        f.dfg.block_params(b).len() >= 2
+        f.dfg.block_params(b).len() >= if carried { 1 } else { 2 }
             && flow
                 .cfg
                 .pred_iter(b)
@@ -415,6 +430,9 @@ pub(super) fn run(
             continue;
         };
         let params = f.dfg.block_params(header.block);
+        if params.len() == 1 && !carried {
+            continue;
+        }
         let cost = params.len() * (params.len() - 1) / 2 * header.inputs.len();
         if cost > fuel {
             return "budget";
@@ -658,6 +676,40 @@ mod tests {
                     assert_eq!(status, "budget");
                 }
             }
+            cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder()))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn sole_carried_select_requires_both_alternatives() {
+        for case in ["stable", "different", "disabled", "budget"] {
+            let mut sig = Signature::new(CallConv::SystemV);
+            sig.params.push(AbiParam::new(I64));
+            let mut f = Function::with_name_signature(UserFuncName::user(0, 0), sig);
+            let [entry, header, exit] = std::array::from_fn(|_| {
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                b
+            });
+            let n = f.dfg.append_block_param(entry, I64);
+            let state = f.dfg.append_block_param(header, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let seed = pos.ins().imul(n, n);
+            pos.ins().jump(header, &[seed.into()]);
+            pos.goto_bottom(header);
+            let other = if case == "different" { n } else { seed };
+            let selected = pos.ins().select(n, state, other);
+            let next = pos.ins().select(state, selected, seed);
+            pos.ins().brif(n, header, &[next.into()], exit, &[]);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[]);
+            let flow = Flow::new(&f);
+            let mut fuel = if case == "budget" { f.dfg.num_insts() + 3 } else { 512 };
+            let mut counts = Counts::default();
+            run(false, case != "disabled", &mut f, &flow, &mut fuel, &mut counts);
+            assert_eq!(counts.forwarded, usize::from(case == "stable"), "{case}");
+            assert_eq!(f.dfg.resolve_aliases(state), if case == "stable" { seed } else { state });
             cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder()))
                 .unwrap();
         }
