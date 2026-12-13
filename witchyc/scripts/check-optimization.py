@@ -775,6 +775,52 @@ fn main(console: Console<Write>):
         slow = body(repeated, "classify", WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
         assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
 
+    # Retain the call and its possible traps. Only an independent field
+    # can survive this update through a mutable parameter.
+    ledger = Path(tmp) / "ledger.wy"
+    ledger.write_text("""import console
+
+type Account:
+    points: U64
+
+fn credit(other: &mut Account, amount: U64) -> U64:
+    let mut bonus = amount
+    for i in 0..amount:
+        if i % 2 == 1:
+            bonus += i % 5
+        else:
+            bonus += i % 7
+        if bonus > 100:
+            bonus = bonus / 3
+        if bonus % 9 == 0:
+            bonus += 1
+    other.points = other.points + bonus
+    return other.points
+
+fn audit(current: &Account, other: &mut Account, amount: U64) -> U64:
+    let before = current.points
+    let result = credit(other, amount)
+    return before + result + current.points
+
+fn update(current: &mut Account, amount: U64) -> U64:
+    let before = current.points
+    let result = credit(current, amount)
+    return before + result + current.points
+
+fn main(console: Console<Write>):
+    let a = Account(3)
+    let mut b = Account(7)
+    console.print_int(audit(&a, &mut b, 5))
+    console.print_int(update(&mut b, 2))
+""")
+    ledger.with_suffix(".expected").write_bytes(b"28\n72\n")
+    stable = body(ledger, "audit")
+    changed = body(ledger, "update")
+    baseline = body(ledger, "audit", WITCHY_NATIVE_OPT_DISABLE="regions")
+    assert "call fn" in stable and stable.count("load.i64") == 1, stable
+    assert "call fn" in changed and changed.count("load.i64") == 2, changed
+    assert baseline.count("load.i64") == 2, baseline
+
     # A join forgets the direction of the inner branch but preserves
     # the range established before the fork.
     route = Path(tmp) / "route.wy"
@@ -813,7 +859,7 @@ fn main(console: Console<Write>):
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert {row["status"] for row in rows} == {"disabled"}
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)

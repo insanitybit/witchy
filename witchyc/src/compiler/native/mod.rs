@@ -1,5 +1,6 @@
 //! Native lowering starts from selected logical instances after source admission.
 mod alias;
+mod regions;
 mod demand;
 mod ranges;
 mod optimize;
@@ -541,6 +542,7 @@ fn object(
                 eprintln!("alias regions\t{}\t{outcome:?}", instance.function.name);
             }
         }
+        optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i)?;
         optimizer.simplify(&mut context.func, flow.as_ref(), i)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.

@@ -1,11 +1,12 @@
-//! Native optimization decisions are local to one admitted instance.
-//! The only state carried between instances is the module work budget.
+//! Per-module work budgets and effects of finalized private functions.
 use super::{Diagnostic, error, inline::Candidates};
 use cranelift_codegen::Context;
 use cranelift_module::FuncId;
 use std::{fs::File, io::Write, time::Instant};
 
 pub(super) struct Pipeline {
+    regions: super::regions::Regions,
+    regions_enabled: bool,
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
@@ -69,6 +70,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut regions = literals && super::alias::enabled();
         let mut predicates = scan;
         let mut executable = literals;
         let mut across_joins = literals;
@@ -91,9 +93,11 @@ impl Pipeline {
                 "scan" => scan = false,
                 "compositional" => {
                     predicates = false;
+                    regions = false;
                     executable = false;
                     across_joins = false;
                 }
+                "regions" => regions = false,
                 "predicates" => predicates = false,
                 "dominators" => across_joins = false,
                 "executable" => executable = false,
@@ -114,6 +118,8 @@ impl Pipeline {
             writeln!(file,"pass\tinstance\tstatus\tvisits\tforwarded\tprepared\tinlined\texpansion_bound\tphase_ns\tbranches\tremoved\tfolded\tfull\tpartial\tdeclined").map_err(error)?;
         }
         Ok(Self {
+            regions: super::regions::Regions::new(regions),
+            regions_enabled: regions,
             unroll,
             expansion: 8192,
             loop_visits: 16384,
@@ -137,6 +143,28 @@ impl Pipeline {
             remaining: 1 << 20,
             report,
         })
+    }
+
+    pub(super) fn regions(
+        &mut self,
+        id: FuncId,
+        f: &mut cranelift_codegen::ir::Function,
+        flow: Option<&super::alias::Flow>,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+        index: usize,
+    ) -> super::Result<()> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut stats = super::regions::Counts::default();
+        let status = if let Some(flow) = flow.filter(|_| self.regions_enabled) {
+            self.regions.run(id, f, flow, roots, &mut stats)
+        } else {
+            "disabled"
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            writeln!(report, "regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t{}",
+                stats.visits, stats.reused, start.elapsed().as_nanos(), stats.barriers).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn demand(
