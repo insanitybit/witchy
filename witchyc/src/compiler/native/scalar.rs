@@ -10,6 +10,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Counts {
     pub visits: usize,
+    pub sites: Option<String>,
     pub reused: usize,
     pub folded: usize,
     pub dead: usize,
@@ -928,6 +929,15 @@ pub(super) fn run(
     executable: bool,
     checked: bool,
 ) -> &'static str {
+    macro_rules! record {
+        ($($args:tt)*) => {
+            if let Some(log) = &mut counts.sites {
+                use std::fmt::Write as _;
+                if !log.is_empty() { log.push(','); }
+                write!(log, $($args)*).unwrap();
+            }
+        };
+    }
     let n = f.dfg.num_insts();
     // A small checked helper can be just a mask, an arithmetic
     // operation, its trap and a return. Keep cheap rejection for leaves
@@ -1007,7 +1017,10 @@ pub(super) fn run(
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
             counts.visits += 1;
-            counts.dead += usize::from(discard_unused_flag(f, i, &uses));
+            if discard_unused_flag(f, i, &uses) {
+                record!("{i}=unused-flag");
+                counts.dead += 1;
+            }
             if executable {
                 match f.dfg.insts[i] {
                     Data::Brif { arg, blocks, .. } => {
@@ -1035,6 +1048,7 @@ pub(super) fn run(
             {
                 remove_inputs(f, i, &mut uses);
                 f.layout.remove_inst(i);
+                record!("{i}=constant-trap");
                 counts.dead += 1;
                 continue;
             }
@@ -1061,6 +1075,7 @@ pub(super) fn run(
                     if let ir::ValueDef::Result(producer, 1) = f.dfg.value_def(flag) {
                         proven_flags.push(producer);
                     }
+                    record!("{i}=proved-trap");
                     counts.proven += 1;
                     counts.dead += 1;
                     continue;
@@ -1077,6 +1092,7 @@ pub(super) fn run(
                 }) {
                     remove_inputs(f, i, &mut uses);
                     f.layout.remove_inst(i);
+                    record!("{i}=redundant-check");
                     counts.repeated_checks += 1;
                     counts.dead += 1;
                 } else {
@@ -1094,6 +1110,7 @@ pub(super) fn run(
                 let transferred = std::mem::take(&mut uses[low.as_u32() as usize]);
                 uses[source.as_u32() as usize] += transferred;
                 f.dfg.clear_results(i);
+                record!("{i}=identity({source})");
                 f.dfg.change_to_alias(low, source);
                 counts.reused += 1;
                 let Some(flag) = flag else {
@@ -1156,6 +1173,7 @@ pub(super) fn run(
                     opcode: Op::Iconst,
                     imm: n.into(),
                 };
+                record!("{i}=constant({n})");
                 counts.folded += 1;
                 k = Key::Constant(ty, n);
             }
@@ -1186,6 +1204,7 @@ pub(super) fn run(
                     f.dfg.replace_with_aliases(i, old);
                 }
                 f.layout.remove_inst(i);
+                record!("{i}=reuse({old})");
                 counts.reused += 1;
             } else {
                 // Preserve the producer until every consumer of the flag
@@ -1235,7 +1254,10 @@ pub(super) fn run(
     *left -= counts.queries;
     // Changing the producer earlier would invalidate expression keys.
     for i in proven_flags {
-        counts.dead += usize::from(discard_unused_flag(f, i, &uses));
+        if discard_unused_flag(f, i, &uses) {
+            record!("{i}=unused-flag");
+            counts.dead += 1;
+        }
     }
     // Reuse preflight's operand charge for a bounded demand walk.
     let cost = charge + uses.len();
@@ -1251,6 +1273,7 @@ pub(super) fn run(
         if f.dfg.inst_results(i).iter().all(|v| uses[v.as_u32() as usize] == 0) {
             remove_inputs(f, i, uses);
             f.layout.remove_inst(i);
+            record!("{i}=dead");
             return 1;
         }
         if counts.joined && let [low, flag] = *f.dfg.inst_results(i)
@@ -1261,6 +1284,7 @@ pub(super) fn run(
             let ty = f.dfg.value_type(low);
             f.dfg.insts[i] = Data::UnaryImm { opcode: Op::Iconst, imm: word.into() };
             f.dfg.make_inst_results_reusing(i, ty, std::iter::once(Some(low)));
+            record!("{i}=constant({word})");
             counts.folded += 1;
         }
         0
@@ -1288,6 +1312,7 @@ pub(super) fn run(
     }
     counts.branches = branches.len();
     for (i, destination) in branches {
+        record!("{i}=jump({})", destination.block(&f.dfg.value_lists));
         f.dfg.insts[i] = Data::Jump { opcode: Op::Jump, destination };
     }
     if counts.pruned + counts.dead + counts.reused + counts.folded + counts.branches > 0 {

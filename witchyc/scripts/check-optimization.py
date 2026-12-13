@@ -7638,7 +7638,21 @@ def check_literal():
     literal.with_suffix(".expected").write_bytes(b"2727\n")
     report = Path(tmp) / "literal.tsv"
     fast = body(literal, "main", WITCHY_NATIVE_OPT_REPORT=str(report))
-    assert "literals\t0\tapplied\t" in report.read_text()
+    image = exe.read_bytes()
+    with report.open() as stream:
+        active = list(csv.DictReader(stream, delimiter="\t"))
+    remap, = [r for r in active if r["instance"] == "0" and r["pass"] == "literals"]
+    assert remap["status"] == "applied", remap
+    sites = remap["decisions"]
+    prepared = re.findall(r"(fn\d+)=prepare", sites)
+    calls = re.findall(r"inst\d+/(fn\d+)=inline", sites)
+    assert len(prepared) == int(remap["prepared"]) and set(calls) <= set(prepared), remap
+    assert len(calls) == int(remap["inlined"]) > 0, remap
+    assert sites.count("=forward") == int(remap["forwarded"]), remap
+    for row in active:
+        if row["pass"] in ("scalar", "revisit"):
+            edits = sum(int(row[key]) for key in ("forwarded", "removed", "folded", "branches"))
+            assert len(re.findall(r"inst\d+=", row["decisions"])) == edits, row
     disabled = Path(tmp) / "off.tsv"
     slow = body(literal, "main", WITCHY_NATIVE_OPT="off", WITCHY_NATIVE_OPT_REPORT=str(disabled))
     with disabled.open() as stream:
@@ -7661,7 +7675,7 @@ def check_literal():
     assert slots.count("call fn") == slow.count("call fn")
     assert slow == body(literal, "main", WITCHY_NATIVE_OPT_DISABLE="literals,edges,fragments,linear",
                         WITCHY_NATIVE_PROMOTION="broad")
-    assert fast == body(literal, "main")
+    assert fast == body(literal, "main") and exe.read_bytes() == image
     for options, reason in [
         (dict(WITCHY_NATIVE_OPT="typo"), b"expected WITCHY_NATIVE_OPT"),
         (dict(WITCHY_NATIVE_OPT_DISABLE="typo"), b"unknown native optimization"),

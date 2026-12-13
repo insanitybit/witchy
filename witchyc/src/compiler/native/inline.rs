@@ -237,21 +237,33 @@ impl Inline for Caller<'_> {
         };
         // The inliner copies symbol references verbatim. Only a prepared
         // constant call may use a body remapped into the caller's namespace.
-        let remapped = self.prepared.get(&callee).filter(|_| {
+        let prepared = self.prepared.get(&callee);
+        let remapped = prepared.filter(|_| {
             arguments.len() == 1 && literals::constant(&caller.dfg, arguments[0])
         });
+        macro_rules! literal {
+            ($outcome:literal) => {
+                if prepared.is_some() && let Some(log) = &mut self.stats.literal_sites {
+                    use std::fmt::Write as _;
+                    write!(log, ",{site}/fn{}={}", callee.as_u32(), $outcome).unwrap();
+                }
+            };
+        }
         if remapped.is_none() && !literals::same_names(caller, body) {
+            literal!("argument");
             return InlineCommand::KeepCall;
         }
         let body = remapped.unwrap_or(body);
         let cost = body.dfg.num_insts();
         if cost > self.instructions || *frame > self.frame {
+            literal!("budget");
             return InlineCommand::KeepCall;
         }
         // A copied body's calls are considered in turn, and nothing here knows how deep a
         // copy is: a candidate that can reach itself through candidates would be unrolled
         // until the budget was gone. It stays a call (`registered` keeps the set).
         if self.candidates.recursive.contains(&callee) {
+            literal!("recursive");
             return InlineCommand::KeepCall;
         }
         // Admit slightly larger bodies when inlining exposes a caller stack
@@ -263,6 +275,7 @@ impl Inline for Caller<'_> {
         let exposes_stack = self.candidates.selective && (*indirect_result || stack_argument);
         let chosen = if cost > *limit && !exposes_stack {
             let Some(copy) = self.stats.special.specialize(caller, site, arguments, body, *limit) else {
+                literal!("size");
                 return InlineCommand::KeepCall;
             };
             Cow::Owned(copy)
@@ -270,6 +283,7 @@ impl Inline for Caller<'_> {
             Cow::Borrowed(body)
         };
         if remapped.is_some() {
+            literal!("inline");
             self.stats.inlined += 1;
             self.stats.expansion += cost;
             *self.exposed_stack = true;

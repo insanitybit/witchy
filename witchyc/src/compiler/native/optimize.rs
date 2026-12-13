@@ -186,6 +186,7 @@ pub(super) struct Stats {
     pub capture_candidate: bool,
     pub loads: usize,
     pub prepared: usize,
+    pub literal_sites: Option<String>,
     pub inlined: usize,
     pub expansion: usize,
 }
@@ -1085,6 +1086,7 @@ impl Pipeline {
 
     fn scalar_settings(&self) -> super::scalar::Counts {
         super::scalar::Counts {
+            sites: self.report.as_ref().map(|_| String::new()),
             sparse: self.sparse,
             joined: self.joined,
             columns: self.columns,
@@ -1137,6 +1139,10 @@ impl Pipeline {
             if values.skipped != 0 {
                 if !details.is_empty() { details.push(','); }
                 details.push_str(&format!("dead-blocks={}", values.skipped));
+            }
+            if let Some(sites) = values.sites.as_deref().filter(|s| !s.is_empty()) {
+                if !details.is_empty() { details.push(','); }
+                details.push_str(sites);
             }
             report.row(contracts::SCALAR, index, "simplify", &details, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                 values.visits,
@@ -1288,8 +1294,12 @@ impl Pipeline {
                         else if stable { "stable" }
                         else if wave == MAX_WAVES { "limit" }
                         else { "changed" };
-                    let details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={},dead-arguments={},converged-inputs={}",
+                    let mut details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={},dead-arguments={},converged-inputs={}",
                         next.comparisons, next.queries, next.proven, next.skipped, next.pruned, next.converged);
+                    if let Some(sites) = next.sites.as_deref().filter(|s| !s.is_empty()) {
+                        details.push(',');
+                        details.push_str(sites);
+                    }
                     report.row(contracts::REVISIT, index, "revisit", &details, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                         next.visits, next.reused, ns, next.branches, next.dead, next.folded))
                         .map_err(error)?;
@@ -1371,6 +1381,7 @@ impl Pipeline {
             None
         };
         let prepared = if skipped.is_none() {
+            stats.literal_sites = self.report.as_ref().map(|_| String::new());
             candidates.prepare_literals(&mut context.func, &mut stats)
         } else {
             Default::default()
@@ -1384,7 +1395,7 @@ impl Pipeline {
             } else {
                 skipped.unwrap_or("no-symbol-leaf")
             };
-            report.row(contracts::LITERALS, index, "inline", "", format_args!("{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t0",
+            report.row(contracts::LITERALS, index, "inline", stats.literal_sites.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{}\t{}\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t0",
                 stats.visits,
                 stats.loads,
                 stats.prepared,

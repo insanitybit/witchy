@@ -60,11 +60,16 @@ impl Candidates {
             return prepared;
         }
         stats.visits += f.dfg.num_insts();
-        stats.loads += promote(f);
+        stats.loads += promote(f, stats.literal_sites.as_mut());
         stats.prepared = prepared.len();
-        for body in prepared.values_mut() {
+        for (id, body) in &mut prepared {
+            if let Some(log) = &mut stats.literal_sites {
+                use std::fmt::Write as _;
+                if !log.is_empty() { log.push(','); }
+                write!(log, "fn{}=prepare", id.as_u32()).unwrap();
+            }
             stats.visits += body.dfg.num_insts();
-            stats.loads += promote(body);
+            stats.loads += promote(body, stats.literal_sites.as_mut());
             for gv in body.stencil.global_values.values_mut() {
                 let ir::GlobalValueData::Symbol {
                     name: ExternalName::User(r),
@@ -84,8 +89,8 @@ impl Candidates {
 
 // Only an ordinary, unaliased word initialized once in the entry block.
 // Reject other uses of its address including passing it as a block argument.
-fn promote(f: &mut ir::Function) -> usize {
-    promote_fields(f, 8, false, false, false, None)
+fn promote(f: &mut ir::Function, sites: Option<&mut String>) -> usize {
+    promote_fields(f, 8, false, false, false, sites)
 }
 
 // A capture record may contain several words. Each must be initialized
@@ -550,7 +555,7 @@ fn forward_only_private_initialized_words() {
         }
         let read = pos.ins().load(I64, flags, ptr, 0);
         pos.ins().return_(&[read]);
-        assert_eq!(promote(&mut f), usize::from(case == "private"), "{case}");
+        assert_eq!(promote(&mut f, None), usize::from(case == "private"), "{case}");
         assert_eq!(f.dfg.resolve_aliases(read) == value, case == "private");
     }
 }
