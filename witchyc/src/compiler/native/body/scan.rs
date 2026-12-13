@@ -3,6 +3,7 @@
 //! The ordinary scalar loop still executes the tail and all failing paths.
 pub(in crate::compiler::native) mod condition;
 mod fold;
+pub(in crate::compiler::native) mod stream;
 use super::{
     Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result, Stmt, Ty,
 };
@@ -39,8 +40,12 @@ fn body(stmts: &[Stmt]) -> &[Stmt] {
 
 struct Scan<'a> {
     index: u32,
+    copy: Option<u32>,
+    binding: Option<u32>,
+    limit: Option<&'a Expr>,
     bytes: &'a Expr,
     needle: &'a Expr,
+    field: Option<u32>,
     relation: IntCC,
     total: Option<u32>,
 }
@@ -66,37 +71,96 @@ pub(in crate::compiler::native) fn predicate(
     if f.params.as_slice() != [byte, byte] || f.result != Ty::Bool || f.contract.is_some() {
         return None;
     }
-    let [Stmt::Return(value, drops, _)] = body(&f.body) else { return None };
-    let Logical::Binary(_, op, x, y) = &value.kind else { return None };
+    let [Stmt::Return(value, drops, _)] = body(&f.body) else {
+        return None;
+    };
+    let Logical::Binary(_, op, x, y) = &value.kind else {
+        return None;
+    };
     if !drops.is_empty() || root(x)? != 0 || root(y)? != 1 {
         return None;
     }
     relation(op)
 }
 
-fn recognize<'a>(functions: &[super::super::Function], test: &'a Expr, stmts: &'a [Stmt], conditions: bool) -> Option<Scan<'a>> {
+fn recognize<'a>(
+    functions: &[super::super::Function],
+    test: &'a Expr,
+    stmts: &'a [Stmt],
+    conditions: bool,
+    extended: bool,
+) -> Option<Scan<'a>> {
     let Logical::Binary(_, Binary::Lt, i, n) = &test.kind else {
         return None;
     };
-    let Logical::SliceLen(bytes) = &n.kind else {
-        return None;
-    };
     let index = root(i)?;
-    let [Stmt::If(check, yes, no), step] = body(stmts) else {
+    let (copy, operation) = match body(stmts) {
+        [rest @ .., step] if increment(step) == Some(index) => (None, rest),
+        [Stmt::Set(id, source), step, rest @ ..]
+            if extended
+                && root(source) == Some(index)
+                && *id != index
+                && increment(step) == Some(index) =>
+        {
+            (Some(*id), rest)
+        }
+        _ => return None,
+    };
+    let visible = copy.unwrap_or(index);
+    let (binding, bound, operation) = match operation {
+        [Stmt::Set(id, e), rest @ ..] if extended && conditions => {
+            let Logical::SliceIndex(slice, at, _) = &e.kind else {
+                return None;
+            };
+            if e.ty != Ty::Unsigned(Scalar::U8) || root(at)? != visible {
+                return None;
+            }
+            (Some(*id), Some(slice.as_ref()), rest)
+        }
+        _ => (None, None, operation),
+    };
+    let [Stmt::If(check, yes, no)] = operation else {
         return None;
     };
-    if increment(step)? != index || !no.is_empty() {
+    if !no.is_empty() {
         return None;
     }
-    // Both forms pass through the same operand checks below. In particular,
-    // neither argument can contain a call, mutation or an extra checked operation.
-    let (relation, y) = if conditions {
-        condition::direct(functions, check, root(bytes)?, index)?
+    let mut field = None;
+    let (relation, y, bytes) = if extended
+        && let Logical::Call(call) = &check.kind
+        && call.contract_site.is_none()
+        && let [receiver, arg] = call.args.as_slice()
+        && let Logical::Address(place) = &receiver.kind
+        && !place.pointer
+        && place.projections.is_empty()
+        && let Some((cc, ordinal)) = functions.get(call.instance? as usize)?.captured_predicate
+    {
+        let bytes = if let Some(bytes) = bound {
+            if root(arg) != binding {
+                return None;
+            }
+            bytes
+        } else {
+            let Logical::SliceIndex(slice, at, _) = &arg.kind else {
+                return None;
+            };
+            if root(at)? != visible {
+                return None;
+            }
+            slice.as_ref()
+        };
+        field = Some(ordinal);
+        (cc, receiver, bytes)
+    } else if conditions {
+        let (cc, y, source) = condition::direct(functions, check, binding, visible)?;
+        (cc, y, bound.or(source)?)
     } else {
         let (relation, x, y) = match &check.kind {
             Logical::Binary(_, op, x, y) => (relation(op)?, x.as_ref(), y.as_ref()),
             Logical::Call(call) => {
-                let [x, y] = call.args.as_slice() else { return None };
+                let [x, y] = call.args.as_slice() else {
+                    return None;
+                };
                 (functions.get(call.instance? as usize)?.predicate?, x, y)
             }
             _ => return None,
@@ -104,33 +168,54 @@ fn recognize<'a>(functions: &[super::super::Function], test: &'a Expr, stmts: &'
         let Logical::SliceIndex(data, at, _) = &x.kind else {
             return None;
         };
-        if root(data)? != root(bytes)?
-            || root(at)? != index
-            || x.ty != Ty::Unsigned(Scalar::U8)
-            || y.ty != x.ty
-        {
+        if root(at)? != visible || x.ty != Ty::Unsigned(Scalar::U8) || y.ty != x.ty {
             return None;
         }
-        (relation, y)
+        (relation, y, data.as_ref())
+    };
+    let data = root(bytes)?;
+    let limit = match &n.kind {
+        Logical::SliceLen(slice) if root(slice)? == data => None,
+        Logical::U64(16..) if extended => Some(n.as_ref()),
+        _ if extended && root(n)? != index && root(n)? != visible => Some(n.as_ref()),
+        _ => return None,
     };
     let total = match body(yes) {
-        [Stmt::Return(val, _, _)] if root(val)? == index => None,
+        [Stmt::Return(val, _, _)] if root(val)? == visible => None,
         [s] => Some(increment(s)?),
         _ => return None,
     };
-    if total == Some(index) {
+    if total == Some(index)
+        || total == Some(visible)
+        || (total.is_some() && total == limit.and_then(root))
+    {
         return None;
     }
     Some(Scan {
         index,
+        copy,
+        binding,
+        limit,
         bytes,
         needle: y,
+        field,
         relation,
         total,
     })
 }
 
 impl Body<'_, '_> {
+    fn byte_mask(
+        &mut self,
+        bytes: cranelift_codegen::ir::Value,
+        relation: IntCC,
+        target: cranelift_codegen::ir::Value,
+    ) -> cranelift_codegen::ir::Value {
+        let flags = self.fb.ins().icmp(relation, bytes, target);
+        let bits = self.fb.ins().vhigh_bits(I16, flags);
+        self.fb.ins().uextend(I64, bits)
+    }
+
     pub(super) fn scan_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
         if !self.loops.scan
             || self.loops.growth + 40 > self.loops.available
@@ -148,7 +233,16 @@ impl Body<'_, '_> {
         result
     }
     fn emit_scan(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
-        let Some(s) = recognize(self.functions, test, stmts, self.loops.conditions) else {
+        let Some(s) = recognize(
+            self.functions,
+            test,
+            stmts,
+            self.loops.conditions,
+            self.loops.rangescan,
+        ) else {
+            if self.loops.stream && self.stream_prefix(test, stmts)? {
+                return Ok(());
+            }
             if !self.loops.fold {
                 return Ok(());
             }
@@ -174,7 +268,25 @@ impl Body<'_, '_> {
             },
             None => None,
         };
-        if !matches!(s.needle.kind, Logical::U64(_)) && root(s.needle).and_then(scalar).is_none() {
+        let capture = if let Some(ordinal) = s.field {
+            let Logical::Address(place) = &s.needle.kind else {
+                return Ok(());
+            };
+            if !matches!(self.locals[place.root as usize], Local::Stack(..)) {
+                return Ok(());
+            }
+            let field = self.layout.field(place.root_ty, ordinal)?;
+            if field.ty != Ty::Unsigned(Scalar::U8) {
+                return Ok(());
+            }
+            Some((place, field.byte_offset))
+        } else {
+            None
+        };
+        if capture.is_none()
+            && !matches!(s.needle.kind, Logical::U64(_))
+            && root(s.needle).and_then(scalar).is_none()
+        {
             return Ok(());
         }
         let Some(data) = root(s.bytes) else {
@@ -185,16 +297,53 @@ impl Body<'_, '_> {
         {
             return Ok(());
         }
+        if [s.copy, s.binding, s.limit.and_then(root)]
+            .into_iter()
+            .flatten()
+            .any(|id| scalar(id).is_none())
+        {
+            return Ok(());
+        }
+        let copy = s.copy.and_then(scalar);
+        let binding = s.binding.and_then(scalar);
+        let expanded =
+            copy.is_some() || binding.is_some() || s.limit.is_some() || capture.is_some();
+        if expanded {
+            if (data < 64 && self.loops.short_slices & (1 << data) != 0)
+                || self.loops.growth + 56 > self.loops.available
+            {
+                return Ok(());
+            }
+            self.loops.ranged += 1;
+            self.loops.growth += 16;
+        }
         self.loops.growth += 40;
         self.loops.scans += 1;
-        let (base, len) = self.slice(s.bytes)?;
-        let needle = self.one(s.needle)?;
-        let byte = self.fb.ins().ireduce(I8, needle);
-        let broadcast = self.fb.ins().splat(I8X16, byte);
+        let (base, extent) = self.slice(s.bytes)?;
+        let len = if let Some(limit) = s.limit {
+            self.one(limit)?
+        } else {
+            extent
+        };
+        let invariant = if capture.is_none() {
+            let needle = self.one(s.needle)?;
+            let byte = self.fb.ins().ireduce(I8, needle);
+            Some(self.fb.ins().splat(I8X16, byte))
+        } else {
+            None
+        };
         let head = self.fb.create_block();
         let run = self.fb.create_block();
         let tail = self.fb.create_block();
-        self.fb.ins().jump(head, &[]);
+        if s.limit.is_some() {
+            let fits = self
+                .fb
+                .ins()
+                .icmp(IntCC::UnsignedLessThanOrEqual, len, extent);
+            self.fb.ins().brif(fits, head, &[], tail, &[]);
+        } else {
+            self.fb.ins().jump(head, &[]);
+        }
         self.switch_to(head);
         let i = self.fb.use_var(index);
         let in_range = self.fb.ins().icmp(IntCC::UnsignedLessThan, i, len);
@@ -219,10 +368,29 @@ impl Body<'_, '_> {
         self.switch_to(run);
         let addr = self.fb.ins().iadd(base, i);
         let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
-        let flags = self.fb.ins().icmp(s.relation, bytes, broadcast);
-        let bits = self.fb.ins().vhigh_bits(I16, flags);
-        let mask = self.fb.ins().uextend(I64, bits);
+        let broadcast = if let Some((place, offset)) = capture {
+            // Read only after the vector guard. The body cannot mutate
+            // the receiver or call any code outside the summary.
+            let base = self.place(place)?;
+            let addr = self.fb.ins().iadd_imm_s(base, i64::from(offset));
+            let byte = self.fb.ins().load(I8, MemFlagsData::new(), addr, 0);
+            self.fb.ins().splat(I8X16, byte)
+        } else {
+            invariant.unwrap()
+        };
+        let mask = self.byte_mask(bytes, s.relation, broadcast);
         let next = self.fb.ins().iadd_imm_s(i, 16);
+        // A hit resumes in the original body, which defines both
+        // locals again before using them. Otherwise retain lane 15.
+        if let Some(copy) = copy {
+            let last = self.fb.ins().iadd_imm_s(i, 15);
+            self.fb.def_var(copy, last);
+        }
+        if let Some(binding) = binding {
+            let byte = self.fb.ins().extractlane(bytes, 15);
+            let last = self.fb.ins().uextend(I64, byte);
+            self.fb.def_var(binding, last);
+        }
         if let Some(v) = total {
             let n = self.fb.ins().popcnt(mask);
             let old = self.fb.use_var(v);
@@ -244,4 +412,49 @@ impl Body<'_, '_> {
         self.switch_to(tail);
         Ok(())
     }
+}
+
+// A shared record receiver with a single byte-field read and a total
+// comparison. No captured pointer is followed. Keep the field ordinal
+// until lowering can consult the specialized record layout.
+pub(in crate::compiler::native) fn captured(
+    f: &crate::compiler::logical_body::Function,
+) -> Option<(IntCC, u32)> {
+    use crate::compiler::{logical_body::Pointee, logical_place::Projection};
+    use cranelift_codegen::ir::condcodes::CondCode;
+    let byte = Ty::Unsigned(Scalar::U8);
+    let [
+        Ty::Borrow {
+            mutable: false,
+            pointee: Pointee::Aggregate(_),
+        },
+        arg,
+    ] = f.params.as_slice()
+    else {
+        return None;
+    };
+    if *arg != byte || f.result != Ty::Bool || f.contract.is_some() {
+        return None;
+    }
+    let [Stmt::Set(id, read), Stmt::Return(value, drops, _)] = body(&f.body) else {
+        return None;
+    };
+    let Logical::ReadPlace(p) = &read.kind else {
+        return None;
+    };
+    let [Projection::Field { ordinal }] = p.projections.as_slice() else {
+        return None;
+    };
+    if *id < 2 || p.root != 0 || !p.pointer || read.ty != byte || !drops.is_empty() {
+        return None;
+    }
+    let Logical::Binary(_, op, x, y) = &value.kind else {
+        return None;
+    };
+    let cc = match (root(x)?, root(y)?) {
+        (1, field) if field == *id => relation(op)?,
+        (field, 1) if field == *id => relation(op)?.swap_args(),
+        _ => return None,
+    };
+    Some((cc, *ordinal))
 }

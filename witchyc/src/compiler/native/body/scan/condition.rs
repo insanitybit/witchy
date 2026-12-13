@@ -183,15 +183,24 @@ pub(in crate::compiler::native) fn extend(
 pub(super) fn direct<'a>(
     functions: &[super::super::super::Function],
     check: &'a Expr,
-    data: u32,
+    binding: Option<u32>,
     index: u32,
-) -> Option<(IntCC, &'a Expr)> {
+) -> Option<(IntCC, &'a Expr, Option<&'a Expr>)> {
+    let mut source: Option<&Expr> = None;
     let mut needle: Option<&Expr> = None;
     let mut read = |e: &'a Expr| {
+        if binding.is_some() && root(e) == binding {
+            return Some(Fact::Byte(0));
+        }
         if let Logical::SliceIndex(slice, at, _) = &e.kind {
-            if root(slice)? != data || root(at)? != index {
+            let data = root(slice)?;
+            if binding.is_some()
+                || root(at)? != index
+                || source.is_some_and(|s| root(s) != Some(data))
+            {
                 return None;
             }
+            source = Some(slice);
             return Some(Fact::Byte(0));
         }
         if !matches!(e.kind, Logical::U64(_)) && root(e).is_none() {
@@ -214,5 +223,5 @@ pub(super) fn direct<'a>(
         &mut 32,
         10,
     )?;
-    Some((relation(bits)?, needle?))
+    Some((relation(bits)?, needle?, source))
 }

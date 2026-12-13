@@ -34,6 +34,71 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    streams = Path(tmp) / "streams.wy"
+    streams.write_text("""import console
+import iter
+
+fn find(bytes: &[U8], needle: U8, stop: U64) -> U64:
+    for i in 0..stop:
+        let item = bytes[i]
+        if item == needle:
+            return i
+    return stop
+
+fn captured(bytes: &[U8], needle: U8) -> U64:
+    let accepts = fn(item: U8) -> Bool: needle < item
+    let mut count: U64 = 0
+    for i in 0..bytes.len():
+        if accepts(bytes[i]):
+            count += 1
+    return count
+
+fn mapped(bytes: &[U8], needle: U8) -> U64:
+    let mut count: U64 = 0
+    for byte in map(0..bytes.len(), fn(i: U64) -> U8: bytes[i]):
+        if byte == needle:
+            count += 1
+    return count
+
+fn filtered(bytes: &[U8], needle: U8, stop: U64) -> U64:
+    let mut count: U64 = 0
+    for i in filter(0..stop, fn(at: U64) -> Bool: bytes[at] == needle):
+        count += 1
+    return count
+
+fn changing(bytes: &[U8], needle: U8, limit: U64) -> U64:
+    let mut count = limit
+    let mut i: U64 = 0
+    while i < count:
+        if bytes[i] == needle:
+            count += 1
+        i += 1
+    return count
+
+fn main(console: Console<Write>):
+    let mut data: [U8; 35] = [3; 35]
+    data[18] = 5
+    console.print_int(find(data.slice(), 5, 36))
+    console.print_int(find(data.slice(), 4, 35))
+    console.print_int(captured(data.slice(), 3))
+    console.print_int(mapped(data.slice(), 3))
+    console.print_int(filtered(data.slice(), 3, 33))
+    console.print_int(changing(data.slice(), 5, 23))
+""")
+    streams.with_suffix(".expected").write_bytes(b"18\n35\n1\n34\n32\n24\n")
+    report = Path(tmp) / "streams.tsv"
+    scan = body(streams, "mapped", WITCHY_NATIVE_OPT_REPORT=str(report))
+    assert "load.i8x16" in scan and "popcnt" in scan
+    with report.open() as stream:
+        selected = {r["instance_key"].split("@")[0]: r["decisions"]
+                    for r in csv.DictReader(stream, delimiter="\t")
+                    if r["pass"] == "scan" and r["status"] == "applied"}
+    assert selected["mapped"] == selected["filtered"] == "range=0,stream=1"
+    assert selected["find"] == selected["captured"] == "range=1,stream=0"
+    assert "changing" not in selected
+    assert "load.i8x16" not in body(streams, "mapped", WITCHY_NATIVE_OPT_DISABLE="stream")
+    assert "load.i8x16" not in body(streams, "captured", WITCHY_NATIVE_OPT_DISABLE="rangescan")
+
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console
 
