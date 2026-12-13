@@ -11,36 +11,72 @@ use crate::compiler::logical_body::Bits;
 struct Census<'a> {
     functions: &'a [Function],
     parameters: Option<usize>,
+    unresolved: bool,
     exits: bool,
     inputs: [u32; 32],
     count: usize,
     work: usize,
 }
 
-// A complete scalar leaf with no contracts, cleanup or nested calls.
-// Reuse exactly the same total-expression rules as the caller. Empty
-// function metadata prevents recursive summary lookup.
-pub(in crate::compiler::native) fn guard_cost(f: &super::LogicalFunction) -> Option<u8> {
-    if f.result != Ty::Bool || f.contract.is_some() || !(1..=4).contains(&f.params.len())
-        || !f.params.iter().all(|ty| matches!(ty, Ty::Bool | Ty::Unsigned(_)))
-    {
-        return None;
-    }
-    let [Stmt::Return(value, drops, _)] = super::scan::body(&f.body) else {
-        return None;
+// Publish only complete, total scalar summaries. A caller may use a
+// published result but never an assumption about a pending callee.
+// Consequently recursive components cannot bootstrap their own facts.
+pub(in crate::compiler::native) fn summarize(
+    plan: &crate::compiler::instances::Plan,
+    functions: &mut [Function],
+    mut remaining: usize,
+) {
+    let mut pending = Vec::new();
+    let mut visit = |i: usize, functions: &mut [Function]| {
+        let f = &plan.instances[i].function;
+        if !matches!(f.result, Ty::Bool | Ty::Unsigned(_))
+            || f.contract.is_some()
+            || !(1..=4).contains(&f.params.len())
+            || !f.params.iter().all(|ty| matches!(ty, Ty::Bool | Ty::Unsigned(_)))
+        {
+            return false;
+        }
+        let [Stmt::Return(value, drops, _)] = super::scan::body(&f.body) else {
+            return false;
+        };
+        if !drops.is_empty() || remaining < 12 {
+            return false;
+        }
+        let mut census = Census {
+            functions,
+            parameters: Some(f.params.len()),
+            ..Default::default()
+        };
+        let proved = census.expr(&[], value, true).is_some();
+        remaining -= census.work.min(12);
+        if proved {
+            functions[i].guard_cost = Some(census.work as u8);
+            false
+        } else {
+            census.unresolved
+        }
     };
-    if !drops.is_empty() {
-        return None;
+    // Reverse discovery usually sees callees first. Retry only blocked
+    // summaries, including calls to shared earlier specializations.
+    for i in (0..functions.len()).rev() {
+        if visit(i, functions) {
+            pending.push(i);
+        }
     }
-    let mut census = Census { parameters: Some(f.params.len()), ..Default::default() };
-    census.expr(&[], value, true)?;
-    (census.work <= 12).then_some(census.work as u8)
+    for _ in 0..5 {
+        let before = pending.len();
+        pending.retain(|&i| visit(i, functions));
+        if pending.len() == before {
+            break;
+        }
+    }
 }
 
 impl Census<'_> {
     fn charge(&mut self, amount: usize) -> Option<()> {
         self.work += amount;
-        (self.work <= 64).then_some(())
+        let limit = if self.parameters.is_some() { 12 } else { 64 };
+        (self.work <= limit).then_some(())
     }
 
     fn guard_or_write(&mut self, locals: &[Local], id: u32, guard: bool) -> Option<()> {
@@ -78,7 +114,10 @@ impl Census<'_> {
                 }
             }
             Logical::Call(call) if guard && call.contract_site.is_none() => {
-                let cost = self.functions.get(call.instance? as usize)?.guard_cost?;
+                let Some(cost) = self.functions.get(call.instance? as usize)?.guard_cost else {
+                    self.unresolved = true;
+                    return None;
+                };
                 self.charge(usize::from(cost))?;
                 // Even unused inputs are evaluated. Reject changing or
                 // potentially failing arguments before moving the call.

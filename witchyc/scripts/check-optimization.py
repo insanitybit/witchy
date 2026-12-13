@@ -1469,6 +1469,44 @@ fn wrapped(n: U64, flags: U64) -> U64:
             total += 3
     return total
 
+fn select_bits(mode: U64) -> U64:
+    return mode & 5
+
+fn matches_mode(mode: U64) -> Bool:
+    return select_bits(mode) == 1
+
+fn relay_mode(mode: U64) -> Bool:
+    return matches_mode(mode)
+
+fn chained(n: U64, flags: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if relay_mode(flags):
+            total += i
+        else:
+            total += 3
+    return total
+
+fn oversized(flags: U64) -> Bool:
+    return relay_mode(flags) && enabled(flags)
+
+fn expensive(n: U64, flags: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if oversized(flags):
+            total += i
+    return total
+
+fn again(stop: Bool) -> Bool:
+    return stop || again(stop)
+
+fn recursive_guard(n: U64, stop: Bool) -> U64:
+    let mut result: U64 = 0
+    for i in 0..n:
+        if again(stop):
+            result += i
+    return result
+
 fn risky(amount: U64) -> Bool:
     return (4 >> amount) == 1
 
@@ -1541,8 +1579,13 @@ fn main(console: Console<Write>):
     console.print_int(guarded(3, 2))
     console.print_int(argument(0, 0))
     console.print_int(argument(3, 2))
+    console.print_int(chained(6, 1))
+    console.print_int(chained(6, 5))
+    console.print_int(expensive(6, 1))
+    console.print_int(recursive_guard(0, false))
+    console.print_int(recursive_guard(5, true))
 """.replace("__LOCALS__", "\n".join(f"    let pad{i} = flags" for i in range(65))))
-    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n15\n18\n4\n0\n4\n15\n18\n0\n3\n0\n3\n")
+    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n15\n18\n4\n0\n4\n15\n18\n0\n3\n0\n3\n15\n18\n15\n0\n10\n")
     report = Path(tmp) / "versions.tsv"
     opts = dict(WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
     split = body(versions, "checksum", **opts)
@@ -1551,7 +1594,8 @@ fn main(console: Console<Write>):
                      for r in csv.DictReader(stream, delimiter="\t")}
     assert decisions["masked", "unswitch"]["branches"] == "1"
     assert decisions["wrapped", "unswitch"]["branches"] == "1"
-    for name in ("moving", "shifting", "guarded", "argument"):
+    assert decisions["chained", "unswitch"]["branches"] == "1"
+    for name in ("moving", "shifting", "guarded", "argument", "expensive", "recursive_guard"):
         assert decisions[name, "unswitch"]["status"] == "variant-or-effectful"
     assert decisions["lines", "unswitch"]["removed"] == "1"
     assert decisions["checksum", "unswitch"]["branches"] == "1"
@@ -2708,11 +2752,16 @@ fn main(console: Console<Write>):
     slow = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="captures")
     assert "load.i64" in slow and "store " in slow, slow
     assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
-    assert fast.count("load.i8") == 1, fast
-    dispatch = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="edges")
-    assert dispatch.count("brif ") >= fast.count("brif ") + 2, dispatch
-    assert "trap user1" in dispatch and "trap user1" not in fast, fast
-    assert "trapnz" in fast, fast
+    assert fast.count("load.i8 ") == 1 and fast.count("load.i8x16 ") == 1, fast
+    assert "iadd_pairwise" in fast and "trapnz" in fast, fast
+    # Isolate dispatch cleanup from the additional vector prefix.
+    scalar = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="stream")
+    assert scalar.count("load.i8 ") == 1 and "load.i8x16" not in scalar, scalar
+    assert all(op not in scalar for op in ("load.i64", "store ", "call ")), scalar
+    dispatch = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="edges,stream")
+    assert dispatch.count("brif ") >= scalar.count("brif ") + 2, dispatch
+    assert "trap user1" in dispatch and "trap user1" not in fast and "trap user1" not in scalar
+    assert "trapnz" in scalar, scalar
 
 
 def check_fold():

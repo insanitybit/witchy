@@ -489,7 +489,7 @@ fn object(
                 },
                 stream: if optimizer.stream { body::scan::stream::summary(function, &plan) } else { None },
                 byte_op: None,
-                guard_cost: if optimizer.unswitch { body::unswitch::guard_cost(function) } else { None },
+                guard_cost: None,
                 captured_predicate: if optimizer.rangescan && optimizer.predicates { body::scan::captured(function) } else { None },
                 predicate: if optimizer.predicates { body::scan::predicate(function) } else { None },
                 allocator_marker,
@@ -511,6 +511,9 @@ fn object(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    if optimizer.guard_budget_calls != 0 {
+        body::unswitch::summarize(&plan, &mut functions, optimizer.guard_budget_calls);
+    }
     if optimizer.mapcall_budget != 0 {
         body::scan::maps::summarize(&plan, &mut functions, optimizer.mapcall_budget);
     }
