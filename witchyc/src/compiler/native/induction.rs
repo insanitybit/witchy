@@ -16,6 +16,7 @@ pub(super) struct Counts {
     pub headers: usize,
     pub merged: usize,
     pub forwarded: usize,
+    pub joins: usize,
     pub declined: usize,
 }
 
@@ -175,7 +176,7 @@ impl Header {
             {
                 return true;
             }
-            congruent(ctx, [params[a], params[b]], x, y, 5, fuel)
+            congruent(ctx, Some([params[a], params[b]]), x, y, 5, fuel)
         })
     }
 
@@ -469,7 +470,7 @@ fn choice(ctx: &Updates<'_>, value: Value) -> Option<(Value, [Value; 2])> {
 // Match comparisons under the header equality hypothesis. A complement
 // exchanges the arms. The underlying comparisons and traps stay in place.
 fn reversed(
-    ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel: &mut usize,
+    ctx: &Updates<'_>, pair: Option<[Value; 2]>, x: Value, y: Value, depth: u8, fuel: &mut usize,
 ) -> Option<bool> {
     let d = &ctx.f.dfg;
     let strip = |v| {
@@ -503,7 +504,7 @@ fn reversed(
     None
 }
 
-fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel: &mut usize) -> bool {
+fn congruent(ctx: &Updates<'_>, pair: Option<[Value; 2]>, x: Value, y: Value, depth: u8, fuel: &mut usize) -> bool {
     if *fuel == 0 {
         return false;
     }
@@ -514,7 +515,7 @@ fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8,
     if d.value_type(x) != I64 || d.value_type(y) != I64 {
         return false;
     }
-    if same(f, x, y) || (pair.contains(&x) && pair.contains(&y)) {
+    if same(f, x, y) || pair.is_some_and(|p| p.contains(&x) && p.contains(&y)) {
         return true;
     }
     if depth == 0 {
@@ -599,6 +600,35 @@ fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8,
     }
     let mut equal = |u, v| congruent(ctx, pair, u, v, depth - 1, fuel);
     (equal(a, c) && equal(b, e)) || (op != Op::Isub && equal(a, e) && equal(b, c))
+}
+
+// A merged recurrence suggests reuse inside the loop. After committing
+// header aliases, prove equality again without an induction hypothesis.
+// A latch alone cannot justify replacing uses on earlier exit paths.
+fn forward_join(
+    ctx: &Updates<'_>, x: Value, y: Value, fuel: &mut usize,
+) -> Option<(Header, usize, Value)> {
+    let d = &ctx.f.dfg;
+    let [x, y] = [x, y].map(|v| d.resolve_aliases(v));
+    let (ValueDef::Param(a, i), ValueDef::Param(b, j)) = (d.value_def(x), d.value_def(y))
+        else { return None };
+    if a == b {
+        return None;
+    }
+    let (join, slot, keep) = if ctx.flow.domtree.block_dominates(a, b) {
+        (b, j, x)
+    } else if ctx.flow.domtree.block_dominates(b, a) {
+        (a, i, y)
+    } else {
+        return None;
+    };
+    choice(ctx, x)?;
+    choice(ctx, y)?;
+    if !congruent(ctx, None, x, y, 5, fuel) {
+        return None;
+    }
+    let incoming = Header::incoming(ctx.f, ctx.flow, join, |_| false)?;
+    Some((incoming, slot as usize, keep))
 }
 
 // Estimate placement value on a shallow arithmetic tree only. This
@@ -741,6 +771,7 @@ pub(super) fn run(
         let allowance = if carried { fuel.min(256) } else { 0 };
         let mut tree_fuel = allowance;
         let ctx = Updates { f, flow, loops: &loops, lp };
+        let mut pairs = Vec::new();
         let mut edits = Vec::new();
         for b in 1..params.len() {
             if f.dfg.value_type(params[b]) != I64 {
@@ -749,6 +780,9 @@ pub(super) fn run(
             for a in 0..b {
                 if f.dfg.value_type(params[a]) == I64 && header.equivalent(&ctx, a, b, &mut tree_fuel) {
                     edits.push((b, params[a]));
+                    if carried {
+                        pairs.push((a, b));
+                    }
                     break;
                 }
             }
@@ -786,6 +820,30 @@ pub(super) fn run(
         }
         stats.merged += edits.len();
         header.apply(f, &edits);
+        // Only argument lists changed. Read current parameter indices on
+        // every attempt and share the remaining comparison allowance.
+        let start = fuel.min(tree_fuel);
+        let mut available = start;
+        for (a, b) in pairs {
+            for edge in header.inputs.iter().filter(|e| e.latch) {
+                if available == 0 {
+                    break;
+                }
+                available -= 1;
+                let ctx = Updates { f, flow, loops: &loops, lp };
+                if let Some((join, slot, keep)) =
+                    forward_join(&ctx, edge.values[a], edge.values[b], &mut available)
+                {
+                    join.apply(f, &[(slot, keep)]);
+                    stats.joins += 1;
+                    stats.merged += 1;
+                }
+            }
+        }
+        let spent = start - available;
+        fuel -= spent;
+        *remaining -= spent;
+        stats.visits += spent;
     }
     if stats.merged > 0 {
         "applied"

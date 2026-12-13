@@ -3462,6 +3462,31 @@ fn main(console: Console<Write>):
         if not any(answers):
             assert "bxor" in body(loops, "channels", WITCHY_NATIVE_OPT_DISABLE="carried", **isolated)
 
+        # Observe the joined values before the latch, including an early exit.
+        after = loops.read_text().replace("        sum += left ^ right\n", "").replace(
+            "    return sum", """        sum += left ^ right
+        if i == 23:
+            return sum
+    return sum""")
+        loops.write_text(after)
+        answers = []
+        for end, seed in [(32, 1), (19, 7)]:
+            left = right = seed
+            total = 0
+            for _ in range(min(end, 24)):
+                left += 1 if left < 17 else 3
+                right += step if right >= threshold else 1
+                total += left ^ right
+            answers.append(total)
+        loops.with_suffix(".expected").write_text("".join(f"{value}\n" for value in answers))
+        report = Path(tmp) / f"joins-{threshold}-{step}.tsv"
+        ir = body(loops, "channels", WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
+        with report.open() as stream:
+            decision = next(r["decisions"] for r in csv.DictReader(stream, delimiter="\t")
+                            if r["pass"] == "induction" and r["instance_key"].startswith("channels@"))
+        assert ("joins=1" in decision) == (not any(answers)), decision
+        assert ("bxor" in ir) == any(answers), ir
+
 
 
 def check_record_flow():

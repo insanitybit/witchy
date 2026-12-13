@@ -447,6 +447,10 @@ impl Pipeline {
                 if !decisions.is_empty() { decisions.push(','); }
                 decisions.push_str(&format!("invariants={}", stats.forwarded));
             }
+            if stats.joins != 0 {
+                if !decisions.is_empty() { decisions.push(','); }
+                decisions.push_str(&format!("joins={}", stats.joins));
+            }
             report.row(index, "post-inline", &decisions, format_args!("induction\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
         }
