@@ -2912,16 +2912,40 @@ fn main(console: Console<Write>):
     assert "explicit_slot" not in code and code.count("call fn") == 2, code
     assert "store" in body(source, "measure", WITCHY_NATIVE_OPT_DISABLE="results", **isolated)
 
+    # Empty demand crosses recursive result forwarding and explicit discards.
+    wrapped = source.read_text().replace("fn arrange(", """fn wrap(x: U64, n: U64) -> Stats:
+    if n > 100:
+        return wrap(x, n - 1)
+    return measure(x, n)
+
+fn arrange(""").replace("forward(measure(", "forward(wrap(").replace("21, 90", "21, 103")
+    source.write_text(wrapped)
+    code = body(source, "measure", **isolated)
+    assert "store" not in code and "imul" not in code and "trap" in code, code
+    discarded = wrapped.split("    console.print_int")[0] + """    let _ = wrap(13, 0)
+    let _ = wrap(21, 103)
+    console.print_int(17)
+"""
+    source.write_text(discarded)
+    expected.write_bytes(b"17\n")
+    code = body(source, "wrap", **isolated)
+    assert "(i64, i64)" in code.splitlines()[0] and "->" not in code.splitlines()[0], code
+    assert "store" in body(source, "measure", WITCHY_NATIVE_OPT_DISABLE="results", **isolated)
+    source.write_text(discarded + "    console.print_int(wrap(7, 2).digest)\n")
+    expected.write_bytes(b"17\n65766\n")
+    assert "imul" in body(source, "measure", **isolated)
+
     # Losing the last result lane must not erase a failing call.
-    source.write_text(source.read_text().replace("U64.wrapping_mul(hash ^ i, 97)", "(hash ^ i) * 97"))
-    outcomes = []
-    for mode in ("off", "on"):
-        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
-            WITCHY_NATIVE_OPT=mode, **isolated)
-        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
-        assert result.returncode != 0
-        outcomes.append((result.returncode, result.stdout))
-    assert outcomes[0] == outcomes[1], outcomes
+    for variant in (wrapped, discarded):
+        source.write_text(variant.replace("U64.wrapping_mul(hash ^ i, 97)", "(hash ^ i) * 97"))
+        outcomes = []
+        for mode in ("off", "on"):
+            run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_OPT=mode, **isolated)
+            result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+            assert result.returncode != 0
+            outcomes.append((result.returncode, result.stdout))
+        assert outcomes[0] == outcomes[1], outcomes
 
 
 
@@ -4728,13 +4752,17 @@ fn main(console: Console<Write>):
     for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "results"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
         leaf = body(wrapped, "stats", **isolated, **opts)
         assert "store" in leaf, leaf
-    # An unused wrapper keeps a full return slot even when a sibling projects.
+    # The unused wrapper still evaluates the two lanes demanded by its siblings.
     original = wrapped.read_text()
     wrapped.write_text(original.replace("fn main", """fn unused(x: U64) -> Stats:
     return stats(x)
 
 fn main""").replace("let row =", "let ignored = unused(n)\n        let row ="))
-    assert "store" in body(wrapped, "stats", **isolated)
+    leaf = body(wrapped, "stats", **isolated)
+    assert "(i64) -> i64, i64" in leaf and "udiv" in leaf and "store" not in leaf, leaf
+    unused = body(wrapped, "unused", **isolated)
+    assert "->" not in unused.splitlines()[0] and "call fn" in unused, unused
+    assert "store" in body(wrapped, "stats", WITCHY_NATIVE_OPT_DISABLE="results", **isolated)
     wrapped.write_text(original.replace("1..4", "0..4"))
     for disabled in ("results", ""):
         run(compiler, "build", wrapped, "-o", exe, "--target=native", "--profile=release",

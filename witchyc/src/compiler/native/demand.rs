@@ -253,6 +253,8 @@ enum ResultEdge {
 struct Demand {
     results: Vec<u64>,
     return_edges: BTreeMap<usize, Vec<ResultEdge>>,
+    // A zero mask is meaningful only for a producer with a recorded caller.
+    tracked: BTreeSet<usize>,
     scalar_return: bool,
     constructor: Option<usize>,
     returning: bool,
@@ -346,6 +348,7 @@ pub(super) fn inputs(
     let mut d = Demand {
         results: vec![0; plan.instances.len()],
         return_edges: BTreeMap::new(),
+        tracked: BTreeSet::new(),
         scalar_return: false,
         constructor: None,
         returning: false,
@@ -379,9 +382,6 @@ pub(super) fn inputs(
         main: plan.main as usize,
         caller: 0,
     };
-    // Distinguish a tracked producer with no demanded fields from an
-    // instance with no recorded caller. Only the former can return void.
-    let mut tracked = BTreeSet::new();
     if std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off") {
         d.live.fill(Input::All);
     } else {
@@ -459,7 +459,7 @@ pub(super) fn inputs(
                         d.results[target] = u64::MAX;
                     } else {
                         d.result_fuel -= 1;
-                        tracked.insert(target);
+                        d.tracked.insert(target);
                         d.return_edges.entry(node).or_default().push(ResultEdge::Copy(target));
                     }
                 } else {
@@ -472,7 +472,7 @@ pub(super) fn inputs(
                         && matches!(f.locals[local].ty, Ty::Aggregate(_))
                     {
                         d.result_fuel -= 1;
-                        tracked.insert(target);
+                        d.tracked.insert(target);
                     }
                 }
             }
@@ -503,7 +503,7 @@ pub(super) fn inputs(
         parameters.retain(|&param, _| d.live[param] != Input::Omit);
         for (param, node) in d.consumers.drain(..) {
             if node < plan.instances.len() {
-                tracked.insert(node);
+                d.tracked.insert(node);
             }
             if let Some(&source) = parameters.get(&param) {
                 d.return_edges.entry(source).or_default().push(ResultEdge::Copy(node));
@@ -514,6 +514,16 @@ pub(super) fn inputs(
                 Input::Omit => 0,
                 _ => u64::MAX,
             };
+        }
+        // A wrapper can transmit empty demand only if its own signature
+        // can omit the result. Otherwise seed full demand before lowering.
+        for &id in d.return_edges.keys() {
+            if id < plan.instances.len() && d.results[id] == 0 && d.tracked.contains(&id) {
+                let ty = plan.instances[id].function.result;
+                if id == d.main || !layout.scalar_record(ty)? || layout.vector_pair(ty)?.is_some() {
+                    d.tracked.remove(&id);
+                }
+            }
         }
         d.resolve_results(plan.instances.len());
         for (param, node) in parameters {
@@ -531,7 +541,7 @@ pub(super) fn inputs(
     for (i, bits) in d.results.into_iter().enumerate() {
         let ty = plan.instances[i].function.result;
         if i != d.main
-            && (bits != 0 || tracked.contains(&i))
+            && (bits != 0 || d.tracked.contains(&i))
             && bits.count_ones() <= super::DIRECT_RESULT_WORDS
             && layout.scalar_record(ty)?
             && layout.vector_pair(ty)?.is_none()
@@ -805,11 +815,9 @@ impl Demand {
         }
         for finalize in [false, true] {
             for &id in self.return_edges.keys() {
-                // Unused wrapper results still use the original return slot.
-                // Wait until all projected callers have propagated first.
-                // Only functions have a return ABI. An unused copy imposes
-                // no additional demand on its producer.
-                if finalize && id >= instances {
+                // Untracked functions still have a physical result ABI.
+                // Wait for live callers before falling back to full demand.
+                if finalize && (id >= instances || self.tracked.contains(&id)) {
                     continue;
                 }
                 if finalize == (self.results[id] == 0) {
@@ -926,15 +934,18 @@ impl Visit for Demand {
     }
 
     fn operation(&mut self, e: &Expr) {
-        // Project visits its immediate producer next, before any call arguments.
-        // ABI planning only accepts flat records with one lane per field.
-        if self.result_fuel != 0
-            && let Value::Project(inner, ordinal) = &e.kind
-            && matches!(inner.ty, Ty::Aggregate(_))
-            && matches!(inner.kind, Value::Call(_))
-        {
+        // Both operations visit the immediate producer before its arguments.
+        if self.result_fuel == 0 {
+            return;
+        }
+        let (inner, bits) = match &e.kind {
+            Value::Project(inner, ordinal) => (inner, 1u64.checked_shl(*ordinal).unwrap_or(u64::MAX)),
+            Value::Discard(inner) => (inner, 0),
+            _ => return,
+        };
+        if matches!(inner.ty, Ty::Aggregate(_)) && matches!(inner.kind, Value::Call(_)) {
             self.result_fuel -= 1;
-            self.projection = Some(1u64.checked_shl(*ordinal).unwrap_or(u64::MAX));
+            self.projection = Some(bits);
         }
     }
 
@@ -953,6 +964,14 @@ impl Visit for Demand {
                 // Even a late failure must invalidate earlier returns.
                 self.incoming(dest, Consensus::Dynamic);
             }
+        }
+        if self.result_fuel != 0
+            && let Stmt::Eval(e) = stmt
+            && matches!(e.ty, Ty::Aggregate(_))
+            && matches!(e.kind, Value::Call(_))
+        {
+            self.result_fuel -= 1;
+            self.projection = Some(0);
         }
         // The visitor enters the outer call before traversing its operands.
         if self.result_fuel != 0
@@ -1070,6 +1089,7 @@ impl Visit for Demand {
         let target = c.instance.expect("specialized call") as usize;
         if std::mem::take(&mut self.returning) {
             self.result_fuel -= 1;
+            self.tracked.insert(target);
             self.return_edges
                 .entry(self.caller)
                 .or_default()
@@ -1079,6 +1099,9 @@ impl Visit for Demand {
         } else if let Some(local) = self.assignment.take() {
             self.captures.push((target, local));
         } else if let Some(bits) = self.projection.take() {
+            if bits == 0 {
+                self.tracked.insert(target);
+            }
             self.results[target] |= bits;
         } else {
             self.results[target] = u64::MAX;
