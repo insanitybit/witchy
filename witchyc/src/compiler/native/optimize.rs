@@ -682,28 +682,47 @@ impl Pipeline {
         use crate::compiler::logical_body::{Stmt, Ty, Value};
         let f = &plan.instances[index].function;
         if f.body.len() > 4 || f.params.len() > 8
-            || !f.params.iter().any(|ty| matches!(ty, Ty::Borrow { mutable: true, .. }))
+            || !f.params.iter().any(|ty| matches!(ty, Ty::Borrow { .. }))
         {
             return Ok(false);
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let decide = || {
-            let mut target = None;
-            for stmt in &f.body {
-                match stmt {
-                    Stmt::Eval(e) if target.is_none() => {
-                        let Value::Call(call) = &e.kind else { return Err("expression") };
-                        let id = call.instance.ok_or("unknown-target")? as usize;
-                        if !leaves[plan.instances[id].definition.0 as usize] {
-                            return Err("nonleaf");
-                        }
-                        target = Some(id);
+            // A borrowed result wrapper can be discovered before its
+            // caller. Make its completed read and write summaries available
+            // just like a procedure forwarding a mutable argument.
+            let body = match f.body.as_slice() {
+                [rest @ .., Stmt::Expire(_)] => rest,
+                stmts => stmts,
+            };
+            let expr = match body {
+                [bindings @ .., Stmt::Return(e, drops, _)] if drops.is_empty() => {
+                    let mut prefix = bindings;
+                    let value = super::body::unbind(e, &mut prefix, f.params.len());
+                    if !prefix.is_empty() {
+                        return Err("body");
                     }
-                    Stmt::Expire(_) => {}
-                    _ => return Err("body"),
+                    value
                 }
+                _ if f.params.iter().any(|ty| matches!(ty, Ty::Borrow { mutable: true, .. })) => {
+                    let mut target = None;
+                    for stmt in body {
+                        match stmt {
+                            Stmt::Eval(e) if target.is_none() => target = Some(e),
+                            Stmt::Expire(_) => {}
+                            _ => return Err("body"),
+                        }
+                    }
+                    target.ok_or("no-call")?
+                }
+                _ => return Err("body"),
+            };
+            let Value::Call(call) = &expr.kind else { return Err("expression") };
+            let id = call.instance.ok_or("unknown-target")? as usize;
+            if !leaves[plan.instances[id].definition.0 as usize] {
+                return Err("nonleaf");
             }
-            target.ok_or("no-call")
+            Ok(id)
         };
         let (visits, decision) = match &mut self.writer_budget {
             None => (0, Err("disabled")),

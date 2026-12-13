@@ -24,7 +24,7 @@ pub(super) const CALLS: Contract = Contract {
 pub(super) const WRITERS: Contract = Contract {
     name: "writers",
     requires: "private signatures,source leaves",
-    reads: "mutable parameters,wrapper statements,call targets",
+    reads: "borrowed parameters,wrapper statements,call targets",
     writes: "lowering order",
     invalidates: "candidate availability",
     charges: "candidate bodies",

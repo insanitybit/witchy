@@ -5261,6 +5261,25 @@ fn main(console: Console<Write>):
     live.with_suffix(".expected").write_bytes(b"8\n24\n")
     assert "load.i64" in body(live, "audit", **isolated)
 
+    # Discover relay before audit so reverse discovery alone would
+    # lower audit before the result of the leaf call is available.
+    for source, loan in ((getter, "&"), (writer, "&mut ")):
+        relay = f"""fn relay(account: {loan}Account, amount: U8) -> U64:
+    let saved = pick(account, amount)
+    return saved
+
+"""
+        program = source.replace("fn audit", relay + "fn audit").replace("before = pick", "before = relay")
+        first = f"    console.print_int(audit({loan}row, 7))"
+        live.write_text(program.replace(first, first.replace("audit", "relay") + "\n" + first))
+        live.with_suffix(".expected").write_bytes(b"4\n8\n8\n")
+        audit = body(live, "audit", **isolated)
+        assert "call fn" in audit and "load.i64" not in audit, audit
+        assert "load.i64" in body(live, "audit", WITCHY_NATIVE_OPT_DISABLE="dependencies", **isolated)
+    live.write_text(live.read_text().replace("> 15", "> 14"))
+    live.with_suffix(".expected").write_bytes(b"4\n8\n24\n")
+    assert "load.i64" in body(live, "audit", **isolated)
+
     repeated = Path(tmp) / "live-reads.wy"
     calls = getter.replace("fn audit(account: &Account", "fn audit(account: &mut Account")
     calls = calls.replace("let row =", "let mut row =").replace("audit(&row", "audit(&mut row")
