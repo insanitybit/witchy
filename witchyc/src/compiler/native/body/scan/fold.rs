@@ -585,22 +585,9 @@ impl Body<'_, '_> {
         let Local::Scalar(acc, I64) = self.locals[total as usize] else {
             return Ok("accumulator-storage");
         };
-        // Range lowering binds the endpoint once. Recover constant
-        // bounds from those SSA locals before reserving a vector prefix.
-        let bound = match n.kind {
-            Logical::U64(end) => Some(end),
-            _ => root(n).and_then(|v| {
-                let Local::Scalar(var, I64) = self.locals[v as usize] else { return None };
-                let value = self.fb.use_var(var);
-                self.literal_word(value)
-            }),
-        };
-        if let Some(end) = bound {
-            let start = self.fb.use_var(index);
-            if end.saturating_sub(self.literal_word(start).unwrap_or(0)) < 16 {
-                self.loops.fold_short += 1;
-                return Ok("short");
-            }
+        if self.short_byte_range(index, n) {
+            self.loops.fold_short += 1;
+            return Ok("short");
         }
         let cost = if interval.is_some() {
             98

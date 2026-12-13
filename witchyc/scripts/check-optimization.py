@@ -2191,6 +2191,53 @@ fn main(console: Console<Write>):
 
 
 def check_streams():
+    # A large slice can have a statically short interior range. Test
+    # the same decision through a count, a store and an iterator filter.
+    ranges = Path(tmp) / "vector-trips.wy"
+    example = """import console
+import iter
+
+fn count(bytes: &[U8], needle: U8) -> U64:
+    let mut total: U64 = 0
+    for i in 17..32:
+        if bytes[i] == needle:
+            total += 1
+    return total
+
+fn paint(bytes: &mut [U8], key: U8):
+    for i in 17..32:
+        bytes[i] = bytes[i] ^ key
+
+fn filtered(bytes: &[U8], needle: U8) -> U64:
+    let mut total: U64 = 0
+    for i in filter(17..32, fn(at: U64) -> Bool: bytes[at] == needle):
+        total += 1
+    return total
+
+fn main(console: Console<Write>):
+    let mut row: [U8; 40] = [4; 40]
+    console.print_int(count(row.slice(), 4))
+    paint(row.slice_mut(), 3)
+    console.print_int(filtered(row.slice(), 7))
+"""
+    for start, budget, outcome in ((17, 4096, "short"), (16, 4096, "applied"),
+                                   (35, 4096, "short"), (16, 0, "budget")):
+        ranges.write_text(example.replace("17..32", f"{start}..32"))
+        report = Path(tmp) / f"range-{start}-{budget}.tsv"
+        opts = dict(WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_BUDGET=str(budget))
+        result = run(compiler, "build", ranges, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_REPORT=str(report), **opts)
+        assert run(exe, "--output").stdout == f"{max(0, 32 - start)}\n".encode() * 2
+        with report.open() as stream:
+            rows = {r["instance_key"].split("@")[0]: r for r in csv.DictReader(stream, delimiter="\t")
+                    if r["pass"] == "scan"}
+        for name in ("count", "paint", "filtered"):
+            row = rows[name]
+            assert row["status"] == outcome, row
+            assert (int(row["expansion_bound"]) > 0) == (outcome == "applied"), row
+            code = result.stderr.decode().split(f"; {name} after Cranelift's mid-end")[1].split("}", 1)[0]
+            assert ("load.i8x16" in code) == (outcome == "applied"), code
+
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter

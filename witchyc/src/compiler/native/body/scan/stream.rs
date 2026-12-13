@@ -499,6 +499,16 @@ impl Body<'_, '_> {
         let Some(c) = self.stream_reduction(test, stmts) else {
             return Ok(false);
         };
+        if let Cursor::Locals(at, end) = c.cursor
+            && let (Local::Scalar(index, I64), Local::Scalar(stop, I64)) =
+                (self.locals[at as usize], self.locals[end as usize])
+        {
+            let limit = self.fb.use_var(stop);
+            if self.no_byte_chunk(index, self.literal_word(limit)) {
+                self.loops.scan_short += 1;
+                return Ok(false);
+            }
+        }
         let cost = match (c.reduction.is_some(), c.test.is_some()) {
             (true, true) if matches!(c.reduction, Some(Kind::Min | Kind::Max | Kind::And)) => 128,
             (true, true) => 96,
@@ -511,6 +521,7 @@ impl Body<'_, '_> {
                 recipe.cost() + 8 * usize::from(keys[1].is_some())
             });
         if self.loops.growth + cost > self.loops.available {
+            self.loops.scan_budget += 1;
             return Ok(false);
         }
         let Local::Scalar(total, I64) = self.locals[c.total as usize] else {

@@ -199,6 +199,27 @@ fn recognize<'a>(
 }
 
 impl Body<'_, '_> {
+    // Range lowering binds the endpoint once. Recover constants
+    // without evaluating expressions or reading captured descriptors.
+    fn short_byte_range(&mut self, index: cranelift_frontend::Variable, end: &Expr) -> bool {
+        let limit = match end.kind {
+            Logical::U64(n) => Some(n),
+            _ => root(end).and_then(|id| {
+                let Local::Scalar(var, I64) = self.locals[id as usize] else { return None };
+                let value = self.fb.use_var(var);
+                self.literal_word(value)
+            }),
+        };
+        self.no_byte_chunk(index, limit)
+    }
+
+    fn no_byte_chunk(&mut self, index: cranelift_frontend::Variable, limit: Option<u64>) -> bool {
+        let Some(end) = limit else { return false };
+        let start = self.fb.use_var(index);
+        // Zero gives an upper bound on trips when the start is unknown.
+        end.saturating_sub(self.literal_word(start).unwrap_or(0)) < 16
+    }
+
     // Worst-case number of remaining bytes before a checked U64 sum or count
     // could overflow. Fold before lowering division to reciprocal arithmetic.
     fn byte_reduction_room(&mut self, seed: super::Value, sum: bool) -> super::Value {
@@ -244,10 +265,13 @@ impl Body<'_, '_> {
     }
 
     pub(super) fn scan_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
-        if !self.loops.scan
-            || self.loops.growth + 40 > self.loops.available
+        if !self.loops.scan {
+            return Ok(());
+        }
+        if self.loops.growth + 40 > self.loops.available
             || self.loops.visits >= self.loops.visit_limit
         {
+            self.loops.scan_budget += 1;
             return Ok(());
         }
         self.loops.visits += 1;
@@ -367,8 +391,13 @@ impl Body<'_, '_> {
             copy.is_some() || binding.is_some() || s.limit.is_some() || capture.is_some();
         if expanded {
             if (data < 64 && self.loops.short_slices & (1 << data) != 0)
-                || self.loops.growth + 56 > self.loops.available
+                || s.limit.is_some_and(|limit| self.short_byte_range(index, limit))
             {
+                self.loops.scan_short += 1;
+                return Ok(());
+            }
+            if self.loops.growth + 56 > self.loops.available {
+                self.loops.scan_budget += 1;
                 return Ok(());
             }
             self.loops.ranged += 1;

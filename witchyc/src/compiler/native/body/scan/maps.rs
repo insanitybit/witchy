@@ -564,6 +564,10 @@ impl Body<'_, '_> {
                 return Ok(false);
             }
         }
+        if self.short_byte_range(index, k.end) {
+            self.loops.scan_short += 1;
+            return Ok(false);
+        }
         let extra = 8 * usize::from(k.extra.is_some()) + k.op.map_or(0, |op| op.len.saturating_sub(1) * 16)
             + k.bindings.iter().flatten().count() * 2;
         if self.loops.growth + extra + 80 + 32 * usize::from(k.other.is_some()) > self.loops.available {
