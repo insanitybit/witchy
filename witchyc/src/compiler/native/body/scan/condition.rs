@@ -405,6 +405,32 @@ impl Bounds {
     // is the pre-step copy, never the advanced counter. Both consumers check
     // that the limit is a stable scalar, literal or matching slice extent.
     fn established(&mut self, test: &Expr, visible: u32, limit: &Expr) -> Option<bool> {
+        // Commit endpoint dependencies only for a fully established test.
+        // A failed probe may still leave the opposite operand removable.
+        let saved = self.0;
+        let result = self.evaluate_guard(test, visible, limit, &mut 16);
+        if result.is_none() {
+            self.0 = saved;
+        }
+        result
+    }
+
+    fn evaluate_guard(&mut self, test: &Expr, visible: u32, limit: &Expr, fuel: &mut usize) -> Option<bool> {
+        *fuel = fuel.checked_sub(1)?;
+        match &test.kind {
+            Logical::Bool(value) => return Some(*value),
+            Logical::Not(inner) => return Some(!self.evaluate_guard(inner, visible, limit, fuel)?),
+            Logical::Binary(_, op @ (Binary::And | Binary::Or), a, b) => {
+                // Follow source evaluation order. An unknown left operand
+                // may fail even when the right operand decides the result.
+                let left = self.evaluate_guard(a, visible, limit, fuel)?;
+                if left == matches!(op, Binary::Or) {
+                    return Some(left);
+                }
+                return self.evaluate_guard(b, visible, limit, fuel);
+            }
+            _ => {}
+        }
         let Logical::Binary(_, op, a, b) = &test.kind else { return None };
         if a.ty != Ty::U64 || b.ty != Ty::U64 {
             return None;

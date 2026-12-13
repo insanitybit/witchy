@@ -6265,6 +6265,18 @@ fn main(console: Console<Write>):
             assert "load.i8x16" in body(guarded, name, **isolated)
             assert "load.i8x16" not in body(guarded, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
 
+        # Compound guards use the loop relation in source order. The
+        # overflowing expression is unreachable only on the right.
+        compound = program.replace("i < stop &&", "(!(stop <= i) || stop + 1 == i) &&") \
+                          .replace("if stop <= i:", "if !(i < stop && stop != i):") \
+                          .replace("i >= stop ||", "(i >= stop && stop + 1 == i) ||")
+        guarded.write_text(compound)
+        for name in ("first", "count", "sum"):
+            assert "load.i8x16" in body(guarded, name, **isolated)
+            assert "load.i8x16" not in body(guarded, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+        guarded.write_text(compound.replace("!(stop <= i) || stop + 1 == i", "stop + 1 == i || !(stop <= i)"))
+        assert "load.i8x16" not in body(guarded, "count", **isolated)
+
         # A different endpoint or a changing accumulator cannot supply
         # the loop test, even if the initial SSA values agree.
         guarded.write_text(program.replace("i < stop &&", "i < 32 &&"))
