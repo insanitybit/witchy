@@ -3025,7 +3025,12 @@ fn main(console: Console<Write>):
     console.print_int(measure(row.slice()))
 """)
     bound.with_suffix(".expected").write_bytes(b"99\n")
-    assert "load.i8x16" in body(bound, "measure")
+    # Scalar tail calls used to keep this vector loop out of its caller.
+    entry = body(bound, "main")
+    assert "load.i8x16" in entry, entry
+    tail, decisions = reported_body(bound, "measure", "fold", stage="lower", WITCHY_NATIVE_INLINING="off")
+    assert "tail-widen=" in decisions and "call " not in tail, (decisions, tail)
+    assert "load.i8x16" in tail and "load.i8 " in tail, tail
     assert "load.i8x16" not in body(bound, "measure", WITCHY_NATIVE_OPT_DISABLE="widen")
     # A skipped binding can fail even if its value never reaches the sum.
     bound.write_text(bound.read_text().replace("let byte = x", "let unused = 1 / U8.to_u64(x)")

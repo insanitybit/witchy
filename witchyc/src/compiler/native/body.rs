@@ -531,9 +531,16 @@ impl Body<'_, '_> {
     }
 
     fn lower_loop(&mut self, condition: &Expr, statements: &[Stmt]) -> Result<()> {
+        let folds = self.loops.folds;
         self.scan_prefix(condition, statements)?;
         if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
             return Ok(());
+        }
+        if self.loops.folds != folds && self.loops.widen {
+            let previous = std::mem::replace(&mut self.loops.fold_tail, true);
+            let result = self.scalar_loop(condition, statements);
+            self.loops.fold_tail = previous;
+            return result;
         }
         self.scalar_loop(condition, statements)
     }

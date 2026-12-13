@@ -170,6 +170,22 @@ impl Body<'_, '_> {
                 let addr = self.index_address(addr, index, length, expr.ty)?;
                 return self.load_expression(addr, expr.ty);
             }
+            // The vector prefix already relies on the exact byte projection.
+            // Keep evaluation of the scalar argument, including its bounds
+            // check, and avoid making this leaf a wrapper just for the tail.
+            Logical::Call(call) if self.loops.fold_tail
+                && call.contract_site.is_none() && expr.ty == Ty::U64
+                && let [arg] = call.args.as_slice()
+                && arg.ty == Ty::Unsigned(crate::compiler::scalar::Scalar::U8)
+                && let Some(id) = call.instance
+                && matches!(self.functions[id as usize].widen, Some(super::scan::fold::Widen::Byte)) =>
+            {
+                if self.loops.measure && self.loops.fold_sites.len() < 4096 {
+                    use std::fmt::Write;
+                    write!(self.loops.fold_sites, ",tail-widen={id}").unwrap();
+                }
+                return self.expr(arg);
+            }
             Logical::Call(call) => return self.emit_call(call, None),
             Logical::Print(receiver, value, word) => {
                 let addr = self.place(receiver)?;
