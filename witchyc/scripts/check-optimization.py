@@ -7117,6 +7117,28 @@ fn main(console: Console<Write>):
         wide.write_text(widened.replace("U8.to_u64(bytes[i])", "U8.to_u64(bytes[i]) + 1"))
         wide.with_suffix(".expected").write_bytes(b"31\n6\n31\n68\n")
         assert "load.i8x16" not in body(wide, "count", **isolated)
+        # Consensus can remove a constant parameter before late recovery.
+        # Preserve byte provenance through named conversions and copies.
+        named = Path(tmp) / "named-scan.wy"
+        helper = """fn above(a: U8, b: U8) -> Bool:
+    let x = U8.to_u64(a)
+    let y = U8.to_u64(b)
+    let other = x
+    return y < other
+
+"""
+        fixed = direct.replace("fn first", helper + "fn first").replace(
+            "bytes[i] == needle", "above(bytes[i], needle)").replace(
+            "values[31] = 7", "values[31] = 255").replace(
+            "values.slice(), 2", "values.slice(), 7").replace("values.slice(), 0", "values.slice(), 7")
+        named.write_text(fixed)
+        named.with_suffix(".expected").write_bytes(b"31\n5\n31\n4\n")
+        for name in ("first", "count"):
+            assert_scan(body(named, name), name)
+            assert "load.i8x16" not in body(named, name, WITCHY_NATIVE_OPT_DISABLE="conditions")
+        named.write_text(fixed.replace("let other = x", "let other = x + 1"))
+        named.with_suffix(".expected").write_bytes(b"31\n6\n31\n5\n")
+        assert "load.i8x16" not in body(named, "count")
         # Inlining both widenings exposes a reversed byte comparison.
         # Feed the relation back into typed scans without copying CLIF.
         late = Path(tmp) / "late-condition.wy"

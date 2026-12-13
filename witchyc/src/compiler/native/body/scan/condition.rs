@@ -40,6 +40,7 @@ fn relation(bits: u8) -> Option<IntCC> {
 enum Fact {
     // One bit per ordering. Set means the second byte, clear the first.
     Byte(u8),
+    Widened(u8),
     Test(u8),
     BooleanTable(u8),
 }
@@ -99,6 +100,30 @@ fn summary(f: &super::super::super::Function) -> Option<Fact> {
     Some(Fact::Test(mask(f.predicate?)?))
 }
 
+// Only an exact unsigned byte conversion or a copy of a proven
+// conversion preserves the three orderings. A U64 local by itself
+// carries no range information.
+fn widened<'a>(
+    e: &'a Expr,
+    read: &mut impl FnMut(&'a Expr) -> Option<Fact>,
+    target: &mut impl FnMut(usize) -> Option<Fact>,
+    work: &mut usize,
+    depth: usize,
+) -> Option<u8> {
+    *work = work.checked_sub(1)?;
+    if depth == 0 || e.ty != Ty::U64 {
+        return None;
+    }
+    match &e.kind {
+        Logical::Widen(x) => byte(x, read, target, work, depth),
+        Logical::ReadPlace(_) => match read(e)? {
+            Fact::Widened(bits) => Some(bits),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn evaluate<'a>(
     e: &'a Expr,
     live: u8,
@@ -128,16 +153,12 @@ fn evaluate<'a>(
         }
         Logical::Binary(_, op, a, b) => {
             let bits = mask(super::relation(op)?)?;
-            // Equal unsigned widenings preserve all three byte orderings.
-            // Validate both original inputs through the ordinary byte path.
-            if let (Logical::Widen(x), Logical::Widen(y)) = (&a.kind, &b.kind)
-                && a.ty == Ty::U64 && b.ty == Ty::U64
-            {
-                *work = work.checked_sub(2)?;
-                (bits, x.as_ref(), y.as_ref())
-            } else {
-                (bits, a.as_ref(), b.as_ref())
+            if a.ty == Ty::U64 && b.ty == Ty::U64 {
+                let left = widened(a, read, target, work, depth)?;
+                let right = widened(b, read, target, work, depth)?;
+                return Some(compare(bits, left, right));
             }
+            (bits, a.as_ref(), b.as_ref())
         }
         Logical::Call(call) if call.contract_site.is_none() => {
             let callee = target(call.instance? as usize)?;
@@ -237,7 +258,7 @@ fn interpret(
         || !f.addressed.is_empty()
         || f.body.len() > 10
         || f.locals.len() > 12
-        || f.locals.iter().any(|l| l.ty != Ty::Bool && (boolean || l.ty != BYTE))
+        || f.locals.iter().any(|l| l.ty != Ty::Bool && (boolean || (l.ty != BYTE && l.ty != Ty::U64)))
     {
         return None;
     }
@@ -295,7 +316,13 @@ fn paths(
         };
         match stmt {
             Stmt::Set(id, e) => {
-                let fact = if e.ty == BYTE { Fact::Byte(byte(e, &mut read, target, work, 10)?) } else { Fact::Test(test(e)?) };
+                let fact = if e.ty == BYTE {
+                    Fact::Byte(byte(e, &mut read, target, work, 10)?)
+                } else if e.ty == Ty::U64 {
+                    Fact::Widened(widened(e, &mut read, target, work, 10)?)
+                } else {
+                    Fact::Test(test(e)?)
+                };
                 if slots.get_mut(*id as usize)?.replace(fact).is_some() {
                     return None;
                 }
@@ -338,6 +365,7 @@ fn paths(
                     match (slot, left[i], right[i]) {
                         (None, _, _) => {}
                         (Some(Fact::Test(value)), Some(Fact::Test(a)), Some(Fact::Test(b)))
+                        | (Some(Fact::Widened(value)), Some(Fact::Widened(a)), Some(Fact::Widened(b)))
                         | (Some(Fact::Byte(value)), Some(Fact::Byte(a)), Some(Fact::Byte(b))) => {
                             *value = (taken & a) | (skipped & b);
                         }
@@ -363,7 +391,7 @@ fn captured(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut usi
         mutable: false, pointee: Pointee::Aggregate(_),
     }, BYTE]) || f.result != Ty::Bool || f.contract.is_some() || f.suspends
         || !f.addressed.is_empty() || f.body.len() > 10 || f.locals.len() > 12
-        || f.locals.iter().skip(1).any(|l| l.ty != BYTE && l.ty != Ty::Bool)
+        || f.locals.iter().skip(1).any(|l| l.ty != BYTE && l.ty != Ty::Bool && l.ty != Ty::U64)
     {
         return None;
     }
@@ -474,7 +502,7 @@ pub(in crate::compiler::native) fn extend(
                 Some(Fact::BooleanTable(bits)) => functions[i].boolean_table = Some(bits),
                 Some(Fact::Byte(bits)) => functions[i].byte_choice = Some(bits),
                 Some(Fact::Test(bits)) => functions[i].predicate = relation(bits),
-                None => {}
+                Some(Fact::Widened(_)) | None => {}
             }
         } else {
             functions[i].captured_predicate = captured(&ctx, i, &mut path, &mut fuel);
