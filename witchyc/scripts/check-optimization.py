@@ -1894,6 +1894,38 @@ fn main(console: Console<Write>):
     assert refusal.returncode == 2 and not refusal.stdout
 
 
+def check_shifts():
+    source = Path(tmp) / "shifts.wy"
+    source.write_text("""import console
+
+fn proved(x: U64, n: U64) -> U64:
+    requires n < 64
+    ensures true
+    proof:
+        auto
+    return (x << n) ^ (x >> n)
+
+fn ordinary(x: U64, n: U64) -> U64:
+    return (x << n) ^ (x >> n)
+
+fn main(console: Console<Write>):
+    console.print_int(proved(17, 2))
+    console.print_int(proved(1, 63))
+    console.print_int(ordinary(17, 2))
+    console.print_int(ordinary(1, 63))
+""")
+    source.with_suffix(".expected").write_text("64\n9223372036854775808\n" * 2)
+    code = body(source, "proved", **isolated)
+    assert "ishl" in code and "ushr" in code and "trapnz" not in code, code
+    assert "trapnz" in body(source, "ordinary", **isolated)
+    for switch in ("shifts", "compositional"):
+        assert "trapnz" in body(source, "proved", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
+    assert "trapnz" in body(source, "proved", **isolated, WITCHY_NATIVE_CHECKED="1")
+    source.write_text(source.read_text().replace("requires n < 64", "requires n <= 64"))
+    run(compiler, "build", source, "-o", Path(tmp) / "invalid", "--target=native",
+        "--profile=release", reject=b"a shift by as many bits")
+
+
 def check_divisor():
     divisor = Path(tmp) / "divisor.wy"
     divisor.write_text("""import console
@@ -3190,7 +3222,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

@@ -175,7 +175,7 @@ fn recurrence<'a>(
     }
     let (kind, x, y) = match &e.kind {
         Logical::Binary(_, Binary::Add, x, y) => (Kind::Sum, x.as_ref(), y.as_ref()),
-        Logical::Bits(op, args) => {
+        Logical::Bits(_, op, args) => {
             let [x, y] = args.as_slice() else { return None };
             let kind = match op {
                 Bits::WrapAdd => Kind::Wrap,

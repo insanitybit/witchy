@@ -78,6 +78,7 @@ pub(super) struct Pipeline {
     reductions: bool,
     pub(super) predicates: bool,
     pub(super) conditions: bool,
+    pub(super) shifts: bool,
     pub(super) divisors: bool,
     quotient: bool,
     quotient_budget: usize,
@@ -178,6 +179,7 @@ impl Pipeline {
         let mut rangescan = scan;
         let mut stream = scan;
         let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut shifts = literals;
         let mut divisors = literals;
         let mut predicates = scan;
         let mut executable = literals;
@@ -227,6 +229,7 @@ impl Pipeline {
                 "fold" => fold = false,
                 "scan" => scan = false,
                 "quotient" => quotient = false,
+                "shifts" => shifts = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
                 "joined" => joined = false,
@@ -272,6 +275,7 @@ impl Pipeline {
                     maps = false;
                     zipmaps = false;
                     fragments = false;
+                    shifts = false;
                     divisors = false;
                     quotient = false;
                     predicates = false;
@@ -367,6 +371,7 @@ impl Pipeline {
             rangescan,
             stream,
             predicates: scan && predicates,
+            shifts,
             divisors,
             quotient,
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },

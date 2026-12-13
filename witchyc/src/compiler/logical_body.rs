@@ -149,7 +149,7 @@ pub(super) enum Value {
     Signed(Signed, Vec<Expr>),
     /// An operation on F64 values: one operand for the conversions and functions, two for the rest.
     Float(Float, Vec<Expr>),
-    Bits(Bits, Vec<Expr>),
+    Bits(u32, Bits, Vec<Expr>),
     BoxOp(super::operations::BoxOp, u32, Vec<Expr>),
     Not(Box<Expr>),
     Binary(u32, Binary, Box<Expr>, Box<Expr>),

@@ -197,8 +197,8 @@ impl Local<'_> {
                 self.expr(a, depth + 1)?;
                 self.expr(b, depth + 1)?;
             }
-            Value::Bits(Bits::Packed(_), _) => return None,
-            Value::Bits(_, args) | Value::Signed(_, args) => {
+            Value::Bits(_, Bits::Packed(_), _) => return None,
+            Value::Bits(_, _, args) | Value::Signed(_, args) => {
                 self.facts.may |= TRAP;
                 for arg in args {
                     self.expr(arg, depth + 1)?;

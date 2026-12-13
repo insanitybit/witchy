@@ -332,7 +332,7 @@ impl Checker<'_> {
                 if args.len() != arity { return Err(error("wrong number of word operands")); }
                 let (input, output) = self.word_method_types(op)?;
                 let values = args.iter().map(|arg| self.expect(arg, input)).collect::<Result<Vec<_>>>()?;
-                (output, Value::Bits(op, values))
+                (output, Value::Bits(u32::MAX, op, values))
             }
             // `I64.from_bits(u)` is the I64 with the 64 bits of a U64, and `I64.bits(i)` those bits
             // again. Neither traps; the checked conversions are written with them in the library.

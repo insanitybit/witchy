@@ -33,7 +33,7 @@ impl Inventory{
         Value::SliceOf(p,_)=>self.place(p,program),Value::SliceLen(v)=>self.value(v,program),
         Value::SlicePart(a,b,c,_)|Value::SliceWithin(a,b,c, _)=>{self.value(a,program);self.value(b,program);self.value(c,program);},
         Value::Discard(v)|Value::Sum{payload:v,..}|Value::Repeat(v,_)|Value::Retag(v,_)|Value::Project(v,_)|Value::Widen(v)|Value::ProofUtf8(v)|Value::Not(v)=>self.value(v,program),
-        Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},
+        Value::Aggregate(fs)|Value::Signed(_,fs)|Value::Float(_,fs) | Value::Bits(_, _, fs) | Value::BoxOp(_, _, fs)=>for v in fs{self.value(v,program);},Value::Print(p,v,_)=>{self.place(p,program);self.value(v,program);},Value::Read(p,_)=>self.place(p,program),Value::Host(_,p,vs)=>{if let Some(p)=p{self.place(p,program);}for v in vs{self.value(v,program);}},Value::Exchange(a,b)=>{self.place(a,program);self.place(b,program);},
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
         Value::TaskStep(v,w)=>{self.value(v,program);self.value(w,program);},
         Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)|Value::ThreadJoin(v)=>self.value(v,program),

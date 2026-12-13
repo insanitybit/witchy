@@ -242,6 +242,7 @@ struct Function {
     result_fields: Option<u64>,
     vector_pair_result: bool,
     result: super::logical_body::Ty,
+    shifts: bool,
     divisors: bool,
     proved_arithmetic: bool,
     proved_array_bounds: bool,
@@ -500,6 +501,7 @@ fn object(
                 result_fields,
                 vector_pair_result,
                 result: function.result,
+                shifts: optimizer.shifts,
                 divisors: optimizer.divisors && proved_sites.get(&instance.definition.0).is_some_and(|sites| {
                     use super::scalar_vc::CheckSite;
                     sites.iter().any(|s| matches!(s, CheckSite::Quotient(_) | CheckSite::Remainder(_)))

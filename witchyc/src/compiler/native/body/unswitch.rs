@@ -145,7 +145,7 @@ impl Census<'_> {
                 self.expr(locals, a, guard)?;
                 self.expr(locals, b, guard)?;
             }
-            Logical::Bits(op, args) if args.len() <= 2 => {
+            Logical::Bits(_, op, args) if args.len() <= 2 => {
                 // A guard runs even on zero trips. Shifts can trap and
                 // packed operations have separate lowering rules.
                 if guard && !matches!(

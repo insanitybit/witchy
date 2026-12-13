@@ -150,7 +150,7 @@ impl Builder {
                 let id = if matches!(op, super::operations::BoxOp::FreshPosition | super::operations::BoxOp::PauseToken) { 0 } else { self.buffer(id, owner, args)? };
                 Value::BoxOp(op, id, operands.into_iter().map(|value| self.expr(value, owner, args)).collect::<Result<_>>()?)
             },
-            Value::Bits(op,v)=>Value::Bits(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
+            Value::Bits(site,op,v)=>Value::Bits(site,op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::Signed(op,v)=>Value::Signed(op,v.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::Sum{arm,payload}=>Value::Sum{arm,payload:Box::new(self.expr(*payload,owner,args)?)},
             Value::Retag(v,map)=>Value::Retag(Box::new(self.expr(*v,owner,args)?),map),

@@ -83,7 +83,7 @@ fn truncated(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
         return None;
     }
     let (op, a, b) = match &value.kind {
-        Logical::Bits(bits @ (Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul), args) => {
+        Logical::Bits(_, bits @ (Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul), args) => {
             let [a, b] = args.as_slice() else { return None };
             (*bits, a, b)
         }
@@ -102,7 +102,7 @@ fn truncated(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
 
 fn operation(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
     let (op, args) = match &e.kind {
-        Logical::Bits(op @ (Bits::Xor | Bits::And | Bits::Or), args) => {
+        Logical::Bits(_, op @ (Bits::Xor | Bits::And | Bits::Or), args) => {
             (Operation::Direct(*op), args.as_slice())
         }
         Logical::Call(call) if call.contract_site.is_none() => (

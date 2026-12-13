@@ -244,7 +244,7 @@ impl Lower<'_> {
                 let args = vs.into_iter().map(|v| self.expr(v, locals)).collect::<Result<_>>()?;
                 c::Value::BoxOp(op, element, args)
             },
-            s::Value::Bits(op,vs)=>c::Value::Bits(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
+            s::Value::Bits(_,op,vs)=>c::Value::Bits(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Signed(op,vs)=>c::Value::Signed(op,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Not(v)=>c::Value::Not(Box::new(self.expr(*v,locals)?)),
             s::Value::Binary(site, op,a,b)=>c::Value::Binary(site, op,Box::new(self.expr(*a,locals)?),Box::new(self.expr(*b,locals)?)),

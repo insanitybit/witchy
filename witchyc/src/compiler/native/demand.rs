@@ -426,7 +426,7 @@ impl Demand {
             }
             Value::Not(x) => (Operator::Not, x.as_ref(), None),
             Value::Binary(_, op, x, y) => (Operator::Binary(*op), x.as_ref(), Some(y.as_ref())),
-            Value::Bits(
+            Value::Bits(_,
                 op @ (Bits::And
                 | Bits::Or
                 | Bits::Xor

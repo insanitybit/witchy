@@ -192,6 +192,14 @@ impl Scan<'_> {
         if matches!(e.kind, Value::BoxOp(op, _, _) if op.proved()) {
             self.site(e as *const Expr as usize | BOX_NODE);
         }
+        if let Value::Bits(id, op @ (Bits::Shl | Bits::Shr), _) = &e.kind
+            && *id != u32::MAX
+            && let Ty::Unsigned(scalar) = e.ty
+            && let Self::Coverage { covered, result } = self
+        {
+            let key = CheckSite::Shift(*id, *op == Bits::Shl, scalar.layout().bits);
+            *result.proved_sites.entry(key).or_insert(true) &= covered.contains(&(e as *const Expr as usize));
+        }
         if let Value::Binary(id, op @ (Binary::Div | Binary::Rem), _, _) = &e.kind
             && matches!(e.ty, Ty::Unsigned(_))
         {
@@ -255,7 +263,7 @@ impl Scan<'_> {
             Value::Aggregate(fields)
             | Value::Signed(_, fields)
             | Value::Float(_, fields)
-            | Value::Bits(_, fields)
+            | Value::Bits(_, _, fields)
             | Value::BoxOp(_, _, fields) => {
                 for field in fields {
                     self.expression(field);
@@ -400,5 +408,32 @@ fn divisor_evidence_requires_all_copies_and_matches_the_operator() {
         assert_eq!(facts.proved_sites[&CheckSite::Quotient(7)], mask & 5 == 5);
         assert_eq!(facts.proved_sites[&CheckSite::Remainder(7)], mask & 2 != 0);
         assert!(coverage(&body.clone(), &covered).proved_sites.values().all(|proved| !proved));
+    }
+}
+
+#[test]
+fn shift_evidence_matches_every_copy_direction_and_width() {
+    let shift = |id, op, ty| {
+        let word = || Expr { ty, kind: Value::U64(1) };
+        Stmt::Eval(Expr { ty, kind: Value::Bits(id, op, vec![word(), word()]) })
+    };
+    let left = shift(7, Bits::Shl, Ty::U64);
+    let byte = Ty::Unsigned(crate::compiler::scalar::Scalar::U8);
+    let body = [
+        left.clone(), left, shift(7, Bits::Shr, Ty::U64),
+        shift(7, Bits::Shl, byte), shift(u32::MAX, Bits::Shl, byte),
+    ];
+    let nodes = body.each_ref().map(|stmt| {
+        let Stmt::Eval(e) = stmt else { unreachable!() };
+        e as *const Expr as usize
+    });
+    for mask in 0..32 {
+        let covered = (0..5).filter(|i| mask & (1 << i) != 0).map(|i| nodes[i]).collect();
+        let facts = coverage(&body, &covered);
+        assert_eq!(facts.proved_sites.len(), 3);
+        assert_eq!(facts.proved_sites[&CheckSite::Shift(7, true, 64)], mask & 3 == 3);
+        assert_eq!(facts.proved_sites[&CheckSite::Shift(7, false, 64)], mask & 4 != 0);
+        assert_eq!(facts.proved_sites[&CheckSite::Shift(7, true, 8)], mask & 8 != 0);
+        assert!(coverage(&body.clone(), &covered).proved_sites.values().all(|v| !v));
     }
 }

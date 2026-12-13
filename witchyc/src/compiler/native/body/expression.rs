@@ -215,8 +215,8 @@ impl Body<'_, '_> {
                 let right = self.one(right)?;
                 self.binary_typed(*op, left, right, expr.ty, self.proved_operation(*op, *site))
             }
-            Logical::Bits(Bits::Packed(packed), operands) => return self.packed(*packed, operands),
-            Logical::Bits(op, operands) => {
+            Logical::Bits(_, Bits::Packed(packed), operands) => return self.packed(*packed, operands),
+            Logical::Bits(site, op, operands) => {
                 let left = self.one(&operands[0])?;
                 let Ty::Unsigned(scalar) = expr.ty else {
                     return Err(error("expected unsigned bit operation"));
@@ -235,12 +235,15 @@ impl Body<'_, '_> {
                         Bits::Or => self.fb.ins().bor(left, right),
                         Bits::Xor => self.fb.ins().bxor(left, right),
                         Bits::Shl | Bits::Shr => {
-                            let past = self.fb.ins().icmp_imm_s(
-                                super::IntCC::UnsignedGreaterThanOrEqual,
-                                right,
-                                i64::from(width.bits),
-                            );
-                            self.fb.ins().trapnz(past, TRAP);
+                            let key = CheckSite::Shift(*site, *op == Bits::Shl, width.bits);
+                            if !self.abi.shifts || !self.abi.proved_sites.contains(&key) {
+                                let past = self.fb.ins().icmp_imm_s(
+                                    super::IntCC::UnsignedGreaterThanOrEqual,
+                                    right,
+                                    i64::from(width.bits),
+                                );
+                                self.fb.ins().trapnz(past, TRAP);
+                            }
                             if *op == Bits::Shl {
                                 self.fb.ins().ishl(left, right)
                             } else {

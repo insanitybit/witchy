@@ -61,7 +61,7 @@ impl Context<'_> {
             // A bit operation's result is an unknown of its type; `a & b` is at most each side and
             // `a >> n` at most `a`. A shift traps from the type's width on: an obligation here, as
             // an overflow is, and a fact after.
-            Value::Bits(op, operands) => {
+            Value::Bits(_, op, operands) => {
                 let values = operands.iter().map(|operand| self.number(operand)).collect::<Result<Vec<_>>>()?;
                 let result = self.fresh(e.ty);
                 match op {
@@ -69,7 +69,10 @@ impl Context<'_> {
                     Bits::Shl | Bits::Shr => {
                         let Some(Some(maximum)) = scalar(e.ty) else { return Ok(result) };
                         let check = Prop::Compare("<", values[1].clone(), Math::Literal(u64::from(64 - maximum.leading_zeros())));
-                        if self.proving { self.body("a shift by as many bits as the value has, or more", check.clone())?; }
+                        if self.proving {
+                            self.body("a shift by as many bits as the value has, or more", check.clone())?;
+                            self.covered.insert(e as *const Expr as usize);
+                        }
                         self.hypotheses.push(check);
                         if *op == Bits::Shr { self.hypotheses.push(Prop::Compare("≤", result.clone(), values[0].clone())); }
                     }
@@ -434,7 +437,7 @@ impl Context<'_> {
                 self.lend(receiver)?; self.effects(index)?;
                 if let Some(value) = value { self.effects(value)?; }
             }
-            Value::Aggregate(fields) | Value::Signed(_, fields) | Value::Float(_, fields) | Value::Bits(_, fields) | Value::BoxOp(_, _, fields) => for field in fields { self.effects(field)?; },
+            Value::Aggregate(fields) | Value::Signed(_, fields) | Value::Float(_, fields) | Value::Bits(_, _, fields) | Value::BoxOp(_, _, fields) => for field in fields { self.effects(field)?; },
             Value::Sum { payload, .. } => self.effects(payload)?,
             Value::Index(a, b, length, _) => { self.effects(a)?; self.index(b, *length)?; }
             Value::Binary(_, _, a, b) | Value::SliceAt(a, b, _) => { self.effects(a)?; self.effects(b)?; }

@@ -91,7 +91,7 @@ pub(super) trait Visit {
             Aggregate(args)
             | Signed(_, args)
             | Float(_, args)
-            | Bits(_, args)
+            | Bits(_, _, args)
             | BoxOp(_, _, args) => {
                 for a in args {
                     self.expr(a);

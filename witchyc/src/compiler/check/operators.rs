@@ -12,10 +12,12 @@ impl Checker<'_> {
     /// does not use F64 (docs/wasm-f64.md).
     /// A bit operation on an unsigned type (`& | ^ ~ << >>`). A scalar proof reads its result
     /// as an unknown value of the type, as for F64; the memory and record models refuse it.
-    pub(super) fn bits(&self, op: crate::compiler::logical_body::Bits, ty: Ty, operands: Vec<Expr>) -> Result<(Ty, Value)> {
+    pub(super) fn bits(&mut self, op: crate::compiler::logical_body::Bits, ty: Ty, operands: Vec<Expr>) -> Result<(Ty, Value)> {
         if !matches!(ty, Ty::Unsigned(_)) { return Err(error("bit operations `& | ^ ~ << >>` are on unsigned integers (U8 to U64)")); }
         if self.modelled() { return Err(error("a function proved by the memory or record model cannot use bit operations yet")); }
-        Ok((ty, Value::Bits(op, operands)))
+        use crate::compiler::logical_body::Bits;
+        let site = if matches!(op, Bits::Shl | Bits::Shr) { self.check_site() } else { u32::MAX };
+        Ok((ty, Value::Bits(site, op, operands)))
     }
     pub(super) fn float(&self, op: crate::compiler::logical_body::Float, operands: Vec<Expr>) -> Result<(Ty, Value)> {
         use crate::compiler::logical_body::Float as F;

@@ -693,7 +693,7 @@ fn function(
     let proved_sites = coverage.proved_sites.into_iter().filter_map(|(id, ok)| {
         let complete = match id {
             CheckSite::Arithmetic(_) => coverage.arithmetic,
-            CheckSite::Quotient(_) | CheckSite::Remainder(_) => false,
+            CheckSite::Quotient(_) | CheckSite::Remainder(_) | CheckSite::Shift(..) => false,
             CheckSite::Array(_) => coverage.indexes,
             CheckSite::Slice(_) => coverage.slices,
         };
@@ -705,7 +705,7 @@ fn function(
 /// for one operation discharging a different check after lowering. Never
 /// persist these numbers across revisions. Recompute them with the goals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum CheckSite { Arithmetic(u32), Quotient(u32), Remainder(u32), Array(u32), Slice(u32) }
+pub(super) enum CheckSite { Arithmetic(u32), Shift(u32, bool, u8), Quotient(u32), Remainder(u32), Array(u32), Slice(u32) }
 pub(super) type SiteMap = BTreeMap<u32, BTreeSet<CheckSite>>;
 pub(super) fn prepare(program: &Program, memory_sites: &super::memory_model::ScalarCallSites) -> Result<(Vec<Goal>, BTreeSet<u32>, SiteMap)> {
     prepare_goals(program, false, memory_sites)

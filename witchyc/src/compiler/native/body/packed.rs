@@ -47,7 +47,7 @@ impl Body<'_, '_> {
             }
             Logical::Aggregate(fields) => return self.packed_pair(fields, carrier),
             Logical::Call(call) => return Ok(self.emit_call_carriers(call, None)?[0]),
-            Logical::Bits(Bits::Packed(op), args) if op.both => {
+            Logical::Bits(_, Bits::Packed(op), args) if op.both => {
                 return self.packed_vector(*op, args);
             }
             _ => {}

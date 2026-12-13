@@ -53,7 +53,7 @@ impl Body<'_, '_> {
             {
                 (Step::Float(*x), l, r)
             }
-            (Logical::Bits(x, l), Logical::Bits(y, r))
+            (Logical::Bits(_, x, l), Logical::Bits(_, y, r))
                 if carrier == I64X2
                     && a.ty == Ty::U64
                     && x == y

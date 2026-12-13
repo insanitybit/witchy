@@ -39,6 +39,7 @@ impl Effects {
             let (flag, trap) = match site {
                 CheckSite::Arithmetic(_) => (0, OVERFLOW),
                 // Optional native evidence never changes promise admission.
+                CheckSite::Shift(..) => { direct |= OVERFLOW; continue; }
                 CheckSite::Quotient(_) | CheckSite::Remainder(_) => { direct |= DIVISION; continue; }
                 CheckSite::Array(_) => (INDEX_PROVED, INDEX),
                 CheckSite::Slice(_) => (SLICE_PROVED, INDEX),
@@ -87,7 +88,7 @@ impl Effects {
                 if *op == Float::ToI64 { self.always |= OVERFLOW; }
                 self.args(operands);
             }
-            Value::Bits(op, operands) => {
+            Value::Bits(_, op, operands) => {
                 if matches!(op, Bits::Shl | Bits::Shr)
                     && !matches!((&operands[1].kind, expr.ty), (Value::U64(by), Ty::Unsigned(scalar))
                         if *by < 64 - u64::from(scalar.layout().maximum().leading_zeros())) {
