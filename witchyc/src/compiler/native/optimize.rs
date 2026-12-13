@@ -558,7 +558,7 @@ impl Pipeline {
     ) -> super::Result<()> {
         let measure = self.report.is_some();
         self.condition_budget = super::body::scan::condition::extend(
-            plan, functions, self.rangescan, self.condition_budget, measure,
+            plan, functions, self.rangescan, self.revisit_conditions, self.condition_budget, measure,
             |index, kind, visits, remaining, elapsed| {
                 if let Some(report) = &mut self.report {
                     let status = match kind {

@@ -160,16 +160,39 @@ fn evaluate<'a>(
 
 // Acyclic wrappers only. Resolve exact checked targets, without relying on
 // traversal order or recursively expanding an entire call graph.
-fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<Fact> {
+struct Summaries<'a> {
+    plan: &'a Plan,
+    functions: &'a [super::super::super::Function],
+    compose: bool,
+}
+
+fn summarize(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<Fact> {
     *fuel = fuel.checked_sub(1)?;
     if path.len() >= 8 || path.contains(&i) {
         return None;
     }
-    let f = &plan.instances.get(i)?.function;
+    let f = &ctx.plan.instances.get(i)?.function;
     path.push(i);
-    let result = interpret(f, &mut |id| summarize(plan, id, path, fuel), &mut 48);
+    let result = interpret(f, &mut |id| summarize(ctx, id, path, fuel), &mut 48);
     path.pop();
-    result
+    // Resolve a constant-specialized callee at the point of use. Its
+    // standalone summary may be scheduled after this wrapper. Read only
+    // the fixed ABI and original typed body, never partially built facts.
+    result.or_else(|| {
+        use super::super::super::demand::Input;
+        if (!path.is_empty() && !ctx.compose) || !eligible(f) {
+            return None;
+        }
+        // Swapped calls can keep both callee arguments dynamic while
+        // the wrapper itself has lost an input. Either case needs the
+        // original typed comparison. No value is assumed constant here.
+        let specialized = |id: usize| ctx.functions[id].inputs.iter()
+            .any(|input| matches!(input, Input::Constant(_)));
+        if !specialized(i) && !path.iter().copied().any(specialized) {
+            return None;
+        }
+        Some(Fact::Test(mask(specialized_relation(ctx.plan, i, fuel)?)?))
+    })
 }
 
 // Once a dependency has published a relation, interpret only this
@@ -320,10 +343,10 @@ fn paths(
 // Seed the same ordering analysis with the item and a single immutable
 // byte copied from the environment. No fact represents the environment
 // itself, so a second field or another use of the receiver fails closed.
-fn captured(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<(IntCC, u32)> {
+fn captured(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<(IntCC, u32)> {
     use crate::compiler::{logical_body::Pointee, logical_place::Projection};
     *fuel = fuel.checked_sub(1)?;
-    let f = &plan.instances[i].function;
+    let f = &ctx.plan.instances[i].function;
     if !matches!(f.params.as_slice(), [Ty::Borrow {
         mutable: false, pointee: Pointee::Aggregate(_),
     }, BYTE]) || f.result != Ty::Bool || f.contract.is_some() || f.suspends
@@ -344,7 +367,7 @@ fn captured(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> O
     let mut accepted = 0;
     path.push(i);
     let pending = paths(rest, &mut slots, ALL, &mut accepted,
-        &mut |id| summarize(plan, id, path, fuel), &mut 48, 8);
+        &mut |id| summarize(ctx, id, path, fuel), &mut 48, 8);
     path.pop();
     if pending? != 0 {
         return None;
@@ -403,12 +426,14 @@ pub(in crate::compiler::native) fn extend(
     plan: &Plan,
     functions: &mut [super::super::super::Function],
     captures: bool,
+    compose: bool,
     mut remaining: usize,
     measure: bool,
     mut record: impl FnMut(usize, &'static str, usize, usize, u128) -> super::super::super::Result<()>,
 ) -> super::super::super::Result<usize> {
     let mut path = Vec::new();
-    for (i, func) in functions.iter_mut().enumerate() {
+    for i in 0..functions.len() {
+        let func = &functions[i];
         if remaining == 0 && !measure {
             break;
         }
@@ -431,20 +456,18 @@ pub(in crate::compiler::native) fn extend(
         path.clear();
         let limit = remaining.min(16);
         let mut fuel = limit;
+        let ctx = Summaries { plan, functions, compose };
         if plain {
-            match summarize(plan, i, &mut path, &mut fuel) {
-                Some(Fact::BooleanTable(bits)) => func.boolean_table = Some(bits),
-                Some(Fact::Byte(bits)) => func.byte_choice = Some(bits),
-                Some(Fact::Test(bits)) => func.predicate = relation(bits),
-                None if func.inputs.iter().any(|input| matches!(input,
-                    super::super::super::demand::Input::Constant(_))) => {
-                    func.predicate = specialized_relation(plan, i, &mut fuel);
-                }
+            match summarize(&ctx, i, &mut path, &mut fuel) {
+                Some(Fact::BooleanTable(bits)) => functions[i].boolean_table = Some(bits),
+                Some(Fact::Byte(bits)) => functions[i].byte_choice = Some(bits),
+                Some(Fact::Test(bits)) => functions[i].predicate = relation(bits),
                 None => {}
             }
         } else {
-            func.captured_predicate = captured(plan, i, &mut path, &mut fuel);
+            functions[i].captured_predicate = captured(&ctx, i, &mut path, &mut fuel);
         }
+        let func = &functions[i];
         let visits = limit - fuel;
         remaining -= visits;
         if let Some(start) = start {

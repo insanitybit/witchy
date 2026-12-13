@@ -1683,6 +1683,20 @@ fn above(a: U8, b: U8) -> Bool:
     shifted = single.replace("widen(b) < widen(a)", "widen(b) < widen(a) + 1")
     assert "load.i8x16" not in check(shifted, [x ^ 91 if x < 125 else x & 127 for x in raw])
 
+    # The wrapper can precede the specialized comparison in discovery order.
+    compound = single.replace("above(threshold, x)", "meets(threshold, x)").replace(
+        "fn classify", "fn meets(a: U8, b: U8) -> Bool:\n    return above(a, b) || a == b\n\nfn classify")
+    code = check(compound, [x ^ 91 if x <= 124 else x & 127 for x in raw])
+    assert "load.i8x16" in code and "bitselect" in code, code
+    for options in ({"WITCHY_NATIVE_OPT_DISABLE": "revisitconditions"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
+        assert "load.i8x16" not in body(source, "paint", **options, **isolated)
+    # A fixed wrapper operand can feed both positions of a dynamic callee.
+    equal = compound.replace("above(a, b) || a == b", "!above(a, b) && !above(b, a)")
+    code = check(equal, [x ^ 91 if x == 124 else x & 127 for x in raw])
+    assert "load.i8x16" in code and "bitselect" in code, code
+    shifted = compound.replace("widen(b) < widen(a)", "widen(b) + 1 < widen(a)")
+    assert "load.i8x16" not in check(shifted, [x ^ 91 if x + 1 < 124 or x == 124 else x & 127 for x in raw])
+
     direct = """import console
 
 fn paint(dst: &mut [U8], src: &[U8], threshold: U8, key: U8):
