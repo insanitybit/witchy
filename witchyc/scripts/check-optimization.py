@@ -5569,6 +5569,47 @@ fn main(console: Console<Write>):
                 assert "udiv" in body(joined, "choose", WITCHY_NATIVE_OPT_DISABLE=switch)
             assert "udiv" in body(joined, "choose", **isolated)
 
+        # A header carries the residue and divisor together, but a
+        # different modulus on the latch invalidates the next iteration.
+        loop = Path(tmp) / "loop-residues.wy"
+        source = """import console
+
+fn residue(x: U64, d: U64) -> U64:
+    return x % d
+
+fn cycle(x: U64, d: U64, n: U64) -> U64:
+    let mut divisor = d
+    let mut r = residue(x, d)
+    let mut value: U64 = 0
+    for i in 0..n:
+        value += r / divisor + r % divisor
+        divisor = i % 7 + 1
+        r = residue(x + i, divisor)
+    return value
+
+fn main(console: Console<Write>):
+    for i in 1..33:
+        console.print_int(cycle(91, i, i - 1))
+"""
+        for mismatch in (False, True):
+            loop.write_text(source.replace("x + i, divisor)", "x + i, divisor + 2)") if mismatch else source)
+            expected = []
+            for d in range(1, 33):
+                r, modulus, total = 91 % d, d, 0
+                for i in range(d - 1):
+                    total += sum(divmod(r, modulus))
+                    modulus = i % 7 + 1
+                    r = (91 + i) % (modulus + 2 * mismatch)
+                expected.append(total)
+            loop.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+            if mismatch:
+                assert "udiv" in body(loop, "cycle")
+                continue
+            cycle, sites = reported_body(loop, "cycle", "scalar", "simplify")
+            assert "joined-quotient-zero" in sites and "joined-residue" in sites, sites
+            assert "udiv" not in cycle and cycle.count("urem") == 2, cycle
+            assert "udiv" in body(loop, "cycle", WITCHY_NATIVE_OPT_DISABLE="joined")
+
     # Reconstructing a remainder from a proved quotient should
     # preserve its bound only for the matching divisor.
     residue = Path(tmp) / "reconstructed.wy"

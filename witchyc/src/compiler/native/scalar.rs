@@ -225,13 +225,16 @@ impl Pending {
     ) -> Option<Value> {
         let d = &f.dfg;
         let [x, y] = args.map(|v| d.resolve_aliases(v));
-        if d.value_type(x) != ir::types::I64
-            || !matches!(d.value_def(x), ir::ValueDef::Param(owner, _) if owner == block)
+        // The pair can be carried by a loop header and consumed in
+        // its body. Check the defining join, including every latch.
+        let ir::ValueDef::Param(join, _) = d.value_def(x) else { return None };
+        if d.value_type(x) != ir::types::I64 || f.layout.entry_block() == Some(join)
+            || (join != block && !flow.domtree.block_dominates(join, block))
         {
             return None;
         }
         let column = match d.value_def(y) {
-            ir::ValueDef::Param(owner, pos) if owner == block && pos < 16 => Some(pos),
+            ir::ValueDef::Param(owner, pos) if owner == join && pos < 16 => Some(pos),
             ir::ValueDef::Param(owner, _) if Some(owner) == f.layout.entry_block() => None,
             _ => return None,
         };
