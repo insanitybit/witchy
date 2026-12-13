@@ -411,6 +411,7 @@ struct Bypass {
     // not materialize a separate exit value for a strip.
     observed_above: Option<Value>,
     descending: bool,
+    step: u64,
     extremum: Option<(Inst, Value, Value)>,
 }
 
@@ -468,13 +469,13 @@ fn empty_loop(
         step = step.checked_add(literal(f, *b)?)?;
         next = d.resolve_aliases(*a);
         if next == index {
-            // A strict unsigned lower bound makes a unit decrement
-            // total. Larger steps could wrap below zero.
-            if step == 0 || (descending && step != 1) { return None; }
+            if step == 0 { return None; }
             let limit = if descending { None } else { strip_limit(f, end, step) };
-            if step > 1 && limit.is_none()
-                && !literal(f, end).is_some_and(|n| n <= u64::MAX - (step - 1))
-            { return None; }
+            // The last step may overshoot by up to step - 1. Prove
+            // termination before discarding even an unobserved cursor.
+            if step > 1 && limit.is_none() && !literal(f, end).is_some_and(|n| {
+                if descending { n >= step - 1 } else { n <= u64::MAX - (step - 1) }
+            }) { return None; }
 
             // With no observer beyond the test and update, the seed
             // is irrelevant. Unit loops compute max(seed, end) when
@@ -482,13 +483,13 @@ fn empty_loop(
             // zero trips. A strip bounded by end preserves the maximum.
             // A downstream minimum cannot absorb an ascending strip.
             // Preserve the exact cursor for all descending consumers.
-            let consumers = selected.iter().filter(|e| !e.descending && e.seed == index);
+            let consumers = selected.iter().filter(|e| !e.descending && e.step == 1 && e.seed == index);
             let other = uses[index.as_u32() as usize] as usize != 2 + consumers.clone().count();
             let mut bounds = consumers.filter_map(|e| e.observed_above);
             let bound = bounds.next();
-            let mut plan = Bypass { term, exit, seed: seed.values[slot], observed_above: bound, descending, extremum: None };
+            let mut plan = Bypass { term, exit, seed: seed.values[slot], observed_above: bound, descending, step, extremum: None };
             if other || bound.is_some_and(|n| limit != Some(n) || bounds.any(|b| b != n)) {
-                if step != 1 { return None; }
+                if !step.is_power_of_two() { return None; }
                 plan.extremum = Some((cmp, index, end));
                 plan.observed_above = Some(end);
             }
@@ -521,6 +522,20 @@ pub(super) fn finite(
                 cursor.ins().umin(start, end)
             } else {
                 cursor.ins().umax(start, end)
+            };
+            // Round the extremum to the first reachable cursor in the
+            // seed's residue class. Modular differences give the exact
+            // low bits even at zero trips, where the correction is zero.
+            let result = if plan.step == 1 {
+                result
+            } else if plan.descending {
+                let diff = cursor.ins().isub(result, start);
+                let extra = cursor.ins().band_imm_s(diff, (plan.step - 1) as i64);
+                cursor.ins().isub(result, extra)
+            } else {
+                let diff = cursor.ins().isub(start, result);
+                let extra = cursor.ins().band_imm_s(diff, (plan.step - 1) as i64);
+                cursor.ins().iadd(result, extra)
             };
             f.dfg.change_to_alias(index, result);
         }
@@ -1055,8 +1070,8 @@ mod tests {
             let mut stats = super::super::scalar::Counts { cycles: case != "disabled", ..Default::default() };
             let mut budget = 4096;
             super::super::scalar::run(&mut f, &flow, &mut stats, &mut budget, false, false);
-            assert_eq!(f.dfg.insts[branch].opcode() == Op::Jump, matches!(case, "unit" | "bounded" | "live" | "down"), "{case}");
-            assert_eq!(f.layout.block_insts(header).any(|i| f.dfg.insts[i].opcode() == Op::Umax), case == "live");
+            assert_eq!(f.dfg.insts[branch].opcode() == Op::Jump, matches!(case, "unit" | "bounded" | "live" | "down" | "overshoot"), "{case}");
+            assert_eq!(f.layout.block_insts(header).any(|i| f.dfg.insts[i].opcode() == Op::Umax), matches!(case, "live" | "overshoot"));
             assert_eq!(f.layout.block_insts(header).any(|i| f.dfg.insts[i].opcode() == Op::Umin), case == "down");
             cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
         }

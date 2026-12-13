@@ -142,6 +142,42 @@ fn main(console: Console<Write>):
         assert "umin" in ir and "brif" not in ir, ir
         assert "brif" in body(cursor, "finish", **isolated, WITCHY_NATIVE_OPT_DISABLE="carried")
 
+    # Preserve all overshoot residues, including starts beyond the endpoint.
+    cursor.write_text("""import console
+
+fn advance(start: U64) -> U64:
+    let mut i = start
+    while i < 17:
+        i = U64.wrapping_add(i, 4)
+    return i
+
+fn retreat(start: U64) -> U64:
+    let mut i = start
+    while i > 7:
+        i = U64.wrapping_sub(i, 8)
+    return i
+
+fn main(console: Console<Write>):
+    for i in 0..34:
+        console.print_int(advance(i))
+        console.print_int(retreat(i))
+    console.print_int(advance(18446744073709551615))
+""")
+    expected = []
+    for start in range(34):
+        up = down = start
+        while up < 17:
+            up += 4
+        while down > 7:
+            down -= 8
+        expected.extend((up, down))
+    expected.append(2**64 - 1)
+    cursor.with_suffix(".expected").write_bytes("".join(f"{x}\n" for x in expected).encode())
+    for name in ("advance", "retreat"):
+        ir = body(cursor, name, **isolated)
+        assert "brif" not in ir and "band" in ir, ir
+        assert "brif" in body(cursor, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="carried")
+
 
 def check_cascade():
     cascade = Path(tmp) / "cascade.wy"
