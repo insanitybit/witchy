@@ -109,7 +109,10 @@ impl Visit for Survey {
 // Check the entire tree, including unused subobjects. Never represent
 // ownership or padding as an extra word. The child and depth bounds
 // also exclude huge arrays of zero-sized items.
-pub(in crate::compiler::native) fn numeric_tree(layout: &Layout<'_>, ty: Ty, depth: u8, left: &mut usize) -> Result<bool> {
+pub(in crate::compiler::native) fn numeric_tree(
+    layout: &Layout<'_>, ty: Ty, depth: u8, left: &mut usize,
+    extra_leaf: &mut impl FnMut(Ty) -> bool,
+) -> Result<bool> {
     if *left == 0 {
         return Ok(false);
     }
@@ -124,13 +127,13 @@ pub(in crate::compiler::native) fn numeric_tree(layout: &Layout<'_>, ty: Ty, dep
                 return Ok(false);
             }
             for field in &a.fields {
-                if !numeric_tree(layout, field.ty, depth - 1, left)? {
+                if !numeric_tree(layout, field.ty, depth - 1, left, extra_leaf)? {
                     return Ok(false);
                 }
             }
             Ok(true)
         }
-        _ => Ok(false),
+        _ => Ok(extra_leaf(ty)),
     }
 }
 
@@ -188,7 +191,7 @@ pub(in crate::compiler::native) fn analyze(
                     continue;
                 }
                 let mut left = limit;
-                let eligible = numeric_tree(layout, l.ty, 4, &mut left)?;
+                let eligible = numeric_tree(layout, l.ty, 4, &mut left, &mut |_| false)?;
                 *budget -= limit - left;
                 plan.visits += limit - left;
                 if !eligible {

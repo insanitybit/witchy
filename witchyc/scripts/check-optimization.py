@@ -4159,20 +4159,26 @@ fn main(console: Console<Write>):
     let result = changed(&mut log)
     log.out.print_int(result)
 """)
-    for disabled in ("", "effects", "projections"):
-        report = Path(tmp) / f"authority-{disabled}.tsv"
-        result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
-                     WITCHY_NATIVE_OPT_REPORT=str(report), WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
-        if not disabled:
-            rows = report.read_text().splitlines()
-            assert any("repeated@" in row and "delegated=true,exercised=false,captured=true,reachable=true,ambient=false" in row for row in rows)
-            assert any("observed@" in row and "exercised=true,captured=true" in row for row in rows)
-        assert run(exe, "--output").stdout == b"14\n7\n7\n14\n15\n"
-        assert not run(exe, reject=b"Console<Write> requires --output").stdout
-        for name in ("repeated", "observed", "changed"):
-            marker = f"; {name} after Cranelift's mid-end\n"
-            section = result.stderr.decode().split(marker)[1].split("}", 1)[0]
-            assert section.count(" = call ") == (1 if name == "repeated" and not disabled else 2), section
+    original = source.read_text()
+    nested = original.replace("type Logger:\n    out: Console<Write>",
+                              "type Sink:\n    out: Console<Write>\n\ntype Logger:\n    sink: Sink")
+    nested = nested.replace("log.out", "log.sink.out").replace("Logger(console,", "Logger(Sink(console),")
+    for shape, program in (("flat", original), ("nested", nested)):
+        source.write_text(program)
+        for disabled in ("", "effects", "projections"):
+            report = Path(tmp) / f"authority-{shape}-{disabled}.tsv"
+            result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                         WITCHY_NATIVE_OPT_REPORT=str(report), WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+            if not disabled:
+                rows = report.read_text().splitlines()
+                assert any("repeated@" in row and "delegated=true,exercised=false,captured=true,reachable=true,ambient=false" in row for row in rows)
+                assert any("observed@" in row and "exercised=true,captured=true" in row for row in rows)
+            assert run(exe, "--output").stdout == b"14\n7\n7\n14\n15\n"
+            assert not run(exe, reject=b"Console<Write> requires --output").stdout
+            for name in ("repeated", "observed", "changed"):
+                marker = f"; {name} after Cranelift's mid-end\n"
+                section = result.stderr.decode().split(marker)[1].split("}", 1)[0]
+                assert section.count(" = call ") == (1 if name == "repeated" and not disabled else 2), section
 
 
 def check_window_effects():

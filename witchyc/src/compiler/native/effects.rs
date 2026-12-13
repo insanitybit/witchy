@@ -405,6 +405,14 @@ impl Queries {
                         let mut left = limit;
                         let plain = super::body::aggregates::numeric_tree(
                             &layout, pointee.ty(), 4, &mut left,
+                            &mut |ty| {
+                                // A nested capability is held by the shared
+                                // root. Its use still needs an expression
+                                // summary and can forbid call reuse.
+                                let grant = matches!(ty, Ty::Console | Ty::Input | Ty::Allocator);
+                                local.facts.captured |= grant;
+                                grant
+                            },
                         );
                         *local.fuel -= limit - left;
                         if !plain.ok()? {
