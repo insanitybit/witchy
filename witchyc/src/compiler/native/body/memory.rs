@@ -1,6 +1,62 @@
 use super::{Body, I64, InstBuilder, MemFlagsData, Result, Ty, Value};
 
 impl Body<'_, '_> {
+    // A whole, initialized local array has no index evaluation or loan
+    // traversal. Copy only complete numeric cells, never aggregate padding.
+    pub(super) fn array_snapshot(&mut self, dest: u32, value: &super::Expr) -> Result<bool> {
+        use super::{Local, Logical};
+        use crate::compiler::semantic_types::Kind;
+        use cranelift_codegen::ir::types::I8X16;
+
+        let Logical::ReadPlace(place) = &value.kind else { return Ok(false) };
+        if place.pointer || !place.projections.is_empty() || !matches!(value.ty, Ty::Aggregate(_))
+            || !matches!(self.locals[dest as usize], Local::Stack(_, ty) if ty == value.ty)
+            || !matches!(self.locals[place.root as usize], Local::Stack(_, ty) if ty == value.ty)
+            || self.pairs.visits >= self.pairs.limit
+        {
+            return Ok(false);
+        }
+        self.pairs.visits += 1;
+        let Kind::Array(Ty::Unsigned(_) | Ty::I64 | Ty::F64, length) = self.layout.aggregate(value.ty)?.kind
+            else { return Ok(false) };
+        if !(4..=128).contains(&length) || length as usize > self.pairs.limit - self.pairs.visits {
+            return Ok(false);
+        }
+        let storage = self.layout.storage(value.ty)?;
+        if !(16..=128).contains(&storage.size) || storage.size % 16 != 0 {
+            return Ok(false);
+        }
+        self.pairs.visits += length as usize;
+        let mut end = 0;
+        for cell in &storage.cells {
+            if cell.offset != end {
+                return Ok(false);
+            }
+            end += u32::from(cell.bytes);
+        }
+        if end != storage.size {
+            return Ok(false);
+        }
+        let start = self.loops.measure.then(std::time::Instant::now);
+        self.forget_local(dest);
+        let from = self.local_address(place.root)?;
+        let to = self.local_address(dest)?;
+        // Read the full source before publishing any destination word.
+        let mut chunks = [None; 8];
+        for (i, chunk) in chunks.iter_mut().take(end as usize / 16).enumerate() {
+            *chunk = Some(self.fb.ins().load(I8X16, MemFlagsData::new(), from, (16 * i) as i32));
+        }
+        for (i, chunk) in chunks.into_iter().flatten().enumerate() {
+            self.fb.ins().store(MemFlagsData::new(), chunk, to, (16 * i) as i32);
+        }
+        self.pairs.packed += 1;
+        self.pairs.copied += end as usize;
+        if let Some(t) = start {
+            self.pairs.elapsed += t.elapsed().as_nanos();
+        }
+        Ok(true)
+    }
+
     /// Scalar expressions can consume a float directly. Flattened aggregates
     /// and the internal word ABI still use the existing integer carriers.
     pub(super) fn load_expression(&mut self, addr: Value, ty: Ty) -> Result<Vec<Value>> {

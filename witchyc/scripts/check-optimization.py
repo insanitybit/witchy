@@ -6132,6 +6132,37 @@ fn main(console: Console<Write>):
     assert "explicit_slot 32" in original and "explicit_slot" not in ir, ir
 
 
+    if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
+        # Mutating either copy must leave the other intact, including
+        # when the dynamic indices coincide.
+        snapshot = Path(tmp) / "snapshot.wy"
+        program = """import console
+
+fn snapshot(i: U64, j: U64) -> U64:
+    let mut a: [U64; 12] = [3; 12]
+    a[i] = 17
+    let mut b = a
+    a[j] = 51
+    b[i] += 1
+    return a[i] * 100 + b[j]
+
+fn main(console: Console<Write>):
+    console.print_int(snapshot(0, 11))
+    console.print_int(snapshot(11, 11))
+"""
+        snapshot.with_suffix(".expected").write_bytes(b"1703\n5118\n")
+        for length in (12, 13, 18):
+            snapshot.write_text(program.replace("12]", f"{length}]"))
+            fast = body(snapshot, "snapshot", **isolated)
+            assert fast.count("load.i8x16") == (6 if length == 12 else 0), fast
+        snapshot.write_text(program)
+        for disabled in ("snapshots", "pairs", "compositional"):
+            slow = body(snapshot, "snapshot", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+            assert "load.i8x16" not in slow, slow
+        limited = body(snapshot, "snapshot", WITCHY_NATIVE_OPT_BUDGET="4", **isolated)
+        assert "load.i8x16" not in limited, limited
+
+
 def check_local_slots():
     aggregate = Path(tmp) / "local-slots.wy"
     aggregate.write_text("""import console

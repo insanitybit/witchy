@@ -95,6 +95,7 @@ pub(super) struct Pipeline {
     aggregates: bool,
     nested: bool,
     pairs: bool,
+    snapshots: bool,
     captures: bool,
     specialize: bool,
     relations: bool,
@@ -210,6 +211,7 @@ impl Pipeline {
             _ => return Err(error("expected WITCHY_NATIVE_PROMOTION=auto or broad")),
         };
         let mut pairs = scan;
+        let mut snapshots = scan;
         let mut aggregates = literals;
         let mut nested = literals;
         let mut results = literals;
@@ -229,6 +231,7 @@ impl Pipeline {
                 "relays" => relays = false,
                 "fragments" => fragments = false,
                 "captures" => captures = false,
+                "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
                 "stream" => stream = false,
                 "rangescan" => rangescan = false,
@@ -272,6 +275,7 @@ impl Pipeline {
                     shortcuts = false;
                     relays = false;
                     nested = false;
+                    snapshots = false;
                     linear = false;
                     induction = false;
                     carried = false;
@@ -404,7 +408,7 @@ impl Pipeline {
             result_budget: if calls && results { cap(8192) } else { 0 },
             returns: calls && computed && returns,
             expression_budget: if calls && computed { cap(16384) } else { 0 },
-            calls, aggregates, nested, pairs, captures, specialize, relations, edges, shortcuts, relays,
+            calls, aggregates, nested, pairs, snapshots, captures, specialize, relations, edges, shortcuts, relays,
             literals,
             guards,
             scalar,
@@ -654,7 +658,7 @@ impl Pipeline {
     }
 
     pub(super) fn pairs(&self) -> super::body::pairs::Pairs {
-        super::body::pairs::Pairs { limit: self.pair_budget.min(256), ..Default::default() }
+        super::body::pairs::Pairs { snapshots: self.snapshots && self.pairs, limit: self.pair_budget.min(256), ..Default::default() }
     }
 
     pub(super) fn finish_divisions(&mut self, index: usize, counts: super::body::divisors::Counts) -> Result<(), Diagnostic> {
@@ -678,7 +682,8 @@ impl Pipeline {
                 else if state.visits == state.limit { "budget" }
                 else if state.declined > 0 { "incompatible" }
                 else { "no-pairs" };
-            report.row(index, "lower", "", format_args!("pairs\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            let detail = if state.copied == 0 { String::new() } else { format!("snapshot-bytes={}", state.copied) };
+            report.row(index, "lower", &detail, format_args!("pairs\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 state.visits, state.elapsed, state.packed, state.declined)).map_err(error)?;
         }
         Ok(())

@@ -568,6 +568,9 @@ impl Body<'_, '_> {
                         self.fb.def_var(var, vector);
                         continue;
                     }
+                    if self.pairs.snapshots && self.array_snapshot(*local, value)? {
+                        continue;
+                    }
                     if matches!(self.locals[*local as usize], Local::Stack(..))
                         && self.layout.vector_pair(value.ty)?.is_none()
                         && matches!(value.ty, Ty::Aggregate(_))
