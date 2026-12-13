@@ -2923,10 +2923,28 @@ fn same<T: Matches>(a: T, b: T) -> Bool:
 fn first(""")
         generic = methods.replace("bytes[i] == needle", "same(bytes[i], needle)")
         method = methods.replace("bytes[i] == needle", "bytes[i].matches(needle)")
-        for variant in (compound, wrapped, generic, method):
+        guarded = helper.replace("return left == right", """if left < right:
+        return false
+    if right < left:
+        return false
+    return true""")
+        nested = helper.replace("return left == right", """if left <= right:
+        let copy = right
+        if copy > left:
+            return false
+        else:
+            return true
+    return false""")
+        unreachable = guarded.replace("    return true", """    if left != right:
+        return left + 1 == right
+    return true""")
+        for variant in (compound, wrapped, generic, method, guarded, nested, unreachable):
             scan.write_text(variant)
             assert_scan(body(scan, "count", **isolated), "count")
             assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+        # A reachable arm can fail even when these inputs never overflow.
+        scan.write_text(guarded.replace("    return true", "    return left + 1 == right + 1"))
+        assert "load.i8x16" not in body(scan, "count", **isolated)
         # Even an unused local must keep its original checked evaluation.
         scan.write_text(wrapped.replace("let copy = right", "let _ = right + 1\n    let copy = right"))
         assert "load.i8x16" not in body(scan, "count", **isolated)

@@ -119,43 +119,68 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
     {
         return None;
     }
-    let (Stmt::Return(value, drops, _), prefix) = body(&f.body).split_last()? else {
-        return None;
-    };
-    if !drops.is_empty() {
-        return None;
-    }
     path.push(i);
     let mut slots = [None; 12];
     slots[0] = Some(Fact::Byte(0));
     slots[1] = Some(Fact::Byte(1));
-    let mut work = 32;
-    let mut target = |id| summarize(plan, id, path, fuel);
-    for stmt in prefix {
-        let Stmt::Set(id, expr) = stmt else {
-            return None;
-        };
-        let mut read = |e: &Expr| *slots.get(root(e)? as usize)?;
-        let fact = if expr.ty == BYTE {
-            read(expr)?
-        } else {
-            Fact::Test(evaluate(expr, &mut read, &mut target, &mut work, 10)?)
-        };
-        let slot = slots.get_mut(*id as usize)?;
-        if slot.is_some() {
-            return None;
-        }
-        *slot = Some(fact);
-    }
-    let bits = evaluate(
-        value,
-        &mut |e| *slots.get(root(e)? as usize)?,
-        &mut target,
-        &mut work,
-        10,
-    )?;
+    let mut accepted = 0;
+    let pending = paths(
+        &f.body, slots, ALL, &mut accepted,
+        &mut |id| summarize(plan, id, path, fuel), &mut 48, 8,
+    );
     path.pop();
-    relation(bits)
+    if pending? != 0 {
+        return None;
+    }
+    relation(accepted)
+}
+
+// Each bit denotes one possible ordering of the two parameters.
+// A return consumes its incoming orderings. Only fallthrough bits
+// reach the suffix. Branch-local definitions never escape their arm.
+fn paths(
+    stmts: &[Stmt],
+    mut slots: [Option<Fact>; 12],
+    mut live: u8,
+    accepted: &mut u8,
+    target: &mut impl FnMut(usize) -> Option<IntCC>,
+    work: &mut usize,
+    depth: usize,
+) -> Option<u8> {
+    if depth == 0 {
+        return None;
+    }
+    for stmt in body(stmts) {
+        if live == 0 {
+            break;
+        }
+        *work = work.checked_sub(1)?;
+        let mut read = |e: &Expr| *slots.get(root(e)? as usize)?;
+        let mut test = |e: &Expr| match e.kind {
+            Logical::Bool(v) => Some(if v { ALL } else { 0 }),
+            _ => evaluate(e, &mut read, target, work, 10),
+        };
+        match stmt {
+            Stmt::Set(id, e) => {
+                let fact = if e.ty == BYTE { read(e)? } else { Fact::Test(test(e)?) };
+                if slots.get_mut(*id as usize)?.replace(fact).is_some() {
+                    return None;
+                }
+            }
+            Stmt::Return(e, drops, _) if drops.is_empty() => {
+                *accepted |= live & test(e)?;
+                return Some(0);
+            }
+            Stmt::If(e, yes, no) => {
+                let bits = test(e)?;
+                let taken = paths(yes, slots, live & bits, accepted, target, work, depth - 1)?;
+                let skipped = paths(no, slots, live & !bits, accepted, target, work, depth - 1)?;
+                live = taken | skipped;
+            }
+            _ => return None,
+        }
+    }
+    Some(live)
 }
 
 pub(in crate::compiler::native) fn extend(
