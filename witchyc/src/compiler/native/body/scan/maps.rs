@@ -7,22 +7,12 @@ use crate::compiler::{
     native::Function,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Operand {
     First,
     Second,
     Literal(u8),
     Result(u8),
-}
-
-impl Operand {
-    fn swapped(self) -> Self {
-        match self {
-            Self::First => Self::Second,
-            Self::Second => Self::First,
-            Self::Literal(_) | Self::Result(_) => self,
-        }
-    }
 }
 
 const DIRECT: [Operand; 2] = [Operand::First, Operand::Second];
@@ -43,6 +33,11 @@ impl Recipe {
     }
 
     fn push(&mut self, bits: Bits, inputs: [Operand; 2]) -> Option<Operand> {
+        // Only total operations enter this list. Share identical
+        // subexpressions without dropping their input access checks.
+        if let Some(i) = self.steps[..self.len].iter().position(|step| *step == (bits, inputs)) {
+            return Some(Operand::Result(i as u8));
+        }
         *self.steps.get_mut(self.len)? = (bits, inputs);
         self.len += 1;
         Some(Operand::Result((self.len - 1) as u8))
@@ -170,6 +165,67 @@ fn operation(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
     }
 }
 
+// Bind direct and helper-derived operations to the same two physical
+// lane inputs. All evaluated accesses, including unused actuals, enter
+// the extent and overlap plan before a recipe can be selected.
+#[derive(Default)]
+struct Sources<'a> {
+    first: Option<&'a Expr>,
+    other: Option<&'a Expr>,
+    key: Option<&'a Expr>,
+}
+
+impl<'a> Sources<'a> {
+    fn collect(
+        &mut self, expr: &'a Expr, index: u32, functions: &[Function],
+        recipe: &mut Recipe, depth: usize,
+    ) -> Option<Operand> {
+        if depth > MAX_STEPS || expr.ty != Ty::Unsigned(Scalar::U8) {
+            return None;
+        }
+        if let Logical::U64(n) = expr.kind {
+            return Some(Operand::Literal(u8::try_from(n).ok()?));
+        }
+        if let Logical::SliceIndex(src, pos, _) = &expr.kind {
+            if root(pos)? != index {
+                return None;
+            }
+            let id = root(src)?;
+            if root(self.first.get_or_insert(src)) == Some(id) {
+                return Some(Operand::First);
+            }
+            return (self.key.is_none() && root(self.other.get_or_insert(src)) == Some(id))
+                .then_some(Operand::Second);
+        }
+        if let Some(id) = root(expr) {
+            return (self.other.is_none() && root(self.key.get_or_insert(expr)) == Some(id))
+                .then_some(Operand::Second);
+        }
+        let (op, [a, b]) = operation(expr)?;
+        let left = self.collect(a, index, functions, recipe, depth + 1)?;
+        let right = if std::ptr::eq(a, b) { left } else {
+            self.collect(b, index, functions, recipe, depth + 1)?
+        };
+        match op {
+            Operation::Direct(bits) => recipe.push(bits, [left, right]),
+            Operation::Call(id) => {
+                let callee = functions.get(id)?.byte_op.as_deref()?;
+                let mut results = [left; MAX_STEPS];
+                for (i, &(bits, args)) in callee.steps[..callee.len].iter().enumerate() {
+                    let inputs = args.map(|arg| match arg {
+                        Operand::First => left,
+                        Operand::Second => right,
+                        Operand::Literal(_) => arg,
+                        Operand::Result(j) => results[usize::from(j)],
+                    });
+                    results[i] = recipe.push(bits, inputs)?;
+                }
+                Some(results[callee.len - 1])
+            }
+        }
+    }
+}
+
 struct Kernel<'a> {
     index: u32,
     visible: u32,
@@ -229,47 +285,28 @@ fn kernel<'a>(
         [Stmt::Set(id, e)] if root(rhs) == Some(*id) => (Some(*id), e),
         _ => return None,
     };
-    let input = |read: &'a Expr| {
-        let Logical::SliceIndex(src, pos, _) = &read.kind else {
+    let (source, other, key, op) = if operation(expr).is_some() {
+        let mut sources = Sources::default();
+        let mut recipe = Recipe::empty();
+        let Operand::Result(last) = sources.collect(expr, visible, functions, &mut recipe, 0)? else {
             return None;
         };
-        (read.ty == byte && root(pos)? == visible).then_some(src.as_ref())
-    };
-    let (source, other, key, op) = match operation(expr) {
-        Some((operation, [a, b])) => {
-            let mut op = match operation {
-                Operation::Direct(bits) => {
-                    let mut recipe = Recipe::empty();
-                    recipe.push(bits, DIRECT)?;
-                    recipe
-                }
-                Operation::Call(id) => *functions.get(id)?.byte_op.as_deref()?,
-            };
-            if !zip && op.steps[..op.len].iter().any(|(bits, _)|
-                matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul))
-            {
-                return None;
-            }
-            let swap = !matches!(a.kind, Logical::SliceIndex(..));
-            let (read, key) = if swap { (b, a) } else { (a, b) };
-            // Keep both actuals in the access plan even if one is
-            // unused. Its evaluation may still fail in the scalar loop.
-            if swap {
-                for (_, inputs) in &mut op.steps[..op.len] {
-                    *inputs = inputs.map(Operand::swapped);
-                }
-            }
-            let src = input(read)?;
-            if zip && matches!(key.kind, Logical::SliceIndex(..)) {
-                (Some(src), Some(input(key)?), None, Some(op))
-            } else {
-                (Some(src), None, Some(key), Some(op))
-            }
+        if usize::from(last) + 1 != recipe.len || sources.first.is_none() {
+            return None;
         }
-        None if zip && matches!(expr.kind, Logical::SliceIndex(..)) => {
-            (Some(input(expr)?), None, None, None)
+        if !zip && (sources.other.is_some() || recipe.steps[..recipe.len].iter().any(|(bits, _)|
+            matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul)))
+        {
+            return None;
         }
-        _ => (None, None, Some(expr), None),
+        (sources.first, sources.other, sources.key, Some(recipe))
+    } else if let Logical::SliceIndex(src, pos, _) = &expr.kind {
+        if !zip || expr.ty != byte || root(pos)? != visible {
+            return None;
+        }
+        (Some(src.as_ref()), None, None, None)
+    } else {
+        (None, None, Some(expr), None)
     };
     let stable = |id| id != visible && id != index && id != *cell && Some(id) != saved;
     if let Some(key) = key
@@ -397,7 +434,7 @@ impl Body<'_, '_> {
             if k.other.is_some() {
                 self.loops.zipped += 1;
                 self.loops.growth += 32;
-            } else {
+            } else if k.op.is_none() {
                 self.loops.copied += 1;
             }
             None
@@ -435,7 +472,7 @@ impl Body<'_, '_> {
         let result = if let Some(recipe) = k.op {
             let bytes = load(bases[0]);
             let key = key.unwrap_or_else(|| {
-                if bases[0] == bases[1] { bytes } else { load(bases[1]) }
+                if k.other.is_none() || bases[0] == bases[1] { bytes } else { load(bases[1]) }
             });
             let mut results = [bytes; MAX_STEPS];
             for (step, &(op, inputs)) in recipe.steps[..recipe.len].iter().enumerate() {

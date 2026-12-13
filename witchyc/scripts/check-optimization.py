@@ -908,6 +908,14 @@ fn packed(dst: &mut [U8], src: &[U8], key: U8):
     for i in 0..dst.len():
         dst[i] = encode(key, src[i])
 
+fn direct(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = U8.truncate(U8.to_u64((src[i] & 63) ^ key) * U8.to_u64((src[i] & 63) ^ key)) | 128
+
+fn mixed(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = square_byte((src[i] & 63) ^ key) | 128
+
 fn fallback(dst: &mut [U8], src: &[U8], key: U8):
     for i in 0..dst.len():
         dst[i] = oversized(key, src[i])
@@ -920,14 +928,23 @@ fn main(console: Console<Write>):
     packed(b.slice_mut(), a.slice(), 75)
     for i in 0..35:
         console.print_int(U8.to_u64(b[i]))
+    direct(b.slice_mut(), a.slice(), 75)
+    for i in 0..35:
+        console.print_int(U8.to_u64(b[i]))
+    mixed(b.slice_mut(), a.slice(), 75)
+    for i in 0..35:
+        console.print_int(U8.to_u64(b[i]))
     fallback(b.slice_mut(), a.slice(), 75)
     for i in 0..35:
         console.print_int(U8.to_u64(b[i]))
 """)
     encoded = [((((i * 23) & 63) ^ 75) ** 2 & 255) | 128 for i in range(35)]
-    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in encoded + [v ^ 7 for v in encoded]))
-    ir = body(source, "packed", **isolated)
-    assert ir.count("load.i8x16") == 1 and "bxor" in ir and "bor" in ir, ir
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in encoded * 3 + [v ^ 7 for v in encoded]))
+    for name in ("direct", "mixed", "packed"):
+        ir = body(source, name, **isolated)
+        assert ir.count("load.i8x16") == 1 and "bxor" in ir and "bor" in ir, ir
+    assert "load.i8x16" in body(source, "direct", **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
+    assert "load.i8x16" not in body(source, "mixed", **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
     assert "load.i8x16" not in body(source, "packed", **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
     assert "load.i8x16" not in body(source, "fallback", **isolated)
 
