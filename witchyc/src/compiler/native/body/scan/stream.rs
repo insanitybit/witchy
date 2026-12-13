@@ -1,6 +1,7 @@
 //! Recover a unit-step stream from verified private call bodies.
 //! The original match consumes the tail, including the exhaustion call.
 use super::super::Location;
+use super::fold::{self, Kind};
 use super::{
     Binary, Body, Expr, I8X16, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result,
     Scalar, Stmt, Ty, ascending, body, condition, relation, root, unit_step,
@@ -245,7 +246,7 @@ struct Stream<'a> {
     environment: &'a Place,
     data: u32,
     test: Option<(Needle<'a>, IntCC)>,
-    sum: bool,
+    reduction: Option<Kind>,
     producer: Option<(super::maps::Recipe, [Option<u32>; 2])>,
     transform: Option<super::maps::Transform<'a>>,
     interval: Option<(u32, &'a Place, u32, u64)>,
@@ -316,18 +317,15 @@ impl Body<'_, '_> {
                     body(&some.body),
                 )
             };
-        // A predicate may guard either a unit count or an exact sum.
+        // Counts have no reduction kind. The other consumers share
+        // the direct fold's arithmetic and identity rules.
         let mut transform = None;
-        let mut accumulator = |item: u32, accepted: u32, step: &'a Stmt| -> Option<u32> {
-            let Stmt::StorePlace(_, p, Some(Binary::Add), value) = step else {
-                return None;
-            };
-            if !self.loops.widen || p.pointer || !p.projections.is_empty()
-                || p.ty != Ty::U64 || [item, accepted].contains(&p.root)
-            {
+        let mut accumulator = |item: u32, accepted: u32, step: &'a Stmt| {
+            let (kind, total, value) = fold::accumulator(step)?;
+            if !self.loops.widen || [item, accepted].contains(&total) {
                 return None;
             }
-            let term = super::fold::widened(value, self.functions)?;
+            let term = fold::widened(value, self.functions)?;
             if root(term) != Some(accepted) {
                 if !self.loops.maps {
                     return None;
@@ -335,21 +333,31 @@ impl Body<'_, '_> {
                 let map = super::maps::Transform::yielded(
                     term, item, accepted, self.functions, self.loops.zipmaps,
                 )?;
-                if !map.stable(self, &[item, accepted, p.root]) {
+                if !map.stable(self, &[item, accepted, total]) {
                     return None;
                 }
                 transform = Some(map);
             }
-            Some(p.root)
+            Some((kind, total))
         };
-        let mut sum = None;
+        let mut reduction = None;
         let (operation, action) = match operations {
             [Stmt::Set(id, e), step @ Stmt::StorePlace(..)] => {
-                sum = Some(accumulator(*id, *id, step)?);
+                reduction = Some(accumulator(*id, *id, step)?);
                 (e, None)
             }
-            [Stmt::Set(id, e), Stmt::If(check, yes, no)] if no.is_empty() => {
-                (e, Some((*id, check, yes)))
+            [Stmt::Set(id, e), step @ Stmt::If(check, yes, no)] if no.is_empty() => {
+                if self.loops.widen && let Some((kind, total, compared, stored)) = fold::extremum(step) {
+                    if total == *id || root(fold::widened(compared, self.functions)?)? != *id
+                        || root(fold::widened(stored, self.functions)?)? != *id
+                    {
+                        return None;
+                    }
+                    reduction = Some((kind, total));
+                    (e, None)
+                } else {
+                    (e, Some((*id, check, yes)))
+                }
             }
             [Stmt::If(check, yes, no)] if no.is_empty() => (check, None),
             _ => return None,
@@ -406,7 +414,7 @@ impl Body<'_, '_> {
                     return None;
                 }
                 interval = Some((bias, filter, high, low));
-                sum = Some(p.root);
+                reduction = Some((Kind::Sum, p.root));
                 (data, None, p.root)
             }
             (&Summary::Map(data), Some((id, check, yes))) => {
@@ -439,12 +447,12 @@ impl Body<'_, '_> {
                     let (cc, n, _) = condition::direct(self.functions, check, Some(id), item)?;
                     (Needle::Scalar(n), cc)
                 };
-                sum = accumulator(id, accepted, step);
-                let total = sum.or_else(|| increment(step))?;
+                reduction = accumulator(id, accepted, step);
+                let total = reduction.map(|(_, total)| total).or_else(|| increment(step))?;
                 (data, Some(predicate), total)
             }
-            (&Summary::Map(data), None) => (data, None, sum?),
-            (&Summary::Filter(data, n, cc), None) if sum.is_none() => {
+            (&Summary::Map(data), None) => (data, None, reduction?.1),
+            (&Summary::Filter(data, n, cc), None) if reduction.is_none() => {
                 let [Stmt::If(_, yes, _)] = operations else {
                     return None;
                 };
@@ -466,7 +474,7 @@ impl Body<'_, '_> {
         }
         Some(Stream {
             cursor,
-            sum: sum.is_some(),
+            reduction: reduction.map(|(kind, _)| kind),
             producer,
             transform,
             interval,
@@ -486,9 +494,10 @@ impl Body<'_, '_> {
         let Some(c) = self.stream_reduction(test, stmts) else {
             return Ok(false);
         };
-        let cost = match (c.sum, c.test.is_some()) {
+        let cost = match (c.reduction.is_some(), c.test.is_some()) {
             (true, true) => 96,
             (true, false) if c.interval.is_some() => 128,
+            (true, false) if matches!(c.reduction, Some(Kind::Min | Kind::Max)) => 112,
             (true, false) => 88,
             (false, _) => 64,
         } + c.transform.as_ref().map_or(0, |m| m.cost())
@@ -614,13 +623,13 @@ impl Body<'_, '_> {
             .icmp(IntCC::UnsignedLessThanOrEqual, limit, len);
         // A byte contributes at most 255 to a sum or one to a count. If the remaining
         // range might overflow, let the scalar loop find the first trap.
-        let left = self.fb.ins().isub(limit, start);
-        let room = self.byte_reduction_room(seed, c.sum);
-        let fits = self
-            .fb
-            .ins()
-            .icmp(IntCC::UnsignedLessThanOrEqual, left, room);
-        let mut safe = self.fb.ins().band(authorized, fits);
+        let mut safe = authorized;
+        if matches!(c.reduction, None | Some(Kind::Sum)) {
+            let left = self.fb.ins().isub(limit, start);
+            let room = self.byte_reduction_room(seed, c.reduction.is_some());
+            let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, left, room);
+            safe = self.fb.ins().band(safe, fits);
+        }
         let mut subtract = None;
         let mask = if let Some((bias, filter, high, low)) = interval {
             let receiver = self.place(filter)?;
@@ -634,6 +643,9 @@ impl Body<'_, '_> {
             subtract = Some(origin);
             Some((IntCC::UnsignedLessThanOrEqual, width))
         } else if let Some((needle, cc)) = c.test {
+            if let Some(kind) = c.reduction {
+                safe = kind.masked_guard(self, seed, safe);
+            }
             let target = match needle {
                 Needle::Scalar(n) => {
                     let v = self.one(n)?;
@@ -657,8 +669,7 @@ impl Body<'_, '_> {
             recipe.prepare(self, keys)
         });
         let prepared = c.transform.map(|m| m.prepare(self)).transpose()?;
-        let sum = super::fold::Kind::Sum;
-        let initial = if c.sum { sum.initial(self) } else { seed };
+        let initial = c.reduction.map_or(seed, |kind| kind.initial(self));
         let ty = self.fb.func.dfg.value_type(initial);
         let at = self.fb.append_block_param(head, I64);
         let count = self.fb.append_block_param(head, ty);
@@ -671,16 +682,17 @@ impl Body<'_, '_> {
         // A producer runs before the predicate. Consumer transformations
         // below contribute only where that predicate accepts the byte.
         let bytes = producer.map_or(bytes, |m| m.transform(self, bytes, None));
-        let delta = if c.sum {
+        let acc = if let Some(kind) = c.reduction {
             let bytes = subtract.map_or(bytes, |origin| self.fb.ins().isub(bytes, origin));
             let values = prepared.map_or(bytes, |m| m.transform(self, bytes, None));
-            let lanes = sum.filtered(self, values, bytes, mask);
-            sum.chunk(self, lanes)
+            let lanes = kind.filtered(self, values, bytes, mask);
+            let part = kind.chunk(self, lanes);
+            kind.merge(self, count, part)
         } else {
             let (cc, splat) = mask.expect("a count requires a predicate");
-            self.count_matches(bytes, cc, splat)
+            let delta = self.count_matches(bytes, cc, splat);
+            self.fb.ins().iadd(count, delta)
         };
-        let acc = self.fb.ins().iadd(count, delta);
         let next = self.fb.ins().iadd_imm_s(at, 16);
         let more = self.another_chunk(next, limit, 16, stop);
         self.fb
@@ -688,7 +700,7 @@ impl Body<'_, '_> {
             .brif(more, head, &[next.into(), acc.into()], finish, &[]);
         self.switch_to(finish);
         self.write_location(output, &[next])?;
-        let result = if c.sum { sum.finish(self, seed, acc) } else { acc };
+        let result = c.reduction.map_or(acc, |kind| kind.finish(self, seed, acc));
         self.fb.def_var(total, result);
         self.fb.ins().jump(tail, &[]);
         self.switch_to(tail);

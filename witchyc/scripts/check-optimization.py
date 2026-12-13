@@ -2926,6 +2926,76 @@ fn main(console: Console<Write>):
     assert "load.i8x16" not in body(window, "distance", **isolated)
 
 
+def check_stream_folds():
+    import operator
+    source = Path(tmp) / "stream_folds.wy"
+    values = [(i * 113 + 49) % 256 for i in range(49)]
+    declarations = ["import console", "import iter"]
+    driver = ["fn main(console: Console<Write>):",
+              f"    let data: [U8; 49] = {values}",
+              "    for n in 0..50:"]
+    cases = []
+    names = []
+    for op, expression, combine in [
+        ("wrap", "U64.wrapping_add(total, U8.to_u64(byte))", operator.add),
+        ("bits", "U8.to_u64(byte) | total", operator.or_),
+        ("common", "total & U8.to_u64(byte)", operator.and_),
+        ("parity", "total ^ U8.to_u64(byte)", operator.xor),
+        ("smallest", "if U8.to_u64(byte) <= total:", min),
+        ("largest", "if total < U8.to_u64(byte):", max),
+    ]:
+        extreme = combine in (min, max)
+        for masked in ((False,) if extreme else (False, True)):
+            name = op + ("_selected" if masked else "_all")
+            names.append(name)
+            stream = "map(0..stop, fn(i: U64) -> U8: data[i])"
+            extra = ""
+            if masked:
+                stream = f"filter({stream}, fn(x: U8) -> Bool: x > cutoff)"
+                extra = ", cutoff: U8"
+            update = expression + "\n            total = U8.to_u64(byte)" if extreme else "total = " + expression
+            declarations.append(f"""
+fn {name}(data: &[U8], stop: U64, seed: U64{extra}) -> U64:
+    let mut total = seed
+    for byte in {stream}:
+        {update}
+    return total
+""")
+            seeds = [(2**64 - 11, 255), (255, 98), (2**64 - 11, 98)] if masked else [(2**64 - 11, -1), (3, -1)]
+            for seed, cutoff in seeds:
+                arg = f", {cutoff}" if masked else ""
+                driver.append(f"        console.print_int({name}(data.slice(), n, {seed}{arg}))")
+                cases.append((seed, cutoff, combine))
+    declarations.append("""
+fn different(data: &[U8], stop: U64) -> U64:
+    let mut total: U64 = 256
+    for byte in map(0..stop, fn(i: U64) -> U8: data[i]):
+        if U8.to_u64(byte) < total:
+            total = 17
+    return total
+""")
+    driver.append("        console.print_int(different(data.slice(), n))")
+    expected = []
+    for n in range(50):
+        for seed, cutoff, combine in cases:
+            for value in values[:n]:
+                if value > cutoff:
+                    seed = combine(seed, value) % (2**64)
+            expected.append(seed)
+        expected.append(17 if n else 256)
+    source.write_text("\n".join(declarations + driver) + "\n")
+    for disabled in ("", "stream"):
+        result = run(compiler, "build", source, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled,
+                     **isolated)
+        assert list(map(int, run(exe, "--output").stdout.split())) == expected
+        negative = result.stderr.decode().split("; different after Cranelift's mid-end\n")[1].split("}", 1)[0]
+        assert "load.i8x16" not in negative, negative
+        for name in names:
+            ir = result.stderr.decode().split(f"; {name} after Cranelift's mid-end\n")[1].split("}", 1)[0]
+            assert ("load.i8x16" in ir) == (not disabled), (name, ir)
+
+
 def check_reductions():
     reductions = Path(tmp) / "reductions.wy"
     reductions.write_text("""import console
@@ -6441,7 +6511,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

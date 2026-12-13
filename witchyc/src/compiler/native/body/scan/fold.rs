@@ -144,37 +144,42 @@ fn recurrence<'a>(
         *map = Some(transform);
         Some(bytes)
     };
-    if let Stmt::If(test, yes, no) = s {
-        if !body(no).is_empty() {
-            return None;
-        }
-        let [Stmt::StorePlace(_, p, None, e)] = body(yes) else {
-            return None;
-        };
-        if p.pointer || !p.projections.is_empty() || p.ty != Ty::U64 {
-            return None;
-        }
-        let Logical::Binary(_, op, a, b) = &test.kind else {
-            return None;
-        };
-        let bytes = read(e, index)?;
-        let reversed = if root(b) == Some(p.root) && root(read(a, index)?) == root(bytes) {
-            false
-        } else if root(a) == Some(p.root) && root(read(b, index)?) == root(bytes) {
-            true
-        } else {
-            return None;
-        };
-        return match op {
-            Binary::Lt | Binary::Le => {
-                Some((if reversed { Kind::Max } else { Kind::Min }, p.root, bytes))
-            }
-            Binary::Gt | Binary::Ge => {
-                Some((if reversed { Kind::Min } else { Kind::Max }, p.root, bytes))
-            }
-            _ => None,
-        };
+    if let Some((kind, total, compared, stored)) = extremum(s) {
+        let bytes = read(stored, index)?;
+        return (root(read(compared, index)?) == root(bytes)).then_some((kind, total, bytes));
     }
+    let (kind, total, input) = accumulator(s)?;
+    Some((kind, total, term(input)?))
+}
+
+// The caller must establish that both expressions produce the
+// same byte without introducing another observable evaluation.
+pub(super) fn extremum(s: &Stmt) -> Option<(Kind, u32, &Expr, &Expr)> {
+    let Stmt::If(test, yes, no) = s else { return None };
+    let [Stmt::StorePlace(_, p, None, stored)] = body(yes) else { return None };
+    if !body(no).is_empty() || p.pointer || !p.projections.is_empty() || p.ty != Ty::U64 {
+        return None;
+    }
+    let Logical::Binary(_, op, a, b) = &test.kind else { return None };
+    let (compared, reversed) = if root(b) == Some(p.root) {
+        (a, false)
+    } else if root(a) == Some(p.root) {
+        (b, true)
+    } else {
+        return None;
+    };
+    let less = match op {
+        Binary::Lt | Binary::Le => true,
+        Binary::Gt | Binary::Ge => false,
+        _ => return None,
+    };
+    let kind = if less != reversed { Kind::Min } else { Kind::Max };
+    Some((kind, p.root, compared, stored))
+}
+
+// Match only commutative updates of a bare word. Each caller must
+// independently prove the other operand is a stable byte producer.
+pub(super) fn accumulator(s: &Stmt) -> Option<(Kind, u32, &Expr)> {
     let Stmt::StorePlace(_, p, op, e) = s else {
         return None;
     };
@@ -182,7 +187,7 @@ fn recurrence<'a>(
         return None;
     }
     if let Some(Binary::Add) = op {
-        return Some((Kind::Sum, p.root, term(e)?));
+        return Some((Kind::Sum, p.root, e));
     }
     if op.is_some() {
         return None;
@@ -209,7 +214,7 @@ fn recurrence<'a>(
     } else {
         return None;
     };
-    Some((kind, p.root, term(input)?))
+    Some((kind, p.root, input))
 }
 
 // Sum the distance from a lower bound for widened bytes in an inclusive
@@ -313,7 +318,7 @@ impl Kind {
         self.merge(b, seed, reduced)
     }
 
-    fn merge(self, b: &mut Body<'_, '_>, x: Value, y: Value) -> Value {
+    pub(super) fn merge(self, b: &mut Body<'_, '_>, x: Value, y: Value) -> Value {
         match self {
             Self::Sum | Self::Wrap => b.fb.ins().iadd(x, y),
             Self::Min => b.fb.ins().umin(x, y),
@@ -322,6 +327,14 @@ impl Kind {
             Self::Or => b.fb.ins().bor(x, y),
             Self::Xor => b.fb.ins().bxor(x, y),
         }
+    }
+
+    // Masked AND uses 255 for rejected lanes. With no accepted
+    // bytes this must preserve even the upper bits of the seed.
+    pub(super) fn masked_guard(self, b: &mut Body<'_, '_>, seed: Value, safe: Value) -> Value {
+        if self != Kind::And { return safe; }
+        let narrow = b.fb.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual, seed, 255);
+        b.fb.ins().band(safe, narrow)
     }
 
     pub(super) fn filtered(
@@ -607,12 +620,7 @@ impl Body<'_, '_> {
             subtract = Some(origin);
             Some((IntCC::UnsignedLessThanOrEqual, width))
         } else if let Some((cc, needle, _)) = filter {
-            // If every lane is inactive, a byte AND identity must
-            // preserve the entire seed, including its high bits.
-            if kind == Kind::And {
-                let narrow = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual, seed, 255);
-                safe = self.fb.ins().band(safe, narrow);
-            }
+            safe = kind.masked_guard(self, seed, safe);
             let value = self.one(needle)?;
             let byte = self.fb.ins().ireduce(I8, value);
             Some((cc, self.fb.ins().splat(I8X16, byte)))
