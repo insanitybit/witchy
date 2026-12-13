@@ -161,10 +161,10 @@ impl BlockMemory {
 }
 
 impl Regions {
-    pub(super) fn new(enabled: bool, fields: bool) -> Self {
+    pub(super) fn new(enabled: bool, fields: bool, ceiling: usize) -> Self {
         Self {
             fields,
-            remaining: if enabled { 1 << 20 } else { 0 },
+            remaining: if enabled { ceiling.min(1 << 20) } else { 0 },
             ..Self::default()
         }
     }

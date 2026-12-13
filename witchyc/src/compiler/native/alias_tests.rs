@@ -685,7 +685,7 @@ fn field_versions_respect_width_overlap_and_unknown_pointers() {
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
         let roots = [(base, Root { mutable: true, owners: Default::default() })];
-        Regions::new(true, true).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
+        Regions::new(true, true, usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
         assert_eq!((counts.reused, counts.stores), (expected, 0));
         assert_eq!(f.dfg.resolve_aliases(read) == first, expected == 1);
         optimize(f);
@@ -713,7 +713,7 @@ fn exclusive_overwrites_stop_at_a_possible_observation() {
         let flow = Flow::new(&f);
         let mut counts = Counts::default();
         let roots = [(base, Root { mutable: true, owners: Default::default() })];
-        Regions::new(true, true).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
+        Regions::new(true, true, usize::MAX).run(FuncId::from_u32(0), &mut f, &flow, &roots, &mut counts);
         assert_eq!(f.layout.inst_block(old).is_none(), fence == 0);
         assert_eq!(f.layout.inst_block(new).is_none(), fence == 3);
         optimize(f);

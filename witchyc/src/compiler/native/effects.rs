@@ -213,9 +213,9 @@ pub(super) struct Queries {
 }
 
 impl Queries {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(ceiling: usize) -> Self {
         Self {
-            remaining: 65536,
+            remaining: ceiling.min(65536),
             ..Self::default()
         }
     }

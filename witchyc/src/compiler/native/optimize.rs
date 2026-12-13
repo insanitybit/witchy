@@ -65,6 +65,7 @@ pub(super) struct Pipeline {
     pub(super) divisors: bool,
     aggregate_budget: usize,
     calls: bool,
+    local_budget: usize,
     aggregates: bool,
     pairs: bool,
     captures: bool,
@@ -213,6 +214,15 @@ impl Pipeline {
                 _ => return Err(error(format!("unknown native optimization {name}"))),
             }
         }
+        // The diagnostic ceiling applies independently to each module pool.
+        // Preserve each pool's units and never relax a production limit.
+        let ceiling = match setting("WITCHY_NATIVE_OPT_BUDGET")?.as_str() {
+            "" => usize::MAX,
+            s if s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<usize>()
+                .map_err(|_| error("optimizer budget exceeds usize"))?,
+            _ => return Err(error("expected a nonnegative integer for WITCHY_NATIVE_OPT_BUDGET")),
+        };
+        let cap = |n: usize| n.min(ceiling);
         let mut report = std::env::var_os("WITCHY_NATIVE_OPT_REPORT")
             .map(|path| File::create_new(path).map_err(error))
             .transpose()?;
@@ -224,24 +234,24 @@ impl Pipeline {
             checked_values,
             broad_reuse,
             placement,
-            induction: induction.then_some(1 << 18),
+            induction: induction.then_some(cap(1 << 18)),
             unswitch,
             peel,
             reductions,
-            effects: effects.then(super::effects::Queries::new),
-            regions: super::regions::Regions::new(regions, fields),
+            effects: effects.then(|| super::effects::Queries::new(ceiling)),
+            regions: super::regions::Regions::new(regions, fields, ceiling),
             regions_enabled: regions,
             unroll,
-            expansion: 8192,
-            loop_visits: 16384,
-            special_clones: 128,
-            special_budget: if specialize { 65536 } else { 0 },
-            edge_budget: if edges { 1 << 20 } else { 0 },
+            expansion: cap(8192),
+            loop_visits: cap(16384),
+            special_clones: cap(128),
+            special_budget: if specialize { cap(65536) } else { 0 },
+            edge_budget: if edges { cap(1 << 20) } else { 0 },
             fragments: fragments && captures,
             broad_fragments,
-            fragment_budget: 1 << 16,
-            capture_budget: if captures { 1 << 18 } else { 0 },
-            pair_budget: if pairs { 65536 } else { 0 },
+            fragment_budget: cap(1 << 16),
+            capture_budget: if captures { cap(1 << 18) } else { 0 },
+            pair_budget: if pairs { cap(65536) } else { 0 },
             scan,
             widen: widen && scan && fold,
             fold,
@@ -250,17 +260,18 @@ impl Pipeline {
             predicates: scan && predicates,
             divisors,
             conditions: scan && predicates && conditions,
-            aggregate_budget: if aggregates { 1 << 20 } else { 0 },
+            aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
+            local_budget: cap(65536),
             calls, aggregates, pairs, captures, specialize, relations, edges,
             literals,
             guards,
             scalar,
-            scalar_budget: 1 << 22,
+            scalar_budget: cap(1 << 22),
             executable: executable && scalar,
             across_joins,
-            revisit_budget: if revisit && executable && scalar { 1 << 18 } else { 0 },
-            guard_budget: 1 << 22,
-            remaining: 1 << 20,
+            revisit_budget: if revisit && executable && scalar { cap(1 << 18) } else { 0 },
+            guard_budget: cap(1 << 22),
+            remaining: cap(1 << 20),
             report,
         })
     }
@@ -356,14 +367,14 @@ impl Pipeline {
     ) -> super::Result<super::demand::Private> {
         use super::demand::inputs;
         let Some(report) = &mut self.report else {
-            return inputs(plan, marker, layout, self.calls, self.scan && (self.fold || self.rangescan), None);
+            return inputs(plan, marker, layout, self.calls, self.local_budget, self.scan && (self.fold || self.rangescan), None);
         };
         let mut trace = Vec::new();
-        let decisions = inputs(plan, marker, layout, self.calls, self.scan && (self.fold || self.rangescan), Some(&mut trace))?;
+        let decisions = inputs(plan, marker, layout, self.calls, self.local_budget, self.scan && (self.fold || self.rangescan), Some(&mut trace))?;
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, false, None)?)
+            Some(inputs(plan, marker, layout, false, 0, false, None)?)
         } else {
             None
         };

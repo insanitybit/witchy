@@ -96,6 +96,20 @@ fn main(console: Console<Write>):
     assert selected["mapped"] == selected["filtered"] == "range=0,stream=1"
     assert selected["find"] == selected["captured"] == "range=1,stream=0"
     assert "changing" not in selected
+    ordinary = exe.read_bytes()
+    for limit in ("0", "1", "39"):
+        exhausted = Path(tmp) / f"limit-{limit}.tsv"
+        ir = body(streams, "mapped", WITCHY_NATIVE_OPT_BUDGET=limit,
+                  WITCHY_NATIVE_OPT_REPORT=str(exhausted))
+        assert "load.i8x16" not in ir
+        with exhausted.open() as trace:
+            rows = list(csv.DictReader(trace, delimiter="\t"))
+        assert any(r["status"] == "budget" for r in rows)
+        assert sum(int(r["expansion_bound"]) for r in rows if r["pass"] == "unroll") <= int(limit)
+    body(streams, "mapped", WITCHY_NATIVE_OPT_BUDGET="99999999")
+    assert ordinary == exe.read_bytes()
+    run(compiler, "build", streams, "-o", exe, "--target=native", "--profile=release",
+        WITCHY_NATIVE_OPT_BUDGET="-1", reject=b"expected a nonnegative integer")
     assert "load.i8x16" not in body(streams, "mapped", WITCHY_NATIVE_OPT_DISABLE="stream")
     assert "load.i8x16" not in body(streams, "captured", WITCHY_NATIVE_OPT_DISABLE="rangescan")
 

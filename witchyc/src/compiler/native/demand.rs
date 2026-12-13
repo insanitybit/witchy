@@ -95,6 +95,7 @@ pub(super) fn inputs(
     marker: bool,
     layout: &super::layout::Layout,
     calls: bool,
+    local_budget: usize,
     track_short: bool,
     mut trace: Option<&mut Vec<(usize, u128)>>,
 ) -> super::Result<Private> {
@@ -170,7 +171,7 @@ pub(super) fn inputs(
             d.locals = start..start;
             // Limit the total number of extra nodes. A local outside this
             // budget is an unknown source, as in parameter-only propagation.
-            if calls && f.locals.len() <= 4096 && start - n + f.locals.len() <= 65536 {
+            if calls && f.locals.len() <= 4096 && start - n + f.locals.len() <= local_budget {
                 d.locals = start..start + f.locals.len();
                 for local in &f.locals {
                     let stable = !local.mutable
