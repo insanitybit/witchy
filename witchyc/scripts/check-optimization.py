@@ -940,6 +940,23 @@ fn repeated_input(dst: &mut [U8], src: &[U8], key: U8):
     for i in 0..dst.len():
         dst[i] = same_operand(src[i], key)
 
+fn twice(x: U8) -> U8:
+    return U8.truncate(U8.to_u64(x) + U8.to_u64(x))
+
+fn second(x: U8, y: U8) -> U8:
+    return twice(y)
+
+fn route(x: U8, y: U8) -> U8:
+    return second(y, x)
+
+fn unary(dst: &mut [U8], src: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = twice(src[i])
+
+fn routed(dst: &mut [U8], src: &[U8], check: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = route(src[i], check[i])
+
 fn main(console: Console<Write>):
     let mut a: [U8; 35] = [65; 35]
     let mut b: [U8; 35] = [0; 35]
@@ -960,16 +977,22 @@ fn main(console: Console<Write>):
     repeated_input(c.slice_mut(), a.slice(), 255)
     console.print_int(U8.to_u64(c[31]))
     console.print_int(U8.to_u64(c[34]))
+    unary(c.slice_mut(), a.slice())
+    console.print_int(U8.to_u64(c[32]))
+    routed(c.slice_mut(), b.slice(), a.slice())
+    console.print_int(U8.to_u64(c[31]))
+    console.print_int(U8.to_u64(c[34]))
 """)
     for disabled in ("", "maps", "mapcalls"):
         result = run(compiler, "build", maps, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert run(exe, "--output").stdout == b"147\n104\n42\n66\n67\n67\n42\n42\n"
-        for name in ("transform", "merge", "reset", "carry", "duplicate", "zip_bytes", "wrapped", "repeated_input"):
+        assert run(exe, "--output").stdout == b"147\n104\n42\n66\n67\n67\n42\n42\n84\n208\n210\n"
+        for name in ("transform", "merge", "reset", "carry", "duplicate", "zip_bytes", "wrapped",
+                     "repeated_input", "unary", "routed"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
-            packed = name not in ("carry", "repeated_input") and disabled != "maps"
-            if name == "wrapped" and disabled == "mapcalls":
+            packed = name != "carry" and disabled != "maps"
+            if name in ("wrapped", "repeated_input", "unary", "routed") and disabled == "mapcalls":
                 packed = False
             if name in ("duplicate", "zip_bytes", "wrapped"):
                 packed = packed and platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64")
@@ -979,6 +1002,25 @@ fn main(console: Console<Write>):
                 assert ("load.i8x16" in ir) == (name != "reset")
                 if name in ("zip_bytes", "wrapped"):
                     assert ir.count("load.i8x16") == 2 and "bxor" in ir, ir
+
+    # The ignored input still has a checked read. Its short extent
+    # must force scalar execution before the second complete chunk.
+    maps.write_text(maps.read_text().split("fn main(")[0] + """fn main(console: Console<Write>):
+    let mut dst: [U8; 35] = [0; 35]
+    let src: [U8; 35] = [7; 35]
+    let short: [U8; 31] = [1; 31]
+    routed(dst.slice_mut(), src.slice(), short.slice())
+    console.print_int(U8.to_u64(dst[31]))
+""")
+    failures = []
+    for disabled in ("", "mapcalls"):
+        result = run(compiler, "build", maps, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="routed", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert (b"i8x16" in result.stderr) == (not disabled)
+        stopped = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert stopped.returncode != 0 and not stopped.stdout, stopped
+        failures.append(stopped.returncode)
+    assert failures[0] == failures[1]
 
 
 def check_arithmetic_maps():

@@ -17,7 +17,7 @@ pub(in crate::compiler::native) fn summarize(
     let byte = Ty::Unsigned(Scalar::U8);
     for (i, target) in functions.iter_mut().enumerate() {
         let mut id = i;
-        let mut reversed = false;
+        let mut inputs = [0u8, 1];
         for _ in 0..8 {
             if fuel == 0 {
                 return;
@@ -28,7 +28,8 @@ pub(in crate::compiler::native) fn summarize(
             };
             let f = &instance.function;
             if f.result != byte
-                || f.params.as_slice() != [byte, byte]
+                || !(1..=2).contains(&f.params.len())
+                || !f.params.iter().all(|&ty| ty == byte)
                 || f.suspends
                 || f.contract.is_some()
                 || !f.addressed.is_empty()
@@ -44,14 +45,17 @@ pub(in crate::compiler::native) fn summarize(
             let Some((op, args)) = operation(expr) else {
                 break;
             };
-            match (root(args[0]), root(args[1])) {
-                (Some(0), Some(1)) => (),
-                (Some(1), Some(0)) => reversed = !reversed,
-                _ => break,
-            }
+            // Map each operand back to its original actual argument.
+            // A wrapper may permute, repeat or ignore a parameter.
+            let route = |arg: &Expr| {
+                let i = root(arg)? as usize;
+                (i < f.params.len()).then(|| inputs[i])
+            };
+            let (Some(a), Some(b)) = (route(args[0]), route(args[1])) else { break };
+            inputs = [a, b];
             match op {
                 Operation::Direct(bits) => {
-                    target.byte_op = Some((bits, reversed));
+                    target.byte_op = Some((bits, inputs));
                     break;
                 }
                 Operation::Call(callee) => id = callee,
@@ -111,8 +115,12 @@ fn operation(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
         ),
         _ => return truncated(e),
     };
-    let [a, b] = args else { return None };
-    Some((op, [a, b]))
+    match args {
+        [a, b] => Some((op, [a, b])),
+        // A unary wrapper has only one actual lane source.
+        [a] if matches!(op, Operation::Call(_)) => Some((op, [a, a])),
+        _ => None,
+    }
 }
 
 struct Kernel<'a> {
@@ -125,7 +133,7 @@ struct Kernel<'a> {
     source: Option<&'a Expr>,
     other: Option<&'a Expr>,
     key: Option<&'a Expr>,
-    op: Option<(Bits, bool)>,
+    op: Option<(Bits, [u8; 2])>,
 }
 
 fn kernel<'a>(
@@ -182,8 +190,8 @@ fn kernel<'a>(
     };
     let (source, other, key, op) = match operation(expr) {
         Some((operation, [a, b])) => {
-            let (bits, reversed) = match operation {
-                Operation::Direct(bits) => (bits, false),
+            let (bits, inputs) = match operation {
+                Operation::Direct(bits) => (bits, [0, 1]),
                 Operation::Call(id) => functions.get(id)?.byte_op?,
             };
             if !zip && matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul) {
@@ -191,7 +199,9 @@ fn kernel<'a>(
             }
             let swap = !matches!(a.kind, Logical::SliceIndex(..));
             let (read, key) = if swap { (b, a) } else { (a, b) };
-            let op = (bits, reversed ^ swap);
+            // Keep both actuals in the access plan even if one is
+            // unused. Its evaluation may still fail in the scalar loop.
+            let op = (bits, inputs.map(|i| i ^ u8::from(swap)));
             let src = input(read)?;
             if zip && matches!(key.kind, Logical::SliceIndex(..)) {
                 (Some(src), Some(input(key)?), None, Some(op))
@@ -347,12 +357,13 @@ impl Body<'_, '_> {
             let addr = self.fb.ins().iadd(base, at);
             self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0)
         };
-        let result = if let Some((op, reversed)) = k.op {
+        let result = if let Some((op, inputs)) = k.op {
             let bytes = load(bases[0]);
             let key = key.unwrap_or_else(|| {
                 if bases[0] == bases[1] { bytes } else { load(bases[1]) }
             });
-            let (bytes, key) = if reversed { (key, bytes) } else { (bytes, key) };
+            let operands = [bytes, key];
+            let [bytes, key] = inputs.map(|i| operands[usize::from(i)]);
             match op {
                 Bits::WrapAdd => self.fb.ins().iadd(bytes, key),
                 Bits::WrapSub => self.fb.ins().isub(bytes, key),
