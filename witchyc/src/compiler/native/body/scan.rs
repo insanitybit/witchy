@@ -370,11 +370,10 @@ impl Body<'_, '_> {
         } else {
             None
         };
-        let stop = self.chunk_stop(len, 16);
         let run = self.fb.create_block();
         let tail = self.fb.create_block();
         let start = self.fb.use_var(index);
-        let mut ready = self.chunk_fits(start, len, 16, stop);
+        let (mut ready, stop) = self.chunk_entry(start, len, 16);
         if s.limit.is_some() {
             let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, len, extent);
             ready = self.fb.ins().band(ready, fits);

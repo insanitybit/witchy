@@ -601,8 +601,7 @@ impl Body<'_, '_> {
         let check = self.fb.create_block();
         let head = self.fb.create_block();
         let finish = self.fb.create_block();
-        let stop = self.chunk_stop(limit, 16);
-        let long = self.chunk_fits(start, limit, 16, stop);
+        let (long, stop) = self.chunk_entry(start, limit, 16);
         self.fb.ins().brif(long, check, &[], tail, &[]);
         self.switch_to(check);
         let env = self.place(c.environment)?;

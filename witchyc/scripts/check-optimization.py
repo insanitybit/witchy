@@ -1434,6 +1434,10 @@ fn main(console: Console<Write>):
 
     code = check(program, [x ^ 91 if x < 124 else x & 127 for x in raw])
     assert "load.i8x16" in code and "bitselect" in code, code
+    # A complete chunk returns directly to the packed body.
+    loop = next(b for b in code.split("\nblock") if "load.i8x16" in b)
+    header = re.match(r"\d+", loop).group()
+    assert re.search(r"brif [^\n]*\bblock" + header + r"\b", loop), loop
     assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
     direct = """import console
 

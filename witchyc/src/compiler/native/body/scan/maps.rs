@@ -630,16 +630,14 @@ impl Body<'_, '_> {
         } else {
             None
         };
-        let stop = self.chunk_stop(end, 16);
-        let head = self.fb.create_block();
+        let start = self.fb.use_var(index);
+        let (ready, stop) = self.chunk_entry(start, end, 16);
+        let go = self.fb.ins().band(safe, ready);
         let run = self.fb.create_block();
         let tail = self.fb.create_block();
-        self.fb.ins().brif(safe, head, &[], tail, &[]);
-        self.switch_to(head);
-        let at = self.fb.use_var(index);
-        let go = self.chunk_fits(at, end, 16, stop);
         self.fb.ins().brif(go, run, &[], tail, &[]);
         self.switch_to(run);
+        let at = self.fb.use_var(index);
         let target = self.fb.ins().iadd(dst, at);
         let mut load = |base| {
             let addr = self.fb.ins().iadd(base, at);
@@ -668,7 +666,8 @@ impl Body<'_, '_> {
         }
         let next = self.fb.ins().iadd_imm_s(at, 16);
         self.fb.def_var(index, next);
-        self.fb.ins().jump(head, &[]);
+        let more = self.another_chunk(next, end, 16, stop);
+        self.fb.ins().brif(more, run, &[], tail, &[]);
         self.switch_to(tail);
         Ok(true)
     }

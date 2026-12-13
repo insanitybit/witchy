@@ -560,8 +560,7 @@ impl Body<'_, '_> {
         let len = if direct { extent } else { self.one(n)? };
         let start = self.fb.use_var(index);
         let seed = self.fb.use_var(acc);
-        let stop = self.chunk_stop(len, 16);
-        let mut safe = self.chunk_fits(start, len, 16, stop);
+        let (mut safe, stop) = self.chunk_entry(start, len, 16);
         let tail = self.fb.create_block();
         // Skip interval setup and overflow arithmetic when no vector fits.
         if interval.is_some() {

@@ -696,6 +696,16 @@ impl Body<'_, '_> {
         Some(self.fb.ins().select(valid, difference, zero))
     }
 
+    // Share the saturating threshold between entry and the rotated
+    // backedge. A separate constant-start test can sink the subtraction
+    // into the loop when Cranelift rematerializes the latch limit.
+    pub(super) fn chunk_entry(
+        &mut self, start: Value, limit: Value, width: u64,
+    ) -> (Value, Option<Value>) {
+        let stop = self.chunk_stop(limit, width);
+        (self.chunk_fits(start, limit, width, stop), stop)
+    }
+
     pub(super) fn chunk_fits(
         &mut self, i: Value, limit: Value, width: u64, stop: Option<Value>,
     ) -> Value {
