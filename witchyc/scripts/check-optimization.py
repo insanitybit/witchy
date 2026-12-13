@@ -696,6 +696,32 @@ fn choose_value(total: U64, i: U64) -> U64:
                 assert any(" = imul " in line and line.endswith(" = 11") for line in code.splitlines()), code
 
 
+    recurrence = Path(tmp) / "recurrence.wy"
+    recurrence.write_text("""import console
+
+fn evolve(n: U64, seed: U64) -> U64:
+    let mut a = seed
+    let mut b = seed
+    for i in 0..n:
+        a = (a * 5 + 3) & 65535
+        b = (3 + 5 * b) & 65535
+    return a + b
+
+fn main(console: Console<Write>):
+    for i in 0..64:
+        console.print_int(evolve(i, i + 1))
+""")
+    expected = []
+    for n in range(64):
+        value = n + 1
+        for _ in range(n):
+            value = (value * 5 + 3) & 65535
+        expected.append(2 * value)
+    recurrence.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
+    for disabled in ("", "carried", "induction"):
+        code = body(recurrence, "evolve", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert code.count("umul_overflow") == (2 if disabled else 1), code
+
     # Equivalent recurrences must retain their carried latency through
     # temporary locals, compound writes and private helpers.
     chains = Path(tmp) / "chains.wy"

@@ -154,7 +154,7 @@ impl Header {
         Some(seed)
     }
 
-    fn equivalent(&self, f: &Function, a: usize, b: usize) -> bool {
+    fn equivalent(&self, f: &Function, a: usize, b: usize, fuel: &mut usize) -> bool {
         let params = f.dfg.block_params(self.block);
         self.inputs.iter().all(|edge| {
             let x = edge.values[a];
@@ -168,12 +168,13 @@ impl Header {
             if x == params[a] && y == params[b] {
                 return true;
             }
-            let (Some((add, step)), Some((other, by))) =
+            if let (Some((add, step)), Some((other, by))) =
                 (update(f, x, params[a]), update(f, y, params[b]))
-            else {
-                return false;
-            };
-            add == other && same(f, step, by)
+                && add == other && same(f, step, by)
+            {
+                return true;
+            }
+            congruent(f, [params[a], params[b]], x, y, 5, fuel)
         })
     }
 
@@ -301,6 +302,46 @@ fn update(f: &Function, v: Value, base: Value) -> Option<(bool, Value)> {
     } else {
         None
     }
+}
+
+// Induction hypothesis for this pair only. Match integer result trees
+// on the latch without replacing either evaluation or its overflow flag.
+fn congruent(f: &Function, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel: &mut usize) -> bool {
+    if *fuel == 0 {
+        return false;
+    }
+    *fuel -= 1;
+    let d = &f.dfg;
+    let [x, y] = [x, y].map(|v| d.resolve_aliases(v));
+    if d.value_type(x) != I64 || d.value_type(y) != I64 {
+        return false;
+    }
+    if same(f, x, y) || (pair.contains(&x) && pair.contains(&y)) {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let parts = |v| {
+        let ValueDef::Result(i, 0) = d.value_def(v) else { return None };
+        let Data::Binary { opcode, args } = d.insts[i] else { return None };
+        let op = match opcode {
+            Op::UaddOverflow | Op::SaddOverflow => Op::Iadd,
+            Op::UsubOverflow | Op::SsubOverflow => Op::Isub,
+            Op::UmulOverflow | Op::SmulOverflow => Op::Imul,
+            Op::Iadd | Op::Isub | Op::Imul | Op::Band | Op::Bor | Op::Bxor => opcode,
+            _ => return None,
+        };
+        Some((op, args))
+    };
+    let (Some((op, [a, b])), Some((other, [c, e]))) = (parts(x), parts(y)) else {
+        return false;
+    };
+    if op != other {
+        return false;
+    }
+    let mut equal = |u, v| congruent(f, pair, u, v, depth - 1, fuel);
+    (equal(a, c) && equal(b, e)) || (op != Op::Isub && equal(a, e) && equal(b, c))
 }
 
 // Estimate placement value on a shallow arithmetic tree only. This
@@ -440,18 +481,24 @@ pub(super) fn run(
         fuel -= cost;
         *remaining -= cost;
         stats.visits += cost;
+        let allowance = if carried { fuel.min(256) } else { 0 };
+        let mut tree_fuel = allowance;
         let mut edits = Vec::new();
         for b in 1..params.len() {
             if f.dfg.value_type(params[b]) != I64 {
                 continue;
             }
             for a in 0..b {
-                if f.dfg.value_type(params[a]) == I64 && header.equivalent(f, a, b) {
+                if f.dfg.value_type(params[a]) == I64 && header.equivalent(f, a, b, &mut tree_fuel) {
                     edits.push((b, params[a]));
                     break;
                 }
             }
         }
+        let spent = allowance - tree_fuel;
+        fuel -= spent;
+        *remaining -= spent;
+        stats.visits += spent;
         if carried {
             let start = fuel.min(256);
             let mut available = start;
@@ -622,7 +669,7 @@ mod tests {
 
     #[test]
     fn both_arms_and_every_latch_must_preserve_equality() {
-        for case in 0..5 {
+        for case in 0..9 {
             let mut sig = Signature::new(CallConv::SystemV);
             sig.params.push(AbiParam::new(I64));
             let mut f = Function::with_name_signature(UserFuncName::user(0, 0), sig);
@@ -655,6 +702,17 @@ mod tests {
                 } else {
                     pos.ins().iadd(one, b)
                 };
+                let (x, y) = if case >= 5 {
+                    let (product, overflow) = pos.ins().umul_overflow(x, cond);
+                    pos.ins().trapnz(overflow, cranelift_codegen::ir::TrapCode::unwrap_user(1));
+                    let factor = if case == 6 && block == right { one } else { cond };
+                    let other = pos.ins().imul(factor, y);
+                    let lhs = pos.ins().isub(product, one);
+                    let rhs = if case == 7 { pos.ins().isub(one, other) } else { pos.ins().isub(other, one) };
+                    (lhs, rhs)
+                } else {
+                    (x, y)
+                };
                 pos.ins().jump(header, &[x.into(), y.into()]);
             }
             let flow = Flow::new(&f);
@@ -665,14 +723,17 @@ mod tests {
             };
             let before = f.display().to_string();
             let mut stats = Counts::default();
-            let status = run(true, true, &mut f, &flow, &mut fuel, &mut stats);
-            if case == 0 {
+            let status = run(true, case != 8, &mut f, &flow, &mut fuel, &mut stats);
+            if case == 0 || case == 5 {
+                if case == 5 {
+                    assert_eq!(f.display().to_string().matches("trapnz").count(), 2);
+                }
                 assert_eq!(status, "applied");
                 assert_eq!(f.dfg.block_params(header), &[a]);
                 assert_eq!(f.dfg.resolve_aliases(b), a);
             } else {
                 assert_eq!(before, f.display().to_string());
-                if case >= 3 {
+                if matches!(case, 3 | 4) {
                     assert_eq!(status, "budget");
                 }
             }
