@@ -62,6 +62,7 @@ pub(super) struct Pipeline {
     pub(super) widen: bool,
     lanes: bool,
     maps: bool,
+    zipmaps: bool,
     pub(super) fold: bool,
     pub(super) rangescan: bool,
     pub(super) stream: bool,
@@ -162,6 +163,7 @@ impl Pipeline {
         let mut widen = scan;
         let mut lanes = cfg!(target_arch = "aarch64") && scan;
         let mut maps = scan;
+        let mut zipmaps = scan && cfg!(target_arch = "aarch64");
         let mut rangescan = scan;
         let mut stream = scan;
         let mut quotient = literals && cfg!(target_arch = "aarch64");
@@ -200,6 +202,7 @@ impl Pipeline {
                 "rangescan" => rangescan = false,
                 "widen" => widen = false,
                 "lanes" => lanes = false,
+                "zipmaps" => zipmaps = false,
                 "maps" => maps = false,
                 "fold" => fold = false,
                 "scan" => scan = false,
@@ -241,6 +244,7 @@ impl Pipeline {
                     stream = false;
                     lanes = false;
                     maps = false;
+                    zipmaps = false;
                     fragments = false;
                     divisors = false;
                     quotient = false;
@@ -324,6 +328,7 @@ impl Pipeline {
             widen: widen && scan && fold,
             lanes: lanes && scan,
             maps: maps && scan,
+            zipmaps,
             fold,
             rangescan,
             stream,
@@ -536,6 +541,7 @@ impl Pipeline {
             widen: self.widen,
             lanes: self.lanes,
             maps: self.maps,
+            zipmaps: self.zipmaps,
             fold: self.fold,
             rangescan: self.rangescan,
             stream: self.stream && self.conditions,
@@ -590,12 +596,16 @@ impl Pipeline {
             } else if state.streams + state.ranged > 0 {
                 format!("range={},stream={}", state.ranged, state.streams)
             } else { String::new() };
+            if state.zipped + state.copied != 0 {
+                use std::fmt::Write as _;
+                let _ = write!(detail, ",zipped={},copied={}", state.zipped, state.copied);
+            }
             if state.lane_counts != 0 {
                 use std::fmt::Write as _;
                 if !detail.is_empty() { detail.push(','); }
                 let _ = write!(detail, "lane-counts={}", state.lane_counts);
             }
-            let scan_growth = state.scans * 40 + state.stream_extra + state.ranged * 16 + state.mapped * 40;
+            let scan_growth = state.scans * 40 + state.stream_extra + state.ranged * 16 + state.mapped * 40 + state.zipped * 32;
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" } else { "no-scan" };
             report.row(index, "lower", &detail, format_args!("scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
                 state.scan_visits, scan_growth, state.scan_ns.saturating_sub(state.fold_ns), state.scans)).map_err(error)?;

@@ -333,6 +333,14 @@ fn carry(bytes: &mut [U8], key: U8):
         bytes[i] = bytes[i - 1] ^ key
         i += 1
 
+fn duplicate(dst: &mut [U8], src: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = src[i]
+
+fn zip_bytes(dst: &mut [U8], src: &[U8], mask: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = src[i] ^ mask[i]
+
 fn main(console: Console<Write>):
     let mut a: [U8; 35] = [65; 35]
     let mut b: [U8; 35] = [0; 35]
@@ -342,19 +350,29 @@ fn main(console: Console<Write>):
     console.print_int(U8.to_u64(b[32]) + U8.to_u64(a[14]))
     carry(b.slice_mut(), 1)
     console.print_int(U8.to_u64(b[31]))
+    let mut c: [U8; 35] = [0; 35]
+    duplicate(c.slice_mut(), a.slice())
+    console.print_int(U8.to_u64(c[34]))
+    zip_bytes(c.slice_mut(), b.slice(), a.slice())
+    console.print_int(U8.to_u64(c[31]))
+    console.print_int(U8.to_u64(c[34]))
 """)
     for disabled in ("", "maps"):
         result = run(compiler, "build", maps, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert run(exe, "--output").stdout == b"147\n104\n"
-        for name in ("transform", "merge", "reset", "carry"):
+        assert run(exe, "--output").stdout == b"147\n104\n42\n66\n67\n"
+        for name in ("transform", "merge", "reset", "carry", "duplicate", "zip_bytes"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
             packed = name != "carry" and not disabled
+            if name in ("duplicate", "zip_bytes"):
+                packed = packed and platform.machine() in ("arm64", "aarch64")
             assert ("i8x16" in ir) == packed, (name, ir)
             if packed:
                 assert "store " in ir
                 assert ("load.i8x16" in ir) == (name != "reset")
+                if name == "zip_bytes":
+                    assert ir.count("load.i8x16") == 2 and "bxor" in ir, ir
 
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console

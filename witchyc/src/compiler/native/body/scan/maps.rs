@@ -11,11 +11,12 @@ struct Kernel<'a> {
     cell: u32,
     saved: Option<u32>,
     source: Option<&'a Expr>,
-    key: &'a Expr,
+    other: Option<&'a Expr>,
+    key: Option<&'a Expr>,
     op: Option<Bits>,
 }
 
-fn kernel<'a>(test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>> {
+fn kernel<'a>(zip: bool, test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>> {
     let Logical::Binary(_, Binary::Lt, start, end) = &test.kind else {
         return None;
     };
@@ -55,7 +56,13 @@ fn kernel<'a>(test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>> {
         [Stmt::Set(id, e)] if root(rhs) == Some(*id) => (Some(*id), e),
         _ => return None,
     };
-    let (source, key, op) = match &expr.kind {
+    let input = |read: &'a Expr| {
+        let Logical::SliceIndex(src, pos, _) = &read.kind else {
+            return None;
+        };
+        (read.ty == byte && root(pos)? == visible).then_some(src.as_ref())
+    };
+    let (source, other, key, op) = match &expr.kind {
         Logical::Bits(op @ (Bits::Xor | Bits::And | Bits::Or), args) => {
             let [a, b] = args.as_slice() else { return None };
             let (read, key) = if matches!(a.kind, Logical::SliceIndex(..)) {
@@ -63,21 +70,28 @@ fn kernel<'a>(test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>> {
             } else {
                 (b, a)
             };
-            let Logical::SliceIndex(src, pos, _) = &read.kind else {
-                return None;
-            };
-            if read.ty != byte || root(pos)? != visible {
-                return None;
+            let src = input(read)?;
+            if zip && matches!(key.kind, Logical::SliceIndex(..)) {
+                (Some(src), Some(input(key)?), None, Some(*op))
+            } else {
+                (Some(src), None, Some(key), Some(*op))
             }
-            (Some(src.as_ref()), key, Some(*op))
         }
-        _ => (None, expr, None),
+        Logical::SliceIndex(..) if zip => (Some(input(expr)?), None, None, None),
+        _ => (None, None, Some(expr), None),
     };
     let stable = |id| id != visible && id != index && id != *cell && Some(id) != saved;
-    if key.ty != byte || (!matches!(key.kind, Logical::U64(_)) && !stable(root(key)?)) {
+    if let Some(key) = key
+        && (key.ty != byte || (!matches!(key.kind, Logical::U64(_)) && !stable(root(key)?)))
+    {
         return None;
     }
-    if !stable(root(dst)?) || source.is_some_and(|s| !root(s).is_some_and(stable)) {
+    if !stable(root(dst)?)
+        || [source, other]
+            .into_iter()
+            .flatten()
+            .any(|s| !root(s).is_some_and(stable))
+    {
         return None;
     }
     match &end.kind {
@@ -93,6 +107,7 @@ fn kernel<'a>(test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>> {
         cell: *cell,
         saved,
         source,
+        other,
         key,
         op,
     })
@@ -100,7 +115,7 @@ fn kernel<'a>(test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>> {
 
 impl Body<'_, '_> {
     pub(super) fn map_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<bool> {
-        let Some(k) = kernel(test, stmts) else {
+        let Some(k) = kernel(self.loops.zipmaps, test, stmts) else {
             return Ok(false);
         };
         let scalar = |id: u32| match self.locals[id as usize] {
@@ -112,7 +127,7 @@ impl Body<'_, '_> {
         else {
             return Ok(false);
         };
-        if [k.saved, root(k.key), root(k.end)]
+        if [k.saved, k.key.and_then(root), root(k.end)]
             .into_iter()
             .flatten()
             .any(|id| scalar(id).is_none())
@@ -120,7 +135,7 @@ impl Body<'_, '_> {
             return Ok(false);
         }
         let saved = k.saved.and_then(scalar);
-        for e in [Some(k.dst), k.source].into_iter().flatten() {
+        for e in [Some(k.dst), k.source, k.other].into_iter().flatten() {
             let id = root(e).unwrap();
             if (id < 64 && self.loops.short_slices & (1 << id) != 0)
                 || !matches!(self.locals[id as usize], Local::Words(..))
@@ -129,7 +144,7 @@ impl Body<'_, '_> {
                 return Ok(false);
             }
         }
-        if self.loops.growth + 80 > self.loops.available {
+        if self.loops.growth + 80 + 32 * usize::from(k.other.is_some()) > self.loops.available {
             self.loops.map_limits += 1;
             return Ok(false);
         }
@@ -143,13 +158,17 @@ impl Body<'_, '_> {
             .fb
             .ins()
             .icmp(IntCC::UnsignedLessThanOrEqual, end, extent);
-        let mut source = dst;
-        if let Some(src) = k.source
-            && root(src) != root(k.dst)
-        {
+        // Read-only inputs may overlap each other. Check each against
+        // the output separately. Equal roots read the exact lane written.
+        let mut bases = [dst; 2];
+        for (addr, src) in bases.iter_mut().zip([k.source, k.other]) {
+            let Some(src) = src else { continue };
+            if root(src) == root(k.dst) {
+                continue;
+            }
             self.loops.guarded_maps += 1;
             let (base, len) = self.slice(src)?;
-            source = base;
+            *addr = base;
             let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, len);
             safe = self.fb.ins().band(safe, fits);
             // Absolute address distance avoids forming a one-past pointer.
@@ -164,9 +183,19 @@ impl Body<'_, '_> {
                 .icmp(IntCC::UnsignedGreaterThanOrEqual, distance, end);
             safe = self.fb.ins().band(safe, disjoint);
         }
-        let key = self.one(k.key)?;
-        let key = self.fb.ins().ireduce(I8, key);
-        let key = self.fb.ins().splat(I8X16, key);
+        let key = if let Some(key) = k.key {
+            let word = self.one(key)?;
+            let byte = self.fb.ins().ireduce(I8, word);
+            Some(self.fb.ins().splat(I8X16, byte))
+        } else {
+            if k.other.is_some() {
+                self.loops.zipped += 1;
+                self.loops.growth += 32;
+            } else {
+                self.loops.copied += 1;
+            }
+            None
+        };
         let head = self.fb.create_block();
         let run = self.fb.create_block();
         let tail = self.fb.create_block();
@@ -183,9 +212,13 @@ impl Body<'_, '_> {
         self.fb.ins().brif(go, run, &[], tail, &[]);
         self.switch_to(run);
         let target = self.fb.ins().iadd(dst, at);
+        let mut load = |base| {
+            let addr = self.fb.ins().iadd(base, at);
+            self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0)
+        };
         let result = if let Some(op) = k.op {
-            let addr = self.fb.ins().iadd(source, at);
-            let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
+            let bytes = load(bases[0]);
+            let key = key.unwrap_or_else(|| load(bases[1]));
             match op {
                 Bits::Xor => self.fb.ins().bxor(bytes, key),
                 Bits::And => self.fb.ins().band(bytes, key),
@@ -193,7 +226,7 @@ impl Body<'_, '_> {
                 _ => unreachable!(),
             }
         } else {
-            key
+            key.unwrap_or_else(|| load(bases[0]))
         };
         self.fb.ins().store(MemFlagsData::new(), result, target, 0);
         let last = self.fb.ins().iadd_imm_s(target, 15);
