@@ -325,6 +325,53 @@ pub(in crate::compiler::native) fn cost(
     })
 }
 
+// Each edge crosses one iteration. A cycle of k edges therefore
+// constrains throughput by its total latency divided by k. Weights
+// encode a zero-cost copy as one, and no dependence as zero.
+fn carried_latency(paths: &[[u8; 16]; 16], n: usize) -> u8 {
+    let mut direct = 0;
+    let mut largest = 0;
+    for (i, row) in paths[..n].iter().enumerate() {
+        direct = direct.max(row[i].saturating_sub(1));
+        largest = largest.max(row[..n].iter().copied().max().unwrap_or(0).saturating_sub(1));
+    }
+    if largest <= direct {
+        return direct;
+    }
+
+    // Karp's maximum cycle mean with every local a possible start.
+    // The longest walk has at most 16 edges of weight at most 254.
+    // Keep disconnected and one-way paths out of the result.
+    let mut best = [[-1i16; 16]; 17];
+    best[0] = [0; 16];
+    for step in 1..=n {
+        for (dst, row) in paths[..n].iter().enumerate() {
+            for (src, &edge) in row[..n].iter().enumerate() {
+                let prefix = best[step - 1][src];
+                if edge != 0 && prefix >= 0 {
+                    best[step][dst] = best[step][dst].max(prefix + i16::from(edge - 1));
+                }
+            }
+        }
+    }
+    let mut result = direct;
+    for dst in 0..n {
+        let last = best[n][dst];
+        if last < 0 {
+            continue;
+        }
+        let mut bound = largest;
+        for (k, row) in best[..n].iter().enumerate() {
+            if row[dst] >= 0 {
+                let gain = (last - row[dst]).max(0) as usize;
+                bound = bound.min(gain.div_ceil(n - k).min(255) as u8);
+            }
+        }
+        result = result.max(bound);
+    }
+    result
+}
+
 struct Census<'a> {
     functions: &'a [super::Function],
     ids: [u32; 16],
@@ -472,9 +519,7 @@ impl Census<'_> {
             }
         }
         // Only the final definition flows around the back edge.
-        for slot in 0..self.count {
-            self.recurrence = self.recurrence.max(self.paths[slot][slot].saturating_sub(1));
-        }
+        self.recurrence = carried_latency(&self.paths, self.count);
         if early_step {
             self.offset = None;
         }

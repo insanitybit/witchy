@@ -660,6 +660,44 @@ fn triple(x: U64) -> U64:
             width = 4 if setting == "4" or depth == 1 else 2
             assert f"chain={depth}," in decision and f"partial-{width}," in decision, decision
 
+    # Each update consumes the previous iteration's other accumulator.
+    # The last variant overwrites one input and breaks the cycle.
+    cycles = Path(tmp) / "cycles.wy"
+    updates = {"double": "prior * 2", "copy": "prior", "open": "i * 2"}
+    cycles.write_text("""import console
+
+""" + "".join(f"""fn rotate_{name}(start: U64) -> U64:
+    let mut a: U64 = 2
+    let mut b: U64 = 3
+    let mut i = start
+    while i < 10:
+        let prior = a
+        a = b * 3
+        b = {expr}
+        i += 1
+    return a + b
+
+""" for name, expr in updates.items()) +
+        "fn main(console: Console<Write>):\n" +
+        "".join(f"    console.print_int(rotate_{name}({n}))\n"
+                for name in updates for n in (10, 9, 5, 0)))
+    expected = []
+    for name in updates:
+        for start in (10, 9, 5, 0):
+            a, b = 2, 3
+            for i in range(start, 10):
+                a, b = b * 3, {"double": a * 2, "copy": a, "open": i * 2}[name]
+            expected.append(a + b)
+    report = Path(tmp) / "cycles.tsv"
+    run(compiler, "build", cycles, "-o", exe, "--target=native", "--profile=release",
+        WITCHY_NATIVE_OPT_REPORT=str(report))
+    assert list(map(int, run(exe, "--output").stdout.split())) == expected
+    decisions = {row["instance_key"].split("@")[0]: row["decisions"]
+                 for row in csv.DictReader(report.open(), delimiter="\t") if row["pass"] == "unroll"}
+    for name, depth, width in (("double", 3, 2), ("copy", 2, 4), ("open", 1, 4)):
+        decision = decisions["rotate_" + name]
+        assert f"chain={depth}," in decision and f"partial-{width}," in decision, decision
+
     # Count variable divisions on both sides of an abstraction boundary.
     split = Path(tmp) / "split.wy"
     split.write_text("""import console
