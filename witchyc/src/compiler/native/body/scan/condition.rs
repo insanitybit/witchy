@@ -41,6 +41,7 @@ enum Fact {
     // One bit per ordering. Set means the second byte, clear the first.
     Byte(u8),
     Widened(u8),
+    ByteExtension,
     Test(u8),
     BooleanTable(u8),
 }
@@ -116,6 +117,11 @@ fn widened<'a>(
     }
     match &e.kind {
         Logical::Widen(x) => byte(x, read, target, work, depth),
+        Logical::Call(call) if call.contract_site.is_none() => {
+            let [arg] = call.args.as_slice() else { return None };
+            let Fact::ByteExtension = target(call.instance? as usize)? else { return None };
+            byte(arg, read, target, work, depth - 1)
+        }
         Logical::ReadPlace(_) => match read(e)? {
             Fact::Widened(bits) => Some(bits),
             _ => None,
@@ -223,6 +229,18 @@ fn summarize(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut Su
         return None;
     }
     let f = &ctx.plan.instances.get(i)?.function;
+    use super::super::super::demand::Input;
+    let specialized = |id: usize| ctx.functions[id].inputs.iter()
+        .any(|input| matches!(input, Input::Constant(_)));
+    // A constant in the enclosing path may remove a comparison operand
+    // before inlining. Reuse the fold pass's total unary forwarding proof
+    // while both typed arguments are still visible.
+    if ctx.compose && f.params.as_slice() == [BYTE]
+        && matches!(ctx.functions[i].widen, Some(super::fold::Widen::Byte))
+        && path.iter().copied().any(specialized)
+    {
+        return Some(Fact::ByteExtension);
+    }
     path.push(i);
     let result = interpret(f, &mut |id| summarize(ctx, id, path, fuel), &mut 48);
     path.pop();
@@ -230,15 +248,12 @@ fn summarize(ctx: &Summaries<'_>, i: usize, path: &mut Vec<usize>, fuel: &mut Su
     // standalone summary may be scheduled after this wrapper. Read only
     // the fixed ABI and original typed body, never partially built facts.
     result.or_else(|| {
-        use super::super::super::demand::Input;
         if (!path.is_empty() && !ctx.compose) || !eligible(f) {
             return None;
         }
         // Swapped calls can keep both callee arguments dynamic while
         // the wrapper itself has lost an input. Either case needs the
         // original typed comparison. No value is assumed constant here.
-        let specialized = |id: usize| ctx.functions[id].inputs.iter()
-            .any(|input| matches!(input, Input::Constant(_)));
         if !specialized(i) && !path.iter().copied().any(specialized) {
             return None;
         }
@@ -520,7 +535,7 @@ pub(in crate::compiler::native) fn extend(
                 Some(Fact::BooleanTable(bits)) => functions[i].boolean_table = Some(bits),
                 Some(Fact::Byte(bits)) => functions[i].byte_choice = Some(bits),
                 Some(Fact::Test(bits)) => functions[i].predicate = relation(bits),
-                Some(Fact::Widened(_)) | None => {}
+                Some(Fact::Widened(_) | Fact::ByteExtension) | None => {}
             }
         } else {
             functions[i].captured_predicate = captured(&ctx, i, &mut path, &mut fuel);

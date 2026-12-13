@@ -7153,6 +7153,20 @@ fn main(console: Console<Write>):
                 rows = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "conditions"
                         and r["stage"] == "summary" and r["instance_key"].startswith("above@")]
             assert len(rows) == 1 and rows[0]["visits"] == "1" and rows[0]["status"] == outcome, rows
+        # Reuse the same total forwarding proof as a byte reduction
+        # when specialization hides a parameter of the outer predicate.
+        forwarded = fixed.replace("U8.to_u64(", "convert(").replace("fn above", """fn convert(z: U8) -> U64:
+    let value = U8.to_u64(z)
+    return value
+
+fn above""")
+        named.write_text(forwarded)
+        for name in ("first", "count"):
+            assert_scan(body(named, name), name)
+            assert "load.i8x16" not in body(named, name, WITCHY_NATIVE_OPT_DISABLE="widen")
+        named.write_text(forwarded.replace("return value", "return value % 255"))
+        named.with_suffix(".expected").write_bytes(b"65\n4\n65\n3\n")
+        assert "load.i8x16" not in body(named, "first")
         # Inlining both widenings exposes a reversed byte comparison.
         # Feed the relation back into typed scans without copying CLIF.
         late = Path(tmp) / "late-condition.wy"
