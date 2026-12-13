@@ -160,7 +160,271 @@ fn thread(
     Some(())
 }
 
-pub(super) fn run(f: &mut ir::Function, budget: &mut usize) -> (usize, usize) {
+// A short-circuit expression can return its first operand on one edge
+// and a computed value on the other. Inlining often separates that join
+// from the consumer by several identity jumps. Thread the known edge
+// straight to the consumer's arm. Never speculate the second operand.
+fn shortcut(
+    f: &mut ir::Function,
+    consumer: ir::Block,
+    cfg: &ControlFlowGraph,
+    dom: &DominatorTree,
+) -> Option<()> {
+    let d = &f.dfg;
+    let term = f.layout.last_inst(consumer)?;
+    let Data::Brif {
+        arg, blocks: arms, ..
+    } = d.insts[term]
+    else {
+        return None;
+    };
+    let mut block = consumer;
+    let mut test = d.resolve_aliases(arg);
+    let mut chain = Vec::new();
+    let mut common = BTreeMap::new();
+    let (branch, side) = loop {
+        if chain.len() == 8
+            || !dom.is_reachable(block)
+            || f.layout.first_inst(block) != f.layout.last_inst(block)
+            || Some(block) == f.layout.entry_block()
+        {
+            return None;
+        }
+        let ValueDef::Param(owner, pos) = d.value_def(test) else {
+            return None;
+        };
+        let params = d.block_params(block);
+        if owner != block || params.len() > 8 {
+            return None;
+        }
+        chain.push((test, f.layout.last_inst(block)?));
+        let mut preds = cfg.pred_iter(block);
+        let a = preds.next()?.inst;
+        let Some(b) = preds.next() else {
+            if params.len() != 1 {
+                return None;
+            }
+            let Data::Jump { destination, .. } = d.insts[a] else {
+                return None;
+            };
+            test = d.resolve_aliases(destination.args(&d.value_lists).next()?.as_value()?);
+            block = f.layout.inst_block(a)?;
+            continue;
+        };
+        if preds.next().is_some() {
+            return None;
+        }
+        let (branch, other) = if d.insts[a].opcode() == Op::Brif {
+            (a, b.inst)
+        } else {
+            (b.inst, a)
+        };
+        let Data::Brif { arg, blocks, .. } = d.insts[branch] else {
+            return None;
+        };
+        let Data::Jump { destination, .. } = d.insts[other] else {
+            return None;
+        };
+        let side = blocks
+            .iter()
+            .position(|c| c.block(&d.value_lists) == block)?;
+        let source = f.layout.inst_block(branch)?;
+        if !dom.is_reachable(source)
+            || !dom.block_dominates(source, block)
+            || dom.block_dominates(block, source)
+            || blocks[1 - side].block(&d.value_lists) != f.layout.inst_block(other)?
+        {
+            return None;
+        }
+        // Only the joined condition may vary. Other live parameters
+        // must carry the same dominating SSA value on both edges.
+        for (i, &param) in params.iter().enumerate() {
+            let x = d.resolve_aliases(blocks[side].args(&d.value_lists).nth(i)?.as_value()?);
+            if i == pos as usize {
+                if x != d.resolve_aliases(arg) {
+                    return None;
+                }
+            } else {
+                let y = d.resolve_aliases(destination.args(&d.value_lists).nth(i)?.as_value()?);
+                if x != y || x == param {
+                    return None;
+                }
+                common.insert(param, x);
+            }
+        }
+        break (branch, side);
+    };
+    let target = arms[side];
+    if target.len(&d.value_lists) != 0 {
+        return None;
+    }
+    let mut edits = Vec::new();
+    for b in f.layout.blocks() {
+        for i in f.layout.block_insts(b) {
+            let mut replace = false;
+            for v in d.inst_values(i) {
+                let x = d.resolve_aliases(v);
+                if chain.iter().any(|&(p, user)| p == x && user != i) {
+                    return None;
+                }
+                if common.contains_key(&x) {
+                    if !dom.is_reachable(b) {
+                        return None;
+                    }
+                    replace = true;
+                }
+            }
+            if replace {
+                edits.push(i)
+            }
+        }
+    }
+    let d = &mut f.stencil.dfg;
+    for i in edits {
+        let replacements: BTreeMap<_, _> = d
+            .inst_values(i)
+            .filter_map(|v| common.get(&d.resolve_aliases(v)).map(|&x| (v, x)))
+            .collect();
+        d.map_inst_values(i, |v| replacements.get(&v).copied().unwrap_or(v));
+    }
+    let dest = d.block_call(target.block(&d.value_lists), &[]);
+    let Data::Brif { blocks, .. } = &mut d.insts[branch] else {
+        unreachable!()
+    };
+    blocks[side] = dest;
+    Some(())
+}
+
+// A loop with a carried continuation flag can have a pure latch
+// joining "keep going" and "done". Bypass the latch on the exit edge.
+// All surviving inputs to the header now establish the same direction.
+fn split_latch(
+    f: &mut ir::Function,
+    header: ir::Block,
+    cfg: &ControlFlowGraph,
+    dom: &DominatorTree,
+) -> Option<()> {
+    let d = &f.dfg;
+    if Some(header) == f.layout.entry_block() || !dom.is_reachable(header) {
+        return None;
+    }
+    let term = f.layout.last_inst(header)?;
+    let Data::Brif { arg, blocks, .. } = d.insts[term] else {
+        return None;
+    };
+    let flag = d.resolve_aliases(arg);
+    // Match the same full-width truth convention as the tag pass.
+    if d.value_type(flag) != ir::types::I64 {
+        return None;
+    }
+    let params = d.block_params(header);
+    if params.len() > 8 {
+        return None;
+    }
+    let pos = params.iter().position(|&v| v == flag)?;
+    let mut entry = None;
+    let mut latch = None;
+    for p in cfg.pred_iter(header) {
+        if !dom.is_reachable(p.block) {
+            return None;
+        }
+        let Data::Jump { destination, .. } = d.insts[p.inst] else {
+            return None;
+        };
+        if dom.block_dominates(header, p.block) {
+            if latch.is_some()
+                || f.layout.first_inst(p.block) != Some(p.inst)
+                || d.block_params(p.block).len() != params.len()
+                || !destination
+                    .args(&d.value_lists)
+                    .zip(d.block_params(p.block))
+                    .all(|(a, &b)| a.as_value() == Some(b))
+            {
+                return None;
+            }
+            latch = Some(p.block);
+        } else {
+            let x = destination.args(&d.value_lists).nth(pos)?.as_value()?;
+            if entry.replace(usize::from(constant(f, x)? == 0)).is_some() {
+                return None;
+            }
+        }
+    }
+    let latch = latch?;
+    let keep = entry?;
+    let exit = blocks[1 - keep];
+    let out = exit.block(&d.value_lists);
+    if exit.len(&d.value_lists) != 0
+        || cfg.pred_iter(out).count() != 1
+        || Some(out) == f.layout.entry_block()
+        || out == header
+        || out == latch
+        || out == blocks[keep].block(&d.value_lists)
+    {
+        return None;
+    }
+    let ret = f.layout.last_inst(out)?;
+    if f.layout.first_inst(out) != Some(ret) || d.insts[ret].opcode() != Op::Return {
+        return None;
+    }
+    let mut done = None;
+    let mut continues = false;
+    for p in cfg.pred_iter(latch) {
+        if !dom.is_reachable(p.block) || !dom.block_dominates(header, p.block) {
+            return None;
+        }
+        let Data::Jump { destination, .. } = d.insts[p.inst] else {
+            return None;
+        };
+        let v = destination.args(&d.value_lists).nth(pos)?.as_value()?;
+        if d.resolve_aliases(v) == flag || usize::from(constant(f, v)? == 0) == keep {
+            continues = true;
+        } else if done.replace(p.inst).is_some() {
+            return None;
+        }
+    }
+    if !continues {
+        return None;
+    }
+    let done = done?;
+    let remap: Vec<_> = d
+        .inst_values(ret)
+        .filter_map(|v| {
+            params
+                .iter()
+                .position(|&p| p == d.resolve_aliases(v))
+                .map(|i| (v, i))
+        })
+        .collect();
+    let types: Vec<_> = params.iter().map(|&p| d.value_type(p)).collect();
+    let d = &mut f.stencil.dfg;
+    let new: Vec<_> = types
+        .into_iter()
+        .map(|ty| d.append_block_param(out, ty))
+        .collect();
+    d.map_inst_values(ret, |v| {
+        remap
+            .iter()
+            .find(|&&(x, _)| v == x)
+            .map_or(v, |&(_, i)| new[i])
+    });
+    let Data::Jump { destination, .. } = &mut d.insts[done] else {
+        unreachable!()
+    };
+    destination.set_block(out, &mut d.value_lists);
+    d.insts[term] = Data::Jump {
+        opcode: Op::Jump,
+        destination: blocks[keep],
+    };
+    Some(())
+}
+
+pub(super) fn run(
+    f: &mut ir::Function,
+    budget: &mut usize,
+    shortcuts: bool,
+    mut trace: Option<&mut String>,
+) -> (usize, usize) {
     let size = f.dfg.num_insts();
     if size > 2048 || size < 5 || *budget < size {
         return (0, 0);
@@ -198,6 +462,32 @@ pub(super) fn run(f: &mut ir::Function, budget: &mut usize) -> (usize, usize) {
             *budget -= size;
             spent += size;
             if thread(f, b, &cfg, &dom).is_some() {
+                applied = true;
+                changed += 1;
+                break;
+            }
+            if !shortcuts || *budget < size || f.layout.first_inst(b) != f.layout.last_inst(b) {
+                continue;
+            }
+            *budget -= size;
+            spent += size;
+            let latch = split_latch(f, b, &cfg, &dom).is_some();
+            let joined = !latch && shortcut(f, b, &cfg, &dom).is_some();
+            if let Some(log) = trace.as_deref_mut() {
+                use std::fmt::Write as _;
+                if !log.is_empty() {
+                    log.push(',');
+                }
+                let outcome = if latch {
+                    "latch"
+                } else if joined {
+                    "shortcut"
+                } else {
+                    "unsupported"
+                };
+                let _ = write!(log, "{b}={outcome}");
+            }
+            if latch || joined {
                 applied = true;
                 changed += 1;
                 break;
@@ -281,7 +571,7 @@ fn thread_only_proven_inputs_and_local_uses() {
         pos.ins().return_(&[]);
         let mut budget = if case == "budget" { 0 } else { 4096 };
         let before = f.display().to_string();
-        let (_, changed) = run(&mut f, &mut budget);
+        let (_, changed) = run(&mut f, &mut budget, true, None);
         if matches!(case, "eq" | "ne" | "direct") {
             assert_eq!(changed, 1, "{case}");
             let redirected = if case == "eq" { b } else { a };
@@ -296,6 +586,173 @@ fn thread_only_proven_inputs_and_local_uses() {
         } else {
             assert_eq!(changed, 0, "{case}");
             assert_eq!(before, f.display().to_string(), "{case}");
+        }
+    }
+}
+#[test]
+fn short_circuit_requires_a_pure_join_and_common_payload() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{InstBuilder, types::I64};
+    for case in [
+        "and",
+        "or",
+        "different",
+        "live",
+        "impure",
+        "other",
+        "disabled",
+        "budget",
+    ] {
+        let mut f = ir::Function::new();
+        let [entry, right, join, tail, yes, no] = [(); 6].map(|_| f.dfg.make_block());
+        for b in [entry, right, join, tail, yes, no] {
+            f.layout.append_block(b)
+        }
+        let x = f.dfg.append_block_param(entry, I64);
+        let y = f.dfg.append_block_param(entry, I64);
+        let a = f.dfg.append_block_param(join, I64);
+        let payload = f.dfg.append_block_param(join, I64);
+        let flag = f.dfg.append_block_param(tail, I64);
+        let mut c = FuncCursor::new(&mut f);
+        c.goto_bottom(entry);
+        let first = if case == "other" { y } else { x };
+        let args = [first.into(), x.into()];
+        let branch = if case == "or" {
+            c.ins().brif(x, join, &args, right, &[])
+        } else {
+            c.ins().brif(x, right, &[], join, &args)
+        };
+        c.goto_bottom(right);
+        let second = if case == "different" { y } else { x };
+        c.ins().jump(join, &[y.into(), second.into()]);
+        c.goto_bottom(join);
+        if case == "impure" {
+            c.ins().store(ir::MemFlagsData::new(), y, x, 0);
+        }
+        c.ins().jump(tail, &[a.into()]);
+        c.goto_bottom(tail);
+        c.ins().brif(flag, yes, &[], no, &[]);
+        for b in [yes, no] {
+            c.goto_bottom(b);
+            c.ins().iadd(payload, if case == "live" { flag } else { x });
+            c.ins().return_(&[]);
+        }
+        let before = f.display().to_string();
+        let mut budget = if case == "budget" { 1 } else { 4096 };
+        let (_, changed) = run(&mut f, &mut budget, case != "disabled", None);
+        if matches!(case, "and" | "or") {
+            assert_eq!(changed, 1);
+            let Data::Brif { blocks, .. } = f.dfg.insts[branch] else {
+                panic!()
+            };
+            let side = usize::from(case == "and");
+            assert_eq!(
+                blocks[side].block(&f.dfg.value_lists),
+                if side == 1 { no } else { yes }
+            );
+            for b in [yes, no] {
+                assert_eq!(f.dfg.inst_args(f.layout.first_inst(b).unwrap())[0], x);
+            }
+        } else {
+            assert_eq!(changed, 0, "{case}");
+            assert_eq!(before, f.display().to_string());
+        }
+    }
+}
+
+#[test]
+fn carried_exit_requires_a_stable_flag_and_exact_latch_arguments() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{InstBuilder, types::I64};
+    for case in [
+        "positive",
+        "inverted",
+        "unknown",
+        "reordered",
+        "unstable",
+        "store",
+        "live-exit",
+        "header-effect",
+        "narrow",
+    ] {
+        let mut f = ir::Function::new();
+        let [entry, header, body, step, done, latch, exit] = [(); 7].map(|_| f.dfg.make_block());
+        for b in [entry, header, body, step, done, latch, exit] {
+            f.layout.append_block(b)
+        }
+        let x = f.dfg.append_block_param(entry, I64);
+        let ty = if case == "narrow" { ir::types::I8 } else { I64 };
+        let flag = f.dfg.append_block_param(header, ty);
+        let value = f.dfg.append_block_param(header, I64);
+        let a = f.dfg.append_block_param(latch, ty);
+        let b = f.dfg.append_block_param(latch, I64);
+        let mut c = FuncCursor::new(&mut f);
+        c.goto_bottom(entry);
+        let one = c.ins().iconst(I64, 1);
+        let zero = c.ins().iconst(I64, 0);
+        let on = if case == "narrow" {
+            c.ins().iconst(ty, 1)
+        } else {
+            one
+        };
+        let off = if case == "narrow" {
+            c.ins().iconst(ty, 0)
+        } else {
+            zero
+        };
+        let start = match case {
+            "narrow" => on,
+            "unknown" => x,
+            "inverted" => zero,
+            _ => one,
+        };
+        c.ins().jump(header, &[start.into(), x.into()]);
+        c.goto_bottom(header);
+        if case == "header-effect" {
+            c.ins().store(ir::MemFlagsData::new(), value, x, 0);
+        }
+        if case == "inverted" {
+            c.ins().brif(flag, exit, &[], body, &[]);
+        } else {
+            c.ins().brif(flag, body, &[], exit, &[]);
+        }
+        c.goto_bottom(body);
+        c.ins().brif(value, step, &[], done, &[]);
+        c.goto_bottom(step);
+        let next = c.ins().isub(value, one);
+        let state = if case == "unstable" { x } else { flag };
+        c.ins().jump(latch, &[state.into(), next.into()]);
+        c.goto_bottom(done);
+        let stop = if case == "inverted" { one } else { off };
+        let end = c.ins().jump(latch, &[stop.into(), value.into()]);
+        c.goto_bottom(latch);
+        if case == "store" {
+            c.ins().store(ir::MemFlagsData::new(), a, b, 0);
+        }
+        let args = if case == "reordered" {
+            [b.into(), a.into()]
+        } else {
+            [a.into(), b.into()]
+        };
+        c.ins().jump(header, &args);
+        c.goto_bottom(exit);
+        if case == "live-exit" {
+            c.ins().iadd(x, value);
+        }
+        let ret = c.ins().return_(&[value]);
+        let before = f.display().to_string();
+        let mut budget = 4096;
+        let (_, changed) = run(&mut f, &mut budget, true, None);
+        if matches!(case, "positive" | "inverted") {
+            assert_eq!(changed, 1);
+            let Data::Jump { destination, .. } = f.dfg.insts[end] else {
+                panic!()
+            };
+            assert_eq!(destination.block(&f.dfg.value_lists), exit);
+            assert_eq!(f.dfg.inst_args(ret)[0], f.dfg.block_params(exit)[1]);
+        } else {
+            assert_eq!(changed, 0, "{case}");
+            assert_eq!(before, f.display().to_string());
         }
     }
 }

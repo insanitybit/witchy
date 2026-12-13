@@ -324,6 +324,36 @@ fn main(console: Console<Write>):
     assert location(sunk, " = imul") == location(sunk, " = load.i64"), sunk
     assert placed.count("trap") == sunk.count("trap")
 
+    # A captured range filter crosses two callback returns. Short-circuit
+    # threading exposes a bound. The carried flag exits on exhaustion.
+    pipeline = Path(tmp) / "ordered-filter.wy"
+    pipeline.write_text("""import console
+import iter
+
+fn decode(item: U8, bias: U64) -> U64:
+    return U8.to_u64(item) + bias
+
+fn eligible(n: U64, limit: U64) -> Bool:
+    return n >= 48 && n <= limit
+
+fn select_sum(data: &[U8], offset: U64, ceiling: U64) -> U64:
+    let mut total: U64 = 0
+    for value in filter(map(0..data.len(), fn(i: U64) -> U64: decode(data[i], offset)), fn(n: U64) -> Bool: eligible(n, ceiling)):
+        total += value - 48
+    return total
+
+fn main(console: Console<Write>):
+    let data: [U8; 9] = [0, 2, 3, 48, 50, 54, 255, 1, 37]
+    console.print_int(select_sum(data.slice(), 0, 255))
+    console.print_int(select_sum(data.slice(), 1, 52))
+""")
+    pipeline.with_suffix(".expected").write_bytes(b"215\n4\n")
+    direct = body(pipeline, "select_sum")
+    joined = body(pipeline, "select_sum", WITCHY_NATIVE_OPT_DISABLE="shortcuts")
+    assert "usub_overflow" in joined and "usub_overflow" not in direct
+    assert direct.count("brif") < joined.count("brif")
+    assert direct.count("uadd_overflow") == 2
+
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console
 

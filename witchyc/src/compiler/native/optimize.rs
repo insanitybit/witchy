@@ -72,6 +72,7 @@ pub(super) struct Pipeline {
     specialize: bool,
     relations: bool,
     edges: bool,
+    shortcuts: bool,
     literals: bool,
     guards: bool,
     scalar: bool,
@@ -145,6 +146,7 @@ impl Pipeline {
         let mut relations = literals;
         let mut specialize = literals;
         let mut edges = literals;
+        let mut shortcuts = literals;
         let mut captures = literals;
         let mut fragments = literals;
         let broad_fragments = match setting("WITCHY_NATIVE_PROMOTION")?.as_str() {
@@ -162,6 +164,7 @@ impl Pipeline {
                 "" => (),
                 "specialize" => specialize = false,
                 "edges" => edges = false,
+                "shortcuts" => shortcuts = false,
                 "fragments" => fragments = false,
                 "captures" => captures = false,
                 "pairs" => pairs = false,
@@ -179,6 +182,7 @@ impl Pipeline {
                 "unswitch" => unswitch = false,
                 "effects" => effects = false,
                 "compositional" => {
+                    shortcuts = false;
                     induction = false;
                     checked_values = false;
                     effects = false;
@@ -262,7 +266,7 @@ impl Pipeline {
             conditions: scan && predicates && conditions,
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
-            calls, aggregates, pairs, captures, specialize, relations, edges,
+            calls, aggregates, pairs, captures, specialize, relations, edges, shortcuts,
             literals,
             guards,
             scalar,
@@ -714,10 +718,11 @@ impl Pipeline {
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
-        let (visits, changed) = super::edges::run(f, &mut self.edge_budget);
+        let mut decisions = self.report.as_ref().map(|_| String::new());
+        let (visits, changed) = super::edges::run(f, &mut self.edge_budget, self.shortcuts, decisions.as_mut());
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if changed > 0 { "applied" } else if !self.edges { "disabled" } else if cost < 5 { "tiny" } else if visits == 0 { "budget" } else { "no-dispatch" };
-            report.row(index, "post-inline", "", format_args!("edges\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
+            report.row(index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("edges\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t{changed}\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
