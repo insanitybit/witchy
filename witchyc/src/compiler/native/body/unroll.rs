@@ -489,9 +489,9 @@ impl Census<'_> {
         }
     }
 
-    fn predicate(&mut self, locals: &[Local], e: &Expr) -> bool {
+    fn exit_expression(&mut self, locals: &[Local], e: &Expr) -> bool {
         let Some((work, calls, divisions, inputs)) =
-            super::unswitch::predicate(self.functions, locals, e) else { return false };
+            super::unswitch::exit_expression(self.functions, locals, e) else { return false };
         self.cost += work;
         self.helper |= calls;
         self.divisions = self.divisions.saturating_add(divisions);
@@ -524,13 +524,22 @@ impl Census<'_> {
                     ([exit], []) | ([], [exit]) => exit,
                     _ => return false,
                 };
-                if !matches!(exit, Stmt::Break) && !(stepped && matches!(exit, Stmt::Continue)) {
-                    return false;
-                }
                 self.uses = 0;
                 self.cost += 3;
-                if !self.predicate(locals, test) {
+                if !self.exit_expression(locals, test) {
                     return false;
+                }
+                match exit {
+                    Stmt::Break => {}
+                    Stmt::Continue if stepped => {}
+                    // Price the returned value and its inputs, but leave its
+                    // evaluation on the taken edge in every copy and tail.
+                    Stmt::Return(value, drops, _) if drops.is_empty() => {
+                        if !self.exit_expression(locals, value) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
                 }
                 accesses[slot] = (self.uses, 0);
                 self.exits += 1;
@@ -563,7 +572,7 @@ impl Census<'_> {
             }
             if canonical && e.ty == Ty::Bool && op.is_none() {
                 boolean = true;
-                if !self.predicate(locals, e) {
+                if !self.exit_expression(locals, e) {
                     return false;
                 }
             } else if !self.operand(e, path) {

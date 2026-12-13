@@ -802,6 +802,17 @@ fn fixed_{k}(seed: U64) -> U64:
                         if r["pass"] == "unroll" and r["instance_key"].startswith("dynamic@"))
     assert "partial-2" in decision and "exits=2" in decision, decision
 
+    # An early return consumes the accumulated state at that lane.
+    # Cover full copies, dynamic tails and a constant odd remainder.
+    exits.write_text(source.replace("            break", "            return total"))
+    log = Path(tmp) / "return-exits.tsv"
+    body(exits, "dynamic", **isolated, WITCHY_NATIVE_OPT_REPORT=str(log))
+    with log.open() as stream:
+        returns = {r["instance_key"].split("@")[0]: r["decisions"]
+                   for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "unroll"}
+    for name, shape in (("dynamic", "partial-2"), ("small", "full"), ("odd", "tail=1")):
+        assert shape in returns[name] and "exits=2" in returns[name], returns
+
     # The skipped update would divide by zero in the first copy.
     guarded = "import console\n\n" + template.replace("NAME", "dynamic").replace(
         "START", "start").replace("END", "end").replace("i % 17", "12 / (i - 2)")

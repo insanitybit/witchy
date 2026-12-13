@@ -93,9 +93,9 @@ const CLEAR: u8 = 1;
 const SET: u8 = 2;
 const UNKNOWN: u8 = CLEAR | SET;
 
-// An unrolled exit evaluates the original predicate in place, so it
+// An unrolled exit evaluates the original scalar expression in place, so it
 // needs the cost and dependencies but no proof of safe speculation.
-pub(super) fn predicate(
+pub(super) fn exit_expression(
     functions: &[Function], locals: &[Local], e: &Expr,
 ) -> Option<(usize, bool, u8, impl Iterator<Item = u32> + use<>)> {
     let mut c = Census { functions, ..Default::default() };
