@@ -79,6 +79,7 @@ impl Candidates {
         frame: u32,
         indirect_result: bool,
         lane_count: bool,
+        special_leaf_budget: &mut usize,
     ) {
         if !self.enabled {
             return;
@@ -110,7 +111,31 @@ impl Candidates {
         } else {
             0
         };
-        if body.dfg.num_insts() <= limit + allowance && symbols_only {
+        // A large cold arm can hide a cheap return selected by a known
+        // argument. Retain a bounded set of such leaves solely for the
+        // residual cost check. A stack argument cannot bypass that check.
+        let size = body.dfg.num_insts();
+        if size > limit + allowance {
+            if !self.selective || size > (*special_leaf_budget).min(128)
+                || !body.dfg.ext_funcs.is_empty() || !body.global_values.is_empty()
+                || !body.sized_stack_slots.is_empty() || indirect_result
+                || body.signature.params.len() > 16 || body.dfg.num_values() > 256
+            {
+                return;
+            }
+            let Some(term) = body.layout.entry_block().and_then(|b| body.layout.last_inst(b)) else {
+                return;
+            };
+            let ir::InstructionData::Brif { blocks, .. } = body.dfg.insts[term] else { return };
+            if !blocks.iter().any(|arm| {
+                let block = arm.block(&body.dfg.value_lists);
+                body.layout.last_inst(block).is_some_and(|i| body.dfg.insts[i].opcode() == ir::Opcode::Return)
+            }) {
+                return;
+            }
+            *special_leaf_budget -= size;
+        }
+        if symbols_only {
             self.bodies.insert(
                 id,
                 Candidate {
@@ -273,7 +298,7 @@ impl Inline for Caller<'_> {
                 .iter()
                 .any(|&value| stack_address(&caller.dfg, value).is_some());
         let exposes_stack = self.candidates.selective && (*indirect_result || stack_argument);
-        let chosen = if cost > *limit && !exposes_stack {
+        let chosen = if cost > *limit && (!exposes_stack || cost > *limit + EXPOSURE_ALLOWANCE) {
             let Some(copy) = self.stats.special.specialize(caller, site, arguments, body, *limit) else {
                 literal!("size");
                 return InlineCommand::KeepCall;
@@ -368,7 +393,7 @@ mod tests {
     fn candidates(bodies: &[(u32, &[u32])]) -> Candidates {
         let mut candidates = Candidates { bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
         for &(id, calls) in bodies {
-            candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false, false);
+            candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false, false, &mut 0);
             assert!(candidates.bodies.contains_key(&FuncId::from_u32(id)), "{id} is small enough to be a candidate");
         }
         candidates
@@ -410,7 +435,7 @@ mod tests {
         let (mut leaf, block, word) = reads_the_heap(1);
         cranelift_codegen::cursor::FuncCursor::new(&mut leaf).at_bottom(block).ins().return_(&[word]);
         let mut candidates = Candidates { bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
-        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false);
+        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, &mut 0);
 
         // The caller reads the heap itself and calls the leaf twice.
         let (mut caller, block, word) = reads_the_heap(0);

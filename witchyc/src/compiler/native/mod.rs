@@ -639,9 +639,14 @@ fn object(
             let flow = optimizer.flow(&context.func);
             optimizer.regions(function.id, &mut context.func, Some(&flow), &lowered.roots, i, "pre-inline")?;
         }
-        let calls = optimizer.prepare_calls(&candidates, &mut context.func);
+        let mut calls = optimizer.prepare_calls(&candidates, &mut context.func);
         if i != plan.main as usize {
-            candidates.consider(function.id, &context.func, frame, function.indirect_result(), lane_count);
+            let before = optimizer.special_leaf_budget;
+            candidates.consider(function.id, &context.func, frame, function.indirect_result(), lane_count,
+                &mut optimizer.special_leaf_budget);
+            if calls.special.measure && before != optimizer.special_leaf_budget {
+                calls.special.decisions = format!("leaf-reserve={}", before - optimizer.special_leaf_budget);
+            }
         }
         times.lower_ns += phase.elapsed().as_nanos();
 

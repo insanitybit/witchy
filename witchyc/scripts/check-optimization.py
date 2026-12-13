@@ -7412,6 +7412,25 @@ fn main(console: Console<Write>):
         assert row["status"] == "budget", row
         assert int(row["declined"]) == len(row["decisions"].split(",")), row
 
+    # A checked prefix and a large cold arm exceed normal leaf admission.
+    # Only the selected residual may inline, never the changing mode.
+    enlarged = choice.read_text().replace(
+        "if mode < 8:\n        return x + 3", "let next = x + 3\n    if mode < 8:\n        return next"
+    ).replace("if n > 10000:\n            return n", "if n > 10000:\n            return n / 7")
+    choice.write_text(enlarged)
+    report = Path(tmp) / "large-leaf.tsv"
+    chosen = body(choice, "sum", WITCHY_NATIVE_OPT_REPORT=str(report))
+    assert "call fn" not in chosen and "trapnz" in chosen, chosen
+    with report.open() as stream:
+        events = {r["instance_key"].split("@")[0]: r["decisions"]
+                  for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "specialize"}
+    assert 64 < int(events["adjust"].split("leaf-reserve=")[1]) <= 128, events
+    assert "=applied" in events["sum"] and "=unknown-" in events["oscillate"], events
+    assert "call fn" in body(choice, "oscillate")
+    for switch in ("specialize", "relations", "compositional"):
+        assert "call fn" in body(choice, "sum", WITCHY_NATIVE_OPT_DISABLE=switch)
+    assert "call fn" in body(choice, "sum", WITCHY_NATIVE_OPT_BUDGET="64")
+
 
 def check_repeated_guards():
     repeated = Path(tmp) / "repeated.wy"
