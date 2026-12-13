@@ -2779,6 +2779,58 @@ fn main(console: Console<Write>):
         assert compact.count("load.i64") < original.count("load.i64"), (name, compact, original)
 
 
+def check_captured_authority():
+    source = Path(tmp) / "logger.wy"
+    source.write_text("""import console
+
+type Logger:
+    out: Console<Write>
+    lines: U64
+
+fn classify(out: &Console<Write>, x: U64) -> U64:
+    return x
+
+fn read(log: &Logger) -> U64:
+    return classify(&log.out, log.lines)
+
+fn repeated(log: &Logger) -> U64:
+    return read(log) + read(log)
+
+fn echo(log: &Logger) -> U64:
+    log.out.print_int(log.lines)
+    return log.lines
+
+fn observed(log: &Logger) -> U64:
+    return echo(log) + echo(log)
+
+fn changed(log: &mut Logger) -> U64:
+    let before = read(log)
+    log.lines += 1
+    return before + read(log)
+
+fn main(console: Console<Write>):
+    let mut log = Logger(console, 7)
+    log.out.print_int(repeated(&log))
+    log.out.print_int(observed(&log))
+    let result = changed(&mut log)
+    log.out.print_int(result)
+""")
+    for disabled in ("", "effects", "projections"):
+        report = Path(tmp) / f"authority-{disabled}.tsv"
+        result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_OPT_REPORT=str(report), WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        if not disabled:
+            rows = report.read_text().splitlines()
+            assert any("repeated@" in row and "delegated=true,exercised=false,captured=true,reachable=true,ambient=false" in row for row in rows)
+            assert any("observed@" in row and "exercised=true,captured=true" in row for row in rows)
+        assert run(exe, "--output").stdout == b"14\n7\n7\n14\n15\n"
+        assert not run(exe, reject=b"Console<Write> requires --output").stdout
+        for name in ("repeated", "observed", "changed"):
+            marker = f"; {name} after Cranelift's mid-end\n"
+            section = result.stderr.decode().split(marker)[1].split("}", 1)[0]
+            assert section.count(" = call ") == (1 if name == "repeated" and not disabled else 2), section
+
+
 def check_window_effects():
     source = Path(tmp) / "window.wy"
     source.write_text("""import console
@@ -5033,7 +5085,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

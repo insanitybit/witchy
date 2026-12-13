@@ -50,6 +50,9 @@ const UNKNOWN: u32 = READ
 struct Summary {
     may: u32,
     held: bool,
+    captured: bool,
+    reachable: bool,
+    ambient: bool,
     delegated: bool,
     exercised: bool,
 }
@@ -58,19 +61,25 @@ impl Summary {
     const TOP: Self = Self {
         may: UNKNOWN,
         held: true,
+        captured: true,
+        reachable: true,
+        ambient: true,
         delegated: true,
         exercised: true,
     };
 
     fn include(&mut self, other: Self) {
         self.may |= other.may;
-        self.held |= other.held;
-        self.delegated |= other.delegated;
+        // Holding and capture describe this signature. Reachability
+        // and exercise include all downstream calls.
+        self.delegated |= other.held || other.captured;
+        self.reachable |= other.reachable;
+        self.ambient |= other.ambient;
         self.exercised |= other.exercised;
     }
 
     fn repeatable(self) -> bool {
-        !self.exercised && self.may & !(TRAP | READ) == 0
+        !self.ambient && !self.exercised && self.may & !(TRAP | READ) == 0
     }
 }
 
@@ -79,7 +88,7 @@ fn scalar(ty: Ty) -> bool {
 }
 
 // Shared authority may be carried through a private signature. Only
-// scalar expressions and forwarding are transparent. Captured state,
+// scalar expressions and forwarding are transparent. Mutable captures,
 // ambient grants and operations on a handle are barriers.
 fn grant(ty: Ty) -> bool {
     matches!(
@@ -209,9 +218,9 @@ impl Local<'_> {
         match &e.kind {
             Value::Address(p) if p.projections.is_empty() && grant(e.ty) => {}
             // A shared field reborrow stays within the already validated
-            // numeric tree. The callee contributes its own read effects.
+            // record. The callee contributes its own read effects.
             Value::Address(p)
-                if self.projected && shared(e.ty) && p.pointer && !p.mutable
+                if self.projected && (shared(e.ty) || grant(e.ty)) && p.pointer && !p.mutable
                     && p.root < 64 && self.shared_roots & (1u64 << p.root) != 0
                     && p.projections.len() <= 4
                     && p.projections.iter().all(|step| matches!(
@@ -362,9 +371,18 @@ impl Queries {
                         return None;
                     };
                     let record = plan.types.get(pointee.ty())?;
+                    local.facts.held |= plan.types.nominal(pointee.ty())
+                        .is_some_and(|name| plan.types.grantable.contains(name));
                     let flat = matches!(record.kind, crate::compiler::semantic_types::Kind::Record(_))
                         && record.fields.len() <= 16
-                        && record.fields.iter().all(|field| scalar(field.ty));
+                        && record.fields.iter().all(|field| {
+                            if self.projected && matches!(field.ty, Ty::Console | Ty::Input | Ty::Allocator) {
+                                local.facts.captured = true;
+                                true
+                            } else {
+                                scalar(field.ty)
+                            }
+                        });
                     if !flat {
                         if !self.projected {
                             return None;
@@ -387,7 +405,8 @@ impl Queries {
                     return None;
                 }
             }
-            local.facts.held = f.params.iter().copied().any(grant);
+            local.facts.held |= f.params.iter().copied().any(grant);
+            local.facts.reachable = local.facts.held || local.facts.captured;
             local.block(&f.body, 0)?;
             let mut targets = Vec::new();
             for child in local.calls {
@@ -647,8 +666,9 @@ impl Queries {
                     use std::fmt::Write;
                     let _ = write!(
                         stats.details,
-                        "{inst}->{i}:may={:x},held={},delegated={},exercised={}|",
-                        summary.may, summary.held, summary.delegated, summary.exercised
+                        "{inst}->{i}:may={:x},held={},delegated={},exercised={},captured={},reachable={},ambient={}|",
+                        summary.may, summary.held, summary.delegated, summary.exercised,
+                        summary.captured, summary.reachable, summary.ambient
                     );
                 }
                 // A completed read or checked arithmetic call leaves all
