@@ -126,7 +126,19 @@ fn key(f: &Function, i: Inst, checked: bool, conversions: bool) -> Option<Key> {
 // calls. Reuse only the scalar key whitelist. This never moves or
 // removes the argument instructions, including their checked traps.
 pub(super) fn same_argument(f: &Function, a: Value, b: Value, fuel: &mut usize) -> bool {
-    fn equal(f: &Function, a: Value, b: Value, depth: usize, fuel: &mut usize) -> bool {
+    same_value(f, a, b, fuel, &|v| v)
+}
+
+// A client can supply proven replacements queued for later SSA repair.
+// Apply them at each operand, without recursively chasing replacement chains.
+pub(super) fn same_value(
+    f: &Function, a: Value, b: Value, fuel: &mut usize, resolve: &impl Fn(Value) -> Value,
+) -> bool {
+    fn equal(
+        f: &Function, a: Value, b: Value, depth: usize, fuel: &mut usize,
+        resolve: &impl Fn(Value) -> Value,
+    ) -> bool {
+        let (a, b) = (resolve(a), resolve(b));
         if a == b { return true; }
         if depth == 0 || *fuel == 0 { return false; }
         *fuel -= 1;
@@ -137,7 +149,7 @@ pub(super) fn same_argument(f: &Function, a: Value, b: Value, fuel: &mut usize) 
         let (Some(left), Some(right)) = (key(f, x, true, true), key(f, y, true, true))
             else { return false };
         if left == right { return true; }
-        let mut same = |x, y| equal(f, x, y, depth - 1, fuel);
+        let mut same = |x, y| equal(f, x, y, depth - 1, fuel, resolve);
         match (left, right) {
             (Key::Convert(op, _, x), Key::Convert(other, _, y)) => op == other && same(x, y),
             (Key::Compare(cc, x, y), Key::Compare(other, u, v)) =>
@@ -150,7 +162,7 @@ pub(super) fn same_argument(f: &Function, a: Value, b: Value, fuel: &mut usize) 
             _ => false,
         }
     }
-    equal(f, a, b, 3, fuel)
+    equal(f, a, b, 3, fuel, resolve)
 }
 
 // Track executable destinations until the pending jumps commit. A block

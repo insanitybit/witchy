@@ -219,10 +219,14 @@ impl BlockMemory {
         None
     }
 
-    fn store(&mut self, f: &Function, field: Field, value: Value, inst: Inst, overwrites: bool) -> Option<Inst> {
+    fn store(&mut self, f: &Function, field: Field, value: Value, inst: Inst, overwrites: bool,
+        equivalent: impl FnOnce(Value, Value) -> bool,
+    ) -> Option<Inst> {
         let mut dead = None;
         if let Some(cell) = self.cells.iter().find(|cell| cell.field == field) {
-            if f.dfg.resolve_aliases(cell.value) == f.dfg.resolve_aliases(value) {
+            if f.dfg.resolve_aliases(cell.value) == f.dfg.resolve_aliases(value)
+                || (overwrites && equivalent(cell.value, value))
+            {
                 return Some(inst);
             }
             dead = cell.pending;
@@ -826,6 +830,7 @@ impl Regions {
         let mut writes = Some(Writes::default());
         let mut edits = Vec::new();
         let mut dead = Vec::new();
+        let mut comparisons = 128usize;
         let mut covered = Vec::new();
         let fields = local && self.fields;
         let mut reads = (fields && n <= 64).then(Vec::new);
@@ -994,9 +999,28 @@ impl Regions {
                         if let Some(summary) = &mut writes {
                             summary.record(field.root, field.start, field.end);
                         }
-                        if let Some(store) = memory.store(f, field, value, inst, self.overwrites) {
+                        // Only committed forwarding decisions can identify a reload.
+                        // A trap may have exposed the first write, so discard only
+                        // the repeated store and leave both evaluations in place.
+                        let limit = comparisons.min(self.transfers);
+                        let mut fuel = limit;
+                        let resolve = |v| {
+                            let v = d.resolve_aliases(v);
+                            if let ValueDef::Result(i, 0) = d.value_def(v)
+                                && let Some(&(_, old)) = edits.iter().rev().take(4).find(|&&(j, _)| i == j)
+                            {
+                                return d.resolve_aliases(old);
+                            }
+                            v
+                        };
+                        let equivalent = |a, b| fuel > 0
+                            && super::scalar::same_value(f, a, b, &mut fuel, &resolve);
+                        if let Some(store) = memory.store(f, field, value, inst, self.overwrites, equivalent) {
                             dead.push(store);
                         }
+                        comparisons -= limit - fuel;
+                        self.transfers -= limit - fuel;
+                        stats.visits += limit - fuel;
                         continue;
                     }
                     let op = d.insts[inst].opcode();

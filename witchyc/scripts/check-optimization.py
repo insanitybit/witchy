@@ -3970,6 +3970,42 @@ fn main(console: Console<Write>):
 
 
 def check_ledger_fields():
+    source = Path(tmp) / "stores.wy"
+    source.write_text("""import console
+
+type Book:
+    credit: U64
+    debit: U64
+    count: U64
+
+fn record(book: &mut Book, rate: U64) -> U64:
+    book.debit = book.credit + rate
+    book.count += 1
+    book.debit = rate + book.credit
+    return book.count
+
+fn changed(book: &mut Book, rate: U64) -> U64:
+    book.debit = book.credit + rate
+    book.credit += 1
+    book.debit = rate + book.credit
+    return book.credit
+
+fn main(console: Console<Write>):
+    let mut b = Book(9, 0, 0)
+    for i in 0..17:
+        console.print_int(record(&mut b, i))
+        console.print_int(b.debit)
+        console.print_int(changed(&mut b, i))
+        console.print_int(b.debit)
+""")
+    expected = [v for i in range(17) for v in (i+1, 9+2*i, 10+i, 10+2*i)]
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    record = body(source, "record", **isolated)
+    original = body(source, "record", **isolated, WITCHY_NATIVE_OPT_DISABLE="overwrites")
+    changed = body(source, "changed", **isolated)
+    assert original.count("store ") == changed.count("store ") == 3, (original, changed)
+    assert record.count("store ") == 2 and "trapnz" in record.split("store ")[1], record
+
     ledger = Path(tmp) / "ledger.wy"
     ledger.write_text("""import console
 
