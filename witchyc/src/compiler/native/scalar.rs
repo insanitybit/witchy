@@ -17,6 +17,8 @@ pub(super) struct Counts {
     pub repeated_checks: usize,
     pub sparse: bool,
     pub skipped: usize,
+    pub bitfacts: bool,
+    pub comparisons: usize,
     pub intervals: bool,
     pub unrestricted: bool,
     pub deferred: usize,
@@ -425,6 +427,40 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize) -> Option<Bounds>
     }
 }
 
+// A known one in one operand and a known zero in the other disprove
+// equality even when the intervals overlap. For ordering, signed order
+// is monotone on each side of the sign bit separately.
+fn bounded_compare(f: &Function, k: Key, fuel: &mut usize) -> Option<i64> {
+    use ir::condcodes::IntCC::*;
+    let Key::Compare(cc, x, y) = k else { return None };
+    let ty = f.dfg.value_type(x);
+    if !ty.is_int() || ty.bits() > 64 || *fuel == 0 {
+        return None;
+    }
+    let a = bounds(f, x, 4, fuel)?;
+    let b = bounds(f, y, 4, fuel)?;
+    if matches!(cc, Equal | NotEqual) {
+        let different = a.hi < b.lo || b.hi < a.lo
+            || a.ones & !b.possible != 0 || b.ones & !a.possible != 0;
+        if different {
+            return Some(i64::from(cc == NotEqual));
+        }
+        if a.lo == a.hi && b.lo == b.hi {
+            return Some(i64::from(cc == Equal));
+        }
+        return None;
+    }
+    let bits = ty.bits();
+    if matches!(cc, SignedLessThan | SignedLessThanOrEqual | SignedGreaterThan | SignedGreaterThanOrEqual)
+        && ((a.lo ^ a.hi) | (b.lo ^ b.hi)) & (1u64 << (bits - 1)) != 0
+    {
+        return None;
+    }
+    let low = compare(cc, bits, a.lo as i64, b.hi as i64)?;
+    let high = compare(cc, bits, a.hi as i64, b.lo as i64)?;
+    (low == high).then_some(i64::from(low))
+}
+
 fn safe_flag(f: &Function, flag: Value, fuel: &mut usize) -> bool {
     let d = &f.dfg;
     let ir::ValueDef::Result(i, 1) = d.value_def(flag) else {
@@ -604,7 +640,14 @@ pub(super) fn run(
                 continue;
             }
             let Some(mut k) = key(f, i, checked) else { continue };
-            if let Some(n) = fold(f, k, &known) {
+            if let Some(n) = fold(f, k, &known).or_else(|| {
+                // Prefer computation over call-heavy paths. Removing occasional
+                // cold checks there can disturb the layout of unrelated loops.
+                if !counts.bitfacts || !compute || !executable { return None; }
+                let n = bounded_compare(f, k, &mut fuel)?;
+                counts.comparisons += 1;
+                Some(n)
+            }) {
                 let ty = f.dfg.value_type(f.dfg.first_result(i));
                 remove_inputs(f, i, &mut uses);
                 f.dfg.insts[i] = Data::UnaryImm {
@@ -686,6 +729,88 @@ mod tests {
         condcodes::IntCC,
         types::{I8, I64},
     };
+
+    #[test]
+    fn bounded_comparisons_respect_wide_sign_boundaries() {
+        use IntCC::*;
+        for ty in [ir::types::I16, ir::types::I32, I64] {
+            let mut f = Function::new();
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            let x = f.dfg.append_block_param(block, ty);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+            let sign = pos.ins().iconst(ty, (1u64 << (ty.bits() - 1)) as i64);
+            let low = pos.ins().iconst(ty, ((1u64 << (ty.bits() - 1)) - 1) as i64);
+            let zero = pos.ins().iconst(ty, 0);
+            let negative = pos.ins().bor(x, sign);
+            let positive = pos.ins().band(x, low);
+            let decide = |cc, a, b| bounded_compare(&f, Key::Compare(cc, a, b), &mut 64);
+            assert_eq!(decide(SignedLessThan, negative, positive), Some(1));
+            assert_eq!(decide(UnsignedLessThan, negative, positive), Some(0));
+            assert_eq!(decide(SignedGreaterThan, positive, negative), Some(1));
+            assert_eq!(decide(UnsignedGreaterThan, positive, negative), Some(0));
+            assert_eq!(decide(Equal, negative, positive), Some(0));
+            assert_eq!(decide(SignedLessThan, x, zero), None);
+            assert_eq!(decide(SignedLessThanOrEqual, negative, sign), None);
+            assert_eq!(decide(UnsignedGreaterThanOrEqual, positive, low), None);
+        }
+    }
+
+    #[test]
+    fn bounded_comparisons_agree_with_every_byte_and_preserve_unknowns() {
+        use IntCC::*;
+        for (mask, tag, limit) in [
+            (245u8, 8u8, 10u8),
+            (245, 8, 12),
+            (31, 0, 32),
+            (31, 128, 32),
+            (0, 255, 255),
+            (255, 0, 127),
+            (128, 0, 128),
+        ] {
+            let mut f = Function::new();
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            let x = f.dfg.append_block_param(b, I8);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(b);
+            let m = pos.ins().iconst(I8, i64::from(mask));
+            let t = pos.ins().iconst(I8, i64::from(tag));
+            let y = pos.ins().iconst(I8, i64::from(limit));
+            let masked = pos.ins().band(x, m);
+            let tagged = pos.ins().bor(masked, t);
+            for cc in [
+                Equal, NotEqual, SignedLessThan, SignedLessThanOrEqual,
+                SignedGreaterThan, SignedGreaterThanOrEqual, UnsignedLessThan,
+                UnsignedLessThanOrEqual, UnsignedGreaterThan, UnsignedGreaterThanOrEqual,
+            ] {
+                let key = Key::Compare(cc, tagged, y);
+                assert_eq!(bounded_compare(&f, key, &mut 0), None);
+                let decision = bounded_compare(&f, key, &mut 64);
+                if cc == Equal && mask == 245 {
+                    assert_eq!(decision, (limit == 10).then_some(0));
+                }
+                if let Some(answer) = decision {
+                    for byte in 0..=u8::MAX {
+                        let v = (byte & mask) | tag;
+                        let (a, b) = (v as i8, limit as i8);
+                        let truth = match cc {
+                            Equal => v == limit,
+                            NotEqual => v != limit,
+                            SignedLessThan => a < b,
+                            SignedLessThanOrEqual => a <= b,
+                            SignedGreaterThan => a > b,
+                            SignedGreaterThanOrEqual => a >= b,
+                            UnsignedLessThan => v < limit,
+                            UnsignedLessThanOrEqual => v <= limit,
+                            UnsignedGreaterThan => v > limit,
+                            UnsignedGreaterThanOrEqual => v >= limit,
+                        };
+                        assert_eq!(answer, i64::from(truth), "{cc:?} {byte} {mask} {tag} {limit}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn reciprocal_bound_requires_exact_operands() {

@@ -101,6 +101,35 @@ fn main(console: Console<Write>):
         previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse", **options)
         assert "brif" in previous, previous
 
+    masks = Path(tmp) / "masks.wy"
+    masks.write_text("""import console
+
+fn impossible(x: U64) -> U64:
+    let field = (x & 245) | 8
+    if field == 10:
+        return x % 997
+    return field
+
+fn possible(x: U64) -> U64:
+    let field = (x & 245) | 8
+    if field == 12:
+        return x % 997
+    return field
+
+fn main(console: Console<Write>):
+    for i in 0..256:
+        console.print_int(impossible(i))
+        console.print_int(possible(i))
+""")
+    answers = []
+    for i in range(256):
+        field = (i & 245) | 8
+        answers.extend((field, i if field == 12 else field))
+    masks.with_suffix(".expected").write_text("".join(f"{n}\n" for n in answers))
+    assert "brif" not in body(masks, "impossible")
+    assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="bitfacts")
+    assert "brif" in body(masks, "possible")
+
     divisions = Path(tmp) / "divisions.wy"
     divisions.write_text("""import console
 

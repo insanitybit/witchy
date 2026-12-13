@@ -40,6 +40,7 @@ pub(super) struct Pipeline {
     carried: bool,
     induction: Option<usize>,
     checked_values: bool,
+    bitfacts: bool,
     intervals: bool,
     unrestricted: bool,
     broad_reuse: bool,
@@ -144,6 +145,7 @@ impl Pipeline {
         let mut induction = literals;
         let mut placement = literals;
         let mut checked_values = literals;
+        let mut bitfacts = literals;
         let mut intervals = literals;
         let mut unrestricted = false;
         let mut fields = literals;
@@ -198,6 +200,7 @@ impl Pipeline {
                 "scan" => scan = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
+                "bitfacts" => bitfacts = false,
                 "intervals" => intervals = false,
                 "interval-policy" => unrestricted = true,
                 "placement" => placement = false,
@@ -218,6 +221,7 @@ impl Pipeline {
                     carried = false;
                     checked_values = false;
                     intervals = false;
+                    bitfacts = false;
                     effects = false;
                     interleaved = false;
                     unswitch = false;
@@ -280,6 +284,7 @@ impl Pipeline {
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
             checked_values,
+            bitfacts,
             intervals,
             unrestricted,
             broad_reuse,
@@ -610,6 +615,7 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = super::scalar::Counts {
             sparse: self.sparse,
+            bitfacts: self.bitfacts,
             intervals: self.intervals,
             unrestricted: self.unrestricted,
             ..Default::default()
@@ -627,6 +633,10 @@ impl Pipeline {
             } else if values.repeated_checks == 0 { String::new() } else {
                 format!("repeated-checks={}", values.repeated_checks)
             };
+            if values.comparisons != 0 {
+                if !details.is_empty() { details.push(','); }
+                details.push_str(&format!("bounded-comparisons={}", values.comparisons));
+            }
             if values.skipped != 0 {
                 if !details.is_empty() { details.push(','); }
                 details.push_str(&format!("dead-blocks={}", values.skipped));
