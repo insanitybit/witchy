@@ -85,7 +85,7 @@ impl Candidates {
 // Only an ordinary, unaliased word initialized once in the entry block.
 // Reject other uses of its address including passing it as a block argument.
 fn promote(f: &mut ir::Function) -> usize {
-    promote_fields(f, 8, false, false, None)
+    promote_fields(f, 8, false, false, false, None)
 }
 
 // A capture record may contain several words. Each must be initialized
@@ -95,6 +95,7 @@ pub(super) fn promote_fields(
     max_bytes: u32,
     typed: bool,
     reuse: bool,
+    local_fields: bool,
     mut sites: Option<&mut String>,
 ) -> usize {
     // Keep formatting and traversal of diagnostic operands off the
@@ -279,7 +280,25 @@ pub(super) fn promote_fields(
         // narrow values. Keep the ordinary capture path independent.
         let repeated = reads >= 4 && reads >= 2 * fields.len()
             && fields.iter().any(|key| dfg.value_type(stores[key]).bytes() < 8);
-        if !repeated {
+        // Repeated full-word reads can pay for promotion when each
+        // field is initialized, exchanged and consumed in one block.
+        // No live value then needs a new edge argument. Limit the extra
+        // checks to small frames and at most four observed fields.
+        let local = !repeated && local_fields && reads >= 4 && reads >= 2 * fields.len()
+            && fields.len() <= 4 && f.sized_stack_slots.len() == 1 && dfg.num_insts() <= 128
+            && fields.iter().all(|key| {
+                let Some(writes) = updates.get(key) else { return false };
+                if !late.contains(key) || writes.len() < 2 { return false; }
+                let block = f.layout.inst_block(*writes.keys().next().unwrap());
+                writes.keys().all(|&i| f.layout.inst_block(i) == block)
+                    && loads.iter().filter(|(k, _, _)| k == key)
+                        .all(|&(_, i, _)| f.layout.inst_block(i) == block)
+                    && loads.iter().filter(|(k, _, _)| k == key).count() >= 2
+            });
+        if local {
+            record!("local-fields={}", fields.len());
+        }
+        if !repeated && !local {
             // Restrict the exception to private slots with constant tag
             // assignments. Carry their payload through the same joins.
             let Some(slot) = loads.iter().find_map(|&(key, load, _)| {
@@ -594,7 +613,7 @@ fn promotion_requires_exact_private_field_accesses() {
         pos.ins().return_(&[read]);
         let expected = matches!(case, "byte" | "half" | "scaled" | "mixed" | "late");
         assert_eq!(
-            promote_fields(&mut f, 64, true, false, None),
+            promote_fields(&mut f, 64, true, false, false, None),
             usize::from(expected),
             "{case}"
         );
@@ -631,7 +650,7 @@ fn late_initialization_requires_coverage_on_both_arms() {
         let value = pos.ins().load(I8, flags, ptr, 0);
         pos.ins().return_(&[value]);
         let mut sites = String::new();
-        assert_eq!(promote_fields(&mut f, 64, true, false, Some(&mut sites)), usize::from(both));
+        assert_eq!(promote_fields(&mut f, 64, true, false, false, Some(&mut sites)), usize::from(both));
         let decision = if both { "carry(reads=1/updates=2)" } else { "uninitialized" };
         assert_eq!(sites, format!("{slot}+0={decision}"));
         assert_eq!(f.dfg.block_params(join).len(), usize::from(both));

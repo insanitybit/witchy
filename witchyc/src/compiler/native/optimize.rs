@@ -116,6 +116,7 @@ pub(super) struct Pipeline {
     capture_budget: usize,
     fragments: bool,
     broad_fragments: bool,
+    local_fields: bool,
     fragment_budget: usize,
     pair_budget: usize,
     scan: bool,
@@ -272,6 +273,7 @@ impl Pipeline {
         let mut relays = literals;
         let mut captures = literals;
         let mut fragments = literals;
+        let mut local_fields = true;
         let broad_fragments = match setting("WITCHY_NATIVE_PROMOTION")?.as_str() {
             "" | "auto" => false,
             "broad" => true,
@@ -297,6 +299,7 @@ impl Pipeline {
                 "shortcuts" => shortcuts = false,
                 "relays" => relays = false,
                 "fragments" => fragments = false,
+                "localfields" => local_fields = false,
                 "captures" => captures = false,
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
@@ -456,6 +459,7 @@ impl Pipeline {
             edge_budget: if edges { cap(1 << 20) } else { 0 },
             fragments: fragments && captures,
             broad_fragments,
+            local_fields,
             fragment_budget: cap(1 << 16),
             capture_budget: if captures { cap(1 << 18) } else { 0 },
             pair_budget: if pairs { cap(65536) } else { 0 },
@@ -1418,7 +1422,7 @@ impl Pipeline {
             && cost <= self.fragment_budget && f.sized_stack_slots.values().any(|slot| slot.size <= 64)
         {
             self.fragment_budget -= cost;
-            let removed = super::inline::captures(f, true, !self.broad_fragments, decisions.as_mut());
+            let removed = super::inline::captures(f, true, !self.broad_fragments, self.local_fields, decisions.as_mut());
             (if removed > 0 { "applied" } else { "no-private-field" }, cost, removed)
         } else if !stats.capture_candidate || f.sized_stack_slots.is_empty() {
             ("no-environment", 0, 0)
@@ -1426,7 +1430,7 @@ impl Pipeline {
             ("budget", 0, 0)
         } else {
             self.capture_budget -= cost;
-            let removed = super::inline::captures(f, fragments, false, decisions.as_mut());
+            let removed = super::inline::captures(f, fragments, false, false, decisions.as_mut());
             (if removed > 0 { "applied" } else { "no-private-word" }, cost, removed)
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {

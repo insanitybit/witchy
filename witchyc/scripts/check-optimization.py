@@ -2662,6 +2662,35 @@ fn main(console: Console<Write>):
 
 
 def check_tagged():
+    # The exchanged temporary is initialized and consumed within one arm.
+    exchange = Path(tmp) / "private-exchange.wy"
+    exchange.write_text("""import console
+
+fn replace(slot: &mut Option<U64>, enabled: Bool) -> U64:
+    if enabled:
+        let mut next: Option<U64> = None
+        memory.exchange(slot, &mut next)
+        match next:
+            Some(n):
+                return n
+            None:
+                return 0
+    return 1
+
+fn main(console: Console<Write>):
+    let mut slot: Option<U64> = Some(71)
+    console.print_int(replace(&mut slot, false))
+    console.print_int(replace(&mut slot, true))
+    console.print_int(replace(&mut slot, true))
+""")
+    exchange.with_suffix(".expected").write_bytes(b"1\n71\n0\n")
+    promoted = body(exchange, "replace", **isolated)
+    assert "stack_addr" not in promoted and promoted.count("load.i64") == 2, promoted
+    assert promoted.count("    store ") == 2, promoted
+    for switch in ("localfields", "fragments", "compositional"):
+        original = body(exchange, "replace", WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
+        assert "stack_addr" in original and original.count("load.i64") > 2, original
+
     # Single-use fields can expose a constant tag on each edge.
     tagged = Path(tmp) / "conditional-result.wy"
     tagged.write_text("""import console
