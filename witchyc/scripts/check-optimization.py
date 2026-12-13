@@ -483,7 +483,7 @@ fn main(console: Console<Write>):
             if name == "wrapped" and disabled == "mapcalls":
                 packed = False
             if name in ("duplicate", "zip_bytes", "wrapped"):
-                packed = packed and platform.machine() in ("arm64", "aarch64")
+                packed = packed and platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64")
             assert ("i8x16" in ir) == packed, (name, ir)
             if packed:
                 assert "store " in ir
@@ -555,7 +555,7 @@ fn main(console: Console<Write>):
         for name in ("product", "plus", "delta", "mix", "checked"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
-            packed = (platform.machine() in ("arm64", "aarch64") and
+            packed = (platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64") and
                       disabled not in ("maps", "zipmaps") and name != "checked" and
                       not (disabled == "mapcalls" and name == "mix"))
             assert ("load.i8x16" in ir) == packed, (name, ir)

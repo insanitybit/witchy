@@ -12,6 +12,27 @@ impl Body<'_, '_> {
         self.fb.ins().bitcast(ty, flags, value)
     }
 
+    pub(super) fn byte_product(&mut self, a: Value, b: Value) -> Value {
+        if !cfg!(target_arch = "x86_64") {
+            return self.fb.ins().imul(a, b);
+        }
+        // x86 has no packed byte multiply. The low byte of each
+        // word product already has the even-lane result. Multiply
+        // the two upper bytes separately for the odd lanes.
+        let left = self.packed_cast(a, I16X8);
+        let right = self.packed_cast(b, I16X8);
+        let product = self.fb.ins().imul(left, right);
+        let byte = self.fb.ins().iconst(I16, 255);
+        let mask = self.fb.ins().splat(I16X8, byte);
+        let even = self.fb.ins().band(product, mask);
+        let x = self.fb.ins().ushr_imm_u(left, 8);
+        let y = self.fb.ins().ushr_imm_u(right, 8);
+        let high = self.fb.ins().imul(x, y);
+        let odd = self.fb.ins().ishl_imm_u(high, 8);
+        let words = self.fb.ins().bor(even, odd);
+        self.packed_cast(words, I8X16)
+    }
+
     pub(super) fn vector_pair_expr(&mut self, expr: &Expr) -> Result<Value> {
         let carrier = self.layout.vector_pair(expr.ty)?.expect("pair carrier");
         match &expr.kind {
@@ -200,23 +221,7 @@ impl Body<'_, '_> {
         let result = match op.op {
             LaneOp::Add => self.fb.ins().iadd(a, b),
             LaneOp::Sub => self.fb.ins().isub(a, b),
-            // x86 has no packed byte multiply. The low byte of each
-            // word product already has the even-lane result. Multiply
-            // the two upper bytes separately for the odd lanes.
-            #[cfg(target_arch = "x86_64")]
-            LaneOp::Mul if ty == I8X16 => {
-                let left = self.packed_cast(a, I16X8);
-                let right = self.packed_cast(b, I16X8);
-                let product = self.fb.ins().imul(left, right);
-                let byte = self.fb.ins().iconst(I16, 255);
-                let mask = self.fb.ins().splat(I16X8, byte);
-                let even = self.fb.ins().band(product, mask);
-                let x = self.fb.ins().ushr_imm_u(left, 8);
-                let y = self.fb.ins().ushr_imm_u(right, 8);
-                let high = self.fb.ins().imul(x, y);
-                let odd = self.fb.ins().ishl_imm_u(high, 8);
-                self.fb.ins().bor(even, odd)
-            }
+            LaneOp::Mul if ty == I8X16 => self.byte_product(a, b),
             LaneOp::Mul => self.fb.ins().imul(a, b),
             LaneOp::Eq | LaneOp::EqMask => self.fb.ins().icmp(IntCC::Equal, a, b),
             LaneOp::Gt => self.fb.ins().icmp(IntCC::UnsignedGreaterThan, a, b),

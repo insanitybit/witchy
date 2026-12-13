@@ -171,7 +171,7 @@ impl Pipeline {
         let mut widen = scan;
         let mut lanes = cfg!(target_arch = "aarch64") && scan;
         let mut maps = scan;
-        let mut zipmaps = scan && cfg!(target_arch = "aarch64");
+        let mut zipmaps = scan;
         let mut mapcalls = zipmaps;
         let mut rangescan = scan;
         let mut stream = scan;

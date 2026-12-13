@@ -346,7 +346,7 @@ impl Body<'_, '_> {
             match op {
                 Bits::WrapAdd => self.fb.ins().iadd(bytes, key),
                 Bits::WrapSub => self.fb.ins().isub(bytes, key),
-                Bits::WrapMul => self.fb.ins().imul(bytes, key),
+                Bits::WrapMul => self.byte_product(bytes, key),
                 Bits::Xor => self.fb.ins().bxor(bytes, key),
                 Bits::And => self.fb.ins().band(bytes, key),
                 Bits::Or => self.fb.ins().bor(bytes, key),
