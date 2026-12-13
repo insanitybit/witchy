@@ -413,6 +413,25 @@ fn main(console: Console<Write>):
                   WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert ir.count("store ") == 2 and ir.count("load.i64") == int(bool(disabled)), ir
     original = assigned.read_text()
+    # Independent fields need two columns. Identical incoming SSA
+    # values share one column without dropping either observable store.
+    for same in (False, True):
+        pair = original.replace("return row.x + 1", "return row.x + row.y")
+        for expr in ("n + 7", "n * 3"):
+            other = "value" if same or expr == "n + 7" else "n"
+            pair = pair.replace("row.x = " + expr,
+                                f"let value = {expr}\n        row.x = value\n        row.y = {other}")
+        assigned.write_text(pair)
+        assigned.with_suffix(".expected").write_bytes(
+            b"20\n10\n66\n33\n" if same else b"20\n10\n44\n33\n")
+        report = Path(tmp) / f"pair-{same}.tsv"
+        ir = body(assigned, "route", **isolated, WITCHY_NATIVE_OPT_REPORT=str(report))
+        assert "load.i64" not in ir and len(re.findall(r"^ +store(?:\.i64)? ", ir, re.M)) == 4, ir
+        with report.open() as stream:
+            assert any(row["pass"] == "regions" and row["instance_key"].startswith("route@")
+                       and f"parameters={1 if same else 2}" in row["decisions"]
+                       for row in csv.DictReader(stream, delimiter="\t"))
+    assigned.with_suffix(".expected").write_bytes(b"11\n10\n34\n33\n")
     helper = original.replace("fn route", "fn tick(row: &mut Pair):\n    row.y += 1\n\nfn route")
     helper = helper.replace("return row.x + 1", "tick(row)\n    return row.x + 1")
     assigned.write_text(helper)
@@ -469,8 +488,12 @@ fn main(console: Console<Write>):
             continue
         tick(row, i)"""))
     stable_loop.with_suffix(".expected").write_bytes(b"7\n37\n9\n")
-    ir = body(stable_loop, "accumulate", WITCHY_NATIVE_INLINING="off")
-    assert ir.count("load.i64") >= 2, ir
+    # Both paths consume the incoming rate. The continue edge carries
+    # the updated value, while tick only changes hits on the other path.
+    for disabled in ("", "diamonds"):
+        ir = body(stable_loop, "accumulate", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert "store " in ir and "call fn" in ir and "trapnz" in ir, ir
+        assert ir.count("load.i64") == (3 if disabled else 1), ir
 
 
 def check_cursor():
@@ -507,6 +530,13 @@ fn main(console: Console<Write>):
         ir = body(cursor, "advance", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert ir.count("load.i64") == (2 if disabled else 1), ir
         assert len(re.findall(r"^ +store(?:\.i64)? ", ir, re.M)) == 2, ir
+    # Exchange the two carried fields simultaneously on every latch.
+    cursor.write_text(original.replace("let before = row.count", "let before = row.count + row.other")
+                      .replace("row.count += i + 1",
+                               "let old = row.count\n        row.count = row.other\n        row.other = old"))
+    cursor.with_suffix(".expected").write_bytes(b"18\n7\n18\n11\n")
+    ir = body(cursor, "advance", **isolated)
+    assert ir.count("load.i64") == 2 and len(re.findall(r"^ +store(?:\.i64)? ", ir, re.M)) == 2, ir
     cursor.write_text(original.replace("row.count +=", "if i == 2:\n            continue\n        row.count +="))
     cursor.with_suffix(".expected").write_bytes(b"7\n7\n7\n19\n")
     body(cursor, "advance", WITCHY_NATIVE_INLINING="off")

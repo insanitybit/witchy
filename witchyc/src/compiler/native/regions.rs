@@ -216,17 +216,17 @@ struct FieldJoin {
 }
 
 impl FieldJoin {
-    fn apply(self, f: &mut Function) -> (Inst, Value) {
+    fn apply(&self, f: &mut Function) -> Value {
         let d = &mut f.dfg;
         let param = d.append_block_param(self.block, d.value_type(d.first_result(self.load)));
-        for (inst, value) in self.inputs {
+        for &(inst, value) in &self.inputs {
             for dest in d.insts[inst].branch_destination_mut(&mut d.jump_tables, &mut d.exception_tables) {
                 if dest.block(&d.value_lists) == self.block {
                     dest.append_argument(value, &mut d.value_lists);
                 }
             }
         }
-        (self.load, param)
+        param
     }
 }
 
@@ -666,18 +666,39 @@ impl Regions {
         if let Some(summary) = writes {
             self.writes.insert(id, summary);
         }
-        // Limit pressure to one new parameter per join. A latch may
-        // carry the load itself, which becomes a copy of the parameter.
-        let mut changed = Vec::new();
+        // Compare incoming SSA columns before adding another live value.
+        // Every load needs its own field proof, even if two fields happen
+        // to carry identical values. Latch inputs may reference these
+        // loads, so install all arguments before replacing any result.
+        let mut columns: Vec<(FieldJoin, Value)> = Vec::new();
         for (header, load, field) in joins {
-            if !changed.contains(&header)
-                && let Some(join) = transfers.parameter(f, flow, header, load, field)
+            let Some(join) = transfers.parameter(f, flow, header, load, field) else {
+                continue;
+            };
+            let mut words = 0;
+            let mut shared = None;
+            for (prior, param) in &columns {
+                if prior.block != header {
+                    continue;
+                }
+                let ty = f.dfg.value_type(*param);
+                if ty == field.ty && prior.inputs == join.inputs {
+                    shared = Some(*param);
+                    break;
+                }
+                words += ty.bytes().div_ceil(8);
+            }
+            if let Some(param) = shared {
+                edits.push((load, param));
+            } else if words + field.ty.bytes().div_ceil(8) <= 4
+                && f.dfg.block_params(header).len() < 12
             {
-                changed.push(header);
-                edits.push(join.apply(f));
+                let param = join.apply(f);
+                columns.push((join, param));
+                edits.push((load, param));
             }
         }
-        stats.parameters = changed.len();
+        stats.parameters = columns.len();
         stats.reused = edits.len();
         for (inst, old) in edits {
             let result = f.dfg.first_result(inst);
