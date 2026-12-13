@@ -547,9 +547,23 @@ fn object(
         .iter()
         .enumerate()
         .partition(|(_, instance)| source_leaves[instance.definition.0 as usize]);
-    // Instances are discovered from callers. Lower the remaining instances
-    // in reverse discovery order to make small wrappers available to callers.
-    for (i, instance) in first.into_iter().chain(rest.into_iter().rev()) {
+    // A shared predicate may be discovered before its second caller.
+    // Lower unresolved byte predicates after leaves so both callers can
+    // see relations exposed by inlining. Keep reverse discovery order
+    // within each group. Recursion or an unavailable callee stays opaque.
+    let mut rest = rest;
+    let mut predicates = Vec::new();
+    if optimizer.conditions {
+        rest.retain(|&(i, instance)| {
+            if optimizer.pending_condition(&instance.function, &functions[i]) {
+                predicates.push((i, instance));
+                false
+            } else {
+                true
+            }
+        });
+    }
+    for (i, instance) in first.into_iter().chain(predicates.into_iter().rev()).chain(rest.into_iter().rev()) {
         let phase = Instant::now();
         let function = &functions[i];
         context.func.signature = function.signature.clone();
@@ -616,6 +630,8 @@ fn object(
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
         optimizer.quotients(&mut context.func, i)?;
+        let function_id = function.id;
+        optimizer.publish_condition(i, &instance.function, &mut functions[i], &context.func)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {
@@ -625,7 +641,7 @@ fn object(
             eprintln!("; {} after Cranelift's mid-end\n{}", instance.function.name, optimized.func.display());
         }
         module
-            .define_function(function.id, &mut context)
+            .define_function(function_id, &mut context)
             .map_err(error)?;
         module.clear_context(&mut context);
         times.codegen_ns += phase.elapsed().as_nanos();

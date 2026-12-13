@@ -138,6 +138,7 @@ pub(super) struct Pipeline {
     pub(super) predicates: bool,
     pub(super) conditions: bool,
     condition_budget: usize,
+    late_conditions: bool,
     pub(super) shifts: bool,
     pub(super) divisors: bool,
     quotient: bool,
@@ -236,6 +237,7 @@ impl Pipeline {
         let mut overwrites = literals;
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
+        let mut late_conditions = true;
         let mut fold = scan;
         let mut widen = scan;
         let mut original_scan = false;
@@ -373,6 +375,7 @@ impl Pipeline {
                 "overwrites" => overwrites = false,
                 "regions" => regions = false,
                 "conditions" => conditions = false,
+                "lateconditions" => late_conditions = false,
                 "predicates" => predicates = false,
                 "dominators" => across_joins = false,
                 "executable" => executable = false,
@@ -460,6 +463,7 @@ impl Pipeline {
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             conditions: scan && predicates && conditions,
             condition_budget: cap(4096),
+            late_conditions,
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
             result_budget: if calls && results { cap(8192) } else { 0 },
@@ -535,7 +539,7 @@ impl Pipeline {
         functions: &mut [super::Function],
     ) -> super::Result<()> {
         let measure = self.report.is_some();
-        super::body::scan::condition::extend(
+        self.condition_budget = super::body::scan::condition::extend(
             plan, functions, self.rangescan, self.condition_budget, measure,
             |index, kind, visits, remaining, elapsed| {
                 if let Some(report) = &mut self.report {
@@ -550,7 +554,44 @@ impl Pipeline {
                 }
                 Ok(())
             },
-        )
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn pending_condition(
+        &self, source: &crate::compiler::logical_body::Function, function: &super::Function,
+    ) -> bool {
+        use super::demand::Input;
+        self.conditions && self.late_conditions && function.predicate.is_none()
+            && super::body::scan::condition::eligible(source)
+            && matches!(function.inputs.as_slice(), [Input::All, Input::All])
+    }
+
+    pub(super) fn publish_condition(
+        &mut self, index: usize, source: &crate::compiler::logical_body::Function,
+        function: &mut super::Function, f: &cranelift_codegen::ir::Function,
+    ) -> super::Result<()> {
+        if !self.pending_condition(source, function) {
+            return Ok(());
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let cost = f.dfg.num_insts();
+        let (status, visits) = if cost > 16 {
+            ("size", 0)
+        } else if cost > self.condition_budget {
+            ("budget", 0)
+        } else {
+            self.condition_budget -= cost;
+            function.predicate = super::body::scan::condition::lowered(f);
+            (if function.predicate.is_some() { "applied" } else { "unsupported" }, cost)
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let detail = format!("relation={:?},remaining={}", function.predicate, self.condition_budget);
+            report.row(contracts::CONDITIONS, index, "post-inline", &detail, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+            )).map_err(error)?;
+        }
+        Ok(())
     }
 
     fn merge_columns(

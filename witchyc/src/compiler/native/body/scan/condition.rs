@@ -333,7 +333,7 @@ pub(in crate::compiler::native) fn extend(
     mut remaining: usize,
     measure: bool,
     mut record: impl FnMut(usize, &'static str, usize, usize, u128) -> super::super::super::Result<()>,
-) -> super::super::super::Result<()> {
+) -> super::super::super::Result<usize> {
     let mut path = Vec::new();
     for (i, func) in functions.iter_mut().enumerate() {
         if remaining == 0 && !measure {
@@ -381,7 +381,51 @@ pub(in crate::compiler::native) fn extend(
             record(i, kind, visits, remaining, start.elapsed().as_nanos())?;
         }
     }
-    Ok(())
+    Ok(remaining)
+}
+
+// After private inlining a wrapper may reduce to a comparison even when
+// its logical operations were outside the source summary language. Require
+// the entire executable body, including the exact return and argument ABI.
+// Publish only an order relation, never a CLIF value from this context.
+pub(in crate::compiler::native) fn lowered(
+    f: &cranelift_codegen::ir::Function,
+) -> Option<IntCC> {
+    use cranelift_codegen::ir::{InstructionData as Data, Opcode, types::I64};
+    use cranelift_codegen::ir::condcodes::CondCode;
+    let block = f.layout.entry_block()?;
+    if f.layout.next_block(block).is_some() {
+        return None;
+    }
+    let d = &f.dfg;
+    let &[left, right] = d.block_params(block) else { return None };
+    if d.value_type(left) != I64 || d.value_type(right) != I64 {
+        return None;
+    }
+    let mut insts = f.layout.block_insts(block);
+    let cmp = insts.next()?;
+    let extend = insts.next()?;
+    let ret = insts.next()?;
+    let Data::IntCompare { cond, args: [a, b], .. } = d.insts[cmp] else { return None };
+    let Data::Unary { opcode: Opcode::Uextend, arg } = d.insts[extend] else { return None };
+    let &[result] = d.inst_args(ret) else { return None };
+    if insts.next().is_some() || d.insts[ret].opcode() != Opcode::Return
+        || d.resolve_aliases(arg) != d.first_result(cmp)
+        || d.resolve_aliases(result) != d.first_result(extend)
+        || d.value_type(result) != I64
+    {
+        return None;
+    }
+    let inputs = [d.resolve_aliases(a), d.resolve_aliases(b)];
+    let order = if inputs == [left, right] { cond }
+        else if inputs == [right, left] { cond.swap_args() }
+        else { return None };
+    mask(order)?;
+    Some(order)
+}
+
+pub(in crate::compiler::native) fn eligible(f: &crate::compiler::logical_body::Function) -> bool {
+    f.params.as_slice() == [BYTE, BYTE] && f.result == Ty::Bool && f.contract.is_none()
 }
 
 // Normalize a total predicate over at most two symbolic byte values.

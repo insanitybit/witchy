@@ -6592,6 +6592,35 @@ fn main(console: Console<Write>):
         assert "popcnt" in baseline and " = -17" in baseline, baseline
         assert " = -17" not in original, original
         direct = scan.read_text()
+        # Inlining both widenings exposes a reversed byte comparison.
+        # Feed the relation back into typed scans without copying CLIF.
+        late = Path(tmp) / "late-condition.wy"
+        wrappers = """fn widen(x: U8) -> U64:
+    return U8.to_u64(x)
+
+fn above(a: U8, b: U8) -> Bool:
+    return widen(b) < widen(a)
+
+"""
+        indirect = direct.replace("fn first", wrappers + "fn first").replace(
+            "bytes[i] == needle", "above(bytes[i], needle)")
+        late.write_text(indirect)
+        late.with_suffix(".expected").write_bytes(b"65\n4\n31\n5\n")
+        for name in ("first", "count"):
+            assert_scan(body(late, name), name)
+            assert "load.i8x16" not in body(late, name, WITCHY_NATIVE_OPT_DISABLE="lateconditions")
+        assert "load.i8x16" not in body(late, "count", **isolated)
+        # The same comparison with an observable failing operation must
+        # retain its ordinary execution even when the result is unused.
+        late.write_text(indirect.replace("    return widen(b)", "    let _ = 10 / widen(a)\n    return widen(b)"))
+        failures = []
+        for mode in ("off", "on"):
+            run(compiler, "build", late, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_OPT=mode)
+            result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+            failures.append((result.returncode, result.stdout, result.stderr))
+        assert failures[0] == failures[1] and failures[0][0] < 0, failures
+
         tables = Path(tmp) / "scan-tables.wy"
         helpers = """fn invert(a: Bool) -> Bool:
     if a:

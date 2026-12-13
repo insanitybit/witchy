@@ -24,10 +24,10 @@ pub(super) const CALLS: Contract = Contract {
 pub(super) const CONDITIONS: Contract = Contract {
     name: "conditions",
     requires: "verified functions",
-    reads: "predicates,callees",
+    reads: "predicates,callees,final private CLIF",
     writes: "predicate summaries",
     invalidates: "dependent predicate summaries",
-    charges: "summary visits",
+    charges: "summary visits,lowered instructions",
     consumers: "scan,fold,unswitch",
 };
 
