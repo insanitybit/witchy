@@ -16,6 +16,7 @@ pub(super) fn simplify(
     flow: &Flow,
     counts: &mut Counts,
     remaining: &mut usize,
+    across_joins: bool,
 ) -> &'static str {
     // No memory equality across writes, calls, atomics or reentry. Keep both
     // loads and their possible faults. Only the second branch is redundant.
@@ -109,13 +110,23 @@ pub(super) fn simplify(
         let Some(test) = comparison(arg) else {
             continue;
         };
-        // A single incoming edge determines the previous branch outcome.
-        // Never carry facts around a join or infer a loop invariant here.
+        // Only a unique incoming edge proves an outcome. At a join skip
+        // both arms and resume at the common dominator. No conclusion
+        // about the direction taken at the fork survives the join.
         let mut child = block;
         for _ in 0..8 {
             let mut preds = flow.cfg.pred_iter(child);
             let Some(pred) = preds.next() else { break };
-            if preds.next().is_some() || pred.block == block {
+            if preds.next().is_some() {
+                if across_joins && flow.domtree.is_reachable(child)
+                    && let Some(parent) = flow.domtree.idom(child)
+                {
+                    child = parent;
+                    continue;
+                }
+                break;
+            }
+            if pred.block == block {
                 break;
             }
             match f.dfg.insts[pred.inst] {
@@ -174,6 +185,39 @@ mod tests {
     };
 
     #[test]
+    fn outer_guard_dominates_both_arms_but_inner_test_does_not() {
+        for outer in [true, false] {
+            let mut f = Function::new();
+            let [start, fork, left, right, join, hit, miss] =
+                [(); 7].map(|_| f.dfg.make_block());
+            for block in [start, fork, left, right, join, hit, miss] {
+                f.layout.append_block(block);
+            }
+            let [a, b, c] = [(); 3].map(|_| f.dfg.append_block_param(start, I64));
+            let mut pos = FuncCursor::new(&mut f).at_bottom(start);
+            let test = pos.ins().icmp(UnsignedLessThan, a, b);
+            pos.ins().brif(test, fork, &[], miss, &[]);
+            pos.goto_bottom(fork);
+            let inner = pos.ins().icmp(UnsignedLessThan, a, c);
+            pos.ins().brif(inner, left, &[], right, &[]);
+            for arm in [left, right] {
+                pos.goto_bottom(arm);
+                pos.ins().jump(join, &[]);
+            }
+            pos.goto_bottom(join);
+            let branch = pos.ins().brif(if outer { test } else { inner }, hit, &[], miss, &[]);
+            for exit in [hit, miss] {
+                pos.goto_bottom(exit);
+                pos.ins().return_(&[]);
+            }
+            let flow = Flow::new(&f);
+            let mut budget = 100;
+            simplify(&mut f, &flow, &mut Counts::default(), &mut budget, true);
+            assert_eq!(f.dfg.insts[branch].opcode(), if outer { Op::Jump } else { Op::Brif });
+        }
+    }
+
+    #[test]
     fn repeat_requires_the_same_edge_and_stable_operands() {
         for truth in [false, true] {
             for case in [
@@ -215,7 +259,7 @@ mod tests {
                 let flow = Flow::new(&f);
                 let mut counts = Counts::default();
                 let mut budget = if case == "budget" { 4 } else { 100 };
-                let status = simplify(&mut f, &flow, &mut counts, &mut budget);
+                let status = simplify(&mut f, &flow, &mut counts, &mut budget, true);
                 assert_eq!(status == "budget", case == "budget");
                 match f.dfg.insts[branch] {
                     Data::Jump { destination, .. } => {

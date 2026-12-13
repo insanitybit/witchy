@@ -27,6 +27,9 @@ pub(super) struct Pipeline {
     guards: bool,
     scalar: bool,
     scalar_budget: usize,
+    executable: bool,
+    across_joins: bool,
+    revisit_budget: usize,
     guard_budget: usize,
     remaining: usize,
     report: Option<File>,
@@ -67,6 +70,9 @@ impl Pipeline {
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut predicates = scan;
+        let mut executable = literals;
+        let mut across_joins = literals;
+        let mut revisit = literals;
         let mut specialize = literals;
         let mut edges = literals;
         let mut captures = literals;
@@ -83,7 +89,15 @@ impl Pipeline {
                 "captures" => captures = false,
                 "pairs" => pairs = false,
                 "scan" => scan = false,
-                "compositional" | "predicates" => predicates = false,
+                "compositional" => {
+                    predicates = false;
+                    executable = false;
+                    across_joins = false;
+                }
+                "predicates" => predicates = false,
+                "dominators" => across_joins = false,
+                "executable" => executable = false,
+                "revisit" => revisit = false,
                 "aggregates" => aggregates = false,
                 "calls" => calls = false,
                 "scalar" => scalar = false,
@@ -116,6 +130,9 @@ impl Pipeline {
             guards,
             scalar,
             scalar_budget: 1 << 22,
+            executable: executable && scalar,
+            across_joins,
+            revisit_budget: if revisit && executable && scalar { 1 << 18 } else { 0 },
             guard_budget: 1 << 22,
             remaining: 1 << 20,
             report,
@@ -254,27 +271,30 @@ impl Pipeline {
         let status = match flow {
             _ if !self.scalar => "disabled",
             None => "no-flow",
-            Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget),
+            Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget, self.executable),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             writeln!(
                 report,
-                "scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t0",
+                "scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                 values.visits,
                 values.reused,
                 start.elapsed().as_nanos(),
+                values.branches,
                 values.dead,
                 values.folded
             )
             .map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
+        let rebuilt = (values.branches != 0).then(|| super::alias::Flow::new(f));
+        let flow = rebuilt.as_ref().or(flow);
         let mut counts = super::guards::Counts::default();
         let status = match flow {
             _ if !self.guards => "disabled",
             None => "no-flow",
             Some(_) if f.dfg.num_insts() < 3 => "tiny",
-            Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget),
+            Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget, self.across_joins),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             writeln!(
@@ -286,6 +306,24 @@ impl Pipeline {
                 counts.removed
             )
             .map_err(error)?;
+        }
+        // One extra wave only on changed functions. A guard edit expires
+        // the just-rebuilt CFG too. Never carry value facts into a new revision.
+        if let Some(flow) = flow
+            && values.branches + counts.removed > 0
+            && f.dfg.num_insts() <= self.revisit_budget
+        {
+            let start = self.report.as_ref().map(|_| Instant::now());
+            let refreshed = (counts.removed > 0).then(|| super::alias::Flow::control_only(f));
+            let mut next = super::scalar::Counts::default();
+            let status = super::scalar::run(
+                f, refreshed.as_ref().unwrap_or(flow), &mut next, &mut self.revisit_budget, true,
+            );
+            if let (Some(report), Some(start)) = (&mut self.report, start) {
+                writeln!(report, "revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+                    next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded)
+                    .map_err(error)?;
+            }
         }
         Ok(())
     }

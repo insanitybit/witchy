@@ -13,6 +13,7 @@ pub(super) struct Counts {
     pub reused: usize,
     pub folded: usize,
     pub dead: usize,
+    pub branches: usize,
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -62,7 +63,7 @@ fn key(f: &Function, i: Inst) -> Option<Key> {
 // Constants can cross a join even when the incoming definitions are
 // distinct. Read every edge, including both arms targeting the same block.
 // A back edge without a known value prevents the deduction.
-fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64>]) {
+fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64>], executable: bool) {
     let params = f.dfg.block_params(block);
     if params.is_empty() || params.len() > 16 {
         return;
@@ -70,6 +71,9 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
     let mut values = [None; 16];
     let mut first = true;
     for edge in flow.cfg.pred_iter(block) {
+        if executable && !flow.domtree.is_reachable(edge.block) {
+            continue;
+        }
         let data = &f.dfg.insts[edge.inst];
         if !matches!(data.opcode(), Op::Jump | Op::Brif) {
             return;
@@ -168,13 +172,25 @@ fn discard_unused_flag(f: &mut Function, i: Inst, used: &[bool]) -> bool {
     true
 }
 
+// CLIF immediates may have high bits set above the operand width.
+fn integer(f: &Function, known: &[Option<i64>], v: Value) -> Option<i64> {
+    let v = f.dfg.resolve_aliases(v);
+    let ty = f.dfg.value_type(v);
+    if !ty.is_int() || ty.bits() > 64 {
+        return None;
+    }
+    let mask = u64::MAX >> (64 - ty.bits());
+    Some(known[v.as_u32() as usize]? & mask as i64)
+}
+
 // Preflight the full region, including variadic arguments and block edges,
-// before committing any decisions. The pass preserves the CFG.
+// before committing any decisions. Commit edge edits last, expiring Flow.
 pub(super) fn run(
     f: &mut Function,
     flow: &Flow,
     counts: &mut Counts,
     left: &mut usize,
+    executable: bool,
 ) -> &'static str {
     let n = f.dfg.num_insts();
     if n < 6 {
@@ -199,14 +215,32 @@ pub(super) fn run(
     *left -= charge;
     let mut seen = HashMap::<Key, (ir::Block, Inst)>::new();
     let mut pure = Vec::new();
+    let mut branches = Vec::new();
     let mut known = vec![None; f.dfg.num_values()];
     for &block in flow.domtree.cfg_postorder().iter().rev() {
-        incoming(f, flow, block, &mut known);
+        incoming(f, flow, block, &mut known, executable);
         let mut cursor = f.layout.first_inst(block);
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);
             counts.visits += 1;
             counts.dead += usize::from(discard_unused_flag(f, i, &used));
+            if executable {
+                match f.dfg.insts[i] {
+                    Data::Brif { arg, blocks, .. } => {
+                        if let Some(n) = integer(f, &known, arg) {
+                            branches.push((i, blocks[usize::from(n == 0)]));
+                        }
+                    }
+                    Data::Unary { opcode: Op::Uextend, arg } => {
+                        let result = f.dfg.first_result(i);
+                        let ty = f.dfg.value_type(result);
+                        if ty.is_int() && ty.bits() <= 64 {
+                            known[result.as_u32() as usize] = integer(f, &known, arg);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let Some(mut k) = key(f, i) else { continue };
             if let Some(n) = fold(f, k, &known) {
                 let ty = f.dfg.value_type(f.dfg.first_result(i));
@@ -252,7 +286,11 @@ pub(super) fn run(
             counts.dead += 1;
         }
     }
-    if counts.dead + counts.reused + counts.folded > 0 {
+    counts.branches = branches.len();
+    for (i, destination) in branches {
+        f.dfg.insts[i] = Data::Jump { opcode: Op::Jump, destination };
+    }
+    if counts.dead + counts.reused + counts.folded + counts.branches > 0 {
         "applied"
     } else {
         "no-match"
@@ -268,6 +306,43 @@ mod tests {
         condcodes::IntCC,
         types::{I8, I64},
     };
+
+    #[test]
+    fn only_rebuilt_flow_excludes_the_dead_predecessor() {
+        let mut f = Function::new();
+        let [entry, live, dead, join, yes, no] = [(); 6].map(|_| f.dfg.make_block());
+        for block in [entry, live, dead, join, yes, no] {
+            f.layout.append_block(block);
+        }
+        let param = f.dfg.append_block_param(join, I8);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let x = pos.ins().iconst(I8, 255);
+        let y = pos.ins().iconst(I8, 1);
+        let less = pos.ins().icmp(IntCC::UnsignedLessThan, x, y);
+        let wide = pos.ins().uextend(I64, less);
+        let first = pos.ins().brif(wide, dead, &[], live, &[]);
+        pos.goto_bottom(live);
+        pos.ins().jump(join, &[x.into()]);
+        pos.goto_bottom(dead);
+        pos.ins().jump(join, &[y.into()]);
+        pos.goto_bottom(join);
+        let match_x = pos.ins().icmp(IntCC::Equal, param, x);
+        let second = pos.ins().brif(match_x, yes, &[], no, &[]);
+        pos.goto_bottom(yes);
+        pos.ins().return_(&[x]);
+        pos.goto_bottom(no);
+        pos.ins().return_(&[y]);
+
+        let mut budget = 256;
+        for (inst, target) in [(first, live), (second, yes)] {
+            let flow = Flow::new(&f);
+            let mut counts = Counts::default();
+            run(&mut f, &flow, &mut counts, &mut budget, true);
+            assert_eq!(counts.branches, 1);
+            let Data::Jump { destination, .. } = f.dfg.insts[inst] else { panic!() };
+            assert_eq!(destination.block(&f.dfg.value_lists), target);
+        }
+    }
 
     #[test]
     fn join_requires_agreement_and_preserves_integer_width() {
@@ -291,7 +366,7 @@ mod tests {
             let flow = Flow::new(&f);
             let mut c = Counts::default();
             let mut budget = 100;
-            run(&mut f, &flow, &mut c, &mut budget);
+            run(&mut f, &flow, &mut c, &mut budget, true);
             assert_eq!(c.folded, if same { 3 } else { 0 });
             if same {
                 for (v, n) in [(signed, 1), (unsigned, 0), (sum, 0)] {
@@ -332,10 +407,10 @@ mod tests {
         let mut counts = Counts::default();
         let before = f.display().to_string();
         let mut budget = 1;
-        assert_eq!(run(&mut f, &flow, &mut counts, &mut budget), "budget");
+        assert_eq!(run(&mut f, &flow, &mut counts, &mut budget, true), "budget");
         assert_eq!(f.display().to_string(), before);
         budget = 100;
-        run(&mut f, &flow, &mut counts, &mut budget);
+        run(&mut f, &flow, &mut counts, &mut budget, true);
         assert_eq!(counts.dead, 3);
         assert_eq!(counts.reused, 1);
         assert_eq!(f.dfg.resolve_aliases(z), live);

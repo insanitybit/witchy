@@ -775,6 +775,31 @@ fn main(console: Console<Write>):
         slow = body(repeated, "classify", WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
         assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
 
+    # A join forgets the direction of the inner branch but preserves
+    # the range established before the fork.
+    route = Path(tmp) / "route.wy"
+    route.write_text("""import console
+
+fn choose(code: U64, upper: U64, enabled: Bool) -> U64:
+    if code >= upper:
+        return 0
+    let mut fee: U64 = 7
+    if enabled:
+        fee = 19
+    if code < upper:
+        return fee
+    return 99
+
+fn main(console: Console<Write>):
+    console.print_int(choose(3, 7, true))
+    console.print_int(choose(9, 8, false))
+    console.print_int(choose(7, 8, false))
+""")
+    route.with_suffix(".expected").write_bytes(b"19\n0\n7\n")
+    fast = body(route, "choose", **isolate)
+    slow = body(route, "choose", WITCHY_NATIVE_OPT_DISABLE="dominators", **isolate)
+    assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
+
     literal = Path(tmp) / "literal.wy"
     sample = fixtures.parents[1] / "benchmarks/witchy/parts/literal-read.wy"
     literal.write_text(sample.read_text().replace("1000000", "3"))

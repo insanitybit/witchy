@@ -90,10 +90,16 @@ pub(super) struct Flow {
 
 impl Flow {
     pub(super) fn new(function: &ir::Function) -> Self {
+        let mut flow = Self::control_only(function);
+        flow.same = same(function, &flow.cfg);
+        flow
+    }
+
+    // Scalar propagation after a CFG edit needs only reachability and dominance.
+    pub(super) fn control_only(function: &ir::Function) -> Self {
         let cfg = ControlFlowGraph::with_function(function);
         let domtree = DominatorTree::with_function(function, &cfg);
-        let same = same(function, &cfg);
-        Self { cfg, domtree, same }
+        Self { cfg, domtree, same: BTreeMap::new() }
     }
 
     pub(super) fn invariant(&self, mut value: Value) -> Value {
