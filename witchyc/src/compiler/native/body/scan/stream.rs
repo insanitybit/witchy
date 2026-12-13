@@ -609,7 +609,7 @@ impl Body<'_, '_> {
         let delta = if c.sum {
             let kind = super::fold::Kind::Sum;
             let bytes = subtract.map_or(bytes, |origin| self.fb.ins().isub(bytes, origin));
-            let lanes = kind.filtered(self, bytes, mask);
+            let lanes = kind.filtered(self, bytes, bytes, mask);
             let part = kind.chunk(self, lanes);
             kind.horizontal(self, part)
         } else {

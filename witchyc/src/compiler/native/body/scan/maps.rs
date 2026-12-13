@@ -548,6 +548,7 @@ impl Body<'_, '_> {
 }
 
 pub(super) struct Transform<'a> {
+    pub(super) other: Option<&'a Expr>,
     recipe: Recipe,
     key: Option<&'a Expr>,
 }
@@ -560,8 +561,7 @@ pub(super) struct Prepared {
 }
 
 impl<'a> Transform<'a> {
-    // Reductions currently prove one contiguous input extent. Repeated
-    // references to it may share the load. A second stream needs its own guard.
+    // Keep both read extents even when a helper ignores an argument.
     pub(super) fn analyze(
         expr: &'a Expr, index: u32, functions: &[Function], zip: bool,
     ) -> Option<(&'a Expr, Self)> {
@@ -569,16 +569,16 @@ impl<'a> Transform<'a> {
         let mut recipe = Recipe::empty();
         let output = sources.collect(expr, index, functions, &mut recipe, 0)?;
         recipe.output = output;
-        if sources.other.is_some() || (!zip && recipe.steps[..recipe.len].iter().any(|(bits, _)|
+        if !zip && (sources.other.is_some() || recipe.steps[..recipe.len].iter().any(|(bits, _)|
             matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul)))
         {
             return None;
         }
-        Some((sources.first?, Self { recipe, key: sources.key }))
+        Some((sources.first?, Self { recipe, key: sources.key, other: sources.other }))
     }
 
     pub(super) fn cost(&self) -> usize {
-        8 + 16 * self.recipe.len
+        8 + 16 * self.recipe.len + 16 * usize::from(self.other.is_some())
     }
 
     pub(super) fn stable(&self, b: &Body<'_, '_>, changed: &[u32]) -> bool {
@@ -616,8 +616,8 @@ impl Recipe {
 }
 
 impl Prepared {
-    pub(super) fn transform(self, b: &mut Body<'_, '_>, bytes: Value) -> Value {
-        self.emit(b, bytes, None, &[])
+    pub(super) fn transform(self, b: &mut Body<'_, '_>, bytes: Value, other: Option<Value>) -> Value {
+        self.emit(b, bytes, other, &[])
     }
 
     fn emit(

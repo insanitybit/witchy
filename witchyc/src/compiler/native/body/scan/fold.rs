@@ -305,10 +305,11 @@ impl Kind {
         self,
         b: &mut Body<'_, '_>,
         lanes: Value,
+        tested: Value,
         mask: Option<(IntCC, Value)>,
     ) -> Value {
         let Some((cc, target)) = mask else { return lanes };
-        let active = b.fb.ins().icmp(cc, lanes, target);
+        let active = b.fb.ins().icmp(cc, tested, target);
         if self == Kind::And {
             b.fb.ins().bor_not(lanes, active)
         } else {
@@ -440,7 +441,7 @@ impl Body<'_, '_> {
             (Kind::Sum, total, bytes)
         } else if let Some(plan) = recurrence(
             update, visible, self.functions, &mut map,
-            self.loops.maps && filter.is_none(), self.loops.zipmaps,
+            self.loops.maps, self.loops.zipmaps,
         ) {
             plan
         } else {
@@ -449,10 +450,29 @@ impl Body<'_, '_> {
         let Some(data) = root(bytes) else {
             return Ok(());
         };
-        if filter.is_some_and(|(_, _, source)| root(source) != Some(data)) {
-            return Ok(());
+        let other = map.as_ref().and_then(|m| m.other);
+        let second = other.and_then(root);
+        if let Some(slice) = other {
+            let Some(v) = second else { return Ok(()) };
+            if !matches!(self.locals[v as usize], Local::Words(..))
+                || self.element_stride(slice.ty)? != 1
+            {
+                return Ok(());
+            }
+        }
+        let mut test_second = false;
+        if let Some((_, needle, source)) = filter {
+            if root(needle).is_some_and(|v| [id, visible, total].contains(&v)) {
+                return Ok(());
+            }
+            let Some(v) = root(source) else { return Ok(()) };
+            if v != data && Some(v) != second {
+                return Ok(());
+            }
+            test_second = Some(v) == second;
         }
         if (data < 64 && self.loops.short_slices & (1 << data) != 0)
+            || second.is_some_and(|v| v < 64 && self.loops.short_slices & (1 << v) != 0)
             || matches!(n.kind, Logical::U64(0..=15))
         {
             self.loops.fold_short += 1;
@@ -470,6 +490,7 @@ impl Body<'_, '_> {
         }
         let direct = match &n.kind {
             Logical::SliceLen(s) if root(s) == Some(data) => true,
+            Logical::SliceLen(s) if second.is_some() && root(s) == second => false,
             Logical::U64(_) => false,
             _ if root(n).is_some_and(|v| {
                 v != id
@@ -517,6 +538,16 @@ impl Body<'_, '_> {
                 .icmp(IntCC::UnsignedLessThanOrEqual, len, extent);
             safe = self.fb.ins().band(safe, bounded);
         }
+        // Both streams are read-only. They may overlap, but all lanes
+        // must be in bounds even if a scalar filter would skip a read.
+        let second_base = if let Some(slice) = other {
+            let (base, size) = self.slice(slice)?;
+            let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, len, size);
+            safe = self.fb.ins().band(safe, fits);
+            Some(base)
+        } else {
+            None
+        };
         if kind == Kind::Sum {
             let left = self.fb.ins().isub(len, start);
             let room = self.fb.ins().bnot(seed);
@@ -572,9 +603,15 @@ impl Body<'_, '_> {
         let at = self.fb.use_var(index);
         let addr = self.fb.ins().iadd(base, at);
         let lanes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
-        let lanes = prepared.map_or(lanes, |m| m.transform(self, lanes));
+        let other = second_base.map(|base| {
+            let addr = self.fb.ins().iadd(base, at);
+            self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0)
+        });
         let lanes = subtract.map_or(lanes, |origin| self.fb.ins().isub(lanes, origin));
-        let lanes = kind.filtered(self, lanes, mask);
+        // Compare the original input, then mask the transformed contribution.
+        let tested = if test_second { other.expect("second filter source") } else { lanes };
+        let values = prepared.map_or(lanes, |m| m.transform(self, lanes, other));
+        let lanes = kind.filtered(self, values, tested, mask);
         let part = kind.chunk(self, lanes);
         let combined = kind.merge(self, state, part);
         let next = self.fb.ins().iadd_imm_s(at, 16);

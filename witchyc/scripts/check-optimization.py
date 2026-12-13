@@ -1871,6 +1871,20 @@ fn cross_sum(bytes: &[U8], other: &[U8]) -> U64:
         sum += U8.to_u64(bytes[i] ^ other[i])
     return sum
 
+fn selected_sum(bytes: &[U8], other: &[U8], key: U8) -> U64:
+    let mut sum: U64 = 1
+    for i in 0..bytes.len():
+        if bytes[i] < key:
+            sum += U8.to_u64(masked_byte(other[i] ^ bytes[i], key))
+    return sum
+
+fn selected_first(bytes: &[U8], end: U64, key: U8) -> U64:
+    let mut sum: U64 = 1
+    for i in 0..end:
+        if bytes[i] > key:
+            sum += U8.to_u64(masked_byte(bytes[i], key))
+    return sum
+
 fn least(bytes: &[U8], seed: U64) -> U64:
     let mut i: U64 = 0
     let mut value = seed
@@ -1913,7 +1927,12 @@ fn main(console: Console<Write>):
     for end in 0..34:
         console.print_int(encoded_sum(values.slice(), end, 19, 7))
         console.print_int(direct_sum(values.slice(), end, 19, 7))
+        console.print_int(selected_first(values.slice(), end, 19))
+    let other: [U8; 33] = [2; 33]
     console.print_int(cross_sum(values.slice(), values.slice()))
+    console.print_int(cross_sum(values.slice(), other.slice()))
+    console.print_int(selected_sum(values.slice(), other.slice(), 19))
+    console.print_int(selected_sum(values.slice(), short.slice(), 19))
     console.print_int(least(values.slice(), 700))
     console.print_int(least(values.slice(), 3))
     console.print_int(shortening(values.slice(), 33))
@@ -1924,7 +1943,8 @@ fn main(console: Console<Write>):
     data[4] = 11
     for end in range(34):
         expected.extend([7 + sum((v ^ 19) & 63 for v in data[1:end])] * 2)
-    expected.append(0)
+        expected.append(1 + sum((v ^ 19) & 63 for v in data[:end] if v > 19))
+    expected.extend([0, sum(v ^ 2 for v in data), 1 + (2 ^ 11 ^ 19), 1 + (2 ^ 11 ^ 19)])
     folds.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected + [11, 3, 1]))
     report = Path(tmp) / "folds.tsv"
     packed = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
@@ -1941,7 +1961,11 @@ fn main(console: Console<Write>):
         assert ir.count("load.i8x16") == 1 and "bxor" in ir and "iadd_pairwise" in ir, ir
     for disabled in ("maps", "mapcalls", "fold"):
         assert "load.i8x16" not in body(folds, "encoded_sum", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
-    assert "load.i8x16" not in body(folds, "cross_sum", **isolated)
+    for name in ("cross_sum", "selected_sum"):
+        ir = body(folds, name, **isolated)
+        assert ir.count("load.i8x16") == 2 and "iadd_pairwise" in ir, ir
+        assert "load.i8x16" not in body(folds, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="zipmaps")
+    assert "load.i8x16" in body(folds, "selected_first", **isolated)
     original = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_DISABLE="arithmetic")
     for code, test in ((packed, "icmp ult"), (original, "icmp uge")):
         chunk = next(block for block in code.split("\nblock") if "load.i8x16" in block)
