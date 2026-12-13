@@ -2664,6 +2664,7 @@ fn main(console: Console<Write>):
     folds.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected + [11, 3, 1]))
     report = Path(tmp) / "folds.tsv"
     packed = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
+    assert "umulhi" in packed, packed  # Dynamic seed still needs the overflow bound.
     with report.open() as stream:
         decisions = {r["instance_key"].split("@")[0]: r["status"]
                      for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "fold"}
@@ -2680,6 +2681,7 @@ fn main(console: Console<Write>):
     for name in ("cross_sum", "selected_sum"):
         ir = body(folds, name, **isolated)
         assert ir.count("load.i8x16") == 2 and "iadd_pairwise" in ir, ir
+        assert "umulhi" not in ir, ir  # Known seeds of zero and one.
         assert "load.i8x16" not in body(folds, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="zipmaps")
     assert "load.i8x16" in body(folds, "selected_first", **isolated)
     original = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_DISABLE="arithmetic")
@@ -2809,6 +2811,7 @@ fn main(console: Console<Write>):
             assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
     for name in ("encoded_iter", "encoded_filter"):
         ir = body(masked, name, **isolated)
+        assert "umulhi" not in ir, ir  # Iterator seed is seven.
         assert_lane_sum(ir)
         assert ir.count("load.i8x16") == 1 and "bxor" in ir and "iadd_pairwise" in ir, ir
         assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE="maps", **isolated)

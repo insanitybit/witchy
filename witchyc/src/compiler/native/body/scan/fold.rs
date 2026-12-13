@@ -583,8 +583,7 @@ impl Body<'_, '_> {
         };
         if kind == Kind::Sum {
             let left = self.fb.ins().isub(len, start);
-            let room = self.fb.ins().bnot(seed);
-            let count = self.unsigned_constant_division(Binary::Div, room, 255);
+            let count = self.byte_reduction_room(seed, true);
             let fits = self
                 .fb
                 .ins()

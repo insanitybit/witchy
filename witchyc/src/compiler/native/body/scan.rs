@@ -199,6 +199,16 @@ fn recognize<'a>(
 }
 
 impl Body<'_, '_> {
+    // Worst-case number of remaining bytes before a checked U64 sum or count
+    // could overflow. Fold before lowering division to reciprocal arithmetic.
+    fn byte_reduction_room(&mut self, seed: super::Value, sum: bool) -> super::Value {
+        if let Some(initial) = self.literal_word(seed) {
+            return self.constant(if sum { !initial / 255 } else { !initial });
+        }
+        let room = self.fb.ins().bnot(seed);
+        if sum { self.unsigned_constant_division(Binary::Div, room, 255) } else { room }
+    }
+
     fn byte_mask(
         &mut self,
         bytes: cranelift_codegen::ir::Value,
@@ -373,7 +383,7 @@ impl Body<'_, '_> {
             // At most one increment per remaining byte. An inconclusive
             // bound resumes scalar execution before the first access.
             let count = self.fb.use_var(v);
-            let room = self.fb.ins().bnot(count);
+            let room = self.byte_reduction_room(count, false);
             let remaining = self.fb.ins().isub(len, start);
             let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, remaining, room);
             ready = self.fb.ins().band(ready, fits);

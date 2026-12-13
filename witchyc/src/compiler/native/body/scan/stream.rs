@@ -554,6 +554,8 @@ impl Body<'_, '_> {
                 None
             }
         };
+        // Read the SSA seed before unsealed guard blocks hide its definition.
+        let seed = self.fb.use_var(total);
         // Do not read a descriptor or a captured byte before we know
         // that the original loop would enter and consume an element.
         let tail = self.fb.create_block();
@@ -611,16 +613,10 @@ impl Body<'_, '_> {
             .fb
             .ins()
             .icmp(IntCC::UnsignedLessThanOrEqual, limit, len);
-        let seed = self.fb.use_var(total);
         // A byte contributes at most 255 to a sum or one to a count. If the remaining
         // range might overflow, let the scalar loop find the first trap.
         let left = self.fb.ins().isub(limit, start);
-        let room = self.fb.ins().bnot(seed);
-        let room = if c.sum {
-            self.unsigned_constant_division(Binary::Div, room, 255)
-        } else {
-            room
-        };
+        let room = self.byte_reduction_room(seed, c.sum);
         let fits = self
             .fb
             .ins()
