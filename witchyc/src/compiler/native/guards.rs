@@ -35,6 +35,29 @@ pub(super) struct Counts {
     pub visits: usize,
     pub branches: usize,
     pub removed: usize,
+    pub sites: Option<String>,
+}
+
+impl Counts {
+    fn charge(&mut self, remaining: &mut usize, i: cranelift_codegen::ir::Inst) -> bool {
+        if *remaining == 0 || self.visits == 8192 {
+            self.site(i, "budget");
+            return false;
+        }
+        *remaining -= 1;
+        self.visits += 1;
+        true
+    }
+
+    fn site(&mut self, i: cranelift_codegen::ir::Inst, outcome: &str) {
+        if let Some(sites) = &mut self.sites {
+            use std::fmt::Write;
+            if !sites.is_empty() {
+                sites.push(',');
+            }
+            let _ = write!(sites, "{i}={outcome}");
+        }
+    }
 }
 
 pub(super) fn simplify(
@@ -55,11 +78,9 @@ pub(super) fn simplify(
             continue;
         }
         for i in f.layout.block_insts(b) {
-            if *remaining == 0 || counts.visits == 8192 {
+            if !counts.charge(remaining, i) {
                 return "budget";
             }
-            *remaining -= 1;
-            counts.visits += 1;
             let op = f.dfg.insts[i].opcode();
             if op.can_store() || op.is_call() || op == Op::AtomicLoad || op == Op::Fence {
                 read_only = false;
@@ -138,28 +159,32 @@ pub(super) fn simplify(
         let Some(i) = f.layout.last_inst(block) else {
             continue;
         };
-        let Data::Brif { arg, blocks, .. } = f.dfg.insts[i] else {
+        let Data::Brif { arg, .. } = f.dfg.insts[i] else {
             continue;
         };
         let Some(test) = comparison(arg) else {
+            counts.site(i, "unsupported-test");
             continue;
         };
         // Only a unique incoming edge proves an outcome. At a join skip
         // both arms and resume at the common dominator. No conclusion
         // about the direction taken at the fork survives the join.
+        let before = pending.len();
         let mut possible = ALL;
         let mut child = block;
         for _ in 0..8 {
             let mut incoming = None;
             let mut joined = false;
             for edge in flow.cfg.pred_iter(child) {
-                if across_joins && !flow.domtree.is_reachable(edge.block) {
-                    if *remaining == 0 || counts.visits == 8192 {
+                // The original single-predecessor walk retains its
+                // historical instruction-only budget under group opt-out.
+                if across_joins {
+                    if !counts.charge(remaining, i) {
                         return "budget";
                     }
-                    *remaining -= 1;
-                    counts.visits += 1;
-                    continue;
+                    if !flow.domtree.is_reachable(edge.block) {
+                        continue;
+                    }
                 }
                 if incoming.is_some() {
                     joined = true;
@@ -206,11 +231,11 @@ pub(super) fn simplify(
                                     break;
                                 }
                                 if accepted == 0 || accepted == possible {
-                                    pending.push((i, blocks[usize::from(accepted == 0)]));
+                                    pending.push((i, accepted != 0));
                                     break;
                                 }
                             } else if test.0 == known || test.0 == known.complement() {
-                                pending.push((i, blocks[usize::from(test.0 != known)]));
+                                pending.push((i, test.0 == known));
                                 break;
                             }
                         }
@@ -220,9 +245,18 @@ pub(super) fn simplify(
                 _ => break,
             }
         }
+        if pending.len() == before {
+            counts.site(i, if across_joins && possible == ALL { "no-premise" } else { "inconclusive" });
+        }
     }
+    // No success records until the entire walk has fit the budget.
     counts.removed = pending.len();
-    for (i, destination) in pending {
+    for (i, truth) in pending {
+        let Data::Brif { blocks, .. } = f.dfg.insts[i] else {
+            unreachable!("pending branches are unique and unchanged until commit");
+        };
+        counts.site(i, if truth { "taken" } else { "fallthrough" });
+        let destination = blocks[usize::from(!truth)];
         f.dfg.insts[i] = Data::Jump {
             opcode: Op::Jump,
             destination,
@@ -269,6 +303,45 @@ mod tests {
                 }
             }
             assert_eq!(covered, ALL);
+        }
+    }
+
+    #[test]
+    fn predecessor_exhaustion_discards_pending_guards() {
+        let mut f = Function::new();
+        let [start, next, last, exit] = [(); 4].map(|_| f.dfg.make_block());
+        for block in [start, next, last, exit] {
+            f.layout.append_block(block);
+        }
+        let [a, b] = [(); 2].map(|_| f.dfg.append_block_param(start, I64));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(start);
+        let test = pos.ins().icmp(UnsignedLessThan, a, b);
+        pos.ins().brif(test, next, &[], exit, &[]);
+        pos.goto_bottom(next);
+        let first = pos.ins().brif(test, last, &[], exit, &[]);
+        pos.goto_bottom(last);
+        let second = pos.ins().brif(test, exit, &[], exit, &[]);
+        pos.goto_bottom(exit);
+        pos.ins().return_(&[]);
+        let flow = Flow::new(&f);
+        for extra in [1, 2] {
+            let mut budget = f.dfg.num_insts() + extra;
+            let mut counts = Counts { sites: Some(String::new()), ..Default::default() };
+            let outcome = simplify(&mut f, &flow, &mut counts, &mut budget, true);
+            assert_eq!(budget, 0);
+            let sites = counts.sites.unwrap();
+            if extra == 1 {
+                assert_eq!(outcome, "budget");
+                assert_eq!(counts.removed, 0);
+                assert!(sites.contains(&format!("{second}=budget")));
+                assert!(!sites.contains("=taken"));
+                assert_eq!(f.dfg.insts[first].opcode(), Op::Brif);
+            } else {
+                assert_eq!(outcome, "applied");
+                assert_eq!(counts.removed, 2);
+                assert!(sites.contains(&format!("{first}=taken")));
+                assert!(sites.contains(&format!("{second}=taken")));
+            }
         }
     }
 

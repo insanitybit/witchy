@@ -979,7 +979,7 @@ impl Pipeline {
             pending.before_values(f, current, self.across_joins);
         }
         let start = self.report.as_ref().map(|_| Instant::now());
-        let mut counts = super::guards::Counts::default();
+        let mut counts = super::guards::Counts { sites: self.report.as_ref().map(|_| String::new()), ..Default::default() };
         let status = match flow.as_ref() {
             _ if !self.guards => "disabled",
             None => "no-flow",
@@ -987,7 +987,7 @@ impl Pipeline {
             Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget, self.across_joins),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(contracts::GUARDS, index, "simplify", "", format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
+            report.row(contracts::GUARDS, index, "simplify", counts.sites.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
                 counts.visits,
                 start.elapsed().as_nanos(),
                 counts.branches,
@@ -1063,7 +1063,7 @@ impl Pipeline {
                 // its use. Recheck only if at least two branches survive.
                 candidates = candidates.saturating_sub(next.branches);
                 pending.scalar(&next);
-                let mut guards = super::guards::Counts::default();
+                let mut guards = super::guards::Counts { sites: self.report.as_ref().map(|_| String::new()), ..Default::default() };
                 if self.guards && self.across_joins && candidates >= 2
                     && self.guard_budget.min(self.revisit_budget) >= f.dfg.num_insts()
                     && pending.take_guards()
@@ -1078,7 +1078,7 @@ impl Pipeline {
                     self.revisit_budget -= guards.visits;
                     candidates = guards.branches - guards.removed;
                     if let (Some(report), Some(begin)) = (&mut self.report, guard_start) {
-                        let details = format!("wave={wave}");
+                        let details = format!("wave={wave},{}", guards.sites.as_deref().unwrap_or_default());
                         report.row(contracts::GUARDS, index, "revisit", &details, format_args!("{index}\t{outcome}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
                             guards.visits, begin.elapsed().as_nanos(), guards.branches, guards.removed)).map_err(error)?;
                     }

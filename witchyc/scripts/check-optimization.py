@@ -7148,7 +7148,19 @@ fn main(console: Console<Write>):
         fast = body(repeated, "classify", **settings)
         slow = body(repeated, "classify", WITCHY_NATIVE_OPT_DISABLE="guards", **settings)
         assert fast.count("brif") + 1 == slow.count("brif"), (fast, slow)
-    cascade = body(repeated, "cascade", **isolated)
+    trace = Path(tmp) / "guard-sites.tsv"
+    cascade = body(repeated, "cascade", **isolated, WITCHY_NATIVE_OPT_REPORT=str(trace))
+    with trace.open() as stream:
+        guards = [row for row in csv.DictReader(stream, delimiter="\t") if row["pass"] == "guards"]
+    assert any(int(row["removed"]) for row in guards)
+    for row in guards:
+        committed = [event for event in row["decisions"].split(",")
+                     if event.endswith(("=taken", "=fallthrough"))]
+        assert all(event.startswith("inst") for event in committed), row
+        assert len(committed) == int(row["removed"]), row
+    reported = exe.read_bytes()
+    body(repeated, "cascade", **isolated)
+    assert exe.read_bytes() == reported
     assert cascade.count("brif") == 1 and "udiv" not in cascade, cascade
     assert "udiv" in body(repeated, "cascade", WITCHY_NATIVE_OPT_DISABLE="revisit", **isolated)
     assert "udiv" in body(repeated, "live_join", **isolated)
