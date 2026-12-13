@@ -1387,6 +1387,18 @@ fn main(console: Console<Write>):
         assert ir.count("load.i8x16") == loads and "store " in ir, ir
     assert "i8x16" not in body(source, "from_input", **isolated, WITCHY_NATIVE_OPT_DISABLE="maps")
 
+    # The outer guard is implied by the header. Restrict the skipped
+    # branch to the vector prefix and keep the original checked tail.
+    guarded = source.read_text().replace(
+        "        dst[i] = a[i] ^ b[i]",
+        "        if b.len() > i:\n            dst[i] = a[i] ^ b[i]")
+    source.write_text(guarded)
+    assert body(source, "from_second", **isolated).count("load.i8x16") == 2
+    assert "i8x16" not in body(source, "from_second", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+    # The other source has a different extent despite supplying the same lanes.
+    source.write_text(guarded.replace("if b.len() > i:", "if a.len() > i:"))
+    assert "i8x16" not in body(source, "from_second", **isolated)
+
 
 def check_map_select():
     source = Path(tmp) / "byte-select.wy"
@@ -1446,6 +1458,13 @@ fn main(console: Console<Write>):
     code = check(direct, expected)
     assert "load.i8x16" in code and "bitselect" in code, code
     assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+    guarded = direct.replace("if x < threshold:", "if i < dst.len() && x < threshold:")
+    code = check(guarded, expected)
+    assert "load.i8x16" in code and "bitselect" in code, code
+    # A shorter varying predicate still matters on lanes after the cutoff.
+    code = check(guarded.replace("i < dst.len()", "i < 19"),
+                 [x ^ 91 if i < 19 and x < 124 else x & 127 for i, x in enumerate(raw)])
+    assert "load.i8x16" not in code, code
     both = direct.replace("value = x & 127", "value = x").replace(
         "value = x ^ key", "value = value ^ key\n        else:\n            value = value & 127")
     code = check(both, expected)

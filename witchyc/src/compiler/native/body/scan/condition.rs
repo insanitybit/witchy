@@ -355,20 +355,50 @@ pub(super) fn pair<'a, T: Copy + Eq>(
 
 // A range can snapshot the endpoint into a private local. Defer the
 // identity check until the complete set of written locals is known.
+#[derive(Clone, Copy, PartialEq)]
+enum Endpoint {
+    Word(u32),
+    Length(u32),
+}
+
+impl Endpoint {
+    fn of(e: &Expr) -> Option<Self> {
+        match &e.kind {
+            Logical::SliceLen(slice) => Some(Self::Length(root(slice)?)),
+            _ => Some(Self::Word(root(e)?)),
+        }
+    }
+
+    fn root(self) -> u32 {
+        match self {
+            Self::Word(id) | Self::Length(id) => id,
+        }
+    }
+
+    fn value(self, body: &mut super::Body<'_, '_>) -> Option<cranelift_codegen::ir::Value> {
+        let var = match (self, &body.locals[self.root() as usize]) {
+            (Self::Word(_), super::Local::Scalar(v, super::I64)) => *v,
+            // A slice descriptor contains its base followed by its extent.
+            (Self::Length(_), super::Local::Words(start, end)) if end - start == 2 => {
+                body.words[start + 1]
+            }
+            _ => return None,
+        };
+        let value = body.fb.use_var(var);
+        Some(body.fb.func.dfg.resolve_aliases(value))
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Bounds(Option<(u32, u32)>);
+pub(super) struct Bounds(Option<(Endpoint, Endpoint)>);
 
 impl Bounds {
-    pub(super) fn valid(&self, body: &mut super::Body<'_, '_>, writes: &[u32]) -> bool {
+    pub(super) fn valid(&self, body: &mut super::Body<'_, '_>, writes: impl IntoIterator<Item = u32>) -> bool {
         let Some((a, b)) = self.0 else { return true };
-        if writes.contains(&a) || writes.contains(&b) {
+        if writes.into_iter().any(|v| v == a.root() || v == b.root()) {
             return false;
         }
-        let (super::Local::Scalar(x, super::I64), super::Local::Scalar(y, super::I64)) =
-            (&body.locals[a as usize], &body.locals[b as usize]) else { return false };
-        let (x, y) = (body.fb.use_var(*x), body.fb.use_var(*y));
-        let d = &body.fb.func.dfg;
-        d.resolve_aliases(x) == d.resolve_aliases(y)
+        a.value(body).is_some_and(|x| b.value(body) == Some(x))
     }
 
     // The loop test established visible < limit. In a range loop visible
@@ -387,10 +417,9 @@ impl Bounds {
             return None;
         };
         let same = match (&bound.kind, &limit.kind) {
-            (Logical::SliceLen(x), Logical::SliceLen(y)) => root(x)? == root(y)?,
             (Logical::U64(x), Logical::U64(y)) => x == y,
             _ => {
-                let (candidate, endpoint) = (root(bound)?, root(limit)?);
+                let (candidate, endpoint) = (Endpoint::of(bound)?, Endpoint::of(limit)?);
                 if candidate != endpoint {
                     if self.0.is_some_and(|pair| pair != (candidate, endpoint)) {
                         return None;

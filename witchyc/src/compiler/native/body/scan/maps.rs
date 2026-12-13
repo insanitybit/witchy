@@ -287,6 +287,7 @@ impl<'a> Sources<'a> {
     // joins the extent and overlap checks, even if only one arm uses it.
     fn update(
         &mut self, stmt: &'a Stmt, index: u32, functions: &[Function], recipe: &mut Recipe,
+        guards: &mut super::condition::Bounds, end: &Expr,
     ) -> Option<()> {
         fn assignment(stmts: &[Stmt]) -> Option<(u32, &Expr)> {
             let [Stmt::StorePlace(_, p, None, rhs)] = body(stmts) else { return None };
@@ -294,6 +295,7 @@ impl<'a> Sources<'a> {
                 .then_some((p.root, rhs))
         }
         let Stmt::If(test, yes, no) = stmt else { return None };
+        let test = guards.residual(test, index, end);
         let (id, taken) = assignment(yes)?;
         let slot = self.bindings.iter().position(|v| v.is_some_and(|(local, _)| local == id))?;
         let (cc, left, right) = super::condition::pair(functions, test, |expr| {
@@ -381,6 +383,7 @@ impl<'a> Sources<'a> {
 }
 
 struct Kernel<'a> {
+    guards: super::condition::Bounds,
     index: u32,
     visible: u32,
     end: &'a Expr,
@@ -416,6 +419,8 @@ fn kernel<'a>(
         }
         _ => return None,
     };
+    let mut guards = super::condition::Bounds::default();
+    let ops = if conditions { guards.reached(ops, visible, end) } else { ops };
     let [
         prefix @ ..,
         Stmt::Set(cell, addr),
@@ -449,7 +454,7 @@ fn kernel<'a>(
         }
         for (i, stmt) in prefix.iter().enumerate() {
             if conditions && matches!(stmt, Stmt::If(..)) {
-                sources.update(stmt, visible, functions, &mut recipe)?;
+                sources.update(stmt, visible, functions, &mut recipe, &mut guards, end)?;
                 continue;
             }
             let Stmt::Set(id, init) = stmt else { return None };
@@ -500,6 +505,7 @@ fn kernel<'a>(
         _ => return None,
     }
     Some(Kernel {
+        guards,
         index,
         visible,
         end,
@@ -522,6 +528,11 @@ impl Body<'_, '_> {
         ) else {
             return Ok(false);
         };
+        let writes = [k.index, k.visible, k.cell].into_iter().chain(k.saved)
+            .chain(k.bindings.iter().flatten().map(|&(id, _)| id));
+        if !k.guards.valid(self, writes) {
+            return Ok(false);
+        }
         let scalar = |id: u32| match self.locals[id as usize] {
             Local::Scalar(v, I64) => Some(v),
             _ => None,

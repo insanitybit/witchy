@@ -480,7 +480,7 @@ impl Body<'_, '_> {
         let Some(data) = root(bytes) else {
             return Ok(());
         };
-        if !guards.valid(self, &[id, visible, total, binding]) {
+        if !guards.valid(self, [id, visible, total, binding]) {
             return Ok(());
         }
         let other = map.as_ref().and_then(|m| m.other);

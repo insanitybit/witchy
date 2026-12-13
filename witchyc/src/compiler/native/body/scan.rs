@@ -278,7 +278,7 @@ impl Body<'_, '_> {
             }
             return result;
         };
-        if !s.bounds.valid(self, &[s.index, s.copy.unwrap_or(s.index),
+        if !s.bounds.valid(self, [s.index, s.copy.unwrap_or(s.index),
             s.binding.unwrap_or(s.index), s.total.unwrap_or(s.index)]) {
             return Ok(());
         }
