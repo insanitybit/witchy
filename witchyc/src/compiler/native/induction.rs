@@ -405,7 +405,8 @@ struct Bypass {
     // A downstream maximum can observe the seed even when we do
     // not materialize a separate exit value for a strip.
     observed_above: Option<Value>,
-    maximum: Option<(Inst, Value, Value)>,
+    descending: bool,
+    extremum: Option<(Inst, Value, Value)>,
 }
 
 fn empty_loop(
@@ -435,42 +436,55 @@ fn empty_loop(
     let cmp = if d.insts[test].opcode() == Op::Uextend {
         single(d.inst_args(test)[0])?
     } else { test };
-    let Data::IntCompare { cond: IntCC::UnsignedLessThan, args, .. } = d.insts[cmp] else { return None };
-    let [index, end] = args.map(|v| d.resolve_aliases(v));
+    let Data::IntCompare { cond, args, .. } = d.insts[cmp] else { return None };
+    let [a, b] = args.map(|v| d.resolve_aliases(v));
+    let (low, high) = match cond {
+        IntCC::UnsignedLessThan => (a, b),
+        IntCC::UnsignedGreaterThan => (b, a),
+        _ => return None,
+    };
     let params = d.block_params(block);
-    let slot = params.iter().position(|&v| v == index)?;
+    let slot = params.iter().enumerate().position(|(j, &v)| v != edge.values[j])?;
+    let index = params[slot];
+    let descending = index == high;
+    let end = if descending { low } else if index == low { high } else { return None };
+    let update = if descending { Op::Isub } else { Op::Iadd };
     if d.value_type(index) != I64 || index == end
         || params.iter().enumerate().any(|(j, &v)| j != slot && edge.values[j] != v)
         || !f.layout.block_insts(block).all(|i| [term, test, cmp].contains(&i) || d.insts[i].opcode() == Op::Iconst)
-        || !f.layout.block_insts(latch).all(|i| i == back || matches!(d.insts[i].opcode(), Op::Iconst | Op::Iadd))
+        || !f.layout.block_insts(latch).all(|i| i == back || matches!(d.insts[i].opcode(), Op::Iconst | Op::Iadd | Op::Isub))
     { return None; }
     let mut next = edge.values[slot];
     let mut step = 0u64;
     for _ in 0..4 {
         let ValueDef::Result(i, 0) = d.value_def(next) else { return None };
-        if f.layout.inst_block(i) != Some(latch) || d.insts[i].opcode() != Op::Iadd { return None; }
+        if f.layout.inst_block(i) != Some(latch) || d.insts[i].opcode() != update { return None; }
         let [a, b] = d.inst_args(i) else { return None };
         step = step.checked_add(literal(f, *b)?)?;
         next = d.resolve_aliases(*a);
         if next == index {
-            if step == 0 { return None; }
-            let limit = strip_limit(f, end, step);
+            // A strict unsigned lower bound makes a unit decrement
+            // total. Larger steps could wrap below zero.
+            if step == 0 || (descending && step != 1) { return None; }
+            let limit = if descending { None } else { strip_limit(f, end, step) };
             if step > 1 && limit.is_none()
                 && !literal(f, end).is_some_and(|n| n <= u64::MAX - (step - 1))
             { return None; }
 
             // With no observer beyond the test and update, the seed
-            // is irrelevant. Otherwise a unit loop computes max(seed,
-            // end), including the zero-trip case. A preceding strip
-            // bounded by end cannot change that maximum.
-            let consumers = selected.iter().filter(|e| e.seed == index);
+            // is irrelevant. Unit loops compute max(seed, end) when
+            // ascending and min(seed, end) when descending, including
+            // zero trips. A strip bounded by end preserves the maximum.
+            // A downstream minimum cannot absorb an ascending strip.
+            // Preserve the exact cursor for all descending consumers.
+            let consumers = selected.iter().filter(|e| !e.descending && e.seed == index);
             let other = uses[index.as_u32() as usize] as usize != 2 + consumers.clone().count();
             let mut bounds = consumers.filter_map(|e| e.observed_above);
             let bound = bounds.next();
-            let mut plan = Bypass { term, exit, seed: seed.values[slot], observed_above: bound, maximum: None };
+            let mut plan = Bypass { term, exit, seed: seed.values[slot], observed_above: bound, descending, extremum: None };
             if other || bound.is_some_and(|n| limit != Some(n) || bounds.any(|b| b != n)) {
                 if step != 1 { return None; }
-                plan.maximum = Some((cmp, index, end));
+                plan.extremum = Some((cmp, index, end));
                 plan.observed_above = Some(end);
             }
             return Some(plan);
@@ -495,9 +509,14 @@ pub(super) fn finite(
     // The header contains only constants before the comparison, so
     // this definition dominates all original uses of the cursor.
     for plan in selected {
-        if let Some((cmp, index, end)) = plan.maximum {
+        if let Some((cmp, index, end)) = plan.extremum {
             let start = f.dfg.replace_block_param(index, I64);
-            let result = FuncCursor::new(f).at_inst(cmp).ins().umax(start, end);
+            let mut cursor = FuncCursor::new(f).at_inst(cmp);
+            let result = if plan.descending {
+                cursor.ins().umin(start, end)
+            } else {
+                cursor.ins().umax(start, end)
+            };
             f.dfg.change_to_alias(index, result);
         }
         branches.push((plan.term, plan.exit));
@@ -988,7 +1007,7 @@ mod tests {
     #[test]
     fn bypass_requires_finite_cursor_and_empty_body() {
         use cranelift_codegen::ir::{TrapCode, condcodes::IntCC::*};
-        for case in ["unit", "bounded", "wrap", "stalled", "live", "overshoot", "trap", "signed", "disabled"] {
+        for case in ["unit", "bounded", "wrap", "stalled", "live", "overshoot", "trap", "signed", "disabled", "down", "underflow", "wrong-way"] {
             let mut sig = Signature::new(CallConv::SystemV);
             sig.params.push(AbiParam::new(I64));
             sig.returns.push(AbiParam::new(I64));
@@ -1005,7 +1024,11 @@ mod tests {
             let end = if matches!(case, "bounded" | "overshoot") { pos.ins().iconst(I64, -2) } else { n };
             pos.ins().jump(header, &[zero.into()]);
             pos.goto_bottom(header);
-            let cc = if case == "signed" { SignedLessThan } else { UnsignedLessThan };
+            let cc = match case {
+                "signed" => SignedLessThan,
+                "down" | "underflow" | "wrong-way" => UnsignedGreaterThan,
+                _ => UnsignedLessThan,
+            };
             let test = pos.ins().icmp(cc, i, end);
             let branch = pos.ins().brif(test, latch, &[], exit, &[]);
             pos.goto_bottom(latch);
@@ -1013,18 +1036,23 @@ mod tests {
                 pos.ins().trapnz(i, TrapCode::unwrap_user(1));
             }
             pos.ins().iadd(i, n);
-            let step = match case { "bounded" | "wrap" | "overshoot" => 2, "stalled" => 0, _ => 1 };
+            let step = match case { "bounded" | "wrap" | "overshoot" | "underflow" => 2, "stalled" => 0, _ => 1 };
             let delta = pos.ins().iconst(I64, step);
-            let next = pos.ins().iadd(i, delta);
+            let next = if matches!(case, "down" | "underflow") {
+                pos.ins().isub(i, delta)
+            } else {
+                pos.ins().iadd(i, delta)
+            };
             pos.ins().jump(header, &[next.into()]);
             pos.goto_bottom(exit);
-            pos.ins().return_(&[if matches!(case, "live" | "overshoot") { i } else { n }]);
+            pos.ins().return_(&[if matches!(case, "live" | "overshoot" | "down") { i } else { n }]);
             let flow = Flow::new(&f);
             let mut stats = super::super::scalar::Counts { cycles: case != "disabled", ..Default::default() };
             let mut budget = 4096;
             super::super::scalar::run(&mut f, &flow, &mut stats, &mut budget, false, false);
-            assert_eq!(f.dfg.insts[branch].opcode() == Op::Jump, matches!(case, "unit" | "bounded" | "live"), "{case}");
+            assert_eq!(f.dfg.insts[branch].opcode() == Op::Jump, matches!(case, "unit" | "bounded" | "live" | "down"), "{case}");
             assert_eq!(f.layout.block_insts(header).any(|i| f.dfg.insts[i].opcode() == Op::Umax), case == "live");
+            assert_eq!(f.layout.block_insts(header).any(|i| f.dfg.insts[i].opcode() == Op::Umin), case == "down");
             cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
         }
     }

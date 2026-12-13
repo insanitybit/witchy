@@ -112,6 +112,19 @@ fn main(console: Console<Write>):
             assert "brif" not in ir and "umax" in ir, ir
 
 
+    # A descending cursor computes a minimum, including zero trips.
+    descending = cursor.read_text().replace("18446744073709551615, 0", "0, 18446744073709551615")
+    descending = descending.replace("18446744073709551610, 18446744073709551615",
+                                    "18446744073709551615, 18446744073709551610")
+    expected = [min(i, 32 - i) for i in range(33)] + [2**64 - 6, 0]
+    cursor.with_suffix(".expected").write_bytes("".join(f"{x}\n" for x in expected).encode())
+    for test, step in (("i > end", "i = U64.wrapping_sub(i, 1)"), ("end < i", "i -= 1")):
+        cursor.write_text(descending.replace("i < end", test).replace("i += 1", step))
+        ir = body(cursor, "finish", **isolated)
+        assert "umin" in ir and "brif" not in ir, ir
+        assert "brif" in body(cursor, "finish", **isolated, WITCHY_NATIVE_OPT_DISABLE="carried")
+
+
 def check_cascade():
     cascade = Path(tmp) / "cascade.wy"
     cascade.write_text("""import console
