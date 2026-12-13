@@ -2957,6 +2957,22 @@ fn noisy(out: &Console<Write>, data: &[U64], at: U64) -> U64:
 fn observed(out: &Console<Write>, data: &[U64], at: U64) -> U64:
     return noisy(out, data, at) + noisy(out, data, at)
 
+fn scale(x: U64) -> U64:
+    return x * 5 + 1
+
+fn independent(data: &mut [U64], at: U64) -> U64:
+    let before = scale(at)
+    data[at] = before
+    return before + scale(at)
+
+fn extent(data: &[U64]) -> U64:
+    return data.len() + 1
+
+fn descriptor(data: &mut [U64], at: U64) -> U64:
+    let before = extent(data)
+    data[at] = before
+    return before + extent(data)
+
 fn changed(data: &mut [U64], at: U64) -> U64:
     let before = lookup(data, at)
     data[at] = 17
@@ -2970,8 +2986,14 @@ fn main(console: Console<Write>):
     console.print_int(distinct(data.slice(), 0, 1))
     console.print_int(observed(&console, data.slice(), 1))
     console.print_int(changed(data.slice_mut(), 1))
+    console.print_int(independent(data.slice_mut(), 1))
+    console.print_int(descriptor(data.slice_mut(), 2))
+    console.print_int(data[1] + data[2])
 """)
-    source.with_suffix(".expected").write_bytes(b"20\n28\n24\n1\n1\n22\n34\n")
+    source.with_suffix(".expected").write_bytes(b"20\n28\n24\n1\n1\n22\n34\n12\n8\n10\n")
+    for name in ("independent", "descriptor"):
+        assert body(source, name, **isolated).count("call ") == 1
+        assert body(source, name, WITCHY_NATIVE_OPT_DISABLE="interleaved", **isolated).count("call ") == 2
     assert body(source, "repeat", **isolated).count("call ") == 1
     for switch in ("effects", "projections", "compositional"):
         assert body(source, "repeat", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch).count("call ") == 2

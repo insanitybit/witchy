@@ -577,18 +577,29 @@ impl Queries {
                 stats.visits += 1;
                 let d = &f.dfg;
                 let op = d.insts[inst].opcode();
-                if interleaved && recent[0].is_some() && roots.len() <= 32 {
-                    if let Some(change) = regions.change(f, roots, inst) {
+                if interleaved && recent[0].is_some() && (op.can_store() || op.is_call()) {
+                    let change = (roots.len() <= 32)
+                        .then(|| regions.change(f, roots, inst)).flatten();
+                    if change.is_some() || matches!(d.insts[inst], Data::Store { .. }) {
                         // Invalidate each result against its own read set.
                         // A discarded call still executed. Only look through
                         // it to older results if its effects are transparent.
                         let mut kept = 0;
                         for pos in 0..recent.len() {
                             let Some((id, first)) = recent[pos] else { break };
-                            if separate(f, roots, change.mask, first,
-                                &plan.instances[id].function.params, &functions[id].inputs)
-                                || regions.preserves_reads(f, roots, functions[id].id, first, &change)
-                            {
+                            // A normal store cannot change an SSA operand.
+                            // Without a region proof, retain only completed
+                            // computations independent of memory contents.
+                            let disjoint = change.as_ref().is_some_and(|change| {
+                                separate(f, roots, change.mask, first,
+                                    &plan.instances[id].function.params, &functions[id].inputs)
+                                    || regions.preserves_reads(f, roots, functions[id].id, first, change)
+                            });
+                            let mut independent = || {
+                                let facts = self.query(plan, id);
+                                facts.repeatable() && facts.may & READ == 0
+                            };
+                            if disjoint || (!op.is_call() && independent()) {
                                 recent[kept] = recent[pos];
                                 kept += 1;
                             } else if recent.get(pos + 1).is_some_and(Option::is_some)
