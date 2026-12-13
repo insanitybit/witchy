@@ -357,6 +357,10 @@ impl Body<'_, '_> {
         }
         self.loops.growth += 40;
         self.loops.scans += 1;
+        if self.loops.original_scan {
+            debug_assert!(!expanded);
+            return self.original_scan(s, index, total);
+        }
         let (base, extent) = self.slice(s.bytes)?;
         let len = if let Some(limit) = s.limit {
             self.one(limit)?
@@ -438,6 +442,72 @@ impl Body<'_, '_> {
             self.fb.def_var(index, resume);
             let again = self.fb.ins().band_not(more, hit);
             self.fb.ins().brif(again, run, &[], tail, &[]);
+        }
+        self.switch_to(tail);
+        Ok(())
+    }
+
+    // The compositional opt-out retains the original per-chunk count
+    // guard and header backedge for comparison with the frozen compiler.
+    fn original_scan(
+        &mut self,
+        s: Scan<'_>,
+        index: cranelift_frontend::Variable,
+        total: Option<cranelift_frontend::Variable>,
+    ) -> Result<()> {
+        let (base, len) = self.slice(s.bytes)?;
+        let needle = self.one(s.needle)?;
+        let byte = self.fb.ins().ireduce(I8, needle);
+        let broadcast = self.fb.ins().splat(I8X16, byte);
+        let head = self.fb.create_block();
+        let run = self.fb.create_block();
+        let tail = self.fb.create_block();
+        self.fb.ins().jump(head, &[]);
+        self.switch_to(head);
+        let i = self.fb.use_var(index);
+        let in_range = self.fb.ins().icmp(IntCC::UnsignedLessThan, i, len);
+        let left = self.fb.ins().isub(len, i);
+        let full = self
+            .fb
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, 16);
+        let mut ready = self.fb.ins().band(in_range, full);
+        // No lane can overflow a count with at least sixteen increments
+        // left. Otherwise let the scalar path decide exactly which one fails.
+        if let Some(v) = total {
+            let count = self.fb.use_var(v);
+            let limit = self.constant(u64::MAX - 16);
+            let room = self
+                .fb
+                .ins()
+                .icmp(IntCC::UnsignedLessThanOrEqual, count, limit);
+            ready = self.fb.ins().band(ready, room);
+        }
+        self.fb.ins().brif(ready, run, &[], tail, &[]);
+        self.switch_to(run);
+        let addr = self.fb.ins().iadd(base, i);
+        let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
+        let flags = self.fb.ins().icmp(s.relation, bytes, broadcast);
+        let bits = self.fb.ins().vhigh_bits(I16, flags);
+        let mask = self.fb.ins().uextend(I64, bits);
+        let next = self.fb.ins().iadd_imm_s(i, 16);
+        if let Some(v) = total {
+            let n = self.fb.ins().popcnt(mask);
+            let old = self.fb.use_var(v);
+            let new = self.fb.ins().iadd(old, n);
+            self.fb.def_var(v, new);
+            self.fb.def_var(index, next);
+            self.fb.ins().jump(head, &[]);
+        } else {
+            // Re-enter the original scalar body at the first hit. Its
+            // return expression, cleanup and ABI are emitted just once.
+            let hit = self.fb.ins().icmp_imm_s(IntCC::NotEqual, mask, 0);
+            let lane = self.fb.ins().ctz(mask);
+            let width = self.constant(16);
+            let delta = self.fb.ins().select(hit, lane, width);
+            let resume = self.fb.ins().iadd(i, delta);
+            self.fb.def_var(index, resume);
+            self.fb.ins().brif(hit, tail, &[], head, &[]);
         }
         self.switch_to(tail);
         Ok(())

@@ -6217,6 +6217,11 @@ fn main(console: Console<Write>):
             assert "load.i8x16" not in body(scan, name, WITCHY_NATIVE_OPT_DISABLE="scan", **isolated)
         original = body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolated)
         assert "vhigh_bits" in original and "popcnt" in original, original
+        # Group-off uses the original per-chunk overflow check even
+        # when the current pipeline can guard the entire prefix once.
+        baseline = body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="compositional", **isolated)
+        assert "popcnt" in baseline and " = -17" in baseline, baseline
+        assert " = -17" not in original, original
         direct = scan.read_text()
         # A constant discards the checked arm in the helper. The range
         # endpoint is copied before the loop and guards the visible index.

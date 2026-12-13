@@ -66,6 +66,7 @@ pub(super) struct Pipeline {
     scan: bool,
     pub(super) widen: bool,
     lanes: bool,
+    original_scan: bool,
     maps: bool,
     zipmaps: bool,
     pub(super) mapcall_budget: usize,
@@ -180,6 +181,7 @@ impl Pipeline {
         let mut conditions = scan;
         let mut fold = scan;
         let mut widen = scan;
+        let mut original_scan = false;
         let mut lanes = cfg!(target_arch = "aarch64") && scan;
         let mut maps = scan;
         let mut zipmaps = scan;
@@ -260,6 +262,7 @@ impl Pipeline {
                 "effects" => effects = false,
                 "sparse" => sparse = false,
                 "compositional" => {
+                    original_scan = true;
                     sparse = false;
                     results = false;
                     computed = false;
@@ -383,6 +386,7 @@ impl Pipeline {
             scan,
             widen: widen && scan && fold,
             lanes: lanes && scan,
+            original_scan,
             maps: maps && scan,
             zipmaps,
             mapcall_budget: if mapcalls && zipmaps && maps && scan { cap(4096) } else { 0 },
@@ -686,6 +690,7 @@ impl Pipeline {
             scan: self.scan,
             widen: self.widen,
             lanes: self.lanes,
+            original_scan: self.original_scan,
             maps: self.maps,
             zipmaps: self.zipmaps,
             fold: self.fold,
