@@ -326,6 +326,53 @@ fn captured(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> O
     Some((relation(accepted)?, *ordinal))
 }
 
+// A private constant erases a formal from CLIF. Recover the original
+// relation only from typed operands, never by matching an equal literal.
+fn widened_operand(plan: &Plan, e: &Expr, fuel: &mut usize, depth: usize) -> Option<u32> {
+    *fuel = fuel.checked_sub(1)?;
+    if depth == 0 || e.ty != Ty::U64 {
+        return None;
+    }
+    match &e.kind {
+        Logical::Widen(x) if x.ty == BYTE => root(x),
+        Logical::Call(call) if call.contract_site.is_none() => {
+            let [arg] = call.args.as_slice() else { return None };
+            let f = &plan.instances.get(call.instance? as usize)?.function;
+            if f.params.as_slice() != [BYTE] || f.result != Ty::U64 || f.contract.is_some()
+                || f.suspends || !f.addressed.is_empty() || arg.ty != BYTE
+            {
+                return None;
+            }
+            let [Stmt::Return(value, drops, _)] = f.body.as_slice() else { return None };
+            if !drops.is_empty() || widened_operand(plan, value, fuel, depth - 1)? != 0 {
+                return None;
+            }
+            root(arg)
+        }
+        _ => None,
+    }
+}
+
+fn specialized_relation(plan: &Plan, i: usize, fuel: &mut usize) -> Option<IntCC> {
+    use cranelift_codegen::ir::condcodes::CondCode;
+    let f = &plan.instances[i].function;
+    if !eligible(f) || f.suspends || !f.addressed.is_empty() {
+        return None;
+    }
+    let [Stmt::Return(e, drops, _)] = f.body.as_slice() else { return None };
+    if !drops.is_empty() {
+        return None;
+    }
+    let Logical::Binary(_, op, a, b) = &e.kind else { return None };
+    let cc = super::relation(op)?;
+    mask(cc)?;
+    match (widened_operand(plan, a, fuel, 8)?, widened_operand(plan, b, fuel, 8)?) {
+        (0, 1) => Some(cc),
+        (1, 0) => Some(cc.swap_args()),
+        _ => None,
+    }
+}
+
 pub(in crate::compiler::native) fn extend(
     plan: &Plan,
     functions: &mut [super::super::super::Function],
@@ -363,6 +410,10 @@ pub(in crate::compiler::native) fn extend(
                 Some(Fact::BooleanTable(bits)) => func.boolean_table = Some(bits),
                 Some(Fact::Byte(bits)) => func.byte_choice = Some(bits),
                 Some(Fact::Test(bits)) => func.predicate = relation(bits),
+                None if func.inputs.iter().any(|input| matches!(input,
+                    super::super::super::demand::Input::Constant(_))) => {
+                    func.predicate = specialized_relation(plan, i, &mut fuel);
+                }
                 None => {}
             }
         } else {

@@ -1663,6 +1663,14 @@ fn above(a: U8, b: U8) -> Bool:
     for switch in ("latemaps", "lateconditions", "dependencies", "mapcalls"):
         assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE=switch), switch
 
+    # With a single caller, private demand removes the threshold parameter.
+    single = nested.replace("    paint(dst.slice_mut(), src.slice(), 89, 11)\n", "")
+    code = check(single, [x ^ 91 if x < 124 else x & 127 for x in raw])
+    assert "load.i8x16" in code and "bitselect" in code, code
+    assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+    shifted = single.replace("widen(b) < widen(a)", "widen(b) < widen(a) + 1")
+    assert "load.i8x16" not in check(shifted, [x ^ 91 if x < 125 else x & 127 for x in raw])
+
     direct = """import console
 
 fn paint(dst: &mut [U8], src: &[U8], threshold: U8, key: U8):
