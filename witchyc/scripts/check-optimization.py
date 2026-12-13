@@ -258,6 +258,43 @@ fn main(console: Console<Write>):
             assert ir.count("select ") == (2 if disabled else 1), ir
 
 
+    # The second join becomes redundant only after reusing the first
+    # pair of incoming values. Neither step removes a checked operation.
+    columns.write_text("""import console
+
+fn score(x: U64, y: U64, flag: Bool) -> U64:
+    let mut a = x & 31
+    let mut b = 31 & x
+    if flag:
+        a = y | 8
+        b = 8 | y
+    let mut c = a | 2
+    let mut d = 2 | b
+    if x < y:
+        c = a & 17
+        d = 17 & b
+    return c ^ d
+
+fn main(console: Console<Write>):
+    console.print_int(score(31, 91, true))
+    console.print_int(score(17, 12, false))
+""")
+    columns.with_suffix(".expected").write_bytes(b"0\n0\n")
+    report = Path(tmp) / "chain.tsv"
+    ir = body(columns, "score", WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
+    assert "bxor" not in ir, ir
+    with report.open() as stream:
+        stages = [row["stage"] for row in csv.DictReader(stream, delimiter="\t")
+                  if row["instance_key"].startswith("score@") and row["pass"] == "columns"
+                  and row["status"] == "applied"]
+    assert stages == ["post-scalar", "revisit"], stages
+    for switch in ("revisit", "columns"):
+        assert "bxor" in body(columns, "score", WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
+    columns.write_text(columns.read_text().replace("17 & b", "16 & b"))
+    columns.with_suffix(".expected").write_bytes(b"1\n0\n")
+    body(columns, "score", **isolated)
+
+
 def check_choices():
     choices = Path(tmp) / "choices.wy"
     choices.write_text("""import console

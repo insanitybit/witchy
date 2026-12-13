@@ -448,7 +448,7 @@ impl Pipeline {
         }
         // Induction changes arguments only. This query needs the unchanged
         // CFG and dominance order and reads all arguments from the live DFG.
-        let removed = self.merge_columns(f, flow, index, "post-inline")?;
+        let removed = self.merge_columns(f, flow, index, "post-inline", None)?;
         Ok((stats.merged + removed != 0, stats.oriented))
     }
 
@@ -458,11 +458,12 @@ impl Pipeline {
         flow: Option<&super::alias::Flow>,
         index: usize,
         stage: &str,
+        candidates: Option<&[cranelift_codegen::ir::Block]>,
     ) -> super::Result<usize> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut trace = self.report.as_ref().map(|_| String::new());
         let (visits, removed) = match flow {
-            Some(flow) if self.columns => super::induction::merge_columns(f, flow, &mut self.column_budget, trace.as_mut()),
+            Some(flow) if self.columns => super::induction::merge_columns(f, flow, &mut self.column_budget, trace.as_mut(), candidates),
             _ => (0, 0),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
@@ -810,12 +811,12 @@ impl Pipeline {
         }
         let rebuilt = (values.branches != 0).then(|| super::alias::Flow::new(f));
         let flow = rebuilt.as_ref().or(flow);
-        // Checked CSE can make previously distinct edge operands aliases.
-        // Recheck joins once, then discard the old incoming-value facts
+        // Recheck exposed joins, then discard the old incoming-value facts
         // before any consumer observes the compacted block parameters.
         let merged = self.revisit && self.columns
-            && (values.repeated_checks != 0 || values.branches != 0)
-            && self.merge_columns(f, flow, index, "post-scalar")? != 0;
+            && (values.repeated_checks != 0 || values.branches != 0 || !values.joins.is_empty())
+            && self.merge_columns(f, flow, index, "post-scalar",
+                (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()))? != 0;
         let compacted = merged.then(|| super::alias::Flow::reachable(f));
         let flow = compacted.as_ref().or(flow);
         let start = self.report.as_ref().map(|_| Instant::now());
@@ -884,7 +885,11 @@ impl Pipeline {
                     }
                 }
                 guards_changed = guards.removed != 0;
-                let stable = next.branches == 0 && !guards_changed;
+                // An unchanged CFG is sufficient for another exact join
+                // check. After an edge edit defer to the next fresh flow.
+                let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
+                    && self.merge_columns(f, Some(current), index, "revisit", Some(&next.joins))? != 0;
+                let stable = next.branches == 0 && !guards_changed && !joined;
                 if let (Some(report), Some(ns)) = (&mut self.report, scalar_ns) {
                     let outcome = if status == "budget" { "budget" }
                         else if stable { "stable" }

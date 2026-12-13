@@ -19,6 +19,7 @@ pub(super) struct Counts {
     pub skipped: usize,
     pub joined: bool,
     pub columns: bool,
+    pub joins: Vec<ir::Block>,
     pub bitfacts: bool,
     pub comparisons: usize,
     pub intervals: bool,
@@ -172,12 +173,17 @@ impl Pending {
 // Constants can cross a join even when the incoming definitions are
 // distinct. Read every edge, including both arms targeting the same block.
 // A back edge without a known value prevents the deduction.
-fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64>], executable: bool, pending: &Pending) {
+fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64>], executable: bool, pending: &Pending, counts: &mut Counts) {
     let params = f.dfg.block_params(block);
     if params.is_empty() || params.len() > 16 {
         return;
     }
     let mut values = [None; 16];
+    // A collision only schedules an exact all-edge comparison later.
+    // Collect candidates during the existing incoming argument walk.
+    let watch = counts.columns && counts.joins.len() < 16
+        && (2..=12).contains(&params.len()) && counts.reused + counts.folded != 0;
+    let mut candidate = false;
     let mut first = true;
     for edge in flow.cfg.pred_iter(block) {
         if executable && (!flow.domtree.is_reachable(edge.block) || pending.dead.contains(&edge.block)) {
@@ -193,10 +199,17 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
             if call.block(&f.dfg.value_lists) != block {
                 continue;
             }
+            let mut seen = 0u64;
             for (slot, arg) in values.iter_mut().zip(call.args(&f.dfg.value_lists)) {
-                let value = arg
-                    .as_value()
-                    .and_then(|v| known[f.dfg.resolve_aliases(v).as_u32() as usize]);
+                let value = arg.as_value().and_then(|v| {
+                    let id = f.dfg.resolve_aliases(v).as_u32() as usize;
+                    if watch && !candidate {
+                        let bit = 1u64 << (id % 64);
+                        candidate = seen & bit != 0;
+                        seen |= bit;
+                    }
+                    known[id]
+                });
                 if first {
                     *slot = value
                 } else if *slot != value {
@@ -205,6 +218,9 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
             }
             first = false;
         }
+    }
+    if candidate {
+        counts.joins.push(block);
     }
     for (&v, n) in params.iter().zip(values) {
         known[v.as_u32() as usize] = n;
@@ -682,7 +698,7 @@ pub(super) fn run(
             counts.skipped += 1;
             continue;
         }
-        incoming(f, flow, block, &mut known, executable, &pending);
+        incoming(f, flow, block, &mut known, executable, &pending, counts);
         let mut cursor = f.layout.first_inst(block);
         while let Some(i) = cursor {
             cursor = f.layout.next_inst(i);

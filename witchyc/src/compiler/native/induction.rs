@@ -212,6 +212,7 @@ pub(super) fn merge_columns(
     flow: &Flow,
     remaining: &mut usize,
     mut log: Option<&mut String>,
+    candidates: Option<&[Block]>,
 ) -> (usize, usize) {
     let n = f.dfg.num_insts();
     if !(3..=2048).contains(&n) || n > *remaining {
@@ -221,7 +222,10 @@ pub(super) fn merge_columns(
     *remaining -= n;
     let mut fuel = (*remaining).min(2048);
     let mut removed = 0;
-    for &block in flow.domtree.cfg_postorder().iter().rev() {
+    let order = flow.domtree.cfg_postorder();
+    let blocks = candidates.unwrap_or(order);
+    for i in 0..blocks.len() {
+        let block = blocks[if candidates.is_some() { i } else { blocks.len() - 1 - i }];
         let width = f.dfg.block_params(block).len();
         if !(2..=12).contains(&width) || Some(block) == f.layout.entry_block() {
             continue;
@@ -755,7 +759,7 @@ mod tests {
                 256
             };
             let before = f.display().to_string();
-            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None);
+            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None);
             match mode {
                 "budget" => {
                     assert_eq!(removed, 0);
