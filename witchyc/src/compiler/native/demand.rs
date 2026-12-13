@@ -388,6 +388,7 @@ pub(super) fn inputs(
                 .params
                 .is_empty()
         );
+        let mut parameters = BTreeMap::new();
         for (i, instance) in plan.instances.iter().enumerate() {
             let start_time = trace.as_ref().map(|_| std::time::Instant::now());
             d.caller = i;
@@ -439,6 +440,10 @@ pub(super) fn inputs(
             debug_assert!(d.constructor.is_none());
             let exposed = |id: usize| f.locals[id].mutable || f.addressed.contains(&(id as u32));
             for (&local, &node) in &d.local_results {
+                let param = d.offsets[i] + local;
+                if local < f.params.len() && d.records[param] && !exposed(local) {
+                    parameters.insert(param, node);
+                }
                 d.results[node] = if exposed(local) {
                     u64::MAX
                 } else {
@@ -467,6 +472,11 @@ pub(super) fn inputs(
             }
         }
         for target in std::mem::take(&mut d.tasks) {
+            // Task adapters keep their original parameter plan even if
+            // ordinary calls to the same function request fewer fields.
+            for param in d.offsets[target]..d.offsets[target + 1] {
+                parameters.remove(&param);
+            }
             // Preserve the runtime's rejection of oversized task inputs.
             if layout.lanes(plan.instances[target].function.params[0])? > 256 {
                 d.retain(target);
@@ -477,8 +487,15 @@ pub(super) fn inputs(
                 d.mark(d.users[id][j], d.live[id]);
             }
         }
-        // Parameter demand is stable only after forwarding and task retention.
+        // The ordinary parameter solution is a conservative upper bound.
+        // Connect forwarded records to their producers before closing the
+        // graph so demand can cross a call in either direction, even in cycles.
+        parameters.retain(|&param, _| d.live[param] != Input::Omit);
         for (param, node) in d.consumers.drain(..) {
+            if let Some(&source) = parameters.get(&param) {
+                d.return_edges.entry(source).or_default().push(ResultEdge::Copy(node));
+                continue;
+            }
             d.results[node] |= match d.live[param] {
                 Input::Fields(mask) => mask,
                 Input::Omit => 0,
@@ -486,6 +503,14 @@ pub(super) fn inputs(
             };
         }
         d.resolve_results(plan.instances.len());
+        for (param, node) in parameters {
+            let mask = d.results[node];
+            // A zero mask initializes the local with zero carriers. Omit
+            // would leave reads in the original constructor uninitialized.
+            if mask != u64::MAX {
+                d.live[param] = Input::Fields(mask);
+            }
+        }
         d.results.truncate(plan.instances.len());
         d.resolve_constants();
     }
