@@ -14,6 +14,7 @@ pub(super) struct Regions {
     fields: bool,
     continuations: bool,
     diamonds: bool,
+    overwrites: bool,
     transfers: usize,
     writes: BTreeMap<FuncId, u64>,
     remaining: usize,
@@ -142,7 +143,7 @@ impl BlockMemory {
         None
     }
 
-    fn store(&mut self, f: &Function, field: Field, value: Value, inst: Inst) -> Option<Inst> {
+    fn store(&mut self, f: &Function, field: Field, value: Value, inst: Inst, overwrites: bool) -> Option<Inst> {
         let mut dead = None;
         if let Some(cell) = self.cells.iter().find(|cell| cell.field == field) {
             if f.dfg.resolve_aliases(cell.value) == f.dfg.resolve_aliases(value) {
@@ -151,9 +152,12 @@ impl BlockMemory {
             dead = cell.pending;
         }
         self.cells.retain(|cell| !cell.field.overlaps(field));
-        // No observation is possible inside a plain, exclusive field
-        // store. Keep only the latest candidate for overwrite removal.
-        self.observe();
+        // A plain exclusive field store cannot observe a pending
+        // write to disjoint bytes. Overlap invalidated those cells above.
+        // Keep the ordinary barriers for faults, calls and block exits.
+        if !overwrites {
+            self.observe();
+        }
         if self.cells.len() < 8 {
             self.cells.push(Cell {
                 field,
@@ -199,11 +203,12 @@ impl Transfers {
 }
 
 impl Regions {
-    pub(super) fn new(enabled: bool, fields: bool, continuations: bool, diamonds: bool, ceiling: usize) -> Self {
+    pub(super) fn new(enabled: bool, fields: bool, continuations: bool, diamonds: bool, overwrites: bool, ceiling: usize) -> Self {
         Self {
             fields,
             continuations,
             diamonds,
+            overwrites,
             transfers: ceiling.min(65536),
             remaining: if enabled { ceiling.min(1 << 20) } else { 0 },
             ..Self::default()
@@ -381,7 +386,7 @@ impl Regions {
                         if let Some(mask) = &mut writes {
                             *mask |= field.root;
                         }
-                        if let Some(store) = memory.store(f, field, value, inst) {
+                        if let Some(store) = memory.store(f, field, value, inst, self.overwrites) {
                             dead.push(store);
                         }
                         continue;

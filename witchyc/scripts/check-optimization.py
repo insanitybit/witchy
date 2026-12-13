@@ -441,6 +441,43 @@ fn main(console: Console<Write>):
 
     # Initializers move into the outer loop when the helper is inlined.
     # Check the caller too, since the linker can discard both standalone bodies.
+    # Both intervening stores touch disjoint fields. Retain the
+    # first write if an early return can expose it.
+    positions = Path(tmp) / "positions.wy"
+    positions.write_text("""import console
+
+type Position:
+    x: U64
+    y: U64
+    last: U64
+
+fn advance(p: &mut Position, count: U64) -> U64:
+    let mut i: U64 = 0
+    while i < count:
+        let old = p.x
+        p.x = i
+        p.y = old
+        p.last = i
+        p.x = old ^ i
+        i += 1
+    return p.x
+
+fn main(console: Console<Write>):
+    let mut p = Position(91, 0, 0)
+    console.print_int(advance(&mut p, 64))
+    console.print_int(p.y)
+    console.print_int(p.last)
+""")
+    positions.with_suffix(".expected").write_bytes(b"91\n100\n63\n")
+    opts = {"WITCHY_NATIVE_INLINING": "off"}
+    compact = body(positions, "advance", **opts)
+    full = body(positions, "advance", WITCHY_NATIVE_OPT_DISABLE="overwrites", **opts)
+    assert compact.count("store") + 1 == full.count("store"), (compact, full)
+    positions.write_text(positions.read_text().replace(
+        "        p.x = old ^ i", "        if i == 1:\n            return p.x\n        p.x = old ^ i"))
+    positions.with_suffix(".expected").write_bytes(b"1\n91\n1\n")
+    body(positions, "advance", **opts)
+
     repeated = Path(tmp) / "repeated-fields.wy"
     repeated.write_text(private_fields.read_text().split("fn main(")[0] + """fn main(console: Console<Write>):
     let input: [U8; 4] = [13, 100, 44, 3]

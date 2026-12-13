@@ -147,6 +147,7 @@ impl Pipeline {
         let mut fields = literals;
         let mut continuations = literals;
         let mut diamonds = literals;
+        let mut overwrites = literals;
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
         let mut fold = scan;
@@ -231,6 +232,7 @@ impl Pipeline {
                     fields = false;
                     continuations = false;
                     diamonds = false;
+                    overwrites = false;
                     regions = false;
                     executable = false;
                     across_joins = false;
@@ -239,6 +241,7 @@ impl Pipeline {
                 "fields" => fields = false,
                 "continuations" => continuations = false,
                 "diamonds" => diamonds = false,
+                "overwrites" => overwrites = false,
                 "regions" => regions = false,
                 "conditions" => conditions = false,
                 "predicates" => predicates = false,
@@ -285,7 +288,7 @@ impl Pipeline {
             reductions,
             interleaved,
             effects: effects.then(|| super::effects::Queries::new(ceiling)),
-            regions: super::regions::Regions::new(regions, fields, continuations, diamonds, ceiling),
+            regions: super::regions::Regions::new(regions, fields, continuations, diamonds, overwrites, ceiling),
             regions_enabled: regions,
             unroll,
             expansion: cap(8192),
