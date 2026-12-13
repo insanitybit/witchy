@@ -473,48 +473,61 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
         },
         _ => None,
     };
-    // What each edge into `block` gives its parameter `index`, through parameters that receive
-    // one value; `None` when an edge's argument is unseen (or, after phase 1, a tagged lane).
-    let given = |same: &BTreeMap<Value, Join>, block: ir::Block, index: usize| -> Option<Vec<Value>> {
-        edges[&block]
-            .iter()
-            .map(|arguments| {
-                let mut value = arguments.get(index).copied().flatten()?;
-                for _ in 0..=same.len() {
-                    match same.get(&value) {
-                        Some(Join::One(next)) => value = *next,
-                        Some(Join::Tagged { .. }) => return None,
-                        None => break,
-                    }
-                }
-                Some(value)
-            })
-            .collect()
-    };
-    // First every parameter that receives one value, to a fixed point; only then tagged lanes,
-    // so that a parameter is never taken for a lane while what it receives is still unresolved
-    // (a loop header's parameter receives itself, through others, on its back edge).
-    let mut same: BTreeMap<Value, Join> = BTreeMap::new();
-    loop {
-        let mut changed = false;
-        for &block in edges.keys() {
-            for (index, &param) in dfg.block_params(block).iter().enumerate() {
-                if same.contains_key(&param) {
-                    continue;
-                }
-                let Some(given) = given(&same, block, index) else { continue };
-                let values: BTreeSet<Value> = given.into_iter().filter(|&v| v != param).collect();
-                if values.len() == 1 {
-                    let value = *values.iter().next().expect("one");
-                    if constant(value).is_none() {
-                        same.insert(param, Join::One(value));
-                        changed = true;
-                    }
-                }
+    // Resolve an incoming argument through the current equivalences.
+    let resolve = |same: &BTreeMap<Value, Join>, arg: Option<Value>| -> Option<Value> {
+        let mut value = arg?;
+        for _ in 0..=same.len() {
+            match same.get(&value) {
+                Some(Join::One(next)) => value = *next,
+                Some(Join::Tagged { .. }) => return None,
+                None => return Some(value),
             }
         }
-        if !changed {
-            break;
+        None
+    };
+    // Process each column once in the original block order. Two distinct
+    // non-self inputs disprove equivalence until one of their roots changes.
+    // Subscribe only to those witnesses. A missing argument never changes.
+    let mut same: BTreeMap<Value, Join> = BTreeMap::new();
+    let mut readers = BTreeMap::<Value, BTreeSet<(ir::Block, usize)>>::new();
+    let mut pending = BTreeSet::new();
+    let mut first = edges.keys().flat_map(|&block| {
+        (0..dfg.block_params(block).len()).map(move |index| (0usize, block, index))
+    });
+    'column: while let Some((round, block, index)) = first.next().or_else(|| pending.pop_first()) {
+        let param = dfg.block_params(block)[index];
+        if same.contains_key(&param) {
+            continue;
+        }
+        let mut candidate = None;
+        for args in &edges[&block] {
+            let Some(value) = resolve(&same, args.get(index).copied().flatten()) else {
+                continue 'column;
+            };
+            if value == param {
+                continue;
+            }
+            if let Some(previous) = candidate && previous != value {
+                for root in [previous, value] {
+                    if let ir::ValueDef::Param(owner, _) = dfg.value_def(root)
+                        && edges.contains_key(&owner)
+                    {
+                        readers.entry(root).or_default().insert((block, index));
+                    }
+                }
+                continue 'column;
+            }
+            candidate = Some(value);
+        }
+        let Some(value) = candidate.filter(|&v| constant(v).is_none()) else { continue };
+        same.insert(param, Join::One(value));
+        if let Some(waiting) = readers.remove(&param) {
+            for (owner, slot) in waiting {
+                // Preserve the dense sweep's deterministic choice of
+                // representatives, even for cyclic forwarding chains.
+                let later = (owner, slot) > (block, index);
+                pending.insert((round + usize::from(!later), owner, slot));
+            }
         }
     }
     // Only heap annotation consumes tagged lanes. They never feed
@@ -531,7 +544,9 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
             if same.contains_key(&param) {
                 continue;
             }
-            let Some(given) = given(&same, block, index) else { continue };
+            let Some(given) = arrivals.iter()
+                .map(|args| resolve(&same, args.get(index).copied().flatten()))
+                .collect::<Option<Vec<_>>>() else { continue };
             let values: BTreeSet<Value> = given.iter().copied().filter(|&v| v != param).collect();
             let mut found = None;
             // The value may not be a block parameter of the body: one entry into the join can

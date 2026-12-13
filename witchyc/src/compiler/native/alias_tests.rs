@@ -910,3 +910,36 @@ fn argument_and_successor_edits_refresh_distinct_facts() {
     flow.refresh_scalar(&f, false);
     assert_eq!(flow.invariant(value), x);
 }
+
+#[test]
+fn reverse_order_diamonds_wake_only_after_their_inputs_agree() {
+    // Allocate in reverse order so a dense sweep would resolve only
+    // one more block on each iteration. Both arms target the same join.
+    for conflict in [false, true] {
+        let (mut f, entry) = function(2);
+        let root = f.dfg.block_params(entry)[0];
+        let other = f.dfg.block_params(entry)[1];
+        let blocks: Vec<_> = (0..128).map(|_| f.dfg.make_block()).collect();
+        let mut from = entry;
+        let mut incoming = if conflict { other } else { root };
+        for &block in blocks.iter().rev() {
+            f.layout.append_block(block);
+            let param = f.dfg.append_block_param(block, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(from);
+            pos.ins().brif(root, block, &[incoming.into()], block, &[root.into()]);
+            from = block;
+            incoming = param;
+        }
+        FuncCursor::new(&mut f).at_bottom(from).ins().return_(&[incoming]);
+        let mut flow = Flow::new(&f);
+        for live in [false, true] {
+            if live {
+                flow.refresh_scalar(&f, false);
+            }
+            for &block in &blocks {
+                let param = f.dfg.block_params(block)[0];
+                assert_eq!(flow.invariant(param), if conflict { param } else { root });
+            }
+        }
+    }
+}
