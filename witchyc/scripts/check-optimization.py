@@ -2945,7 +2945,7 @@ def check_stream_folds():
         ("largest", "if total < U8.to_u64(byte):", max),
     ]:
         extreme = combine in (min, max)
-        for masked in ((False,) if extreme else (False, True)):
+        for masked in (False, True):
             name = op + ("_selected" if masked else "_all")
             names.append(name)
             stream = "map(0..stop, fn(i: U64) -> U8: data[i])"
@@ -2961,11 +2961,28 @@ fn {name}(data: &[U8], stop: U64, seed: U64{extra}) -> U64:
         {update}
     return total
 """)
-            seeds = [(2**64 - 11, 255), (255, 98), (2**64 - 11, 98)] if masked else [(2**64 - 11, -1), (3, -1)]
+            seeds = [(2**64 - 11, 255), (255, 98), (2**64 - 11, 98), (3, 98)] if masked else [(2**64 - 11, -1), (3, -1)]
             for seed, cutoff in seeds:
                 arg = f", {cutoff}" if masked else ""
                 driver.append(f"        console.print_int({name}(data.slice(), n, {seed}{arg}))")
                 cases.append((seed, cutoff, combine))
+    for name, condition, combine in [
+        ("minimum", "U8.to_u64(data[i]) < total", min),
+        ("maximum", "U8.to_u64(data[i]) >= total", max),
+    ]:
+        names.append(name)
+        declarations.append(f"""
+fn {name}(data: &[U8], stop: U64, seed: U64, cutoff: U8) -> U64:
+    let mut total = seed
+    for i in 0..stop:
+        if data[i] > cutoff:
+            if {condition}:
+                total = U8.to_u64(data[i])
+    return total
+""")
+        for seed, cutoff in [(1024, 255), (1024, 127), (0, 7)]:
+            driver.append(f"        console.print_int({name}(data.slice(), n, {seed}, {cutoff}))")
+            cases.append((seed, cutoff, combine))
     declarations.append("""
 fn different(data: &[U8], stop: U64) -> U64:
     let mut total: U64 = 256
@@ -2984,7 +3001,7 @@ fn different(data: &[U8], stop: U64) -> U64:
             expected.append(seed)
         expected.append(17 if n else 256)
     source.write_text("\n".join(declarations + driver) + "\n")
-    for disabled in ("", "stream"):
+    for disabled in ("", "stream", "fold"):
         result = run(compiler, "build", source, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled,
                      **isolated)
@@ -2993,7 +3010,11 @@ fn different(data: &[U8], stop: U64) -> U64:
         assert "load.i8x16" not in negative, negative
         for name in names:
             ir = result.stderr.decode().split(f"; {name} after Cranelift's mid-end\n")[1].split("}", 1)[0]
-            assert ("load.i8x16" in ir) == (not disabled), (name, ir)
+            direct = name in ("minimum", "maximum")
+            packed = not disabled or (direct and disabled == "stream")
+            assert ("load.i8x16" in ir) == packed, (name, ir)
+            if packed and name in ("minimum", "smallest_selected", "common_selected"):
+                assert "vany_true" in ir, ir
 
 
 def check_reductions():

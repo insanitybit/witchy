@@ -319,6 +319,16 @@ impl Body<'_, '_> {
             };
         // Counts have no reduction kind. The other consumers share
         // the direct fold's arithmetic and identity rules.
+        let extremum = |id: u32, step: &Stmt| {
+            let (kind, total, compared, stored) = fold::extremum(step)?;
+            if !self.loops.widen || total == id
+                || root(fold::widened(compared, self.functions)?)? != id
+                || root(fold::widened(stored, self.functions)?)? != id
+            {
+                return None;
+            }
+            Some((kind, total))
+        };
         let mut transform = None;
         let mut accumulator = |item: u32, accepted: u32, step: &'a Stmt| {
             let (kind, total, value) = fold::accumulator(step)?;
@@ -347,13 +357,8 @@ impl Body<'_, '_> {
                 (e, None)
             }
             [Stmt::Set(id, e), step @ Stmt::If(check, yes, no)] if no.is_empty() => {
-                if self.loops.widen && let Some((kind, total, compared, stored)) = fold::extremum(step) {
-                    if total == *id || root(fold::widened(compared, self.functions)?)? != *id
-                        || root(fold::widened(stored, self.functions)?)? != *id
-                    {
-                        return None;
-                    }
-                    reduction = Some((kind, total));
+                if let Some(update) = extremum(*id, step) {
+                    reduction = Some(update);
                     (e, None)
                 } else {
                     (e, Some((*id, check, yes)))
@@ -447,7 +452,7 @@ impl Body<'_, '_> {
                     let (cc, n, _) = condition::direct(self.functions, check, Some(id), item)?;
                     (Needle::Scalar(n), cc)
                 };
-                reduction = accumulator(id, accepted, step);
+                reduction = accumulator(id, accepted, step).or_else(|| extremum(accepted, step));
                 let total = reduction.map(|(_, total)| total).or_else(|| increment(step))?;
                 (data, Some(predicate), total)
             }
@@ -495,6 +500,7 @@ impl Body<'_, '_> {
             return Ok(false);
         };
         let cost = match (c.reduction.is_some(), c.test.is_some()) {
+            (true, true) if matches!(c.reduction, Some(Kind::Min | Kind::Max | Kind::And)) => 128,
             (true, true) => 96,
             (true, false) if c.interval.is_some() => 128,
             (true, false) if matches!(c.reduction, Some(Kind::Min | Kind::Max)) => 112,
@@ -643,9 +649,6 @@ impl Body<'_, '_> {
             subtract = Some(origin);
             Some((IntCC::UnsignedLessThanOrEqual, width))
         } else if let Some((needle, cc)) = c.test {
-            if let Some(kind) = c.reduction {
-                safe = kind.masked_guard(self, seed, safe);
-            }
             let target = match needle {
                 Needle::Scalar(n) => {
                     let v = self.one(n)?;
@@ -669,6 +672,7 @@ impl Body<'_, '_> {
             recipe.prepare(self, keys)
         });
         let prepared = c.transform.map(|m| m.prepare(self)).transpose()?;
+        let seen = c.reduction.and_then(|kind| kind.track_selection(self, mask.is_some()));
         let initial = c.reduction.map_or(seed, |kind| kind.initial(self));
         let ty = self.fb.func.dfg.value_type(initial);
         let at = self.fb.append_block_param(head, I64);
@@ -685,7 +689,7 @@ impl Body<'_, '_> {
         let acc = if let Some(kind) = c.reduction {
             let bytes = subtract.map_or(bytes, |origin| self.fb.ins().isub(bytes, origin));
             let values = prepared.map_or(bytes, |m| m.transform(self, bytes, None));
-            let lanes = kind.filtered(self, values, bytes, mask);
+            let lanes = kind.filtered(self, values, bytes, mask, seen);
             let part = kind.chunk(self, lanes);
             kind.merge(self, count, part)
         } else {
@@ -700,7 +704,7 @@ impl Body<'_, '_> {
             .brif(more, head, &[next.into(), acc.into()], finish, &[]);
         self.switch_to(finish);
         self.write_location(output, &[next])?;
-        let result = c.reduction.map_or(acc, |kind| kind.finish(self, seed, acc));
+        let result = c.reduction.map_or(acc, |kind| kind.finish(self, seed, acc, seen));
         self.fb.def_var(total, result);
         self.fb.ins().jump(tail, &[]);
         self.switch_to(tail);

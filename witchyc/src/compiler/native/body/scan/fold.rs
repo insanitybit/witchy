@@ -6,6 +6,7 @@ use super::{
     Scalar, Stmt, Ty, ascending, body, root, unit_step,
 };
 use crate::compiler::{instances::Plan, logical_body::Bits, logical_place::Projection};
+use cranelift_frontend::Variable;
 use cranelift_codegen::ir::{
     Endianness, Value,
     types::{I8, I64X2},
@@ -313,9 +314,16 @@ impl Kind {
         }
     }
 
-    pub(super) fn finish(self, b: &mut Body<'_, '_>, seed: Value, lanes: Value) -> Value {
+    pub(super) fn finish(self, b: &mut Body<'_, '_>, seed: Value, lanes: Value, seen: Option<Variable>) -> Value {
         let reduced = self.horizontal(b, lanes);
-        self.merge(b, seed, reduced)
+        let result = self.merge(b, seed, reduced);
+        if let Some(var) = seen {
+            let active = b.fb.use_var(var);
+            let any = b.fb.ins().vany_true(active);
+            b.fb.ins().select(any, result, seed)
+        } else {
+            result
+        }
     }
 
     pub(super) fn merge(self, b: &mut Body<'_, '_>, x: Value, y: Value) -> Value {
@@ -329,12 +337,16 @@ impl Kind {
         }
     }
 
-    // Masked AND uses 255 for rejected lanes. With no accepted
-    // bytes this must preserve even the upper bits of the seed.
-    pub(super) fn masked_guard(self, b: &mut Body<'_, '_>, seed: Value, safe: Value) -> Value {
-        if self != Kind::And { return safe; }
-        let narrow = b.fb.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual, seed, 255);
-        b.fb.ins().band(safe, narrow)
+    // The byte identity for min and AND is 255. It cannot represent
+    // a wide seed on an empty selection. Carry the union of predicate
+    // masks and test it once at vector exit, before the scalar tail.
+    pub(super) fn track_selection(self, b: &mut Body<'_, '_>, masked: bool) -> Option<Variable> {
+        if !masked || !matches!(self, Kind::Min | Kind::And) { return None; }
+        let var = b.fb.declare_var(I8X16);
+        let zero = b.fb.ins().iconst(I8, 0);
+        let empty = b.fb.ins().splat(I8X16, zero);
+        b.fb.def_var(var, empty);
+        Some(var)
     }
 
     pub(super) fn filtered(
@@ -343,10 +355,16 @@ impl Kind {
         lanes: Value,
         tested: Value,
         mask: Option<(IntCC, Value)>,
+        seen: Option<Variable>,
     ) -> Value {
         let Some((cc, target)) = mask else { return lanes };
         let active = b.fb.ins().icmp(cc, tested, target);
-        if self == Kind::And {
+        if let Some(var) = seen {
+            let previous = b.fb.use_var(var);
+            let union = b.fb.ins().bor(previous, active);
+            b.fb.def_var(var, union);
+        }
+        if matches!(self, Kind::And | Kind::Min) {
             b.fb.ins().bor_not(lanes, active)
         } else {
             b.fb.ins().band(lanes, active)
@@ -453,7 +471,7 @@ impl Body<'_, '_> {
         if self.loops.conditions
             && let Stmt::If(check, yes, no) = operation
             && body(no).is_empty()
-            && let [step @ Stmt::StorePlace(..)] = body(yes)
+            && let [step] = body(yes)
             && let Some((cc, needle, Some(source))) =
                 super::condition::direct(self.functions, guards.residual(check, visible, n), None, visible)
         {
@@ -557,6 +575,8 @@ impl Body<'_, '_> {
         };
         let cost = if interval.is_some() {
             98
+        } else if filter.is_some() && matches!(kind, Kind::Min | Kind::Max | Kind::And) {
+            88
         } else if filter.is_some() || matches!(kind, Kind::Min | Kind::Max) {
             72
         } else {
@@ -620,7 +640,6 @@ impl Body<'_, '_> {
             subtract = Some(origin);
             Some((IntCC::UnsignedLessThanOrEqual, width))
         } else if let Some((cc, needle, _)) = filter {
-            safe = kind.masked_guard(self, seed, safe);
             let value = self.one(needle)?;
             let byte = self.fb.ins().ireduce(I8, value);
             Some((cc, self.fb.ins().splat(I8X16, byte)))
@@ -630,6 +649,7 @@ impl Body<'_, '_> {
         let prepared = map.map(|m| m.prepare(self)).transpose()?;
         let head = self.fb.create_block();
         let finish = self.fb.create_block();
+        let seen = kind.track_selection(self, mask.is_some());
         let initial = kind.initial(self);
         let ty = self.fb.func.dfg.value_type(initial);
         let state = self.fb.append_block_param(head, ty);
@@ -646,7 +666,7 @@ impl Body<'_, '_> {
         // Compare the original input, then mask the transformed contribution.
         let tested = if test_second { other.expect("second filter source") } else { lanes };
         let values = prepared.map_or(lanes, |m| m.transform(self, lanes, other));
-        let lanes = kind.filtered(self, values, tested, mask);
+        let lanes = kind.filtered(self, values, tested, mask, seen);
         let part = kind.chunk(self, lanes);
         let combined = kind.merge(self, state, part);
         let next = self.fb.ins().iadd_imm_s(at, 16);
@@ -663,7 +683,7 @@ impl Body<'_, '_> {
             let last = self.fb.ins().iadd_imm_s(next, -1);
             self.fb.def_var(copy, last);
         }
-        let value = kind.finish(self, seed, combined);
+        let value = kind.finish(self, seed, combined, seen);
         self.fb.def_var(acc, value);
         self.fb.ins().jump(tail, &[]);
         self.switch_to(tail);
