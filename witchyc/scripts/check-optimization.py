@@ -2790,7 +2790,17 @@ fn main(console: Console<Write>):
     console.print_int(channels(19, 7))
 """)
     loops.with_suffix(".expected").write_bytes(b"0\n0\n")
-    merged = body(loops, "channels", **isolated)
+    report = Path(tmp) / "late-columns.tsv"
+    merged = body(loops, "channels", WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
+    with report.open() as stream:
+        rows = [r for r in csv.DictReader(stream, delimiter="\t")
+                if r["pass"] == "columns" and r["instance_key"].startswith("channels@")]
+    assert [(r["stage"], r["status"]) for r in rows] == [
+        ("post-inline", "no-match"), ("post-scalar", "applied")], rows
+    assert "bxor" not in merged, merged
+    for disabled in ("columns", "revisit"):
+        prior = body(loops, "channels", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert "bxor" in prior, prior
     separate = body(loops, "channels", WITCHY_NATIVE_OPT_DISABLE="carried", **isolated)
     assert merged.count("uadd_overflow") < separate.count("uadd_overflow"), (merged, separate)
     loops.write_text(loops.read_text().replace("right += 3", "right += 2"))

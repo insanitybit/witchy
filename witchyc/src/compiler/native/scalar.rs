@@ -756,6 +756,11 @@ pub(super) fn run(
             }
             let Some(mut k) = key(f, i, checked) else { continue };
             if let Some(n) = fold(f, k, &known).or_else(|| {
+                // Identical SSA operands cancel at any integer width.
+                // Keep checked subtraction and its flag as two results.
+                if counts.columns && let Key::Binary(Op::Bxor | Op::Isub, a, b) = k && a == b {
+                    return Some(0);
+                }
                 // Two names for the same integer have a known ordering,
                 // even when the value itself varies on every incoming edge.
                 if counts.columns && let Key::Compare(cc, a, b) = k && a == b {

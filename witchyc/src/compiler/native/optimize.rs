@@ -448,6 +448,17 @@ impl Pipeline {
         }
         // Induction changes arguments only. This query needs the unchanged
         // CFG and dominance order and reads all arguments from the live DFG.
+        let removed = self.merge_columns(f, flow, index, "post-inline")?;
+        Ok((stats.merged + removed != 0, stats.oriented))
+    }
+
+    fn merge_columns(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        flow: Option<&super::alias::Flow>,
+        index: usize,
+        stage: &str,
+    ) -> super::Result<usize> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut trace = self.report.as_ref().map(|_| String::new());
         let (visits, removed) = match flow {
@@ -461,11 +472,11 @@ impl Pipeline {
                 else if !(3..=2048).contains(&f.dfg.num_insts()) { "size" }
                 else if visits == 0 { "budget" }
                 else { "no-match" };
-            report.row(index, "post-inline", trace.as_deref().unwrap_or_default(),
+            report.row(index, stage, trace.as_deref().unwrap_or_default(),
                 format_args!("columns\t{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{removed}\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
-        Ok((stats.merged + removed != 0, stats.oriented))
+        Ok(removed)
     }
 
     pub(super) fn place(
@@ -746,14 +757,8 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) fn simplify(
-        &mut self,
-        f: &mut cranelift_codegen::ir::Function,
-        flow: Option<&super::alias::Flow>,
-        index: usize,
-    ) -> Result<(), Diagnostic> {
-        let start = self.report.as_ref().map(|_| Instant::now());
-        let settings = || super::scalar::Counts {
+    fn scalar_settings(&self) -> super::scalar::Counts {
+        super::scalar::Counts {
             sparse: self.sparse,
             joined: self.joined,
             columns: self.columns,
@@ -761,8 +766,17 @@ impl Pipeline {
             intervals: self.intervals,
             unrestricted: self.unrestricted,
             ..Default::default()
-        };
-        let mut values = settings();
+        }
+    }
+
+    pub(super) fn simplify(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        flow: Option<&super::alias::Flow>,
+        index: usize,
+    ) -> Result<(), Diagnostic> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut values = self.scalar_settings();
         let checked_values = self.checked_values && self.reuse_candidate(f);
         let status = match flow {
             _ if !self.scalar => "disabled",
@@ -794,9 +808,17 @@ impl Pipeline {
             ))
             .map_err(error)?;
         }
-        let start = self.report.as_ref().map(|_| Instant::now());
         let rebuilt = (values.branches != 0).then(|| super::alias::Flow::new(f));
         let flow = rebuilt.as_ref().or(flow);
+        // Checked CSE can make previously distinct edge operands aliases.
+        // Recheck joins once, then discard the old incoming-value facts
+        // before any consumer observes the compacted block parameters.
+        let merged = self.revisit && self.columns
+            && (values.repeated_checks != 0 || values.branches != 0)
+            && self.merge_columns(f, flow, index, "post-scalar")? != 0;
+        let compacted = merged.then(|| super::alias::Flow::reachable(f));
+        let flow = compacted.as_ref().or(flow);
+        let start = self.report.as_ref().map(|_| Instant::now());
         let mut counts = super::guards::Counts::default();
         let status = match flow {
             _ if !self.guards => "disabled",
@@ -813,11 +835,11 @@ impl Pipeline {
             ))
             .map_err(error)?;
         }
-        // Only a changed edge schedules another scalar wave. Rebuild
+        // A changed edge or join schedules another scalar wave. Rebuild
         // incoming-value equivalences together with the CFG after each
         // edit. The module budget and per-function limit bound cascades.
         if let Some(flow) = flow
-            && self.revisit && values.branches + counts.removed > 0
+            && self.revisit && (merged || values.branches + counts.removed > 0)
         {
             const MAX_WAVES: usize = 3;
             let mut guards_changed = counts.removed != 0;
@@ -834,7 +856,7 @@ impl Pipeline {
                 let start = self.report.as_ref().map(|_| Instant::now());
                 let refreshed = (wave > 1 || guards_changed).then(|| super::alias::Flow::reachable(f));
                 let current = refreshed.as_ref().unwrap_or(flow);
-                let mut next = settings();
+                let mut next = self.scalar_settings();
                 let status = super::scalar::run(
                     f, current, &mut next, &mut self.revisit_budget, true, checked_values,
                 );
