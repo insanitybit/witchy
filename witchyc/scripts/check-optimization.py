@@ -2588,6 +2588,34 @@ type Pair:
 fn first(p: &Pair) -> U64:
     return p.left
 
+fn paths(p: &Pair, flag: Bool) -> U64:
+    if flag:
+        return first(p)
+    return p.left
+
+fn after_paths(p: &Pair, flag: Bool) -> U64:
+    let a = paths(p, flag)
+    return a + p.left
+
+fn merged(p: &Pair, flag: Bool) -> U64:
+    let mut value = p.left
+    if flag:
+        value = first(p)
+    return value
+
+fn after_merged(p: &Pair, flag: Bool) -> U64:
+    let a = merged(p, flag)
+    return a + p.left
+
+fn choice(p: &Pair, flag: Bool) -> U64:
+    if flag:
+        return first(p)
+    return p.right
+
+fn after_choice(p: &Pair, flag: Bool) -> U64:
+    let a = choice(p, flag)
+    return a + p.left
+
 fn both(p: &Pair) -> U64:
     return p.left + p.right
 
@@ -2658,8 +2686,14 @@ fn main(console: Console<Write>):
     console.print_int(reuse_field(&mut w))
     console.print_int(changed_field(&mut w))
     console.print_int(transformed(&w.pair))
+    console.print_int(after_paths(&w.pair, true))
+    console.print_int(after_paths(&w.pair, false))
+    console.print_int(after_merged(&w.pair, true))
+    console.print_int(after_merged(&w.pair, false))
+    console.print_int(after_choice(&w.pair, true))
+    console.print_int(after_choice(&w.pair, false))
 """)
-    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n28\n12\n16\n25\n17\n")
+    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n28\n12\n16\n25\n17\n16\n16\n16\n16\n16\n21\n")
     for name, calls in (("across", 2), ("direct", 1), ("nested", 2)):
         assert body(source, name, **isolated).count("call ") == calls
         assert body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="fields").count("call ") == calls + 1
@@ -2667,7 +2701,11 @@ fn main(console: Console<Write>):
     reused = body(source, "reuse_field", **isolated)
     assert "load.i64" not in reused and "call " in reused, reused
     assert "load.i64" in body(source, "reuse_field", **isolated, WITCHY_NATIVE_OPT_DISABLE="fields")
-    for name in ("changed_field", "transformed"):
+    for name in ("after_paths", "after_merged"):
+        ir = body(source, name, **isolated)
+        assert "load.i64" not in ir and "call " in ir, ir
+        assert "load.i64" in body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="fields")
+    for name in ("changed_field", "transformed", "after_choice"):
         assert "load.i64" in body(source, name, **isolated)
 
 

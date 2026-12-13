@@ -519,6 +519,82 @@ impl Regions {
             .then_some(Cell { field, value, pending: None })
     }
 
+    // Only query read-only bodies. Trace every normal result back to
+    // the same physical loan interval. Revisiting a cycle spends fuel
+    // instead of treating the cycle as evidence for its own result.
+    fn common_result(
+        &self, f: &Function, flow: &Flow, roots: &[(Value, Root)], fuel: &mut usize,
+    ) -> Option<Field> {
+        let d = &f.dfg;
+        let mut result = None;
+        for block in f.layout.blocks() {
+            *fuel = fuel.checked_sub(1)?;
+            let ret = f.layout.last_inst(block)?;
+            if d.insts[ret].opcode() != Op::Return {
+                continue;
+            }
+            let [value] = d.inst_args(ret) else { return None };
+            let mut work = [*value; 16];
+            let mut count = 1usize;
+            while count != 0 {
+                *fuel = fuel.checked_sub(1)?;
+                count -= 1;
+                let v = d.resolve_aliases(work[count]);
+                let mut push = |arg| {
+                    *work.get_mut(count)? = arg;
+                    count += 1;
+                    Some(())
+                };
+                let field = match d.value_def(v) {
+                    ValueDef::Param(owner, index) => {
+                        if index >= 12 || Some(owner) == f.layout.entry_block() {
+                            return None;
+                        }
+                        let mut found = false;
+                        for edge in flow.cfg.pred_iter(owner) {
+                            *fuel = fuel.checked_sub(1)?;
+                            let data = &d.insts[edge.inst];
+                            if !matches!(data.opcode(), Op::Jump | Op::Brif) {
+                                return None;
+                            }
+                            for call in data.branch_destination(&d.jump_tables, &d.exception_tables) {
+                                if call.block(&d.value_lists) == owner {
+                                    push(call.args(&d.value_lists).nth(index as usize)?.as_value()?)?;
+                                    found = true;
+                                }
+                            }
+                        }
+                        if !found { return None; }
+                        continue;
+                    }
+                    ValueDef::Result(inst, 0) => match d.insts[inst] {
+                        Data::Load { opcode: Op::Load, arg, offset, flags } => {
+                            let at = place(f, flow, roots, arg, false)?;
+                            Field::new(at, offset.into(), d.value_type(v), flags)?
+                        }
+                        Data::Call { .. } => self.returned_field(f, roots, inst)?.field,
+                        Data::Ternary { opcode: Op::Select, args: [_, a, b] } => {
+                            push(a)?;
+                            push(b)?;
+                            continue;
+                        }
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                if !field.within_loan(f, roots) {
+                    return None;
+                }
+                let field = Field { flags: None, ..field };
+                if result.is_some_and(|old| old != field) {
+                    return None;
+                }
+                result = Some(field);
+            }
+        }
+        result
+    }
+
     // Compose only completed summaries. A missing callee, unresolved
     // projection or excessive union discards the entire caller summary.
     fn include_reads(
@@ -959,17 +1035,14 @@ impl Regions {
             }
         }
         if let Some(reads) = reads.filter(|list| !list.is_empty()) {
-            // The fact must hold at the sole normal exit. Never infer
-            // result identity from a read set alone or a transformed value.
-            if writes.as_ref().is_some_and(|w| w.whole == 0 && w.spans.is_empty())
-                && f.layout.blocks().nth(1).is_none()
-                && let Some(ret) = f.layout.entry_block().and_then(|b| f.layout.last_inst(b))
-                && f.dfg.insts[ret].opcode() == Op::Return
-                && let [value] = f.dfg.inst_args(ret)
-                && let Some(cell) = memory.cells.iter().find(|cell|
-                    cell.value == f.dfg.resolve_aliases(*value) && cell.field.within_loan(f, roots))
-            {
-                self.returned.insert(id, Field { flags: None, ..cell.field });
+            if writes.as_ref().is_some_and(|w| w.whole == 0 && w.spans.is_empty()) {
+                let limit = self.transfers.min(64);
+                let mut fuel = limit;
+                if let Some(field) = self.common_result(f, flow, roots, &mut fuel) {
+                    self.returned.insert(id, field);
+                }
+                self.transfers -= limit - fuel;
+                stats.visits += limit - fuel;
             }
             self.reads.insert(id, reads);
         }
