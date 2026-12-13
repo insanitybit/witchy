@@ -1060,10 +1060,11 @@ impl Pipeline {
         self.special_budget -= work.visits;
         self.special_clones -= work.clones;
         if let Some(report) = &mut self.report {
-            let status = if work.clones > 0 { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 { "budget" }
+            let status = if work.clones > 0 { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 || work.exhausted > 0 { "budget" }
+                else if work.oversized_arguments > 0 { "argument-limit" }
                 else if work.attempts > 0 { "unknown-or-large" } else { "no-large-call" };
             report.row(index, "inline", &work.decisions, format_args!("specialize\t{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
-                work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts-work.clones)).map_err(error)?;
+                work.visits, work.attempts, work.clones, work.growth, work.elapsed, work.attempts - work.clones + work.exhausted + work.oversized_arguments)).map_err(error)?;
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let f = &mut context.func;

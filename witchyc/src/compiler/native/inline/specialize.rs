@@ -14,6 +14,8 @@ pub(in crate::compiler::native) struct Work {
     pub clones: usize,
     pub growth: usize,
     pub attempts: usize,
+    pub exhausted: usize,
+    pub oversized_arguments: usize,
     pub elapsed: u128,
     pub measure: bool,
     pub decisions: String,
@@ -135,6 +137,13 @@ impl Work {
     ) -> Option<ir::Function> {
         let cost = body.dfg.num_insts();
         if self.clones >= self.limit || self.visits + cost > self.budget || args.len() > 16 {
+            if self.measure {
+                if self.clones >= self.limit || self.visits + cost > self.budget {
+                    self.exhausted += 1;
+                } else {
+                    self.oversized_arguments += 1;
+                }
+            }
             self.record(site, if self.clones >= self.limit { "clone-limit" }
                 else if self.visits + cost > self.budget { "work-limit" }
                 else { "argument-limit" });

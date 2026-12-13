@@ -6624,6 +6624,17 @@ fn main(console: Console<Write>):
     body(choice, "sum")
     assert exe.read_bytes() == observations[0][1]
 
+    # A positive ceiling can still be smaller than the first callee.
+    trace = Path(tmp) / "choice-limited.tsv"
+    body(choice, "sum", WITCHY_NATIVE_OPT_REPORT=str(trace), WITCHY_NATIVE_OPT_BUDGET="32")
+    with trace.open() as stream:
+        limited = [row for row in csv.DictReader(stream, delimiter="\t")
+                   if row["pass"] == "specialize" and "=work-limit" in row["decisions"]]
+    assert limited
+    for row in limited:
+        assert row["status"] == "budget", row
+        assert int(row["declined"]) == len(row["decisions"].split(",")), row
+
 
 def check_repeated_guards():
     repeated = Path(tmp) / "repeated.wy"
