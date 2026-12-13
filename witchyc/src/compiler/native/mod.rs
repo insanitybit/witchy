@@ -1,6 +1,7 @@
 //! Native lowering starts from selected logical instances after source admission.
 mod alias;
 mod regions;
+mod effects;
 mod demand;
 mod ranges;
 mod optimize;
@@ -538,6 +539,7 @@ fn object(
         requires_aws_lc |= lowered.requires_aws_lc;
         foreign |= lowered.foreign;
         let frame = lowered.frame_bytes;
+        optimizer.repeated(&plan, &functions, &mut context.func, i)?;
         let calls = optimizer.prepare_calls(&candidates, &mut context.func);
         if i != plan.main as usize {
             candidates.consider(function.id, &context.func, frame, function.indirect_result());

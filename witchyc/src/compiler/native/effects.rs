@@ -1,0 +1,450 @@
+//! Demand-driven queries on the immutable, verified specialization graph.
+//! A completed scalar call can supply a later identical call in the same
+//! block. Its first execution remains observable, including any trap.
+//! No summary here authorizes speculation, motion or arbitrary deletion.
+use super::Function;
+use crate::compiler::{
+    call_graph,
+    instances::Plan,
+    logical_body::{Binary, Bits, Expr, Pointee, Stmt, Ty, Value},
+};
+use cranelift_codegen::ir::{self, ExternalName, InstructionData as Data};
+use std::collections::BTreeMap;
+
+const READ: u32 = 1;
+const WRITE: u32 = 1 << 1;
+const RETAIN: u32 = 1 << 2;
+const ESCAPE: u32 = 1 << 3;
+const TRANSFER: u32 = 1 << 4;
+const ALLOCATE: u32 = 1 << 5;
+const RELEASE: u32 = 1 << 6;
+const HOST: u32 = 1 << 7;
+const TRAP: u32 = 1 << 8;
+const FAILURE: u32 = 1 << 9;
+const SUSPEND: u32 = 1 << 10;
+const BLOCK: u32 = 1 << 11;
+const CALLBACK: u32 = 1 << 12;
+const REENTRY: u32 = 1 << 13;
+const CANCEL: u32 = 1 << 14;
+const CLEANUP: u32 = 1 << 15;
+const DIVERGE: u32 = 1 << 16;
+const UNKNOWN: u32 = READ
+    | WRITE
+    | RETAIN
+    | ESCAPE
+    | TRANSFER
+    | ALLOCATE
+    | RELEASE
+    | HOST
+    | TRAP
+    | FAILURE
+    | SUSPEND
+    | BLOCK
+    | CALLBACK
+    | REENTRY
+    | CANCEL
+    | CLEANUP
+    | DIVERGE;
+
+#[derive(Default, Copy, Clone)]
+struct Summary {
+    may: u32,
+    held: bool,
+    delegated: bool,
+    exercised: bool,
+}
+
+impl Summary {
+    const TOP: Self = Self {
+        may: UNKNOWN,
+        held: true,
+        delegated: true,
+        exercised: true,
+    };
+
+    fn include(&mut self, other: Self) {
+        self.may |= other.may;
+        self.held |= other.held;
+        self.delegated |= other.delegated;
+        self.exercised |= other.exercised;
+    }
+
+    fn repeatable(self) -> bool {
+        !self.exercised && self.may & !(TRAP | READ) == 0
+    }
+}
+
+fn scalar(ty: Ty) -> bool {
+    matches!(ty, Ty::Unsigned(_) | Ty::I64 | Ty::Bool | Ty::Unit)
+}
+
+// Shared authority may be carried through a private signature. Only
+// scalar expressions and forwarding are transparent. Captured state,
+// ambient grants and operations on a handle are barriers.
+fn grant(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Borrow {
+            mutable: false,
+            pointee: Pointee::Console | Pointee::Input | Pointee::Allocator | Pointee::Host(_)
+        }
+    )
+}
+
+fn shared(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Borrow {
+            mutable: false,
+            pointee: Pointee::Aggregate(_)
+        }
+    )
+}
+
+struct Local<'a> {
+    shared_roots: u64,
+    facts: Summary,
+    calls: Vec<usize>,
+    fuel: &'a mut usize,
+}
+
+impl Local<'_> {
+    fn charge(&mut self, depth: usize) -> Option<()> {
+        *self.fuel = self.fuel.checked_sub(1)?;
+        (depth <= 48).then_some(())
+    }
+
+    fn block(&mut self, body: &[Stmt], depth: usize) -> Option<()> {
+        for statement in body {
+            self.charge(depth)?;
+            match statement {
+                Stmt::Set(_, e) | Stmt::Eval(e) => self.expr(e, depth + 1)?,
+                Stmt::Return(e, drops, _) if drops.is_empty() => self.expr(e, depth + 1)?,
+                Stmt::Expire(_) | Stmt::Break | Stmt::Continue => {}
+                Stmt::StorePlace(_, p, op, e)
+                    if !p.pointer && p.projections.is_empty() && scalar(p.ty) =>
+                {
+                    if op.is_some() {
+                        self.facts.may |= TRAP;
+                    }
+                    self.expr(e, depth + 1)?;
+                }
+                Stmt::If(e, yes, no) => {
+                    self.expr(e, depth + 1)?;
+                    self.block(yes, depth + 1)?;
+                    self.block(no, depth + 1)?;
+                }
+                Stmt::While(e, loop_body, _) => {
+                    self.facts.may |= DIVERGE;
+                    self.expr(e, depth + 1)?;
+                    self.block(loop_body, depth + 1)?;
+                }
+                Stmt::Trap(_) => self.facts.may |= TRAP,
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn expr(&mut self, e: &Expr, depth: usize) -> Option<()> {
+        self.charge(depth)?;
+        if !scalar(e.ty) && !grant(e.ty) && !shared(e.ty) {
+            return None;
+        }
+        match &e.kind {
+            Value::Address(p) if p.projections.is_empty() && grant(e.ty) => {}
+            Value::Unit | Value::U64(_) | Value::Bool(_) => {}
+            Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {}
+            Value::ReadPlace(p)
+                if p.pointer
+                    && !p.mutable
+                    && scalar(p.ty)
+                    && p.root < 64
+                    && self.shared_roots & (1u64 << p.root) != 0
+                    && matches!(
+                        p.projections.as_slice(),
+                        [crate::compiler::logical_place::Projection::Field { .. }]
+                    ) =>
+            {
+                self.facts.may |= READ;
+            }
+            Value::Print(_, number, _) => {
+                self.facts.exercised = true;
+                self.facts.may |= HOST | WRITE | BLOCK | TRAP | FAILURE;
+                self.expr(number, depth + 1)?;
+            }
+            Value::Not(x) | Value::Widen(x) | Value::Discard(x) => self.expr(x, depth + 1)?,
+            Value::Binary(_, op, a, b) => {
+                if matches!(
+                    op,
+                    Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem
+                ) {
+                    self.facts.may |= TRAP;
+                }
+                self.expr(a, depth + 1)?;
+                self.expr(b, depth + 1)?;
+            }
+            Value::Bits(Bits::Packed(_), _) => return None,
+            Value::Bits(_, args) | Value::Signed(_, args) => {
+                self.facts.may |= TRAP;
+                for arg in args {
+                    self.expr(arg, depth + 1)?;
+                }
+            }
+            Value::Call(c) => {
+                self.calls.push(c.instance? as usize);
+                for arg in &c.args {
+                    self.facts.delegated |= grant(arg.ty);
+                    self.expr(arg, depth + 1)?;
+                }
+            }
+            // Unknown operands may also exercise arbitrary authority.
+            // Do not conclude transparency from an empty parameter list.
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Queries {
+    cache: BTreeMap<usize, Summary>,
+    remaining: usize,
+}
+
+impl Queries {
+    pub(super) fn new() -> Self {
+        Self {
+            remaining: 65536,
+            ..Self::default()
+        }
+    }
+
+    fn query(&mut self, plan: &Plan, root: usize) -> Summary {
+        if let Some(&known) = self.cache.get(&root) {
+            return known;
+        }
+        let limit = self.remaining.min(2048);
+        let mut fuel = limit;
+        let result = self.discover(plan, root, &mut fuel).unwrap_or(Summary::TOP);
+        self.remaining -= limit - fuel;
+        self.cache.insert(root, result);
+        result
+    }
+
+    fn discover(&mut self, plan: &Plan, root: usize, fuel: &mut usize) -> Option<Summary> {
+        let mut ids = vec![root];
+        let mut edges = Vec::new();
+        let mut summaries = Vec::new();
+        while summaries.len() < ids.len() {
+            let i = ids[summaries.len()];
+            let f = &plan.instances.get(i)?.function;
+            let mut local = Local {
+                shared_roots: 0,
+                facts: Summary::default(),
+                calls: Vec::new(),
+                fuel,
+            };
+            local.charge(0)?;
+            if f.suspends
+                || f.required
+                || !scalar(f.result)
+                || f.locals.len() > 64
+                || !f.addressed.is_empty()
+                || !f.overwrites.is_empty()
+                || f.params.len() > 8
+            {
+                return None;
+            }
+            for (index, l) in f.locals.iter().enumerate() {
+                if shared(l.ty) && !l.mutable && f.params.get(index) == Some(&l.ty) {
+                    let Ty::Borrow { pointee, .. } = l.ty else {
+                        return None;
+                    };
+                    let record = plan.types.get(pointee.ty())?;
+                    if !matches!(
+                        record.kind,
+                        crate::compiler::semantic_types::Kind::Record(_)
+                    ) || record.fields.len() > 16
+                        || !record.fields.iter().all(|field| scalar(field.ty))
+                    {
+                        return None;
+                    }
+                    local.shared_roots |= 1u64 << index;
+                } else if !scalar(l.ty) && !grant(l.ty) {
+                    return None;
+                }
+            }
+            local.facts.held = f.params.iter().copied().any(grant);
+            local.block(&f.body, 0)?;
+            let mut targets = Vec::new();
+            for child in local.calls {
+                if let Some(&cached) = self.cache.get(&child) {
+                    local.facts.include(cached);
+                } else if let Some(index) = ids.iter().position(|&v| v == child) {
+                    targets.push(index);
+                } else {
+                    if ids.len() >= 32 {
+                        return None;
+                    }
+                    targets.push(ids.len());
+                    ids.push(child);
+                }
+            }
+            edges.push(targets);
+            summaries.push(local.facts);
+        }
+        // Tarjan numbers callees first. Reject recursion as a whole and
+        // propagate its unknown effects to every dependent caller.
+        let components = call_graph::components(&edges);
+        let mut ordered = (0..ids.len()).collect::<Vec<_>>();
+        ordered.sort_unstable_by_key(|&i| components[i]);
+        for i in ordered {
+            let mut facts = summaries[i];
+            for &target in &edges[i] {
+                if components[target] >= components[i] {
+                    facts = Summary::TOP;
+                    break;
+                }
+                facts.include(summaries[target]);
+            }
+            summaries[i] = facts;
+            self.cache.insert(ids[i], facts);
+        }
+        Some(summaries[0])
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Counts {
+    pub visits: usize,
+    pub considered: usize,
+    pub reused: usize,
+    pub details: String,
+}
+
+impl Queries {
+    pub(super) fn run(
+        &mut self,
+        plan: &Plan,
+        functions: &[Function],
+        f: &mut ir::Function,
+        stats: &mut Counts,
+        report: bool,
+    ) -> &'static str {
+        let n = f.dfg.num_insts();
+        if f.dfg.ext_funcs.len() < 2 {
+            return "few-calls";
+        }
+        if n > 2048 || n > self.remaining || f.dfg.ext_funcs.len() > 64 {
+            return "budget";
+        }
+        // A collision in this inexpensive filter only causes a real scan.
+        let mut seen = 0u64;
+        let mut repeat = false;
+        for ext in f.dfg.ext_funcs.values() {
+            if let ExternalName::User(name) = ext.name {
+                let name = &f.params.user_named_funcs()[name];
+                if name.namespace != 0 {
+                    continue;
+                }
+                let bit = 1u64 << (name.index % 64);
+                if seen & bit != 0 {
+                    repeat = true;
+                    break;
+                }
+                seen |= bit;
+            }
+        }
+        if !repeat {
+            return "distinct";
+        }
+        self.remaining -= n;
+        let mut changes = Vec::new();
+        for block in f.layout.blocks() {
+            let mut previous = None;
+            for inst in f.layout.block_insts(block) {
+                stats.visits += 1;
+                let d = &f.dfg;
+                let op = d.insts[inst].opcode();
+                let Data::Call { func_ref, args, .. } = d.insts[inst] else {
+                    // No intervening store is allowed, even via a different
+                    // address. Every call replaces or clears the candidate.
+                    if op.is_call()
+                        || op.can_store()
+                        || matches!(
+                            op,
+                            ir::Opcode::Fence | ir::Opcode::AtomicLoad | ir::Opcode::StackSwitch
+                        )
+                    {
+                        previous = None;
+                    }
+                    continue;
+                };
+                let old = previous.take();
+                let ExternalName::User(name) = d.ext_funcs[func_ref].name else {
+                    continue;
+                };
+                let name = &f.params.user_named_funcs()[name];
+                if name.namespace != 0 {
+                    continue;
+                }
+                let Ok(i) = functions.binary_search_by_key(&name.index, |v| v.id.as_u32()) else {
+                    continue;
+                };
+                let callee = &functions[i];
+                if i == plan.main as usize
+                    || callee.indirect_result()
+                    || callee.result_fields.is_some()
+                    || !scalar(callee.result)
+                    || d.inst_results(inst).len() != 1
+                {
+                    continue;
+                }
+                let args = args.as_slice(&d.value_lists);
+                if args.len() > 8 {
+                    continue;
+                }
+                previous = Some((i, inst));
+                let Some((target, first)) = old else { continue };
+                if target != i
+                    || !d
+                        .inst_args(first)
+                        .iter()
+                        .map(|&v| d.resolve_aliases(v))
+                        .eq(args.iter().map(|&v| d.resolve_aliases(v)))
+                {
+                    continue;
+                }
+                let summary = self.query(plan, i);
+                stats.considered += 1;
+                if report {
+                    use std::fmt::Write;
+                    let _ = write!(
+                        stats.details,
+                        "{inst}->{i}:may={:x},held={},delegated={},exercised={}|",
+                        summary.may, summary.held, summary.delegated, summary.exercised
+                    );
+                }
+                if summary.repeatable() {
+                    changes.push((inst, first));
+                    previous = Some((i, first));
+                }
+            }
+        }
+        stats.reused = changes.len();
+        for (inst, first) in changes {
+            f.dfg.replace_with_aliases(inst, first);
+            f.layout.remove_inst(inst);
+        }
+        if stats.reused > 0 {
+            "applied"
+        } else if self.remaining == 0 {
+            "budget"
+        } else if stats.considered > 0 {
+            "effects"
+        } else {
+            "different-operands"
+        }
+    }
+}

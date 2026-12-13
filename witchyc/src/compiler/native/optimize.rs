@@ -34,6 +34,7 @@ impl Report {
 }
 
 pub(super) struct Pipeline {
+    effects: Option<super::effects::Queries>,
     regions: super::regions::Regions,
     regions_enabled: bool,
     unroll: Option<usize>,
@@ -102,6 +103,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut effects = literals;
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
         let mut divisors = literals;
@@ -127,7 +129,9 @@ impl Pipeline {
                 "pairs" => pairs = false,
                 "scan" => scan = false,
                 "divisors" => divisors = false,
+                "effects" => effects = false,
                 "compositional" => {
+                    effects = false;
                     divisors = false;
                     predicates = false;
                     relations = false;
@@ -159,6 +163,7 @@ impl Pipeline {
         }
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
+            effects: effects.then(super::effects::Queries::new),
             regions: super::regions::Regions::new(regions),
             regions_enabled: regions,
             unroll,
@@ -403,6 +408,23 @@ impl Pipeline {
                     next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded))
                     .map_err(error)?;
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn repeated(&mut self, plan: &crate::compiler::instances::Plan,
+        functions: &[super::Function], f: &mut cranelift_codegen::ir::Function, index: usize,
+    ) -> Result<(), Diagnostic> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut counts = super::effects::Counts::default();
+        let status = match &mut self.effects {
+            Some(q) => q.run(plan, functions, f, &mut counts, start.is_some()),
+            None => "disabled",
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            report.row(index, "pre-inline", &counts.details, format_args!("effects\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+                counts.visits, counts.considered, start.elapsed().as_nanos(), counts.reused,
+                counts.considered - counts.reused)).map_err(error)?;
         }
         Ok(())
     }

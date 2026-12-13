@@ -34,6 +34,59 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    repeated = Path(tmp) / "repeated.wy"
+    repeated.write_text("""import console
+
+type Sample:
+    value: U64
+
+fn read(sample: &Sample) -> U64:
+    return sample.value
+
+fn stable(sample: &Sample) -> U64:
+    return read(sample) + read(sample)
+
+fn change(sample: &mut Sample) -> U64:
+    let a = read(sample)
+    sample.value += 1
+    return a + read(sample)
+
+fn classify(out: &Console<Write>, x: U64) -> U64:
+    if x < 9:
+        return x
+    return x / 2
+
+fn delegate(out: &Console<Write>, x: U64) -> U64:
+    return classify(out, x)
+
+fn repeat(out: &Console<Write>, x: U64) -> U64:
+    let a = delegate(out, x)
+    return a + delegate(out, x)
+
+fn emit(out: &Console<Write>, x: U64) -> U64:
+    out.print_int(x)
+    return x
+
+fn main(console: Console<Write>):
+    let mut s = Sample(6)
+    console.print_int(stable(&s))
+    console.print_int(change(&mut s))
+    console.print_int(repeat(&console, 5))
+    console.print_int(repeat(&console, 20))
+    let a = emit(&console, 4)
+    console.print_int(a + emit(&console, 4))
+""")
+    repeated.with_suffix(".expected").write_bytes(b"12\n13\n10\n20\n4\n4\n8\n")
+    enabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off")
+    disabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
+                    WITCHY_NATIVE_OPT_DISABLE="effects")
+    assert enabled.count("call ") == 1 and disabled.count("call ") == 2
+
+    assert body(repeated, "stable", WITCHY_NATIVE_INLINING="off").count("call ") == 1
+    assert body(repeated, "change", WITCHY_NATIVE_INLINING="off").count("call ") == 2
+    refusal = run(exe, reject=b"Console<Write> requires --output")
+    assert refusal.returncode == 2 and not refusal.stdout
+
     divisor = Path(tmp) / "divisor.wy"
     divisor.write_text("""import console
 
@@ -968,7 +1021,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
