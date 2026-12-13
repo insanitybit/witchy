@@ -2427,6 +2427,36 @@ def check_promises_and_arguments():
         run(exe, "--output", reject=b"Allocator requires --allocator")
     ir = body(args, "inner", "--allocator", WITCHY_NATIVE_ARGUMENTS="off", **isolated)
     assert "(i64, i64, i64, i64)" in ir.splitlines()[0], ir
+    chosen = Path(tmp) / "target.wy"
+    chosen.write_text("""import console
+
+fn chosen(out: &Console<Write>):
+    static if target.backend == .Native:
+        out.print_int(1)
+    else:
+        return
+
+fn main(out: Console<Write>):
+    chosen(&out)
+""")
+    for native in (True, False):
+        chosen.write_text(chosen.read_text().replace(".Native", ".Native" if native else ".Wasm"))
+        for target in ("native-effects", "wasm-effects"):
+            blocks = native == (target == "native-effects")
+            result = run(compiler, target, "--check", "chosen", "noblock", chosen,
+                         reject=b"console write" if blocks else None)
+            if not blocks:
+                assert b"no modeled effects" in result.stdout
+    for target in ("native-effects", "wasm-effects"):
+        run(compiler, target, "--check", "inner", "noalloc", args)
+        run(compiler, target, invalid, reject=b"eight bytes read")
+    for promise in ("noalloc", "noblock", "noreentry", "nosuspend"):
+        run(compiler, "wasm-effects", "--check", "inner", promise, args)
+    run(compiler, "wasm-effects", "--check", "forward", "noblock", args,
+        reject=b"forward -> emit")
+
+
+def check_argument_modes():
     consensus = fixtures / "functions/consensus.wy"
     roots = fixtures / "fs/forward-roots.wy"
     # The largest accepted scalar record exercises the highest field bit.
@@ -2508,33 +2538,6 @@ fn main(console: Console<Write>):
             failures.append(stopped.returncode)
         assert failures[0] == failures[1], failures
     assert traps[0] == traps[1], traps
-    chosen = Path(tmp) / "target.wy"
-    chosen.write_text("""import console
-
-fn chosen(out: &Console<Write>):
-    static if target.backend == .Native:
-        out.print_int(1)
-    else:
-        return
-
-fn main(out: Console<Write>):
-    chosen(&out)
-""")
-    for native in (True, False):
-        chosen.write_text(chosen.read_text().replace(".Native", ".Native" if native else ".Wasm"))
-        for target in ("native-effects", "wasm-effects"):
-            blocks = native == (target == "native-effects")
-            result = run(compiler, target, "--check", "chosen", "noblock", chosen,
-                         reject=b"console write" if blocks else None)
-            if not blocks:
-                assert b"no modeled effects" in result.stdout
-    for target in ("native-effects", "wasm-effects"):
-        run(compiler, target, "--check", "inner", "noalloc", args)
-        run(compiler, target, invalid, reject=b"eight bytes read")
-    for promise in ("noalloc", "noblock", "noreentry", "nosuspend"):
-        run(compiler, "wasm-effects", "--check", "inner", promise, args)
-    run(compiler, "wasm-effects", "--check", "forward", "noblock", args,
-        reject=b"forward -> emit")
 
 
 def check_effect_reports():
@@ -3682,7 +3685,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
