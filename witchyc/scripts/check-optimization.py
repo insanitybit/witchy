@@ -627,7 +627,7 @@ fn main(console: Console<Write>):
     for disabled in ("", "diamonds"):
         ir = body(assigned, "route", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert "call fn" in ir and ir.count("load.i64") == int(bool(disabled)), ir
-    if arm_counts:
+    if arm_counts or platform.machine() in ("x86_64", "AMD64"):
         # Nine checked products survive the call. Keeping the field in
         # another register competes with them for callee-saved registers.
         products = "\n".join(f"    let p{i} = n * {i}" for i in range(5, 14))

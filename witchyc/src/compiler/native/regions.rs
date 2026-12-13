@@ -292,6 +292,9 @@ fn clobber(op: Op) -> bool {
 fn crowded_call(f: &Function, call: Inst, fuel: &mut usize) -> bool {
     let Some(block) = f.layout.inst_block(call) else { return true };
     let d = &f.dfg;
+    // Baseline x86-64 has five preserved integer registers besides
+    // the frame pointer. Leave room for a field and the loan address.
+    let limit = if cfg!(target_arch = "x86_64") { 4 } else { 8 };
     let mut live = [None; 8];
     let mut count = 0;
     let mut cursor = call;
@@ -317,7 +320,7 @@ fn crowded_call(f: &Function, call: Inst, fuel: &mut usize) -> bool {
             }
             live[count] = Some(value);
             count += 1;
-            if count == live.len() {
+            if count == limit {
                 return true;
             }
         }
@@ -1130,7 +1133,7 @@ impl Regions {
             } else if words + field.ty.bytes().div_ceil(8) <= 4
                 && f.dfg.block_params(header).len() < 12
             {
-                if cfg!(target_arch = "aarch64")
+                if cfg!(any(target_arch = "aarch64", target_arch = "x86_64"))
                     && call.is_some_and(|i| crowded_call(f, i, &mut self.transfers))
                 {
                     stats.pressure += 1;
