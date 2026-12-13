@@ -122,13 +122,8 @@ fn key(f: &Function, i: Inst, checked: bool, conversions: bool) -> Option<Key> {
     }
 }
 
-// Before inlining, compare the already evaluated arguments of two
-// calls. Reuse only the scalar key whitelist. This never moves or
-// removes the argument instructions, including their checked traps.
-pub(super) fn same_argument(f: &Function, a: Value, b: Value, fuel: &mut usize) -> bool {
-    same_value(f, a, b, fuel, &|v| v)
-}
-
+// Compare evaluated scalar expressions without moving or removing
+// their instructions, including checked traps.
 // A client can supply proven replacements queued for later SSA repair.
 // Apply them at each operand, without recursively chasing replacement chains.
 pub(super) fn same_value(
@@ -1304,6 +1299,8 @@ mod tests {
         let (swapped, other_flag) = pos.ins().uadd_overflow(b, x);
         let left = pos.ins().isub(x, a);
         let right = pos.ins().isub(b, x);
+        let same_argument = |f: &Function, a, b, fuel: &mut usize|
+            same_value(f, a, b, fuel, &|v| v);
         assert!(same_argument(&f, sum, swapped, &mut 8));
         assert!(!same_argument(&f, sum, swapped, &mut 1));
         assert!(!same_argument(&f, flag, other_flag, &mut 8));

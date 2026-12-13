@@ -692,7 +692,7 @@ impl Queries {
                         };
                         let earlier = d.inst_args(first);
                         (earlier.len() == args.len() && earlier.iter().zip(args).all(|(&x, &y)| {
-                            super::scalar::same_argument(f, resolve(x), resolve(y), &mut argument_fuel)
+                            super::scalar::same_value(f, x, y, &mut argument_fuel, &resolve)
                         })).then_some((pos, first))
                     });
                 let work = available - argument_fuel;
