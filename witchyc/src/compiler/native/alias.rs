@@ -87,11 +87,18 @@ pub(super) struct Flow {
     pub(super) cfg: ControlFlowGraph,
     pub(super) domtree: DominatorTree,
     same: BTreeMap<Value, Join>,
+    canonical: bool,
 }
 
 impl Flow {
+    #[cfg(test)]
     pub(super) fn new(function: &ir::Function) -> Self {
+        Self::with_joins(function, true)
+    }
+
+    pub(super) fn with_joins(function: &ir::Function, canonical: bool) -> Self {
         let mut flow = Self::control_only(function);
+        flow.canonical = canonical;
         flow.refresh_arguments(function);
         flow
     }
@@ -99,27 +106,28 @@ impl Flow {
     // Argument edits retain the same terminators and destinations.
     // Heap annotation still needs all predecessors and tagged lanes.
     pub(super) fn refresh_arguments(&mut self, function: &ir::Function) {
-        self.same = same(function, &self.cfg, None);
+        self.same = same(function, &self.cfg, None, self.canonical);
     }
 
     // Scalar and guard consumers only query reachable equivalences.
     // Rebuild control facts first if any successor changed.
     pub(super) fn refresh_scalar(&mut self, function: &ir::Function, edges_changed: bool) {
         if edges_changed {
-            *self = Self::control_only(function);
+            self.cfg.compute(function);
+            self.domtree.compute(function, &self.cfg);
         }
-        self.same = same(function, &self.cfg, Some(&self.domtree));
+        self.same = same(function, &self.cfg, Some(&self.domtree), self.canonical);
     }
 
     // Control-only clients cannot query incoming-value equivalences.
     pub(super) fn control_only(function: &ir::Function) -> Self {
         let cfg = ControlFlowGraph::with_function(function);
         let domtree = DominatorTree::with_function(function, &cfg);
-        Self { cfg, domtree, same: BTreeMap::new() }
+        Self { cfg, domtree, same: BTreeMap::new(), canonical: false }
     }
 
     pub(super) fn invariant(&self, mut value: Value) -> Value {
-        for _ in 0..16 {
+        for _ in 0..if self.canonical { 1 } else { 16 } {
             let Some(Join::One(next)) = self.same.get(&value) else { break };
             value = *next;
         }
@@ -133,7 +141,7 @@ pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> 
 }
 
 pub(super) fn annotate_with(function: &mut ir::Function, roots: &[(Value, Root)], flow: &Flow) -> Outcome {
-    let Flow { cfg, domtree, same } = flow;
+    let Flow { cfg, domtree, same, .. } = flow;
     let roots: BTreeMap<Value, (u32, &Root)> = roots.iter().enumerate().map(|(i, (value, root))| (*value, (i as u32, root))).collect();
     let group = |index: u32, root: &Root| if root.mutable { Group::Unique(index) } else { Group::Shared };
     let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg, domtree, same, roots: &roots, tested: Default::default() };
@@ -444,7 +452,7 @@ enum Join {
 /// classified only after the single-value parameters, so no lane is classified through another.
 /// A parameter may still stand for a lane (it receives the lane on every edge); `resolve` follows
 /// it to the lane and takes the lane's step only where its test covers the use (see `resolve`).
-fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&DominatorTree>) -> BTreeMap<Value, Join> {
+fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&DominatorTree>, canonical: bool) -> BTreeMap<Value, Join> {
     let dfg = &function.dfg;
     // For each block: each incoming edge's arguments (`None` where the pass cannot see one).
     let mut edges: BTreeMap<ir::Block, Vec<Vec<Option<Value>>>> = BTreeMap::new();
@@ -489,6 +497,7 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
     // non-self inputs disprove equivalence until one of their roots changes.
     // Subscribe only to those witnesses. A missing argument never changes.
     let mut same: BTreeMap<Value, Join> = BTreeMap::new();
+    let mut links = Vec::new();
     let mut readers = BTreeMap::<Value, BTreeSet<(ir::Block, usize)>>::new();
     let mut pending = BTreeSet::new();
     let mut first = edges.keys().flat_map(|&block| {
@@ -520,6 +529,11 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
             candidate = Some(value);
         }
         let Some(value) = candidate.filter(|&v| constant(v).is_none()) else { continue };
+        if canonical && let ir::ValueDef::Param(owner, _) = dfg.value_def(value)
+            && edges.contains_key(&owner)
+        {
+            links.push((param, value));
+        }
         same.insert(param, Join::One(value));
         if let Some(waiting) = readers.remove(&param) {
             for (owner, slot) in waiting {
@@ -528,6 +542,15 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
                 let later = (owner, slot) > (block, index);
                 pending.insert((round + usize::from(!later), owner, slot));
             }
+        }
+    }
+    // Each link pointed to an unresolved root at insertion. Any
+    // further link from that root was published later, so a single
+    // reverse walk resolves the entire forest without a depth search.
+    // Tagged lanes are classified separately and never bypassed.
+    for (param, target) in links.into_iter().rev() {
+        if let Some(&Join::One(root)) = same.get(&target) {
+            same.insert(param, Join::One(root));
         }
     }
     // Only heap annotation consumes tagged lanes. They never feed

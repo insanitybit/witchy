@@ -578,7 +578,7 @@ fn object(
         let early = candidates.enabled() && i != plan.main as usize
             && optimizer.early_fields(&context.func, &lowered.roots);
         if early {
-            let flow = alias::Flow::new(&context.func);
+            let flow = optimizer.flow(&context.func);
             optimizer.regions(function.id, &mut context.func, Some(&flow), &lowered.roots, i, "pre-inline")?;
         }
         let calls = optimizer.prepare_calls(&candidates, &mut context.func);
@@ -590,7 +590,7 @@ fn object(
         let phase = Instant::now();
         optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
         let alias_enabled = alias::enabled();
-        let mut flow = (alias_enabled || infer_ranges).then(|| alias::Flow::new(&context.func));
+        let mut flow = (alias_enabled || infer_ranges).then(|| optimizer.flow(&context.func));
         let (merged, placement) = optimizer.induction(&mut context.func, flow.as_ref(), i)?;
         if merged {
             // Edges remain, but the header argument equivalences changed.

@@ -422,6 +422,10 @@ impl Pipeline {
         self.broad_reuse || f.dfg.ext_funcs.is_empty() || f.layout.blocks().nth(16).is_none()
     }
 
+    pub(super) fn flow(&self, f: &cranelift_codegen::ir::Function) -> super::alias::Flow {
+        super::alias::Flow::with_joins(f, self.joined)
+    }
+
     pub(super) fn induction(
         &mut self,
         f: &mut cranelift_codegen::ir::Function,
@@ -817,7 +821,7 @@ impl Pipeline {
             .map_err(error)?;
         }
         if values.branches != 0 {
-            flow = Some(super::alias::Flow::new(f));
+            flow = Some(self.flow(f));
         } else if values.pruned != 0 && let Some(current) = &mut flow {
             current.refresh_arguments(f);
         }

@@ -301,6 +301,55 @@ mod tests {
     }
 
     #[test]
+    fn repeated_test_through_reverse_numbered_forwarders() {
+        for (canonical, changed) in [(true, false), (false, false), (true, true)] {
+            let mut f = Function::new();
+            let entry = f.dfg.make_block();
+            f.layout.append_block(entry);
+            let root = f.dfg.append_block_param(entry, I64);
+            let other = f.dfg.append_block_param(entry, I64);
+            let limit = f.dfg.append_block_param(entry, I64);
+            let chain: Vec<_> = (0..64).map(|_| f.dfg.make_block()).collect();
+            let mut from = entry;
+            let mut input = root;
+            for &block in chain.iter().rev() {
+                f.layout.append_block(block);
+                let param = f.dfg.append_block_param(block, I64);
+                let mut pos = FuncCursor::new(&mut f).at_bottom(from);
+                if changed && from == entry {
+                    pos.ins().brif(limit, block, &[root.into()], block, &[other.into()]);
+                } else {
+                    pos.ins().jump(block, &[input.into()]);
+                }
+                from = block;
+                input = param;
+            }
+            let [next, hit, miss] = [(); 3].map(|_| f.dfg.make_block());
+            for block in [next, hit, miss] {
+                f.layout.append_block(block);
+            }
+            let mut pos = FuncCursor::new(&mut f).at_bottom(from);
+            let first = pos.ins().icmp(UnsignedLessThan, root, limit);
+            pos.ins().brif(first, next, &[], miss, &[]);
+            pos.goto_bottom(next);
+            let second = pos.ins().icmp(UnsignedLessThan, input, limit);
+            let branch = pos.ins().brif(second, hit, &[], miss, &[]);
+            for block in [hit, miss] {
+                pos.goto_bottom(block);
+                pos.ins().return_(&[]);
+            }
+            let mut flow = Flow::with_joins(&f, canonical);
+            for refresh in [false, true] {
+                flow.refresh_scalar(&f, refresh);
+                assert_eq!(flow.invariant(input) == root, canonical && !changed);
+            }
+            simplify(&mut f, &flow, &mut Counts::default(), &mut 4096, true);
+            let expected = if canonical && !changed { Op::Jump } else { Op::Brif };
+            assert_eq!(f.dfg.insts[branch].opcode(), expected);
+        }
+    }
+
+    #[test]
     fn repeat_requires_the_same_edge_and_stable_operands() {
         for truth in [false, true] {
             for case in [
