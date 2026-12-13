@@ -475,8 +475,30 @@ impl Body<'_, '_> {
         } else {
             operations
         };
+        let mut local = None;
         let (operation, range) = match operations {
             [op] => (op, None),
+            [Stmt::Set(value, source), op] if self.loops.widen
+                && let Some(bytes) = read(source, visible, self.functions) =>
+            {
+                // Only consume the binding if it supplies the entire term.
+                // The comparison and assignment must use the same value.
+                let bound = |e: &Expr| root(e) == Some(*value);
+                let pair = match accumulator(op) {
+                    Some((kind, total, input)) if bound(input) => Some((kind, total)),
+                    _ => extremum(op).and_then(|(kind, total, compared, stored)| {
+                        (bound(compared) && bound(stored)).then_some((kind, total))
+                    }),
+                };
+                let Some((kind, total)) = pair else { return Ok("bound-term") };
+                if [id, visible, total].contains(value) || root(n) == Some(*value)
+                    || !matches!(self.locals[*value as usize], Local::Scalar(_, I64))
+                {
+                    return Ok("binding");
+                }
+                local = Some((*value, kind, total, bytes));
+                (op, None)
+            }
             [binding, op] if self.loops.conditions && self.loops.widen => {
                 let Some(plan) = window(binding, op, visible, self.functions) else {
                     return Ok("window");
@@ -502,7 +524,7 @@ impl Body<'_, '_> {
         // only, so inactive lanes can contribute the reduction identity.
         let mut filter = None;
         let mut update = operation;
-        if self.loops.conditions
+        if local.is_none() && self.loops.conditions
             && let Stmt::If(check, yes, no) = operation
             && body(no).is_empty()
             && let [step] = body(yes)
@@ -517,10 +539,12 @@ impl Body<'_, '_> {
             filter = Some((cc, needle, source));
             update = step;
         }
-        let binding = range.as_ref().map_or(id, |r| r.1);
+        let binding = local.map_or_else(|| range.as_ref().map_or(id, |r| r.1), |r| r.0);
         let mut map = None;
         let mut interval = None;
-        let (kind, total, bytes) = if let Some((bounds, value, total, bytes)) = range {
+        let (kind, total, bytes) = if let Some((_, kind, total, bytes)) = local {
+            (kind, total, bytes)
+        } else if let Some((bounds, value, total, bytes)) = range {
             if [id, visible].contains(&value)
                 || !matches!(self.locals[value as usize], Local::Scalar(_, I64))
                 || root(n) == Some(value)

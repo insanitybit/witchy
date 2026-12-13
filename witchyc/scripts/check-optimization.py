@@ -3079,6 +3079,19 @@ fn main(console: Console<Write>):
     assert "tail-widen=" in decisions and "call " not in tail, (decisions, tail)
     assert "load.i8x16" in tail and "load.i8 " in tail, tail
     assert "load.i8x16" not in body(bound, "measure", WITCHY_NATIVE_OPT_DISABLE="widen")
+    direct = bound.read_text()
+    for update, expected, packed in (
+        ("total += word", b"99\n", True),
+        ("if word > total:\n            total = word", b"3\n", True),
+        ("if word > total:\n            total = 1", b"1\n", False),
+        ("total += U8.to_u64(data[i])", b"99\n", False),
+    ):
+        bound.write_text(direct.replace("total += via(data[i])", "let word = via(data[i])\n        " + update))
+        bound.with_suffix(".expected").write_bytes(expected)
+        code = body(bound, "measure", WITCHY_NATIVE_INLINING="off")
+        assert ("load.i8x16" in code) == packed, code
+    bound.write_text(direct)
+    bound.with_suffix(".expected").write_bytes(b"99\n")
     # A skipped binding can fail even if its value never reaches the sum.
     bound.write_text(bound.read_text().replace("let byte = x", "let unused = 1 / U8.to_u64(x)")
                      .replace("U8.to_u64(byte)", "U8.to_u64(x)"))
