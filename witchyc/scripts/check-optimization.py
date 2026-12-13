@@ -1230,6 +1230,7 @@ fn main(console: Console<Write>):
 
     masked = Path(tmp) / "masked.wy"
     masked.write_text("""import console
+import iter
 
 fn accept(x: U8, cutoff: U8) -> Bool:
     return cutoff < x
@@ -1239,6 +1240,13 @@ fn filtered(data: &[U8], stop: U64, cutoff: U8, seed: U64) -> U64:
     for i in 1..stop:
         if accept(data[i], cutoff):
             total += U8.to_u64(data[i])
+    return total
+
+fn mapped_sum(data: &[U8], stop: U64, cutoff: U8, seed: U64) -> U64:
+    let mut total = seed
+    for byte in map(1..stop, fn(i: U64) -> U8: data[i]):
+        if accept(byte, cutoff):
+            total += U8.to_u64(byte)
     return total
 
 fn bits(data: &[U8], cutoff: U8, seed: U64) -> U64:
@@ -1264,6 +1272,8 @@ fn main(console: Console<Write>):
     let same: [U8; 49] = [2; 49]
     for stop in 0..50:
         console.print_int(filtered(values.slice(), stop, 10, 17))
+        console.print_int(mapped_sum(values.slice(), stop, 10, 17))
+    console.print_int(mapped_sum(values.slice(), 49, 255, 18446744073709551615))
     console.print_int(filtered(values.slice(), 49, 255, 18446744073709551615))
     console.print_int(bits(same.slice(), 2, 65535))
     console.print_int(bits(values.slice(), 7, 255))
@@ -1272,10 +1282,11 @@ fn main(console: Console<Write>):
     values = [201] * 49
     values[9], values[33] = 7, 13
     expected = [17 + sum(x for x in values[1:stop] if x > 10) for stop in range(50)]
-    expected.extend([2**64 - 1, 65535, 201 & 13, 96])
+    expected = [value for value in expected for _ in range(2)]
+    expected.extend([2**64 - 1, 2**64 - 1, 65535, 201 & 13, 96])
     masked.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
     isolated = {"WITCHY_NATIVE_INLINING": "off"}
-    for name in ("filtered", "bits"):
+    for name in ("filtered", "bits", "mapped_sum"):
         assert "load.i8x16" in body(masked, name, **isolated)
         for switch in ("fold", "conditions"):
             assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)

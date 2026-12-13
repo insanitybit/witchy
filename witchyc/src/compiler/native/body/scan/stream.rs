@@ -147,11 +147,12 @@ enum Cursor<'a> {
     Locals(u32, u32),
 }
 
-struct Count<'a> {
+struct Stream<'a> {
     cursor: Cursor<'a>,
     environment: &'a Place,
     data: u32,
     test: Option<(Needle<'a>, IntCC)>,
+    sum: bool,
     total: u32,
 }
 
@@ -162,7 +163,7 @@ enum Needle<'a> {
 }
 
 impl Body<'_, '_> {
-    fn stream_count<'a>(&self, test: &Expr, stmts: &'a [Stmt]) -> Option<Count<'a>> {
+    fn stream_reduction<'a>(&self, test: &Expr, stmts: &'a [Stmt]) -> Option<Stream<'a>> {
         let (cursor, item, operations) =
             if let Logical::Binary(_, Binary::Lt, start, end) = &test.kind {
                 let (at, limit) = (root(start)?, root(end)?);
@@ -218,20 +219,24 @@ impl Body<'_, '_> {
                     body(&some.body),
                 )
             };
-        // A direct accumulation of the mapped byte has no predicate.
-        let mut sum = None;
-        let (operation, action) = match operations {
-            [
-                Stmt::Set(id, e),
-                Stmt::StorePlace(_, p, Some(Binary::Add), value),
-            ] if self.loops.widen
+        // A predicate may guard either a unit count or an exact sum.
+        // Require the widened value to be the mapped byte itself.
+        let accumulator = |id: u32, step: &Stmt| -> Option<u32> {
+            let Stmt::StorePlace(_, p, Some(Binary::Add), value) = step else {
+                return None;
+            };
+            (self.loops.widen
                 && !p.pointer
                 && p.projections.is_empty()
                 && p.ty == Ty::U64
-                && p.root != *id
-                && root(super::fold::widened(value, self.functions)?)? == *id =>
-            {
-                sum = Some(p.root);
+                && p.root != id
+                && root(super::fold::widened(value, self.functions)?)? == id)
+                .then_some(p.root)
+        };
+        let mut sum = None;
+        let (operation, action) = match operations {
+            [Stmt::Set(id, e), step @ Stmt::StorePlace(..)] => {
+                sum = Some(accumulator(*id, step)?);
                 (e, None)
             }
             [Stmt::Set(id, e), Stmt::If(check, yes, no)] if no.is_empty() => {
@@ -258,7 +263,9 @@ impl Body<'_, '_> {
             (Summary::Map(data), Some((id, check, yes))) => {
                 let [step] = body(yes) else { return None };
                 let (cc, n, _) = condition::direct(self.functions, check, Some(id), item)?;
-                (data, Some((Needle::Scalar(n), cc)), increment(step)?)
+                sum = accumulator(id, step);
+                let total = sum.or_else(|| increment(step))?;
+                (data, Some((Needle::Scalar(n), cc)), total)
             }
             (Summary::Map(data), None) => (data, None, sum?),
             (Summary::Filter(data, n, cc), None) if sum.is_none() => {
@@ -281,9 +288,9 @@ impl Body<'_, '_> {
         if total == item || matches!(cursor,Cursor::Locals(a,b) if a==total || b==total) {
             return None;
         }
-        Some(Count {
+        Some(Stream {
             cursor,
-
+            sum: sum.is_some(),
             environment,
             data,
             test,
@@ -297,10 +304,14 @@ impl Body<'_, '_> {
         if self.loops.growth + 64 > self.loops.available {
             return Ok(false);
         }
-        let Some(c) = self.stream_count(test, stmts) else {
+        let Some(c) = self.stream_reduction(test, stmts) else {
             return Ok(false);
         };
-        let cost = if c.test.is_some() { 64 } else { 88 };
+        let cost = match (c.sum, c.test.is_some()) {
+            (true, true) => 96,
+            (true, false) => 88,
+            (false, _) => 64,
+        };
         if self.loops.growth + cost > self.loops.available {
             return Ok(false);
         }
@@ -399,7 +410,7 @@ impl Body<'_, '_> {
         // A byte contributes at most 255 to a sum or one to a count. If the remaining
         // range might overflow, let the scalar loop find the first trap.
         let room = self.fb.ins().bnot(seed);
-        let room = if c.test.is_none() {
+        let room = if c.sum {
             self.unsigned_constant_division(Binary::Div, room, 255)
         } else {
             room
@@ -432,12 +443,14 @@ impl Body<'_, '_> {
         self.switch_to(head);
         let ptr = self.fb.ins().iadd(base, at);
         let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), ptr, 0);
-        let delta = if let Some((cc, splat)) = mask {
-            self.count_matches(bytes, cc, splat)
-        } else {
+        let delta = if c.sum {
             let kind = super::fold::Kind::Sum;
-            let part = kind.chunk(self, bytes);
+            let lanes = kind.filtered(self, bytes, mask);
+            let part = kind.chunk(self, lanes);
             kind.horizontal(self, part)
+        } else {
+            let (cc, splat) = mask.expect("a count requires a predicate");
+            self.count_matches(bytes, cc, splat)
         };
         let acc = self.fb.ins().iadd(count, delta);
         let next = self.fb.ins().iadd_imm_s(at, 16);

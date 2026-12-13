@@ -210,6 +210,21 @@ impl Kind {
         }
     }
 
+    pub(super) fn filtered(
+        self,
+        b: &mut Body<'_, '_>,
+        lanes: Value,
+        mask: Option<(IntCC, Value)>,
+    ) -> Value {
+        let Some((cc, target)) = mask else { return lanes };
+        let active = b.fb.ins().icmp(cc, lanes, target);
+        if self == Kind::And {
+            b.fb.ins().bor_not(lanes, active)
+        } else {
+            b.fb.ins().band(lanes, active)
+        }
+    }
+
     pub(super) fn chunk(self, b: &mut Body<'_, '_>, bytes: Value) -> Value {
         if !matches!(self, Self::Sum | Self::Wrap) {
             return bytes;
@@ -423,16 +438,7 @@ impl Body<'_, '_> {
         let at = self.fb.use_var(index);
         let addr = self.fb.ins().iadd(base, at);
         let lanes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
-        let lanes = if let Some((cc, target)) = mask {
-            let active = self.fb.ins().icmp(cc, lanes, target);
-            if kind == Kind::And {
-                self.fb.ins().bor_not(lanes, active)
-            } else {
-                self.fb.ins().band(lanes, active)
-            }
-        } else {
-            lanes
-        };
+        let lanes = kind.filtered(self, lanes, mask);
         let part = kind.chunk(self, lanes);
         let combined = kind.merge(self, state, part);
         let next = self.fb.ins().iadd_imm_s(at, 16);
