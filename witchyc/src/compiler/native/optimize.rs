@@ -81,6 +81,14 @@ impl Report {
         Self { file, names }
     }
 
+    fn region_refresh(&mut self, index: usize, wave: usize, kind: &str, outcome: &str,
+                      cost: usize, start: Instant) -> std::io::Result<()> {
+        let details = format!("wave={wave},{kind}={outcome}");
+        self.row(contracts::REGIONS, index, "revisit", &details, format_args!(
+            "{index}\t{outcome}\t{cost}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+            start.elapsed().as_nanos()))
+    }
+
     fn row(&mut self, pass: contracts::Contract, index: usize, stage: &str, decisions: &str, row: std::fmt::Arguments<'_>) -> std::io::Result<()> {
         let (key, symbol) = &self.names[index];
         let contracts::Contract { name, requires, reads, writes, invalidates, charges, consumers } = pass;
@@ -1453,7 +1461,8 @@ impl Pipeline {
         // refreshed equivalences even if no guard or column changed. Rebuild
         // incoming-value equivalences together with the CFG after each
         // edit. The module budget and per-function limit bound cascades.
-        if let Some(mut current) = flow
+        let mut result_wave = (values.reused != 0 || merged).then_some(0);
+        if let Some(current) = &mut flow
             && self.revisit && (values.converged || merged || values.branches + counts.removed > 0)
         {
             const MAX_WAVES: usize = 3;
@@ -1473,58 +1482,55 @@ impl Pipeline {
                     }
                     break;
                 }
-                pending.before_values(f, &mut current, true);
+                pending.before_values(f, current, true);
                 // Initial scalar edge changes already ran the full column
                 // check. A guard edit or a later wave invalidates it again.
                 if live_columns && changed_edges && (wave > 1 || guards_changed) {
-                    let removed = self.merge_columns(f, Some(&current), index, "live-edges", None, true)?;
+                    let removed = self.merge_columns(f, Some(current), index, "live-edges", None, true)?;
                     pending.equivalences(removed != 0);
-                    pending.before_values(f, &mut current, true);
+                    pending.before_values(f, current, true);
                 }
                 if changed_edges && self.regions_enabled && !roots.is_empty() {
+                    result_wave = Some(wave);
                     // A removed store can turn a writer into a getter in
                     // this same wave. Publish only complete facts, in order.
-                    enum Refresh { Writes, Reads, Result }
+                    enum Refresh { Writes, Reads }
                     let mut write_survey = false;
-                    for query in [Refresh::Writes, Refresh::Reads, Refresh::Result] {
+                    for query in [Refresh::Writes, Refresh::Reads] {
                         let start = self.report.as_ref().map(|_| Instant::now());
                         let (kind, refresh) = match query {
                             Refresh::Writes => {
-                                let result = self.regions.refresh_writes(id, f, &current, roots);
+                                let result = self.regions.refresh_writes(id, f, current, roots);
                                 write_survey = result.is_some();
                                 ("writes", result)
                             }
-                            Refresh::Reads => ("reads", self.regions.refresh_reads(id, f, &current, roots, write_survey)),
-                            Refresh::Result => ("returned-field", self.regions.refresh_result(id, f, &current, roots)),
+                            Refresh::Reads => ("reads", self.regions.refresh_reads(id, f, current, roots, write_survey)),
                         };
                         if let Some((cost, outcome)) = refresh
                             && let (Some(report), Some(start)) = (&mut self.report, start)
                         {
-                            let details = format!("wave={wave},{kind}={outcome}");
-                            report.row(contracts::REGIONS, index, "revisit", &details, format_args!(
-                                "{index}\t{outcome}\t{cost}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
-                                start.elapsed().as_nanos())).map_err(error)?;
+                            report.region_refresh(index, wave, kind, outcome, cost, start).map_err(error)?;
                         }
                     }
                 }
                 // Removed arms can turn a carried update into a copy.
                 // Reuse the refreshed CFG and charge the induction budget.
                 if changed_edges && self.carried && self.induction.is_some() {
-                    let (edited, proposals) = self.induction(f, Some(&current), index, true)?;
+                    let (edited, proposals) = self.induction(f, Some(current), index, true)?;
                     for inst in proposals {
                         if !placement.contains(&inst) {
                             placement.push(inst);
                         }
                     }
                     pending.equivalences(edited);
-                    pending.before_values(f, &mut current, true);
+                    pending.before_values(f, current, true);
                 }
                 let start = self.report.as_ref().map(|_| Instant::now());
                 let mut next = self.scalar_settings();
                 next.projected_result = projected_result;
                 next.prune = self.columns;
                 let status = super::scalar::run(
-                    f, &current, &mut next, &mut self.revisit_budget, true, checked_values,
+                    f, current, &mut next, &mut self.revisit_budget, true, checked_values,
                 );
                 let scalar_ns = start.map(|t| t.elapsed().as_nanos());
                 // A removed edge can make another comparison dominate
@@ -1537,10 +1543,10 @@ impl Pipeline {
                     && pending.take_guards()
                 {
                     let guard_start = self.report.as_ref().map(|_| Instant::now());
-                    pending.before_values(f, &mut current, true);
+                    pending.before_values(f, current, true);
                     let mut budget = self.guard_budget.min(self.revisit_budget);
                     let outcome = super::guards::simplify(
-                        f, &current, &mut guards, &mut budget, true,
+                        f, current, &mut guards, &mut budget, true,
                     );
                     self.guard_budget -= guards.visits;
                     self.revisit_budget -= guards.visits;
@@ -1557,8 +1563,11 @@ impl Pipeline {
                 // An unchanged CFG is sufficient for another exact join
                 // check. After an edge edit defer to the next fresh flow.
                 let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
-                    && self.merge_columns(f, Some(&current), index, "revisit", Some(&next.joins), false)? != 0;
+                    && self.merge_columns(f, Some(current), index, "revisit", Some(&next.joins), false)? != 0;
                 pending.equivalences(joined);
+                if next.reused != 0 || joined || changed_edges {
+                    result_wave = Some(wave);
+                }
                 let stable = next.branches == 0 && !next.converged && !guards_changed && !joined;
                 if let (Some(report), Some(ns)) = (&mut self.report, scalar_ns) {
                     let outcome = if status == "budget" { "budget" }
@@ -1578,6 +1587,21 @@ impl Pipeline {
                 if stable {
                     break;
                 }
+            }
+        }
+        // A scalar identity can expose a getter without changing an edge.
+        // Only later callers consume this summary, so combine all edits
+        // into one query after the last wave and refresh stale inputs first.
+        if self.revisit && let Some(wave) = result_wave
+            && !roots.is_empty() && self.regions.needs_result(id)
+            && let Some(current) = &mut flow
+        {
+            pending.before_values(f, current, true);
+            let start = self.report.as_ref().map(|_| Instant::now());
+            if let Some((cost, outcome)) = self.regions.refresh_result(id, f, current, roots)
+                && let (Some(report), Some(start)) = (&mut self.report, start)
+            {
+                report.region_refresh(index, wave, "returned-field", outcome, cost, start).map_err(error)?;
             }
         }
         // Consume the simplified graph after all queries using the old flow.

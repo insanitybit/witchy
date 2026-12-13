@@ -5310,6 +5310,18 @@ fn main(console: Console<Write>):
     live.with_suffix(".expected").write_bytes(b"8\n24\n")
     assert "load.i64" in body(live, "audit", **isolated)
 
+    # Value simplification alone can reveal the returned field.
+    plain = getter.replace("    if (n & 15) > 15:\n        return account.reserve\n    return account.points",
+                           "    return account.points | (n & 0)")
+    live.write_text(plain)
+    live.with_suffix(".expected").write_bytes(b"8\n8\n")
+    audit = body(live, "audit", **isolated)
+    assert "call fn" in audit and "load.i64" not in audit, audit
+    assert "load.i64" in body(live, "audit", WITCHY_NATIVE_OPT_DISABLE="revisit", **isolated)
+    live.write_text(plain.replace("n & 0", "n & 8"))
+    live.with_suffix(".expected").write_bytes(b"8\n16\n")
+    assert "load.i64" in body(live, "audit", **isolated)
+
     # Removing the only store enables a complete read survey and
     # returned-field discovery before the caller is lowered.
     writer = getter.replace(": &Account", ": &mut Account").replace(

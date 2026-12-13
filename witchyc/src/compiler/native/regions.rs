@@ -756,17 +756,17 @@ impl Regions {
         Some((cost, "applied"))
     }
 
-    // A dead return or incoming arm can expose a common field. Only
-    // revisit previously surveyed readers with no possible writes.
-    // Caller-side reuse across stores separately requires the read set.
+    // Only previously surveyed readers with no possible writes can
+    // expose a new field. Avoid rebuilding flow for other functions.
+    pub(super) fn needs_result(&self, id: FuncId) -> bool {
+        self.fields && self.reads.contains_key(&id) && !self.returned.contains_key(&id)
+            && self.writes.get(&id).is_some_and(|w| w.whole == 0 && w.spans.is_empty())
+    }
+
     pub(super) fn refresh_result(
         &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
     ) -> Option<(usize, &'static str)> {
-        if !self.fields || !self.reads.contains_key(&id) || self.returned.contains_key(&id) {
-            return None;
-        }
-        let writes = self.writes.get(&id)?;
-        if writes.whole != 0 || !writes.spans.is_empty() {
+        if !self.needs_result(id) {
             return None;
         }
         let limit = self.transfers.min(64);
