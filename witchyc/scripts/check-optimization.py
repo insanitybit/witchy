@@ -4676,10 +4676,30 @@ fn first(""")
         unreachable = guarded.replace("    return true", """    if left != right:
         return left + 1 == right
     return true""")
-        for variant in (compound, wrapped, generic, method, guarded, nested, unreachable):
+        joined = helper.replace("return left == right", """let mut keep = false
+    if left <= right:
+        keep = right <= left
+    if keep:
+        if left != right:
+            return left + 1 == right
+    return keep""")
+        split = helper.replace("return left == right", """let mut reject = true
+    if left < right:
+        return false
+    else:
+        if left > right:
+            reject = true
+        else:
+            reject = false
+    return !reject""")
+        for variant in (compound, wrapped, generic, method, guarded, nested, unreachable, joined, split):
             scan.write_text(variant)
             assert_scan(body(scan, "count", **isolated), "count")
             assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+        # Reversing the guard makes the checked expression reachable.
+        scan.write_text(joined.replace("if left != right:", "if left == right:").replace(
+            "return left + 1 == right", "return left + 1 == right + 1"))
+        assert "load.i8x16" not in body(scan, "count", **isolated)
         # A reachable arm can fail even when these inputs never overflow.
         scan.write_text(guarded.replace("    return true", "    return left + 1 == right + 1"))
         assert "load.i8x16" not in body(scan, "count", **isolated)

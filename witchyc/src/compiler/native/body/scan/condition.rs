@@ -125,7 +125,7 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
     slots[1] = Some(Fact::Byte(1));
     let mut accepted = 0;
     let pending = paths(
-        &f.body, slots, ALL, &mut accepted,
+        &f.body, &mut slots, ALL, &mut accepted,
         &mut |id| summarize(plan, id, path, fuel), &mut 48, 8,
     );
     path.pop();
@@ -140,7 +140,7 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
 // reach the suffix. Branch-local definitions never escape their arm.
 fn paths(
     stmts: &[Stmt],
-    mut slots: [Option<Fact>; 12],
+    slots: &mut [Option<Fact>; 12],
     mut live: u8,
     accepted: &mut u8,
     target: &mut impl FnMut(usize) -> Option<IntCC>,
@@ -167,14 +167,32 @@ fn paths(
                     return None;
                 }
             }
+            Stmt::StorePlace(_, p, None, e)
+                if !p.pointer && p.projections.is_empty() && p.ty == Ty::Bool =>
+            {
+                let bits = test(e)?;
+                let slot = slots.get_mut(p.root as usize)?;
+                (*slot)?.test()?;
+                *slot = Some(Fact::Test(bits));
+            }
             Stmt::Return(e, drops, _) if drops.is_empty() => {
                 *accepted |= live & test(e)?;
                 return Some(0);
             }
             Stmt::If(e, yes, no) => {
                 let bits = test(e)?;
-                let taken = paths(yes, slots, live & bits, accepted, target, work, depth - 1)?;
-                let skipped = paths(no, slots, live & !bits, accepted, target, work, depth - 1)?;
+                let mut left = *slots;
+                let mut right = *slots;
+                let taken = paths(yes, &mut left, live & bits, accepted, target, work, depth - 1)?;
+                let skipped = paths(no, &mut right, live & !bits, accepted, target, work, depth - 1)?;
+                // A Boolean assigned on one arm keeps its incoming value
+                // on the other. Exclude returned and impossible orderings.
+                // Only bindings present before the split survive the join.
+                for (i, slot) in slots.iter_mut().enumerate() {
+                    if let Some(Fact::Test(value)) = slot {
+                        *value = (taken & left[i]?.test()?) | (skipped & right[i]?.test()?);
+                    }
+                }
                 live = taken | skipped;
             }
             _ => return None,
