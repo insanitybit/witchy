@@ -1880,6 +1880,54 @@ fn main(console: Console<Write>):
         assert compact.count("load.i64") < original.count("load.i64"), (name, compact, original)
 
 
+def check_slice_effects():
+    source = Path(tmp) / "slice_effects.wy"
+    source.write_text("""import console
+
+fn lookup(data: &[U64], at: U64) -> U64:
+    return data[at] + data.len()
+
+fn relay(data: &[U64], at: U64) -> U64:
+    return lookup(data, at)
+
+fn repeat(data: &[U64], at: U64) -> U64:
+    return relay(data, at) + relay(data, at)
+
+fn distinct(data: &[U64], a: U64, b: U64) -> U64:
+    return lookup(data, a) + lookup(data, b)
+
+fn emit(out: &Console<Write>, at: U64) -> U64:
+    out.print_int(at)
+    return at
+
+fn noisy(out: &Console<Write>, data: &[U64], at: U64) -> U64:
+    return data[emit(out, at)]
+
+fn observed(out: &Console<Write>, data: &[U64], at: U64) -> U64:
+    return noisy(out, data, at) + noisy(out, data, at)
+
+fn changed(data: &mut [U64], at: U64) -> U64:
+    let before = lookup(data, at)
+    data[at] = 17
+    return before + lookup(data, at)
+
+fn main(console: Console<Write>):
+    let mut data: [U64; 3] = [7; 3]
+    data[1] = 11
+    console.print_int(repeat(data.slice(), 0))
+    console.print_int(repeat(data.slice(), 1))
+    console.print_int(distinct(data.slice(), 0, 1))
+    console.print_int(observed(&console, data.slice(), 1))
+    console.print_int(changed(data.slice_mut(), 1))
+""")
+    source.with_suffix(".expected").write_bytes(b"20\n28\n24\n1\n1\n22\n34\n")
+    assert body(source, "repeat", **isolated).count("call ") == 1
+    for switch in ("effects", "projections", "compositional"):
+        assert body(source, "repeat", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch).count("call ") == 2
+    for name in ("distinct", "observed", "changed"):
+        assert body(source, name, **isolated).count("call ") == 2
+
+
 def check_repeated():
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
@@ -3526,7 +3574,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

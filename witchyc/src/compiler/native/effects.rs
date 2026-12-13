@@ -101,9 +101,14 @@ fn shared(ty: Ty) -> bool {
     )
 }
 
+fn shared_slice(ty: Ty) -> bool {
+    matches!(ty, Ty::Borrow { mutable: false, pointee: Pointee::Slice(_) })
+}
+
 struct Local<'a> {
     projected: bool,
     shared_roots: u64,
+    slice_roots: u64,
     facts: Summary,
     calls: Vec<usize>,
     fuel: &'a mut usize,
@@ -147,9 +152,17 @@ impl Local<'_> {
         Some(())
     }
 
+    // Both descriptor lanes are operands of the physical call when
+    // demanded. Limit reads to an immutable scalar slice parameter.
+    fn slice_parameter(&self, e: &Expr) -> bool {
+        shared_slice(e.ty) && matches!(&e.kind, Value::ReadPlace(p)
+            if !p.pointer && p.projections.is_empty() && p.root < 64
+                && self.slice_roots & (1u64 << p.root) != 0)
+    }
+
     fn expr(&mut self, e: &Expr, depth: usize) -> Option<()> {
         self.charge(depth)?;
-        if !scalar(e.ty) && !grant(e.ty) && !shared(e.ty) {
+        if !scalar(e.ty) && !grant(e.ty) && !shared(e.ty) && !self.slice_parameter(e) {
             return None;
         }
         match &e.kind {
@@ -180,6 +193,13 @@ impl Local<'_> {
                     }
                 }
                 self.facts.may |= READ;
+            }
+            Value::SliceLen(slice) if self.slice_parameter(slice) => {}
+            Value::SliceIndex(slice, index, _) if self.slice_parameter(slice) && scalar(e.ty) => {
+                // A completed read proves its own bounds on repetition.
+                // Keep the first call and account for every index effect.
+                self.facts.may |= READ | TRAP;
+                self.expr(index, depth + 1)?;
             }
             Value::Print(_, number, _) => {
                 self.facts.exercised = true;
@@ -257,6 +277,7 @@ impl Queries {
             let mut local = Local {
                 projected: self.projected,
                 shared_roots: 0,
+                slice_roots: 0,
                 facts: Summary::default(),
                 calls: Vec::new(),
                 fuel,
@@ -273,7 +294,15 @@ impl Queries {
                 return None;
             }
             for (index, l) in f.locals.iter().enumerate() {
-                if shared(l.ty) && !l.mutable && f.params.get(index) == Some(&l.ty) {
+                if self.projected && shared_slice(l.ty) && !l.mutable && f.params.get(index) == Some(&l.ty) {
+                    let Ty::Borrow { pointee: Pointee::Slice(id), .. } = l.ty else {
+                        return None;
+                    };
+                    if !scalar(plan.types.slice_element(id)) {
+                        return None;
+                    }
+                    local.slice_roots |= 1u64 << index;
+                } else if shared(l.ty) && !l.mutable && f.params.get(index) == Some(&l.ty) {
                     let Ty::Borrow { pointee, .. } = l.ty else {
                         return None;
                     };
