@@ -3696,6 +3696,29 @@ fn main(console: Console<Write>):
         assert outer["status"] == ("applied" if limit == 9 else "budget"), outer
         assert ("product=pair" in outer["decisions"]) == (limit == 9), outer
         assert all(r["status"] != "applied" for r in costs if r is not outer), costs
+    # A split loop consumes the recovered factors directly. The cost
+    # of cloning all three helpers would exceed the scalar body limit.
+    chain = Path(tmp) / "four-terms.wy"
+    chain.write_text(bound.split("fn main(")[0] + """fn combine(n: U64, k: U64) -> U64:
+    let mut value: U64 = 3
+    for i in 0..n:
+        value = (value + reversed(k, i)) % 991
+        value = (value + coefficient(i)) % 991
+        value = (value + multiply(i, i)) % 991
+        value = (value + i) % 991
+    return value
+
+fn main(console: Console<Write>):
+    for n in 0..20:
+        console.print_int(combine(n, n + 2))
+""")
+    chain.with_suffix(".expected").write_text("".join(
+        f"{(3 + sum(i * (n + 2) + 17 * i + i * i + i for i in range(n))) % 991}\n" for n in range(20)))
+    code, decisions = reported_body(chain, "combine", "reductions", "lower", **isolated)
+    assert "=applied,proposed=176" in decisions, decisions
+    assert any(b.count("umulhi") == 8 and "call " not in b for b in code.split("\nblock")), code
+    fallback = body(chain, "combine", WITCHY_NATIVE_OPT_DISABLE="reductions", **isolated)
+    assert "call " in fallback and fallback.count("umulhi") == 4, fallback
     # A zero rate makes the product safe and the unused division fail.
     # Use an even trip count so no scalar tail can hide a skipped trap.
     failing = bound.split("fn main(")[0].replace("let value = b * a", "let _ = 1 / b\n    let value = b * a")

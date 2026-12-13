@@ -449,6 +449,10 @@ struct Census<'a> {
     ids: [u32; 16],
     count: usize,
     cost: usize,
+    // Exact products disappear from a split loop. Keep their expansion
+    // cost separate until we know whether scalar copies will be made.
+    product_cost: usize,
+    consider_split: bool,
     // Rows describe the current SSA version of each local in terms
     // of loop-entry locals. As in Arithmetic, one encodes a copy.
     paths: [[u8; 16]; 16],
@@ -524,7 +528,11 @@ impl Census<'_> {
                 };
                 self.helper = true;
                 self.divisions = self.divisions.saturating_add(cost.divisions);
-                self.cost += usize::from(cost.nodes);
+                if self.consider_split && cost.product.is_some() {
+                    self.product_cost += usize::from(cost.nodes);
+                } else {
+                    self.cost += usize::from(cost.nodes);
+                }
                 self.cost <= 40
                     && c.args.len() <= 4
                     && c.args
@@ -852,6 +860,8 @@ impl Body<'_, '_> {
             ids: [0; 16],
             count: 0,
             cost: 0,
+            product_cost: 0,
+            consider_split: self.loops.reductions && self.loops.factor.is_none(),
             paths: [[0; 16]; 16],
             result: [0; 16],
             recurrence: 0,
@@ -937,6 +947,14 @@ impl Body<'_, '_> {
                 self.loops.record("reduction", Some((&census, trip, 0)));
                 return Ok(false);
             }
+        }
+        // All scalar proposals still pay for the entire helper chain.
+        // The last assignment can add one unit after the operand cap.
+        census.cost += census.product_cost;
+        if census.cost > 41 {
+            self.loops.declined += 1;
+            self.loops.record("cost", Some((&census, trip, 0)));
+            return Ok(false);
         }
         let pressure = if self.loops.arithmetic { census.values } else { census.count as u32 };
         let Some(shape) = choose(trip, census.cost, pressure, self.loops.factor) else {
