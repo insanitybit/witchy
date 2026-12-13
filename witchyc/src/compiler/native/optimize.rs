@@ -72,6 +72,7 @@ pub(super) struct Pipeline {
     pub(super) rangescan: bool,
     pub(super) stream: bool,
     unswitch: bool,
+    entryguards: bool,
     pub(super) guard_budget_calls: usize,
     peel: bool,
     pub(super) arithmetic: bool,
@@ -148,6 +149,7 @@ impl Pipeline {
         let mut projections = literals;
         let mut effects = literals;
         let mut unswitch = literals;
+        let mut entryguards = literals;
         let mut peel = literals;
         let mut arithmetic = literals;
         let mut reductions = literals;
@@ -242,6 +244,7 @@ impl Pipeline {
                 "arithmetic" => arithmetic = false,
                 "reductions" => reductions = false,
                 "peel" => peel = false,
+                "entryguards" => entryguards = false,
                 "unswitch" => unswitch = false,
                 "interleaved" => interleaved = false,
                 "projections" => projections = false,
@@ -338,6 +341,7 @@ impl Pipeline {
             carried,
             induction: induction.then_some(cap(1 << 18)),
             unswitch,
+            entryguards: unswitch && entryguards,
             guard_budget_calls: if unswitch { cap(4096) } else { 0 },
             peel,
             arithmetic,
@@ -615,6 +619,7 @@ impl Pipeline {
             stream: self.stream && self.conditions,
             short_slices,
             unswitch: self.unswitch,
+            entryguards: self.entryguards,
             peel: self.peel,
             arithmetic: self.arithmetic,
             reductions: self.reductions,
@@ -639,7 +644,12 @@ impl Pipeline {
                 else if state.refused != 0 { "cost" }
                 else if state.considered != 0 { "variant-or-effectful" }
                 else { "no-branch" };
-            report.row(index, "lower", "", format_args!("unswitch\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t{}",
+            let detail = if state.guarded_versions != 0 {
+                format!("entry-guarded={}", state.guarded_versions)
+            } else {
+                String::new()
+            };
+            report.row(index, "lower", &detail, format_args!("unswitch\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t{}",
                 state.considered, state.unswitch_growth, state.unswitch_ns, state.unswitched, state.peeled, state.refused)).map_err(error)?;
             let status = if !self.reductions || self.unroll == Some(1) { "disabled" }
                 else if self.unroll.is_some() { "forced-unroll" }

@@ -1585,6 +1585,14 @@ fn argument(n: U64, divisor: U64) -> U64:
             total += 1
     return total
 
+fn prefixed(n: U64, divisor: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        total += i
+        if n / divisor == 1:
+            total += 1
+    return total
+
 fn moving(n: U64) -> U64:
     let mut total: U64 = 0
     for i in 0..n:
@@ -1645,8 +1653,9 @@ fn main(console: Console<Write>):
     console.print_int(expensive(6, 1))
     console.print_int(recursive_guard(0, false))
     console.print_int(recursive_guard(5, true))
+    console.print_int(prefixed(4, 3))
 """.replace("__LOCALS__", "\n".join(f"    let pad{i} = flags" for i in range(65))))
-    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n15\n18\n4\n0\n4\n15\n18\n0\n3\n0\n3\n15\n18\n15\n0\n10\n")
+    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n15\n18\n4\n0\n4\n15\n18\n0\n3\n0\n3\n15\n18\n15\n0\n10\n10\n")
     report = Path(tmp) / "versions.tsv"
     opts = dict(WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
     split = body(versions, "checksum", **opts)
@@ -1656,7 +1665,9 @@ fn main(console: Console<Write>):
     assert decisions["masked", "unswitch"]["branches"] == "1"
     assert decisions["wrapped", "unswitch"]["branches"] == "1"
     assert decisions["chained", "unswitch"]["branches"] == "1"
-    for name in ("moving", "shifting", "guarded", "argument", "expensive", "recursive_guard"):
+    for name in ("shifting", "argument"):
+        assert decisions[name, "unswitch"]["decisions"] == "entry-guarded=1"
+    for name in ("moving", "guarded", "expensive", "recursive_guard", "prefixed"):
         assert decisions[name, "unswitch"]["status"] == "variant-or-effectful"
     assert decisions["lines", "unswitch"]["removed"] == "1"
     assert decisions["checksum", "unswitch"]["branches"] == "1"
@@ -1671,6 +1682,42 @@ fn main(console: Console<Write>):
     original = body(versions, "checksum", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="unswitch")
     assert split != original
+
+    # Only the successful loop test discharges this shift obligation.
+    proof = Path(tmp) / "entry.wy"
+    proof.write_text("""import console
+
+fn select_count(n: U64, amount: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    let mut i: U64 = 0
+    let mut total: U64 = 0
+    while i < n && amount < 64:
+        invariant i <= n
+        invariant total <= i
+        if (n >> amount) == 1:
+            total += 1
+        i += 1
+    return total
+
+fn main(console: Console<Write>):
+    console.print_int(select_count(4, 64))
+    console.print_int(select_count(5, 2))
+    console.print_int(select_count(8, 1))
+""")
+    proof.with_suffix(".expected").write_bytes(b"0\n5\n0\n")
+    for disabled in ("", "entryguards", "shifts"):
+        report = Path(tmp) / f"entry-{disabled}.tsv"
+        code = body(proof, "select_count", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled,
+                    WITCHY_NATIVE_OPT_REPORT=str(report))
+        assert "ushr" in code, code
+        if disabled != "entryguards":
+            assert code[:code.index("ushr")].count("brif") >= 2, code
+        with report.open() as stream:
+            row = next(r for r in csv.DictReader(stream, delimiter="\t")
+                       if r["pass"] == "unswitch" and r["instance_key"].startswith("select_count@"))
+        assert (row["decisions"] == "entry-guarded=1") == (disabled != "entryguards"), row
 
 
 def check_exchange():

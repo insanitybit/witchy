@@ -33,6 +33,8 @@ pub(in crate::compiler::native) struct State {
     pub fold_short: usize,
     pub conditions: bool,
     pub unswitch: bool,
+    pub entryguards: bool,
+    pub guarded_versions: usize,
     pub peel: bool,
     pub arithmetic: bool,
     pub reductions: bool,

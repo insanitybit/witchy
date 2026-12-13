@@ -11,6 +11,7 @@ use crate::compiler::logical_body::Bits;
 struct Census<'a> {
     functions: &'a [Function],
     parameters: Option<usize>,
+    needs_entry: bool,
     unresolved: bool,
     exits: bool,
     inputs: [u32; 32],
@@ -95,6 +96,16 @@ impl Census<'_> {
         Some(())
     }
 
+    // A possibly failing operation is eligible only in the loop guard
+    // itself. Never export a conditional fact as a total helper summary.
+    fn require_entry(&mut self) -> Option<()> {
+        if self.parameters.is_some() {
+            return None;
+        }
+        self.needs_entry = true;
+        Some(())
+    }
+
     fn expr(&mut self, locals: &[Local], e: &Expr, guard: bool) -> Option<()> {
         self.charge(1)?;
         if !matches!(e.ty, Ty::Bool | Ty::Unsigned(_)) {
@@ -140,15 +151,18 @@ impl Census<'_> {
                             | Binary::Or
                     )
                 {
-                    return None;
+                    if !matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem) {
+                        return None;
+                    }
+                    self.require_entry()?;
                 }
                 self.expr(locals, a, guard)?;
                 self.expr(locals, b, guard)?;
             }
             Logical::Bits(_, op, args) if args.len() <= 2 => {
-                // A guard runs even on zero trips. Shifts can trap and
-                // packed operations have separate lowering rules.
-                if guard && !matches!(
+                if guard && matches!(op, Bits::Shl | Bits::Shr) {
+                    self.require_entry()?;
+                } else if guard && !matches!(
                     op,
                     Bits::And | Bits::Or | Bits::Xor | Bits::Not | Bits::WrapAdd
                         | Bits::WrapSub | Bits::WrapMul | Bits::MulHigh
@@ -193,6 +207,7 @@ impl Census<'_> {
 
 struct Version<'a> {
     guard: &'a Expr,
+    needs_entry: bool,
     prefix: &'a [Stmt],
     arms: [&'a [Stmt]; 2],
     suffix: &'a [Stmt],
@@ -213,6 +228,33 @@ impl Version<'_> {
     }
 }
 
+// Range lowering can copy the visible index and advance its hidden
+// cursor before the source body. Under cursor < limit the first unit
+// step fits. The full census separately excludes any guard dependency
+// on a destination, so these scalar assignments can stay in the clones.
+fn safe_prefix(test: &Expr, prefix: &[Stmt]) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let Logical::Binary(_, Binary::Lt, index, _) = &test.kind else { return false };
+    let Logical::ReadPlace(cursor) = &index.kind else { return false };
+    if cursor.pointer || !cursor.projections.is_empty() || cursor.ty != Ty::U64 {
+        return false;
+    }
+    let mut stepped = false;
+    for stmt in prefix {
+        match stmt {
+            Stmt::Set(id, e) if *id != cursor.root
+                && matches!(&e.kind, Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty()) => {}
+            Stmt::StorePlace(_, p, Some(Binary::Add), e)
+                if !stepped && p.root == cursor.root && !p.pointer && p.projections.is_empty()
+                    && matches!(e.kind, Logical::U64(1)) => stepped = true,
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [Stmt], at: usize) -> Option<Version<'a>> {
     let Stmt::If(guard, yes, no) = &stmts[at] else {
         return None;
@@ -222,7 +264,16 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
     if c.count == 0 {
         return None;
     }
+    // The entry test can establish a site proof. Keep the guard on
+    // its original path, after this test and before any possible failure.
+    if c.needs_entry && !safe_prefix(test, &stmts[..at]) {
+        return None;
+    }
+    let before_test = c.work;
     c.expr(locals, test, false)?;
+    if c.needs_entry {
+        c.charge(c.work - before_test + 2)?;
+    }
     let prefix = &stmts[..at];
     let suffix = &stmts[at + 1..];
     c.block(locals, prefix)?;
@@ -255,6 +306,7 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
         return None;
     }
     Some(Version {
+        needs_entry: c.needs_entry,
         guard,
         prefix,
         arms: [yes, no],
@@ -287,6 +339,9 @@ impl Body<'_, '_> {
         {
             return Ok(false);
         }
+        if v.needs_entry && !self.loops.entryguards {
+            return Ok(false);
+        }
         if v.cost > 36 || self.loops.growth + v.cost > self.loops.available {
             self.loops.refused += 1;
             return Ok(false);
@@ -315,6 +370,15 @@ impl Body<'_, '_> {
         let yes = self.fb.create_block();
         let no = self.fb.create_block();
         let join = self.fb.create_block();
+        if v.needs_entry {
+            // The test is deterministic scalar code. Repeating its
+            // successful evaluation in the selected loop is safe since
+            // neither it nor the guard can change any of its inputs.
+            let choose = self.fb.create_block();
+            self.branch(test, choose, join)?;
+            self.switch_to(choose);
+            self.loops.guarded_versions += 1;
+        }
         self.branch(v.guard, yes, no)?;
         for (entry, arm) in [yes, no].into_iter().zip(v.arms) {
             self.switch_to(entry);
