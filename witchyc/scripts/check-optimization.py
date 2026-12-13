@@ -1643,6 +1643,26 @@ fn main(console: Console<Write>):
     header = re.match(r"\d+", loop).group()
     assert re.search(r"brif [^\n]*\bblock" + header + r"\b", loop), loop
     assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
+    # The second call keeps the predicate operands dynamic across private calls.
+    helpers = """fn widened(x: U8) -> U64:
+    return U8.to_u64(x)
+
+fn widen(x: U8) -> U64:
+    return widened(x)
+
+fn above(a: U8, b: U8) -> Bool:
+    return widen(b) < widen(a)
+
+"""
+    nested = program.replace("fn classify", helpers + "fn classify").replace(
+        "x < threshold", "above(threshold, x)").replace(
+        "    paint(dst.slice_mut()", "    paint(dst.slice_mut(), src.slice(), 89, 11)\n    paint(dst.slice_mut()")
+    source.write_text(nested)
+    code = body(source, "paint")
+    assert "load.i8x16" in code and "bitselect" in code, code
+    for switch in ("latemaps", "lateconditions", "dependencies", "mapcalls"):
+        assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE=switch), switch
+
     direct = """import console
 
 fn paint(dst: &mut [U8], src: &[U8], threshold: U8, key: U8):

@@ -343,6 +343,33 @@ fn private_symbol(index: usize, name: &str) -> String {
     format!("witchy_function_{index}_{label}")
 }
 
+// Summarize maps once, before their stream producers. A helper may
+// consume a relation established only by the private CLIF inliner.
+fn summarize_consumers(
+    optimizer: &optimize::Pipeline,
+    plan: &crate::compiler::instances::Plan,
+    functions: &mut [Function],
+    deferred_filters: &mut Vec<(usize, body::scan::stream::PendingFilter)>,
+) {
+    if optimizer.mapcall_budget != 0 {
+        body::scan::maps::summarize(plan, functions, optimizer.mapcall_budget, optimizer.conditions);
+    }
+    if optimizer.stream {
+        // Producer closures can compose the completed byte helper summaries.
+        for (i, instance) in plan.instances.iter().enumerate() {
+            let mut pending = None;
+            let defer = optimizer.conditions && optimizer.stream_conditions && deferred_filters.len() < 128;
+            functions[i].stream = body::scan::stream::summary(
+                &instance.function, plan, functions, optimizer.mapcall_budget != 0,
+                defer.then_some(&mut pending),
+            );
+            if let Some(filter) = pending {
+                deferred_filters.push((i, filter));
+            }
+        }
+    }
+}
+
 fn object(
     plan: instances::Plan,
     grants: u64,
@@ -524,24 +551,6 @@ fn object(
     if optimizer.conditions {
         optimizer.summarize_conditions(&plan, &mut functions)?;
     }
-    if optimizer.mapcall_budget != 0 {
-        body::scan::maps::summarize(&plan, &mut functions, optimizer.mapcall_budget, optimizer.conditions);
-    }
-    let mut deferred_filters = Vec::new();
-    if optimizer.stream {
-        // Producer closures can compose the completed byte helper summaries.
-        for (i, instance) in plan.instances.iter().enumerate() {
-            let mut pending = None;
-            let defer = optimizer.conditions && optimizer.stream_conditions && deferred_filters.len() < 128;
-            functions[i].stream = body::scan::stream::summary(
-                &instance.function, &plan, &functions, optimizer.mapcall_budget != 0,
-                defer.then_some(&mut pending),
-            );
-            if let Some(filter) = pending {
-                deferred_filters.push((i, filter));
-            }
-        }
-    }
     times.lower_ns = phase.elapsed().as_nanos();
 
     let mut builder = FunctionBuilderContext::new();
@@ -578,10 +587,19 @@ fn object(
         }
         predicates = order;
     }
+    let mut deferred_filters = Vec::new();
     let ready = first.len() + predicates.len();
+    // Source leaves cannot call a map helper. The early dependency
+    // group supplies predicates for ordinary callers. Keep the original
+    // schedule when that consumer path is disabled.
+    let summaries_at = if optimizer.late_maps && optimizer.conditions && optimizer.mapcall_budget != 0
+        && !rest.is_empty() { ready } else { 0 };
     let early = predicates.into_iter().map(|i| (i, &plan.instances[i]));
     for (position, (i, instance)) in first.into_iter().chain(early).chain(rest.into_iter().rev()).enumerate() {
         let phase = Instant::now();
+        if position == summaries_at {
+            summarize_consumers(&optimizer, &plan, &mut functions, &mut deferred_filters);
+        }
         if position == ready {
             for (index, pending) in deferred_filters.drain(..) {
                 optimizer.resolve_filter(index, pending, &plan.instances[index].function, &mut functions)?;

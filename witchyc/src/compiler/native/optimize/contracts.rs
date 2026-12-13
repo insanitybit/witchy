@@ -38,7 +38,7 @@ pub(super) const CONDITIONS: Contract = Contract {
     writes: "predicate summaries",
     invalidates: "dependent predicate summaries",
     charges: "summary visits,lowered instructions",
-    consumers: "scan,fold,unswitch,stream",
+    consumers: "scan,fold,unswitch,stream,mapcalls",
 };
 
 pub(super) const AGGREGATES: Contract = Contract {
