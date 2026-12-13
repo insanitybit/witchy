@@ -5233,6 +5233,20 @@ fn nested(w: &mut Wrapped) -> U64:
     w.pair.left += 1
     return a + b + delegated(w)
 
+fn known(p: &mut Pair) -> U64:
+    p.left = 1
+    bump(p)
+    if first(p) == 1:
+        return p.right
+    return 0
+
+fn changed(p: &mut Pair) -> U64:
+    p.right = 1
+    bump(p)
+    if second_field(p) == 1:
+        return p.left
+    return 0
+
 fn main(console: Console<Write>):
     let mut pair = Pair(3, 5)
     console.print_int(across(&mut pair))
@@ -5255,8 +5269,14 @@ fn main(console: Console<Write>):
     console.print_int(after_carried(&w.pair, 3))
     console.print_int(after_varying(&w.pair, 0))
     console.print_int(after_varying(&w.pair, 3))
+    console.print_int(known(&mut pair))
+    console.print_int(changed(&mut pair))
 """)
-    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n28\n12\n16\n25\n17\n16\n16\n16\n16\n16\n21\n16\n16\n16\n21\n")
+    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n28\n12\n16\n25\n17\n16\n16\n16\n16\n16\n21\n16\n16\n16\n21\n9\n0\n")
+    known = body(source, "known", **isolated)
+    assert known.count("call ") == 2 and "brif" not in known, known
+    assert "brif" in body(source, "known", **isolated, WITCHY_NATIVE_OPT_DISABLE="fields")
+    assert "brif" in body(source, "changed", **isolated)
     for name, calls in (("across", 2), ("direct", 1), ("nested", 2)):
         assert body(source, name, **isolated).count("call ") == calls
         assert body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="fields").count("call ") == calls + 1

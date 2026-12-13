@@ -876,6 +876,7 @@ impl Regions {
         let local = roots.iter().any(|(_, root)| root.owners.is_empty());
         let mut writes = Some(Writes::default());
         let mut edits = Vec::new();
+        let mut getters = Vec::new();
         let mut dead = Vec::new();
         let mut comparisons = 128usize;
         let mut covered = Vec::new();
@@ -1084,9 +1085,17 @@ impl Regions {
                     Some(effect) => {
                         if fields && op.is_call() && memory.cells.len() < 8
                             && let Some(cell) = self.returned_field(f, roots, inst)
-                            && !memory.cells.iter().any(|old| old.field.overlaps(cell.field))
                         {
-                            memory.cells.push(cell);
+                            // A read-only callee returns these exact bytes on every
+                            // normal exit. Keep the call for failures and divergence.
+                            if let Some(old) = memory.cells.iter().find(|old|
+                                Field { flags: None, ..old.field } == cell.field
+                                    && old.field.within_loan(f, roots))
+                            {
+                                getters.push((cell.value, old.value));
+                            } else if !memory.cells.iter().any(|old| old.field.overlaps(cell.field)) {
+                                memory.cells.push(cell);
+                            }
                         }
                         if effect.whole != 0 || !effect.spans.is_empty() {
                             memory.cells.retain(|cell| !effect.clobbers(cell.field));
@@ -1186,7 +1195,12 @@ impl Regions {
             }
         }
         stats.parameters = columns.len();
-        stats.reused = edits.len();
+        stats.reused = edits.len() + getters.len();
+        for (result, old) in getters {
+            let ty = f.dfg.value_type(result);
+            f.dfg.replace_result(result, ty);
+            f.dfg.change_to_alias(result, old);
+        }
         for (inst, old) in edits {
             let result = f.dfg.first_result(inst);
             f.dfg.clear_results(inst);
