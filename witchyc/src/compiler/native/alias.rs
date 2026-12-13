@@ -115,13 +115,20 @@ impl Flow {
         self.refresh(function, edges_changed, true);
     }
 
+    // Column compaction reads the CFG and current edge operands directly.
+    // Drop stale equivalences until the argument edits have finished.
+    pub(super) fn refresh_control(&mut self, function: &ir::Function) {
+        self.same.clear();
+        self.cfg.compute(function);
+        self.domtree.compute(function, &self.cfg);
+    }
+
     // Only consumers that skip unreachable blocks can discard their
     // incoming values. Keep every predecessor for heap annotation and
     // for the original guard walk when dominator reasoning is disabled.
     pub(super) fn refresh(&mut self, function: &ir::Function, edges_changed: bool, reachable_only: bool) {
         if edges_changed {
-            self.cfg.compute(function);
-            self.domtree.compute(function, &self.cfg);
+            self.refresh_control(function);
         }
         self.same = same(function, &self.cfg, reachable_only.then_some(&self.domtree), self.canonical);
     }

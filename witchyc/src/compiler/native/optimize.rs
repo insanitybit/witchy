@@ -4,6 +4,44 @@ use cranelift_codegen::Context;
 use cranelift_module::FuncId;
 use std::{fs::File, io::Write, time::Instant};
 
+// Pending invalidations within a scalar wave. Changed successors invalidate
+// both control and incoming values. Column edits invalidate only the latter.
+// Multiple edits before the next consumer incur a single refresh per fact.
+#[derive(Default)]
+struct PendingFlow {
+    control: bool,
+    arguments: bool,
+}
+
+impl PendingFlow {
+    fn edges(&mut self, changed: bool) {
+        self.control |= changed;
+        self.arguments |= changed;
+    }
+
+    fn scalar(&mut self, changes: &super::scalar::Counts) {
+        self.edges(changes.branches != 0);
+        self.arguments |= changes.pruned != 0 || changes.converged;
+    }
+
+    fn before_columns(&mut self, f: &cranelift_codegen::ir::Function, flow: &mut super::alias::Flow) {
+        if std::mem::take(&mut self.control) {
+            flow.refresh_control(f);
+        }
+    }
+
+    fn before_values(&mut self, f: &cranelift_codegen::ir::Function, flow: &mut super::alias::Flow, reachable: bool) {
+        if std::mem::take(&mut self.arguments) {
+            let edges = std::mem::take(&mut self.control);
+            if reachable {
+                flow.refresh_scalar(f, edges);
+            } else {
+                flow.refresh(f, edges, false);
+            }
+        }
+    }
+}
+
 // Allocate names and format site decisions only for a requested report.
 // Keep the numeric instance column for direct joins with existing tools.
 struct Report {
@@ -860,19 +898,20 @@ impl Pipeline {
             ))
             .map_err(error)?;
         }
-        // Refresh before the first guard walk. A stable revisit may
-        // never run guards again, even after a dead edge exposed a join.
-        if (values.branches + values.pruned != 0 || values.converged) && let Some(current) = &mut flow {
-            current.refresh(f, values.branches != 0, self.across_joins);
-        }
-        // Recheck exposed joins, then discard the old incoming-value facts
-        // before any consumer observes the compacted block parameters.
-        let merged = self.revisit && self.columns
-            && (values.repeated_checks != 0 || values.branches != 0 || !values.joins.is_empty())
-            && self.merge_columns(f, flow.as_ref(), index, "post-scalar",
-                (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()))? != 0;
-        if merged && let Some(current) = &mut flow {
-            current.refresh(f, false, self.across_joins);
+        let mut pending = PendingFlow::default();
+        pending.scalar(&values);
+        let mut merged = false;
+        if let Some(current) = &mut flow {
+            if self.revisit && self.columns
+                && (values.repeated_checks != 0 || values.branches != 0 || !values.joins.is_empty())
+            {
+                pending.before_columns(f, current);
+                merged = self.merge_columns(f, Some(current), index, "post-scalar",
+                    (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()))? != 0;
+                pending.arguments |= merged;
+            }
+            // Even if guards remove nothing, they must see the new joins.
+            pending.before_values(f, current, self.across_joins);
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut counts = super::guards::Counts::default();
@@ -901,7 +940,7 @@ impl Pipeline {
         {
             const MAX_WAVES: usize = 3;
             let mut guards_changed = counts.removed != 0;
-            let mut dirty_edges = guards_changed;
+            pending.edges(guards_changed);
             let mut candidates = counts.branches - counts.removed;
             for wave in 1..=MAX_WAVES {
                 if f.dfg.num_insts() > self.revisit_budget {
@@ -913,11 +952,7 @@ impl Pipeline {
                     break;
                 }
                 let start = self.report.as_ref().map(|_| Instant::now());
-                if dirty_edges {
-                    current.refresh_scalar(f, true);
-                } else if wave > 1 {
-                    current.refresh_scalar(f, false);
-                }
+                pending.before_values(f, &mut current, true);
                 let mut next = self.scalar_settings();
                 next.projected_result = projected_result;
                 next.prune = self.columns;
@@ -928,16 +963,13 @@ impl Pipeline {
                 // A removed edge can make another comparison dominate
                 // its use. Recheck only if at least two branches survive.
                 candidates = candidates.saturating_sub(next.branches);
-                dirty_edges = next.branches != 0;
+                pending.scalar(&next);
                 let mut guards = super::guards::Counts::default();
                 if self.across_joins && candidates >= 2 && (guards_changed || next.branches != 0 || next.converged)
                     && self.guard_budget.min(self.revisit_budget) >= f.dfg.num_insts()
                 {
                     let guard_start = self.report.as_ref().map(|_| Instant::now());
-                    if next.branches + next.pruned != 0 || next.converged {
-                        current.refresh_scalar(f, dirty_edges);
-                        dirty_edges = false;
-                    }
+                    pending.before_values(f, &mut current, true);
                     let mut budget = self.guard_budget.min(self.revisit_budget);
                     let outcome = super::guards::simplify(
                         f, &current, &mut guards, &mut budget, true,
@@ -952,11 +984,12 @@ impl Pipeline {
                     }
                 }
                 guards_changed = guards.removed != 0;
-                dirty_edges |= guards_changed;
+                pending.edges(guards_changed);
                 // An unchanged CFG is sufficient for another exact join
                 // check. After an edge edit defer to the next fresh flow.
                 let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
                     && self.merge_columns(f, Some(&current), index, "revisit", Some(&next.joins))? != 0;
+                pending.arguments |= joined;
                 let stable = next.branches == 0 && !next.converged && !guards_changed && !joined;
                 if let (Some(report), Some(ns)) = (&mut self.report, scalar_ns) {
                     let outcome = if status == "budget" { "budget" }
@@ -1144,4 +1177,40 @@ fn exhaustion_is_atomic() {
     assert!(reserve(&mut left, 2048, 64));
     assert!(!reserve(&mut left, 1, 1));
     assert_eq!(left, 0);
+}
+
+#[test]
+fn pending_flow_defers_equivalences_until_after_column_edits() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use cranelift_codegen::ir::{Function, InstBuilder, InstructionData, Opcode, types::I64};
+
+    let mut f = Function::new();
+    let entry = f.dfg.make_block();
+    let join = f.dfg.make_block();
+    f.layout.append_block(entry);
+    f.layout.append_block(join);
+    let x = f.dfg.append_block_param(entry, I64);
+    let y = f.dfg.append_block_param(entry, I64);
+    let arg = f.dfg.append_block_param(join, I64);
+    let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+    let jump = pos.ins().jump(join, &[x.into()]);
+    pos.goto_bottom(join);
+    pos.ins().return_(&[arg]);
+    let mut flow = super::alias::Flow::new(&f);
+    assert_eq!(flow.invariant(arg), x);
+
+    let mut pending = PendingFlow::default();
+    pending.edges(true);
+    pending.scalar(&super::scalar::Counts { converged: true, ..Default::default() });
+    pending.before_columns(&f, &mut flow);
+    assert!(!pending.control && pending.arguments);
+    assert_eq!(flow.invariant(arg), arg);
+    assert_eq!(flow.cfg.pred_iter(join).count(), 1);
+
+    let destination = f.dfg.block_call(join, &[y.into()]);
+    f.dfg.insts[jump] = InstructionData::Jump { opcode: Opcode::Jump, destination };
+    pending.scalar(&super::scalar::Counts { pruned: 1, ..Default::default() });
+    pending.before_values(&f, &mut flow, true);
+    assert_eq!(flow.invariant(arg), y);
+    assert!(!pending.control && !pending.arguments);
 }
