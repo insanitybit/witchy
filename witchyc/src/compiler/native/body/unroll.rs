@@ -204,6 +204,7 @@ pub(super) struct Reuse {
 #[derive(Clone, Copy)]
 pub(in crate::compiler::native) struct Arithmetic {
     nodes: u8,
+    product: bool,
     divisions: u8,
     paths: [u8; 4],
 }
@@ -295,7 +296,29 @@ pub(in crate::compiler::native) fn cost(
     }
     let mut fuel = Work { left: 20, divisions: 0 };
     let paths = visit(plan, i, &mut fuel, 0)?;
+    // The completed cost walk excluded contracts, effects, suspension,
+    // escaping locals and cleanup throughout this chain. Recognize exactly
+    // the product of both inputs, allowing only argument permutations.
+    fn product(plan: &Plan, i: usize, depth: usize) -> bool {
+        let f = &plan.instances[i].function;
+        let [Stmt::Return(e, _, _), ..] = f.body.as_slice() else { return false };
+        if f.params.len() != 2 {
+            return false;
+        }
+        let both = |x: &Expr, y: &Expr| matches!(
+            (variable(x), variable(y)), (Some(0), Some(1)) | (Some(1), Some(0))
+        );
+        match &e.kind {
+            Logical::Binary(_, Binary::Mul, x, y) => both(x, y),
+            Logical::Call(c) if depth < 3 => {
+                matches!(c.args.as_slice(), [x, y] if both(x, y))
+                    && c.instance.is_some_and(|j| product(plan, j as usize, depth + 1))
+            }
+            _ => false,
+        }
+    }
     Some(Arithmetic {
+        product: product(plan, i, 0),
         nodes: 20 - fuel.left,
         divisions: fuel.divisions,
         paths,
@@ -504,7 +527,7 @@ impl Body<'_, '_> {
             self.loops.split_visits += 1;
             let start_time = self.loops.measure.then(std::time::Instant::now);
             let mut applied = false;
-            if let Some(plan) = split::Sum::of(stmts, index) {
+            if let Some(plan) = split::Sum::of(stmts, index, self.functions, self.loops.canonical) {
                 let growth = plan.expansion();
                 if trip.is_some_and(|n| n < 8) || self.loops.growth + growth > self.loops.available
                 {

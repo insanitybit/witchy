@@ -910,6 +910,11 @@ fn main(console: Console<Write>):
     assert "load.i8x16" not in body(streams, "mapped", WITCHY_NATIVE_OPT_DISABLE="stream")
     assert "load.i8x16" not in body(streams, "captured", WITCHY_NATIVE_OPT_DISABLE="rangescan")
 
+    streams.write_text(streams.read_text().replace("count += 1", "count = 1 + count"))
+    for name in ("mapped", "filtered"):
+        assert_scan(body(streams, name), "count")
+        assert "load.i8x16" not in body(streams, name, WITCHY_NATIVE_OPT_DISABLE="canonical")
+
 
 def check_private_fields():
     private_fields = Path(tmp) / "private-fields.wy"
@@ -1451,6 +1456,29 @@ fn weighted(lo: U64, hi: U64, rate: U64) -> U64:
         i += 1
     return value
 
+fn multiply(a: U64, b: U64) -> U64:
+    return b * a
+
+fn reversed(left: U64, right: U64) -> U64:
+    return multiply(right, left)
+
+fn square(left: U64, right: U64) -> U64:
+    return multiply(left, left)
+
+fn wrapped(lo: U64, hi: U64, rate: U64) -> U64:
+    let mut i = lo
+    let mut value: U64 = 61
+    while hi > i:
+        value = (value + reversed(rate, i)) % 100003
+        i = 1 + i
+    return value
+
+fn nonlinear(n: U64) -> U64:
+    let mut value: U64 = 0
+    for i in 0..n:
+        value = (value + square(i, n)) % 97
+    return value
+
 fn score(n: U64) -> U64:
     let mut total: U64 = 9
     for i in 0..n:
@@ -1469,11 +1497,15 @@ fn main(console: Console<Write>):
     console.print_int(weighted(0, 8, 0))
     console.print_int(weighted(3, 0, 18446744073709551615))
     console.print_int(weighted(18446744073709551600, 18446744073709551615, 0))
+    console.print_int(wrapped(3, 20, 19))
+    console.print_int(wrapped(18446744073709551600, 18446744073709551615, 0))
+    console.print_int(nonlinear(19))
     console.print_int(score(35))
     console.print_int(score(36))
     console.print_int(dependent(19))
 """)
     expected = [61 + sum(i * 19 for i in range(3, 20)), 61, 61, 61]
+    expected += [expected[0], 61, sum(i * i for i in range(19)) % 97]
     expected += [(9 + sum(range(n)) * 12) % 97 for n in (35, 36)]
     value = 1
     for i in range(19):
@@ -1484,7 +1516,14 @@ fn main(console: Console<Write>):
     with log.open() as stream:
         selected = {r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
                     if r["pass"] == "reductions" and r["status"] == "applied"}
-    assert {"weighted", "score"} <= selected and "dependent" not in selected
+    assert {"weighted", "score", "wrapped"} <= selected, selected
+    assert not {"dependent", "nonlinear"} & selected
+    wrapped = body(reductions, "wrapped", **isolated)
+    assert any(b.count("umulhi") == 2 and "call " not in b and "trapnz" not in b
+               for b in wrapped.split("\nblock")), wrapped
+    for option in ("arithmetic", "canonical"):
+        fallback = body(reductions, "wrapped", **isolated, WITCHY_NATIVE_OPT_DISABLE=option)
+        assert "call " in fallback and fallback.count("umulhi") == 1, fallback
     serial = body(reductions, "weighted", WITCHY_NATIVE_INLINING="off",
                   WITCHY_NATIVE_OPT_DISABLE="reductions")
     assert 0 < split.count("umul_overflow") < serial.count("umul_overflow")

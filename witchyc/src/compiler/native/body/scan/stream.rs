@@ -3,7 +3,7 @@
 use super::super::Location;
 use super::{
     Binary, Body, Expr, I8X16, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result,
-    Scalar, Stmt, Ty, body, condition, increment, relation, root,
+    Scalar, Stmt, Ty, ascending, body, condition, relation, root, unit_step,
 };
 use crate::compiler::{
     logical_body::{Function, Pointee},
@@ -242,8 +242,9 @@ enum Needle<'a> {
 
 impl Body<'_, '_> {
     fn stream_reduction<'a>(&self, test: &Expr, stmts: &'a [Stmt]) -> Option<Stream<'a>> {
+        let increment = |s: &Stmt| unit_step(s, self.loops.canonical);
         let (cursor, item, operations) =
-            if let Logical::Binary(_, Binary::Lt, start, end) = &test.kind {
+            if let Some((start, end)) = ascending(test, self.loops.canonical) {
                 let (at, limit) = (root(start)?, root(end)?);
                 let [Stmt::Set(id, source), step, rest @ ..] = body(stmts) else {
                     return None;

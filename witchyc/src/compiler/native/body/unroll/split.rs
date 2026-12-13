@@ -1,6 +1,7 @@
 //! Split two adjacent iterations of a modular sum into independent
 //! recurrences. Only the scalar subset accepted by Census
-//! reaches this module. No calls, memory, jumps or escaping variables.
+//! reaches this module. Only exact scalar products may cross a helper boundary.
+use super::super::Function;
 use super::{Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, Stmt, Value, variable};
 
 pub(super) struct Sum {
@@ -15,12 +16,19 @@ enum Scale {
     Invariant(u32),
 }
 
-fn scale(e: &Expr, index: u32, acc: u32) -> Option<Scale> {
+fn scale(e: &Expr, index: u32, acc: u32, functions: &[Function]) -> Option<Scale> {
     if variable(e) == Some(index) {
         return Some(Scale::Literal(1));
     }
-    let Logical::Binary(_, Binary::Mul, a, b) = &e.kind else {
-        return None;
+    let (a, b) = match &e.kind {
+        Logical::Binary(_, Binary::Mul, a, b) => (a.as_ref(), b.as_ref()),
+        Logical::Call(c) if c.contract_site.is_none()
+            && functions.get(c.instance? as usize)?.arithmetic?.product =>
+        {
+            let [a, b] = c.args.as_slice() else { return None };
+            (a, b)
+        }
+        _ => return None,
     };
     for (x, y) in [(a, b), (b, a)] {
         if variable(x) == Some(index) {
@@ -43,7 +51,7 @@ impl Sum {
     // The caller established one unit step and no changes to the bound.
     // Every other definition must be the same recurrence, and all terms
     // must read the original index. Accept at most four terms per iteration.
-    pub(super) fn of(stmts: &[Stmt], index: u32) -> Option<Self> {
+    pub(super) fn of(stmts: &[Stmt], index: u32, functions: &[Function], canonical: bool) -> Option<Self> {
         let mut sum: Option<Self> = None;
         let mut stepped = false;
         // Range iteration may snapshot the index before the unit step.
@@ -58,7 +66,7 @@ impl Sum {
         for s in stmts {
             let (id, value) = match s {
                 Stmt::Expire(ids) if ids.is_empty() => continue,
-                Stmt::StorePlace(_, p, Some(Binary::Add), _) if p.root == index => {
+                _ if super::increment(s, canonical) == Some(index) => {
                     stepped = true;
                     continue;
                 }
@@ -83,9 +91,9 @@ impl Sum {
                 return None;
             };
             let k = if variable(a) == Some(id) {
-                scale(b, visible, id)?
+                scale(b, visible, id, functions)?
             } else if variable(b) == Some(id) {
-                scale(a, visible, id)?
+                scale(a, visible, id, functions)?
             } else {
                 return None;
             };

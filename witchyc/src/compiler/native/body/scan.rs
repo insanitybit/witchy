@@ -19,10 +19,6 @@ fn root(e: &Expr) -> Option<u32> {
 
 use super::unroll::{ascending, increment as unit_step};
 
-fn increment(s: &Stmt) -> Option<u32> {
-    unit_step(s, false)
-}
-
 pub(super) fn body(stmts: &[Stmt]) -> &[Stmt] {
     match stmts {
         [rest @ .., Stmt::Expire(_)] => rest,
