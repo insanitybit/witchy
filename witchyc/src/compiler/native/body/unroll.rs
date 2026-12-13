@@ -87,6 +87,7 @@ impl State {
         if let Some((body, trip, growth)) = cost {
             write!(self.decisions, ",work={},locals={},chain={},growth={growth}",
                 body.cost, body.count, body.recurrence).unwrap();
+            write!(self.decisions, ",live={}", body.peak).unwrap();
             if let Some(n) = trip {
                 write!(self.decisions, ",trip={n}").unwrap();
             }
@@ -382,6 +383,8 @@ struct Census<'a> {
     paths: [[u8; 16]; 16],
     result: [u8; 16],
     recurrence: u8,
+    uses: u16,
+    peak: u32,
     helper: bool,
     divisions: u8,
     bound_index: u32,
@@ -403,6 +406,8 @@ impl Census<'_> {
         true
     }
     fn depend(&mut self, slot: usize, path: u8) {
+        // Even unused helper arguments are evaluated.
+        self.uses |= 1 << slot;
         if path == 0 {
             return;
         }
@@ -480,6 +485,9 @@ impl Census<'_> {
         let mut stepped = false;
         let mut early_step = false;
         let mut written = [None; 16];
+        let mut accesses = [(0u16, 0u16); 16];
+        // The counter and optional bound were interned before the body.
+        let mut exits = (1u16 << self.count) - 1;
         for (slot, s) in stmts.iter().enumerate() {
             let (id, op, e) = match s {
                 Stmt::StorePlace(_, p, op, e)
@@ -500,6 +508,7 @@ impl Census<'_> {
                 return false;
             }
             let dst = self.ids[..self.count].iter().position(|&local| local == id).unwrap();
+            self.uses = 0;
             self.result = [0; 16];
             let path = 1 + op.map_or(0, latency);
             if op.is_some() {
@@ -507,6 +516,11 @@ impl Census<'_> {
             }
             if !self.operand(e, path) {
                 return false;
+            }
+            accesses[slot] = (self.uses, 1 << dst);
+            if matches!(s, Stmt::StorePlace(..)) {
+                // Conservatively keep assignments visible after loop exit.
+                exits |= 1 << dst;
             }
             self.paths[dst] = self.result;
             self.cost += 1;
@@ -516,6 +530,18 @@ impl Census<'_> {
                     return false;
                 }
                 stepped = true;
+            }
+        }
+        // For a straight-line body live-in is GEN | (live-out & !KILL).
+        // One backward walk discovers every upward-exposed use. The
+        // second starts with those uses live across the back edge.
+        let mut live = exits;
+        for _ in 0..2 {
+            live |= exits;
+            for &(uses, def) in accesses[..stmts.len()].iter().rev() {
+                self.peak = self.peak.max((live | def).count_ones());
+                live = (live & !def) | uses;
+                self.peak = self.peak.max(live.count_ones());
             }
         }
         // Only the final definition flows around the back edge.
@@ -578,6 +604,8 @@ impl Body<'_, '_> {
             paths: [[0; 16]; 16],
             result: [0; 16],
             recurrence: 0,
+            uses: 0,
+            peak: 0,
             helper: false,
             divisions: 0,
             bound_index: index,
@@ -629,7 +657,8 @@ impl Body<'_, '_> {
                 return Ok(false);
             }
         }
-        let Some(shape) = choose(trip, census.cost, census.count as u32, self.loops.factor) else {
+        let pressure = if self.loops.arithmetic { census.peak } else { census.count as u32 };
+        let Some(shape) = choose(trip, census.cost, pressure, self.loops.factor) else {
             self.loops.declined += 1;
             self.loops.record("cost", Some((&census, trip, 0)));
             return Ok(false);
@@ -643,14 +672,14 @@ impl Body<'_, '_> {
                 // Charge the same variable operations across helper boundaries.
                 // Even when quotient reuse later combines a pair, each chunk
                 // and its tail would still need separate division sequences.
-                if census.divisions >= 2 || (census.helper && census.count > 7) {
+                if census.divisions >= 2 || (census.helper && pressure > 7) {
                     self.loops.declined += 1;
                     self.loops.record("pressure-or-division", Some((&census, trip, 0)));
                     return Ok(false);
                 }
                 if census.recurrence > 2 {
                     Shape::Chunk(2)
-                } else if census.count <= 5
+                } else if pressure <= 5
                     && census.cost <= 16
                     && trip.is_none_or(|n| n >= 8)
                 {
