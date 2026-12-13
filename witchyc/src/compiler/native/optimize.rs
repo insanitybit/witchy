@@ -508,7 +508,7 @@ impl Pipeline {
         }
         // Induction changes arguments only. This query needs the unchanged
         // CFG and dominance order and reads all arguments from the live DFG.
-        let removed = self.merge_columns(f, flow, index, "post-inline", None)?;
+        let removed = self.merge_columns(f, flow, index, "post-inline", None, false)?;
         Ok((stats.merged + removed != 0, stats.oriented))
     }
 
@@ -543,11 +543,12 @@ impl Pipeline {
         index: usize,
         stage: &str,
         candidates: Option<&[cranelift_codegen::ir::Block]>,
+        reachable: bool,
     ) -> super::Result<usize> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut trace = self.report.as_ref().map(|_| String::new());
         let (visits, removed) = match flow {
-            Some(flow) if self.columns => super::induction::merge_columns(f, flow, &mut self.column_budget, trace.as_mut(), candidates),
+            Some(flow) if self.columns => super::induction::merge_columns(f, flow, &mut self.column_budget, trace.as_mut(), candidates, reachable),
             _ => (0, 0),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
@@ -942,13 +943,19 @@ impl Pipeline {
         let mut pending = PendingFlow::default();
         pending.scalar(&values);
         let mut merged = false;
+        let live_columns = self.revisit && self.columns && self.joined && self.across_joins;
         if let Some(current) = &mut flow {
             if self.revisit && self.columns
                 && (values.repeated_checks != 0 || values.branches != 0 || !values.joins.is_empty())
             {
-                pending.before_columns(f, current);
+                let reachable = live_columns && values.branches != 0;
+                if reachable {
+                    pending.before_values(f, current, true);
+                } else {
+                    pending.before_columns(f, current);
+                }
                 merged = self.merge_columns(f, Some(current), index, "post-scalar",
-                    (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()))? != 0;
+                    (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()), reachable)? != 0;
                 pending.arguments |= merged;
             }
             // Even if guards remove nothing, they must see the new joins.
@@ -994,6 +1001,13 @@ impl Pipeline {
                     break;
                 }
                 pending.before_values(f, &mut current, true);
+                // Initial scalar edge changes already ran the full column
+                // check. A guard edit or a later wave invalidates it again.
+                if live_columns && changed_edges && (wave > 1 || guards_changed) {
+                    let removed = self.merge_columns(f, Some(&current), index, "live-edges", None, true)?;
+                    pending.arguments |= removed != 0;
+                    pending.before_values(f, &mut current, true);
+                }
                 if changed_edges && self.regions_enabled && !roots.is_empty() {
                     let start = self.report.as_ref().map(|_| Instant::now());
                     if let Some((cost, outcome)) = self.regions.refresh_writes(id, f, &current, roots)
@@ -1054,7 +1068,7 @@ impl Pipeline {
                 // An unchanged CFG is sufficient for another exact join
                 // check. After an edge edit defer to the next fresh flow.
                 let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
-                    && self.merge_columns(f, Some(&current), index, "revisit", Some(&next.joins))? != 0;
+                    && self.merge_columns(f, Some(&current), index, "revisit", Some(&next.joins), false)? != 0;
                 pending.arguments |= joined;
                 let stable = next.branches == 0 && !next.converged && !guards_changed && !joined;
                 if let (Some(report), Some(ns)) = (&mut self.report, scalar_ns) {

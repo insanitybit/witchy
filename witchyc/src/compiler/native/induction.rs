@@ -318,6 +318,7 @@ pub(super) fn merge_columns(
     remaining: &mut usize,
     mut log: Option<&mut String>,
     candidates: Option<&[Block]>,
+    reachable: bool,
 ) -> (usize, usize) {
     let n = f.dfg.num_insts();
     if !(3..=2048).contains(&n) || n > *remaining {
@@ -329,13 +330,16 @@ pub(super) fn merge_columns(
     let mut removed = 0;
     let order = flow.domtree.cfg_postorder();
     let blocks = candidates.unwrap_or(order);
+    // When consulting incoming equivalences, finish every query against
+    // one argument revision before detaching any column.
+    let mut deferred = Vec::new();
     for i in 0..blocks.len() {
         let block = blocks[if candidates.is_some() { i } else { blocks.len() - 1 - i }];
         let width = f.dfg.block_params(block).len();
         if !(2..=12).contains(&width) || Some(block) == f.layout.entry_block() {
             continue;
         }
-        let Some(join) = Header::incoming(f, flow, block, |_| false) else {
+        let Some(mut join) = Header::incoming(f, flow, block, |_| false) else {
             continue;
         };
         let cost = width * (width - 1) / 2 * join.inputs.len();
@@ -345,6 +349,20 @@ pub(super) fn merge_columns(
         visits += cost;
         *remaining -= cost;
         fuel -= cost;
+        if reachable {
+            // Keep disconnected edges for arity repair. Only executable
+            // predecessors constrain equality of the two live columns.
+            for edge in &mut join.inputs {
+                let pred = f.layout.inst_block(edge.inst).expect("current CFG predecessor");
+                if flow.domtree.is_reachable(pred) {
+                    for value in &mut edge.values {
+                        *value = flow.resolved(f, *value);
+                    }
+                } else {
+                    edge.values.clear();
+                }
+            }
+        }
         let params = f.dfg.block_params(block);
         let mut edits = Vec::new();
         for b in 1..width {
@@ -353,7 +371,7 @@ pub(super) fn merge_columns(
                     && join
                         .inputs
                         .iter()
-                        .all(|e| same(f, e.values[a], e.values[b]))
+                        .all(|e| e.values.is_empty() || same(f, e.values[a], e.values[b]))
                 {
                     edits.push((b, params[a]));
                     break;
@@ -369,8 +387,15 @@ pub(super) fn merge_columns(
                 let _ = write!(trace, "{block}={}", edits.len());
             }
             removed += edits.len();
-            join.apply(f, &edits);
+            if reachable {
+                deferred.push((join, edits));
+            } else {
+                join.apply(f, &edits);
+            }
         }
+    }
+    for (join, edits) in deferred {
+        join.apply(f, &edits);
     }
     (visits, removed)
 }
@@ -1253,7 +1278,7 @@ mod tests {
                 cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
                 continue;
             }
-            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None);
+            let (_, removed) = merge_columns(&mut f, &flow, &mut fuel, None, None, false);
             match mode {
                 "budget" => {
                     assert_eq!(removed, 0);

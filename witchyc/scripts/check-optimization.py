@@ -403,6 +403,35 @@ fn main(console: Console<Write>):
 
 
 def check_columns():
+    # Only the unreachable arm distinguishes the incoming values.
+    live = Path(tmp) / "live-columns.wy"
+    example = """import console
+
+fn distance(a: U64, b: U64, flag: Bool) -> U64:
+    let mut x = a
+    let mut y = a
+    if a < b:
+        if flag:
+            x = b
+            y = b
+        if a >= b:
+            y = 0
+    return x - y
+
+fn main(out: Console<Write>):
+    for i in 0..32:
+        out.print_int(distance(i, 16, i % 2 == 0))
+"""
+    live.write_text(example)
+    live.with_suffix(".expected").write_bytes(b"0\n" * 32)
+    for disabled in ("", "revisit", "columns", "guards"):
+        code = body(live, "distance", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert ("usub_overflow" in code) == bool(disabled), code
+    live.write_text(example.replace("if a >= b:", "if a < 8:"))
+    expected = [(16 if i % 2 == 0 else i) if i < 8 else 0 for i in range(32)]
+    live.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
+    body(live, "distance", **isolated)
+
     columns = Path(tmp) / "columns.wy"
     columns.write_text("""import console
 
