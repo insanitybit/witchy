@@ -38,6 +38,8 @@ pub(super) struct Pipeline {
     placement: bool,
     induction: Option<usize>,
     checked_values: bool,
+    intervals: bool,
+    unrestricted: bool,
     broad_reuse: bool,
     regions: super::regions::Regions,
     regions_enabled: bool,
@@ -131,6 +133,8 @@ impl Pipeline {
         let mut induction = literals;
         let mut placement = literals;
         let mut checked_values = literals;
+        let mut intervals = literals;
+        let mut unrestricted = false;
         let mut fields = literals;
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
@@ -175,6 +179,8 @@ impl Pipeline {
                 "scan" => scan = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
+                "intervals" => intervals = false,
+                "interval-policy" => unrestricted = true,
                 "placement" => placement = false,
                 "induction" => induction = false,
                 "reductions" => reductions = false,
@@ -185,6 +191,7 @@ impl Pipeline {
                     shortcuts = false;
                     induction = false;
                     checked_values = false;
+                    intervals = false;
                     effects = false;
                     unswitch = false;
                     peel = false;
@@ -236,6 +243,8 @@ impl Pipeline {
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
             checked_values,
+            intervals,
+            unrestricted,
             broad_reuse,
             placement,
             induction: induction.then_some(cap(1 << 18)),
@@ -538,7 +547,11 @@ impl Pipeline {
         index: usize,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
-        let mut values = super::scalar::Counts::default();
+        let mut values = super::scalar::Counts {
+            intervals: self.intervals,
+            unrestricted: self.unrestricted,
+            ..Default::default()
+        };
         let checked_values = self.checked_values && self.reuse_candidate(f);
         let status = match flow {
             _ if !self.scalar => "disabled",
@@ -546,7 +559,10 @@ impl Pipeline {
             Some(flow) => super::scalar::run(f, flow, &mut values, &mut self.scalar_budget, self.executable, checked_values),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let details = if values.repeated_checks == 0 { String::new() } else {
+            let details = if values.queries + values.deferred > 0 {
+                format!("repeated-checks={},deferred={},bounds={},proven={}",
+                    values.repeated_checks, values.deferred, values.queries, values.proven)
+            } else if values.repeated_checks == 0 { String::new() } else {
                 format!("repeated-checks={}", values.repeated_checks)
             };
             report.row(index, "simplify", &details, format_args!("scalar\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",

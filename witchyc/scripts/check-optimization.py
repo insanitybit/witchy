@@ -34,6 +34,22 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    divisions = Path(tmp) / "divisions.wy"
+    divisions.write_text("""import console
+
+fn combined(a: U64, b: U64) -> U64:
+    return a / b + a % b
+
+fn main(console: Console<Write>):
+    console.print_int(combined(79, 7))
+    console.print_int(combined(100, 9))
+""")
+    divisions.with_suffix(".expected").write_bytes(b"13\n12\n")
+    for disabled in ("", "intervals"):
+        ir = body(divisions, "combined", WITCHY_NATIVE_INLINING="off",
+                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert "udiv" in ir and ("trapnz" in ir) == bool(disabled), ir
+
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter

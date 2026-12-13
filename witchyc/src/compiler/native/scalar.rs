@@ -15,6 +15,11 @@ pub(super) struct Counts {
     pub dead: usize,
     pub branches: usize,
     pub repeated_checks: usize,
+    pub intervals: bool,
+    pub unrestricted: bool,
+    pub deferred: usize,
+    pub proven: usize,
+    pub queries: usize,
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -209,6 +214,215 @@ fn remove_inputs(f: &Function, i: Inst, uses: &mut [u16]) {
     }
 }
 
+// A value is in [lo,hi], has every bit in ones set, and has no
+// bits outside possible. All bounds are unsigned and width aware.
+#[derive(Clone, Copy)]
+struct Bounds {
+    lo: u64,
+    hi: u64,
+    ones: u64,
+    possible: u64,
+}
+
+impl Bounds {
+    fn bits(ones: u64, possible: u64) -> Self {
+        Self {
+            lo: ones,
+            hi: possible,
+            ones,
+            possible,
+        }
+    }
+    fn interval(lo: u64, hi: u64) -> Self {
+        let mixed = u64::MAX.checked_shr((lo ^ hi).leading_zeros()).unwrap_or(0);
+        Self {
+            lo,
+            hi,
+            ones: lo & !mixed,
+            possible: hi | mixed,
+        }
+    }
+    fn arithmetic(self, other: Self, opcode: Op, mask: u64) -> Option<Self> {
+        let (lo, hi) = match opcode {
+            Op::Iadd | Op::UaddOverflow => (
+                self.lo.checked_add(other.lo)?,
+                self.hi.checked_add(other.hi)?,
+            ),
+            Op::Isub | Op::UsubOverflow => (
+                self.lo.checked_sub(other.hi)?,
+                self.hi.checked_sub(other.lo)?,
+            ),
+            Op::Imul | Op::UmulOverflow => (
+                self.lo.checked_mul(other.lo)?,
+                self.hi.checked_mul(other.hi)?,
+            ),
+            _ => return None,
+        };
+        (hi <= mask).then(|| Self::interval(lo, hi))
+    }
+}
+
+fn operands(f: &Function, v: Value, op: Op) -> Option<[Value; 2]> {
+    let ir::ValueDef::Result(i, 0) = f.dfg.value_def(f.dfg.resolve_aliases(v)) else {
+        return None;
+    };
+    let Data::Binary { opcode, args } = f.dfg.insts[i] else {
+        return None;
+    };
+    (opcode == op).then(|| args.map(|x| f.dfg.resolve_aliases(x)))
+}
+
+// Recover the unsigned remainder bound even after constant division
+// lowering and inlining. Validate every operation against the lowering
+// recipe on this SSA graph. Never rely on a stale result identity.
+fn remainder_limit(f: &Function, dividend: Value, product: Value, fuel: &mut usize) -> Option<u64> {
+    if f.dfg.value_type(dividend) != ir::types::I64 || *fuel < 12 {
+        return None;
+    }
+    let [quotient, divisor] = operands(f, product, Op::Imul)?;
+    *fuel -= 12;
+    let literal = |v| {
+        let ir::ValueDef::Result(i, 0) = f.dfg.value_def(v) else {
+            return None;
+        };
+        let Data::UnaryImm {
+            opcode: Op::Iconst,
+            imm,
+        } = f.dfg.insts[i]
+        else {
+            return None;
+        };
+        Some(imm.bits() as u64)
+    };
+    let divisor = literal(divisor)?;
+    if divisor == 0 || divisor.is_power_of_two() {
+        return None;
+    }
+    let dividend = f.dfg.resolve_aliases(dividend);
+    let [scaled, shift] = operands(f, quotient, Op::Ushr)?;
+    let (multiplier, amount, correction) = super::body::const_div::recipe(divisor);
+    if literal(shift)? != u64::from(amount) {
+        return None;
+    }
+    let high = if correction {
+        let [high, half] = operands(f, scaled, Op::Iadd)?;
+        let [difference, one] = operands(f, half, Op::Ushr)?;
+        if literal(one)? != 1 || operands(f, difference, Op::Isub)? != [dividend, high] {
+            return None;
+        }
+        high
+    } else {
+        scaled
+    };
+    let [input, factor] = operands(f, high, Op::Umulhi)?;
+    (input == dividend && literal(factor)? == multiplier).then_some(divisor - 1)
+}
+
+fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize) -> Option<Bounds> {
+    let d = &f.dfg;
+    let v = d.resolve_aliases(v);
+    let ty = d.value_type(v);
+    if !ty.is_int() || ty.bits() > 64 {
+        return None;
+    }
+    let mask = u64::MAX >> (64 - ty.bits());
+    let unknown = Bounds::bits(0, mask);
+    if depth == 0 {
+        return Some(unknown);
+    }
+    *fuel = fuel.checked_sub(1)?;
+    let ir::ValueDef::Result(i, 0) = d.value_def(v) else {
+        return Some(unknown);
+    };
+    match d.insts[i] {
+        Data::UnaryImm {
+            opcode: Op::Iconst,
+            imm,
+        } => {
+            let x = imm.bits() as u64 & mask;
+            Some(Bounds::bits(x, x))
+        }
+        Data::Unary {
+            opcode: Op::Uextend,
+            arg,
+        } => bounds(f, arg, depth - 1, fuel),
+        Data::Binary {
+            opcode:
+                op @ (Op::Band
+                | Op::Bor
+                | Op::Bxor
+                | Op::Ushr
+                | Op::Iadd
+                | Op::Isub
+                | Op::Imul
+                | Op::UaddOverflow
+                | Op::UsubOverflow
+                | Op::UmulOverflow
+                | Op::Urem
+                | Op::Udiv),
+            args: [x, y],
+        } => {
+            if op == Op::Isub
+                && let Some(hi) = remainder_limit(f, x, y, fuel)
+            {
+                return Some(Bounds::interval(0, hi));
+            }
+            let a = bounds(f, x, depth - 1, fuel)?;
+            let b = bounds(f, y, depth - 1, fuel)?;
+            Some(match op {
+                Op::Band => Bounds::bits(a.ones & b.ones, a.possible & b.possible),
+                Op::Bor => Bounds::bits(a.ones | b.ones, a.possible | b.possible),
+                Op::Bxor => Bounds::bits(
+                    (a.ones & !b.possible) | (b.ones & !a.possible),
+                    (a.possible & !b.ones) | (b.possible & !a.ones),
+                ),
+                Op::Ushr if b.lo == b.hi && b.hi < u64::from(ty.bits()) => {
+                    Bounds::bits(a.ones >> b.lo, a.possible >> b.lo)
+                }
+                Op::Urem if b.hi > 0 => Bounds::interval(0, a.hi.min(b.hi - 1)),
+                Op::Udiv => Bounds::interval(0, a.hi / b.lo.max(1)),
+                _ => a.arithmetic(b, op, mask).unwrap_or(unknown),
+            })
+        }
+        _ => Some(unknown),
+    }
+}
+
+fn safe_flag(f: &Function, flag: Value, fuel: &mut usize) -> bool {
+    let d = &f.dfg;
+    let ir::ValueDef::Result(i, 1) = d.value_def(flag) else {
+        return false;
+    };
+    let Data::Binary {
+        opcode: op @ (Op::UaddOverflow | Op::UsubOverflow | Op::UmulOverflow),
+        args: [x, y],
+    } = d.insts[i]
+    else {
+        return false;
+    };
+    let ty = d.value_type(x);
+    if !ty.is_int() || ty.bits() > 64 || *fuel == 0 {
+        return false;
+    }
+    *fuel -= 1;
+    // Both divisions already executed. With d >= 1, q + r <= q*d + r.
+    // Never delete or speculate a division, even for an unused result.
+    if op == Op::UaddOverflow
+        && [(x, y), (y, x)].into_iter().any(|(q, r)| {
+            operands(f, q, Op::Udiv).is_some_and(|pair| Some(pair) == operands(f, r, Op::Urem))
+        })
+    {
+        return true;
+    }
+    let Some(a) = bounds(f, x, 4, fuel) else {
+        return false;
+    };
+    let Some(b) = bounds(f, y, 4, fuel) else {
+        return false;
+    };
+    a.arithmetic(b, op, u64::MAX >> (64 - ty.bits())).is_some()
+}
+
 // Preflight the full region, including variadic arguments and block edges,
 // before committing any decisions. Commit edge edits last, expiring Flow.
 pub(super) fn run(
@@ -220,7 +434,21 @@ pub(super) fn run(
     checked: bool,
 ) -> &'static str {
     let n = f.dfg.num_insts();
-    if n < 6 {
+    // A small checked helper can be just a mask, an arithmetic
+    // operation, its trap and a return. Keep cheap rejection for leaves
+    // without unsigned checks and when interval analysis is disabled.
+    if n < 6
+        && !(counts.intervals
+            && n >= 4
+            && f.layout.blocks().take(6).any(|b| {
+                f.layout.block_insts(b).any(|i| {
+                    matches!(
+                        f.dfg.insts[i].opcode(),
+                        Op::UaddOverflow | Op::UsubOverflow | Op::UmulOverflow
+                    )
+                })
+            }))
+    {
         return "tiny";
     }
     if n > 4096 || f.dfg.num_values() > 8192 || n > *left {
@@ -230,8 +458,17 @@ pub(super) fn run(
     // Preflight charges every operand, including block arguments. At
     // most 16384 references exist and edits only remove or redirect them.
     let mut uses = vec![0u16; f.dfg.num_values()];
+    // Prefer arithmetic kernels. Calls confined to one return block
+    // (for example publishing a result) do not disturb their hot loop.
+    let mut calls_in = None;
+    let mut compute = counts.intervals;
     for b in f.layout.blocks() {
         for i in f.layout.block_insts(b) {
+            if compute && f.dfg.insts[i].opcode().is_call() {
+                compute = calls_in.is_none_or(|previous| previous == b)
+                    && f.layout.last_inst(b).is_some_and(|t| f.dfg.insts[t].opcode() == Op::Return);
+                calls_in = Some(b);
+            }
             for (pos, v) in f.dfg.inst_values(i).enumerate() {
                 charge += 1;
                 if charge > 16384 || charge > *left || pos >= 256 {
@@ -242,6 +479,13 @@ pub(super) fn run(
         }
     }
     *left -= charge;
+    let allowance = if counts.intervals {
+        (*left).min(2048)
+    } else {
+        0
+    };
+    let mut fuel = allowance;
+    let mut proven_flags = Vec::new();
     let mut seen = HashMap::<Key, (ir::Block, Inst)>::new();
     let mut pure = Vec::new();
     let mut branches = Vec::new();
@@ -268,6 +512,32 @@ pub(super) fn run(
                         }
                     }
                     _ => {}
+                }
+            }
+            if fuel > 0 && f.dfg.insts[i].opcode() == Op::Trapnz {
+                let flag = f.dfg.resolve_aliases(f.dfg.inst_args(i)[0]);
+                // In mixed code, target checks on the immediate path
+                // to a call argument. The normal legality test still
+                // applies, and no argument evaluation moves.
+                let feeds_call = || cursor.is_some_and(|next| {
+                    let d = &f.dfg;
+                    let ir::ValueDef::Result(op, 1) = d.value_def(flag) else {
+                        return false;
+                    };
+                    d.insts[next].opcode().is_call()
+                        && d.inst_args(next).iter().any(|&v| d.resolve_aliases(v) == d.first_result(op))
+                });
+                if !compute && !counts.unrestricted && !feeds_call() {
+                    counts.deferred += 1;
+                } else if safe_flag(f, flag, &mut fuel) {
+                    remove_inputs(f, i, &mut uses);
+                    f.layout.remove_inst(i);
+                    if let ir::ValueDef::Result(producer, 1) = f.dfg.value_def(flag) {
+                        proven_flags.push(producer);
+                    }
+                    counts.proven += 1;
+                    counts.dead += 1;
+                    continue;
                 }
             }
             // A normally completed trap proves its predicate for every
@@ -337,6 +607,12 @@ pub(super) fn run(
         }
         assert_eq!(uses, expected);
     }
+    counts.queries = allowance - fuel;
+    *left -= counts.queries;
+    // Changing the producer earlier would invalidate expression keys.
+    for i in proven_flags {
+        counts.dead += usize::from(discard_unused_flag(f, i, &uses));
+    }
     for i in pure.into_iter().rev() {
         if f.dfg.inst_results(i).iter().all(|v| uses[v.as_u32() as usize] == 0) {
             remove_inputs(f, i, &mut uses);
@@ -364,6 +640,87 @@ mod tests {
         condcodes::IntCC,
         types::{I8, I64},
     };
+
+    #[test]
+    fn reciprocal_bound_requires_exact_operands() {
+        for divisor in [3u64, 7, 1023, u64::MAX] {
+            for wrong in ["none", "factor", "shift", "input", "product"] {
+                let mut f = Function::new();
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                let x = f.dfg.append_block_param(b, I64);
+                let y = f.dfg.append_block_param(b, I64);
+                let (factor, shift, correction) = super::super::body::const_div::recipe(divisor);
+                let mut p = FuncCursor::new(&mut f).at_bottom(b);
+                let c = p
+                    .ins()
+                    .iconst(I64, (factor ^ u64::from(wrong == "factor")) as i64);
+                let input = if wrong == "input" { y } else { x };
+                let mut high = p.ins().umulhi(input, c);
+                if correction {
+                    let diff = p.ins().isub(x, high);
+                    let one = p.ins().iconst(I64, 1);
+                    let half = p.ins().ushr(diff, one);
+                    high = p.ins().iadd(high, half);
+                }
+                let count = p
+                    .ins()
+                    .iconst(I64, i64::from(shift) + i64::from(wrong == "shift"));
+                let quotient = p.ins().ushr(high, count);
+                let scale = p.ins().iconst(
+                    I64,
+                    if wrong == "product" {
+                        0
+                    } else {
+                        divisor as i64
+                    },
+                );
+                let product = p.ins().imul(quotient, scale);
+                assert_eq!(remainder_limit(&f, x, product, &mut 11), None);
+                assert_eq!(
+                    remainder_limit(&f, x, product, &mut 12),
+                    (wrong == "none").then_some(divisor - 1)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bounds_respect_width_fuel_and_live_flags() {
+        for keep in [false, true] {
+            let mut f = Function::new();
+            let entry = f.dfg.make_block();
+            f.layout.append_block(entry);
+            let x = f.dfg.append_block_param(entry, I8);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let mask = pos.ins().iconst(I8, 127);
+            let low = pos.ins().band(x, mask);
+            let two = pos.ins().iconst(I8, 2);
+            let (product, ok) = pos.ins().umul_overflow(low, two);
+            let first = pos.ins().trapnz(ok, ir::TrapCode::unwrap_user(1));
+            let again = pos.ins().trapnz(ok, ir::TrapCode::unwrap_user(2));
+            let (sum, overflow) = pos.ins().uadd_overflow(product, two);
+            let last = pos.ins().trapnz(overflow, ir::TrapCode::unwrap_user(3));
+            if keep {
+                pos.ins().return_(&[sum, ok]);
+            } else {
+                pos.ins().return_(&[sum]);
+            }
+            assert!(!safe_flag(&f, ok, &mut 1));
+            assert!(!safe_flag(&f, overflow, &mut 100));
+            let flow = Flow::new(&f);
+            let mut counts = Counts {
+                intervals: true,
+                ..Default::default()
+            };
+            run(&mut f, &flow, &mut counts, &mut 512, true, true);
+            assert_eq!(counts.proven, 2);
+            assert!(f.layout.inst_block(first).is_none());
+            assert!(f.layout.inst_block(again).is_none());
+            assert!(f.layout.inst_block(last).is_some());
+            assert_eq!(f.display().to_string().contains("umul_overflow"), keep);
+        }
+    }
 
     #[test]
     fn checked_values_include_the_flag_and_respect_dominance() {

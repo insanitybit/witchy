@@ -33,6 +33,11 @@ impl Reciprocal {
     }
 }
 
+pub(in crate::compiler::native) fn recipe(divisor: u64) -> (u64, u32, bool) {
+    let r = Reciprocal::for_divisor(divisor);
+    (r.multiplier, r.shift, r.correction)
+}
+
 impl Body<'_, '_> {
     pub(super) fn unsigned_constant_division(
         &mut self,

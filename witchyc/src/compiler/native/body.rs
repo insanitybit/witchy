@@ -3,7 +3,7 @@ use crate::compiler::scalar_vc::CheckSite;
 mod agreement;
 pub(super) mod aggregates;
 mod calls;
-mod const_div;
+pub(super) mod const_div;
 pub(super) mod divisors;
 mod expression;
 mod memory;
