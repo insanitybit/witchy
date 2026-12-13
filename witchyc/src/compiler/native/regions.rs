@@ -1,6 +1,6 @@
 //! Memory effects for post-inline private functions. Summaries are relative
 //! to physical entry arguments (including any hidden result pointer).
-//! They answer only the clobber question. A transparent call may still
+//! Summaries describe clobbers and returned fields. A call may still
 //! trap or diverge, and is never moved or discarded here.
 use super::alias::{Flow, Root};
 use cranelift_codegen::ir::{
@@ -18,6 +18,7 @@ pub(super) struct Regions {
     transfers: usize,
     writes: BTreeMap<FuncId, Writes>,
     reads: BTreeMap<FuncId, Vec<Field>>,
+    returned: BTreeMap<FuncId, Field>,
     remaining: usize,
 }
 
@@ -134,7 +135,8 @@ struct Field {
     start: i64,
     end: i64,
     ty: cranelift_codegen::ir::Type,
-    flags: cranelift_codegen::ir::MemFlags,
+    // None denotes a plain returned value. Flag IDs are function-local.
+    flags: Option<cranelift_codegen::ir::MemFlags>,
 }
 
 impl Field {
@@ -151,15 +153,16 @@ impl Field {
             start,
             end,
             ty,
-            flags,
+            flags: Some(flags),
         })
     }
 
     // Only ordinary reads within the checked plain loan can be crossed
     // without observing a preceding write on a failing access.
     fn within_loan(self, f: &Function, roots: &[(Value, Root)]) -> bool {
-        let flags = f.dfg.mem_flags[self.flags].with_alias_region(None);
-        if flags != cranelift_codegen::ir::MemFlagsData::new() {
+        if let Some(flags) = self.flags
+            && f.dfg.mem_flags[flags].with_alias_region(None) != cranelift_codegen::ir::MemFlagsData::new()
+        {
             return false;
         }
         let Some(entry) = f.layout.entry_block() else { return false };
@@ -194,13 +197,15 @@ impl BlockMemory {
         }
     }
 
-    fn load(&mut self, field: Field, value: Value, in_bounds: bool) -> Option<Value> {
-        if let Some(cell) = self.cells.iter().find(|cell| cell.field == field) {
+    fn load(&mut self, field: Field, value: Value, in_bounds: bool, overwrites: bool) -> Option<Value> {
+        if let Some(cell) = self.cells.iter().find(|cell| cell.field == field
+            || (in_bounds && cell.field == Field { flags: None, ..field }))
+        {
             return Some(cell.value);
         }
         // Keep earlier stores visible on a failing or overlapping read.
         for cell in &mut self.cells {
-            if !in_bounds || cell.field.overlaps(field) {
+            if !overwrites || !in_bounds || cell.field.overlaps(field) {
                 cell.pending = None;
             }
         }
@@ -500,6 +505,20 @@ impl Regions {
         })
     }
 
+    fn returned_field(&self, f: &Function, roots: &[(Value, Root)], inst: Inst) -> Option<Cell> {
+        let d = &f.dfg;
+        let Data::Call { func_ref, .. } = d.insts[inst] else { return None };
+        let ExternalName::User(name) = d.ext_funcs[func_ref].name else { return None };
+        let name = &f.params.user_named_funcs()[name];
+        let [value] = *d.inst_results(inst) else { return None };
+        if name.namespace != 0 {
+            return None;
+        }
+        let field = Self::mapped_read(f, roots, inst, *self.returned.get(&FuncId::from_u32(name.index))?)?;
+        (field.ty == d.value_type(value) && field.within_loan(f, roots))
+            .then_some(Cell { field, value, pending: None })
+    }
+
     // Compose only completed summaries. A missing callee, unresolved
     // projection or excessive union discards the entire caller summary.
     fn include_reads(
@@ -784,7 +803,7 @@ impl Regions {
                                         list.push(field);
                                     }
                                 }
-                                if let Some(value) = memory.load(field, result, self.overwrites && field.within_loan(f, roots)) {
+                                if let Some(value) = memory.load(field, result, field.within_loan(f, roots), self.overwrites) {
                                     edits.push((inst, value));
                                 } else if can_join && joins.len() < 8 && self.transfers >= 32 {
                                     self.transfers -= 32;
@@ -894,6 +913,12 @@ impl Regions {
                 }
                 match self.effects(f, flow, roots, inst) {
                     Some(effect) => {
+                        if fields && op.is_call() && memory.cells.len() < 8
+                            && let Some(cell) = self.returned_field(f, roots, inst)
+                            && !memory.cells.iter().any(|old| old.field.overlaps(cell.field))
+                        {
+                            memory.cells.push(cell);
+                        }
                         if effect.whole != 0 || !effect.spans.is_empty() {
                             memory.cells.retain(|cell| !effect.clobbers(cell.field));
                             // Without field tracking every store is a whole-root write.
@@ -934,6 +959,18 @@ impl Regions {
             }
         }
         if let Some(reads) = reads.filter(|list| !list.is_empty()) {
+            // The fact must hold at the sole normal exit. Never infer
+            // result identity from a read set alone or a transformed value.
+            if writes.as_ref().is_some_and(|w| w.whole == 0 && w.spans.is_empty())
+                && f.layout.blocks().nth(1).is_none()
+                && let Some(ret) = f.layout.entry_block().and_then(|b| f.layout.last_inst(b))
+                && f.dfg.insts[ret].opcode() == Op::Return
+                && let [value] = f.dfg.inst_args(ret)
+                && let Some(cell) = memory.cells.iter().find(|cell|
+                    cell.value == f.dfg.resolve_aliases(*value) && cell.field.within_loan(f, roots))
+            {
+                self.returned.insert(id, Field { flags: None, ..cell.field });
+            }
             self.reads.insert(id, reads);
         }
         let summarized = writes.is_some();

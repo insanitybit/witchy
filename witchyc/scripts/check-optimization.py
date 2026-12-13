@@ -2613,6 +2613,29 @@ type Wrapped:
     tag: U64
     pair: Pair
 
+fn forwarded(p: &Pair) -> U64:
+    return first(p)
+
+fn reuse_field(w: &mut Wrapped) -> U64:
+    let a = forwarded(&w.pair)
+    w.tag = 9
+    return a + w.pair.left
+
+fn second_field(p: &Pair) -> U64:
+    return p.right
+
+fn changed_field(w: &mut Wrapped) -> U64:
+    let a = second_field(&w.pair)
+    bump(&mut w.pair)
+    return a + w.pair.right
+
+fn shifted(p: &Pair) -> U64:
+    return p.left + 1
+
+fn transformed(p: &Pair) -> U64:
+    let a = shifted(p)
+    return a + p.left
+
 fn delegated(w: &Wrapped) -> U64:
     return w.tag + first(&w.pair)
 
@@ -2632,12 +2655,20 @@ fn main(console: Console<Write>):
     let mut w = Wrapped(2, Pair(7, 11))
     console.print_int(nested(&mut w))
     console.print_int(w.pair.right)
+    console.print_int(reuse_field(&mut w))
+    console.print_int(changed_field(&mut w))
+    console.print_int(transformed(&w.pair))
 """)
-    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n28\n12\n")
+    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n28\n12\n16\n25\n17\n")
     for name, calls in (("across", 2), ("direct", 1), ("nested", 2)):
         assert body(source, name, **isolated).count("call ") == calls
         assert body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="fields").count("call ") == calls + 1
     assert body(source, "overlap", **isolated).count("call ") == 3
+    reused = body(source, "reuse_field", **isolated)
+    assert "load.i64" not in reused and "call " in reused, reused
+    assert "load.i64" in body(source, "reuse_field", **isolated, WITCHY_NATIVE_OPT_DISABLE="fields")
+    for name in ("changed_field", "transformed"):
+        assert "load.i64" in body(source, name, **isolated)
 
 
 def check_repeated():
