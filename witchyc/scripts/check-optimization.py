@@ -215,6 +215,23 @@ fn main(console: Console<Write>):
     assert "brif" in body(masks, "impossible", WITCHY_NATIVE_OPT_DISABLE="bitfacts")
     assert "brif" in body(masks, "possible")
 
+    # A second join forwards both fields together on one arm. Check
+    # comparison agreement and subtraction safety independently.
+    original = masks.read_text()
+    for override, division in ((35, False), (52, True)):
+        updated = original.replace("    if low > high:",
+            f"    if x == 81:\n        low = {override}\n        high = 42\n    if low > high:")
+        masks.write_text(updated)
+        answers[81 * 5] = 1 if division else 7
+        masks.with_suffix(".expected").write_text("".join(f"{n}\n" for n in answers))
+        code = body(masks, "distance", **isolated)
+        assert ("udiv" in code) == division, code
+        if not division:
+            assert "udiv" in body(masks, "distance", **isolated, WITCHY_NATIVE_OPT_DISABLE="joined")
+            masks.write_text(updated.replace("    if low > high:\n        return 100 / x\n", ""))
+            assert "usub_overflow" not in body(masks, "distance", **isolated)
+            assert "usub_overflow" in body(masks, "distance", **isolated, WITCHY_NATIVE_OPT_DISABLE="joined")
+
 
 def check_columns():
     columns = Path(tmp) / "columns.wy"

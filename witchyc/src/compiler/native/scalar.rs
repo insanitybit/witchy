@@ -454,7 +454,7 @@ fn remainder_limit(f: &Function, dividend: Value, product: Value, fuel: &mut usi
 }
 
 // Carry the current executable edges through the expression tree. A
-// query may cross one join on each path. Incoming expressions have
+// query may follow up to four parameter joins. Incoming expressions have
 // their own depth limit and draw from the same instruction allowance.
 type Joins<'a> = Option<(&'a Pending, &'a Flow)>;
 
@@ -466,17 +466,44 @@ fn paired<T>(
     mut combine: impl FnMut(Option<T>, Bounds, Bounds) -> Option<T>,
 ) -> Option<T> {
     let (pending, flow) = joins?;
+    let mut result = None;
+    paired_path(f, pending, flow, [x, y], fuel, &mut [None; 4], &mut |a, b| {
+        result = Some(combine(result.take(), a, b)?);
+        Some(())
+    })?;
+    result
+}
+
+// A relay may reorder columns. Re-read the two positions at every
+// level and require complete edge coverage before publishing a result.
+fn paired_path(
+    f: &Function, pending: &Pending, flow: &Flow, pair: [Value; 2], fuel: &mut usize,
+    path: &mut [Option<ir::Block>; 4], visit: &mut impl FnMut(Bounds, Bounds) -> Option<()>,
+) -> Option<()> {
     let d = &f.dfg;
-    let x = d.resolve_aliases(x);
+    let [x, y] = pair.map(|v| d.resolve_aliases(v));
     let ir::ValueDef::Param(left, _) = d.value_def(x) else { return None };
-    let ir::ValueDef::Param(right, pos) = d.value_def(d.resolve_aliases(y)) else { return None };
-    if left != right || pos >= 16 {
+    let ir::ValueDef::Param(right, pos) = d.value_def(y) else { return None };
+    if left != right || pos >= 16 || path.contains(&Some(left)) {
         return None;
     }
-    pending.incoming_fact(f, flow, x, fuel, |prior, a, call, fuel| {
-        let b = call.args(&d.value_lists).nth(pos as usize)?.as_value()?;
-        combine(prior, bounds(f, a, 4, fuel, None)?, bounds(f, b, 4, fuel, None)?)
-    })
+    let level = path.iter().position(Option::is_none)?;
+    path[level] = Some(left);
+    let result = pending.incoming_fact(f, flow, x, fuel, |_, a, call, fuel| {
+        let b = d.resolve_aliases(call.args(&d.value_lists).nth(pos as usize)?.as_value()?);
+        if matches!((d.value_def(a), d.value_def(b)),
+            (ir::ValueDef::Param(..), ir::ValueDef::Param(..)))
+        {
+            if *fuel == 0 {
+                return None;
+            }
+            paired_path(f, pending, flow, [a, b], fuel, path, visit)
+        } else {
+            visit(bounds(f, a, 4, fuel, None)?, bounds(f, b, 4, fuel, None)?)
+        }
+    });
+    path[level] = None;
+    result
 }
 
 fn paired_arithmetic(
@@ -1211,6 +1238,46 @@ mod tests {
                 let range = bounds(&f, delta, 4, &mut 128, joins).unwrap();
                 assert_eq!((range.lo, range.hi), (10, 10));
             }
+        }
+    }
+
+    #[test]
+    fn paired_relays_follow_reordered_columns_and_require_complete_coverage() {
+        for (cycle, delta, safe) in [(false, 190, true), (false, 210, false), (true, 190, false)] {
+            let mut f = Function::new();
+            let [entry, join, relay, exit] = [(); 4].map(|_| f.dfg.make_block());
+            for block in [entry, join, relay, exit] {
+                f.layout.append_block(block);
+            }
+            let gate = f.dfg.append_block_param(entry, I8);
+            let high = f.dfg.append_block_param(join, I8);
+            let low = f.dfg.append_block_param(join, I8);
+            let b = f.dfg.append_block_param(relay, I8);
+            let a = f.dfg.append_block_param(relay, I8);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let x = pos.ins().iconst(I8, 20);
+            let y = pos.ins().iconst(I8, 10);
+            let u = pos.ins().iconst(I8, 200);
+            let v = pos.ins().iconst(I8, delta);
+            pos.ins().brif(gate, join, &[x.into(), y.into()], join, &[u.into(), v.into()]);
+            pos.goto_bottom(join);
+            pos.ins().jump(relay, &[low.into(), high.into()]);
+            pos.goto_bottom(relay);
+            if cycle {
+                pos.ins().brif(gate, join, &[a.into(), b.into()], exit, &[]);
+            } else {
+                pos.ins().jump(exit, &[]);
+            }
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[a, b]);
+            let flow = Flow::new(&f);
+            let pending = Pending::default();
+            let joins = Some((&pending, &flow));
+            let query = |fuel: &mut usize| paired_arithmetic(&f, joins, [a, b], Op::Isub, 255, fuel);
+            assert_eq!(query(&mut 128).map(|r| (r.lo, r.hi)), safe.then_some((10, 10)));
+            assert!(query(&mut 5).is_none());
+            let key = Key::Compare(IntCC::UnsignedGreaterThan, a, b);
+            assert_eq!(bounded_compare(&f, key, &mut 128, joins), safe.then_some(1));
         }
     }
 
