@@ -576,6 +576,33 @@ fn first(""").replace("bytes[i] == needle", "same(bytes[i], needle)")
             assert "vhigh_bits" in ir and op in ir, ir
         for switch in ("predicates", "compositional"):
             assert "vhigh_bits" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE=switch)
+        compound = direct.replace("bytes[i] == needle", "bytes[i] <= needle && needle <= bytes[i]")
+        wrapped = helper.replace("fn same(", """fn at_most(x: U8, y: U8) -> Bool:
+    return y >= x
+
+fn same(""").replace("return left == right", """let low = at_most(left, right)
+    let copy = right
+    return low && at_most(copy, left)""")
+        methods = direct.replace("fn first(", """trait Matches:
+    fn matches(self: Self, other: Self) -> Bool
+
+impl Matches for U8:
+    fn matches(self: U8, other: U8) -> Bool:
+        return other == self
+
+fn same<T: Matches>(a: T, b: T) -> Bool:
+    return a.matches(b)
+
+fn first(""")
+        generic = methods.replace("bytes[i] == needle", "same(bytes[i], needle)")
+        method = methods.replace("bytes[i] == needle", "bytes[i].matches(needle)")
+        for variant in (compound, wrapped, generic, method):
+            scan.write_text(variant)
+            assert "vhigh_bits" in body(scan, "count", **isolate)
+            assert "vhigh_bits" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolate)
+        # Even an unused local must keep its original checked evaluation.
+        scan.write_text(wrapped.replace("let copy = right", "let _ = right + 1\n    let copy = right"))
+        assert "vhigh_bits" not in body(scan, "count", **isolate)
         # A checked expression with the same result on these inputs can trap.
         scan.write_text(helper.replace("return left == right",
                                        "return left + 1 == right + 1"))

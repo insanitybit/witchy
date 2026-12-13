@@ -46,6 +46,7 @@ pub(super) struct Pipeline {
     pair_budget: usize,
     scan: bool,
     pub(super) predicates: bool,
+    pub(super) conditions: bool,
     aggregate_budget: usize,
     calls: bool,
     aggregates: bool,
@@ -101,6 +102,7 @@ impl Pipeline {
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut regions = literals && super::alias::enabled();
+        let mut conditions = scan;
         let mut predicates = scan;
         let mut executable = literals;
         let mut across_joins = literals;
@@ -131,6 +133,7 @@ impl Pipeline {
                 }
                 "relations" => relations = false,
                 "regions" => regions = false,
+                "conditions" => conditions = false,
                 "predicates" => predicates = false,
                 "dominators" => across_joins = false,
                 "executable" => executable = false,
@@ -164,6 +167,7 @@ impl Pipeline {
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
             predicates: scan && predicates,
+            conditions: scan && predicates && conditions,
             aggregate_budget: if aggregates { 1 << 20 } else { 0 },
             calls, aggregates, pairs, captures, specialize, relations, edges,
             literals,
@@ -283,6 +287,7 @@ impl Pipeline {
         super::body::unroll::State {
             measure: self.report.is_some(),
             scan: self.scan,
+            conditions: self.conditions,
             factor: self.unroll,
             available: self.expansion.min(256),
             visit_limit: self.loop_visits.min(128),

@@ -414,7 +414,7 @@ fn object(
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
     let mut optimizer = optimize::Pipeline::new(&plan)?;
     let mut demanded = optimizer.demand(&plan, allocator_marker, &layout)?;
-    let functions = plan
+    let mut functions = plan
         .instances
         .iter()
         .enumerate()
@@ -488,6 +488,9 @@ fn object(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    if optimizer.conditions {
+        body::scan::condition::extend(&plan, &mut functions);
+    }
     times.lower_ns = phase.elapsed().as_nanos();
 
     let mut builder = FunctionBuilderContext::new();

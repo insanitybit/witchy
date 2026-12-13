@@ -1,0 +1,218 @@
+//! Summarize a total predicate on two bytes by its truth values for
+//! less, equal and greater. Combining masks is legal only after BOTH
+//! operands have been shown total, including the short-circuited side.
+use super::{Binary, Expr, IntCC, Logical, Scalar, Stmt, Ty, body, root};
+use crate::compiler::instances::Plan;
+
+const BYTE: Ty = Ty::Unsigned(Scalar::U8);
+const LT: u8 = 1;
+const EQ: u8 = 2;
+const GT: u8 = 4;
+const ALL: u8 = LT | EQ | GT;
+
+fn mask(cc: IntCC) -> Option<u8> {
+    Some(match cc {
+        IntCC::Equal => EQ,
+        IntCC::NotEqual => LT | GT,
+        IntCC::UnsignedLessThan => LT,
+        IntCC::UnsignedLessThanOrEqual => LT | EQ,
+        IntCC::UnsignedGreaterThan => GT,
+        IntCC::UnsignedGreaterThanOrEqual => GT | EQ,
+        _ => return None,
+    })
+}
+
+fn relation(bits: u8) -> Option<IntCC> {
+    use IntCC::*;
+    [
+        Equal,
+        NotEqual,
+        UnsignedLessThan,
+        UnsignedLessThanOrEqual,
+        UnsignedGreaterThan,
+        UnsignedGreaterThanOrEqual,
+    ]
+    .into_iter()
+    .find(|cc| mask(*cc) == Some(bits))
+}
+
+#[derive(Clone, Copy)]
+enum Fact {
+    Byte(u8),
+    Test(u8),
+}
+
+impl Fact {
+    fn test(self) -> Option<u8> {
+        if let Fact::Test(bits) = self {
+            Some(bits)
+        } else {
+            None
+        }
+    }
+}
+
+fn evaluate<'a>(
+    e: &'a Expr,
+    read: &mut impl FnMut(&'a Expr) -> Option<Fact>,
+    target: &mut impl FnMut(usize) -> Option<IntCC>,
+    work: &mut usize,
+    depth: usize,
+) -> Option<u8> {
+    *work = work.checked_sub(1)?;
+    if depth == 0 || e.ty != Ty::Bool {
+        return None;
+    }
+    let (cc, x, y) = match &e.kind {
+        Logical::ReadPlace(_) => return read(e)?.test(),
+        Logical::Not(inner) => return Some(ALL ^ evaluate(inner, read, target, work, depth - 1)?),
+        Logical::Binary(_, op @ (Binary::And | Binary::Or), a, b) => {
+            let left = evaluate(a, read, target, work, depth - 1)?;
+            let right = evaluate(b, read, target, work, depth - 1)?;
+            return Some(if matches!(op, Binary::And) {
+                left & right
+            } else {
+                left | right
+            });
+        }
+        Logical::Binary(_, op, a, b) => (super::relation(op)?, a.as_ref(), b.as_ref()),
+        Logical::Call(call) if call.contract_site.is_none() => {
+            let [a, b] = call.args.as_slice() else {
+                return None;
+            };
+            (target(call.instance? as usize)?, a, b)
+        }
+        _ => return None,
+    };
+    if x.ty != BYTE || y.ty != BYTE {
+        return None;
+    }
+    let (Fact::Byte(a), Fact::Byte(b)) = (read(x)?, read(y)?) else {
+        return None;
+    };
+    let bits = mask(cc)?;
+    Some(if a == b {
+        if bits & EQ != 0 { ALL } else { 0 }
+    } else if a == 0 {
+        bits
+    } else {
+        (bits & EQ) | ((bits & LT) << 2) | ((bits & GT) >> 2)
+    })
+}
+
+// Acyclic wrappers only. Resolve exact checked targets, without relying on
+// traversal order or recursively expanding an entire call graph.
+fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<IntCC> {
+    *fuel = fuel.checked_sub(1)?;
+    if path.len() >= 8 || path.contains(&i) {
+        return None;
+    }
+    let f = &plan.instances.get(i)?.function;
+    if f.params.as_slice() != [BYTE, BYTE]
+        || f.result != Ty::Bool
+        || f.contract.is_some()
+        || f.suspends
+        || !f.addressed.is_empty()
+        || f.body.len() > 10
+        || f.locals.len() > 12
+        || f.locals.iter().any(|l| l.ty != BYTE && l.ty != Ty::Bool)
+    {
+        return None;
+    }
+    let (Stmt::Return(value, drops, _), prefix) = body(&f.body).split_last()? else {
+        return None;
+    };
+    if !drops.is_empty() {
+        return None;
+    }
+    path.push(i);
+    let mut slots = [None; 12];
+    slots[0] = Some(Fact::Byte(0));
+    slots[1] = Some(Fact::Byte(1));
+    let mut work = 32;
+    let mut target = |id| summarize(plan, id, path, fuel);
+    for stmt in prefix {
+        let Stmt::Set(id, expr) = stmt else {
+            return None;
+        };
+        let mut read = |e: &Expr| *slots.get(root(e)? as usize)?;
+        let fact = if expr.ty == BYTE {
+            read(expr)?
+        } else {
+            Fact::Test(evaluate(expr, &mut read, &mut target, &mut work, 10)?)
+        };
+        let slot = slots.get_mut(*id as usize)?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(fact);
+    }
+    let bits = evaluate(
+        value,
+        &mut |e| *slots.get(root(e)? as usize)?,
+        &mut target,
+        &mut work,
+        10,
+    )?;
+    path.pop();
+    relation(bits)
+}
+
+pub(in crate::compiler::native) fn extend(
+    plan: &Plan,
+    functions: &mut [super::super::super::Function],
+) {
+    let mut remaining = 4096usize;
+    let mut path = Vec::new();
+    for (i, func) in functions.iter_mut().enumerate() {
+        if remaining == 0 {
+            break;
+        }
+        if func.predicate.is_some() || plan.instances[i].function.params.as_slice() != [BYTE, BYTE]
+        {
+            continue;
+        }
+        path.clear();
+        let limit = remaining.min(16);
+        let mut fuel = limit;
+        func.predicate = summarize(plan, i, &mut path, &mut fuel);
+        remaining -= limit - fuel;
+    }
+}
+
+pub(super) fn direct<'a>(
+    functions: &[super::super::super::Function],
+    check: &'a Expr,
+    data: u32,
+    index: u32,
+) -> Option<(IntCC, &'a Expr)> {
+    let mut needle: Option<&Expr> = None;
+    let mut read = |e: &'a Expr| {
+        if let Logical::SliceIndex(slice, at, _) = &e.kind {
+            if root(slice)? != data || root(at)? != index {
+                return None;
+            }
+            return Some(Fact::Byte(0));
+        }
+        if !matches!(e.kind, Logical::U64(_)) && root(e).is_none() {
+            return None;
+        }
+        if let Some(n) = needle {
+            match (&e.kind, &n.kind) {
+                (Logical::U64(a), Logical::U64(b)) if a == b => {}
+                _ if root(e)? == root(n)? => {}
+                _ => return None,
+            }
+        }
+        needle = Some(e);
+        Some(Fact::Byte(1))
+    };
+    let bits = evaluate(
+        check,
+        &mut read,
+        &mut |i| functions.get(i)?.predicate,
+        &mut 32,
+        10,
+    )?;
+    Some((relation(bits)?, needle?))
+}

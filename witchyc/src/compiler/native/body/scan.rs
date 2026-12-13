@@ -1,6 +1,7 @@
 //! Vector prefixes for read-only byte scans. A selected chunk has sixteen
 //! initialized bytes and no effects other than changes to scalar SSA locals.
 //! The ordinary scalar loop still executes the tail and all failing paths.
+pub(in crate::compiler::native) mod condition;
 use super::{
     Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result, Stmt, Ty,
 };
@@ -72,7 +73,7 @@ pub(in crate::compiler::native) fn predicate(
     relation(op)
 }
 
-fn recognize<'a>(functions: &[super::super::Function], test: &'a Expr, stmts: &'a [Stmt]) -> Option<Scan<'a>> {
+fn recognize<'a>(functions: &[super::super::Function], test: &'a Expr, stmts: &'a [Stmt], conditions: bool) -> Option<Scan<'a>> {
     let Logical::Binary(_, Binary::Lt, i, n) = &test.kind else {
         return None;
     };
@@ -88,24 +89,29 @@ fn recognize<'a>(functions: &[super::super::Function], test: &'a Expr, stmts: &'
     }
     // Both forms pass through the same operand checks below. In particular,
     // neither argument can contain a call, mutation or an extra checked operation.
-    let (relation, x, y) = match &check.kind {
-        Logical::Binary(_, op, x, y) => (relation(op)?, x.as_ref(), y.as_ref()),
-        Logical::Call(call) => {
-            let [x, y] = call.args.as_slice() else { return None };
-            (functions.get(call.instance? as usize)?.predicate?, x, y)
+    let (relation, y) = if conditions {
+        condition::direct(functions, check, root(bytes)?, index)?
+    } else {
+        let (relation, x, y) = match &check.kind {
+            Logical::Binary(_, op, x, y) => (relation(op)?, x.as_ref(), y.as_ref()),
+            Logical::Call(call) => {
+                let [x, y] = call.args.as_slice() else { return None };
+                (functions.get(call.instance? as usize)?.predicate?, x, y)
+            }
+            _ => return None,
+        };
+        let Logical::SliceIndex(data, at, _) = &x.kind else {
+            return None;
+        };
+        if root(data)? != root(bytes)?
+            || root(at)? != index
+            || x.ty != Ty::Unsigned(Scalar::U8)
+            || y.ty != x.ty
+        {
+            return None;
         }
-        _ => return None,
+        (relation, y)
     };
-    let Logical::SliceIndex(data, at, _) = &x.kind else {
-        return None;
-    };
-    if root(data)? != root(bytes)?
-        || root(at)? != index
-        || x.ty != Ty::Unsigned(Scalar::U8)
-        || y.ty != x.ty
-    {
-        return None;
-    }
     let total = match body(yes) {
         [Stmt::Return(val, _, _)] if root(val)? == index => None,
         [s] => Some(increment(s)?),
@@ -141,7 +147,7 @@ impl Body<'_, '_> {
         result
     }
     fn emit_scan(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
-        let Some(s) = recognize(self.functions, test, stmts) else {
+        let Some(s) = recognize(self.functions, test, stmts, self.loops.conditions) else {
             return Ok(());
         };
         let scalar = |id: u32| match self.locals[id as usize] {
