@@ -3421,6 +3421,48 @@ fn main(console: Console<Write>):
     loops.with_suffix(".expected").write_text(f"{oracle(32, 1)}\n{oracle(19, 7)}\n")
     body(loops, "channels", **isolated)
 
+    # Distinct diamonds compare equal header values with opposite polarity.
+    paired = """import console
+
+fn channels(end: U64, seed: U64) -> U64:
+    let mut left = seed
+    let mut right = seed
+    let mut sum: U64 = 0
+    for i in 0..end:
+        sum += left ^ right
+        if left < 17:
+            left += 1
+        else:
+            left += 3
+        if right >= 17:
+            right += 3
+        else:
+            right += 1
+    return sum
+
+fn main(console: Console<Write>):
+    console.print_int(channels(32, 1))
+    console.print_int(channels(19, 7))
+"""
+    for threshold, step in [(17, 3), (18, 3), (17, 2)]:
+        loops.write_text(paired.replace("right >= 17", f"right >= {threshold}").replace(
+            "right += 3", f"right += {step}"))
+        answers = []
+        for end, seed in [(32, 1), (19, 7)]:
+            left = right = seed
+            total = 0
+            for _ in range(end):
+                total += left ^ right
+                left += 1 if left < 17 else 3
+                right += step if right >= threshold else 1
+            answers.append(total)
+        loops.with_suffix(".expected").write_text("".join(f"{value}\n" for value in answers))
+        ir = body(loops, "channels", **isolated)
+        assert ("bxor" in ir) == any(answers), ir
+        if not any(answers):
+            assert "bxor" in body(loops, "channels", WITCHY_NATIVE_OPT_DISABLE="carried", **isolated)
+
+
 
 def check_record_flow():
     source = Path(tmp) / "record-flow.wy"

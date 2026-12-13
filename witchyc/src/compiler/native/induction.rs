@@ -4,7 +4,7 @@
 use super::alias::Flow;
 use cranelift_codegen::{
     ir::{
-        Block, Function, Inst, InstructionData as Data, Opcode as Op, Value, ValueDef, types::I64,
+        Block, Function, Inst, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::CondCode, types::I64,
     },
     loop_analysis::{Loop, LoopAnalysis},
 };
@@ -417,6 +417,92 @@ struct Updates<'a> {
     lp: Loop,
 }
 
+// Recover a two-way value choice from a select or a simple diamond.
+// Require a single common branch and exactly one incoming edge per arm.
+// A loop header or an inner loop could refer to a different iteration.
+fn choice(ctx: &Updates<'_>, value: Value) -> Option<(Value, [Value; 2])> {
+    let d = &ctx.f.dfg;
+    let (join, index) = match d.value_def(value) {
+        ValueDef::Result(i, 0) if d.insts[i].opcode() == Op::Select => {
+            let &[test, yes, no] = d.inst_args(i) else { return None };
+            return Some((test, [yes, no]));
+        }
+        ValueDef::Param(block, index) if index < 12 => (block, index),
+        _ => return None,
+    };
+    let header = ctx.loops.loop_header(ctx.lp);
+    let local = |block| block != header && ctx.loops.innermost_loop(block) == Some(ctx.lp)
+        && ctx.flow.domtree.block_dominates(header, block);
+    if !local(join) {
+        return None;
+    }
+    let mut incoming = ctx.flow.cfg.pred_iter(join);
+    let edges = [incoming.next()?, incoming.next()?];
+    if incoming.next().is_some() {
+        return None;
+    }
+    let mut origin = None;
+    let mut arms = [None; 2];
+    for edge in edges {
+        if !local(edge.block) || d.insts[edge.inst].opcode() != Op::Jump {
+            return None;
+        }
+        let mut preds = ctx.flow.cfg.pred_iter(edge.block);
+        let pred = preds.next()?;
+        if preds.next().is_some() || !local(pred.block)
+            || !ctx.flow.domtree.block_dominates(pred.block, join)
+            || origin.is_some_and(|i| i != pred.inst)
+        {
+            return None;
+        }
+        origin = Some(pred.inst);
+        let Data::Brif { blocks, .. } = d.insts[pred.inst] else { return None };
+        let slot = blocks.iter().position(|b| b.block(&d.value_lists) == edge.block)?;
+        let [call] = d.insts[edge.inst].branch_destination(&d.jump_tables, &d.exception_tables)
+            else { return None };
+        arms[slot] = Some(call.args(&d.value_lists).nth(index as usize)?.as_value()?);
+    }
+    let Data::Brif { arg, .. } = d.insts[origin?] else { return None };
+    Some((arg, [arms[0]?, arms[1]?]))
+}
+
+// Match comparisons under the header equality hypothesis. A complement
+// exchanges the arms. The underlying comparisons and traps stay in place.
+fn reversed(
+    ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel: &mut usize,
+) -> Option<bool> {
+    let d = &ctx.f.dfg;
+    let strip = |v| {
+        let v = d.resolve_aliases(v);
+        if let ValueDef::Result(i, 0) = d.value_def(v)
+            && let Data::Unary { opcode: Op::Uextend, arg } = d.insts[i]
+        {
+            return d.resolve_aliases(arg);
+        }
+        v
+    };
+    let (x, y) = (strip(x), strip(y));
+    if x == y {
+        return Some(false);
+    }
+    let compare = |v| {
+        let ValueDef::Result(i, 0) = d.value_def(v) else { return None };
+        let Data::IntCompare { cond, args, .. } = d.insts[i] else { return None };
+        Some((cond, args))
+    };
+    let (cc, [a, b]) = compare(x)?;
+    let (test, [c, e]) = compare(y)?;
+    for (other, left, right) in [(test, c, e), (test.swap_args(), e, c)] {
+        if (cc == other || cc == other.complement())
+            && congruent(ctx, pair, a, left, depth, fuel)
+            && congruent(ctx, pair, b, right, depth, fuel)
+        {
+            return Some(cc != other);
+        }
+    }
+    None
+}
+
 fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel: &mut usize) -> bool {
     if *fuel == 0 {
         return false;
@@ -433,6 +519,20 @@ fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8,
     }
     if depth == 0 {
         return false;
+    }
+    // Separate branches may compute equal updates under equivalent
+    // conditions. Same-join columns already have exact edge correlation.
+    if !matches!((d.value_def(x), d.value_def(y)),
+        (ValueDef::Param(a, _), ValueDef::Param(b, _)) if a == b)
+        && let Some((test, [a, b])) = choice(ctx, x)
+        && let Some((other, mut arms)) = choice(ctx, y)
+        && let Some(swap) = reversed(ctx, pair, test, other, depth - 1, fuel)
+    {
+        if swap {
+            arms.swap(0, 1);
+        }
+        return congruent(ctx, pair, a, arms[0], depth - 1, fuel)
+            && congruent(ctx, pair, b, arms[1], depth - 1, fuel);
     }
     // Inlining introduces continuation parameters between a computation
     // and its latch. Follow all arms within this iteration only. Never
@@ -478,16 +578,6 @@ fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8,
             }
         }
         return found;
-    }
-    // Branch simplification may have expressed the same join as
-    // two selects. Require the identical SSA condition and arm order.
-    if let (ValueDef::Result(i, 0), ValueDef::Result(j, 0)) = (d.value_def(x), d.value_def(y))
-        && d.insts[i].opcode() == Op::Select && d.insts[j].opcode() == Op::Select
-    {
-        let ([cond, a, b], [test, c, e]) = (d.inst_args(i), d.inst_args(j)) else { return false };
-        return d.resolve_aliases(*cond) == d.resolve_aliases(*test)
-            && congruent(ctx, pair, *a, *c, depth - 1, fuel)
-            && congruent(ctx, pair, *b, *e, depth - 1, fuel);
     }
     let parts = |v| {
         let ValueDef::Result(i, 0) = d.value_def(v) else { return None };
@@ -716,7 +806,9 @@ mod tests {
 
     #[test]
     fn correlated_latch_requires_matching_arms_and_condition() {
-        for case in ["edges", "selects", "swapped", "different-test", "different-edge", "disabled"] {
+        use cranelift_codegen::ir::condcodes::IntCC::*;
+        for case in ["edges", "selects", "swapped", "different-test", "different-edge", "disabled",
+                     "inverse", "reordered", "signed", "wrong-arms"] {
             let mut sig = Signature::new(CallConv::SystemV);
             sig.params.push(AbiParam::new(I64));
             let mut f = Function::with_name_signature(UserFuncName::user(0, 0), sig);
@@ -746,7 +838,20 @@ mod tests {
             } else {
                 let test = if case == "different-test" { seed } else { a };
                 let (y, v) = if case == "swapped" { (v, y) } else { (y, v) };
-                let p = pos.ins().select(a, x, u);
+                let (condition, test, y, v) = match case {
+                    "inverse" | "wrong-arms" | "reordered" | "signed" => {
+                        let condition = pos.ins().icmp(UnsignedLessThan, a, one);
+                        let test = match case {
+                            "reordered" => pos.ins().icmp(UnsignedLessThanOrEqual, one, b),
+                            "signed" => pos.ins().icmp(SignedGreaterThanOrEqual, b, one),
+                            _ => pos.ins().icmp(UnsignedGreaterThanOrEqual, b, one),
+                        };
+                        if case == "wrong-arms" { (condition, test, y, v) }
+                        else { (condition, test, v, y) }
+                    }
+                    _ => (a, test, y, v),
+                };
+                let p = pos.ins().select(condition, x, u);
                 let q = pos.ins().select(test, y, v);
                 pos.ins().jump(latch, &[]);
                 pos.goto_bottom(latch);
@@ -755,7 +860,7 @@ mod tests {
             let flow = Flow::new(&f);
             let mut counts = Counts::default();
             run(false, case != "disabled", &mut f, &flow, &mut 512, &mut counts);
-            assert_eq!(f.dfg.resolve_aliases(b) == a, matches!(case, "edges" | "selects"), "{case}");
+            assert_eq!(f.dfg.resolve_aliases(b) == a, matches!(case, "edges" | "selects" | "inverse" | "reordered"), "{case}");
             cranelift_codegen::verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
         }
     }
