@@ -543,7 +543,7 @@ impl Body<'_, '_> {
             return Ok(());
         };
         let cost = if interval.is_some() {
-            96
+            98
         } else if filter.is_some() || matches!(kind, Kind::Min | Kind::Max) {
             72
         } else {
@@ -562,6 +562,14 @@ impl Body<'_, '_> {
         let seed = self.fb.use_var(acc);
         let stop = self.chunk_stop(len, 16);
         let mut safe = self.chunk_fits(start, len, 16, stop);
+        let tail = self.fb.create_block();
+        // Skip interval setup and overflow arithmetic when no vector fits.
+        if interval.is_some() {
+            let prepare = self.fb.create_block();
+            self.fb.ins().brif(safe, prepare, &[], tail, &[]);
+            self.switch_to(prepare);
+            safe = self.fb.ins().iconst(I8, 1);
+        }
         if !direct {
             // The original test may use a caller-supplied limit. If
             // out of range, preserve the exact scalar failure point.
@@ -615,7 +623,6 @@ impl Body<'_, '_> {
         let prepared = map.map(|m| m.prepare(self)).transpose()?;
         let head = self.fb.create_block();
         let finish = self.fb.create_block();
-        let tail = self.fb.create_block();
         let initial = kind.initial(self);
         let ty = self.fb.func.dfg.value_type(initial);
         let state = self.fb.append_block_param(head, ty);

@@ -2865,6 +2865,8 @@ fn main(console: Console<Write>):
     window.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
     packed = body(window, "distance", **isolated)
     assert "load.i8x16" in packed and "iadd_pairwise" in packed, packed
+    # Short inputs branch to scalar execution before computing the interval width.
+    assert packed.index("brif ") < packed.index("umin") < packed.index("load.i8x16"), packed
     assert "load.i8x16" not in body(window, "distance", WITCHY_NATIVE_OPT_DISABLE="fold", **isolated)
     window.write_text(window.read_text().replace("value - low", "value - bias"))
     expected = [7 + sum(x for x in data[:stop] if l <= x + b <= h)
