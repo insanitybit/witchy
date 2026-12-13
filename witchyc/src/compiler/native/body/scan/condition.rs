@@ -277,10 +277,10 @@ pub(in crate::compiler::native) fn extend(
 // Normalize a total predicate over at most two symbolic byte values.
 // The caller validates each reachable byte expression and supplies its
 // identity after substitution, so reordered and repeated operands agree.
-pub(super) fn pair<T: Copy + Eq>(
+pub(super) fn pair<'a, T: Copy + Eq>(
     functions: &[super::super::super::Function],
-    check: &Expr,
-    mut operand: impl FnMut(&Expr) -> Option<T>,
+    check: &'a Expr,
+    mut operand: impl FnMut(&'a Expr) -> Option<T>,
 ) -> Option<(IntCC, T, T)> {
     let mut values = [None; 2];
     let bits = evaluate(

@@ -1229,6 +1229,67 @@ fn main(console: Console<Write>):
     code = check(program, [x ^ 91 if x < 124 else x & 127 for x in raw])
     assert "load.i8x16" in code and "bitselect" in code, code
     assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
+    direct = """import console
+
+fn paint(dst: &mut [U8], src: &[U8], threshold: U8, key: U8):
+    for i in 0..dst.len():
+        let x = src[i]
+        let mut value = x & 127
+        if x < threshold:
+            value = x ^ key
+        dst[i] = value
+
+fn main(console: Console<Write>):
+    let mut src: [U8; 67] = [0; 67]
+    let mut dst: [U8; 67] = [0; 67]
+    for i in 0..67:
+        src[i] = U8.truncate(i * 31)
+    paint(dst.slice_mut(), src.slice(), 124, 91)
+    for i in 0..67:
+        console.print_int(U8.to_u64(dst[i]))
+"""
+    expected = [x ^ 91 if x < 124 else x & 127 for x in raw]
+    code = check(direct, expected)
+    assert "load.i8x16" in code and "bitselect" in code, code
+    assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+    both = direct.replace("value = x & 127", "value = x").replace(
+        "value = x ^ key", "value = value ^ key\n        else:\n            value = value & 127")
+    code = check(both, expected)
+    assert "load.i8x16" in code and "bitselect" in code, code
+
+    # If the conditional stream is short, the original branch controls whether it traps.
+    short = """import console
+
+fn paint(dst: &mut [U8], src: &[U8], limit: U8, flags: &[U8]):
+    for i in 0..dst.len():
+        let x = src[i]
+        let mut value = x & 127
+        if x < limit:
+            value = flags[i]
+        dst[i] = value
+
+fn main(console: Console<Write>):
+    let mut src: [U8; 67] = [0; 67]
+    let mut dst: [U8; 67] = [0; 67]
+    for i in 0..67:
+        src[i] = U8.truncate(i)
+    let flags: [U8; 17] = [99; 17]
+    paint(dst.slice_mut(), src.slice(), 17, flags.slice())
+    for i in 0..67:
+        console.print_int(U8.to_u64(dst[i]))
+"""
+    code = check(short, [99] * 17 + list(range(17, 67)))
+    assert code.count("load.i8x16") == 2 and "bitselect" in code, code
+    source.write_text(short.replace("17, flags.slice()", "18, flags.slice()"))
+    failures = []
+    for mode in ("off", "on"):
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT=mode, **isolated)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode != 0 and not result.stdout, result
+        failures.append(result.returncode)
+    assert failures[0] == failures[1]
+
     # Resolve the same ordering through a branchy callee and reversed arguments.
     earlier = program.replace("fn classify(", """fn earlier(limit: U8, x: U8) -> Bool:
     if x == limit:

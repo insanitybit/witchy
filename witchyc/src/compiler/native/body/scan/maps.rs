@@ -282,6 +282,37 @@ impl<'a> Sources<'a> {
         Some(recipe)
     }
 
+    // Merge one branch-local update into an existing per-iteration binding.
+    // Read both arms against the incoming environment. Every source load
+    // joins the extent and overlap checks, even if only one arm uses it.
+    fn update(
+        &mut self, stmt: &'a Stmt, index: u32, functions: &[Function], recipe: &mut Recipe,
+    ) -> Option<()> {
+        fn assignment(stmts: &[Stmt]) -> Option<(u32, &Expr)> {
+            let [Stmt::StorePlace(_, p, None, rhs)] = body(stmts) else { return None };
+            (!p.pointer && p.projections.is_empty() && p.ty == Ty::Unsigned(Scalar::U8))
+                .then_some((p.root, rhs))
+        }
+        let Stmt::If(test, yes, no) = stmt else { return None };
+        let (id, taken) = assignment(yes)?;
+        let slot = self.bindings.iter().position(|v| v.is_some_and(|(local, _)| local == id))?;
+        let (cc, left, right) = super::condition::pair(functions, test, |expr| {
+            self.collect(expr, index, functions, recipe, 0)
+        })?;
+        let Operand::Result(mask) = recipe.push(Step::Mask(cc), [left, right])? else { return None };
+        let a = self.collect(taken, index, functions, recipe, 0)?;
+        let b = if body(no).is_empty() {
+            self.bindings[slot]?.1
+        } else {
+            let (other, skipped) = assignment(no)?;
+            if other != id { return None; }
+            self.collect(skipped, index, functions, recipe, 0)?
+        };
+        let merged = recipe.push(Step::Select(mask), [a, b])?;
+        self.bindings[slot] = Some((id, merged));
+        Some(())
+    }
+
     fn collect(
         &mut self, expr: &'a Expr, index: u32, functions: &[Function],
         recipe: &mut Recipe, depth: usize,
@@ -367,6 +398,7 @@ struct Kernel<'a> {
 fn kernel<'a>(
     functions: &[Function],
     zip: bool,
+    conditions: bool,
     canonical: bool,
     test: &'a Expr,
     stmts: &'a [Stmt],
@@ -416,6 +448,10 @@ fn kernel<'a>(
             return None;
         }
         for (i, stmt) in prefix.iter().enumerate() {
+            if conditions && matches!(stmt, Stmt::If(..)) {
+                sources.update(stmt, visible, functions, &mut recipe)?;
+                continue;
+            }
             let Stmt::Set(id, init) = stmt else { return None };
             if [visible, index, *cell].contains(id) || Some(*id) == saved
                 || sources.bindings.iter().flatten().any(|(bound, _)| bound == id)
@@ -481,7 +517,9 @@ fn kernel<'a>(
 
 impl Body<'_, '_> {
     pub(super) fn map_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<bool> {
-        let Some(k) = kernel(self.functions, self.loops.zipmaps, self.loops.canonical, test, stmts) else {
+        let Some(k) = kernel(
+            self.functions, self.loops.zipmaps, self.loops.conditions, self.loops.canonical, test, stmts,
+        ) else {
             return Ok(false);
         };
         let scalar = |id: u32| match self.locals[id as usize] {
