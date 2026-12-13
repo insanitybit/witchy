@@ -154,7 +154,8 @@ impl Header {
         Some(seed)
     }
 
-    fn equivalent(&self, f: &Function, a: usize, b: usize, fuel: &mut usize) -> bool {
+    fn equivalent(&self, ctx: &Updates<'_>, a: usize, b: usize, fuel: &mut usize) -> bool {
+        let f = ctx.f;
         let params = f.dfg.block_params(self.block);
         self.inputs.iter().all(|edge| {
             let x = edge.values[a];
@@ -174,7 +175,7 @@ impl Header {
             {
                 return true;
             }
-            congruent(f, [params[a], params[b]], x, y, 5, fuel)
+            congruent(ctx, [params[a], params[b]], x, y, 5, fuel)
         })
     }
 
@@ -306,11 +307,19 @@ fn update(f: &Function, v: Value, base: Value) -> Option<(bool, Value)> {
 
 // Induction hypothesis for this pair only. Match integer result trees
 // on the latch without replacing either evaluation or its overflow flag.
-fn congruent(f: &Function, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel: &mut usize) -> bool {
+struct Updates<'a> {
+    f: &'a Function,
+    flow: &'a Flow,
+    loops: &'a LoopAnalysis,
+    lp: Loop,
+}
+
+fn congruent(ctx: &Updates<'_>, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel: &mut usize) -> bool {
     if *fuel == 0 {
         return false;
     }
     *fuel -= 1;
+    let f = ctx.f;
     let d = &f.dfg;
     let [x, y] = [x, y].map(|v| d.resolve_aliases(v));
     if d.value_type(x) != I64 || d.value_type(y) != I64 {
@@ -321,6 +330,37 @@ fn congruent(f: &Function, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel
     }
     if depth == 0 {
         return false;
+    }
+    // Inlining introduces continuation parameters between a computation
+    // and its latch. Follow all arms within this iteration only. Never
+    // step through the header or a nested loop's carried parameters.
+    for (v, other) in [(x, y), (y, x)] {
+        let ValueDef::Param(block, index) = d.value_def(v) else { continue };
+        if index >= 12 || block == ctx.loops.loop_header(ctx.lp)
+            || ctx.loops.innermost_loop(block) != Some(ctx.lp)
+            || !ctx.flow.domtree.block_dominates(ctx.loops.loop_header(ctx.lp), block)
+        {
+            continue;
+        }
+        let mut found = false;
+        for pred in ctx.flow.cfg.pred_iter(block) {
+            let data = &d.insts[pred.inst];
+            if !matches!(data.opcode(), Op::Jump | Op::Brif) {
+                return false;
+            }
+            for call in data.branch_destination(&d.jump_tables, &d.exception_tables) {
+                if call.block(&d.value_lists) != block {
+                    continue;
+                }
+                let Some(arg) = call.args(&d.value_lists).nth(index as usize).and_then(|a| a.as_value())
+                    else { return false };
+                if !congruent(ctx, pair, arg, other, depth - 1, fuel) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        return found;
     }
     let parts = |v| {
         let ValueDef::Result(i, 0) = d.value_def(v) else { return None };
@@ -340,7 +380,7 @@ fn congruent(f: &Function, pair: [Value; 2], x: Value, y: Value, depth: u8, fuel
     if op != other {
         return false;
     }
-    let mut equal = |u, v| congruent(f, pair, u, v, depth - 1, fuel);
+    let mut equal = |u, v| congruent(ctx, pair, u, v, depth - 1, fuel);
     (equal(a, c) && equal(b, e)) || (op != Op::Isub && equal(a, e) && equal(b, c))
 }
 
@@ -483,13 +523,14 @@ pub(super) fn run(
         stats.visits += cost;
         let allowance = if carried { fuel.min(256) } else { 0 };
         let mut tree_fuel = allowance;
+        let ctx = Updates { f, flow, loops: &loops, lp };
         let mut edits = Vec::new();
         for b in 1..params.len() {
             if f.dfg.value_type(params[b]) != I64 {
                 continue;
             }
             for a in 0..b {
-                if f.dfg.value_type(params[a]) == I64 && header.equivalent(f, a, b, &mut tree_fuel) {
+                if f.dfg.value_type(params[a]) == I64 && header.equivalent(&ctx, a, b, &mut tree_fuel) {
                     edits.push((b, params[a]));
                     break;
                 }

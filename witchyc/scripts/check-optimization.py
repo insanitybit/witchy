@@ -722,6 +722,41 @@ fn main(console: Console<Write>):
         code = body(recurrence, "evolve", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert code.count("umul_overflow") == (2 if disabled else 1), code
 
+    # An inlined return and a branch join both forward a latch value.
+    # One different arm must keep the accumulators separate.
+    for delta in (3, 4):
+        recurrence.write_text(f"""import console
+
+fn step(x: U64) -> U64:
+    return (3 + 5 * x) & 65535
+
+fn evolve(n: U64, seed: U64) -> U64:
+    let mut a = seed
+    let mut b = seed
+    for i in 0..n:
+        a = (a * 5 + 3) & 65535
+        if i < 8:
+            b = step(b)
+        else:
+            b = (b * 5 + {delta}) & 65535
+    return a + b
+
+fn main(console: Console<Write>):
+    for i in 0..64:
+        console.print_int(evolve(i, i + 1))
+""")
+        expected = []
+        for n in range(64):
+            a = b = n + 1
+            for i in range(n):
+                a = (a * 5 + 3) & 65535
+                b = (b * 5 + (3 if i < 8 else delta)) & 65535
+            expected.append(a + b)
+        recurrence.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
+        code = body(recurrence, "evolve")
+        assert code.count("umul_overflow") == (1 if delta == 3 else 3), code
+        assert "call " in body(recurrence, "evolve", **isolated)
+
     # Equivalent recurrences must retain their carried latency through
     # temporary locals, compound writes and private helpers.
     chains = Path(tmp) / "chains.wy"
