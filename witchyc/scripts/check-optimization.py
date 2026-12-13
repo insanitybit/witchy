@@ -2149,6 +2149,29 @@ fn main(console: Console<Write>):
         assert "load.i8x16" in body(source, name, **isolated)
         assert "load.i8x16" not in body(source, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
 
+    # A returned byte can itself be the input to another selection.
+    helpers = """fn smaller(a: U8, b: U8) -> U8:
+    if a < b:
+        return a
+    return b
+
+fn larger(a: U8, b: U8) -> U8:
+    let mut value = b
+    if a > b:
+        value = a
+    return value
+
+fn same(x: U8, y: U8) -> Bool:
+    let low = smaller(y, x)
+    return low == larger(x, larger(y, x))
+
+"""
+    extracted = original[:original.index("fn same")] + helpers + original[original.index("fn captured"):]
+    source.write_text(extracted)
+    for name in ("captured", "filtered"):
+        assert "load.i8x16" in body(source, name, **isolated)
+        assert "load.i8x16" not in body(source, name, WITCHY_NATIVE_OPT_DISABLE="conditions", **isolated)
+
     # Arithmetic on the selected arm can trap. A byte source alone is
     # insufficient to model it, even on a sample where the addition fits.
     source.write_text(joined.replace("high = x", "high = x + 1").replace("data[34] = 255", "data[34] = 254"))

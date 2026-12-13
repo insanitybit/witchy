@@ -53,11 +53,53 @@ impl Fact {
     }
 }
 
+fn compare(bits: u8, a: u8, b: u8) -> u8 {
+    // Compare the selected sources separately for each ordering.
+    // Equal sources make the test depend only on whether it accepts EQ.
+    let reversed = (bits & EQ) | ((bits & LT) << 2) | ((bits & GT) >> 2);
+    let equal = if bits & EQ != 0 { ALL } else { 0 };
+    (!a & b & bits) | (a & !b & reversed) | (!(a ^ b) & equal)
+}
+
+// Substitute both actuals, even when the result always picks one.
+// A selected source is meaningful relative to the callee's ordering.
+fn byte<'a>(
+    e: &'a Expr,
+    read: &mut impl FnMut(&'a Expr) -> Option<Fact>,
+    target: &mut impl FnMut(usize) -> Option<Fact>,
+    work: &mut usize,
+    depth: usize,
+) -> Option<u8> {
+    if depth == 0 || e.ty != BYTE {
+        return None;
+    }
+    if let Logical::Call(call) = &e.kind
+        && call.contract_site.is_none()
+        && let [x, y] = call.args.as_slice()
+        && let Some(Fact::Byte(select)) = target(call.instance? as usize)
+    {
+        *work = work.checked_sub(1)?;
+        let a = byte(x, read, target, work, depth - 1)?;
+        let b = byte(y, read, target, work, depth - 1)?;
+        let second = compare(select, a, b);
+        return Some((a & !second) | (b & second));
+    }
+    let Fact::Byte(bits) = read(e)? else { return None };
+    Some(bits)
+}
+
+fn summary(f: &super::super::super::Function) -> Option<Fact> {
+    if let Some(bits) = f.byte_choice {
+        return Some(Fact::Byte(bits));
+    }
+    Some(Fact::Test(mask(f.predicate?)?))
+}
+
 fn evaluate<'a>(
     e: &'a Expr,
     live: u8,
     read: &mut impl FnMut(&'a Expr) -> Option<Fact>,
-    target: &mut impl FnMut(usize) -> Option<IntCC>,
+    target: &mut impl FnMut(usize) -> Option<Fact>,
     work: &mut usize,
     depth: usize,
 ) -> Option<u8> {
@@ -66,7 +108,7 @@ fn evaluate<'a>(
         return None;
     }
     // Results are meaningful only on incoming orderings.
-    let (cc, x, y) = match &e.kind {
+    let (bits, x, y) = match &e.kind {
         Logical::Bool(v) => return Some(if *v { live } else { 0 }),
         Logical::ReadPlace(_) => return read(e)?.test(),
         Logical::Not(inner) => return Some(live & !evaluate(inner, live, read, target, work, depth - 1)?),
@@ -80,39 +122,30 @@ fn evaluate<'a>(
             let right = next & evaluate(b, next, read, target, work, depth - 1)?;
             return Some(if and { right } else { left | right });
         }
-        Logical::Binary(_, op, a, b) => (super::relation(op)?, a.as_ref(), b.as_ref()),
+        Logical::Binary(_, op, a, b) => (mask(super::relation(op)?)?, a.as_ref(), b.as_ref()),
         Logical::Call(call) if call.contract_site.is_none() => {
             let [a, b] = call.args.as_slice() else {
                 return None;
             };
-            (target(call.instance? as usize)?, a, b)
+            (target(call.instance? as usize)?.test()?, a, b)
         }
         _ => return None,
     };
-    if x.ty != BYTE || y.ty != BYTE {
-        return None;
-    }
-    let (Fact::Byte(a), Fact::Byte(b)) = (read(x)?, read(y)?) else {
-        return None;
-    };
-    let bits = mask(cc)?;
-    // Compare the selected sources separately for each ordering.
-    // Equal sources make the test depend only on whether it accepts EQ.
-    let reversed = (bits & EQ) | ((bits & LT) << 2) | ((bits & GT) >> 2);
-    let equal = if bits & EQ != 0 { ALL } else { 0 };
-    Some((!a & b & bits) | (a & !b & reversed) | (!(a ^ b) & equal))
+    let a = byte(x, read, target, work, depth)?;
+    let b = byte(y, read, target, work, depth)?;
+    Some(compare(bits, a, b))
 }
 
 // Acyclic wrappers only. Resolve exact checked targets, without relying on
 // traversal order or recursively expanding an entire call graph.
-fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<IntCC> {
+fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> Option<Fact> {
     *fuel = fuel.checked_sub(1)?;
     if path.len() >= 8 || path.contains(&i) {
         return None;
     }
     let f = &plan.instances.get(i)?.function;
     if f.params.as_slice() != [BYTE, BYTE]
-        || f.result != Ty::Bool
+        || (f.result != Ty::Bool && f.result != BYTE)
         || f.contract.is_some()
         || f.suspends
         || !f.addressed.is_empty()
@@ -135,7 +168,7 @@ fn summarize(plan: &Plan, i: usize, path: &mut Vec<usize>, fuel: &mut usize) -> 
     if pending? != 0 {
         return None;
     }
-    relation(accepted)
+    Some(if f.result == BYTE { Fact::Byte(accepted) } else { Fact::Test(accepted) })
 }
 
 // Each bit denotes one possible ordering of the two parameters.
@@ -146,7 +179,7 @@ fn paths(
     slots: &mut [Option<Fact>; 12],
     mut live: u8,
     accepted: &mut u8,
-    target: &mut impl FnMut(usize) -> Option<IntCC>,
+    target: &mut impl FnMut(usize) -> Option<Fact>,
     work: &mut usize,
     depth: usize,
 ) -> Option<u8> {
@@ -165,7 +198,7 @@ fn paths(
         };
         match stmt {
             Stmt::Set(id, e) => {
-                let fact = if e.ty == BYTE { read(e)? } else { Fact::Test(test(e)?) };
+                let fact = if e.ty == BYTE { Fact::Byte(byte(e, &mut read, target, work, 10)?) } else { Fact::Test(test(e)?) };
                 if slots.get_mut(*id as usize)?.replace(fact).is_some() {
                     return None;
                 }
@@ -173,7 +206,7 @@ fn paths(
             Stmt::StorePlace(_, p, None, e)
                 if !p.pointer && p.projections.is_empty() && p.ty == BYTE =>
             {
-                let Fact::Byte(bits) = read(e)? else { return None };
+                let bits = byte(e, &mut read, target, work, 10)?;
                 let slot = slots.get_mut(p.root as usize)?;
                 let Some(Fact::Byte(_)) = slot else { return None };
                 *slot = Some(Fact::Byte(bits));
@@ -187,7 +220,12 @@ fn paths(
                 *slot = Some(Fact::Test(bits));
             }
             Stmt::Return(e, drops, _) if drops.is_empty() => {
-                *accepted |= live & test(e)?;
+                let bits = if e.ty == BYTE {
+                    byte(e, &mut read, target, work, 10)?
+                } else {
+                    test(e)?
+                };
+                *accepted |= live & bits;
                 return Some(0);
             }
             Stmt::If(e, yes, no) => {
@@ -278,7 +316,11 @@ pub(in crate::compiler::native) fn extend(
         let limit = remaining.min(16);
         let mut fuel = limit;
         if plain {
-            func.predicate = summarize(plan, i, &mut path, &mut fuel);
+            match summarize(plan, i, &mut path, &mut fuel) {
+                Some(Fact::Byte(bits)) => func.byte_choice = Some(bits),
+                Some(Fact::Test(bits)) => func.predicate = relation(bits),
+                None => {}
+            }
         } else {
             func.captured_predicate = captured(plan, i, &mut path, &mut fuel);
         }
@@ -304,7 +346,7 @@ pub(super) fn pair<'a, T: Copy + Eq>(
             values[slot] = Some(value);
             Some(Fact::Byte(if slot == 0 { 0 } else { ALL }))
         },
-        &mut |i| functions.get(i)?.predicate,
+        &mut |i| summary(functions.get(i)?),
         &mut 32,
         10,
     )?;
@@ -351,7 +393,7 @@ pub(super) fn direct<'a>(
         check,
         ALL,
         &mut read,
-        &mut |i| functions.get(i)?.predicate,
+        &mut |i| summary(functions.get(i)?),
         &mut 32,
         10,
     )?;
