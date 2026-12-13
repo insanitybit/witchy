@@ -96,7 +96,7 @@ impl Flow {
         flow
     }
 
-    // Scalar propagation after a CFG edit needs only reachability and dominance.
+    // Control-only clients cannot query incoming-value equivalences.
     pub(super) fn control_only(function: &ir::Function) -> Self {
         let cfg = ControlFlowGraph::with_function(function);
         let domtree = DominatorTree::with_function(function, &cfg);

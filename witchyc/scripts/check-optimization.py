@@ -121,8 +121,25 @@ fn main(console: Console<Write>):
         for disabled in ("selects", "sparse"):
             single = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE=disabled, **options)
             assert "brif" not in single and "udiv" not in single, single
-        previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects", **options)
+        # With both shortcuts disabled, later waves must rediscover
+        # each newly constant join using the current predecessors.
+        waves = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects", **options)
+        assert "brif" not in waves and "udiv" not in waves, waves
+        previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects,revisit", **options)
         assert "brif" in previous, previous
+
+    # Cross two sparse edge batches. A third wave verifies stability.
+    arm = "    if mode == 7:\n        mode = 7\n    else:\n        mode = 12\n"
+    cascade.write_text(cascade.read_text().replace("    if mode == 7:", arm * 68 + "    if mode == 7:"))
+    for disabled, end in (("", "stable"), ("sparse,selects", "limit")):
+        report = Path(tmp) / f"waves-{end}.tsv"
+        code = body(cascade, "route", WITCHY_NATIVE_OPT_REPORT=str(report),
+                    WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        with report.open() as stream:
+            rows = [r["decisions"] for r in csv.DictReader(stream, delimiter="\t")
+                    if r["pass"] == "revisit" and r["instance_key"].startswith("route@")]
+        assert len(rows) == 3 and rows[-1].startswith(f"wave=3,edges={end},"), rows
+        assert ("brif" in code) == bool(disabled), code
 
 
 def check_masks():

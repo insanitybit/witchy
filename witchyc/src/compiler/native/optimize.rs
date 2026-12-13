@@ -106,6 +106,7 @@ pub(super) struct Pipeline {
     executable: bool,
     across_joins: bool,
     sparse: bool,
+    revisit: bool,
     revisit_budget: usize,
     guard_budget: usize,
     remaining: usize,
@@ -402,6 +403,7 @@ impl Pipeline {
             executable: executable && scalar,
             across_joins,
             sparse: sparse && executable && revisit,
+            revisit: revisit && executable && scalar,
             revisit_budget: if revisit && executable && scalar { cap(1 << 18) } else { 0 },
             guard_budget: cap(1 << 22),
             remaining: cap(1 << 20),
@@ -790,24 +792,42 @@ impl Pipeline {
             ))
             .map_err(error)?;
         }
-        // One extra wave only on changed functions. A guard edit expires
-        // the just-rebuilt CFG too. Never carry value facts into a new revision.
+        // Only a changed edge schedules another scalar wave. Rebuild
+        // incoming-value equivalences together with the CFG after each
+        // edit. The module budget and per-function limit bound cascades.
         if let Some(flow) = flow
-            && values.branches + counts.removed > 0
-            && f.dfg.num_insts() <= self.revisit_budget
+            && self.revisit && values.branches + counts.removed > 0
         {
-            let start = self.report.as_ref().map(|_| Instant::now());
-            let refreshed = (counts.removed > 0).then(|| super::alias::Flow::control_only(f));
-            let mut next = settings();
-            let status = super::scalar::run(
-                f, refreshed.as_ref().unwrap_or(flow), &mut next, &mut self.revisit_budget, true, checked_values,
-            );
-            if let (Some(report), Some(start)) = (&mut self.report, start) {
-                let details = format!("bounded-comparisons={},bounds={},proven={},dead-blocks={}",
-                    next.comparisons, next.queries, next.proven, next.skipped);
-                report.row(index, "revisit", &details, format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
-                    next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded))
-                    .map_err(error)?;
+            const MAX_WAVES: usize = 3;
+            for wave in 1..=MAX_WAVES {
+                if f.dfg.num_insts() > self.revisit_budget {
+                    if let Some(report) = &mut self.report {
+                        let details = format!("wave={wave},remaining={}", self.revisit_budget);
+                        report.row(index, "revisit", &details, format_args!("revisit\t{index}\tbudget\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0"))
+                            .map_err(error)?;
+                    }
+                    break;
+                }
+                let start = self.report.as_ref().map(|_| Instant::now());
+                let refreshed = (wave > 1 || counts.removed > 0).then(|| super::alias::Flow::new(f));
+                let mut next = settings();
+                let status = super::scalar::run(
+                    f, refreshed.as_ref().unwrap_or(flow), &mut next, &mut self.revisit_budget, true, checked_values,
+                );
+                if let (Some(report), Some(start)) = (&mut self.report, start) {
+                    let outcome = if status == "budget" { "budget" }
+                        else if next.branches == 0 { "stable" }
+                        else if wave == MAX_WAVES { "limit" }
+                        else { "changed" };
+                    let details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={}",
+                        next.comparisons, next.queries, next.proven, next.skipped);
+                    report.row(index, "revisit", &details, format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+                        next.visits, next.reused, start.elapsed().as_nanos(), next.branches, next.dead, next.folded))
+                        .map_err(error)?;
+                }
+                if next.branches == 0 {
+                    break;
+                }
             }
         }
         let start = self.report.as_ref().map(|_| Instant::now());
