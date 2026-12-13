@@ -6548,6 +6548,15 @@ fn main(console: Console<Write>):
     for disabled in ("", "joined"):
         code = body(join, "choose", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert code.count("brif") == (2 if disabled else 1), code
+    # Range analysis drops the second overflow check. The resulting
+    # ordinary add can reuse the checked sum and expose the same join.
+    checked = Path(tmp) / "checked-join.wy"
+    checked.write_text(join.read_text().replace(" ^ ", " + "))
+    expected = [11 if x + y < limit else 33 for x, y, limit in inputs]
+    checked.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+    for disabled in ("", "joined"):
+        code = body(checked, "choose", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert code.count("brif") == (3 if disabled else 1) and "trapnz" in code, code
     join.write_text(join.read_text().replace("selected = y ^ x", "selected = (y ^ x) ^ 32"))
     expected = [33 if x ^ y >= limit else 22 if x < y else 11 for x, y, limit in inputs]
     assert set(expected) == {11, 22, 33}

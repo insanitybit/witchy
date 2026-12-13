@@ -397,16 +397,20 @@ fn fold(f: &Function, k: Key, known: &[Option<i64>]) -> Option<i64> {
 // A range proof can remove a trap while leaving its producer in place.
 // The low word of these CLIF operations is exactly the wrapping result.
 // Check all uses before editing, even in unreachable blocks.
+fn low_opcode(opcode: Op) -> Option<Op> {
+    Some(match opcode {
+        Op::UaddOverflow | Op::SaddOverflow => Op::Iadd,
+        Op::UsubOverflow | Op::SsubOverflow => Op::Isub,
+        Op::UmulOverflow | Op::SmulOverflow => Op::Imul,
+        _ => return None,
+    })
+}
+
 fn discard_unused_flag(f: &mut Function, i: Inst, uses: &[u16]) -> bool {
     let Data::Binary { opcode, args } = f.dfg.insts[i] else {
         return false;
     };
-    let opcode = match opcode {
-        Op::UaddOverflow | Op::SaddOverflow => Op::Iadd,
-        Op::UsubOverflow | Op::SsubOverflow => Op::Isub,
-        Op::UmulOverflow | Op::SmulOverflow => Op::Imul,
-        _ => return false,
-    };
+    let Some(opcode) = low_opcode(opcode) else { return false };
     let &[low, flag] = f.dfg.inst_results(i) else {
         return false;
     };
@@ -1096,12 +1100,19 @@ pub(super) fn run(
                 // A folded instruction has already lost its inputs.
                 remove_inputs(f, i, &mut uses);
                 // Overflow arithmetic carries both the low word and a flag.
-                // Matching opcodes and operands imply identical result lists.
+                // A plain operation can also reuse just the low word.
                 for (&replaced, &kept) in f.dfg.inst_results(i).iter().zip(f.dfg.inst_results(old)) {
                     let transferred = std::mem::take(&mut uses[replaced.as_u32() as usize]);
                     uses[kept.as_u32() as usize] += transferred;
                 }
-                f.dfg.replace_with_aliases(i, old);
+                if f.dfg.inst_results(i).len() == 1 && f.dfg.inst_results(old).len() == 2 {
+                    let low = f.dfg.first_result(i);
+                    f.dfg.clear_results(i);
+                    let kept = f.dfg.first_result(old);
+                    f.dfg.change_to_alias(low, kept);
+                } else {
+                    f.dfg.replace_with_aliases(i, old);
+                }
                 f.layout.remove_inst(i);
                 counts.reused += 1;
             } else {
@@ -1110,6 +1121,12 @@ pub(super) fn run(
                 if counts.joined && let [low, flag] = *f.dfg.inst_results(i)
                     && let Key::Binary(op, a, b) = k
                 {
+                    // Checked and wrapping arithmetic agree modulo the operand
+                    // width. Only publish this implication in one direction.
+                    // A plain result can never justify skipping a later check.
+                    if let Some(plain) = low_opcode(op) {
+                        seen.insert(Key::Binary(plain, a, b), (block, i));
+                    }
                     let result = if a == b && matches!(op, Op::UsubOverflow | Op::SsubOverflow) {
                         Some((0, false))
                     } else {
@@ -1857,6 +1874,35 @@ mod tests {
             assert_eq!(f.layout.inst_block(again).is_none(), reuse);
             assert!(f.layout.inst_block(check).is_some());
             assert_ne!(f.dfg.resolve_aliases(reverse), first);
+        }
+    }
+
+    #[test]
+    fn low_word_reuse_preserves_flags_and_operand_order() {
+        for joined in [false, true] {
+            let mut f = Function::new();
+            let entry = f.dfg.make_block();
+            f.layout.append_block(entry);
+            let x = f.dfg.append_block_param(entry, I64);
+            let y = f.dfg.append_block_param(entry, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let before = pos.ins().iadd(x, y);
+            let (sum, carry) = pos.ins().uadd_overflow(y, x);
+            let check = pos.ins().trapnz(carry, ir::TrapCode::unwrap_user(1));
+            let (product, overflow) = pos.ins().smul_overflow(x, y);
+            let (diff, borrow) = pos.ins().usub_overflow(x, y);
+            let mul = pos.ins().imul(y, x);
+            let sub = pos.ins().isub(x, y);
+            let reverse = pos.ins().isub(y, x);
+            pos.ins().return_(&[before, sum, mul, sub, reverse, overflow, borrow]);
+            let flow = Flow::new(&f);
+            let mut counts = Counts { joined, ..Default::default() };
+            run(&mut f, &flow, &mut counts, &mut 512, true, true);
+            assert!(f.layout.inst_block(check).is_some());
+            assert_ne!(f.dfg.resolve_aliases(sum), before);
+            assert_eq!(f.dfg.resolve_aliases(mul) == product, joined);
+            assert_eq!(f.dfg.resolve_aliases(sub) == diff, joined);
+            assert_ne!(f.dfg.resolve_aliases(reverse), diff);
         }
     }
 
