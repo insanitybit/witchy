@@ -41,9 +41,8 @@ if [ "${1:-}" = "--proofs" ]; then
     export CARGO_TARGET_DIR="$PWD/witchyc/target"
     t/compiler-cargo build --bin witchyc
 
-    # The helper builder requires a fresh output outside the compiler source tree.
-    proof_tools="$PWD/target/test-proofs"
-    mkdir -p "$proof_tools"
+    # Worktrees with the same helper sources share one checker (t/dev-cache-dir).
+    proof_tools=$(t/dev-cache-dir proof-checker)
     rustc=$(rustup which rustc)
     uv run --no-project --managed-python --python 3.15.2 python \
         witchyc/scripts/build-proof-session-helper.py --body-interface \

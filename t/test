@@ -3,7 +3,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 export CARGO_TARGET_DIR="$PWD/witchyc/target"
-lean_root="$PWD/witchyc/.tools/lean-4.36.0-darwin_aarch64"
+dev_cache=$(t/dev-cache-dir)
+lean_root="$dev_cache/lean-4.36.0-darwin_aarch64"
 if [ -x "$lean_root/bin/lean" ]; then
     export WITCHY_WASM_TEST_LEAN_ROOT="${WITCHY_WASM_TEST_LEAN_ROOT:-$lean_root}"
 fi
@@ -18,7 +19,7 @@ esac
 # WITCHY_LEAN_BIN, or where `t/bootstrap --proofs` installs it. Nothing here downloads it.
 borrowck_lean=${WITCHY_LEAN_BIN:-}
 if [ -z "$borrowck_lean" ]; then
-    for candidate in "$PWD"/witchyc/.tools/lean-4.36.0-*/bin; do
+    for candidate in "$dev_cache"/lean-4.36.0-*/bin; do
         if [ -x "$candidate/lean" ]; then borrowck_lean=$candidate; break; fi
     done
 fi
@@ -43,14 +44,15 @@ borrowck_tests() {
         --allow witchyc/borrowck/compare-gen-allowlist.txt
 }
 
-proof_tools="$(pwd -P)/target/test-proofs"
+proof_tools=$(t/dev-cache-dir proof-checker)
 if [ -f "$proof_tools/ready-binding.txt" ]; then
     export WITCHY_WASM_TEST_READY_BINDING="${WITCHY_WASM_TEST_READY_BINDING:-$proof_tools/ready-binding.txt}"
 fi
 if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}${WITCHY_WASM_READY_BINDING:-}" ] &&
    [ -z "${WITCHY_PROOF_CACHE:-}" ]; then
-    (umask 077; mkdir -p "$proof_tools/cache")
-    export WITCHY_PROOF_CACHE="$proof_tools/cache"
+    # Shared by every worktree. An entry's key names the checker that accepted it.
+    (umask 077; mkdir -p "$dev_cache/proof-cache")
+    export WITCHY_PROOF_CACHE="$dev_cache/proof-cache"
 fi
 
 host_tests() {

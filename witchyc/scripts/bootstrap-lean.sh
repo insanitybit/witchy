@@ -20,10 +20,11 @@ else
         *) echo 'Set WITCHY_LEAN_BIN to the bin directory of Lean 4.36.0 for this platform.' >&2; exit 1 ;;
     esac
     package="lean-$version-$platform"
-    bin="$root/.tools/$package/bin"
+    # One installation per user, shared by every worktree (t/dev-cache-dir).
+    tools=$("$root/../t/dev-cache-dir")
+    bin="$tools/$package/bin"
     if [ ! -x "$bin/lean" ]; then
-        mkdir -p "$root/.tools"
-        stage=$(mktemp -d "$root/.tools/lean-$version.XXXXXX")
+        stage=$(mktemp -d "$tools/lean-$version.XXXXXX")
         trap 'rm -rf "$stage"' EXIT
         trap 'exit 1' HUP INT TERM
         archive="$stage/sdk.tar.zst"
@@ -36,7 +37,7 @@ else
         [ "$actual" = "$expected" ] || { echo 'Lean archive checksum mismatch' >&2; exit 1; }
         tar --zstd -xf "$archive" -C "$stage"
         [ -x "$stage/$package/bin/lean" ] || { echo 'Lean archive has no executable bin/lean' >&2; exit 1; }
-        mv -n "$stage/$package" "$root/.tools/"
+        mv -n "$stage/$package" "$tools/"
     fi
 fi
 reported_version=$("$bin/lean" --version)

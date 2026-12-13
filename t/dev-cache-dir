@@ -1,0 +1,35 @@
+#!/bin/sh
+# Per-user storage that every worktree shares: the pinned Lean SDK, proof checkers
+# and accepted proofs. Each entry is pinned by content, so worktrees can share it.
+# The name ends in .noindex so Spotlight skips it on macOS.
+#
+#   t/dev-cache-dir                 the directory itself
+#   t/dev-cache-dir proof-checker   the checker for this worktree's helper sources
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ -n "${XDG_CACHE_HOME:-}" ]; then
+    base=$XDG_CACHE_HOME
+elif [ "$(uname -s)" = Darwin ]; then
+    base=$HOME/Library/Caches
+else
+    base=$HOME/.cache
+fi
+dir="$base/witchy-dev.noindex"
+(umask 077; mkdir -p "$dir")
+
+case "$#:${1:-}" in
+    0:) printf '%s\n' "$dir" ;;
+    1:proof-checker)
+        # The files build-proof-session-helper.py pins. The builder still checks
+        # every input before it reuses a checker; this only selects the directory.
+        key=$(cd witchyc && for file in scripts/build-proof-session-helper.py \
+                tools/proof-session-body/Resident.lean tools/proof-session/native.rs \
+                src/compiler/proof_prelude.lean.in src/compiler/proof_audit.lean.in; do
+                printf '%s %s\n' "$file" "$(shasum -a 256 < "$file" | cut -d' ' -f1)"
+            done | shasum -a 256 | cut -c1-16)
+        (umask 077; mkdir -p "$dir/proof-checkers/$key")
+        printf '%s\n' "$dir/proof-checkers/$key"
+        ;;
+    *) echo "Usage: t/dev-cache-dir [proof-checker]" >&2; exit 2 ;;
+esac
