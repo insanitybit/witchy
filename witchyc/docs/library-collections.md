@@ -55,6 +55,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `Vec<T>.push_all_copy_mut` | `(vector: &mut Vec<T>, source: &Vec<T>) -> Result<(), U64>` | Append every element of `source` into room already there, in one copy. |
 | `Vec<T>.clear_mut` | `(vector: &mut Vec<T>) -> ()` | Remove every Copy element in one range step, keeping the room. |
 | `Vec<U8>.filled_ascii` | `(allocator: &Allocator, count: U64, byte: U8) -> Result<Vec<U8>, U64>` | Build a UTF-8 prefix with one range fill, rejecting non-ASCII input. |
+| `Vec<U8>.fill_ascii_spare` | `(vector: &mut Vec<U8>, byte: U8, count: U64) -> Result<(), U64>` | Fill a reserved empty buffer in place. |
 | `Vec<U8>.utf8_boundary` | `(value: &Vec<U8>, index: U64) -> Bool` | Check whether an initialized byte can begin a UTF-8 scalar. |
 | `Vec<U8>.truncate_utf8_mut` | `(vector: &mut Vec<U8>, length: U64) -> ()` | Keep a shorter prefix in place, provided it ends at a scalar boundary. |
 | `Vec<U8>.append_ascii_spare` | `(vector: &mut Vec<U8>, byte: U8) -> Result<(), U64>` | Write one ASCII byte into already reserved space. |

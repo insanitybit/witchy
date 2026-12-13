@@ -1,5 +1,6 @@
 // Bounded, borrowed views of HTTP identifiers.
 import span
+import text
 
 pub type UrlError:
     InvalidScheme
@@ -133,11 +134,7 @@ fn lower_or_digit(byte: U8) -> Bool:
     return (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9')
 
 fn resource_at(input: Span, start: U64) -> U64:
-    for i in start..input.len():
-        let byte = input.byte_or_end(i)
-        if byte == '/' || byte == '?':
-            return i
-    return input.len()
+    return find_either_from(input.as_bytes(), 47, 63, start)
 
 fn valid_resource(input: Span) -> Bool:
     let mut digits: U64 = 0

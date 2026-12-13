@@ -10,6 +10,73 @@ pub sealed type String:
     bytes: Vec<U8>
     invariant memory.utf8(bytes.data, 0, bytes.length)
 
+// A single seven-bit code unit. Construction checks the bound once.
+pub sealed type Ascii:
+    value: U8
+    invariant value < 128
+
+impl Ascii:
+    // Accept a single ASCII byte or return Err(2).
+    pub fn of(byte: U8) -> Result<Ascii, U64>:
+        ensures true
+        proof:
+            auto
+        if byte >= 128:
+            return Err(2)
+        return Ok(Ascii(byte))
+
+    // Return the original byte.
+    pub fn byte(self: Ascii) -> U8:
+        return self.value
+
+    // Map A through Z to lowercase and preserve all other bytes.
+    pub fn lower(self: Ascii) -> Ascii:
+        ensures true
+        proof:
+            auto
+        if self.value >= 65 && self.value <= 90:
+            return Ascii(U8.truncate(U8.to_u64(self.value) + 32))
+        return self
+
+    // Map a through z to uppercase and preserve all other bytes.
+    pub fn upper(self: Ascii) -> Ascii:
+        ensures true
+        proof:
+            auto
+        if self.value >= 97 && self.value <= 122:
+            return Ascii(U8.truncate(U8.to_u64(self.value) - 32))
+        return self
+
+// A borrowed ASCII view. Keep the checked str so subsequent UTF-8
+// operations require neither allocation nor another validation.
+pub sealed type AsciiStr<'a>:
+    text: &'a str
+
+impl AsciiStr:
+    // Lend ASCII text after checking each high bit. Err(2) for non-ASCII text.
+    pub fn from_str(text: &str) -> Result<AsciiStr, U64>:
+        let bytes = text.as_bytes()
+        let mut i: U64 = 0
+        while bytes.len() - i >= 8:
+            if (bytes.read_le64(i) & 9259542123273814144) != 0:
+                return Err(2)
+            i += 8
+        while i < bytes.len():
+            if bytes[i] >= 128:
+                return Err(2)
+            i += 1
+        return Ok(AsciiStr(text))
+
+    // Check UTF-8 and ASCII, returning Err(2) on malformed or non-ASCII input.
+    pub fn from_bytes(bytes: &[U8]) -> Result<AsciiStr, U64>:
+        let Ok(text) = str.from_utf8_bytes(bytes) else Err(code):
+            return Err(2)
+        return AsciiStr.from_str(text)
+
+    // Lend the original text without allocating, copying or scanning it.
+    pub fn as_str(self: AsciiStr) -> &str:
+        return self.text
+
 pub type Scalar:
     value: U64
     width: U64
@@ -386,6 +453,13 @@ fn utf8_room(bytes: &mut Vec<U8>, allocator: &Allocator, more: U64) -> Result<()
     return bytes.reserve_mut(allocator, requested)
 
 impl String:
+    // Fill a reserved empty string. Err(1) if nonempty or too small. Err(2) for a high byte.
+    pub fn fill_ascii_spare(self: &mut String, byte: U8, count: U64) -> Result<(), U64>:
+        ensures true
+        proof:
+            auto
+        return (*self).bytes.fill_ascii_spare(byte, count)
+
     fn push_ascii_spare(self: &mut String, byte: U8) -> Result<(), U64>:
         ensures true
         proof:
@@ -405,8 +479,8 @@ impl String:
                 Ok:
                     return Ok(())
                 Err(code):
-                    let bytes: [U8; 1] = [byte]
-                    return self.push_utf8_slice(allocator, bytes.slice())
+                    self.reserve(allocator, 1)?
+                    return self.push_ascii_spare(byte)
         if scalar < 2048:
             let bytes: [U8; 2] = [U8.truncate(192 | (scalar / 64)), U8.truncate(128 | (scalar % 64))]
             return self.push_utf8_slice(allocator, bytes.slice())
@@ -460,15 +534,31 @@ impl String:
 
     // Append the decimal digits using a bounded stack scratch space.
     pub fn push_decimal(self: &mut String, allocator: &Allocator, number: U64) -> Result<(), U64>:
+        // Decimal pairs from 00 through 99. Small numbers borrow their
+        // entire representation from the table, with no scratch buffer.
+        let table = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+        if number < 100:
+            let end = number * 2 + 2
+            if number < 10:
+                return self.push_text(allocator, table.part(end - 1, end))
+            return self.push_text(allocator, table.part(end - 2, end))
+        let lookup = table.as_bytes()
         let mut digits: [U8; 20] = [0; 20]
-        let mut remaining = number
-        let mut start: U64 = 19
-        digits[start] = U8.truncate(48 + remaining % 10)
-        remaining = remaining / 10
-        while remaining > 0:
+        let mut start: U64 = 20
+        let mut rest = number
+        while rest >= 100:
+            let pair = (rest % 100) * 2
+            rest = rest / 100
+            start -= 2
+            digits[start] = lookup[pair]
+            digits[start + 1] = lookup[pair + 1]
+        if rest >= 10:
+            start -= 2
+            digits[start] = lookup[rest * 2]
+            digits[start + 1] = lookup[rest * 2 + 1]
+        else:
             start -= 1
-            digits[start] = U8.truncate(48 + remaining % 10)
-            remaining = remaining / 10
+            digits[start] = U8.truncate(48 + rest)
         return self.push_utf8_slice(allocator, digits.slice().part(start, 20))
 
     // Append borrowed UTF-8 in one copy. The source already guarantees valid UTF-8.

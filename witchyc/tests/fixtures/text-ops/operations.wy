@@ -18,7 +18,79 @@ fn yes(console: &Console<Write>, label: Text, value: Bool):
     else:
         console.line(": no")
 
+fn check_ascii(allocator: &Allocator) -> Result<(), U64>:
+    let mut block: [U8; 35] = [65; 35]
+    for n in 0..256:
+        let b = U8.truncate(n)
+        match Ascii.of(b):
+            Ok(code):
+                if n >= 128 || code.byte() != b:
+                    return Err(11)
+                let upper = if n >= 97 && n <= 122:
+                    n - 32
+                else:
+                    n
+                let lower = if n >= 65 && n <= 90:
+                    n + 32
+                else:
+                    n
+                if U8.to_u64(code.upper().byte()) != upper || U8.to_u64(code.lower().byte()) != lower:
+                    return Err(12)
+            Err(code):
+                if code != 2 || n < 128:
+                    return Err(13)
+        let at = 1 + n % 33
+        block[at] = b
+        match AsciiStr.from_bytes(block.slice().part(1, 34)):
+            Ok(view):
+                if n >= 128 || view.as_str().as_bytes()[at - 1] != b:
+                    return Err(14)
+            Err(code):
+                if code != 2 || n < 128:
+                    return Err(15)
+        block[at] = 65
+    if let Ok(_) = AsciiStr.from_str("abcdefgé"):
+        return Err(16)
+    let empty = AsciiStr.from_str("")?
+    let piece = AsciiStr.from_str("abc")?
+    using mut result: String = String.with_capacity(allocator, 80)?:
+        result.push_text(allocator, empty.as_str())?
+        if let Ok(_) = result.fill_ascii_spare(128, 8):
+            return Err(17)
+        if let Ok(_) = result.fill_ascii_spare(120, 100):
+            return Err(18)
+        result.push_text(allocator, piece.as_str())?
+        if let Ok(_) = result.fill_ascii_spare(120, 8):
+            return Err(19)
+        result.push_repeated(allocator, 120, 74)?
+        if result.byte_len() != 77 || !result.starts_with_text("abcx"):
+            return Err(20)
+    return Ok(())
+
+fn check_search() -> Result<(), U64>:
+    let mut data: [U8; 96] = [65; 96]
+    for offset in 0..96:
+        data[offset] = 13
+        if find_three_from(data.slice(), 44, 10, 13, 0) != offset:
+            return Err(21)
+        if find_either_from(data.slice(), 13, 10, offset + 1) != 96:
+            return Err(22)
+        if find_byte_from(data.slice(), 13, 18446744073709551615) != 96:
+            return Err(23)
+        data[offset] = 65
+    let mut needle: [U8; 22] = [65; 22]
+    needle[20] = 0
+    if let Ok(_) = find_bytes(data.slice(), needle.slice(), 0):
+        return Err(24)
+    data[94] = 0
+    let last = find_bytes(data.slice(), needle.slice(), 0)?
+    if last != 74:
+        return Err(25)
+    return Ok(())
+
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
+    check_ascii(allocator)?
+    check_search()?
     let mut words = text(allocator, "key=värde 42")?
     yes(console, "equals", words.equals_text("key=värde 42"))
     yes(console, "equals shorter", words.equals_text("key=värde 4"))

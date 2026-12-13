@@ -19,3 +19,15 @@ describes its initialized portion as one or two ranges. See the
 [vector implementation](../library/wasm-vec.wy),
 [proof-required memory](wasm-proof-memory.md) and
 [range fixtures](../tests/fixtures/buffer/).
+
+An ASCII fill of an empty byte vector uses the existing range fill proof.
+The preconditions establish that the entire allocation is empty, the new
+length fits and the repeated byte is below 128. The resulting initialized
+prefix is valid UTF-8. The mutable wrapper checks these conditions before
+modifying length and preserves the old prefix on failure.
+
+Reversing an owning vector takes its last element and exchanges it with the
+first. Each interior swap temporarily holds the displaced first value and
+restores it before advancing. The final write moves that value into the
+vacated last cell. No owner is duplicated. Shifting elements during insertion
+and removal still requires exchanges since the ranges overlap.

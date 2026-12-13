@@ -1,13 +1,133 @@
-// Text operations on String, written as safe code on its public methods: no proofs,
-// no unchecked operations, and no access to the sealed type's fields.
+// Text operations use the public String interface. Byte scans take borrowed slices.
 import "wasm-string.wy"
 import "wasm-vec.wy"
+import "wasm-simd.wy"
 
 // How two texts order, byte by byte.
 pub type Order:
     Less
     Equal
     Greater
+
+// First occurrence at or after from, or the length on a miss.
+// Load only complete vectors, then inspect the tail one byte at a time.
+pub fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
+    if from >= bytes.len():
+        return bytes.len()
+    let mut at = from
+    static if target.backend == .Native:
+        if bytes.len() - at >= 16:
+            let needle = U8x16.splat(byte)
+            while bytes.len() - at >= 16:
+                let mask = U8x16.load(bytes, at).cmp_eq(needle).bitmask()
+                if mask != 0:
+                    return at + U64.trailing_zeros(mask)
+                at += 16
+    while at < bytes.len() && bytes[at] != byte:
+        at += 1
+    return at
+
+// Find either delimiter, returning the length if neither occurs.
+pub fn find_either_from(bytes: &[U8], a: U8, b: U8, from: U64) -> U64:
+    return find_three_from(bytes, a, b, b, from)
+
+// Scan for one of three bytes, such as comma, CR or LF in a simple delimited row.
+pub fn find_three_from(bytes: &[U8], a: U8, b: U8, c: U8, from: U64) -> U64:
+    if from >= bytes.len():
+        return bytes.len()
+    let mut at = from
+    static if target.backend == .Native:
+        if bytes.len() - at >= 16:
+            let first = U8x16.splat(a)
+            let second = U8x16.splat(b)
+            let third = U8x16.splat(c)
+            while bytes.len() - at >= 16:
+                let block = U8x16.load(bytes, at)
+                let found = block.cmp_eq(first).bit_or(block.cmp_eq(second))
+                let mask = found.bit_or(block.cmp_eq(third)).bitmask()
+                if mask != 0:
+                    return at + U64.trailing_zeros(mask)
+                at += 16
+    while at < bytes.len():
+        let byte = bytes[at]
+        if byte == a || byte == b || byte == c:
+            return at
+        at += 1
+    return at
+
+// Two-Way preprocessing. Track the start of the maximal suffix, so no
+// negative index is needed for a split at the beginning of the pattern.
+type Factor:
+    cut: U64
+    period: U64
+
+fn maximal_suffix(pattern: &[U8], descending: Bool) -> Factor:
+    let mut cut: U64 = 0
+    let mut candidate: U64 = 1
+    let mut equal: U64 = 0
+    let mut period: U64 = 1
+    while candidate < pattern.len() && equal < pattern.len() - candidate:
+        let a = pattern[candidate + equal]
+        let b = pattern[cut + equal]
+        if a == b:
+            equal += 1
+            if equal == period:
+                candidate += period
+                equal = 0
+        else if (a < b) != descending:
+            candidate += equal + 1
+            period = candidate - cut
+            equal = 0
+        else:
+            cut = candidate
+            candidate += 1
+            period = 1
+            equal = 0
+    return Factor(cut, period)
+
+// Constant-space linear fallback for repeated near matches. Verify the
+// right half first. After a period shift, a known prefix need not be read again.
+fn two_way(bytes: &[U8], pattern: &[U8], from: U64) -> Result<U64, U64>:
+    let n = pattern.len()
+    let forward = maximal_suffix(pattern, false)
+    let backward = maximal_suffix(pattern, true)
+    let split = if forward.cut >= backward.cut:
+        forward
+    else:
+        backward
+    let cut = split.cut
+    let mut step = split.period
+    let mut prefix: U64 = 0
+    while prefix < cut && prefix < n - step && pattern[prefix] == pattern[prefix + step]:
+        prefix += 1
+    let mut overlap: U64 = 0
+    if prefix == cut:
+        overlap = n - step
+    else:
+        step = n - cut + 1
+        if step < cut:
+            step = cut
+    let last = bytes.len() - n
+    let mut start = from
+    let mut known: U64 = 0
+    while start <= last:
+        let mut i = cut
+        if i < known:
+            i = known
+        while i < n && pattern[i] == bytes[start + i]:
+            i += 1
+        if i < n:
+            start += i - cut + 1
+            known = 0
+        else:
+            i = cut
+            while i > known && pattern[i - 1] == bytes[start + i - 1]:
+                i -= 1
+            if i <= known:
+                return Ok(start)
+            start += step
+            known = overlap
+    return Err(1)
 
 // First byte offset at or after from, or Err(1) when no match exists.
 pub fn find_bytes(bytes: &[U8], pattern: &[U8], from: U64) -> Result<U64, U64>:
@@ -17,15 +137,96 @@ pub fn find_bytes(bytes: &[U8], pattern: &[U8], from: U64) -> Result<U64, U64>:
     if count == 0:
         return Ok(from)
     let first = pattern[0]
+    if count == 1:
+        let hit = find_byte_from(bytes, first, from)
+        if hit == bytes.len():
+            return Err(1)
+        return Ok(hit)
     let last = bytes.len() - count
-    for start in from..last + 1:
+    let mut start = from
+    // Charge inner comparisons to the remaining input. If that budget
+    // runs out, retry this unresolved position with a worst-case bound.
+    let mut budget = bytes.len() - from
+    static if target.backend == .Native:
+        if last - start >= 15:
+            let a = U8x16.splat(first)
+            let b = U8x16.splat(pattern[count - 1])
+            while start <= last && last - start >= 15:
+                let left = U8x16.load(bytes, start).cmp_eq(a)
+                let right = U8x16.load(bytes, start + (count - 1)).cmp_eq(b)
+                let mut mask = left.bit_and(right).bitmask()
+                while mask != 0:
+                    let pos = start + U64.trailing_zeros(mask)
+                    let mut matched: U64 = 1
+                    while matched < count - 1:
+                        if budget == 0:
+                            return two_way(bytes, pattern, pos)
+                        budget -= 1
+                        if bytes[pos + matched] != pattern[matched]:
+                            break
+                        matched += 1
+                    if matched == count - 1:
+                        return Ok(pos)
+                    mask = mask & (mask - 1)
+                start += 16
+    while start <= last:
         if bytes[start] == first:
             let mut matched: U64 = 1
-            while matched < count && bytes[start + matched] == pattern[matched]:
+            while matched < count:
+                if budget == 0:
+                    return two_way(bytes, pattern, start)
+                budget -= 1
+                if bytes[start + matched] != pattern[matched]:
+                    break
                 matched += 1
             if matched == count:
                 return Ok(start)
+        start += 1
     return Err(1)
+
+// Each byte must be 0x30..0x39. After removing the high nibbles,
+// adding six sets bit four exactly for digits above nine. No lane carries.
+fn eight_digits(word: U64) -> U64:
+    let digits = word ^ 3472328296227680304
+    if (digits & 17361641481138401520) != 0:
+        return 100000000
+    if ((digits + 434041037028460038) & 1157442765409226768) != 0:
+        return 100000000
+    // Combine low-first lanes in decimal order. A pair fits a byte and
+    // four digits fit a half word, so fields stay independent.
+    let pairs = (digits & 4222189076152335) * 10 + ((digits >> 8) & 4222189076152335)
+    let quads = (pairs & 1095216660735) * 100 + ((pairs >> 16) & 1095216660735)
+    return (quads & 65535) * 10000 + (quads >> 32)
+
+// Decimal bytes. Err(1) on empty or invalid input, Err(2) on overflow.
+// Replay a mixed block from its start so the earliest error still wins.
+pub fn parse_decimal_bytes(bytes: &[U8]) -> Result<U64, U64>:
+    ensures true
+    proof:
+        auto
+    let count = bytes.len()
+    if count == 0:
+        return Err(1)
+    let mut value: U64 = 0
+    let mut first: U64 = 0
+    while count - first >= 8:
+        invariant first <= count
+        let block = eight_digits(bytes.read_le64(first))
+        if block >= 100000000:
+            break
+        if value > 184467440737 || (value == 184467440737 && block > 9551615):
+            return Err(2)
+        value = value * 100000000 + block
+        first += 8
+    for index in first..count:
+        let byte = U8.to_u64(bytes[index])
+        if byte < 48 || byte > 57:
+            return Err(1)
+        let digit = byte - 48
+        if value > 1844674407370955161 || (value == 1844674407370955161 && digit > 5):
+            return Err(2)
+        value = value * 10 + digit
+    return Ok(value)
 
 impl String:
     // The byte at `index` as a number, or 256 past the end.
@@ -88,12 +289,11 @@ impl String:
 
     // Where `byte` first appears at or after `from`. Err(1): it does not.
     pub fn find_byte(self: &String, byte: U8, from: U64) -> Result<U64, U64>:
-        // Over the byte slice, each read untested (it went through `byte_at`'s Result).
         let bytes = self.as_bytes()
-        for index in from..bytes.len():
-            if bytes[index] == byte:
-                return Ok(index)
-        return Err(1)
+        let hit = find_byte_from(bytes, byte, from)
+        if hit == bytes.len():
+            return Err(1)
+        return Ok(hit)
 
     // Search for borrowed UTF-8 starting at a byte offset. A nonempty match
     // begins and ends at scalar boundaries because both inputs are UTF-8.
@@ -169,25 +369,7 @@ impl String:
     // The number written in decimal digits. Err(1): empty, or a byte that is
     // not a digit. Err(2): it does not fit in a U64.
     pub fn parse_u64(self: &String) -> Result<U64, U64>:
-        // The last step cannot overflow: that is proved.
-        ensures true
-        proof:
-            auto
-        let bytes = self.as_bytes()
-        let count = bytes.len()
-        if count == 0:
-            return Err(1)
-        let mut value: U64 = 0
-        for index in 0..count:
-            let byte = U8.to_u64(bytes[index])
-            if byte < 48 || byte > 57:
-                return Err(1)
-            let digit = byte - 48
-            // 18446744073709551615 is the largest U64.
-            if value > 1844674407370955161 || (value == 1844674407370955161 && digit > 5):
-                return Err(2)
-            value = value * 10 + digit
-        return Ok(value)
+        return parse_decimal_bytes(self.as_bytes())
 
     // Append a number in decimal. Err(1): no room; the text is as it was.
     pub fn push_u64(self: &mut String, allocator: &Allocator, number: U64) -> Result<(), U64>:
@@ -212,11 +394,11 @@ impl String:
             return Err(1)
         let bytes = made.as_mut_slice()
         for i in 0..bytes.len():
-            let byte = U8.to_u64(bytes[i])
-            if lower && byte >= 65 && byte <= 90:
-                bytes[i] = U8.truncate(byte + 32)
-            else if !lower && byte >= 97 && byte <= 122:
-                bytes[i] = U8.truncate(byte - 32)
+            if let Ok(code) = Ascii.of(bytes[i]):
+                if lower:
+                    bytes[i] = code.lower().byte()
+                else:
+                    bytes[i] = code.upper().byte()
         match String.from_utf8(made):
             Ok(text):
                 return Ok(text)
@@ -247,6 +429,9 @@ impl String:
         if left >= 64:
             // The exact byte length is known. Grow once before copying blocks.
             self.reserve(allocator, left)?
+            if self.byte_len() == 0:
+                let byte = Ascii.of(U8.truncate(scalar))?
+                return self.fill_ascii_spare(byte.byte(), left)
             let block: [U8; 256] = [U8.truncate(scalar); 256]
             let mut size = left
             if size > 256:

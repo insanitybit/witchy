@@ -10,7 +10,6 @@ import "wasm-int.wy"
 import "wasm-string.wy"
 import "wasm-hash.wy"
 import "wasm-result.wy"
-import "wasm-simd.wy"
 
 pub sealed type Span<'a>:
     bytes: &'a [U8]
@@ -196,19 +195,7 @@ impl Span:
     // The number written in decimal digits. Err(1): empty, or a byte that is
     // not a digit. Err(2): it does not fit in a U64.
     pub fn parse_u64(self: Span) -> Result<U64, U64>:
-        let bytes = self.bytes
-        if bytes.len() == 0:
-            return Err(1)
-        let mut value: U64 = 0
-        for index in 0..bytes.len():
-            let byte = U8.to_u64(bytes[index])
-            if byte < 48 || byte > 57:
-                return Err(1)
-            let digit = byte - 48
-            if value > 1844674407370955161 || (value == 1844674407370955161 && digit > 5):
-                return Err(2)
-            value = value * 10 + digit
-        return Ok(value)
+        return parse_decimal_bytes(self.bytes)
 
     // A String of its own holding these bytes. Err(1): no room. Err(2): the bytes are
     // not whole UTF-8 (an end is inside a scalar).
@@ -314,22 +301,6 @@ impl<'t> Iterator for Words<'t>:
             to += 1
         (*self).at = to
         return Some(Span(bytes.part(from, to)))
-
-// Find the first matching byte, or the end. Only load complete vectors.
-fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
-    let mut at = from
-    static if target.backend == .Native:
-        if bytes.len() - at >= 16:
-            let needle = U8x16.splat(byte)
-            while bytes.len() - at >= 16:
-                let mask = U8x16.load(bytes, at).cmp_eq(needle).bitmask()
-                if mask != 0:
-                    // The lowest set bit is the first matching lane.
-                    return at + U64.trailing_zeros(mask)
-                at += 16
-    while at < bytes.len() && bytes[at] != byte:
-        at += 1
-    return at
 
 impl<'t> Iterator for Lines<'t>:
     type Item = Span<'t>

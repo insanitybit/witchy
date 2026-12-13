@@ -806,17 +806,22 @@ impl<T: Any> Vec<T>:
         if index > vector.len():
             return Err(item)
         let end = vector.len()
-        vector.push_mut(allocator, item)?
         if index == end:
-            return Ok(())
-        let mut held = match vector.take_last_mut():
-            Ok(back):
-                back
-            Err(code):
-                unreachable
+            return vector.push_mut(allocator, item)
+        // With spare capacity, begin moving owners directly. When full,
+        // grow through push_mut before changing any existing element.
+        let mut held = if end < vector.capacity():
+            item
+        else:
+            vector.push_mut(allocator, item)?
+            match vector.take_last_mut():
+                Ok(back):
+                    back
+                Err(code):
+                    unreachable
         for at in index..end:
             vector.trade(at, &mut held)
-        // The last element, back at the end: the room is there, as it was a moment ago.
+        // The previous last element goes into the reserved slot.
         vector.put_back(held)
         return Ok(())
 
@@ -829,12 +834,12 @@ impl<T: Any> Vec<T>:
                 item
             Err(code):
                 return
-        let rest = vector.len()
-        for k in 0..rest / 2:
-            vector.swap_through(&mut held, k, rest - 1 - k)
-        // The one held goes first; the rest move up one, and the last of them is held.
-        for at in 0..rest:
-            vector.trade(at, &mut held)
+        // The last element goes first. Use the displaced first element as
+        // scratch for each interior swap, then put it into the empty slot.
+        let last = vector.len()
+        vector.trade(0, &mut held)
+        for k in 1..(last + 1) / 2:
+            vector.swap_through(&mut held, k, last - k)
         vector.put_back(held)
 
 impl<T> Vec<T>:
@@ -920,6 +925,27 @@ impl Vec<U8>:
                 return Ok(Vec(buffer, capacity, capacity))
             Err(code):
                 return Err(code)
+
+    // Fill a reserved empty buffer in place. Preserve existing bytes on failure.
+    pub fn fill_ascii_spare(vector: &mut Vec<U8>, byte: U8, count: U64) -> Result<(), U64>:
+        requires memory.utf8(vector.data, 0, vector.length)
+        ensures memory.utf8(vector.data, 0, vector.length)
+        ensures memory.same_allocation(vector.data, old(vector.data))
+        ensures match result:
+            Ok:
+                vector.length == count
+            Err(code):
+                vector.length == old(vector.length)
+                memory.equal_prefix(vector.data, old(vector.data), vector.length)
+        proof:
+            auto
+        if byte >= 128:
+            return Err(2)
+        if (*vector).length != 0 || count > (*vector).capacity:
+            return Err(1)
+        fill_ascii_prefix(&mut (*vector).data, count, byte)
+        (*vector).length = Usize.checked(count)
+        return Ok(())
 
     // Check whether an initialized byte can begin a UTF-8 scalar.
     pub fn utf8_boundary(value: &Vec<U8>, index: U64) -> Bool:

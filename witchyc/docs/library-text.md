@@ -8,6 +8,13 @@ function as declared, with the first sentence of its comment. `self: &String` is
 
 | Function | Signature | What it does |
 | --- | --- | --- |
+| `Ascii.of` | `(byte: U8) -> Result<Ascii, U64>` | Accept a single ASCII byte or return Err(2). |
+| `Ascii.byte` | `(self: Ascii) -> U8` | Return the original byte. |
+| `Ascii.lower` | `(self: Ascii) -> Ascii` | Map A through Z to lowercase and preserve all other bytes. |
+| `Ascii.upper` | `(self: Ascii) -> Ascii` | Map a through z to uppercase and preserve all other bytes. |
+| `AsciiStr.from_str` | `(text: &str) -> Result<AsciiStr, U64>` | Lend ASCII text after checking each high bit. |
+| `AsciiStr.from_bytes` | `(bytes: &[U8]) -> Result<AsciiStr, U64>` | Check UTF-8 and ASCII, returning Err(2) on malformed or non-ASCII input. |
+| `AsciiStr.as_str` | `(self: AsciiStr) -> &str` | Lend the original text without allocating, copying or scanning it. |
 | `String.new` | `(allocator: &Allocator) -> Result<String, U64>` | An empty String with no room. |
 | `String.with_capacity` | `(allocator: &Allocator, capacity: U64) -> Result<String, U64>` | An empty String with room for `capacity` bytes, so text of a known length is one allocation (`new` then appending reserved again on the first append). |
 | `String.from_str` | `(allocator: &Allocator, source: &str) -> Result<String, U64>` | Own a copy of text whose source already guarantees valid UTF-8. |
@@ -25,6 +32,7 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | `String.truncate` | `(input: String, length: U64) -> String` | Cut the text back to `length` bytes. |
 | `String.close` | `(input: String) -> ()` | Release the text and its room. |
 | `String.try_release` | `(input: String) -> Result<(), String>` | Release an empty text. |
+| `String.fill_ascii_spare` | `(self: &mut String, byte: U8, count: U64) -> Result<(), U64>` | Fill a reserved empty string. |
 | `String.push` | `(self: &mut String, allocator: &Allocator, scalar: U64) -> Result<(), U64>` | Append one Unicode scalar value in place. |
 | `String.reserve` | `(self: &mut String, allocator: &Allocator, more: U64) -> Result<(), U64>` | Make room for `more` further bytes, at least doubling when it grows. |
 | `String.clear` | `(self: &mut String) -> ()` | Empty the text in place, keeping its room. |
@@ -44,7 +52,11 @@ function as declared, with the first sentence of its comment. `self: &String` is
 
 | Function | Signature | What it does |
 | --- | --- | --- |
+| `find_byte_from` | `(bytes: &[U8], byte: U8, from: U64) -> U64` | First occurrence at or after from, or the length on a miss. |
+| `find_either_from` | `(bytes: &[U8], a: U8, b: U8, from: U64) -> U64` | Find either delimiter, returning the length if neither occurs. |
+| `find_three_from` | `(bytes: &[U8], a: U8, b: U8, c: U8, from: U64) -> U64` | Scan for one of three bytes, such as comma, CR or LF in a simple delimited row. |
 | `find_bytes` | `(bytes: &[U8], pattern: &[U8], from: U64) -> Result<U64, U64>` | First byte offset at or after from, or Err(1) when no match exists. |
+| `parse_decimal_bytes` | `(bytes: &[U8]) -> Result<U64, U64>` | Decimal bytes. |
 | `String.byte_or_end` | `(self: &String, index: U64) -> U64` | The byte at `index` as a number, or 256 past the end. |
 | `String.equals_text` | `(self: &String, text: &str) -> Bool` | Whether the text is exactly these bytes. |
 | `String.starts_with_text` | `(self: &String, text: &str) -> Bool` | Whether the text begins with these bytes. |

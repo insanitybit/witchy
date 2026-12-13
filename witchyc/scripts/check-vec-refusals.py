@@ -24,6 +24,9 @@ fn main(console: Console<Write>, allocator: Allocator):
 '''
 
 cases=[
+ ('Vec.fill_ascii_spare', 'if byte >= 128:', 'if byte > 128:'),
+ ('Vec.fill_ascii_spare', 'if (*vector).length != 0 || count > (*vector).capacity:', 'if count > (*vector).capacity:'),
+ ('Vec.fill_ascii_spare', 'if (*vector).length != 0 || count > (*vector).capacity:', 'if (*vector).length != 0:'),
  ('Vec.truncate', '        trim_suffix(&mut vector.data, count, length)\n', ''),
  ('Vec.truncate_mut', '        trim_suffix(&mut (*vector).data, count, length)\n', ''),
  ('memory_take_prefix', '    requires memory.initialized_range(buffer, 0, count)\n', ''),
