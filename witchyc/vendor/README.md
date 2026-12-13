@@ -11,6 +11,8 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
 
 - `cranelift-codegen` 0.136.3: `include!` ISLE output from `OUT_DIR` unless
   `ISLE_SOURCE_DIR` is set, in `build.rs`, `src/lib.rs`, `src/opts/generated_code.rs`
-  and each `src/isa/*/lower/isle/generated_code.rs`.
+  and each `src/isa/*/lower/isle/generated_code.rs`. `build.rs` also records
+  the package version alone, as the released crate does, instead of the
+  enclosing Git commit.
 - `cranelift-assembler-x64` 0.136.7: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
