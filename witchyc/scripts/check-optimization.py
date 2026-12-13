@@ -658,7 +658,7 @@ fn choose_value(total: U64, i: U64) -> U64:
             for i in range(n):
                 total = step(total, i)
             answers.append(total)
-    for setting in ("", "arithmetic"):
+    for setting in ("", "arithmetic", "joined"):
         report = Path(tmp) / ("arithmetic-" + setting + ".tsv")
         result = run(compiler, "build", arithmetic, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="accumulate_",
@@ -669,11 +669,17 @@ fn choose_value(total: U64, i: U64) -> U64:
         assert loops["accumulate_fractions"] != "applied"
         assert loops["accumulate_choose_value"] != "applied"
         for name, copies in (("weighted", 4), ("rolling", 2)):
-            assert (loops["accumulate_" + name] == "applied") == (not setting)
+            unrolled = setting != "arithmetic"
+            assert (loops["accumulate_" + name] == "applied") == unrolled
             marker = f"; accumulate_{name} after Cranelift's mid-end\n"
             code = result.stderr.decode().split(marker)[1].split("}", 1)[0]
             assert "call " not in code
-            assert code.count("umul_overflow") == (1 if setting else copies + 1), code
+            # Only the second rolling update consumes a known residue
+            # from the preceding copy. The header and tail stay checked.
+            reduced = name == "rolling" and not setting
+            assert code.count("umul_overflow") == (copies + 1 if unrolled else 1) - int(reduced), code
+            if reduced:
+                assert any(" = imul " in line and line.endswith(" = 11") for line in code.splitlines()), code
 
 
     # Equivalent recurrences must retain their carried latency through

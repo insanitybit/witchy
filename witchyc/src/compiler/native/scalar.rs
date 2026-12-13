@@ -145,7 +145,7 @@ impl Pending {
     fn joined(&self, f: &Function, flow: &Flow, v: Value, fuel: &mut usize) -> Option<Bounds> {
         self.incoming_fact(f, flow, v, fuel, |prior: Option<Bounds>, arg, fuel| {
             // Stop at another parameter so a loop cannot prove its own bound.
-            let next = bounds(f, arg, 4, fuel)?;
+            let next = bounds(f, arg, 4, fuel, None)?;
             Some(prior.map_or(next, |previous| previous.union(next)))
         })
     }
@@ -416,7 +416,12 @@ fn remainder_limit(f: &Function, dividend: Value, product: Value, fuel: &mut usi
     (input == dividend && literal(factor)? == multiplier).then_some(divisor - 1)
 }
 
-fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize) -> Option<Bounds> {
+// Carry the current executable edges through the expression tree. A
+// query may cross one join on each path. Incoming expressions have
+// their own depth limit and draw from the same instruction allowance.
+type Joins<'a> = Option<(&'a Pending, &'a Flow)>;
+
+fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize, joins: Joins<'_>) -> Option<Bounds> {
     let d = &f.dfg;
     let v = d.resolve_aliases(v);
     let ty = d.value_type(v);
@@ -430,6 +435,12 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize) -> Option<Bounds>
     }
     *fuel = fuel.checked_sub(1)?;
     let ir::ValueDef::Result(i, 0) = d.value_def(v) else {
+        if let Some((pending, flow)) = joins
+            && matches!(d.value_def(v), ir::ValueDef::Param(..))
+            && let Some(range) = pending.joined(f, flow, v, fuel)
+        {
+            return Some(range);
+        }
         return Some(unknown);
     };
     match d.insts[i] {
@@ -443,7 +454,7 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize) -> Option<Bounds>
         Data::Unary {
             opcode: Op::Uextend,
             arg,
-        } => bounds(f, arg, depth - 1, fuel),
+        } => bounds(f, arg, depth - 1, fuel, joins),
         Data::Binary {
             opcode:
                 op @ (Op::Band
@@ -465,8 +476,8 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize) -> Option<Bounds>
             {
                 return Some(Bounds::interval(0, hi));
             }
-            let a = bounds(f, x, depth - 1, fuel)?;
-            let b = bounds(f, y, depth - 1, fuel)?;
+            let a = bounds(f, x, depth - 1, fuel, joins)?;
+            let b = bounds(f, y, depth - 1, fuel, joins)?;
             Some(match op {
                 Op::Band => Bounds::bits(a.ones & b.ones, a.possible & b.possible),
                 Op::Bor => Bounds::bits(a.ones | b.ones, a.possible | b.possible),
@@ -489,24 +500,15 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize) -> Option<Bounds>
 // A known one in one operand and a known zero in the other disprove
 // equality even when the intervals overlap. For ordering, signed order
 // is monotone on each side of the sign bit separately.
-fn bounded_compare(f: &Function, k: Key, fuel: &mut usize, joins: Option<(&Pending, &Flow)>) -> Option<i64> {
+fn bounded_compare(f: &Function, k: Key, fuel: &mut usize, joins: Joins<'_>) -> Option<i64> {
     use ir::condcodes::IntCC::*;
     let Key::Compare(cc, x, y) = k else { return None };
     let ty = f.dfg.value_type(x);
     if !ty.is_int() || ty.bits() > 64 || *fuel == 0 {
         return None;
     }
-    let mut operand = |v| {
-        if let Some((pending, flow)) = joins
-            && matches!(f.dfg.value_def(v), ir::ValueDef::Param(..))
-            && let Some(range) = pending.joined(f, flow, v, fuel)
-        {
-            return Some(range);
-        }
-        bounds(f, v, 4, fuel)
-    };
-    let a = operand(x)?;
-    let b = operand(y)?;
+    let a = bounds(f, x, 4, fuel, joins)?;
+    let b = bounds(f, y, 4, fuel, joins)?;
     if matches!(cc, Equal | NotEqual) {
         let different = a.hi < b.lo || b.hi < a.lo
             || a.ones & !b.possible != 0 || b.ones & !a.possible != 0;
@@ -529,7 +531,7 @@ fn bounded_compare(f: &Function, k: Key, fuel: &mut usize, joins: Option<(&Pendi
     (low == high).then_some(i64::from(low))
 }
 
-fn safe_flag(f: &Function, flag: Value, fuel: &mut usize) -> bool {
+fn safe_flag(f: &Function, flag: Value, fuel: &mut usize, joins: Joins<'_>) -> bool {
     let d = &f.dfg;
     let ir::ValueDef::Result(i, 1) = d.value_def(flag) else {
         return false;
@@ -555,10 +557,10 @@ fn safe_flag(f: &Function, flag: Value, fuel: &mut usize) -> bool {
     {
         return true;
     }
-    let Some(a) = bounds(f, x, 4, fuel) else {
+    let Some(a) = bounds(f, x, 4, fuel, joins) else {
         return false;
     };
-    let Some(b) = bounds(f, y, 4, fuel) else {
+    let Some(b) = bounds(f, y, 4, fuel, joins) else {
         return false;
     };
     a.arithmetic(b, op, u64::MAX >> (64 - ty.bits())).is_some()
@@ -679,7 +681,9 @@ pub(super) fn run(
                 });
                 if !compute && !counts.unrestricted && !feeds_call() {
                     counts.deferred += 1;
-                } else if safe_flag(f, flag, &mut fuel) {
+                } else if safe_flag(f, flag, &mut fuel,
+                    (counts.joined && executable).then_some((&pending, flow)),
+                ) {
                     remove_inputs(f, i, &mut uses);
                     f.layout.remove_inst(i);
                     if let ir::ValueDef::Result(producer, 1) = f.dfg.value_def(flag) {
@@ -1063,6 +1067,42 @@ mod tests {
     }
 
     #[test]
+    fn joined_arithmetic_keeps_the_first_possible_overflow() {
+        for joined in [false, true] {
+            let mut f = Function::new();
+            let [entry, join] = [(); 2].map(|_| f.dfg.make_block());
+            f.layout.append_block(entry);
+            f.layout.append_block(join);
+            let x = f.dfg.append_block_param(entry, I8);
+            let gate = f.dfg.append_block_param(entry, I8);
+            let field = f.dfg.append_block_param(join, I8);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+            let narrow = pos.ins().iconst(I8, 63);
+            let wide = pos.ins().iconst(I8, 127);
+            let a = pos.ins().band(x, narrow);
+            let b = pos.ins().band(x, wide);
+            pos.ins().brif(gate, join, &[a.into()], join, &[b.into()]);
+            pos.goto_bottom(join);
+            let two = pos.ins().iconst(I8, 2);
+            let (product, carry) = pos.ins().umul_overflow(field, two);
+            let multiply = pos.ins().trapnz(carry, ir::TrapCode::unwrap_user(1));
+            let one = pos.ins().iconst(I8, 1);
+            let (sum, carry) = pos.ins().uadd_overflow(product, one);
+            let add = pos.ins().trapnz(carry, ir::TrapCode::unwrap_user(2));
+            let (next, carry) = pos.ins().uadd_overflow(sum, one);
+            let last = pos.ins().trapnz(carry, ir::TrapCode::unwrap_user(3));
+            pos.ins().return_(&[next]);
+
+            let flow = Flow::new(&f);
+            let mut counts = Counts { intervals: true, joined, ..Default::default() };
+            run(&mut f, &flow, &mut counts, &mut 512, true, true);
+            assert_eq!(f.layout.inst_block(multiply).is_none(), joined);
+            assert_eq!(f.layout.inst_block(add).is_none(), joined);
+            assert!(f.layout.inst_block(last).is_some());
+        }
+    }
+
+    #[test]
     fn bounds_respect_width_fuel_and_live_flags() {
         for keep in [false, true] {
             let mut f = Function::new();
@@ -1083,8 +1123,8 @@ mod tests {
             } else {
                 pos.ins().return_(&[sum]);
             }
-            assert!(!safe_flag(&f, ok, &mut 1));
-            assert!(!safe_flag(&f, overflow, &mut 100));
+            assert!(!safe_flag(&f, ok, &mut 1, None));
+            assert!(!safe_flag(&f, overflow, &mut 100, None));
             let flow = Flow::new(&f);
             let mut counts = Counts {
                 intervals: true,
