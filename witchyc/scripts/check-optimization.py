@@ -1228,6 +1228,60 @@ fn main(console: Console<Write>):
                                    WITCHY_NATIVE_OPT_DISABLE="fold")
 
 
+    masked = Path(tmp) / "masked.wy"
+    masked.write_text("""import console
+
+fn accept(x: U8, cutoff: U8) -> Bool:
+    return cutoff < x
+
+fn filtered(data: &[U8], stop: U64, cutoff: U8, seed: U64) -> U64:
+    let mut total = seed
+    for i in 1..stop:
+        if accept(data[i], cutoff):
+            total += U8.to_u64(data[i])
+    return total
+
+fn bits(data: &[U8], cutoff: U8, seed: U64) -> U64:
+    let mut total = seed
+    let mut i: U64 = 0
+    while i < data.len():
+        if data[i] != cutoff:
+            total = total & U8.to_u64(data[i])
+        i += 1
+    return total
+
+fn different(data: &[U8], other: &[U8], cutoff: U8) -> U64:
+    let mut total: U64 = 0
+    for i in 0..data.len():
+        if data[i] > cutoff:
+            total += U8.to_u64(other[i])
+    return total
+
+fn main(console: Console<Write>):
+    let mut values: [U8; 49] = [201; 49]
+    values[9] = 7
+    values[33] = 13
+    let same: [U8; 49] = [2; 49]
+    for stop in 0..50:
+        console.print_int(filtered(values.slice(), stop, 10, 17))
+    console.print_int(filtered(values.slice(), 49, 255, 18446744073709551615))
+    console.print_int(bits(same.slice(), 2, 65535))
+    console.print_int(bits(values.slice(), 7, 255))
+    console.print_int(different(values.slice(), same.slice(), 10))
+""")
+    values = [201] * 49
+    values[9], values[33] = 7, 13
+    expected = [17 + sum(x for x in values[1:stop] if x > 10) for stop in range(50)]
+    expected.extend([2**64 - 1, 65535, 201 & 13, 96])
+    masked.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
+    isolated = {"WITCHY_NATIVE_INLINING": "off"}
+    for name in ("filtered", "bits"):
+        assert "load.i8x16" in body(masked, name, **isolated)
+        for switch in ("fold", "conditions"):
+            assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
+    assert "load.i8x16" not in body(masked, "different", **isolated)
+
+
 def check_reductions():
     reductions = Path(tmp) / "reductions.wy"
     reductions.write_text("""import console

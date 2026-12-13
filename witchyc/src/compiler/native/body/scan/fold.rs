@@ -285,12 +285,35 @@ impl Body<'_, '_> {
             }
             _ => return Ok(()),
         };
-        let Some((kind, total, bytes)) = recurrence(operation, visible, self.functions) else {
+        // A filter can reuse the reduction load only when both expressions
+        // read the same byte. The predicate summary admits total comparisons
+        // only, so inactive lanes can contribute the reduction identity.
+        let mut filter = None;
+        let mut update = operation;
+        if self.loops.conditions
+            && let Stmt::If(check, yes, no) = operation
+            && body(no).is_empty()
+            && let [step @ Stmt::StorePlace(..)] = body(yes)
+            && let Some((cc, needle, Some(source))) =
+                super::condition::direct(self.functions, check, None, visible)
+        {
+            if !matches!(needle.kind, Logical::U64(_))
+                && !root(needle).is_some_and(|v| matches!(self.locals[v as usize], Local::Scalar(_, I64)))
+            {
+                return Ok(());
+            }
+            filter = Some((cc, needle, source));
+            update = step;
+        }
+        let Some((kind, total, bytes)) = recurrence(update, visible, self.functions) else {
             return Ok(());
         };
         let Some(data) = root(bytes) else {
             return Ok(());
         };
+        if filter.is_some_and(|(_, _, source)| root(source) != Some(data)) {
+            return Ok(());
+        }
         if (data < 64 && self.loops.short_slices & (1 << data) != 0)
             || matches!(n.kind, Logical::U64(0..=15))
         {
@@ -324,7 +347,7 @@ impl Body<'_, '_> {
         let Local::Scalar(acc, I64) = self.locals[total as usize] else {
             return Ok(());
         };
-        let cost = if matches!(kind, Kind::Min | Kind::Max) {
+        let cost = if filter.is_some() || matches!(kind, Kind::Min | Kind::Max) {
             72
         } else {
             56
@@ -365,6 +388,19 @@ impl Body<'_, '_> {
                 .icmp(IntCC::UnsignedLessThanOrEqual, left, count);
             safe = self.fb.ins().band(safe, fits);
         }
+        let mask = if let Some((cc, needle, _)) = filter {
+            // If every lane is inactive, a byte AND identity must
+            // preserve the entire seed, including its high bits.
+            if kind == Kind::And {
+                let narrow = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual, seed, 255);
+                safe = self.fb.ins().band(safe, narrow);
+            }
+            let value = self.one(needle)?;
+            let byte = self.fb.ins().ireduce(I8, value);
+            Some((cc, self.fb.ins().splat(I8X16, byte)))
+        } else {
+            None
+        };
         let head = self.fb.create_block();
         let finish = self.fb.create_block();
         let tail = self.fb.create_block();
@@ -387,6 +423,16 @@ impl Body<'_, '_> {
         let at = self.fb.use_var(index);
         let addr = self.fb.ins().iadd(base, at);
         let lanes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
+        let lanes = if let Some((cc, target)) = mask {
+            let active = self.fb.ins().icmp(cc, lanes, target);
+            if kind == Kind::And {
+                self.fb.ins().bor_not(lanes, active)
+            } else {
+                self.fb.ins().band(lanes, active)
+            }
+        } else {
+            lanes
+        };
         let part = kind.chunk(self, lanes);
         let combined = kind.merge(self, state, part);
         let next = self.fb.ins().iadd_imm_s(at, 16);
