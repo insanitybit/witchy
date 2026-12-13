@@ -37,6 +37,7 @@ pub(super) struct Counts {
 enum Key {
     Constant(Type, i64),
     Passed(Op, Value),
+    Convert(Op, Type, Value),
     Binary(Op, Value, Value),
     Compare(ir::condcodes::IntCC, Value, Value),
 }
@@ -53,13 +54,18 @@ fn forwarded_key(f: &Function, flow: &Flow, key: Key) -> Key {
             }
             Key::Binary(op, x, y)
         }
-        Key::Compare(cc, a, b) => Key::Compare(cc, root(a), root(b)),
+        Key::Convert(op, ty, v) => Key::Convert(op, ty, root(v)),
+        Key::Compare(cc, a, b) => {
+            use ir::condcodes::CondCode;
+            let (x, y) = (root(a), root(b));
+            if x > y { Key::Compare(cc.swap_args(), y, x) } else { Key::Compare(cc, x, y) }
+        }
         Key::Passed(op, v) => Key::Passed(op, root(v)),
         Key::Constant(..) => key,
     }
 }
 
-fn key(f: &Function, i: Inst, checked: bool) -> Option<Key> {
+fn key(f: &Function, i: Inst, checked: bool, conversions: bool) -> Option<Key> {
     let dfg = &f.dfg;
     if checked && let Data::Binary {
         opcode: op @ (Op::UaddOverflow | Op::SaddOverflow | Op::UsubOverflow
@@ -85,6 +91,11 @@ fn key(f: &Function, i: Inst, checked: bool) -> Option<Key> {
     }
     let resolve = |v| dfg.resolve_aliases(v);
     match dfg.insts[i] {
+        Data::Unary { opcode: op @ (Op::Uextend | Op::Sextend | Op::Ireduce), arg }
+            if conversions && dfg.value_type(arg).is_int() && dfg.value_type(arg).bits() <= 64 =>
+        {
+            Some(Key::Convert(op, ty, resolve(arg)))
+        }
         Data::UnaryImm {
             opcode: Op::Iconst,
             imm,
@@ -292,6 +303,16 @@ pub(super) fn compare(cc: ir::condcodes::IntCC, bits: u32, a: i64, b: i64) -> Op
 
 fn fold(f: &Function, k: Key, known: &[Option<i64>]) -> Option<i64> {
     let read = |v: Value| known[v.as_u32() as usize];
+    if let Key::Convert(op, ty, arg) = k {
+        let value = integer(f, known, arg)?;
+        let converted = if op == Op::Sextend {
+            let shift = 64 - f.dfg.value_type(arg).bits();
+            (value << shift) >> shift
+        } else {
+            value
+        };
+        return Some(converted & (u64::MAX >> (64 - ty.bits())) as i64);
+    }
     if let Key::Compare(cc, a, b) = k {
         return compare(cc, f.dfg.value_type(a).bits(), read(a)?, read(b)?).map(i64::from);
     }
@@ -850,7 +871,7 @@ pub(super) fn run(
                 }
                 continue;
             }
-            let Some(mut k) = key(f, i, checked) else { continue };
+            let Some(mut k) = key(f, i, checked, counts.joined) else { continue };
             if let Some(n) = fold(f, k, &known).or_else(|| {
                 // Identical SSA operands cancel at any integer width.
                 // Keep checked subtraction and its flag as two results.
@@ -1066,6 +1087,55 @@ mod tests {
         condcodes::IntCC,
         types::{I8, I64},
     };
+
+    #[test]
+    fn comparison_reuse_preserves_order_and_conversion_kind() {
+        for enabled in [false, true] {
+            let mut f = Function::new();
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            let x = f.dfg.append_block_param(b, I64);
+            let y = f.dfg.append_block_param(b, I64);
+            let mut pos = FuncCursor::new(&mut f).at_bottom(b);
+            let a = pos.ins().icmp(IntCC::UnsignedLessThan, x, y);
+            let same = pos.ins().icmp(IntCC::UnsignedGreaterThan, y, x);
+            let different = pos.ins().icmp(IntCC::SignedGreaterThan, y, x);
+            let first = pos.ins().uextend(I64, a);
+            let repeat = pos.ins().uextend(I64, same);
+            let signed = pos.ins().sextend(I64, a);
+            let narrow = pos.ins().uextend(ir::types::I32, a);
+            pos.ins().return_(&[first, repeat, signed, narrow, different]);
+            let flow = Flow::new(&f);
+            let mut counts = Counts { joined: enabled, ..Counts::default() };
+            run(&mut f, &flow, &mut counts, &mut 512, true, true);
+            assert_eq!(f.dfg.resolve_aliases(repeat) == first, enabled);
+            assert_eq!(f.dfg.resolve_aliases(same) == a, enabled);
+            for v in [signed, narrow, different] {
+                assert_eq!(f.dfg.resolve_aliases(v), v);
+            }
+        }
+    }
+
+    #[test]
+    fn conversions_truncate_before_extending_the_sign() {
+        let mut f = Function::new();
+        let b = f.dfg.make_block();
+        f.layout.append_block(b);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(b);
+        let wide = pos.ins().iconst(I64, 384);
+        let byte = pos.ins().ireduce(I8, wide);
+        let signed = pos.ins().sextend(I64, byte);
+        let unsigned = pos.ins().uextend(I64, byte);
+        let half = pos.ins().sextend(ir::types::I16, byte);
+        pos.ins().return_(&[byte, signed, unsigned, half]);
+        let flow = Flow::new(&f);
+        let mut counts = Counts { joined: true, ..Counts::default() };
+        run(&mut f, &flow, &mut counts, &mut 512, true, true);
+        for (v, expected) in [(byte, 128), (signed, -128), (unsigned, 128), (half, 65408)] {
+            let ir::ValueDef::Result(i, _) = f.dfg.value_def(v) else { unreachable!() };
+            assert!(key(&f, i, true, true) == Some(Key::Constant(f.dfg.value_type(v), expected)));
+        }
+    }
 
     #[test]
     fn bounded_comparisons_respect_wide_sign_boundaries() {
@@ -1777,7 +1847,7 @@ mod tests {
                     else {
                         panic!()
                     };
-                    assert!(matches!(key(&f,i,true),Some(Key::Constant(I8,m)) if n==m));
+                    assert!(matches!(key(&f,i,true,true),Some(Key::Constant(I8,m)) if n==m));
                 }
             }
         }
