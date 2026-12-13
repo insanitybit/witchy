@@ -104,11 +104,44 @@ fn interval_summary(
     upper.then_some(Summary::Interval(lower?, ordinal))
 }
 
+// Keep only capture identities from the verified closure. Look up the
+// original return expression after predicate dependencies have lowered.
+pub(in crate::compiler::native) struct PendingFilter {
+    slice: u32,
+    key: u32,
+    data_field: u32,
+    key_field: u32,
+}
+
+impl PendingFilter {
+    pub(in crate::compiler::native) fn resolve(
+        self, f: &Function, functions: &[super::super::super::Function],
+    ) -> Option<Summary> {
+        let Stmt::Return(value, _, _) = body(&f.body).last()? else { return None };
+        let (cc, left, right) = condition::pair(functions, value, |operand| {
+            if byte(operand, self.slice) {
+                Some(true)
+            } else if root(operand) == Some(self.key) {
+                Some(false)
+            } else {
+                None
+            }
+        })?;
+        let cc = match (left, right) {
+            (true, false) => cc,
+            (false, true) => cc.swap_args(),
+            _ => return None,
+        };
+        Some(Summary::Filter(self.data_field, self.key_field, cc))
+    }
+}
+
 pub(in crate::compiler::native) fn summary(
     f: &Function,
     plan: &crate::compiler::instances::Plan,
     functions: &[super::super::super::Function],
     producers: bool,
+    pending: Option<&mut Option<PendingFilter>>,
 ) -> Option<Summary> {
     if f.contract.is_some() || f.body.len() > 4 {
         return None;
@@ -213,17 +246,20 @@ pub(in crate::compiler::native) fn summary(
             }
             if extra.is_some() { return None; }
             let (v, n) = needle?;
-            let Logical::Binary(_, op, x, y) = &value.kind else {
-                return None;
-            };
-            let cc = if byte(x, id) && root(y) == Some(v) {
-                relation(op)?
-            } else if byte(y, id) && root(x) == Some(v) {
-                relation(op)?.swap_args()
-            } else {
-                return None;
-            };
-            Some(Summary::Filter(data, n, cc))
+            if let Logical::Binary(_, op, x, y) = &value.kind {
+                if byte(x, id) && root(y) == Some(v) {
+                    return Some(Summary::Filter(data, n, relation(op)?));
+                }
+                if byte(y, id) && root(x) == Some(v) {
+                    return Some(Summary::Filter(data, n, relation(op)?.swap_args()));
+                }
+            }
+            if value.ty == Ty::Bool && id != v && !f.suspends && f.addressed.is_empty()
+                && let Some(slot) = pending
+            {
+                *slot = Some(PendingFilter { slice: id, key: v, data_field: data, key_field: n });
+            }
+            None
         }
         _ => None,
     }

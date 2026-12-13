@@ -128,6 +128,7 @@ pub(super) struct Pipeline {
     pub(super) fold: bool,
     pub(super) rangescan: bool,
     pub(super) stream: bool,
+    pub(super) stream_conditions: bool,
     unswitch: bool,
     entryguards: bool,
     pub(super) guard_budget_calls: usize,
@@ -249,6 +250,7 @@ impl Pipeline {
         let mut mapcalls = zipmaps;
         let mut rangescan = scan;
         let mut stream = scan;
+        let mut stream_conditions = true;
         let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut shifts = literals;
         let mut divisors = literals;
@@ -294,6 +296,7 @@ impl Pipeline {
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
                 "stream" => stream = false,
+                "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
                 "widen" => widen = false,
                 "lanes" => lanes = false,
@@ -459,6 +462,7 @@ impl Pipeline {
             fold,
             rangescan,
             stream,
+            stream_conditions,
             predicates: scan && predicates,
             shifts,
             divisors,
@@ -621,6 +625,28 @@ impl Pipeline {
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let detail = format!("relation={:?},remaining={}", function.predicate, self.condition_budget);
             report.row(contracts::CONDITIONS, index, "post-inline", &detail, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+            )).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve_filter(
+        &mut self, index: usize, pending: super::body::scan::stream::PendingFilter,
+        source: &crate::compiler::logical_body::Function, functions: &mut [super::Function],
+    ) -> super::Result<()> {
+        // Reserve the full bounded pair interpreter before evaluating.
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let (status, visits) = if self.condition_budget < 32 {
+            ("budget", 0)
+        } else {
+            self.condition_budget -= 32;
+            functions[index].stream = pending.resolve(source, functions);
+            (if functions[index].stream.is_some() { "applied" } else { "unsupported" }, 32)
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let detail = format!("filter-reservation={visits},remaining={}", self.condition_budget);
+            report.row(contracts::CONDITIONS, index, "stream", &detail, format_args!(
                 "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
             )).map_err(error)?;
         }

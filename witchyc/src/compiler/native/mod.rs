@@ -527,12 +527,19 @@ fn object(
     if optimizer.mapcall_budget != 0 {
         body::scan::maps::summarize(&plan, &mut functions, optimizer.mapcall_budget, optimizer.conditions);
     }
+    let mut deferred_filters = Vec::new();
     if optimizer.stream {
         // Producer closures can compose the completed byte helper summaries.
         for (i, instance) in plan.instances.iter().enumerate() {
+            let mut pending = None;
+            let defer = optimizer.conditions && optimizer.stream_conditions && deferred_filters.len() < 128;
             functions[i].stream = body::scan::stream::summary(
                 &instance.function, &plan, &functions, optimizer.mapcall_budget != 0,
+                defer.then_some(&mut pending),
             );
+            if let Some(filter) = pending {
+                deferred_filters.push((i, filter));
+            }
         }
     }
     times.lower_ns = phase.elapsed().as_nanos();
@@ -571,9 +578,15 @@ fn object(
         }
         predicates = order;
     }
+    let ready = first.len() + predicates.len();
     let early = predicates.into_iter().map(|i| (i, &plan.instances[i]));
-    for (i, instance) in first.into_iter().chain(early).chain(rest.into_iter().rev()) {
+    for (position, (i, instance)) in first.into_iter().chain(early).chain(rest.into_iter().rev()).enumerate() {
         let phase = Instant::now();
+        if position == ready {
+            for (index, pending) in deferred_filters.drain(..) {
+                optimizer.resolve_filter(index, pending, &plan.instances[index].function, &mut functions)?;
+            }
+        }
         let function = &functions[i];
         context.func.signature = function.signature.clone();
         let builder = FunctionBuilder::new(&mut context.func, &mut builder);

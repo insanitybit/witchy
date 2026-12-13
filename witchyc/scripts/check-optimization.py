@@ -2276,6 +2276,38 @@ fn main(console: Console<Write>):
             code = result.stderr.decode().split(f"; {name} after Cranelift's mid-end")[1].split("}", 1)[0]
             assert ("load.i8x16" in code) == (outcome == "applied"), code
 
+    # A shared nested comparison becomes available only after inlining.
+    # The filter reads its two captures in the reverse operand order.
+    helpers = """fn widened(x: U8) -> U64:
+    return U8.to_u64(x)
+
+fn widen(x: U8) -> U64:
+    return widened(x)
+
+fn below(a: U8, b: U8) -> Bool:
+    return widen(a) < widen(b)
+
+"""
+    nested = example.replace("fn count", helpers + "fn count").replace("17..32", "1..40")
+    nested = nested.replace("bytes[i] == needle", "below(needle, bytes[i])").replace(
+        "bytes[at] == needle", "below(needle, bytes[at])")
+    nested = nested.replace("    console.print_int(count", """    row[0] = 10
+    row[1] = 10
+    row[17] = 8
+    row[39] = 9
+    console.print_int(count""")
+    ranges.write_text(nested)
+    ranges.with_suffix(".expected").write_bytes(b"3\n3\n")
+    for name in ("count", "filtered"):
+        assert "load.i8x16" in body(ranges, name)
+        assert "load.i8x16" not in body(ranges, name, WITCHY_NATIVE_OPT_DISABLE="lateconditions")
+    for switch in ("streamconditions", "stream"):
+        assert "load.i8x16" not in body(ranges, "filtered", WITCHY_NATIVE_OPT_DISABLE=switch)
+    # A checked operation on the selected byte is not a bare operand.
+    ranges.write_text(nested.replace("below(needle, bytes[at])", "below(needle, bytes[at] + 1)"))
+    ranges.with_suffix(".expected").write_bytes(b"3\n39\n")
+    assert "load.i8x16" not in body(ranges, "filtered")
+
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter
