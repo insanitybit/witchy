@@ -474,21 +474,16 @@ impl Queries {
                 let d = &f.dfg;
                 let op = d.insts[inst].opcode();
                 if interleaved && recent[0].is_some() && roots.len() <= 32 {
-                    let written = match d.insts[inst] {
-                        Data::Store { opcode: ir::Opcode::Store, args: [_, addr], .. } =>
-                            plain_place(f, None, roots, addr, true).map(|(root, _)| root),
-                        Data::Call { .. } => regions.written_roots(f, roots, inst),
-                        _ => None,
-                    };
-                    if let Some(written) = written {
+                    if let Some(change) = regions.change(f, roots, inst) {
                         // Keep the writer itself, including any traps.
-                        // Only earlier reads of separate roots survive.
+                        // Require disjoint roots or complete field coverage.
                         // Never leave holes. An intervening call whose
                         // inputs are unknown must still block older calls.
                         for pos in 0..recent.len() {
                             let Some((id, first)) = recent[pos] else { break };
-                            if !separate(f, roots, written, first,
+                            if !separate(f, roots, change.mask, first,
                                 &plan.instances[id].function.params, &functions[id].inputs)
+                                && !regions.preserves_reads(f, roots, functions[id].id, first, &change)
                             {
                                 recent[pos..].fill(None);
                                 break;

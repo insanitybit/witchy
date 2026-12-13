@@ -1928,6 +1928,52 @@ fn main(console: Console<Write>):
         assert body(source, name, **isolated).count("call ") == 2
 
 
+def check_field_repeats():
+    source = Path(tmp) / "fields.wy"
+    source.write_text("""import console
+
+type Pair:
+    left: U64
+    right: U64
+
+fn first(p: &Pair) -> U64:
+    return p.left
+
+fn both(p: &Pair) -> U64:
+    return p.left + p.right
+
+fn bump(p: &mut Pair):
+    p.right += 1
+
+fn across(p: &mut Pair) -> U64:
+    let a = first(p)
+    bump(p)
+    return a + first(p)
+
+fn direct(p: &mut Pair) -> U64:
+    let a = first(p)
+    p.right += 1
+    return a + first(p)
+
+fn overlap(p: &mut Pair) -> U64:
+    let a = both(p)
+    bump(p)
+    return a + both(p)
+
+fn main(console: Console<Write>):
+    let mut pair = Pair(3, 5)
+    console.print_int(across(&mut pair))
+    console.print_int(direct(&mut pair))
+    console.print_int(overlap(&mut pair))
+    console.print_int(pair.right)
+""")
+    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n")
+    for name, calls in (("across", 2), ("direct", 1)):
+        assert body(source, name, **isolated).count("call ") == calls
+        assert body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="fields").count("call ") == calls + 1
+    assert body(source, "overlap", **isolated).count("call ") == 3
+
+
 def check_repeated():
     repeated = Path(tmp) / "repeated.wy"
     repeated.write_text("""import console
@@ -3619,7 +3665,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

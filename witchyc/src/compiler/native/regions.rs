@@ -17,6 +17,7 @@ pub(super) struct Regions {
     overwrites: bool,
     transfers: usize,
     writes: BTreeMap<FuncId, Writes>,
+    reads: BTreeMap<FuncId, Vec<Field>>,
     remaining: usize,
 }
 
@@ -26,6 +27,12 @@ pub(super) struct Regions {
 struct Writes {
     whole: u64,
     spans: Vec<(u64, i64, i64)>,
+}
+
+pub(super) struct Change {
+    pub mask: u64,
+    store: Option<Field>,
+    writes: Writes,
 }
 
 impl Writes {
@@ -405,15 +412,11 @@ impl Regions {
             && roots.iter().any(|(_, root)| root.mutable && root.owners.is_empty())
     }
 
-    // Map a completed callee summary back to the caller's loans.
-    // Before inlining we need only whole roots. Forget offsets and
-    // require a recognized mutable entry loan for every possible write.
-    pub(super) fn written_roots(
-        &self,
-        f: &Function,
-        roots: &[(Value, Root)],
-        inst: Inst,
-    ) -> Option<u64> {
+    // Preserve byte extents while remapping formal roots. Unknown
+    // addresses invalidate the complete query, even for a single span.
+    fn call_writes(
+        &self, f: &Function, flow: Option<&Flow>, roots: &[(Value, Root)], inst: Inst,
+    ) -> Option<Writes> {
         let d = &f.dfg;
         let Data::Call { func_ref, args, .. } = d.insts[inst] else { return None };
         let ExternalName::User(name) = d.ext_funcs[func_ref].name else { return None };
@@ -422,17 +425,62 @@ impl Regions {
             return None;
         }
         let writes = self.writes.get(&FuncId::from_u32(name.index))?;
-        let mut formal = writes.spans.iter().fold(writes.whole, |bits, span| bits | span.0);
-        if formal == 0 || formal.count_ones() > 8 {
-            return None;
+        if flow.is_none() {
+            let mask = writes.spans.iter().fold(writes.whole, |bits, span| bits | span.0);
+            if mask == 0 || mask.count_ones() > 8 {
+                return None;
+            }
         }
-        let mut actual = 0;
-        while formal != 0 {
-            let arg = *args.as_slice(&d.value_lists).get(formal.trailing_zeros() as usize)?;
-            actual |= plain_place(f, None, roots, arg, true)?.0;
-            formal &= formal - 1;
+        let actual = |root: u64| {
+            let arg = *args.as_slice(&d.value_lists).get(root.trailing_zeros() as usize)?;
+            plain_place(f, flow, roots, arg, true)
+        };
+        let mut mapped = Writes::default();
+        let mut whole = writes.whole;
+        while whole != 0 {
+            mapped.whole |= actual(whole)?.0;
+            whole &= whole - 1;
         }
-        Some(actual)
+        for &(formal, start, end) in &writes.spans {
+            let (root, delta) = actual(formal)?;
+            mapped.record(root, delta.checked_add(start)?, delta.checked_add(end)?);
+        }
+        Some(mapped)
+    }
+
+    pub(super) fn change(
+        &self, f: &Function, roots: &[(Value, Root)], inst: Inst,
+    ) -> Option<Change> {
+        match f.dfg.insts[inst] {
+            Data::Store { opcode: Op::Store, args: [value, addr], offset, flags } => {
+                let at = plain_place(f, None, roots, addr, true)?;
+                let field = Field::new(at, offset.into(), f.dfg.value_type(value), flags)?;
+                Some(Change { mask: field.root, store: Some(field), writes: Writes::default() })
+            }
+            Data::Call { .. } => {
+                let writes = self.call_writes(f, None, roots, inst)?;
+                let mask = writes.spans.iter().fold(writes.whole, |bits, span| bits | span.0);
+                Some(Change { mask, store: None, writes })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn preserves_reads(
+        &self, f: &Function, roots: &[(Value, Root)], reader: FuncId, call: Inst, change: &Change,
+    ) -> bool {
+        let Some(fields) = self.reads.get(&reader) else { return false };
+        fields.iter().all(|field| {
+            let Some(&arg) = f.dfg.inst_args(call).get(field.root.trailing_zeros() as usize) else {
+                return false;
+            };
+            let Some((root, delta)) = plain_place(f, None, roots, arg, false) else { return false };
+            if delta < 0 || delta > i64::from(i32::MAX) {
+                return false;
+            }
+            let read = Field { root, start: field.start + delta, end: field.end + delta, ..*field };
+            !change.store.is_some_and(|store| store.overlaps(read)) && !change.writes.clobbers(read)
+        })
     }
 
     fn effects(
@@ -445,31 +493,7 @@ impl Regions {
         let d = &f.dfg;
         let op = d.insts[inst].opcode();
         match &d.insts[inst] {
-            Data::Call { func_ref, args, .. } => {
-                let ExternalName::User(name) = d.ext_funcs[*func_ref].name else {
-                    return None;
-                };
-                let name = &f.params.user_named_funcs()[name];
-                if name.namespace != 0 {
-                    return None;
-                }
-                let writes = self.writes.get(&FuncId::from_u32(name.index))?;
-                let actual = |root: u64| {
-                    let arg = *args.as_slice(&d.value_lists).get(root.trailing_zeros() as usize)?;
-                    place(f, flow, roots, arg, true)
-                };
-                let mut mapped = Writes::default();
-                let mut whole = writes.whole;
-                while whole != 0 {
-                    mapped.whole |= actual(whole)?.0;
-                    whole &= whole - 1;
-                }
-                for &(formal, start, end) in &writes.spans {
-                    let (root, delta) = actual(formal)?;
-                    mapped.record(root, delta.checked_add(start)?, delta.checked_add(end)?);
-                }
-                Some(mapped)
-            }
+            Data::Call { .. } => self.call_writes(f, Some(flow), roots, inst),
             Data::Store {
                 opcode: Op::Store,
                 args,
@@ -560,6 +584,7 @@ impl Regions {
         let mut edits = Vec::new();
         let mut dead = Vec::new();
         let fields = local && self.fields;
+        let mut reads = (fields && n <= 64 && f.dfg.ext_funcs.is_empty()).then(Vec::new);
         let merge = fields && self.continuations && self.diamonds && n <= 1024;
         let mut transfers = Transfers::default();
         let mut joins = Vec::new();
@@ -625,6 +650,13 @@ impl Regions {
                                 d.value_type(result),
                                 flags,
                             ) {
+                                if let Some(list) = &mut reads {
+                                    if list.len() == 8 {
+                                        reads = None;
+                                    } else if !list.contains(&field) {
+                                        list.push(field);
+                                    }
+                                }
                                 if let Some(value) = memory.load(field, result) {
                                     edits.push((inst, value));
                                 } else if can_join && joins.len() < 8 && self.transfers >= 32 {
@@ -654,6 +686,7 @@ impl Regions {
                                     }
                                 }
                             } else {
+                                reads = None;
                                 memory.observe();
                             }
                             continue;
@@ -671,10 +704,16 @@ impl Regions {
                             available.push((region, key, inst));
                         }
                     }
+                    reads = None;
                     if fields {
                         memory.observe();
                     }
                     continue;
+                }
+                // Only complete leaf summaries can establish non-overlap.
+                let op = d.insts[inst].opcode();
+                if op.can_load() || op.is_call() || op.can_store() {
+                    reads = None;
                 }
                 if fields {
                     let opcode = d.insts[inst].opcode();
@@ -749,6 +788,9 @@ impl Regions {
                 self.transfers -= memory.cells.len();
                 transfers.exits.push((block, memory.cells.clone()));
             }
+        }
+        if let Some(reads) = reads.filter(|list| !list.is_empty()) {
+            self.reads.insert(id, reads);
         }
         let summarized = writes.is_some();
         if let Some(summary) = writes {
