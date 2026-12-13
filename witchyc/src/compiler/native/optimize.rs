@@ -52,7 +52,8 @@ pub(super) struct Pipeline {
     fragment_budget: usize,
     pair_budget: usize,
     scan: bool,
-    fold: bool,
+    pub(super) widen: bool,
+    pub(super) fold: bool,
     pub(super) rangescan: bool,
     pub(super) stream: bool,
     unswitch: bool,
@@ -130,6 +131,7 @@ impl Pipeline {
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
         let mut fold = scan;
+        let mut widen = scan;
         let mut rangescan = scan;
         let mut stream = scan;
         let mut divisors = literals;
@@ -162,6 +164,7 @@ impl Pipeline {
                 "pairs" => pairs = false,
                 "stream" => stream = false,
                 "rangescan" => rangescan = false,
+                "widen" => widen = false,
                 "fold" => fold = false,
                 "scan" => scan = false,
                 "divisors" => divisors = false,
@@ -236,6 +239,7 @@ impl Pipeline {
             capture_budget: if captures { 1 << 18 } else { 0 },
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
+            widen: widen && scan && fold,
             fold,
             rangescan,
             stream,
@@ -411,6 +415,7 @@ impl Pipeline {
         super::body::unroll::State {
             measure: self.report.is_some(),
             scan: self.scan,
+            widen: self.widen,
             fold: self.fold,
             rangescan: self.rangescan,
             stream: self.stream && self.conditions,
@@ -463,7 +468,7 @@ impl Pipeline {
             } else { String::new() };
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" } else { "no-scan" };
             report.row(index, "lower", &detail, format_args!("scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
-                state.scan_visits, (state.scans * 40 + state.streams * 24 + state.ranged * 16), state.scan_ns.saturating_sub(state.fold_ns), state.scans)).map_err(error)?;
+                state.scan_visits, (state.scans * 40 + state.stream_extra + state.ranged * 16), state.scan_ns.saturating_sub(state.fold_ns), state.scans)).map_err(error)?;
             let status = if self.unroll == Some(1) {
                 "disabled"
             } else if state.exhausted || state.available == 0 {
@@ -476,7 +481,7 @@ impl Pipeline {
                 "no-counted-loop"
             };
             report.row(index, "lower", "", format_args!("unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
-                state.visits - state.scan_visits - state.considered, state.growth - state.fold_growth - (state.scans * 40 + state.streams * 24 + state.ranged * 16) - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
+                state.visits - state.scan_visits - state.considered, state.growth - state.fold_growth - (state.scans * 40 + state.stream_extra + state.ranged * 16) - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
             ))
             .map_err(error)?;
         }

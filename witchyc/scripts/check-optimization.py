@@ -172,6 +172,111 @@ fn main(console: Console<Write>):
     assert promoted.count("load.i8 ") == 2 and unpromoted.count("load.i8 ") > 2
     assert promoted.count("store ") < unpromoted.count("store ")
 
+    widened = Path(tmp) / "widened.wy"
+    widened.write_text("""import console
+import iter
+
+fn expand(byte: U8) -> U64:
+    return U8.to_u64(byte)
+
+fn forward(byte: U8) -> U64:
+    return expand(byte)
+
+fn fold_chain(bytes: &[U8], seed: U64, start: U64) -> U64:
+    let mut total = seed
+    for i in start..bytes.len():
+        total += forward(bytes[i])
+    return total
+
+
+type Sample:
+    value: U8
+
+trait Widen:
+    fn widen(self: Self) -> U64
+
+impl Widen for Sample:
+    fn widen(self: Sample) -> U64:
+        return U8.to_u64(self.value)
+
+fn fold_method(bytes: &[U8], seed: U64, start: U64) -> U64:
+    let mut total = seed
+    for i in start..bytes.len():
+        total += Sample(bytes[i]).widen()
+    return total
+
+
+fn fold_iterator(bytes: &[U8], seed: U64, start: U64) -> U64:
+    let mut total = seed
+    for byte in map(start..bytes.len(), fn(i: U64) -> U8: bytes[i]):
+        total += U8.to_u64(byte)
+    return total
+
+fn main(console: Console<Write>):
+    let values: [U8; 90] = [17; 90]
+    console.print_int(fold_chain(values.slice(), 333, 1))
+    console.print_int(fold_chain(values.slice(), 1, 0))
+    console.print_int(fold_method(values.slice(), 333, 1))
+    console.print_int(fold_method(values.slice(), 1, 0))
+    console.print_int(fold_iterator(values.slice(), 333, 1))
+    console.print_int(fold_iterator(values.slice(), 1, 0))
+""")
+    widened.with_suffix(".expected").write_bytes(b"1846\n1531\n"*3)
+    for name in ("fold_chain", "fold_method", "fold_iterator"):
+        normal = body(widened, name)
+        assert "load.i8x16" in normal and "iadd_pairwise" in normal, normal
+        scalar = body(widened, name, WITCHY_NATIVE_OPT_DISABLE="widen")
+        assert "load.i8x16" not in scalar and "load.i8 " in scalar, scalar
+    modified = Path(tmp) / "modified.wy"
+    modified.write_text("""import console
+import iter
+
+fn expand(byte: U8) -> U64:
+    return U8.to_u64(byte) + 1
+
+fn forward(byte: U8) -> U64:
+    return expand(byte)
+
+fn fold_chain(bytes: &[U8], seed: U64, start: U64) -> U64:
+    let mut total = seed
+    for i in start..bytes.len():
+        total += forward(bytes[i])
+    return total
+
+
+type Sample:
+    value: U8
+
+trait Widen:
+    fn widen(self: Self) -> U64
+
+impl Widen for Sample:
+    fn widen(self: Sample) -> U64:
+        return U8.to_u64(self.value) * 2
+
+fn fold_method(bytes: &[U8], seed: U64, start: U64) -> U64:
+    let mut total = seed
+    for i in start..bytes.len():
+        total += Sample(bytes[i]).widen()
+    return total
+
+
+fn fold_iterator(bytes: &[U8], seed: U64, start: U64) -> U64:
+    let mut total = seed
+    for byte in map(start..bytes.len(), fn(i: U64) -> U8: bytes[0]):
+        total += U8.to_u64(byte)
+    return total
+
+fn main(console: Console<Write>):
+    let values: [U8; 65] = [9; 65]
+    console.print_int(fold_chain(values.slice(), 17, 0))
+    console.print_int(fold_method(values.slice(), 17, 0))
+    console.print_int(fold_iterator(values.slice(), 17, 0))
+""")
+    modified.with_suffix(".expected").write_bytes(b"667\n1187\n602\n")
+    for name in ("fold_chain", "fold_method", "fold_iterator"):
+        assert "load.i8x16" not in body(modified, name)
+
     folds = Path(tmp) / "folds.wy"
     folds.write_text("""import console
 

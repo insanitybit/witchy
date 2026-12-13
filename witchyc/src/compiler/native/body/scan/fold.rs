@@ -5,14 +5,14 @@ use super::{
     Binary, Body, Expr, I8X16, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result,
     Scalar, Stmt, Ty, body, increment, root,
 };
-use crate::compiler::logical_body::Bits;
+use crate::compiler::{instances::Plan, logical_body::Bits, logical_place::Projection};
 use cranelift_codegen::ir::{
     Endianness, Value,
     types::{I8, I64X2},
 };
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Sum,
     Wrap,
     And,
@@ -22,10 +22,98 @@ enum Kind {
     Max,
 }
 
-fn read(e: &Expr, index: u32) -> Option<&Expr> {
-    let Logical::Widen(inner) = &e.kind else {
-        return None;
-    };
+// A projection of an already evaluated byte into a wider unsigned
+// scalar. Summarize a private, acyclic forwarding chain. Every wrapper
+// must consume exactly its argument and have no additional work.
+
+#[derive(Clone, Copy)]
+pub(in crate::compiler::native) enum Widen {
+    Byte,
+    Field,
+}
+
+pub(in crate::compiler::native) fn summary(plan: &Plan, mut id: usize) -> Option<Widen> {
+    for _ in 0..8 {
+        let f = &plan.instances.get(id)?.function;
+        if f.contract.is_some()
+            || f.suspends
+            || !f.addressed.is_empty()
+            || f.params.len() != 1
+            || f.body.len() > 4
+            || f.result != Ty::U64
+        {
+            return None;
+        }
+        let [Stmt::Return(e, drops, _)] = body(&f.body) else {
+            return None;
+        };
+        if !drops.is_empty() {
+            return None;
+        }
+        match &e.kind {
+            Logical::Call(call) if call.contract_site.is_none() => {
+                let [arg] = call.args.as_slice() else {
+                    return None;
+                };
+                if root(arg)? != 0 {
+                    return None;
+                }
+                id = call.instance? as usize;
+            }
+            Logical::Widen(x) if x.ty == Ty::Unsigned(Scalar::U8) => {
+                if root(x) == Some(0) {
+                    return Some(Widen::Byte);
+                }
+                let Logical::ReadPlace(p) = &x.kind else {
+                    return None;
+                };
+                if !p.pointer
+                    && p.root == 0
+                    && matches!(p.projections.as_slice(), [Projection::Field { ordinal: 0 }])
+                {
+                    return Some(Widen::Field);
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+pub(super) fn widened<'a>(
+    e: &'a Expr,
+    functions: &[super::super::super::Function],
+) -> Option<&'a Expr> {
+    match &e.kind {
+        Logical::Widen(x) => Some(x),
+        Logical::Call(call) if call.contract_site.is_none() => {
+            let [arg] = call.args.as_slice() else {
+                return None;
+            };
+            match functions.get(call.instance? as usize)?.widen? {
+                Widen::Byte => Some(arg),
+                Widen::Field => {
+                    let Logical::Aggregate(fields) = &arg.kind else {
+                        return None;
+                    };
+                    let [field] = fields.as_slice() else {
+                        return None;
+                    };
+                    Some(field)
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+fn read<'a>(
+    e: &'a Expr,
+    index: u32,
+    functions: &[super::super::super::Function],
+) -> Option<&'a Expr> {
+    let inner = widened(e, functions)?;
     let Logical::SliceIndex(slice, at, _) = &inner.kind else {
         return None;
     };
@@ -36,7 +124,12 @@ fn read(e: &Expr, index: u32) -> Option<&Expr> {
     Some(slice)
 }
 
-fn recurrence(s: &Stmt, index: u32) -> Option<(Kind, u32, &Expr)> {
+fn recurrence<'a>(
+    s: &'a Stmt,
+    index: u32,
+    functions: &[super::super::super::Function],
+) -> Option<(Kind, u32, &'a Expr)> {
+    let read = |e: &'a Expr, index| read(e, index, functions);
     if let Stmt::If(test, yes, no) = s {
         if !body(no).is_empty() {
             return None;
@@ -117,7 +210,7 @@ impl Kind {
         }
     }
 
-    fn chunk(self, b: &mut Body<'_, '_>, bytes: Value) -> Value {
+    pub(super) fn chunk(self, b: &mut Body<'_, '_>, bytes: Value) -> Value {
         if !matches!(self, Self::Sum | Self::Wrap) {
             return bytes;
         }
@@ -134,7 +227,7 @@ impl Kind {
         b.fb.ins().iadd(lo, hi)
     }
 
-    fn horizontal(self, b: &mut Body<'_, '_>, value: Value) -> Value {
+    pub(super) fn horizontal(self, b: &mut Body<'_, '_>, value: Value) -> Value {
         if matches!(self, Self::Max | Self::Min) {
             // Reduce within each 64-bit half, keeping the result at
             // the low byte. Shifted-in zeros never reach those two
@@ -192,7 +285,7 @@ impl Body<'_, '_> {
             }
             _ => return Ok(()),
         };
-        let Some((kind, total, bytes)) = recurrence(operation, visible) else {
+        let Some((kind, total, bytes)) = recurrence(operation, visible, self.functions) else {
             return Ok(());
         };
         let Some(data) = root(bytes) else {

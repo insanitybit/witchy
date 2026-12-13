@@ -2,7 +2,7 @@
 //! initialized bytes and no effects other than changes to scalar SSA locals.
 //! The ordinary scalar loop still executes the tail and all failing paths.
 pub(in crate::compiler::native) mod condition;
-mod fold;
+pub(in crate::compiler::native) mod fold;
 pub(in crate::compiler::native) mod stream;
 use super::{
     Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result, Stmt, Ty,

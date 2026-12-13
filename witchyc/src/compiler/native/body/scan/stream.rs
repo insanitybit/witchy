@@ -151,11 +151,11 @@ struct Count<'a> {
     cursor: Cursor<'a>,
     environment: &'a Place,
     data: u32,
-    needle: Needle<'a>,
-    cc: IntCC,
+    test: Option<(Needle<'a>, IntCC)>,
     total: u32,
 }
 
+#[derive(Clone, Copy)]
 enum Needle<'a> {
     Captured(u32),
     Scalar(&'a Expr),
@@ -218,7 +218,22 @@ impl Body<'_, '_> {
                     body(&some.body),
                 )
             };
+        // A direct accumulation of the mapped byte has no predicate.
+        let mut sum = None;
         let (operation, action) = match operations {
+            [
+                Stmt::Set(id, e),
+                Stmt::StorePlace(_, p, Some(Binary::Add), value),
+            ] if self.loops.widen
+                && !p.pointer
+                && p.projections.is_empty()
+                && p.ty == Ty::U64
+                && p.root != *id
+                && root(super::fold::widened(value, self.functions)?)? == *id =>
+            {
+                sum = Some(p.root);
+                (e, None)
+            }
             [Stmt::Set(id, e), Stmt::If(check, yes, no)] if no.is_empty() => {
                 (e, Some((*id, check, yes)))
             }
@@ -238,30 +253,31 @@ impl Body<'_, '_> {
         {
             return None;
         }
-        let (data, needle, cc, total) =
-            match (self.functions.get(op.instance? as usize)?.stream?, action) {
-                (Summary::Map(data), Some((id, check, yes))) => {
-                    let [step] = body(yes) else { return None };
-                    let (cc, n, _) = condition::direct(self.functions, check, Some(id), item)?;
-                    (data, Needle::Scalar(n), cc, increment(step)?)
-                }
-                (Summary::Filter(data, n, cc), None) => {
-                    let [Stmt::If(_, yes, _)] = operations else {
-                        return None;
-                    };
-                    let step = match body(yes) {
-                        [step] => step,
-                        [Stmt::Set(id, e), step]
-                            if root(e) == Some(item) && *id != increment(step)? =>
-                        {
-                            step
-                        }
-                        _ => return None,
-                    };
-                    (data, Needle::Captured(n), cc, increment(step)?)
-                }
-                _ => return None,
-            };
+        let (data, test, total) = match (self.functions.get(op.instance? as usize)?.stream?, action)
+        {
+            (Summary::Map(data), Some((id, check, yes))) => {
+                let [step] = body(yes) else { return None };
+                let (cc, n, _) = condition::direct(self.functions, check, Some(id), item)?;
+                (data, Some((Needle::Scalar(n), cc)), increment(step)?)
+            }
+            (Summary::Map(data), None) => (data, None, sum?),
+            (Summary::Filter(data, n, cc), None) if sum.is_none() => {
+                let [Stmt::If(_, yes, _)] = operations else {
+                    return None;
+                };
+                let step = match body(yes) {
+                    [step] => step,
+                    [Stmt::Set(id, e), step]
+                        if root(e) == Some(item) && *id != increment(step)? =>
+                    {
+                        step
+                    }
+                    _ => return None,
+                };
+                (data, Some((Needle::Captured(n), cc)), increment(step)?)
+            }
+            _ => return None,
+        };
         if total == item || matches!(cursor,Cursor::Locals(a,b) if a==total || b==total) {
             return None;
         }
@@ -270,8 +286,7 @@ impl Body<'_, '_> {
 
             environment,
             data,
-            needle,
-            cc,
+            test,
             total,
         })
     }
@@ -285,6 +300,10 @@ impl Body<'_, '_> {
         let Some(c) = self.stream_count(test, stmts) else {
             return Ok(false);
         };
+        let cost = if c.test.is_some() { 64 } else { 88 };
+        if self.loops.growth + cost > self.loops.available {
+            return Ok(false);
+        }
         let Local::Scalar(total, I64) = self.locals[c.total as usize] else {
             return Ok(false);
         };
@@ -295,15 +314,16 @@ impl Body<'_, '_> {
         if self.element_stride(data.ty)? != 1 {
             return Ok(false);
         }
-        let captured = match c.needle {
-            Needle::Captured(n) => {
+        let captured = match c.test {
+            None => None,
+            Some((Needle::Captured(n), _)) => {
                 let f = self.layout.field(c.environment.root_ty, n)?;
                 if f.ty != Ty::Unsigned(Scalar::U8) {
                     return Ok(false);
                 }
                 Some(f.byte_offset)
             }
-            Needle::Scalar(n) => {
+            Some((Needle::Scalar(n), _)) => {
                 if !matches!(n.kind, Logical::U64(_))
                     && !root(n)
                         .is_some_and(|id| matches!(self.locals[id as usize], Local::Scalar(_, I64)))
@@ -376,25 +396,34 @@ impl Body<'_, '_> {
             .ins()
             .icmp(IntCC::UnsignedLessThanOrEqual, limit, len);
         let seed = self.fb.use_var(total);
-        // At most one increment per byte. If the whole remaining
+        // A byte contributes at most 255 to a sum or one to a count. If the remaining
         // range might overflow, let the scalar loop find the first trap.
         let room = self.fb.ins().bnot(seed);
+        let room = if c.test.is_none() {
+            self.unsigned_constant_division(Binary::Div, room, 255)
+        } else {
+            room
+        };
         let fits = self
             .fb
             .ins()
             .icmp(IntCC::UnsignedLessThanOrEqual, left, room);
         let safe = self.fb.ins().band(authorized, fits);
-        let target = match c.needle {
-            Needle::Scalar(n) => {
-                let v = self.one(n)?;
-                self.fb.ins().ireduce(I8, v)
-            }
-            Needle::Captured(_) => {
-                let p = self.fb.ins().iadd_imm_s(env, i64::from(captured.unwrap()));
-                self.fb.ins().load(I8, MemFlagsData::new(), p, 0)
-            }
+        let mask = if let Some((needle, cc)) = c.test {
+            let target = match needle {
+                Needle::Scalar(n) => {
+                    let v = self.one(n)?;
+                    self.fb.ins().ireduce(I8, v)
+                }
+                Needle::Captured(_) => {
+                    let p = self.fb.ins().iadd_imm_s(env, i64::from(captured.unwrap()));
+                    self.fb.ins().load(I8, MemFlagsData::new(), p, 0)
+                }
+            };
+            Some((cc, self.fb.ins().splat(I8X16, target)))
+        } else {
+            None
         };
-        let splat = self.fb.ins().splat(I8X16, target);
         let at = self.fb.append_block_param(head, I64);
         let count = self.fb.append_block_param(head, I64);
         self.fb
@@ -403,8 +432,14 @@ impl Body<'_, '_> {
         self.switch_to(head);
         let ptr = self.fb.ins().iadd(base, at);
         let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), ptr, 0);
-        let wide = self.byte_mask(bytes, c.cc, splat);
-        let delta = self.fb.ins().popcnt(wide);
+        let delta = if let Some((cc, splat)) = mask {
+            let wide = self.byte_mask(bytes, cc, splat);
+            self.fb.ins().popcnt(wide)
+        } else {
+            let kind = super::fold::Kind::Sum;
+            let part = kind.chunk(self, bytes);
+            kind.horizontal(self, part)
+        };
         let acc = self.fb.ins().iadd(count, delta);
         let next = self.fb.ins().iadd_imm_s(at, 16);
         let remaining = self.fb.ins().isub(limit, next);
@@ -421,8 +456,9 @@ impl Body<'_, '_> {
         self.fb.ins().jump(tail, &[]);
         self.switch_to(tail);
         self.loops.scans += 1;
-        self.loops.growth += 64;
+        self.loops.growth += cost;
         self.loops.streams += 1;
+        self.loops.stream_extra += cost - 40;
         Ok(true)
     }
 }
