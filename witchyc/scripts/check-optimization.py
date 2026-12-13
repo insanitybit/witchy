@@ -50,6 +50,48 @@ fn main(console: Console<Write>):
                   WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert "udiv" in ir and ("trapnz" in ir) == bool(disabled), ir
 
+    # Two private helpers inline into separate blocks. The summed field
+    # survives the middle call but the call itself must still execute.
+    stable = Path(tmp) / "continuation.wy"
+    stable.write_text("""import console
+
+type Bounds:
+    low: U64
+    high: U64
+
+fn limit(x: &Bounds) -> U64:
+    return x.high
+
+fn hash_value(x: &Bounds, n: U64) -> U64:
+    let mut h = x.low
+    for i in 0..n:
+        h = (h * 31 + i) % 65521
+        if h > 12000:
+            h = (h + x.low) % 256
+        if h == 0:
+            h = 3
+        if h % 7 == 5:
+            h = h / 2
+        if h < 17:
+            h += 1
+    return h
+
+fn score(x: &Bounds, n: U64) -> U64:
+    let a = limit(x)
+    let b = hash_value(x, n)
+    return a + b + limit(x)
+
+fn main(console: Console<Write>):
+    let x = Bounds(5, 19)
+    let y = Bounds(11, 31)
+    console.print_int(score(&x, 0))
+    console.print_int(score(&y, 1))
+""")
+    stable.with_suffix(".expected").write_bytes(b"43\n232\n")
+    for disable, count in [("", 1), ("continuations", 2)]:
+        ir = body(stable, "score", WITCHY_NATIVE_OPT_DISABLE=disable)
+        assert ir.count("load.i64") == count and ir.count("call fn") == 1, ir
+
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter

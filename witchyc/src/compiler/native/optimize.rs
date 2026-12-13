@@ -136,6 +136,7 @@ impl Pipeline {
         let mut intervals = literals;
         let mut unrestricted = false;
         let mut fields = literals;
+        let mut continuations = literals;
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
         let mut fold = scan;
@@ -204,12 +205,14 @@ impl Pipeline {
                     predicates = false;
                     relations = false;
                     fields = false;
+                    continuations = false;
                     regions = false;
                     executable = false;
                     across_joins = false;
                 }
                 "relations" => relations = false,
                 "fields" => fields = false,
+                "continuations" => continuations = false,
                 "regions" => regions = false,
                 "conditions" => conditions = false,
                 "predicates" => predicates = false,
@@ -252,7 +255,7 @@ impl Pipeline {
             peel,
             reductions,
             effects: effects.then(|| super::effects::Queries::new(ceiling)),
-            regions: super::regions::Regions::new(regions, fields, ceiling),
+            regions: super::regions::Regions::new(regions, fields, continuations, ceiling),
             regions_enabled: regions,
             unroll,
             expansion: cap(8192),
@@ -366,7 +369,8 @@ impl Pipeline {
             "disabled"
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(index, stage, "", format_args!("regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
+            let detail = if stats.carried == 0 { String::new() } else { format!("carried={}", stats.carried) };
+            report.row(index, stage, &detail, format_args!("regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.reused, start.elapsed().as_nanos(), stats.stores, stats.barriers)).map_err(error)?;
         }
         Ok(())

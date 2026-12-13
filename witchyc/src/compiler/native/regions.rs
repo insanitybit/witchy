@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Regions {
     fields: bool,
+    continuations: bool,
     writes: BTreeMap<FuncId, u64>,
     remaining: usize,
 }
@@ -22,6 +23,7 @@ pub(super) struct Counts {
     pub reused: usize,
     pub stores: usize,
     pub barriers: usize,
+    pub carried: usize,
 }
 
 // Only a direct borrow of plain storage and constant field offsets.
@@ -161,9 +163,10 @@ impl BlockMemory {
 }
 
 impl Regions {
-    pub(super) fn new(enabled: bool, fields: bool, ceiling: usize) -> Self {
+    pub(super) fn new(enabled: bool, fields: bool, continuations: bool, ceiling: usize) -> Self {
         Self {
             fields,
+            continuations,
             remaining: if enabled { ceiling.min(1 << 20) } else { 0 },
             ..Self::default()
         }
@@ -243,9 +246,36 @@ impl Regions {
         let mut edits = Vec::new();
         let mut dead = Vec::new();
         let fields = local && self.fields;
-        for block in f.layout.blocks() {
+        let mut previous = None;
+        let mut memory = BlockMemory::default();
+        // In reverse postorder a unique jump successor follows its
+        // predecessor even when inlining placed them far apart.
+        let mut order = flow.domtree.cfg_postorder().iter().rev().copied();
+        let mut layout = f.layout.blocks();
+        while let Some(block) = if fields && self.continuations { order.next() } else { layout.next() } {
             let mut available = Vec::new();
-            let mut memory = BlockMemory::default();
+            // A sole incoming edge from the preceding block preserves
+            // every unmodified field. Forget pending stores at the edge.
+            // Never infer a must-value at a join, entry or back edge.
+            if !memory.cells.is_empty() {
+                let mut preds = flow.cfg.pred_iter(block);
+                if self.continuations
+                    && Some(block) != f.layout.entry_block()
+                    && flow.domtree.is_reachable(block)
+                    && preds.next().is_some_and(|p| {
+                        Some(p.block) == previous
+                            && flow.domtree.block_dominates(p.block, block)
+                            && f.dfg.insts[p.inst].opcode() == Op::Jump
+                    })
+                    && preds.next().is_none()
+                {
+                    memory.observe();
+                    stats.carried += memory.cells.len();
+                } else {
+                    memory.cells.clear();
+                }
+            }
+            previous = Some(block);
             for inst in f.layout.block_insts(block) {
                 stats.visits += 1;
                 let d = &f.dfg;
