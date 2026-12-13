@@ -187,6 +187,7 @@ pub(super) struct Stats {
     pub visits: usize,
     pub special: super::inline::specialize::Work,
     pub capture_candidate: bool,
+    pub stream: bool,
     pub loads: usize,
     pub prepared: usize,
     pub literal_sites: Option<String>,
@@ -1511,7 +1512,11 @@ impl Pipeline {
         let fragments = self.fragments && (self.broad_fragments
             || (f.sized_stack_slots.len() <= 4 && f.sized_stack_slots.values().any(|slot| {
                 let partial_word = slot.size > 1 && slot.size % 8 != 0;
-                let aggregate = !stats.capture_candidate && slot.size > 8;
+                // A captured byte next to a slice is padded to whole words.
+                // Inspect typed accesses in small stream bodies so the tail
+                // can reuse the same descriptor and byte as the vector loop.
+                let aggregate = slot.size > 8
+                    && (!stats.capture_candidate || (stats.stream && cost <= 512));
                 slot.size <= 64 && (partial_word || aggregate)
             })));
         let mut decisions = self.report.as_ref().map(|_| String::new());

@@ -2450,6 +2450,13 @@ fn main(console: Console<Write>):
     assert "load.i8x16" not in body(streams, "mapped", WITCHY_NATIVE_OPT_DISABLE="stream")
     assert "load.i8x16" not in body(streams, "captured", WITCHY_NATIVE_OPT_DISABLE="rangescan")
 
+    # A padded environment holds both the byte predicate and the slice.
+    # Its scalar tail must not reload the captured descriptor.
+    filtered = body(streams, "filtered")
+    assert "explicit_slot" not in filtered and "load.i64" not in filtered, filtered
+    unpromoted = body(streams, "filtered", WITCHY_NATIVE_OPT_DISABLE="fragments")
+    assert "explicit_slot" in unpromoted and "load.i64" in unpromoted, unpromoted
+
     streams.write_text(streams.read_text().replace("count += 1", "count = 1 + count"))
     for name in ("mapped", "filtered"):
         assert_scan(body(streams, name), "count")

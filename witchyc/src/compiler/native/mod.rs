@@ -642,6 +642,7 @@ fn object(
         optimizer.finish_divisions(i, lowered.divisions)?;
         optimizer.finish_pairs(i, pairs)?;
         let lane_count = loops.lane_counts != 0;
+        let stream = loops.streams != 0;
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
         foreign |= lowered.foreign;
@@ -654,6 +655,7 @@ fn object(
             optimizer.regions(function.id, &mut context.func, Some(&flow), &lowered.roots, i, "pre-inline")?;
         }
         let mut calls = optimizer.prepare_calls(&candidates, &mut context.func);
+        calls.stream = stream;
         if i != plan.main as usize {
             let before = optimizer.special_leaf_budget;
             candidates.consider(function.id, &context.func, frame, function.indirect_result(), lane_count,
