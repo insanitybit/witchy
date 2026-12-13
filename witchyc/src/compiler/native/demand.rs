@@ -379,6 +379,9 @@ pub(super) fn inputs(
         main: plan.main as usize,
         caller: 0,
     };
+    // Distinguish a tracked producer with no demanded fields from an
+    // instance with no recorded caller. Only the former can return void.
+    let mut tracked = BTreeSet::new();
     if std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off") {
         d.live.fill(Input::All);
     } else {
@@ -456,6 +459,7 @@ pub(super) fn inputs(
                         d.results[target] = u64::MAX;
                     } else {
                         d.result_fuel -= 1;
+                        tracked.insert(target);
                         d.return_edges.entry(node).or_default().push(ResultEdge::Copy(target));
                     }
                 } else {
@@ -464,6 +468,12 @@ pub(super) fn inputs(
                     } else {
                         d.reads[local]
                     };
+                    if d.results[target] == 0 && d.result_fuel != 0
+                        && matches!(f.locals[local].ty, Ty::Aggregate(_))
+                    {
+                        d.result_fuel -= 1;
+                        tracked.insert(target);
+                    }
                 }
             }
             d.local_results.clear();
@@ -492,6 +502,9 @@ pub(super) fn inputs(
         // graph so demand can cross a call in either direction, even in cycles.
         parameters.retain(|&param, _| d.live[param] != Input::Omit);
         for (param, node) in d.consumers.drain(..) {
+            if node < plan.instances.len() {
+                tracked.insert(node);
+            }
             if let Some(&source) = parameters.get(&param) {
                 d.return_edges.entry(source).or_default().push(ResultEdge::Copy(node));
                 continue;
@@ -518,7 +531,8 @@ pub(super) fn inputs(
     for (i, bits) in d.results.into_iter().enumerate() {
         let ty = plan.instances[i].function.result;
         if i != d.main
-            && (1..=super::DIRECT_RESULT_WORDS).contains(&bits.count_ones())
+            && (bits != 0 || tracked.contains(&i))
+            && bits.count_ones() <= super::DIRECT_RESULT_WORDS
             && layout.scalar_record(ty)?
             && layout.vector_pair(ty)?.is_none()
             && bits.count_ones() < layout.lanes(ty)?

@@ -2906,6 +2906,23 @@ fn main(console: Console<Write>):
     source.write_text(program.replace("row.digest, row.total", "row.digest, 42"))
     expected.write_bytes(b"42\n42\n")
     assert "() -> i64" in body(source, "arrange", **isolated)
+    code = body(source, "measure", **isolated)
+    assert "store" not in code and "imul" not in code and "trap" in code, code
+    code = body(source, "relay", **isolated)
+    assert "explicit_slot" not in code and code.count("call fn") == 2, code
+    assert "store" in body(source, "measure", WITCHY_NATIVE_OPT_DISABLE="results", **isolated)
+
+    # Losing the last result lane must not erase a failing call.
+    source.write_text(source.read_text().replace("U64.wrapping_mul(hash ^ i, 97)", "(hash ^ i) * 97"))
+    outcomes = []
+    for mode in ("off", "on"):
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT=mode, **isolated)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode != 0
+        outcomes.append((result.returncode, result.stdout))
+    assert outcomes[0] == outcomes[1], outcomes
+
 
 
 def check_projected_cycles():
