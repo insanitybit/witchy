@@ -135,8 +135,9 @@ struct Demand {
     return_edges: BTreeMap<usize, Vec<usize>>,
     returning: bool,
     copy_read: bool,
-    copies: BTreeMap<usize, Vec<usize>>,
-    returned: BTreeSet<usize>,
+    local_results: BTreeMap<usize, usize>,
+    consumers: Vec<(usize, usize)>,
+    argument: Option<usize>,
     result_fuel: usize,
     reads: Vec<u64>,
     captures: Vec<(usize, usize)>,
@@ -220,8 +221,9 @@ pub(super) fn inputs(
         return_edges: BTreeMap::new(),
         returning: false,
         copy_read: false,
-        copies: BTreeMap::new(),
-        returned: BTreeSet::new(),
+        local_results: BTreeMap::new(),
+        consumers: vec![],
+        argument: None,
         result_fuel,
         reads: vec![],
         captures: vec![],
@@ -291,26 +293,30 @@ pub(super) fn inputs(
             d.reads.resize(d.locals.len(), 0);
             d.block(&f.body);
             let exposed = |id: usize| f.locals[id].mutable || f.addressed.contains(&(id as u32));
-            if !d.captures.is_empty() {
-                d.resolve_copies(exposed);
-                for (target, local) in d.captures.drain(..) {
-                    if exposed(local) {
+            for (&local, &node) in &d.local_results {
+                d.results[node] = if exposed(local) {
+                    u64::MAX
+                } else {
+                    d.reads[local]
+                };
+            }
+            for (target, local) in d.captures.drain(..) {
+                if let Some(&node) = d.local_results.get(&local) {
+                    if d.result_fuel == 0 {
                         d.results[target] = u64::MAX;
-                        continue;
+                    } else {
+                        d.result_fuel -= 1;
+                        d.return_edges.entry(node).or_default().push(target);
                     }
-                    d.results[target] |= d.reads[local];
-                    if d.returned.contains(&local) {
-                        if d.result_fuel == 0 {
-                            d.results[target] = u64::MAX;
-                        } else {
-                            d.result_fuel -= 1;
-                            d.return_edges.entry(i).or_default().push(target);
-                        }
-                    }
+                } else {
+                    d.results[target] |= if exposed(local) {
+                        u64::MAX
+                    } else {
+                        d.reads[local]
+                    };
                 }
             }
-            d.copies.clear();
-            d.returned.clear();
+            d.local_results.clear();
             if let (Some(rows), Some(start_time)) = (&mut trace, start_time) {
                 rows.push((d.locals.len(), start_time.elapsed().as_nanos()));
             }
@@ -326,7 +332,16 @@ pub(super) fn inputs(
                 d.mark(d.users[id][j], d.live[id]);
             }
         }
-        d.resolve_results();
+        // Parameter demand is stable only after forwarding and task retention.
+        for (param, node) in d.consumers.drain(..) {
+            d.results[node] |= match d.live[param] {
+                Input::Fields(mask) => mask,
+                Input::Omit => 0,
+                _ => u64::MAX,
+            };
+        }
+        d.resolve_results(plan.instances.len());
+        d.results.truncate(plan.instances.len());
         d.resolve_constants();
     }
     let mut results = vec![None; plan.instances.len()];
@@ -491,43 +506,19 @@ impl Demand {
         self.changed.push(id);
     }
 
-    // Local reads and demand from the caller are independent. A wrapper
-    // can inspect a field before returning the rest through several copies.
-    fn resolve_copies(&mut self, exposed: impl Fn(usize) -> bool) {
-        if self.copies.is_empty() {
-            return;
-        }
-        // The parameter worklist already holds live inputs at this point.
-        let mut pending: Vec<_> = self.copies.keys().copied().collect();
-        while let Some(dest) = pending.pop() {
-            let Some(sources) = self.copies.get(&dest) else {
-                continue;
-            };
-            let need = if exposed(dest) {
-                u64::MAX
-            } else {
-                self.reads[dest]
-            };
-            let returned = self.returned.contains(&dest);
-            for &src in sources {
-                let bits = self.reads[src] | need;
-                let new_return = returned && self.returned.insert(src);
-                if bits != self.reads[src] || new_return {
-                    self.reads[src] = if bits.count_ones() > super::DIRECT_RESULT_WORDS {
-                        u64::MAX
-                    } else {
-                        bits
-                    };
-                    pending.push(src);
-                }
-            }
-        }
+    // A temporary node links projections, copies, returns and argument uses.
+    // Local numbers are reused across instances, graph nodes never are.
+    fn local_result(&mut self, local: usize) -> usize {
+        *self.local_results.entry(local).or_insert_with(|| {
+            self.results.push(0);
+            self.results.len() - 1
+        })
     }
 
     // A direct return passes the same logical record unchanged. All callers
     // contribute to the union, including recursive cycles and task adapters.
     // A mask can grow at most twice before requiring the full private ABI.
-    fn resolve_results(&mut self) {
+    fn resolve_results(&mut self, instances: usize) {
         if self.return_edges.is_empty() {
             return;
         }
@@ -535,6 +526,11 @@ impl Demand {
             for &id in self.return_edges.keys() {
                 // Unused wrapper results still use the original return slot.
                 // Wait until all projected callers have propagated first.
+                // Only functions have a return ABI. An unused copy imposes
+                // no additional demand on its producer.
+                if finalize && id >= instances {
+                    continue;
+                }
                 if finalize == (self.results[id] == 0) {
                     if finalize {
                         self.results[id] = u64::MAX;
@@ -632,13 +628,15 @@ impl Visit for Demand {
             && matches!(e.kind, Value::ReadPlace(_))
             && let Some(src) = forwarded(e)
         {
-            if let Stmt::Set(dest, _) = stmt {
-                self.copies.entry(*dest as usize).or_default().push(src);
+            let dest = if let Stmt::Set(dest, _) = stmt {
+                self.local_result(*dest as usize)
             } else if self.caller != self.main {
-                self.returned.insert(src);
+                self.caller
             } else {
                 return;
-            }
+            };
+            let source = self.local_result(src);
+            self.return_edges.entry(dest).or_default().push(source);
             self.result_fuel -= 1;
             self.copy_read = true;
         }
@@ -710,6 +708,8 @@ impl Visit for Demand {
                 .entry(self.caller)
                 .or_default()
                 .push(target);
+        } else if let Some(param) = self.argument.take() {
+            self.consumers.push((param, target));
         } else if let Some(local) = self.assignment.take() {
             self.captures.push((target, local));
         } else {
@@ -718,8 +718,13 @@ impl Visit for Demand {
         for (i, arg) in c.args.iter().enumerate() {
             let dest = self.offsets[target] + i;
             self.connect(dest, arg);
+            let project = self.result_fuel != 0 && self.records[dest];
             if let Some(root) = forwarded(arg) {
-                if let Some(bits) = self.reads.get_mut(root) {
+                if project && root < self.reads.len() && matches!(arg.kind, Value::ReadPlace(_)) {
+                    self.result_fuel -= 1;
+                    let node = self.local_result(root);
+                    self.consumers.push((dest, node));
+                } else if let Some(bits) = self.reads.get_mut(root) {
                     *bits = u64::MAX;
                 }
                 let id = self.offsets[self.caller] + root;
@@ -727,6 +732,11 @@ impl Visit for Demand {
                     self.users[dest].push(id);
                 }
             } else {
+                // Visit consumes this marker before entering nested arguments.
+                if project && matches!(arg.kind, Value::Call(_)) {
+                    self.result_fuel -= 1;
+                    self.argument = Some(dest);
+                }
                 self.expr(arg);
             }
         }

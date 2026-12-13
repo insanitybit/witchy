@@ -1848,6 +1848,53 @@ fn main(console: Console<Write>):
     result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
     assert result.returncode == failures[0] and not result.stdout, result
 
+    consumed = Path(tmp) / "consumed.wy"
+    consumed.write_text("""import console
+
+type Stats:
+    low: U64
+    middle: U64
+    high: U64
+
+fn make_row(n: U64) -> Stats:
+    return Stats(low: n + 9, middle: 45 / n, high: n + 20)
+
+fn pick(row: Stats) -> U64:
+    return row.high
+
+fn pass_row(row: Stats) -> U64:
+    return pick(row)
+
+fn main(console: Console<Write>):
+    for i in 1..4:
+        console.print_int(pass_row(make_row(i)))
+        let row = make_row(i + 1)
+        let alias = row
+        console.print_int(pass_row(alias))
+""")
+    expected = consumed.with_suffix(".expected")
+    expected.write_bytes(b"21\n22\n22\n23\n23\n24\n")
+    single = body(consumed, "make_row", **isolate)
+    assert "(i64) -> i64" in single and "store" not in single and "udiv" in single, single
+    assert "store" in body(consumed, "make_row", WITCHY_NATIVE_OPT_DISABLE="results", **isolate)
+    original = consumed.read_text()
+    # A direct nested consumer and an independent local consumer need different lanes.
+    both = original.replace("fn main", """fn first_field(row: Stats) -> U64:
+    return row.low
+
+fn main""").replace("pass_row(alias)", "first_field(alias)")
+    consumed.write_text(both)
+    expected.write_bytes(b"21\n11\n22\n12\n23\n13\n")
+    pair = body(consumed, "make_row", **isolate)
+    assert "(i64) -> i64, i64" in pair and "store" not in pair, pair
+    consumed.write_text(both.replace("return row.low", "return row.low + row.middle"))
+    expected.write_bytes(b"21\n33\n22\n27\n23\n24\n")
+    assert "store" in body(consumed, "make_row", **isolate)
+    consumed.write_text(original.replace("1..4", "0..4"))
+    run(compiler, "build", consumed, "-o", exe, "--target=native", "--profile=release", **isolate)
+    result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+    assert result.returncode == failures[0] and not result.stdout, result
+
     aggregate = Path(tmp) / "local-array.wy"
     aggregate.write_text("""import console
 
