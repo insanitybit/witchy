@@ -166,6 +166,53 @@ fn main(console: Console<Write>):
         previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects,revisit", **options)
         assert "brif" in previous, previous
 
+    # Identity folding can unify a join without changing a successor.
+    # Revisit its checked consumer even if there was no guard to remove.
+    joined = Path(tmp) / "joined.wy"
+    joined.write_text("""import console
+
+fn delta(x: U64, gate: Bool) -> U64:
+    let mut v = x
+    if gate:
+        v = x | 0
+    return x - v
+
+fn difference(x: U64, gate: Bool) -> U64:
+    let mut v = x
+    if gate:
+        v = x & 15
+    return x - v
+
+fn distance(x: U64, gate: Bool) -> U64:
+    let base = x & 255
+    let mut v = base
+    if gate:
+        v = base & 511
+    return base - v
+
+fn main(out: Console<Write>):
+    for i in 0..64:
+        out.print_int(delta(i, i % 2 == 0))
+        out.print_int(difference(i, i % 2 == 0))
+        out.print_int(distance(i, i % 2 == 0))
+""")
+    expected = [v for i in range(64) for v in (0, i - i % 16 if i % 2 == 0 else 0, 0)]
+    joined.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    for disabled in ("", "revisit"):
+        report = Path(tmp) / f"joined-{disabled}.tsv"
+        result = run(compiler, "build", joined, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_REPORT=str(report),
+                     WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert run(exe, "--output").stdout == joined.with_suffix(".expected").read_bytes()
+        with report.open() as stream:
+            revisits = [r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
+                        if r["pass"] == "revisit"]
+        for name in ("delta", "distance"):
+            kernel = result.stderr.decode().split(f"; {name} after Cranelift's mid-end\n")[1].split("}", 1)[0]
+            assert ("usub_overflow" in kernel) == bool(disabled), kernel
+            assert revisits.count(name) == int(not disabled), revisits
+        assert "difference" not in revisits, revisits
+
     # Cross two sparse edge batches. A third wave verifies stability.
     arm = "    if mode == 7:\n        mode = 7\n    else:\n        mode = 12\n"
     cascade.write_text(cascade.read_text().replace("    if mode == 7:", arm * 68 + "    if mode == 7:"))

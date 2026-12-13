@@ -891,11 +891,13 @@ impl Pipeline {
             ))
             .map_err(error)?;
         }
-        // A changed edge or join schedules another scalar wave. Rebuild
+        // A value replacement can unify incoming arguments without an
+        // edge edit. Consumers visited with the old join map need the
+        // refreshed equivalences even if no guard or column changed. Rebuild
         // incoming-value equivalences together with the CFG after each
         // edit. The module budget and per-function limit bound cascades.
         if let Some(mut current) = flow
-            && self.revisit && (merged || values.branches + counts.removed > 0)
+            && self.revisit && (values.converged || merged || values.branches + counts.removed > 0)
         {
             const MAX_WAVES: usize = 3;
             let mut guards_changed = counts.removed != 0;
@@ -955,14 +957,14 @@ impl Pipeline {
                 // check. After an edge edit defer to the next fresh flow.
                 let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
                     && self.merge_columns(f, Some(&current), index, "revisit", Some(&next.joins))? != 0;
-                let stable = next.branches == 0 && !guards_changed && !joined;
+                let stable = next.branches == 0 && !next.converged && !guards_changed && !joined;
                 if let (Some(report), Some(ns)) = (&mut self.report, scalar_ns) {
                     let outcome = if status == "budget" { "budget" }
                         else if stable { "stable" }
                         else if wave == MAX_WAVES { "limit" }
                         else { "changed" };
-                    let details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={},dead-arguments={}",
-                        next.comparisons, next.queries, next.proven, next.skipped, next.pruned);
+                    let details = format!("wave={wave},edges={outcome},bounded-comparisons={},bounds={},proven={},dead-blocks={},dead-arguments={},converged-inputs={}",
+                        next.comparisons, next.queries, next.proven, next.skipped, next.pruned, next.converged);
                     report.row(index, "revisit", &details, format_args!("revisit\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                         next.visits, next.reused, ns, next.branches, next.dead, next.folded))
                         .map_err(error)?;
