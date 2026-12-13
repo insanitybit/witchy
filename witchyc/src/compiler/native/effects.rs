@@ -342,9 +342,10 @@ impl Local<'_> {
                 self.expr(slice, depth + 1)?;
                 self.expr(index, depth + 1)?;
             }
-            Value::Print(receiver, number, _) => {
-                // Lowering evaluates the receiver and loads its token before
-                // the argument. Even a literal print reads through the loan.
+            Value::Print(receiver, ..) | Value::Read(receiver, _) => {
+                // Both operations load the token before touching the stream.
+                // Input also writes the shared read-ahead cursor, even when
+                // a buffered byte avoids a host call.
                 if !receiver.projections.is_empty() {
                     if !self.projected {
                         return None;
@@ -353,7 +354,19 @@ impl Local<'_> {
                 }
                 self.facts.exercised = true;
                 self.facts.may |= READ | HOST | WRITE | BLOCK | TRAP | FAILURE;
-                self.expr(number, depth + 1)?;
+                if let Value::Print(_, number, _) = &e.kind {
+                    self.expr(number, depth + 1)?;
+                } else {
+                    // An interrupted input read can retry indefinitely.
+                    self.facts.may |= DIVERGE;
+                }
+            }
+            Value::InTask | Value::TaskWord => {
+                // The current task is implicit. No parameter grants access,
+                // and different resumptions can observe different words.
+                self.facts.ambient = true;
+                self.facts.reachable = true;
+                self.facts.may |= READ;
             }
             Value::Not(x) | Value::Widen(x) | Value::Discard(x) => self.expr(x, depth + 1)?,
             Value::Binary(_, op, a, b) => {

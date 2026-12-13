@@ -4754,6 +4754,49 @@ fn main(console: Console<Write>):
 
 
 def check_captured_authority():
+    # Stream reads exercise a held grant and advance its cursor. Task
+    # context is ambient even through a wrapper with no authority arguments.
+    probe = Path(tmp) / "authority-reads.wy"
+    probe.write_text("""import console
+
+fn take(input: &Console<Read>) -> U64:
+    return input.next_byte()
+
+fn pair(input: &Console<Read>) -> U64:
+    return take(input) * 1000 + take(input)
+
+fn context(x: U64) -> U64:
+    if memory.in_task():
+        return x
+    return memory.first_word()
+
+fn wrapped(x: U64) -> U64:
+    return context(x)
+
+fn ambient(x: U64) -> U64:
+    return wrapped(x) + wrapped(x)
+
+fn main(out: Console<Write>, input: Console<Read>):
+    out.print_int(pair(&input))
+    out.print_int(ambient(7))
+""")
+    data = Path(tmp).resolve() / "bytes"
+    report = Path(tmp) / "authority-reads.tsv"
+    result = run(compiler, "build", probe, "-o", exe, "--target=native", "--profile=release",
+                 WITCHY_NATIVE_OPT_REPORT=str(report), WITCHY_NATIVE_CLIF="", **isolated)
+    with report.open() as stream:
+        facts = {r["instance_key"].split("@")[0]: r["decisions"]
+                 for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "effects"}
+    assert "may=1,held=false,delegated=false,exercised=false,captured=false,reachable=true,ambient=true" in facts["ambient"], facts
+    assert "may=10b83,held=true,delegated=false,exercised=true,captured=false,reachable=true,ambient=false" in facts["pair"], facts
+    for name in ("pair", "ambient"):
+        section = result.stderr.decode().split(f"; {name} after Cranelift's mid-end")[1].split("}", 1)[0]
+        assert section.count(" = call ") == 2, section
+    for payload, expected in ((b"AB", 65066), (b"A", 65256), (b"", 256256)):
+        data.write_bytes(payload)
+        assert run(exe, "--output", f"--input={data}").stdout == f"{expected}\n0\n".encode()
+    assert not run(exe, "--output", reject=b"Console<Read> requires --input").stdout
+
     source = Path(tmp) / "logger.wy"
     source.write_text("""import console
 
