@@ -466,19 +466,51 @@ impl Regions {
         }
     }
 
+    fn mapped_read(
+        f: &Function, roots: &[(Value, Root)], call: Inst, field: Field,
+    ) -> Option<Field> {
+        let arg = *f.dfg.inst_args(call).get(field.root.trailing_zeros() as usize)?;
+        let (root, delta) = plain_place(f, None, roots, arg, false)?;
+        if !(0..=i64::from(i32::MAX)).contains(&delta) {
+            return None;
+        }
+        Some(Field {
+            root,
+            start: field.start.checked_add(delta)?,
+            end: field.end.checked_add(delta)?,
+            ..field
+        })
+    }
+
+    // Compose only completed summaries. A missing callee, unresolved
+    // projection or excessive union discards the entire caller summary.
+    fn include_reads(
+        &self, f: &Function, roots: &[(Value, Root)], call: Inst, list: &mut Vec<Field>,
+    ) -> Option<()> {
+        let Data::Call { func_ref, .. } = f.dfg.insts[call] else { return None };
+        let ExternalName::User(name) = f.dfg.ext_funcs[func_ref].name else { return None };
+        let name = &f.params.user_named_funcs()[name];
+        if name.namespace != 0 {
+            return None;
+        }
+        for &field in self.reads.get(&FuncId::from_u32(name.index))? {
+            let read = Self::mapped_read(f, roots, call, field)?;
+            if !list.contains(&read) {
+                if list.len() == 8 {
+                    return None;
+                }
+                list.push(read);
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn preserves_reads(
         &self, f: &Function, roots: &[(Value, Root)], reader: FuncId, call: Inst, change: &Change,
     ) -> bool {
         let Some(fields) = self.reads.get(&reader) else { return false };
         fields.iter().all(|field| {
-            let Some(&arg) = f.dfg.inst_args(call).get(field.root.trailing_zeros() as usize) else {
-                return false;
-            };
-            let Some((root, delta)) = plain_place(f, None, roots, arg, false) else { return false };
-            if delta < 0 || delta > i64::from(i32::MAX) {
-                return false;
-            }
-            let read = Field { root, start: field.start + delta, end: field.end + delta, ..*field };
+            let Some(read) = Self::mapped_read(f, roots, call, *field) else { return false };
             !change.store.is_some_and(|store| store.overlaps(read)) && !change.writes.clobbers(read)
         })
     }
@@ -584,7 +616,7 @@ impl Regions {
         let mut edits = Vec::new();
         let mut dead = Vec::new();
         let fields = local && self.fields;
-        let mut reads = (fields && n <= 64 && f.dfg.ext_funcs.is_empty()).then(Vec::new);
+        let mut reads = (fields && n <= 64).then(Vec::new);
         let merge = fields && self.continuations && self.diamonds && n <= 1024;
         let mut transfers = Transfers::default();
         let mut joins = Vec::new();
@@ -710,9 +742,14 @@ impl Regions {
                     }
                     continue;
                 }
-                // Only complete leaf summaries can establish non-overlap.
                 let op = d.insts[inst].opcode();
-                if op.can_load() || op.is_call() || op.can_store() {
+                if op.is_call() {
+                    if let Some(list) = &mut reads
+                        && self.include_reads(f, roots, inst, list).is_none()
+                    {
+                        reads = None;
+                    }
+                } else if op.can_load() || op.can_store() {
                     reads = None;
                 }
                 if fields {

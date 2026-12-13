@@ -167,6 +167,15 @@ impl Local<'_> {
         }
         match &e.kind {
             Value::Address(p) if p.projections.is_empty() && grant(e.ty) => {}
+            // A shared field reborrow stays within the already validated
+            // numeric tree. The callee contributes its own read effects.
+            Value::Address(p)
+                if self.projected && shared(e.ty) && p.pointer && !p.mutable
+                    && p.root < 64 && self.shared_roots & (1u64 << p.root) != 0
+                    && p.projections.len() <= 4
+                    && p.projections.iter().all(|step| matches!(
+                        step, crate::compiler::logical_place::Projection::Field { .. }
+                    )) => {}
             Value::Unit | Value::U64(_) | Value::Bool(_) => {}
             Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {}
             Value::ReadPlace(p)

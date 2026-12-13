@@ -1960,15 +1960,32 @@ fn overlap(p: &mut Pair) -> U64:
     bump(p)
     return a + both(p)
 
+type Wrapped:
+    tag: U64
+    pair: Pair
+
+fn delegated(w: &Wrapped) -> U64:
+    return w.tag + first(&w.pair)
+
+fn nested(w: &mut Wrapped) -> U64:
+    let a = delegated(w)
+    w.pair.right += 1
+    let b = delegated(w)
+    w.pair.left += 1
+    return a + b + delegated(w)
+
 fn main(console: Console<Write>):
     let mut pair = Pair(3, 5)
     console.print_int(across(&mut pair))
     console.print_int(direct(&mut pair))
     console.print_int(overlap(&mut pair))
     console.print_int(pair.right)
+    let mut w = Wrapped(2, Pair(7, 11))
+    console.print_int(nested(&mut w))
+    console.print_int(w.pair.right)
 """)
-    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n")
-    for name, calls in (("across", 2), ("direct", 1)):
+    source.with_suffix(".expected").write_bytes(b"6\n6\n21\n8\n28\n12\n")
+    for name, calls in (("across", 2), ("direct", 1), ("nested", 2)):
         assert body(source, name, **isolated).count("call ") == calls
         assert body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="fields").count("call ") == calls + 1
     assert body(source, "overlap", **isolated).count("call ") == 3
