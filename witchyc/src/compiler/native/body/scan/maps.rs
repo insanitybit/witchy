@@ -25,11 +25,12 @@ const MAX_STEPS: usize = 4;
 pub(in crate::compiler::native) struct Recipe {
     steps: [(Bits, [Operand; 2]); MAX_STEPS],
     len: usize,
+    output: Operand,
 }
 
 impl Recipe {
     fn empty() -> Self {
-        Self { steps: [(Bits::Or, DIRECT); MAX_STEPS], len: 0 }
+        Self { steps: [(Bits::Or, DIRECT); MAX_STEPS], len: 0, output: Operand::First }
     }
 
     fn push(&mut self, bits: Bits, inputs: [Operand; 2]) -> Option<Operand> {
@@ -111,9 +112,8 @@ pub(in crate::compiler::native) fn summarize(
             return;
         }
         let mut recipe = Recipe::empty();
-        if let Some(Operand::Result(last)) = recipe.helper(plan, i, DIRECT, &mut fuel, 0)
-            && usize::from(last) + 1 == recipe.len
-        {
+        if let Some(output) = recipe.helper(plan, i, DIRECT, &mut fuel, 0) {
+            recipe.output = output;
             target.byte_op = Some(Box::new(recipe));
         }
     }
@@ -230,16 +230,17 @@ impl<'a> Sources<'a> {
             Operation::Call(id) => {
                 let callee = functions.get(id)?.byte_op.as_deref()?;
                 let mut results = [left; MAX_STEPS];
+                let remap = |arg, results: &[Operand; MAX_STEPS]| match arg {
+                    Operand::First => left,
+                    Operand::Second => right,
+                    Operand::Literal(_) => arg,
+                    Operand::Result(j) => results[usize::from(j)],
+                };
                 for (i, &(bits, args)) in callee.steps[..callee.len].iter().enumerate() {
-                    let inputs = args.map(|arg| match arg {
-                        Operand::First => left,
-                        Operand::Second => right,
-                        Operand::Literal(_) => arg,
-                        Operand::Result(j) => results[usize::from(j)],
-                    });
+                    let inputs = args.map(|arg| remap(arg, &results));
                     results[i] = recipe.push(bits, inputs)?;
                 }
-                Some(results[callee.len - 1])
+                Some(remap(callee.output, &results))
             }
         }
     }
@@ -320,10 +321,9 @@ fn kernel<'a>(
             let value = sources.collect(init, visible, functions, &mut recipe, 0)?;
             sources.bindings[i] = Some((*id, value));
         }
-        let Operand::Result(last) = sources.collect(expr, visible, functions, &mut recipe, 0)? else {
-            return None;
-        };
-        if usize::from(last) + 1 != recipe.len || sources.first.is_none() {
+        let output = sources.collect(expr, visible, functions, &mut recipe, 0)?;
+        recipe.output = output;
+        if sources.first.is_none() {
             return None;
         }
         if !zip && (sources.other.is_some() || recipe.steps[..recipe.len].iter().any(|(bits, _)|
@@ -413,7 +413,7 @@ impl Body<'_, '_> {
                 return Ok(false);
             }
         }
-        let extra = k.op.map_or(0, |op| (op.len - 1) * 16)
+        let extra = k.op.map_or(0, |op| op.len.saturating_sub(1) * 16)
             + k.bindings.iter().flatten().count() * 2;
         if self.loops.growth + extra + 80 + 32 * usize::from(k.other.is_some()) > self.loops.available {
             self.loops.map_limits += 1;
@@ -481,6 +481,13 @@ impl Body<'_, '_> {
         };
         // Materialize literal vectors outside the loop. Preserve all
         // input extent checks even for a constant result.
+        let output_literal = match k.op.map(|recipe| recipe.output) {
+            Some(Operand::Literal(n)) => {
+                let byte = self.fb.ins().iconst(I8, i64::from(n));
+                Some(self.fb.ins().splat(I8X16, byte))
+            }
+            _ => None,
+        };
         let mut constants = [[None; 2]; MAX_STEPS];
         if let Some(recipe) = k.op {
             for (slot, (_, inputs)) in constants.iter_mut().zip(&recipe.steps[..recipe.len]) {
@@ -549,7 +556,12 @@ impl Body<'_, '_> {
                 };
                 self.fb.def_var(var, wide);
             }
-            results[recipe.len - 1]
+            match recipe.output {
+                Operand::First => bytes,
+                Operand::Second => key,
+                Operand::Result(i) => results[usize::from(i)],
+                Operand::Literal(_) => output_literal.expect("prepared output"),
+            }
         } else {
             key.unwrap_or_else(|| load(bases[0]))
         };

@@ -1044,6 +1044,29 @@ fn fallback(dst: &mut [U8], src: &[U8], key: U8):
     for i in 0..dst.len():
         dst[i] = oversized(key, src[i])
 
+fn project(key: U8, x: U8) -> U8:
+    return x
+
+fn earlier(x: U8) -> U8:
+    let result = x ^ 17
+    let ignored = result & 63
+    return result
+
+fn constant_byte(x: U8) -> U8:
+    return 42
+
+fn projected(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = earlier(project(key, src[i]))
+
+fn copied(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = project(key, src[i])
+
+fn constant_map(dst: &mut [U8], src: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = constant_byte(src[i])
+
 fn main(console: Console<Write>):
     let mut a: [U8; 35] = [0; 35]
     let mut b: [U8; 35] = [0; 35]
@@ -1067,9 +1090,24 @@ fn main(console: Console<Write>):
     fallback(b.slice_mut(), a.slice(), 75)
     for i in 0..35:
         console.print_int(U8.to_u64(b[i]))
+    projected(b.slice_mut(), a.slice(), 75)
+    for i in 0..35:
+        console.print_int(U8.to_u64(b[i]))
+    copied(b.slice_mut(), a.slice(), 75)
+    for i in 0..35:
+        console.print_int(U8.to_u64(b[i]))
+    constant_map(b.slice_mut(), a.slice())
+    for i in 0..35:
+        console.print_int(U8.to_u64(b[i]))
 """)
     encoded = [((((i * 23) & 63) ^ 75) ** 2 & 255) | 128 for i in range(35)]
-    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in encoded * 5 + [v ^ 7 for v in encoded]))
+    raw = [i * 23 & 255 for i in range(35)]
+    expected = encoded * 5 + [v ^ 7 for v in encoded] + [v ^ 17 for v in raw] + raw + [42] * 35
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    for name in ("projected", "copied", "constant_map"):
+        ir = body(source, name, **isolated)
+        assert "i8x16" in ir, ir
+        assert "i8x16" not in body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="mapcalls")
     for name in ("direct", "mixed", "packed", "named", "staged"):
         ir = body(source, name, **isolated)
         assert ir.count("load.i8x16") == 1 and "bxor" in ir and "bor" in ir, ir
