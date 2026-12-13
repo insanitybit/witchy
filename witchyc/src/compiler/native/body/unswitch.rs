@@ -454,6 +454,20 @@ fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [S
 }
 
 impl Body<'_, '_> {
+    fn version_site(&mut self, test: &Expr, at: usize, outcome: &str, cost: usize) {
+        use std::fmt::Write as _;
+        if !self.loops.measure || self.loops.version_sites.len() >= 4096 { return; }
+        let sites = &mut self.loops.version_sites;
+        if !sites.is_empty() { sites.push('|'); }
+        if let Logical::Binary(id, ..) = &test.kind && *id != u32::MAX {
+            write!(sites, "{id}").unwrap();
+        } else {
+            sites.push_str("loop");
+        }
+        write!(sites, "#{}:if{at}={outcome}({cost})", self.loops.considered).unwrap();
+        if sites.len() >= 4096 { sites.push_str("|limit"); }
+    }
+
     pub(super) fn unswitch(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<bool> {
         if (!self.loops.unswitch && !self.loops.peel)
             || stmts.len() > 16
@@ -478,17 +492,24 @@ impl Body<'_, '_> {
             if let Some(start) = start {
                 self.loops.unswitch_ns += start.elapsed().as_nanos();
             }
-            let Some(v) = version else { continue };
+            let Some(v) = version else {
+                self.version_site(test, at, "variant-or-effectful", 0);
+                continue;
+            };
             if (v.steady.is_some() && !self.loops.peel)
                 || (v.steady.is_none() && !self.loops.unswitch)
                 || (v.needs_entry && !self.loops.entryguards)
             {
+                self.version_site(test, at, "disabled", v.cost);
                 continue;
             }
             if v.cost > 36 || self.loops.growth + v.cost > self.loops.available {
+                self.version_site(test, at, if v.cost > 36 { "cost" } else { "growth-budget" }, v.cost);
                 self.loops.refused += 1;
                 continue;
             }
+            let action = if v.steady.is_some() { "peel" } else if v.needs_entry { "guarded" } else { "split" };
+            self.version_site(test, at, action, v.cost);
             selected = Some(v);
             break;
         }

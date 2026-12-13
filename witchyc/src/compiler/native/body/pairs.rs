@@ -14,11 +14,22 @@ use cranelift_frontend::Variable;
 pub(in crate::compiler::native) struct Pairs {
     pub snapshots: bool,
     pub copied: usize,
+    pub sites: String,
     pub limit: usize,
     pub visits: usize,
     pub packed: usize,
     pub declined: usize,
     pub elapsed: u128,
+}
+
+impl Pairs {
+    pub(super) fn record(&mut self, detail: std::fmt::Arguments<'_>) {
+        use std::fmt::Write as _;
+        if self.sites.len() >= 4096 { return; }
+        if !self.sites.is_empty() { self.sites.push('|'); }
+        write!(self.sites, "#{}={detail}", self.visits).unwrap();
+        if self.sites.len() >= 4096 { self.sites.push_str("|limit"); }
+    }
 }
 
 enum Step {
@@ -90,8 +101,13 @@ impl Body<'_, '_> {
             self.pairs.declined += 1;
             if let Some(t) = start {
                 self.pairs.elapsed += t.elapsed().as_nanos();
+                self.pairs.record(format_args!("{carrier}:incompatible"));
             }
             return None;
+        }
+        if start.is_some() {
+            let ops = recipe.len() / 2;
+            self.pairs.record(format_args!("{carrier}:packed({ops})"));
         }
         let mut stack = Vec::with_capacity(8);
         for step in recipe {

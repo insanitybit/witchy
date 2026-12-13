@@ -66,6 +66,7 @@ impl Body<'_, '_> {
         self.pairs.copied += end as usize;
         if let Some(t) = start {
             self.pairs.elapsed += t.elapsed().as_nanos();
+            self.pairs.record(format_args!("local{}->local{dest}:copy({end})", place.root));
         }
         Ok(true)
     }

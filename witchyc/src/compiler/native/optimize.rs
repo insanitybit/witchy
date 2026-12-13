@@ -1064,7 +1064,11 @@ impl Pipeline {
                 else if state.visits == state.limit { "budget" }
                 else if state.declined > 0 { "incompatible" }
                 else { "no-pairs" };
-            let detail = if state.copied == 0 { String::new() } else { format!("snapshot-bytes={}", state.copied) };
+            let mut detail = if state.copied == 0 { String::new() } else { format!("snapshot-bytes={}", state.copied) };
+            if !state.sites.is_empty() {
+                if !detail.is_empty() { detail.push(','); }
+                detail.push_str(&state.sites);
+            }
             report.row(contracts::PAIRS, index, "lower", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 state.visits, state.elapsed, state.packed, state.declined)).map_err(error)?;
         }
@@ -1117,11 +1121,15 @@ impl Pipeline {
                 else if state.refused != 0 { "cost" }
                 else if state.considered != 0 { "variant-or-effectful" }
                 else { "no-branch" };
-            let detail = if state.guarded_versions != 0 {
+            let mut detail = if state.guarded_versions != 0 {
                 format!("entry-guarded={}", state.guarded_versions)
             } else {
                 String::new()
             };
+            if !state.version_sites.is_empty() {
+                if !detail.is_empty() { detail.push(','); }
+                detail.push_str(&state.version_sites);
+            }
             report.row(contracts::UNSWITCH, index, "lower", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t{}",
                 state.considered, state.unswitch_growth, state.unswitch_ns, state.unswitched, state.peeled, state.refused)).map_err(error)?;
             let status = if !self.reductions || self.unroll == Some(1) { "disabled" }

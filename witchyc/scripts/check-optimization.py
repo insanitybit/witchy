@@ -3835,10 +3835,13 @@ fn main(console: Console<Write>):
     assert decisions["wrapped", "unswitch"]["branches"] == "1"
     assert decisions["chained", "unswitch"]["branches"] == "1"
     for name in ("shifting", "argument", "guarded"):
-        assert decisions[name, "unswitch"]["decisions"] == "entry-guarded=1"
+        assert decisions[name, "unswitch"]["decisions"].startswith("entry-guarded=1,")
     for name in ("moving", "expensive", "recursive_guard", "prefixed"):
         assert decisions[name, "unswitch"]["status"] == "variant-or-effectful"
+        assert "=variant-or-effectful(" in decisions[name, "unswitch"]["decisions"]
     assert decisions["lines", "unswitch"]["removed"] == "1"
+    assert "=peel(" in decisions["lines", "unswitch"]["decisions"]
+    assert "=split(" in decisions["checksum", "unswitch"]["decisions"]
     assert decisions["checksum", "unswitch"]["branches"] == "1"
     assert decisions["checksum", "unroll"]["partial"] == "2"
     versions_seen = decisions["checksum", "unroll"]["decisions"].split("|")
@@ -3889,7 +3892,8 @@ fn main(console: Console<Write>):
         with log.open() as stream:
             decision = next(r for r in csv.DictReader(stream, delimiter="\t")
                             if r["instance_key"].startswith("score@") and r["pass"] == "unswitch")
-        assert decision["decisions"] == "entry-guarded=1", decision
+        assert decision["decisions"].startswith("entry-guarded=1,"), decision
+        assert re.search(r"#\d+:if\d+=guarded\(\d+\)", decision["decisions"]), decision
         assert code.index("brif") < code.index("call fn") < code.index("jump block"), code
         assert code != body(local, "score", WITCHY_NATIVE_OPT_DISABLE="entryguards", **isolated)
         local.write_text(text.replace("score(0, 1, 0)", "score(1, 1, 0)"))
@@ -4056,7 +4060,7 @@ fn main(console: Console<Write>):
         with report.open() as stream:
             row = next(r for r in csv.DictReader(stream, delimiter="\t")
                        if r["pass"] == "unswitch" and r["instance_key"].startswith("select_count@"))
-        assert (row["decisions"] == "entry-guarded=1") == (disabled != "entryguards"), row
+        assert (row["decisions"].startswith("entry-guarded=1,")) == (disabled != "entryguards"), row
 
 
 def check_exchange():
@@ -6892,7 +6896,8 @@ fn main(console: Console<Write>):
         # The last byte must be loaded alone, with no rounded-up access.
         octets = program.replace("12]", "31]").replace("[U64;", "[U8;").replace("11", "30")
         snapshot.write_text(octets.replace("a[i] * 100 + b[j]", "U8.to_u64(a[i]) * 100 + U8.to_u64(b[j])"))
-        tail = body(snapshot, "snapshot", **isolated)
+        tail, sites = reported_body(snapshot, "snapshot", "pairs", "lower", **isolated)
+        assert re.search(r"local\d+->local\d+:copy\(31\)", sites), sites
         assert re.findall(r"load\.(i\w+) ", tail)[:5] == ["i8x16", "i64", "i32", "i16", "i8"], tail
 
         # A nested numeric array is contiguous only in the first layout.
@@ -7475,11 +7480,13 @@ fn main(console: Console<Write>):
         0, 1 << 63, 0x7ff8000000000000, 0xfff0000000000000,
         0xc010000000000000, 0xbff0000000000000, 1, 8)))
     for fn, op in [("affine", "fmul"), ("divide", "fdiv"), ("mix", "iadd")]:
-        ir = body(pairs, fn, **isolated)
+        ir, sites = reported_body(pairs, fn, "pairs", "lower", **isolated)
+        assert f":packed({2 if fn == 'affine' else 1})" in sites, sites
         assert ir.count(" = " + op + " ") == 1 and "extractlane" not in ir and "fma" not in ir, ir
         ir = body(pairs, fn, WITCHY_NATIVE_OPT_DISABLE="pairs", **isolated)
         assert ir.count(" = " + op + " ") == 2 and "extractlane" in ir, ir
-    assert body(pairs, "cross", **isolated).count(" = fsub ") == 2
+    cross, sites = reported_body(pairs, "cross", "pairs", "lower", **isolated)
+    assert cross.count(" = fsub ") == 2 and ":incompatible" in sites, sites
 
 
 def check_choice():

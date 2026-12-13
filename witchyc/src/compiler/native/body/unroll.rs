@@ -59,6 +59,7 @@ pub(in crate::compiler::native) struct State {
     pub considered: usize,
     pub unswitched: usize,
     pub peeled: usize,
+    pub version_sites: String,
     pub unswitch_growth: usize,
     pub unswitch_ns: u128,
     pub refused: usize,
