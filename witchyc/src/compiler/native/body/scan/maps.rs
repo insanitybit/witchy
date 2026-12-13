@@ -183,6 +183,7 @@ fn operation(e: &Expr) -> Option<(Operation, [&Expr; 2])> {
 // the extent and overlap plan before a recipe can be selected.
 #[derive(Default)]
 struct Sources<'a> {
+    bindings: [Option<(u32, Operand)>; MAX_STEPS],
     first: Option<&'a Expr>,
     other: Option<&'a Expr>,
     key: Option<&'a Expr>,
@@ -211,6 +212,11 @@ impl<'a> Sources<'a> {
                 .then_some(Operand::Second);
         }
         if let Some(id) = root(expr) {
+            for &(local, value) in self.bindings.iter().flatten() {
+                if local == id {
+                    return Some(value);
+                }
+            }
             return (self.other.is_none() && root(self.key.get_or_insert(expr)) == Some(id))
                 .then_some(Operand::Second);
         }
@@ -246,6 +252,7 @@ struct Kernel<'a> {
     dst: &'a Expr,
     cell: u32,
     saved: Option<u32>,
+    bindings: [Option<(u32, Operand)>; MAX_STEPS],
     source: Option<&'a Expr>,
     other: Option<&'a Expr>,
     key: Option<&'a Expr>,
@@ -293,14 +300,26 @@ fn kernel<'a>(
     {
         return None;
     }
-    let (saved, expr) = match prefix {
-        [] => (None, rhs),
-        [Stmt::Set(id, e)] if root(rhs) == Some(*id) => (Some(*id), e),
-        _ => return None,
+    let (prefix, saved, expr) = match prefix {
+        [rest @ .., Stmt::Set(id, e)] if root(rhs) == Some(*id) => (rest, Some(*id), e),
+        _ => (prefix, None, rhs),
     };
-    let (source, other, key, op) = if operation(expr).is_some() {
-        let mut sources = Sources::default();
+    let mut sources = Sources::default();
+    let (source, other, key, op) = if !prefix.is_empty() || operation(expr).is_some() {
         let mut recipe = Recipe::empty();
+        if prefix.len() > MAX_STEPS {
+            return None;
+        }
+        for (i, stmt) in prefix.iter().enumerate() {
+            let Stmt::Set(id, init) = stmt else { return None };
+            if [visible, index, *cell].contains(id) || Some(*id) == saved
+                || sources.bindings.iter().flatten().any(|(bound, _)| bound == id)
+            {
+                return None;
+            }
+            let value = sources.collect(init, visible, functions, &mut recipe, 0)?;
+            sources.bindings[i] = Some((*id, value));
+        }
         let Operand::Result(last) = sources.collect(expr, visible, functions, &mut recipe, 0)? else {
             return None;
         };
@@ -321,7 +340,8 @@ fn kernel<'a>(
     } else {
         (None, None, Some(expr), None)
     };
-    let stable = |id| id != visible && id != index && id != *cell && Some(id) != saved;
+    let stable = |id| id != visible && id != index && id != *cell && Some(id) != saved
+        && !sources.bindings.iter().flatten().any(|&(bound, _)| bound == id);
     if let Some(key) = key
         && (key.ty != byte || (!matches!(key.kind, Logical::U64(_)) && !stable(root(key)?)))
     {
@@ -349,6 +369,7 @@ fn kernel<'a>(
         dst,
         cell: *cell,
         saved,
+        bindings: sources.bindings,
         source,
         other,
         key,
@@ -378,6 +399,11 @@ impl Body<'_, '_> {
             return Ok(false);
         }
         let saved = k.saved.and_then(scalar);
+        let mut bindings = [None; MAX_STEPS];
+        for (slot, &(id, value)) in bindings.iter_mut().zip(k.bindings.iter().flatten()) {
+            let Some(var) = scalar(id) else { return Ok(false) };
+            *slot = Some((var, value));
+        }
         for e in [Some(k.dst), k.source, k.other].into_iter().flatten() {
             let id = root(e).unwrap();
             if (id < 64 && self.loops.short_slices & (1 << id) != 0)
@@ -387,7 +413,8 @@ impl Body<'_, '_> {
                 return Ok(false);
             }
         }
-        let extra = k.op.map_or(0, |op| (op.len - 1) * 16);
+        let extra = k.op.map_or(0, |op| (op.len - 1) * 16)
+            + k.bindings.iter().flatten().count() * 2;
         if self.loops.growth + extra + 80 + 32 * usize::from(k.other.is_some()) > self.loops.available {
             self.loops.map_limits += 1;
             return Ok(false);
@@ -504,6 +531,23 @@ impl Body<'_, '_> {
                     Bits::Or => self.fb.ins().bor(bytes, key),
                     _ => unreachable!(),
                 };
+            }
+            // Restore every local at the last completed scalar iteration.
+            // SSA cleanup removes dead lanes when a binding stays local.
+            for &(var, operand) in bindings.iter().flatten() {
+                let wide = if let Operand::Literal(n) = operand {
+                    self.fb.ins().iconst(I64, i64::from(n))
+                } else {
+                    let vector = match operand {
+                        Operand::First => bytes,
+                        Operand::Second => key,
+                        Operand::Result(i) => results[usize::from(i)],
+                        Operand::Literal(_) => unreachable!(),
+                    };
+                    let lane = self.fb.ins().extractlane(vector, 15);
+                    self.fb.ins().uextend(I64, lane)
+                };
+                self.fb.def_var(var, wide);
             }
             results[recipe.len - 1]
         } else {
