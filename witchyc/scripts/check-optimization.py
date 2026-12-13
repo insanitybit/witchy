@@ -1928,6 +1928,61 @@ fn main(console: Console<Write>):
         assert body(source, name, **isolated).count("call ") == 2
 
 
+def check_branch_overwrites():
+    source = Path(tmp) / "branch-writes.wy"
+    source.write_text("""import console
+
+type Item:
+    number: U64
+    tag: U64
+
+fn replace(item: &mut Item, flag: Bool):
+    item.number = 8
+    if flag:
+        item.tag = 1
+        item.number = 11
+    else:
+        item.number = 17
+
+fn partial(item: &mut Item, flag: Bool):
+    item.number = 8
+    if flag:
+        item.number = 12
+    else:
+        item.tag = 9
+
+fn observe(item: &mut Item, flag: Bool):
+    item.number = 8
+    if flag:
+        item.tag = item.number
+        item.number = 15
+    else:
+        item.number = 13
+
+fn main(console: Console<Write>):
+    let mut item = Item(0, 0)
+    replace(&mut item, true)
+    console.print_int(item.number)
+    console.print_int(item.tag)
+    replace(&mut item, false)
+    console.print_int(item.number)
+    partial(&mut item, true)
+    console.print_int(item.number)
+    partial(&mut item, false)
+    console.print_int(item.number)
+    observe(&mut item, true)
+    console.print_int(item.tag)
+    console.print_int(item.number)
+    observe(&mut item, false)
+    console.print_int(item.number)
+""")
+    source.with_suffix(".expected").write_bytes(b"11\n1\n17\n12\n8\n8\n15\n13\n")
+    for name, saving in (("replace", 1), ("partial", 0), ("observe", 0)):
+        enabled = body(source, name, **isolated)
+        disabled = body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="overwrites")
+        assert enabled.count("store ") + saving == disabled.count("store "), (enabled, disabled)
+
+
 def check_field_repeats():
     source = Path(tmp) / "fields.wy"
     source.write_text("""import console
@@ -3685,7 +3740,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

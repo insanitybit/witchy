@@ -225,7 +225,7 @@ impl BlockMemory {
 // Keep only facts with the same reaching SSA value on every edge.
 // Back edges require a separate clobber check before reusing any facts.
 // Any unseen non-latch predecessor remains a complete barrier.
-// Pending stores never participate in cross-block dead store removal.
+// Pending stores are never inherited by a join.
 #[derive(Default)]
 struct Transfers {
     exits: Vec<(cranelift_codegen::ir::Block, Vec<Cell>)>,
@@ -544,6 +544,49 @@ impl Regions {
         }
     }
 
+    // A pending write before a branch dies only if every successor
+    // overwrites exactly that field before any possible observation.
+    // Require distinct dominated arms and stop at the next control edge.
+    fn overwritten_on_arms(
+        &mut self, f: &Function, flow: &Flow, roots: &[(Value, Root)],
+        block: Block, field: Field, stats: &mut Counts,
+    ) -> Option<[Inst; 2]> {
+        let mut arms = flow.cfg.succ_iter(block);
+        let targets = [arms.next()?, arms.next()?];
+        if arms.next().is_some() {
+            return None;
+        }
+        let mut witness = |arm| {
+            if arm == block || !flow.domtree.block_dominates(block, arm)
+                || flow.cfg.pred_iter(arm).nth(1).is_some()
+            {
+                return None;
+            }
+            for inst in f.layout.block_insts(arm).take(16) {
+                self.transfers = self.transfers.checked_sub(1)?;
+                stats.visits += 1;
+                let data = &f.dfg.insts[inst];
+                if let Data::Store { opcode: Op::Store, args: [value, addr], offset, flags } = *data {
+                    let at = place(f, flow, roots, addr, true)?;
+                    let written = Field::new(at, offset.into(), f.dfg.value_type(value), flags)?;
+                    if written == field {
+                        return Some(inst);
+                    }
+                    if written.overlaps(field) {
+                        return None;
+                    }
+                    continue;
+                }
+                let op = data.opcode();
+                if op.can_load() || clobber(op) || op.can_trap() || op.other_side_effects() {
+                    return None;
+                }
+            }
+            None
+        };
+        Some([witness(targets[0])?, witness(targets[1])?])
+    }
+
     // Reuse a previously evaluated field only if every path back to the
     // header preserves it. Walk backwards from all latches through nested
     // loops, ignoring exit-only paths. Never introduce a load on entry.
@@ -615,6 +658,7 @@ impl Regions {
         let mut writes = Some(Writes::default());
         let mut edits = Vec::new();
         let mut dead = Vec::new();
+        let mut covered = Vec::new();
         let fields = local && self.fields;
         let mut reads = (fields && n <= 64).then(Vec::new);
         let merge = fields && self.continuations && self.diamonds && n <= 1024;
@@ -754,6 +798,18 @@ impl Regions {
                 }
                 if fields {
                     let opcode = d.insts[inst].opcode();
+                    if opcode == Op::Brif && merge && self.overwrites && self.transfers > 0 {
+                        for cell in &memory.cells {
+                            if let Some(store) = cell.pending
+                                && covered.len() < 16
+                                && let Some(arms) = self.overwritten_on_arms(
+                                    f, flow, roots, block, cell.field, stats,
+                                )
+                            {
+                                covered.push((store, arms));
+                            }
+                        }
+                    }
                     if clobber(opcode) {
                         check_prefix = true;
                     }
@@ -878,6 +934,13 @@ impl Regions {
             f.dfg.clear_results(inst);
             f.dfg.change_to_alias(result, old);
             f.layout.remove_inst(inst);
+        }
+        // Check in reverse dominance order so a removed witness never
+        // justifies deleting an earlier write, including same-value stores.
+        for (store, arms) in covered.into_iter().rev() {
+            if arms.iter().all(|arm| !dead.contains(arm)) {
+                dead.push(store);
+            }
         }
         stats.stores = dead.len();
         for inst in dead {
