@@ -1,0 +1,30 @@
+// Refused: a helper joins what its argument borrows into the place passed as `&mut` (stage 5,
+// as Rust's region inference). Here one of two chosen holders gets a `Vec` cell: the `Vec`
+// cannot close, so `v.close()` is refused.
+import console
+import vec
+
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+
+fn put<'a>(s: &mut Ref1<'a>, y: &'a U64):
+    (*s).r = y
+
+fn choose<'x, 'a>(flag: Bool, p: &'x mut Ref1<'a>, q: &'x mut Ref1<'a>) -> &'x mut Ref1<'a>:
+    if flag:
+        return p
+    return q
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let c: U64 = 2
+    let mut v: Vec<U64> = Vec.new()
+    let _ = v.push_mut(&allocator, 42)
+    let mut sa = Ref1(&a, 0)
+    let mut sb = Ref1(&c, 0)
+    let r = choose(a > 0, &mut sa, &mut sb)
+    put(r, v.cell(0))
+    v.close()
+    let got = sa.r
+    console.print_int(*got)

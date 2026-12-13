@@ -1,0 +1,21 @@
+// Refused: a helper joins what its argument borrows into the place passed as `&mut` (stage 5,
+// as Rust's region inference). Here after the join `&mut b` is refused, not only a write, so
+// `let m = &mut b` is refused.
+import console
+
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+
+fn put<'a>(s: &mut Ref1<'a>, y: &'a U64):
+    (*s).r = y
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let mut b: U64 = 7
+    let mut s0 = Ref1(&a, 0)
+    put(&mut s0, &b)
+    let m = &mut b
+    *m = 9
+    let got = s0.r
+    console.print_int(*got)

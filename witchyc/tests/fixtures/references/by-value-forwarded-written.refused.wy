@@ -1,0 +1,34 @@
+// Refused: a call takes `H(&mut w)` by value and returns nothing borrowing, so the `&mut` loan
+// of `w` ends there. What the callee wrote into `w` still borrows: `items` cannot close while
+// `w.f` points into it.
+import console
+import vec
+
+type V<'a>:
+    r: &'a U64
+
+type W<'a>:
+    f: &'a V<'a>
+
+type H<'a>:
+    m: &'a mut W<'a>
+
+fn set<'a>(h: H<'a>, u: &'a V<'a>):
+    let m = h.m
+    (*m).f = u
+
+fn mid<'a>(h: H<'a>, u: &'a V<'a>):
+    set(h, u)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let x: U64 = 7
+    let v = V(&x)
+    let mut w = W(&v)
+    let mut items: Vec<U64> = Vec.new()
+    let _ = items.push_mut(&allocator, 42)
+    let u = V(items.cell(0))
+    mid(H(&mut w), &u)
+    items.close()
+    let inner = w.f
+    let r = inner.r
+    console.print_int(*r)

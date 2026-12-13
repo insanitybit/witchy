@@ -8025,6 +8025,9 @@ OWNERSHIP-DESIGN §9 asks that CI run both checkers on generated programs as wel
   is accepted and reads freed memory (prints what a new `Vec` wrote there, Wasm and native).
   Seeds 6226, 16208 and 18447 show it and are listed in the allowlist until it is fixed; none
   is among the CI seeds.
+- **Fixed:** the same day, by `4d9992d0` (a name an arm releases is held again and released once,
+  at the `match`'s end; `borrow-order/match-arm-release.refused.wy`). The three seed entries were
+  removed from the allowlist on 2026-12-13, when the 20000-seed run found them agreeing.
 
 ## A native program is one process that calls the kernel itself (2026-12-11)
 
@@ -8184,3 +8187,25 @@ Step 6 of `docs/design-native-runtime.md`, finished.
 
 - **Context:** `witchyc package-tests` gave each native case a `[limits]` block (input, output, heap and a deadline). Native launches no longer take limits, so every native `grimoire test` was refused.
 - **Decision:** the case manifest has no limits. The runner bounds each case as `cargo test` would: it starts the case, allows a second to start plus the case deadline, and stops a case that passes it. It reads at most 4 KiB of answer.
+
+## Each disagreement where the compiler accepts is read as sound (2026-12-13)
+
+- **Context:** `t/test borrowck` allowlists programs the compiler accepts and the reference model
+  refuses. Each is a possible hole unless the compiler is right to accept it.
+- **Finding (seeds 0 to 19999 and every fixture):** 312 generated functions and 3 fixtures are one
+  class: a call whose argument at an invariant lifetime borrows something the place passed `&mut`
+  does not, which the compiler joins into that place (stage 5) and the model refuses. Attacks that
+  route the place through a `&mut` local, a reborrow, a field, a holder chosen from two by a call,
+  the callee's other `&mut` argument, a branch and a loop, and then write, `&mut`-borrow or close
+  what it borrows or end its block, are all refused at that access
+  (`lifetimes/joined-*.refused.wy`). Each remaining fixture was checked the same way. A reborrow
+  through `p: &'a Point` taken at `'a` is refused after a later write to the point. A variant
+  holding no reference fits any lifetime. A loan of `w` ends when a call taking `H(&mut w)` by
+  value returns nothing borrowing. That needs the `&mut` not to outlive the call. A reference is
+  bound once, a record holding `&mut` is not a type argument, and spawned work is `'static`, so
+  a sum, a field, a `Vec` and a task cannot keep it. What the callee wrote into `w` still borrows
+  after the call (`references/by-value-forwarded-written.refused.wy`).
+- **Decision:** the model's stricter rule stays: modelling the join needs the soundness proof
+  extended. A disagreement where the compiler accepts is allowlisted only as this class or as a
+  fixture read the same way. `t/test` no longer runs the comparison. `t/test borrowck` runs it
+  after a change to loan checking, `emit-core` or the model.

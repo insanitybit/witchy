@@ -1,0 +1,20 @@
+// Refused: a helper joins what its argument borrows into the place passed as `&mut` (stage 5,
+// as Rust's region inference). Here the argument borrows `b`, a local of the `if` body, so that
+// body cannot end while `s0`, declared outside it, holds the loan.
+import console
+
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+
+fn put<'a>(s: &mut Ref1<'a>, y: &'a U64):
+    (*s).r = y
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let mut s0 = Ref1(&a, 0)
+    if a > 0:
+        let b: U64 = 7
+        put(&mut s0, &b)
+    let got = s0.r
+    console.print_int(*got)

@@ -1,0 +1,22 @@
+// Refused: a helper joins what its argument borrows into the place passed as `&mut` (stage 5,
+// as Rust's region inference). Here the helper writes the loan into its other `&mut` argument
+// at the same lifetime, so `b = 9` is refused.
+import console
+
+type Ref1<'a>:
+    r: &'a U64
+    n: U64
+
+fn put_both<'a>(s: &mut Ref1<'a>, t: &mut Ref1<'a>, y: &'a U64):
+    (*t).r = y
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let a: U64 = 1
+    let c: U64 = 2
+    let mut b: U64 = 7
+    let mut sa = Ref1(&a, 0)
+    let mut sb = Ref1(&c, 0)
+    put_both(&mut sa, &mut sb, &b)
+    b = 9
+    let got = sa.r
+    console.print_int(*got)

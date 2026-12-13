@@ -30,13 +30,3 @@ compiler-refuses-model-accepts /is declared in a block that ends here, and `[^`]
 # `match`, though it is not used again; a later `&mut` of that value is refused, with the
 # message of a call's arguments.
 compiler-refuses-model-accepts /overlapping unique call-argument loans/  # a reference assigned in an arm keeps its loan after its last use
-#
-# COMPILER HOLE, reported 2026-12-11 and not yet fixed (decisions.md, "Generated programs
-# compared with the reference model"): a holder last used in a `match`, read in a later arm and
-# not in an earlier one, is released twice (dropped in the earlier arm, and again where the
-# `match` ends), so a value another holder still borrows is free to change or close. Remove these
-# entries with the fix; until then they keep the 20000-seed run honest about which programs
-# show it.
-seed 6226 main compiler-accepts-model-refuses  # match-arm double release: `p0.a = 6` while `e0` borrows it
-seed 16208 main compiler-accepts-model-refuses  # match-arm double release: `n0 = 6` while `o0` borrows it
-seed 18447 main compiler-accepts-model-refuses  # match-arm double release: `n3 = 8` while `t0` borrows it
