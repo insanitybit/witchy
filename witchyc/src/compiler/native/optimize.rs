@@ -56,6 +56,7 @@ pub(super) struct Pipeline {
     pair_budget: usize,
     scan: bool,
     pub(super) widen: bool,
+    lanes: bool,
     maps: bool,
     pub(super) fold: bool,
     pub(super) rangescan: bool,
@@ -144,6 +145,7 @@ impl Pipeline {
         let mut conditions = scan;
         let mut fold = scan;
         let mut widen = scan;
+        let mut lanes = cfg!(target_arch = "aarch64") && scan;
         let mut maps = scan;
         let mut rangescan = scan;
         let mut stream = scan;
@@ -181,6 +183,7 @@ impl Pipeline {
                 "stream" => stream = false,
                 "rangescan" => rangescan = false,
                 "widen" => widen = false,
+                "lanes" => lanes = false,
                 "maps" => maps = false,
                 "fold" => fold = false,
                 "scan" => scan = false,
@@ -207,6 +210,7 @@ impl Pipeline {
                     fold = false;
                     rangescan = false;
                     stream = false;
+                    lanes = false;
                     maps = false;
                     fragments = false;
                     divisors = false;
@@ -281,6 +285,7 @@ impl Pipeline {
             pair_budget: if pairs { cap(65536) } else { 0 },
             scan,
             widen: widen && scan && fold,
+            lanes: lanes && scan,
             maps: maps && scan,
             fold,
             rangescan,
@@ -485,6 +490,7 @@ impl Pipeline {
             measure: self.report.is_some(),
             scan: self.scan,
             widen: self.widen,
+            lanes: self.lanes,
             maps: self.maps,
             fold: self.fold,
             rangescan: self.rangescan,
@@ -533,12 +539,17 @@ impl Pipeline {
                 else { "no-recurrence" };
             report.row(index, "lower", "", format_args!("fold\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
                 state.fold_visits, state.fold_growth, state.fold_ns, state.folds, state.fold_budget)).map_err(error)?;
-            let detail = if state.mapped + state.map_limits > 0 {
+            let mut detail = if state.mapped + state.map_limits > 0 {
                 format!("range={},stream={},maps={},distance-guards={},map-budget={}",
                     state.ranged, state.streams, state.mapped, state.guarded_maps, state.map_limits)
             } else if state.streams + state.ranged > 0 {
                 format!("range={},stream={}", state.ranged, state.streams)
             } else { String::new() };
+            if state.lane_counts != 0 {
+                use std::fmt::Write as _;
+                if !detail.is_empty() { detail.push(','); }
+                let _ = write!(detail, "lane-counts={}", state.lane_counts);
+            }
             let scan_growth = state.scans * 40 + state.stream_extra + state.ranged * 16 + state.mapped * 40;
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" } else { "no-scan" };
             report.row(index, "lower", &detail, format_args!("scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",

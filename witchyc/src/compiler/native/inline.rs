@@ -78,6 +78,7 @@ impl Candidates {
         body: &ir::Function,
         frame: u32,
         indirect_result: bool,
+        lane_count: bool,
     ) {
         if !self.enabled {
             return;
@@ -85,7 +86,10 @@ impl Candidates {
         // Calls can be remapped by the CLIF inliner. A body that calls is copied with its
         // calls, and those are considered in turn: keep such wrappers smaller than leaves.
         let limit = if body.dfg.ext_funcs.is_empty() {
-            SMALL_LEAF
+            // Counting lanes replaces three mask operations with seven
+            // cheaper operations. Keep the same leaf eligibility for one
+            // reduction. Charge every instruction to the caller budget.
+            SMALL_LEAF + if lane_count { 4 } else { 0 }
         } else if self.selective && split_vector(body) {
             VECTOR_WRAPPER
         } else {
@@ -350,7 +354,7 @@ mod tests {
     fn candidates(bodies: &[(u32, &[u32])]) -> Candidates {
         let mut candidates = Candidates { bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
         for &(id, calls) in bodies {
-            candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false);
+            candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false, false);
             assert!(candidates.bodies.contains_key(&FuncId::from_u32(id)), "{id} is small enough to be a candidate");
         }
         candidates
@@ -392,7 +396,7 @@ mod tests {
         let (mut leaf, block, word) = reads_the_heap(1);
         cranelift_codegen::cursor::FuncCursor::new(&mut leaf).at_bottom(block).ins().return_(&[word]);
         let mut candidates = Candidates { bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
-        candidates.consider(FuncId::from_u32(1), &leaf, 0, false);
+        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false);
 
         // The caller reads the heap itself and calls the leaf twice.
         let (mut caller, block, word) = reads_the_heap(0);

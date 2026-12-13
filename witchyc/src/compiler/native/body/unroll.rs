@@ -14,6 +14,8 @@ pub(in crate::compiler::native) struct State {
     pub fold_budget: usize,
     pub fold_ns: u128,
     pub widen: bool,
+    pub lanes: bool,
+    pub lane_counts: usize,
     pub maps: bool,
     pub mapped: usize,
     pub guarded_maps: usize,

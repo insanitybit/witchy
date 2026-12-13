@@ -216,6 +216,29 @@ impl Body<'_, '_> {
         self.fb.ins().uextend(I64, bits)
     }
 
+    // A comparison lane is all ones or zero. Combine negative ones
+    // pairwise in bytes. Even the last partial is in [-16, 0], so
+    // negating the low byte gives the exact nonnegative count.
+    fn count_matches(
+        &mut self,
+        bytes: cranelift_codegen::ir::Value,
+        relation: IntCC,
+        target: cranelift_codegen::ir::Value,
+    ) -> cranelift_codegen::ir::Value {
+        if self.loops.lanes {
+            self.loops.lane_counts += 1;
+            let mut partial = self.fb.ins().icmp(relation, bytes, target);
+            for _ in 0..4 {
+                partial = self.fb.ins().iadd_pairwise(partial, partial);
+            }
+            let count = self.fb.ins().extractlane(partial, 0);
+            let positive = self.fb.ins().ineg(count);
+            return self.fb.ins().uextend(I64, positive);
+        }
+        let mask = self.byte_mask(bytes, relation, target);
+        self.fb.ins().popcnt(mask)
+    }
+
     pub(super) fn scan_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
         if !self.loops.scan
             || self.loops.growth + 40 > self.loops.available
@@ -384,7 +407,6 @@ impl Body<'_, '_> {
         } else {
             invariant.unwrap()
         };
-        let mask = self.byte_mask(bytes, s.relation, broadcast);
         let next = self.fb.ins().iadd_imm_s(i, 16);
         // A hit resumes in the original body, which defines both
         // locals again before using them. Otherwise retain lane 15.
@@ -398,7 +420,7 @@ impl Body<'_, '_> {
             self.fb.def_var(binding, last);
         }
         if let Some(v) = total {
-            let n = self.fb.ins().popcnt(mask);
+            let n = self.count_matches(bytes, s.relation, broadcast);
             let old = self.fb.use_var(v);
             let new = self.fb.ins().iadd(old, n);
             self.fb.def_var(v, new);
@@ -407,6 +429,7 @@ impl Body<'_, '_> {
         } else {
             // Re-enter the original scalar body at the first hit. Its
             // return expression, cleanup and ABI are emitted just once.
+            let mask = self.byte_mask(bytes, s.relation, broadcast);
             let hit = self.fb.ins().icmp_imm_s(IntCC::NotEqual, mask, 0);
             let lane = self.fb.ins().ctz(mask);
             let width = self.constant(16);

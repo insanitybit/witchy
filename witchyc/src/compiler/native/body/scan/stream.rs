@@ -433,8 +433,7 @@ impl Body<'_, '_> {
         let ptr = self.fb.ins().iadd(base, at);
         let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), ptr, 0);
         let delta = if let Some((cc, splat)) = mask {
-            let wide = self.byte_mask(bytes, cc, splat);
-            self.fb.ins().popcnt(wide)
+            self.count_matches(bytes, cc, splat)
         } else {
             let kind = super::fold::Kind::Sum;
             let part = kind.chunk(self, bytes);

@@ -258,13 +258,25 @@ fn main(console: Console<Write>):
     streams.with_suffix(".expected").write_bytes(b"18\n35\n1\n34\n32\n24\n")
     report = Path(tmp) / "streams.tsv"
     scan = body(streams, "mapped", WITCHY_NATIVE_OPT_REPORT=str(report))
-    assert "load.i8x16" in scan and "popcnt" in scan
+    arm_counts = platform.machine() in ("aarch64", "arm64")
+
+    def assert_scan(code, name):
+        assert "load.i8x16" in code, code
+        if name == "count" and arm_counts:
+            assert code.count("iadd_pairwise") == 4, code
+            assert "extractlane" in code and "vhigh_bits" not in code and "popcnt" not in code, code
+        else:
+            assert "vhigh_bits" in code and ("ctz" if name == "first" else "popcnt") in code, code
+
+    assert_scan(scan, "count")
     with report.open() as stream:
         selected = {r["instance_key"].split("@")[0]: r["decisions"]
                     for r in csv.DictReader(stream, delimiter="\t")
                     if r["pass"] == "scan" and r["status"] == "applied"}
-    assert selected["mapped"] == selected["filtered"] == "range=0,stream=1"
-    assert selected["find"] == selected["captured"] == "range=1,stream=0"
+    lane_note = ",lane-counts=1" if arm_counts else ""
+    assert selected["mapped"] == selected["filtered"] == "range=0,stream=1" + lane_note
+    assert selected["find"] == "range=1,stream=0"
+    assert selected["captured"] == "range=1,stream=0" + lane_note
     assert "changing" not in selected
     ordinary = exe.read_bytes()
     for limit in ("0", "1", "39"):
@@ -1413,21 +1425,38 @@ fn main(console: Console<Write>):
 """)
     scan.with_suffix(".expected").write_bytes(b"31\n6\n65\n66\n")
     if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
-        for name, operation in [("first", "ctz"), ("count", "popcnt")]:
+        for name in ("first", "count"):
             ir = body(scan, name, **isolate)
-            assert "vhigh_bits" in ir and operation in ir, ir
-            assert "vhigh_bits" not in body(scan, name, WITCHY_NATIVE_OPT_DISABLE="scan", **isolate)
+            assert_scan(ir, name)
+            assert "load.i8x16" not in body(scan, name, WITCHY_NATIVE_OPT_DISABLE="scan", **isolate)
+        original = body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolate)
+        assert "vhigh_bits" in original and "popcnt" in original, original
         direct = scan.read_text()
+        # The lane reduction costs four extra CLIF instructions. Keep
+        # a vectorized leaf inlineable when the caller repeats the count.
+        repeated = direct.replace("fn main(", """fn repeat(bytes: &[U8], target: U8, times: U64) -> U64:
+    let mut result: U64 = 0
+    for j in 0..times:
+        result += count(bytes, target, 0)
+    return result
+
+fn main(""").replace("count(values.slice(), 7, 4)", "repeat(values.slice(), 7, 3)").replace(
+            "count(values.slice(), 0, 3)", "repeat(values.slice(), 0, 1) + 3")
+        scan.write_text(repeated)
+        code = body(scan, "repeat")
+        assert_scan(code, "count")
+        assert "call " not in code, code
+        scan.write_text(direct)
         helper = direct.replace("fn first(", """fn same(left: U8, right: U8) -> Bool:
     return left == right
 
 fn first(""").replace("bytes[i] == needle", "same(bytes[i], needle)")
         scan.write_text(helper)
-        for name, op in [("first", "ctz"), ("count", "popcnt")]:
+        for name in ("first", "count"):
             ir = body(scan, name, **isolate)
-            assert "vhigh_bits" in ir and op in ir, ir
+            assert_scan(ir, name)
         for switch in ("predicates", "compositional"):
-            assert "vhigh_bits" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE=switch)
+            assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE=switch)
         compound = direct.replace("bytes[i] == needle", "bytes[i] <= needle && needle <= bytes[i]")
         wrapped = helper.replace("fn same(", """fn at_most(x: U8, y: U8) -> Bool:
     return y >= x
@@ -1450,20 +1479,20 @@ fn first(""")
         method = methods.replace("bytes[i] == needle", "bytes[i].matches(needle)")
         for variant in (compound, wrapped, generic, method):
             scan.write_text(variant)
-            assert "vhigh_bits" in body(scan, "count", **isolate)
-            assert "vhigh_bits" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolate)
+            assert_scan(body(scan, "count", **isolate), "count")
+            assert "load.i8x16" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="conditions", **isolate)
         # Even an unused local must keep its original checked evaluation.
         scan.write_text(wrapped.replace("let copy = right", "let _ = right + 1\n    let copy = right"))
-        assert "vhigh_bits" not in body(scan, "count", **isolate)
+        assert "load.i8x16" not in body(scan, "count", **isolate)
         # A checked expression with the same result on these inputs can trap.
         scan.write_text(helper.replace("return left == right",
                                        "return left + 1 == right + 1"))
-        assert "vhigh_bits" not in body(scan, "count", **isolate)
+        assert "load.i8x16" not in body(scan, "count", **isolate)
         scan.write_text(direct)
         # Conditional updates to another live value invalidate the scan.
         scan.write_text(scan.read_text().replace("total += 1", "total += 1\n            total += i"))
         scan.with_suffix(".expected").write_text(f"31\n100\n65\n{66 + sum(range(65)) - 94}\n")
-        assert "vhigh_bits" not in body(scan, "count", **isolate)
+        assert "load.i8x16" not in body(scan, "count", **isolate)
 
     pipeline = Path(tmp) / "text.wy"
     pipeline.write_text("""import console
