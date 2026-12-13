@@ -3239,6 +3239,31 @@ fn main(console: Console<Write>):
         code = body(named, name, **isolated)
         assert code.count("load.i8x16") == loads and "iadd_pairwise" in code, code
         assert "load.i8x16" not in body(named, name, **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
+    extrema = Path(tmp) / "extrema.wy"
+    def peak(name, stored):
+        return f"""
+fn {name}(a: &[U8], b: &[U8], c: &[U8], x: U8, y: U8) -> U64:
+    let mut best: U64 = 0
+    for i in 0..a.len():
+        if U8.to_u64((a[i] ^ b[i]) & x) > best:
+            best = U8.to_u64({stored})
+    return best
+"""
+    terms = {"peak": "(a[i] ^ b[i]) & x", "key": "(a[i] ^ b[i]) & y",
+             "second": "(a[i] ^ c[i]) & x", "first": "(c[i] ^ b[i]) & x",
+             "step": "(a[i] | b[i]) & x"}
+    extrema.write_text("import console\n" + "".join(peak(k, v) for k, v in terms.items()) + """
+fn main(console: Console<Write>):
+    let a: [U8; 33] = [7; 33]
+    let b: [U8; 33] = [10; 33]
+    let c: [U8; 33] = [3; 33]
+""" + "".join(f"    console.print_int({k}(a.slice(), b.slice(), c.slice(), 31, 7))\n" for k in terms))
+    trace = run(compiler, "build", extrema, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_ARGUMENTS="off", **isolated).stderr.decode()
+    assert run(exe, "--output").stdout == b"13\n5\n4\n9\n15\n"
+    for name in terms:
+        code = trace.split(f"; {name} after Cranelift's mid-end\n")[1].split("}", 1)[0]
+        assert ("load.i8x16" in code) == (name == "peak"), (name, code)
     assert "load.i8x16" in body(folds, "selected_first", **isolated)
     original = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_DISABLE="arithmetic")
     for code, test in ((packed, "icmp ult"), (original, "icmp uge")):

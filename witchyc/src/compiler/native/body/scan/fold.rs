@@ -173,8 +173,18 @@ fn recurrence<'a>(
     map: &mut Option<super::maps::Transform<'a>>, maps: bool, zip: bool,
 ) -> Option<(Kind, u32, &'a Expr)> {
     if let Some((kind, total, compared, stored)) = extremum(s) {
-        let bytes = read(stored, index, functions)?;
-        return (root(read(compared, index, functions)?) == root(bytes)).then_some((kind, total, bytes));
+        let mut assignment = None;
+        let bytes = term(compared, index, functions, map, maps, zip)?;
+        let written = term(stored, index, functions, &mut assignment, maps, zip)?;
+        if root(bytes)? != root(written)? {
+            return None;
+        }
+        match (map.as_ref(), assignment) {
+            (None, None) => {}
+            (Some(a), Some(b)) if a.same_inputs_and_steps(&b) => {}
+            _ => return None,
+        }
+        return Some((kind, total, bytes));
     }
     let (kind, total, input) = accumulator(s)?;
     Some((kind, total, term(input, index, functions, map, maps, zip)?))

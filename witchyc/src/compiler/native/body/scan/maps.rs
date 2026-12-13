@@ -35,7 +35,7 @@ enum Step {
 
 // Steps are topologically ordered. A result index always references
 // a completed earlier step, even when a wrapper repeats a computed input.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(in crate::compiler::native) struct Recipe {
     steps: [(Step, [Operand; 2]); MAX_STEPS],
     len: usize,
@@ -693,6 +693,14 @@ pub(super) struct Prepared {
 }
 
 impl<'a> Transform<'a> {
+    // The caller checks the primary slice and induction variable.
+    // Include unused inputs because their extents can still fail.
+    pub(super) fn same_inputs_and_steps(&self, rhs: &Self) -> bool {
+        self.recipe == rhs.recipe
+            && [self.other, self.key, self.extra].map(|e| e.and_then(root))
+                == [rhs.other, rhs.key, rhs.extra].map(|e| e.and_then(root))
+    }
+
     // The iterator adapter has already established the input extent.
     // Bind both the yielded value and its accepted copy to that load.
     // Reject any additional access, including an unused argument.
