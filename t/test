@@ -145,22 +145,30 @@ if [ "$suite" != rust ]; then
         # The resident engine shares the host's build: only the host crate itself is
         # compiled again. Both builds write release/witchy-wasmtime-host, so copy the
         # resident one out and then put the regular host back.
+        # Both builds are skipped when nothing the host is built from is newer than
+        # the resident engine copied out last time.
         resident_engine="$PWD/target/resident-engine"
+        resident_binary="$resident_engine/witchy-wasmtime-host"
         host_build() {
             mise exec -- mbx build --release --locked \
                 --manifest-path witchyc/tools/wasmtime-host/Cargo.toml "$@"
         }
-        host_build --features resident
-        mkdir -p "$resident_engine"
-        cp "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" "$resident_engine/witchy-wasmtime-host.new"
-        mv "$resident_engine/witchy-wasmtime-host.new" "$resident_engine/witchy-wasmtime-host"
-        host_build
-        if [ "$(uname -s)" = Darwin ]; then
-            mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
-                t/publish-host-library.py "$CARGO_TARGET_DIR/release"
-            cp "$CARGO_TARGET_DIR"/release/libaws_lc_fips_*_crypto.dylib "$resident_engine/"
+        if [ ! -x "$resident_binary" ] || [ ! -x "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" ] ||
+           [ -n "$(find witchyc/tools/wasmtime-host mise.toml -newer "$resident_binary" \
+               ! -path 'witchyc/tools/wasmtime-host/target*' -print -quit)" ]; then
+            host_build --features resident
+            mkdir -p "$resident_engine"
+            cp "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" "$resident_binary.new"
+            host_build
+            if [ "$(uname -s)" = Darwin ]; then
+                mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
+                    t/publish-host-library.py "$CARGO_TARGET_DIR/release"
+                cp "$CARGO_TARGET_DIR"/release/libaws_lc_fips_*_crypto.dylib "$resident_engine/"
+            fi
+            # Last, so an interrupted build is not taken as current.
+            mv "$resident_binary.new" "$resident_binary"
         fi
-        export WITCHY_WASMTIME_RESIDENT="$resident_engine/witchy-wasmtime-host"
+        export WITCHY_WASMTIME_RESIDENT="$resident_binary"
     fi
     if [ -n "${WITCHY_WASM_TEST_LEAN_ROOT:-}" ]; then
         export WITCHY_WASM_LEAN_ROOT="${WITCHY_WASM_LEAN_ROOT:-$WITCHY_WASM_TEST_LEAN_ROOT}"
