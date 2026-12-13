@@ -162,7 +162,26 @@ impl Local<'_> {
 
     fn expr(&mut self, e: &Expr, depth: usize) -> Option<()> {
         self.charge(depth)?;
-        if !scalar(e.ty) && !grant(e.ty) && !shared(e.ty) && !self.slice_parameter(e) {
+        if shared_slice(e.ty) {
+            if self.slice_parameter(e) {
+                return Some(());
+            }
+            // A subview retains its original shared root. Validate the
+            // entire chain, including computations of both endpoints.
+            // Text boundary validation may itself read payload bytes.
+            match &e.kind {
+                Value::SlicePart(base, lo, hi, _) | Value::SliceWithin(base, lo, hi, _)
+                    if self.projected && base.ty == e.ty =>
+                {
+                    self.facts.may |= READ | TRAP;
+                    self.expr(base, depth + 1)?;
+                    self.expr(lo, depth + 1)?;
+                    return self.expr(hi, depth + 1);
+                }
+                _ => return None,
+            }
+        }
+        if !scalar(e.ty) && !grant(e.ty) && !shared(e.ty) {
             return None;
         }
         match &e.kind {
@@ -203,11 +222,14 @@ impl Local<'_> {
                 }
                 self.facts.may |= READ;
             }
-            Value::SliceLen(slice) if self.slice_parameter(slice) => {}
-            Value::SliceIndex(slice, index, _) if self.slice_parameter(slice) && scalar(e.ty) => {
+            Value::SliceLen(slice) if shared_slice(slice.ty) => self.expr(slice, depth + 1)?,
+            Value::SliceIndex(slice, index, _) | Value::SliceReadLe64(slice, index, _)
+                if shared_slice(slice.ty) && scalar(e.ty) =>
+            {
                 // A completed read proves its own bounds on repetition.
                 // Keep the first call and account for every index effect.
                 self.facts.may |= READ | TRAP;
+                self.expr(slice, depth + 1)?;
                 self.expr(index, depth + 1)?;
             }
             Value::Print(_, number, _) => {

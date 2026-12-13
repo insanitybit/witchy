@@ -2779,6 +2779,85 @@ fn main(console: Console<Write>):
         assert compact.count("load.i64") < original.count("load.i64"), (name, compact, original)
 
 
+def check_window_effects():
+    source = Path(tmp) / "window.wy"
+    source.write_text("""import console
+
+fn word(data: &[U8], at: U64) -> U64:
+    return data.read_le64(at)
+
+fn view(data: &[U8], start: U64, end: U64) -> U64:
+    return word(data.part(start, end), 0)
+
+nopanic fn width(data: &[U8], start: U64, end: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if end > data.len():
+        return 0
+    if start > end:
+        return 0
+    return data.part(start, end).len()
+
+fn repeated(data: &[U8], start: U64, end: U64) -> U64:
+    return view(data, start, end) + view(data, start, end)
+
+fn guarded(data: &[U8], start: U64, end: U64) -> U64:
+    return width(data, start, end) + width(data, start, end)
+
+fn changed(data: &mut [U8], start: U64) -> U64:
+    let before = word(data, start)
+    data[start] = 13
+    return before + word(data, start)
+
+fn emit(out: &Console<Write>, x: U64) -> U64:
+    out.print_int(x)
+    return x
+
+fn noisy(out: &Console<Write>, data: &[U8], start: U64, end: U64) -> U64:
+    return data.part(start, emit(out, end)).len()
+
+fn observed(out: &Console<Write>, data: &[U8], start: U64, end: U64) -> U64:
+    return noisy(out, data, start, end) + noisy(out, data, start, end)
+
+fn main(console: Console<Write>):
+    let mut data: [U8; 10] = [0; 10]
+    data[1] = 7
+    data[2] = 1
+    console.print_int(repeated(data.slice(), 1, 9))
+    console.print_int(repeated(data.slice(), 2, 10))
+    console.print_int(guarded(data.slice(), 1, 9))
+    console.print_int(guarded(data.slice(), 9, 1))
+    console.print_int(guarded(data.slice(), 0, 11))
+    console.print_int(changed(data.slice_mut(), 1))
+    console.print_int(observed(&console, data.slice(), 1, 10))
+""")
+    expected = b"526\n2\n16\n0\n0\n532\n10\n10\n18\n"
+    for disabled in ("", "effects", "projections"):
+        result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert run(exe, "--output").stdout == expected
+        def section(name):
+            marker = f"; {name} after Cranelift's mid-end\n"
+            return result.stderr.decode().split(marker)[1].split("}", 1)[0]
+        for name in ("repeated", "guarded"):
+            assert section(name).count(" = call ") == (2 if disabled else 1), section(name)
+        for name in ("changed", "observed"):
+            assert section(name).count(" = call ") == 2, section(name)
+        assert "trap" not in section("width") and "trap" in section("word")
+
+    # The enclosing slice is valid but its seven bytes cannot supply a word.
+    source.write_text(source.read_text().replace("repeated(data.slice(), 1, 9)", "repeated(data.slice(), 1, 8)"))
+    outcomes = []
+    for disabled in ("", "effects"):
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        stopped = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert stopped.returncode != 0 and not stopped.stdout
+        outcomes.append(stopped.returncode)
+    assert outcomes[0] == outcomes[1]
+
+
 def check_slice_effects():
     source = Path(tmp) / "slice_effects.wy"
     source.write_text("""import console
@@ -4933,7 +5012,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
