@@ -92,6 +92,35 @@ fn main(console: Console<Write>):
         ir = body(stable, "score", WITCHY_NATIVE_OPT_DISABLE=disable)
         assert ir.count("load.i64") == count and ir.count("call fn") == 1, ir
 
+    # Carry a nested array through a loop and preserve the zero-trip result.
+    grid = Path(tmp) / "grid.wy"
+    grid.write_text("""import console
+
+type Row:
+    values: [U64; 3]
+    index: U64
+
+fn run(n: U64, bias: U64) -> U64:
+    let mut row = Row([bias, 4, 7], 0)
+    let mut total: U64 = 0
+    while row.index < n:
+        row.values[2] = (row.values[0] + row.values[1]) & 65535
+        row.values[0] = row.values[1]
+        row.values[1] = row.values[2]
+        row.index += 1
+        total += row.values[2]
+    return total
+
+fn main(console: Console<Write>):
+    console.print_int(run(0, 7))
+    console.print_int(run(3, 13))
+""")
+    grid.with_suffix(".expected").write_bytes(b"0\n76\n")
+    for disable, stack in [("", False), ("nested", True)]:
+        ir = body(grid, "run", WITCHY_NATIVE_OPT_DISABLE=disable)
+        assert ("explicit_slot" in ir) == stack, ir
+        assert ("load.i64" in ir) == stack and ("store " in ir) == stack, ir
+
     streams = Path(tmp) / "streams.wy"
     streams.write_text("""import console
 import iter

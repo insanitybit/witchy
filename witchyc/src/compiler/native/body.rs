@@ -44,6 +44,7 @@ pub(super) const MAX_FRAME_BYTES: u32 = 64 * 1024;
 #[derive(Clone, Copy)]
 enum Local {
     Unit,
+    Nested(usize, usize),
     Stack(StackSlot, Ty),
     Scalar(Variable, Type),
     VectorPair(Variable, Type),
@@ -174,14 +175,18 @@ pub(super) fn lower(
             Local::VectorPair(body.fb.declare_var(carrier), carrier)
         } else if !function.addressed.contains(&local.id)
             && (matches!(local.ty, Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Slice(_), .. })
-                || matches!(choices.choice(local.id), aggregates::Choice::Words)
+                || matches!(choices.choice(local.id), aggregates::Choice::Words | aggregates::Choice::Nested)
                 || layout.scalar_pair(local.ty)?
                 || matches!(abi.inputs.get(local.id as usize), Some(super::demand::Input::Fields(_))))
         {
             body.charge_frame(count)?;
             let start = body.words.len();
             body.words.extend((0..count).map(|_| body.fb.declare_var(I64)));
-            Local::Words(start, body.words.len())
+            if matches!(choices.choice(local.id), aggregates::Choice::Nested) {
+                Local::Nested(start, body.words.len())
+            } else {
+                Local::Words(start, body.words.len())
+            }
         } else {
             if let aggregates::Choice::Share(owner) = choices.choice(local.id)
                 && let Local::Stack(slot, ty) = body.locals[owner]
@@ -322,7 +327,7 @@ impl Body<'_, '_> {
             // A local that takes no bytes (a tuple or record of permission tokens alone): no
             // access reads through its address, so any word stands for it.
             Local::Unit => return Ok(self.fb.ins().iconst(I64, 0)),
-            Local::Scalar(..) | Local::VectorPair(..) | Local::Words(..) => {
+            Local::Scalar(..) | Local::VectorPair(..) | Local::Words(..) | Local::Nested(..) => {
                 return Err(error("local address was not recorded by the checker"));
             }
         };
@@ -388,7 +393,7 @@ impl Body<'_, '_> {
             Local::Stack(_, ty) => Location::Address(self.local_address(local)?, ty),
             Local::Scalar(var, ty) => Location::Scalar(var, ty),
             Local::VectorPair(var, ty) => Location::VectorPair(var, ty, None),
-            Local::Words(start, end) => Location::Words(start, end),
+            Local::Words(start, end) | Local::Nested(start, end) => Location::Words(start, end),
         };
         self.write_location(location, values)
     }
@@ -399,6 +404,25 @@ impl Body<'_, '_> {
             && let Local::Scalar(var, ty) = self.locals[place.root as usize]
         {
             return Ok(Location::Scalar(var, ty));
+        }
+        if !place.pointer && let Local::Nested(mut at, end) = self.locals[place.root as usize] {
+            let mut ty = place.root_ty;
+            for projection in &place.projections {
+                let ordinal = match projection {
+                    Projection::Field { ordinal } => *ordinal,
+                    Projection::Index { value, length, .. }
+                        if let Logical::U64(i) = value.kind && i < u64::from(*length) => i as u32,
+                    _ => return Err(error("invalid nested word projection")),
+                };
+                let field = self.layout.field(ty, ordinal)?;
+                at += field.lane_offset as usize;
+                ty = field.ty;
+            }
+            let stop = at + self.layout.lanes(ty)? as usize;
+            if stop > end || ty != place.ty {
+                return Err(error("invalid nested word span"));
+            }
+            return Ok(Location::Words(at, stop));
         }
         if !place.pointer && let Local::Words(start, end) = self.locals[place.root as usize] {
             return match place.projections.as_slice() {

@@ -20,6 +20,7 @@ struct Range {
 pub(in crate::compiler::native) struct Plan {
     pub visits: usize,
     pub split: usize,
+    pub nested: usize,
     pub reused: usize,
     pub refused: usize,
     choices: Vec<Choice>,
@@ -30,6 +31,7 @@ pub(super) enum Choice {
     #[default]
     Stack,
     Words,
+    Nested,
     Share(usize),
 }
 
@@ -45,6 +47,7 @@ impl Plan {
 struct Survey {
     ranges: Vec<Range>,
     position: usize,
+    nested: bool,
 }
 
 impl Survey {
@@ -81,12 +84,18 @@ impl Visit for Survey {
         }
     }
     fn root(&mut self, p: &Place) {
+        let nested = self.nested;
         let range = self.touch(p.root);
         match p.projections.as_slice() {
             [] | [Projection::Field { .. }] if !p.pointer => {}
             [Projection::Index { value, length, .. }] if !p.pointer => {
                 range.indexed |= !matches!(value.kind, Logical::U64(n) if n < u64::from(*length));
             }
+            path if nested && !p.pointer && path.len() <= 4 && path.iter().all(|step| match step {
+                Projection::Field { .. } => true,
+                Projection::Index { value, length, .. } =>
+                    matches!(value.kind, Logical::U64(i) if i < u64::from(*length)),
+            }) => {}
             _ => range.exposed = true,
         }
     }
@@ -97,10 +106,39 @@ impl Visit for Survey {
     }
 }
 
+// Check the entire tree, including unused subobjects. Never represent
+// ownership or padding as an extra word. The child and depth bounds
+// also exclude huge arrays of zero-sized items.
+fn numeric_tree(layout: &Layout<'_>, ty: Ty, depth: u8, left: &mut usize) -> Result<bool> {
+    if *left == 0 {
+        return Ok(false);
+    }
+    *left -= 1;
+    match ty {
+        Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64 => Ok(true),
+        Ty::Aggregate(_) if depth > 0 => {
+            let a = layout.aggregate(ty)?;
+            if !matches!(a.kind, Kind::Record(_) | Kind::Array(..))
+                || a.fields.is_empty() || a.fields.len() > *left
+            {
+                return Ok(false);
+            }
+            for field in &a.fields {
+                if !numeric_tree(layout, field.ty, depth - 1, left)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(in crate::compiler::native) fn analyze(
     f: &LogicalFunction,
     layout: &Layout<'_>,
     budget: &mut usize,
+    nested: bool,
 ) -> Result<Plan> {
     let mut plan = Plan::default();
     let cost = f.checked_nodes.saturating_add(f.locals.len());
@@ -120,6 +158,7 @@ pub(in crate::compiler::native) fn analyze(
     let mut scan = Survey {
         ranges: vec![Range::default(); f.locals.len()],
         position: 0,
+        nested,
     };
     for (i, statement) in f.body.iter().enumerate() {
         scan.position = i + 1;
@@ -141,6 +180,26 @@ pub(in crate::compiler::native) fn analyze(
         match layout.aggregate(l.ty)?.kind {
             Kind::Record(_) if lanes > 2 && layout.scalar_record(l.ty)? => {}
             Kind::Array(Ty::Unsigned(_) | Ty::Bool | Ty::I64 | Ty::F64, _) if lanes > 0 => {}
+            Kind::Record(_) | Kind::Array(..)
+                if nested && !r.indexed && lanes > 0 && lanes <= remaining.min(8) => {
+                let fields = &layout.aggregate(l.ty)?.fields;
+                let limit = (*budget).min(24);
+                if fields.len() >= limit || !fields.iter().any(|f| matches!(f.ty, Ty::Aggregate(_))) {
+                    continue;
+                }
+                let mut left = limit;
+                let eligible = numeric_tree(layout, l.ty, 4, &mut left)?;
+                *budget -= limit - left;
+                plan.visits += limit - left;
+                if !eligible {
+                    continue;
+                }
+                remaining -= lanes;
+                plan.choices[id] = Choice::Nested;
+                plan.nested += 1;
+                plan.split += 1;
+                continue;
+            }
             _ => continue,
         }
         // Every field is one scalar. No owners, pointers, padding reads

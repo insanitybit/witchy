@@ -69,6 +69,7 @@ pub(super) struct Pipeline {
     calls: bool,
     local_budget: usize,
     aggregates: bool,
+    nested: bool,
     pairs: bool,
     captures: bool,
     specialize: bool,
@@ -161,6 +162,7 @@ impl Pipeline {
         };
         let mut pairs = scan;
         let mut aggregates = literals;
+        let mut nested = literals;
         let mut calls = literals;
         let mut guards = literals;
         let mut scalar = literals;
@@ -190,6 +192,7 @@ impl Pipeline {
                 "effects" => effects = false,
                 "compositional" => {
                     shortcuts = false;
+                    nested = false;
                     induction = false;
                     checked_values = false;
                     intervals = false;
@@ -220,6 +223,7 @@ impl Pipeline {
                 "executable" => executable = false,
                 "revisit" => revisit = false,
                 "aggregates" => aggregates = false,
+                "nested" => nested = false,
                 "calls" => calls = false,
                 "scalar" => scalar = false,
                 "unroll" => unroll = Some(1),
@@ -278,7 +282,7 @@ impl Pipeline {
             conditions: scan && predicates && conditions,
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
-            calls, aggregates, pairs, captures, specialize, relations, edges, shortcuts,
+            calls, aggregates, nested, pairs, captures, specialize, relations, edges, shortcuts,
             literals,
             guards,
             scalar,
@@ -423,14 +427,15 @@ impl Pipeline {
     ) -> Result<super::body::aggregates::Plan, Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let before = self.aggregate_budget;
-        let plan = super::body::aggregates::analyze(function, layout, &mut self.aggregate_budget)?;
+        let plan = super::body::aggregates::analyze(function, layout, &mut self.aggregate_budget, self.nested)?;
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if plan.split + plan.reused > 0 { "applied" }
                 else if !self.aggregates { "disabled" }
                 else if function.locals.len() > 1024 || function.checked_nodes.saturating_add(function.locals.len()) > before.min(8192) { "budget" }
                 else if plan.refused > 0 { "ineligible" }
                 else { "no-candidate" };
-            report.row(index, "storage", "", format_args!("aggregates\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
+            let detail = if plan.nested == 0 { String::new() } else { format!("nested={}", plan.nested) };
+            report.row(index, "storage", &detail, format_args!("aggregates\t{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t{}\t0\t0\t{}",
                 plan.visits, start.elapsed().as_nanos(), plan.reused, plan.split, plan.refused)).map_err(error)?;
         }
         Ok(plan)
