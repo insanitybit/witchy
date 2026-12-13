@@ -1344,18 +1344,24 @@ impl Pipeline {
                     pending.before_values(f, &mut current, true);
                 }
                 if changed_edges && self.regions_enabled && !roots.is_empty() {
-                    let start = self.report.as_ref().map(|_| Instant::now());
-                    let refresh = self.regions.refresh_writes(id, f, &current, roots)
-                        .map(|result| ("writes", result))
-                        .or_else(|| self.regions.refresh_result(id, f, &current, roots)
-                            .map(|result| ("returned-field", result)));
-                    if let Some((kind, (cost, outcome))) = refresh
-                        && let (Some(report), Some(start)) = (&mut self.report, start)
-                    {
-                        let details = format!("wave={wave},{kind}={outcome}");
-                        report.row(contracts::REGIONS, index, "revisit", &details, format_args!(
-                            "{index}\t{outcome}\t{cost}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
-                            start.elapsed().as_nanos())).map_err(error)?;
+                    for reads in [false, true] {
+                        let start = self.report.as_ref().map(|_| Instant::now());
+                        let refresh = if reads {
+                            self.regions.refresh_reads(id, f, &current, roots).map(|result| ("reads", result))
+                        } else {
+                            self.regions.refresh_writes(id, f, &current, roots)
+                                .map(|result| ("writes", result))
+                                .or_else(|| self.regions.refresh_result(id, f, &current, roots)
+                                    .map(|result| ("returned-field", result)))
+                        };
+                        if let Some((kind, (cost, outcome))) = refresh
+                            && let (Some(report), Some(start)) = (&mut self.report, start)
+                        {
+                            let details = format!("wave={wave},{kind}={outcome}");
+                            report.row(contracts::REGIONS, index, "revisit", &details, format_args!(
+                                "{index}\t{outcome}\t{cost}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                                start.elapsed().as_nanos())).map_err(error)?;
+                        }
                     }
                 }
                 // Removed arms can turn a carried update into a copy.

@@ -37,13 +37,14 @@ def body(source, name, *flags, **options):
     return result.stderr.decode().split(marker)[1].split("}", 1)[0]
 
 
-def reported_body(source, name, phase, stage="post-simplify", **options):
+def reported_body(source, name, phase, stage="post-simplify", *, decision="", **options):
     report = source.with_suffix(f".{name}.{phase}.tsv")
     code = body(source, name, WITCHY_NATIVE_OPT_REPORT=str(report), **options)
     image = exe.read_bytes()
     with report.open() as stream:
         row, = [r for r in csv.DictReader(stream, delimiter="\t")
-                if r["pass"] == phase and r["stage"] == stage and r["instance_key"].startswith(name + "@")]
+                if r["pass"] == phase and r["stage"] == stage and r["instance_key"].startswith(name + "@")
+                and decision in r["decisions"]]
     assert body(source, name, **options) == code and exe.read_bytes() == image
     return code, row["decisions"]
 
@@ -5152,7 +5153,7 @@ fn main(console: Console<Write>):
 """
     live.write_text(getter)
     live.with_suffix(".expected").write_bytes(b"8\n8\n")
-    code, sites = reported_body(live, "pick", "regions", "revisit", **isolated)
+    code, sites = reported_body(live, "pick", "regions", "revisit", decision="returned-field=", **isolated)
     assert "returned-field=applied" in sites and "brif" not in code, (sites, code)
     audit = body(live, "audit", **isolated)
     assert "call fn" in audit and "load.i64" not in audit, audit
@@ -5166,6 +5167,27 @@ fn main(console: Console<Write>):
     live.write_text(getter.replace("> 15", "> 14"))
     live.with_suffix(".expected").write_bytes(b"8\n24\n")
     assert "load.i64" in body(live, "audit", **isolated)
+
+    repeated = Path(tmp) / "live-reads.wy"
+    calls = getter.replace("fn audit(account: &Account", "fn audit(account: &mut Account")
+    calls = calls.replace("let row =", "let mut row =").replace("audit(&row", "audit(&mut row")
+    calls = calls.replace("return before + account.points",
+                          "account.reserve += 1\n    return before + pick(account, amount)")
+    repeated.write_text(calls)
+    repeated.with_suffix(".expected").write_bytes(b"8\n8\n")
+    _, sites = reported_body(repeated, "pick", "regions", "revisit", decision="reads=", **isolated)
+    assert "reads=applied" in sites, sites
+    assert body(repeated, "audit", **isolated).count("call fn") == 1
+    for disabled in ("revisit", "fields", "effects"):
+        assert body(repeated, "audit", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated).count("call fn") == 2
+    for program, expected in (
+        (calls.replace("> 15", "> 14"), b"8\n43\n"),
+        (calls.replace("account.reserve +=", "account.points +="), b"9\n11\n"),
+        (calls.replace("return account.points", "return account.points + (account.reserve & 1)"), b"9\n9\n"),
+    ):
+        repeated.write_text(program)
+        repeated.with_suffix(".expected").write_bytes(expected)
+        assert body(repeated, "audit", **isolated).count("call fn") == 2
 
     source = Path(tmp) / "fields.wy"
     source.write_text("""import console

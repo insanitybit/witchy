@@ -690,9 +690,57 @@ impl Regions {
         }
     }
 
+    // Recompute the full live read set, including control and trap
+    // dependencies. A common return field alone cannot justify call reuse.
+    pub(super) fn refresh_reads(
+        &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
+    ) -> Option<(usize, &'static str)> {
+        let old = self.reads.get(&id)?;
+        if !self.fields || old.len() < 2 {
+            return None;
+        }
+        let cost = f.dfg.num_insts();
+        if cost > 64 || cost > self.remaining {
+            return Some((0, "budget"));
+        }
+        self.remaining -= cost;
+        let mut live = Vec::new();
+        let d = &f.dfg;
+        for &block in flow.domtree.cfg_postorder() {
+            for inst in f.layout.block_insts(block) {
+                let op = d.insts[inst].opcode();
+                if let Data::Load { opcode: Op::Load, arg, offset, flags } = d.insts[inst] {
+                    let ty = d.value_type(d.first_result(inst));
+                    let Some(field) = place(f, flow, roots, arg, false)
+                        .and_then(|at| Field::new(at, offset.into(), ty, flags))
+                    else {
+                        return Some((cost, "unknown-load"));
+                    };
+                    if !live.contains(&field) {
+                        if live.len() == 8 {
+                            return Some((cost, "field-limit"));
+                        }
+                        live.push(field);
+                    }
+                } else if op.is_call() {
+                    if self.include_reads(f, roots, inst, &mut live).is_none() {
+                        return Some((cost, "unknown-call"));
+                    }
+                } else if op.can_load() || op.can_store() {
+                    return Some((cost, "barrier"));
+                }
+            }
+        }
+        if live.len() >= old.len() || !live.iter().all(|field| old.contains(field)) {
+            return Some((cost, "unchanged"));
+        }
+        self.reads.insert(id, live);
+        Some((cost, "applied"))
+    }
+
     // A dead return or incoming arm can expose a common field. Only
     // revisit previously surveyed readers with no possible writes.
-    // Keep their conservative read sets for intervening store checks.
+    // Caller-side reuse across stores separately requires the read set.
     pub(super) fn refresh_result(
         &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
     ) -> Option<(usize, &'static str)> {
