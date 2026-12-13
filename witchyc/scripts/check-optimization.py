@@ -2855,6 +2855,56 @@ fn main(console: Console<Write>):
     body(loops, "channels", **isolated)
 
 
+def check_projected_cycles():
+    source = Path(tmp) / "projected-cycles.wy"
+    program = """import console
+
+type Stats:
+    total: U64
+    digest: U64
+    count: U64
+
+fn measure(x: U64, n: U64) -> Stats:
+    let mut hash = x
+    let mut sum: U64 = 0
+    for i in 0..n:
+        hash = U64.wrapping_mul(hash ^ i, 97)
+        sum += i
+    return Stats(sum, hash, n)
+
+fn relay(x: U64, n: U64) -> Stats:
+    return measure(x, n)
+
+fn main(console: Console<Write>):
+    console.print_int(relay(13, 0).total)
+    console.print_int(relay(21, 90).total)
+"""
+    source.write_text(program)
+    expected = source.with_suffix(".expected")
+    expected.write_bytes(b"0\n4005\n")
+    code = body(source, "measure", **isolated)
+    assert "-> i64" in code and "store" not in code and "imul" not in code, code
+    for disabled in ("results", "carried"):
+        code = body(source, "measure", WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert "imul" in code and ("store" in code) == (disabled == "results"), code
+
+    # Demand from another caller must keep both fields, including a nested argument.
+    source.write_text(program + "    console.print_int(relay(relay(1, 0).total + 7, 2).digest)\n")
+    expected.write_bytes(b"0\n4005\n65766\n")
+    assert "imul" in body(source, "measure", **isolated)
+
+    # A discarded field still has to fail at the original checked multiply.
+    source.write_text(program.replace("U64.wrapping_mul(hash ^ i, 97)", "(hash ^ i) * 97"))
+    outcomes = []
+    for mode in ("off", "on"):
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT=mode, **isolated)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode != 0
+        outcomes.append((result.returncode, result.stdout))
+    assert outcomes[0] == outcomes[1], outcomes
+
+
 def check_dead_recurrences():
     source = Path(tmp) / "recurrences.wy"
     source.write_text("""import console
@@ -5382,7 +5432,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

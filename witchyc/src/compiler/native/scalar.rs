@@ -20,6 +20,7 @@ pub(super) struct Counts {
     pub joined: bool,
     pub columns: bool,
     pub cycles: bool,
+    pub projected_result: bool,
     pub prune: bool,
     pub pruned: usize,
     pub joins: Vec<ir::Block>,
@@ -875,7 +876,8 @@ pub(super) fn run(
     }
     // Reuse preflight's operand charge for a bounded demand walk.
     let cost = charge + uses.len();
-    if counts.cycles && counts.folded != 0 && branches.is_empty()
+    // Dropping a private result field can remove the last use of a recurrence.
+    if counts.cycles && (counts.folded != 0 || counts.projected_result) && branches.is_empty()
         && cost <= 1024 && cost <= *left
     {
         *left -= cost;

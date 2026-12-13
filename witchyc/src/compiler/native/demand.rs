@@ -249,6 +249,7 @@ struct Demand {
     results: Vec<u64>,
     return_edges: BTreeMap<usize, Vec<usize>>,
     returning: bool,
+    projection: Option<u64>,
     copy_read: bool,
     local_results: BTreeMap<usize, usize>,
     consumers: Vec<(usize, usize)>,
@@ -339,6 +340,7 @@ pub(super) fn inputs(
         results: vec![0; plan.instances.len()],
         return_edges: BTreeMap::new(),
         returning: false,
+        projection: None,
         copy_read: false,
         local_results: BTreeMap::new(),
         consumers: vec![],
@@ -835,6 +837,19 @@ impl Demand {
     }
 }
 impl Visit for Demand {
+    fn operation(&mut self, e: &Expr) {
+        // Project visits its immediate producer next, before any call arguments.
+        // ABI planning only accepts flat records with one lane per field.
+        if self.result_fuel != 0
+            && let Value::Project(inner, ordinal) = &e.kind
+            && matches!(inner.ty, Ty::Aggregate(_))
+            && matches!(inner.kind, Value::Call(_))
+        {
+            self.result_fuel -= 1;
+            self.projection = Some(1u64.checked_shl(*ordinal).unwrap_or(u64::MAX));
+        }
+    }
+
     fn statement(&mut self, stmt: &Stmt) {
         // The ordinary visitor still visits every call and argument.
         // A constant result says nothing about effects or termination.
@@ -955,6 +970,8 @@ impl Visit for Demand {
             self.consumers.push((param, target));
         } else if let Some(local) = self.assignment.take() {
             self.captures.push((target, local));
+        } else if let Some(bits) = self.projection.take() {
+            self.results[target] |= bits;
         } else {
             self.results[target] = u64::MAX;
         }

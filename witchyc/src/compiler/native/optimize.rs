@@ -776,9 +776,11 @@ impl Pipeline {
         f: &mut cranelift_codegen::ir::Function,
         flow: Option<&super::alias::Flow>,
         index: usize,
+        projected_result: bool,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = self.scalar_settings();
+        values.projected_result = projected_result;
         let checked_values = self.checked_values && self.reuse_candidate(f);
         let status = match flow {
             _ if !self.scalar => "disabled",
@@ -863,6 +865,7 @@ impl Pipeline {
                 let refreshed = (wave > 1 || guards_changed).then(|| super::alias::Flow::reachable(f));
                 let current = refreshed.as_ref().unwrap_or(flow);
                 let mut next = self.scalar_settings();
+                next.projected_result = projected_result;
                 next.prune = self.columns;
                 let status = super::scalar::run(
                     f, current, &mut next, &mut self.revisit_budget, true, checked_values,
