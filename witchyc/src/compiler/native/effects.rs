@@ -407,7 +407,7 @@ fn separate(
             continue;
         }
         if !shared(ty) || !plain_place(f, None, roots, arg, false)
-            .is_some_and(|(read, _)| read != written)
+            .is_some_and(|(read, _)| read & written == 0)
         {
             return false;
         }
@@ -422,6 +422,7 @@ impl Queries {
         functions: &[Function],
         f: &mut ir::Function,
         roots: &[(ir::Value, Root)],
+        regions: &super::regions::Regions,
         stats: &mut Counts,
         report: bool,
         interleaved: bool,
@@ -472,11 +473,16 @@ impl Queries {
                 stats.visits += 1;
                 let d = &f.dfg;
                 let op = d.insts[inst].opcode();
-                let Data::Call { func_ref, args, .. } = d.insts[inst] else {
-                    if interleaved && recent[0].is_some() && roots.len() <= 32
-                        && let Data::Store { opcode: ir::Opcode::Store, args: [_, addr], .. } = d.insts[inst]
-                        && let Some((written, _)) = plain_place(f, None, roots, addr, true)
-                    {
+                if interleaved && recent[0].is_some() && roots.len() <= 32 {
+                    let written = match d.insts[inst] {
+                        Data::Store { opcode: ir::Opcode::Store, args: [_, addr], .. } =>
+                            plain_place(f, None, roots, addr, true).map(|(root, _)| root),
+                        Data::Call { .. } => regions.written_roots(f, roots, inst),
+                        _ => None,
+                    };
+                    if let Some(written) = written {
+                        // Keep the writer itself, including any traps.
+                        // Only earlier reads of separate roots survive.
                         // Never leave holes. An intervening call whose
                         // inputs are unknown must still block older calls.
                         for pos in 0..recent.len() {
@@ -490,6 +496,8 @@ impl Queries {
                         }
                         continue;
                     }
+                }
+                let Data::Call { func_ref, args, .. } = d.insts[inst] else {
                     // Unknown storage, atomics and indirect calls end the window.
                     if op.is_call()
                         || op.can_store()

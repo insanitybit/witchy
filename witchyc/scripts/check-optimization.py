@@ -1956,6 +1956,20 @@ fn separate(source: &Sample, target: &mut Sample) -> U64:
     target.value += a
     return a + read(source)
 
+fn update(first: &mut Sample, by: U64, second: &mut Sample):
+    first.value += by
+    second.value += first.value
+
+fn through(source: &Sample, first: &mut Sample, second: &mut Sample) -> U64:
+    let a = read(source)
+    update(first, a, second)
+    return a + read(source)
+
+fn shared_target(first: &mut Sample, second: &mut Sample) -> U64:
+    let a = read(second)
+    update(first, a, second)
+    return a + read(second)
+
 fn intervening(source: &Sample, target: &mut Sample) -> U64:
     let a = read(source)
     let b = read(target)
@@ -2014,6 +2028,11 @@ fn main(console: Console<Write>):
     console.print_int(target.value)
     console.print_int(intervening(&source, &mut target))
     console.print_int(target.value)
+    let mut other = Sample(1)
+    console.print_int(through(&source, &mut target, &mut other))
+    console.print_int(shared_target(&mut target, &mut other))
+    console.print_int(target.value)
+    console.print_int(other.value)
     let mut s = Sample(6)
     console.print_int(stable(&s))
     console.print_int(change(&mut s))
@@ -2026,7 +2045,7 @@ fn main(console: Console<Write>):
     let a = emit(&console, 4)
     console.print_int(a + emit(&console, 4))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n6\n7\n21\n8\n12\n13\n19\n16\n14\n15\n20\n40\n4\n4\n8\n")
+    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n6\n7\n21\n8\n6\n47\n23\n35\n12\n13\n19\n16\n14\n15\n20\n40\n4\n4\n8\n")
     enabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off")
     disabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="effects")
@@ -2038,6 +2057,10 @@ fn main(console: Console<Write>):
     assert body(repeated, "separate", **isolated).count("call ") == 1
     for switch in ("effects", "interleaved", "compositional"):
         assert body(repeated, "separate", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch).count("call ") == 2
+    assert body(repeated, "through", **isolated).count("call ") == 2
+    for switch in ("regions", "interleaved", "effects"):
+        assert body(repeated, "through", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch).count("call ") == 3
+    assert body(repeated, "shared_target", **isolated).count("call ") == 3
     # A potentially interfering newer call closes the window for older calls too.
     assert body(repeated, "intervening", **isolated).count("call ") == 4
     assert body(repeated, "across", WITCHY_NATIVE_INLINING="off").count("call ") == 1

@@ -405,6 +405,36 @@ impl Regions {
             && roots.iter().any(|(_, root)| root.mutable && root.owners.is_empty())
     }
 
+    // Map a completed callee summary back to the caller's loans.
+    // Before inlining we need only whole roots. Forget offsets and
+    // require a recognized mutable entry loan for every possible write.
+    pub(super) fn written_roots(
+        &self,
+        f: &Function,
+        roots: &[(Value, Root)],
+        inst: Inst,
+    ) -> Option<u64> {
+        let d = &f.dfg;
+        let Data::Call { func_ref, args, .. } = d.insts[inst] else { return None };
+        let ExternalName::User(name) = d.ext_funcs[func_ref].name else { return None };
+        let name = &f.params.user_named_funcs()[name];
+        if name.namespace != 0 {
+            return None;
+        }
+        let writes = self.writes.get(&FuncId::from_u32(name.index))?;
+        let mut formal = writes.spans.iter().fold(writes.whole, |bits, span| bits | span.0);
+        if formal == 0 || formal.count_ones() > 8 {
+            return None;
+        }
+        let mut actual = 0;
+        while formal != 0 {
+            let arg = *args.as_slice(&d.value_lists).get(formal.trailing_zeros() as usize)?;
+            actual |= plain_place(f, None, roots, arg, true)?.0;
+            formal &= formal - 1;
+        }
+        Some(actual)
+    }
+
     fn effects(
         &self,
         f: &Function,
