@@ -588,8 +588,8 @@ fn object(
                 eprintln!("alias regions\t{}\t{outcome:?}", instance.function.name);
             }
         }
-        if !early {
-            optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")?;
+        if !early && optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")? {
+            flow = Some(alias::Flow::new(&context.func));
         }
         optimizer.simplify(&mut context.func, flow.as_ref(), i)?;
         optimizer.place(&mut context.func, i, placement)?;

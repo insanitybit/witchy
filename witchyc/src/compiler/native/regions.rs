@@ -54,6 +54,7 @@ pub(super) struct Counts {
     pub barriers: usize,
     pub carried: usize,
     pub merged: usize,
+    pub parameters: usize,
 }
 
 // Only a direct borrow of plain storage and constant field offsets.
@@ -206,7 +207,48 @@ struct Transfers {
     exits: Vec<(cranelift_codegen::ir::Block, Vec<Cell>)>,
 }
 
+// A demanded join can carry the value already available on each arm.
+// Validate every incoming call before changing any block signature.
+struct FieldJoin {
+    block: Block,
+    load: Inst,
+    inputs: Vec<(Inst, Value)>,
+}
+
+impl FieldJoin {
+    fn apply(self, f: &mut Function) -> (Inst, Value) {
+        let d = &mut f.dfg;
+        let param = d.append_block_param(self.block, d.value_type(d.first_result(self.load)));
+        for (inst, value) in self.inputs {
+            for dest in d.insts[inst].branch_destination_mut(&mut d.jump_tables, &mut d.exception_tables) {
+                if dest.block(&d.value_lists) == self.block {
+                    dest.append_argument(value, &mut d.value_lists);
+                }
+            }
+        }
+        (self.load, param)
+    }
+}
+
 impl Transfers {
+    fn parameter(&self, f: &Function, flow: &Flow, block: Block, load: Inst, field: Field) -> Option<FieldJoin> {
+        let mut inputs = Vec::new();
+        for pred in flow.cfg.pred_iter(block) {
+            if inputs.len() >= 4 || flow.domtree.block_dominates(block, pred.block)
+                || !matches!(f.dfg.insts[pred.inst].opcode(), Op::Jump | Op::Brif)
+            {
+                return None;
+            }
+            let (_, cells) = self.exits.iter().find(|(b, _)| *b == pred.block)?;
+            let value = cells.iter().find(|cell| cell.field == field)?.value;
+            if !inputs.iter().any(|&(i, _)| i == pred.inst) {
+                inputs.push((pred.inst, value));
+            }
+        }
+        (inputs.len() >= 2).then_some(FieldJoin { block, load, inputs })
+    }
+
+
     fn enter(&self, flow: &Flow, block: Block, memory: &mut BlockMemory) -> bool {
         let mut latch = false;
         let mut first = true;
@@ -390,6 +432,7 @@ impl Regions {
         let fields = local && self.fields;
         let merge = fields && self.continuations && self.diamonds && n <= 1024;
         let mut transfers = Transfers::default();
+        let mut joins = Vec::new();
         let mut previous = None;
         let mut memory = BlockMemory::default();
         // In reverse postorder a unique jump successor follows its
@@ -430,6 +473,11 @@ impl Regions {
                 }
                 stats.merged += memory.cells.len();
             }
+            // Only loads before the first possible clobber can consume
+            // predecessor values directly. Limit added argument pressure.
+            let mut can_join = merge && transfers.exits.len() >= 2
+                && f.dfg.block_params(block).len() < 12
+                && flow.cfg.pred_iter(block).nth(1).is_some();
             previous = Some(block);
             for inst in f.layout.block_insts(block) {
                 stats.visits += 1;
@@ -449,9 +497,16 @@ impl Regions {
                                 offset.into(),
                                 d.value_type(result),
                                 flags,
-                            ) && let Some(value) = memory.load(field, result)
-                            {
-                                edits.push((inst, value));
+                            ) {
+                                if let Some(value) = memory.load(field, result) {
+                                    edits.push((inst, value));
+                                } else if can_join && joins.len() < 8 && self.transfers >= 32 {
+                                    self.transfers -= 32;
+                                    if let Some(join) = transfers.parameter(f, flow, block, inst, field) {
+                                        joins.push(join);
+                                        can_join = false;
+                                    }
+                                }
                             } else {
                                 memory.observe();
                             }
@@ -476,6 +531,11 @@ impl Regions {
                     continue;
                 }
                 if fields {
+                    let opcode = d.insts[inst].opcode();
+                    if opcode.can_store() || opcode.is_call() ||
+                        matches!(opcode, Op::Fence | Op::AtomicLoad | Op::StackSwitch) {
+                        can_join = false;
+                    }
                     if let Data::Store {
                         opcode: Op::Store,
                         args: [value, addr],
@@ -548,6 +608,10 @@ impl Regions {
         let summarized = writes.is_some();
         if let Some(summary) = writes {
             self.writes.insert(id, summary);
+        }
+        stats.parameters = joins.len();
+        for join in joins {
+            edits.push(join.apply(f));
         }
         stats.reused = edits.len();
         for (inst, old) in edits {

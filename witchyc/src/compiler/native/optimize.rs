@@ -475,7 +475,7 @@ impl Pipeline {
         roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
         index: usize,
         stage: &str,
-    ) -> super::Result<()> {
+    ) -> super::Result<bool> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut stats = super::regions::Counts::default();
         let status = if let Some(flow) = flow.filter(|_| self.regions_enabled) {
@@ -484,11 +484,15 @@ impl Pipeline {
             "disabled"
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let detail = if stats.merged != 0 { format!("carried={},merged={}", stats.carried, stats.merged) } else if stats.carried == 0 { String::new() } else { format!("carried={}", stats.carried) };
+            let mut detail = if stats.merged != 0 { format!("carried={},merged={}", stats.carried, stats.merged) } else if stats.carried == 0 { String::new() } else { format!("carried={}", stats.carried) };
+            if stats.parameters != 0 {
+                if !detail.is_empty() { detail.push(','); }
+                detail.push_str(&format!("parameters={}", stats.parameters));
+            }
             report.row(index, stage, &detail, format_args!("regions\t{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
                 stats.visits, stats.reused, start.elapsed().as_nanos(), stats.stores, stats.barriers)).map_err(error)?;
         }
-        Ok(())
+        Ok(stats.parameters != 0)
     }
 
     pub(super) fn demand(

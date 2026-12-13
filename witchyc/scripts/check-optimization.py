@@ -351,6 +351,37 @@ fn main(console: Console<Write>):
         ir = body(bins, "count", WITCHY_NATIVE_OPT_DISABLE=disable)
         assert ir.count("load.i64") == loads, ir
 
+    # Different available field values become one demanded block parameter.
+    assigned = Path(tmp) / "assigned.wy"
+    assigned.write_text("""import console
+
+type Pair:
+    x: U64
+    y: U64
+
+fn route(row: &mut Pair, n: U64) -> U64:
+    if n < 8:
+        row.x = n + 7
+    else:
+        row.x = n * 3
+    return row.x + 1
+
+fn main(console: Console<Write>):
+    let mut row = Pair(5, 7)
+    console.print_int(route(&mut row, 3))
+    console.print_int(row.x)
+    console.print_int(route(&mut row, 11))
+    console.print_int(row.x)
+""")
+    assigned.with_suffix(".expected").write_bytes(b"11\n10\n34\n33\n")
+    for disabled in ("", "diamonds"):
+        ir = body(assigned, "route", WITCHY_NATIVE_INLINING="off",
+                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert ir.count("store ") == 2 and ir.count("load.i64") == int(bool(disabled)), ir
+    assigned.write_text(assigned.read_text().replace("row.x = n * 3", "row.y = n * 3"))
+    assigned.with_suffix(".expected").write_bytes(b"11\n10\n11\n10\n")
+    assert "load.i64" in body(assigned, "route", WITCHY_NATIVE_INLINING="off")
+
     # A pre-loop field survives every latch only if no path writes it.
     stable_loop = Path(tmp) / "stable-loop.wy"
     stable_loop.write_text("""import console

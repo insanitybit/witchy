@@ -776,6 +776,18 @@ fn field_continuations_require_unique_edges_and_valid_versions() {
             "straight" | "reordered" | "disjoint" => initial,
             // The store dominates the loop exit, but not the header read.
             "overwrite" | "loop-exit" => input,
+            "join" => {
+                assert_eq!(counts.parameters, 1);
+                let d = &f.dfg;
+                let test = f.layout.last_inst(entry).unwrap();
+                let arms = d.insts[test].branch_destination(&d.jump_tables, &d.exception_tables);
+                assert_eq!(arms[0].args(&d.value_lists).count(), 0);
+                assert_eq!(arms[1].args(&d.value_lists).next().unwrap().as_value(), Some(initial));
+                let jump = f.layout.last_inst(middle).unwrap();
+                let dest = &d.insts[jump].branch_destination(&d.jump_tables, &d.exception_tables)[0];
+                assert_eq!(dest.args(&d.value_lists).next().unwrap().as_value(), Some(input));
+                d.block_params(end)[0]
+            }
             _ => last,
         };
         if let Some(read) = header {
@@ -789,7 +801,7 @@ fn field_continuations_require_unique_edges_and_valid_versions() {
 }
 
 #[test]
-fn joined_fields_require_identical_versions_on_all_paths() {
+fn joined_fields_require_available_versions_on_all_paths() {
     use super::super::regions::{Counts, Regions};
     use cranelift_module::FuncId;
     for mode in ["same", "changed", "unknown", "disabled", "budget", "both", "partial"] {
@@ -805,7 +817,7 @@ fn joined_fields_require_identical_versions_on_all_paths() {
         pos.goto_bottom(a);
         let offset = if mode == "both" { 0 } else { 8 };
         pos.ins().store(MemFlagsData::new(), x, base, offset);
-        pos.ins().jump(end, &[]);
+        let left = pos.ins().jump(end, &[]);
         pos.goto_bottom(b);
         let offset = match mode {
             "both" | "changed" => 0,
@@ -814,7 +826,7 @@ fn joined_fields_require_identical_versions_on_all_paths() {
         };
         let address = if mode == "unknown" { x } else { base };
         pos.ins().store(MemFlagsData::new(), x, address, offset);
-        pos.ins().jump(end, &[]);
+        let right = pos.ins().jump(end, &[]);
         pos.goto_bottom(end);
         let last = pos.ins().load(I64, MemFlagsData::new(), base, 0);
         pos.ins().return_(&[last]);
@@ -827,6 +839,15 @@ fn joined_fields_require_identical_versions_on_all_paths() {
         let expected = match mode {
             "same" => initial,
             "both" => x,
+            "changed" => {
+                assert_eq!(counts.parameters, 1);
+                for (inst, value) in [(left, initial), (right, x)] {
+                    let d = &f.dfg;
+                    let dest = &d.insts[inst].branch_destination(&d.jump_tables, &d.exception_tables)[0];
+                    assert_eq!(dest.args(&d.value_lists).next().unwrap().as_value(), Some(value));
+                }
+                f.dfg.block_params(end)[0]
+            }
             _ => last,
         };
         assert_eq!(f.dfg.resolve_aliases(last), expected, "{mode}");
