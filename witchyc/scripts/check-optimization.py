@@ -2664,6 +2664,26 @@ fn shared_target(first: &mut Sample, second: &mut Sample) -> U64:
     update(first, a, second)
     return a + read(second)
 
+fn private_update(source: &Sample, first: &mut Sample, second: &mut Sample) -> U64:
+    let a = read(source)
+    let b = read(first)
+    let c = read(second)
+    update(first, a, second)
+    return a + b + c + read(source) + read(first) + read(second)
+
+fn middle(left: &Sample, target: &mut Sample, right: &Sample) -> U64:
+    let a = read(left)
+    let b = read(target)
+    let c = read(right)
+    target.value += 1
+    return a + b + c + read(left) + read(right) + read(target)
+
+fn barrier(out: &Console<Write>, source: &Sample, target: &mut Sample) -> U64:
+    let a = read(source)
+    let b = emit(out, target.value)
+    target.value += 1
+    return a + b + read(source) + read(target)
+
 fn intervening(source: &Sample, target: &mut Sample) -> U64:
     let a = read(source)
     let b = read(target)
@@ -2734,6 +2754,13 @@ fn main(console: Console<Write>):
     let mut target = Sample(4)
     console.print_int(separate(&source, &mut target))
     console.print_int(target.value)
+    let mut lo = Sample(4)
+    let mut hi = Sample(5)
+    console.print_int(private_update(&source, &mut lo, &mut hi))
+    let mut changed = Sample(10)
+    let right = Sample(7)
+    console.print_int(middle(&source, &mut changed, &right))
+    console.print_int(barrier(&console, &source, &mut changed))
     console.print_int(intervening(&source, &mut target))
     console.print_int(target.value)
     let mut other = Sample(1)
@@ -2757,7 +2784,7 @@ fn main(console: Console<Write>):
     let a = emit(&console, 4)
     console.print_int(a + emit(&console, 4))
 """)
-    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n6\n7\n21\n8\n6\n47\n23\n35\n12\n13\n19\n16\n17\n16\n7\n21\n16\n14\n15\n20\n40\n4\n4\n8\n")
+    repeated.with_suffix(".expected").write_bytes(b"26\n12\n1\n1\n18\n6\n7\n34\n41\n11\n29\n21\n8\n6\n47\n23\n35\n12\n13\n19\n16\n17\n16\n7\n21\n16\n14\n15\n20\n40\n4\n4\n8\n")
     enabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off")
     disabled = body(repeated, "repeat", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="effects")
@@ -2773,8 +2800,11 @@ fn main(console: Console<Write>):
     for switch in ("regions", "interleaved", "effects"):
         assert body(repeated, "through", **isolated, WITCHY_NATIVE_OPT_DISABLE=switch).count("call ") == 3
     assert body(repeated, "shared_target", **isolated).count("call ") == 3
-    # A potentially interfering newer call closes the window for older calls too.
-    assert body(repeated, "intervening", **isolated).count("call ") == 4
+    # A changed read leaves unrelated results available on both sides.
+    for name, before, after in (("intervening", 4, 3), ("middle", 6, 4), ("private_update", 7, 6)):
+        assert body(repeated, name, **isolated).count("call ") == after
+        assert body(repeated, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="interleaved").count("call ") == before
+    assert body(repeated, "barrier", **isolated).count("call ") == 4
     assert body(repeated, "across", WITCHY_NATIVE_INLINING="off").count("call ") == 1
     assert body(repeated, "across", WITCHY_NATIVE_INLINING="off",
                 WITCHY_NATIVE_OPT_DISABLE="interleaved").count("call ") == 2
