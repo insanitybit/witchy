@@ -965,7 +965,7 @@ pub(super) fn select_diamonds(
 // Collapse straight-line inline continuations after all CFG consumers finish.
 // Count even unreachable edges, but only substitute parameters on paths known
 // reachable from entry. Unreachable cycles need not satisfy SSA dominance.
-pub(super) fn linear(f: &mut ir::Function, budget: &mut usize) -> (usize, Option<usize>) {
+pub(super) fn linear(f: &mut ir::Function, budget: &mut usize, mut sites: Option<&mut String>) -> (usize, Option<usize>) {
     let n = f.dfg.num_blocks();
     if n < 3 || n > 1024 || n + f.dfg.num_insts() > *budget {
         return (0, None);
@@ -1009,13 +1009,28 @@ pub(super) fn linear(f: &mut ir::Function, budget: &mut usize) -> (usize, Option
     let mut merged = 0;
     while let Some(next) = f.layout.next_block(block) {
         let d = &f.dfg;
-        if incoming[next.index()] == (1, true)
-            && f.layout.is_cold(block) == f.layout.is_cold(next)
-            && let Some(last) = f.layout.last_inst(block)
-            && let Data::Jump { destination, .. } = d.insts[last]
-            && destination.block(&d.value_lists) == next
-            && d.block_params(next).len() <= 16
-        {
+        let jump = f.layout.last_inst(block).and_then(|i| match d.insts[i] {
+            Data::Jump { destination, .. } if destination.block(&d.value_lists) == next => Some((i, destination)),
+            _ => None,
+        });
+        let Some((last, destination)) = jump else {
+            block = next;
+            continue;
+        };
+        let refusal = match incoming[next.index()] {
+            (_, false) => Some("unreached"),
+            (1, true) if f.layout.is_cold(block) != f.layout.is_cold(next) => Some("temperature"),
+            (1, true) if d.block_params(next).len() > 16 => Some("arguments"),
+            (1, true) => None,
+            _ => Some("predecessors"),
+        };
+        if let Some(log) = sites.as_deref_mut() {
+            use std::fmt::Write as _;
+            if !log.is_empty() { log.push(','); }
+            let reason = refusal.unwrap_or("merged");
+            write!(log, "{block}/{last}->{next}={reason}").unwrap();
+        }
+        if refusal.is_none() {
             let d = &mut f.dfg;
             // Ordinary jumps carry only SSA values. Remove parameters from
             // the end so each remaining index still names its original value.
@@ -1064,7 +1079,7 @@ fn linear_charges_before_editing_and_preserves_dead_cycles() {
         let cost = size * 2 + (size - 1) * 2;
         for limit in [0, cost - 1, cost - 1, cost] {
             let mut budget = limit;
-            let (used, merged) = linear(&mut f, &mut budget);
+            let (used, merged) = linear(&mut f, &mut budget, None);
             assert_eq!(used + budget, limit);
             if size <= 1024 && limit == cost {
                 assert_eq!(merged, Some(size - 1));
@@ -1091,7 +1106,9 @@ fn linear_charges_before_editing_and_preserves_dead_cycles() {
     c.ins().jump(a, &[]);
     let before = f.display().to_string();
     let mut budget = 100;
-    assert_eq!(linear(&mut f, &mut budget), (8, Some(0)));
+    let mut sites = String::new();
+    assert_eq!(linear(&mut f, &mut budget, Some(&mut sites)), (8, Some(0)));
+    assert!(sites.ends_with("=unreached"));
     assert_eq!(before, f.display().to_string());
 }
 
@@ -1121,7 +1138,7 @@ fn linear_counts_table_destinations_before_merging() {
     let before = f.display().to_string();
     for (limit, expected) in [(262, (6, None)), (263, (263, None)), (264, (264, Some(0)))] {
         let mut budget = limit;
-        assert_eq!(linear(&mut f, &mut budget), expected);
+        assert_eq!(linear(&mut f, &mut budget, None), expected);
         assert_eq!(before, f.display().to_string());
     }
 }

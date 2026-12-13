@@ -697,13 +697,27 @@ impl Pipeline {
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let proposed = pending.len();
-        let applied = pending.into_iter().filter(|&i| super::induction::invert(f, i)).count();
+        let mut decisions = String::new();
+        let mut applied = 0;
+        for i in pending {
+            let inverted = super::induction::invert(f, i);
+            applied += usize::from(inverted);
+            if self.report.is_some() {
+                use std::fmt::Write as _;
+                if !decisions.is_empty() { decisions.push(','); }
+                match f.layout.inst_block(i) {
+                    Some(b) if inverted => write!(decisions, "{b}/{i}=inverted"),
+                    Some(b) => write!(decisions, "{b}/{i}=replaced"),
+                    None => write!(decisions, "{i}=removed"),
+                }.unwrap();
+            }
+        }
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if !self.placement || self.induction.is_none() { "disabled" }
                 else if applied > 0 { "applied" }
                 else if proposed > 0 { "simplified" }
                 else { "unchanged" };
-            report.row(contracts::PLACEMENT, index, "post-simplify", "", format_args!("{index}\t{status}\t{proposed}\t0\t0\t0\t0\t{}\t{applied}\t0\t0\t0\t0\t0",
+            report.row(contracts::PLACEMENT, index, "post-simplify", &decisions, format_args!("{index}\t{status}\t{proposed}\t0\t0\t0\t0\t{}\t{applied}\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -711,15 +725,17 @@ impl Pipeline {
 
     pub(super) fn linear(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
-        let (cost, result) = self.linear.as_mut().map_or((0, None), |budget| super::edges::linear(f, budget));
+        let mut decisions = self.report.as_ref().map(|_| String::new());
+        let (cost, result) = self.linear.as_mut().map_or((0, None), |budget| super::edges::linear(f, budget, decisions.as_mut()));
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let merged = result.unwrap_or_default();
             let status = if self.linear.is_none() { "disabled" }
                 else if merged > 0 { "applied" }
                 else if f.dfg.num_blocks() < 3 { "tiny" }
+                else if f.dfg.num_blocks() > 1024 { "size" }
                 else if result.is_none() { "budget" }
                 else { "unchanged" };
-            report.row(contracts::LINEAR, index, "post-simplify", "", format_args!("{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
+            report.row(contracts::LINEAR, index, "post-simplify", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{cost}\t0\t0\t0\t0\t{}\t0\t{merged}\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -729,8 +745,9 @@ impl Pipeline {
     // resolves those relays, exposing the defining division at its use.
     pub(super) fn quotients(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
         let start = self.report.as_ref().map(|_| Instant::now());
+        let mut decisions = self.report.as_ref().map(|_| String::new());
         let (visits, changed) = if self.quotient_budget != 0 {
-            super::scalar::remainders(f, &mut self.quotient_budget)
+            super::scalar::remainders(f, &mut self.quotient_budget, decisions.as_mut())
         } else {
             (0, 0)
         };
@@ -740,7 +757,7 @@ impl Pipeline {
                 else if !(3..=2048).contains(&f.dfg.num_insts()) { "size" }
                 else if visits == 0 { "budget" }
                 else { "no-match" };
-            report.row(contracts::QUOTIENT, index, "post-simplify", "", format_args!("{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+            report.row(contracts::QUOTIENT, index, "post-simplify", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{visits}\t{changed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())

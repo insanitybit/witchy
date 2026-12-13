@@ -37,6 +37,18 @@ def body(source, name, *flags, **options):
     return result.stderr.decode().split(marker)[1].split("}", 1)[0]
 
 
+def reported_body(source, name, phase, **options):
+    report = source.with_suffix(f".{name}.{phase}.tsv")
+    code = body(source, name, WITCHY_NATIVE_OPT_REPORT=str(report), **options)
+    image = exe.read_bytes()
+    with report.open() as stream:
+        row, = [r for r in csv.DictReader(stream, delimiter="\t")
+                if r["pass"] == phase and r["instance_key"].startswith(name + "@")]
+    assert row["stage"] == "post-simplify", row
+    assert body(source, name, **options) == code and exe.read_bytes() == image
+    return code, row["decisions"]
+
+
 isolated = {"WITCHY_NATIVE_INLINING": "off"}
 arm_counts = platform.machine() in ("aarch64", "arm64")
 
@@ -2797,7 +2809,8 @@ fn main(console: Console<Write>):
     console.print_int(acc)
 """)
     placement.with_suffix(".expected").write_bytes(b"6297742394772641616\n")
-    placed = body(placement, "main")
+    placed, sites = reported_body(placement, "main", "placement")
+    assert re.search(r"block\d+/inst\d+=inverted", sites), sites
     sunk = body(placement, "main", WITCHY_NATIVE_OPT_DISABLE="placement")
     # The replicated byte must be available before the inner header.
     # Keep range elimination intact when inverting its branch.
@@ -3950,7 +3963,8 @@ fn main(console: Console<Write>):
 """)
     expected = sum((i % 128 * 7) ^ (i % 128 + 2) for i in range(1000))
     source.with_suffix(".expected").write_bytes(f"{expected}\n".encode())
-    merged = body(source, "main")
+    merged, sites = reported_body(source, "main", "linear")
+    assert len(re.findall(r"block\d+/inst\d+->block\d+=merged", sites)) == 2, sites
     separate = body(source, "main", WITCHY_NATIVE_OPT_DISABLE="linear")
     assert merged.count("jump block") + 2 == separate.count("jump block"), (merged, separate)
     assert merged.count("trapnz ") == separate.count("trapnz ") == 1, merged
@@ -5383,11 +5397,13 @@ fn main(console: Console<Write>):
 """)
     quotient.with_suffix(".expected").write_bytes(b"7\n15\n" * 2)
     for name in ("low_first", "high_first"):
-        shared = body(quotient, name, WITCHY_NATIVE_INLINING="off")
+        shared, sites = reported_body(quotient, name, "quotient", **isolated)
         separate = body(quotient, name, WITCHY_NATIVE_INLINING="off",
                         WITCHY_NATIVE_OPT_DISABLE="quotient")
         assert "udiv" in separate and "urem" in separate
         if platform.machine() in ("aarch64", "arm64", "x86_64", "AMD64"):
+            first = re.search(r"block\d+/(inst\d+):u(?:div|rem)=remember", sites)
+            assert first and f"=pair({first[1]})" in sites, sites
             assert shared.count("udiv") == 1 and "urem" not in shared and "isub" in shared, shared
         else:
             assert shared == separate

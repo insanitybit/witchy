@@ -1300,7 +1300,7 @@ pub(super) fn run(
 // Unsigned quotient and remainder have the same zero-divisor trap. Keep
 // that trap at the first operation, with its original operands and site.
 // Once it completes, q*y <= x and x - q*y is the exact remainder.
-pub(super) fn remainders(f: &mut Function, budget: &mut usize) -> (usize, usize) {
+pub(super) fn remainders(f: &mut Function, budget: &mut usize, mut sites: Option<&mut String>) -> (usize, usize) {
     use cranelift_codegen::cursor::{Cursor, FuncCursor};
     use ir::InstBuilder;
     let size = f.dfg.num_insts();
@@ -1328,7 +1328,15 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize) -> (usize, usize)
                 continue;
             };
             let [x, y] = args.map(|v| f.dfg.resolve_aliases(v));
+            let mut record = |reason: &str| {
+                if let Some(log) = sites.as_deref_mut() {
+                    use std::fmt::Write as _;
+                    if !log.is_empty() { log.push(','); }
+                    write!(log, "{b}/{i}:{op}={reason}").unwrap();
+                }
+            };
             if f.dfg.value_type(x) != ir::types::I64 {
+                record("width");
                 continue;
             }
             // The SSA dividend must come from a completed remainder
@@ -1340,6 +1348,7 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize) -> (usize, usize)
                         if f.dfg.resolve_aliases(divisor) == y))
                 || residues[..changed].contains(&Some((x, y)));
             if bounded {
+                record(if op == Op::Udiv { "zero" } else { "identity" });
                 if op == Op::Udiv {
                     f.dfg.insts[i] = Data::UnaryImm { opcode: Op::Iconst, imm: 0.into() };
                 } else {
@@ -1356,10 +1365,15 @@ pub(super) fn remainders(f: &mut Function, budget: &mut usize) -> (usize, usize)
                 matches!(entry, Some((a, d, prev, _)) if (*a, *d) == (x, y) && *prev != op)
             }).and_then(Option::take);
             let Some((_, _, prev, first)) = pair else {
+                record("remember");
                 recent.rotate_right(1);
                 recent[0] = Some((x, y, op, i));
                 continue;
             };
+            if let Some(log) = sites.as_deref_mut() {
+                use std::fmt::Write as _;
+                write!(log, ",{b}/{i}:{op}=pair({first})").unwrap();
+            }
             let (rem, q) = if prev == Op::Udiv {
                 (i, f.dfg.first_result(first))
             } else {
@@ -1688,7 +1702,10 @@ mod tests {
         let unknown = pos.ins().udiv(r, other);
         pos.ins().return_(&[]);
         let size = f.dfg.num_insts();
-        assert_eq!(remainders(&mut f, &mut 128), (size, 3));
+        let mut sites = String::new();
+        assert_eq!(remainders(&mut f, &mut 128, Some(&mut sites)), (size, 3));
+        assert!(sites.contains(":udiv=zero") && sites.contains(":urem=identity"));
+        assert!(sites.ends_with(":udiv=remember"));
         assert_eq!(f.dfg.resolve_aliases(same), r);
         let opcode = |v| {
             let ir::ValueDef::Result(i, _) = f.dfg.value_def(v) else { unreachable!() };
@@ -1732,11 +1749,11 @@ mod tests {
                 let size = f.dfg.num_insts();
                 let original = f.display().to_string();
                 let mut fuel = size - 1;
-                assert_eq!(remainders(&mut f, &mut fuel), (0, 0));
+                assert_eq!(remainders(&mut f, &mut fuel, None), (0, 0));
                 assert_eq!(original, f.display().to_string());
                 fuel = size;
                 let expected = if ty == I64 { 8 } else { 0 };
-                assert_eq!(remainders(&mut f, &mut fuel), (size, expected));
+                assert_eq!(remainders(&mut f, &mut fuel, None), (size, expected));
                 assert_eq!(fuel, 0);
                 let code = f.display().to_string();
                 assert_eq!(code.matches("urem").count(), 10 - expected);
