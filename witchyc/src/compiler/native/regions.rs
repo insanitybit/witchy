@@ -238,7 +238,25 @@ impl Transfers {
     // A loop body often starts after a header test. Walk back through
     // single-entry blocks only when the entire prefix preserves memory.
     // No reads move, so the zero-trip path performs no extra evaluation.
-    fn join_block(f: &Function, flow: &Flow, mut block: Block, fuel: &mut usize) -> Option<Block> {
+    fn join_block(
+        f: &Function,
+        flow: &Flow,
+        mut block: Block,
+        prefix: Option<Inst>,
+        fuel: &mut usize,
+        preserves: impl Fn(Inst) -> bool,
+    ) -> Option<Block> {
+        // A store or call may leave the requested bytes untouched. Check
+        // only the prefix before the load in its own block, then every
+        // instruction of the dominating single-entry predecessors.
+        if let Some(load) = prefix {
+            for inst in f.layout.block_insts(block).take_while(|&i| i != load) {
+                *fuel = fuel.checked_sub(1)?;
+                if clobber(f.dfg.insts[inst].opcode()) && !preserves(inst) {
+                    return None;
+                }
+            }
+        }
         for _ in 0..4 {
             let mut preds = flow.cfg.pred_iter(block);
             let pred = preds.next()?;
@@ -251,7 +269,7 @@ impl Transfers {
             block = pred.block;
             for inst in f.layout.block_insts(block) {
                 *fuel = fuel.checked_sub(1)?;
-                if clobber(f.dfg.insts[inst].opcode()) {
+                if clobber(f.dfg.insts[inst].opcode()) && !preserves(inst) {
                     return None;
                 }
             }
@@ -501,9 +519,8 @@ impl Regions {
                 }
                 stats.merged += memory.cells.len();
             }
-            // Only loads before the first possible clobber can consume
-            // predecessor values directly. Limit added argument pressure.
-            let mut can_join = merge && !transfers.exits.is_empty();
+            let can_join = merge && !transfers.exits.is_empty();
+            let mut check_prefix = false;
             previous = Some(block);
             for inst in f.layout.block_insts(block) {
                 stats.visits += 1;
@@ -530,7 +547,21 @@ impl Regions {
                                     self.transfers -= 32;
                                     // Backedge snapshots are not available until the
                                     // end of traversal. Defer all edge validation.
-                                    if let Some(header) = Transfers::join_block(f, flow, block, &mut self.transfers) {
+                                    let mut fuel = self.transfers;
+                                    let header = Transfers::join_block(
+                                        f, flow, block, check_prefix.then_some(inst), &mut fuel,
+                                        |i| {
+                                            if let Data::Store { opcode: Op::Store, args: [v, addr], offset, flags } = d.insts[i] {
+                                                return place(f, flow, roots, addr, true)
+                                                    .and_then(|at| Field::new(at, offset.into(), d.value_type(v), flags))
+                                                    .is_some_and(|store| !store.overlaps(field));
+                                            }
+                                            self.effects(f, flow, roots, i)
+                                                .is_some_and(|writes| !writes.clobbers(field))
+                                        },
+                                    );
+                                    self.transfers = fuel;
+                                    if let Some(header) = header {
                                         joins.push((header, inst, field));
                                     }
                                 }
@@ -560,7 +591,7 @@ impl Regions {
                 if fields {
                     let opcode = d.insts[inst].opcode();
                     if clobber(opcode) {
-                        can_join = false;
+                        check_prefix = true;
                     }
                     if let Data::Store {
                         opcode: Op::Store,

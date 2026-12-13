@@ -412,6 +412,17 @@ fn main(console: Console<Write>):
         ir = body(assigned, "route", WITCHY_NATIVE_INLINING="off",
                   WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert ir.count("store ") == 2 and ir.count("load.i64") == int(bool(disabled)), ir
+    original = assigned.read_text()
+    helper = original.replace("fn route", "fn tick(row: &mut Pair):\n    row.y += 1\n\nfn route")
+    helper = helper.replace("return row.x + 1", "tick(row)\n    return row.x + 1")
+    assigned.write_text(helper)
+    for disabled in ("", "diamonds"):
+        ir = body(assigned, "route", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert "call fn" in ir and ir.count("load.i64") == int(bool(disabled)), ir
+    assigned.write_text(helper.replace("row.y += 1", "row.x += 1"))
+    assigned.with_suffix(".expected").write_bytes(b"12\n11\n35\n34\n")
+    assert "load.i64" in body(assigned, "route", **isolated)
+    assigned.write_text(original)
     assigned.write_text(assigned.read_text().replace("row.x = n * 3", "row.y = n * 3"))
     assigned.with_suffix(".expected").write_bytes(b"11\n10\n11\n10\n")
     assert "load.i64" in body(assigned, "route", WITCHY_NATIVE_INLINING="off")
@@ -491,6 +502,11 @@ fn main(console: Console<Write>):
         assert ir.count("load.i64") == (2 if disabled else 1), ir
         assert "store " in ir and "uadd_overflow" in ir, ir
     original = cursor.read_text()
+    cursor.write_text(original.replace("row.count +=", "row.other = i\n        row.count +="))
+    for disabled in ("", "diamonds"):
+        ir = body(cursor, "advance", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert ir.count("load.i64") == (2 if disabled else 1), ir
+        assert len(re.findall(r"^ +store(?:\.i64)? ", ir, re.M)) == 2, ir
     cursor.write_text(original.replace("row.count +=", "if i == 2:\n            continue\n        row.count +="))
     cursor.with_suffix(".expected").write_bytes(b"7\n7\n7\n19\n")
     body(cursor, "advance", WITCHY_NATIVE_INLINING="off")
