@@ -15,6 +15,7 @@ pub(super) struct Pipeline {
     capture_budget: usize,
     pair_budget: usize,
     scan: bool,
+    pub(super) predicates: bool,
     aggregate_budget: usize,
     calls: bool,
     aggregates: bool,
@@ -65,6 +66,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut predicates = scan;
         let mut specialize = literals;
         let mut edges = literals;
         let mut captures = literals;
@@ -81,6 +83,7 @@ impl Pipeline {
                 "captures" => captures = false,
                 "pairs" => pairs = false,
                 "scan" => scan = false,
+                "compositional" | "predicates" => predicates = false,
                 "aggregates" => aggregates = false,
                 "calls" => calls = false,
                 "scalar" => scalar = false,
@@ -106,6 +109,7 @@ impl Pipeline {
             capture_budget: if captures { 1 << 18 } else { 0 },
             pair_budget: if pairs { 65536 } else { 0 },
             scan,
+            predicates: scan && predicates,
             aggregate_budget: if aggregates { 1 << 20 } else { 0 },
             calls, aggregates, pairs, captures, specialize, edges,
             literals,

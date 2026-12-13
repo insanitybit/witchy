@@ -10,7 +10,7 @@ mod numbers;
 mod packed;
 pub(super) mod pairs;
 mod shared;
-mod scan;
+pub(super) mod scan;
 pub(super) mod unroll;
 mod slices;
 mod storage;

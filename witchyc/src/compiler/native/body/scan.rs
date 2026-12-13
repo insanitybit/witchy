@@ -43,7 +43,36 @@ struct Scan<'a> {
     total: Option<u32>,
 }
 
-fn recognize<'a>(test: &'a Expr, stmts: &'a [Stmt]) -> Option<Scan<'a>> {
+fn relation(op: &Binary) -> Option<IntCC> {
+    Some(match op {
+        Binary::Eq => IntCC::Equal,
+        Binary::Ne => IntCC::NotEqual,
+        Binary::Lt => IntCC::UnsignedLessThan,
+        Binary::Gt => IntCC::UnsignedGreaterThan,
+        Binary::Ge => IntCC::UnsignedGreaterThanOrEqual,
+        Binary::Le => IntCC::UnsignedLessThanOrEqual,
+        _ => return None,
+    })
+}
+
+// A complete, total leaf body. Keep the summary on this specialization
+// only. No CLIF values or proof premises cross the call boundary.
+pub(in crate::compiler::native) fn predicate(
+    f: &crate::compiler::logical_body::Function,
+) -> Option<IntCC> {
+    let byte = Ty::Unsigned(Scalar::U8);
+    if f.params.as_slice() != [byte, byte] || f.result != Ty::Bool || f.contract.is_some() {
+        return None;
+    }
+    let [Stmt::Return(value, drops, _)] = body(&f.body) else { return None };
+    let Logical::Binary(_, op, x, y) = &value.kind else { return None };
+    if !drops.is_empty() || root(x)? != 0 || root(y)? != 1 {
+        return None;
+    }
+    relation(op)
+}
+
+fn recognize<'a>(functions: &[super::super::Function], test: &'a Expr, stmts: &'a [Stmt]) -> Option<Scan<'a>> {
     let Logical::Binary(_, Binary::Lt, i, n) = &test.kind else {
         return None;
     };
@@ -57,16 +86,14 @@ fn recognize<'a>(test: &'a Expr, stmts: &'a [Stmt]) -> Option<Scan<'a>> {
     if increment(step)? != index || !no.is_empty() {
         return None;
     }
-    let Logical::Binary(_, op, x, y) = &check.kind else {
-        return None;
-    };
-    let relation = match op {
-        Binary::Eq => IntCC::Equal,
-        Binary::Ne => IntCC::NotEqual,
-        Binary::Lt => IntCC::UnsignedLessThan,
-        Binary::Gt => IntCC::UnsignedGreaterThan,
-        Binary::Ge => IntCC::UnsignedGreaterThanOrEqual,
-        Binary::Le => IntCC::UnsignedLessThanOrEqual,
+    // Both forms pass through the same operand checks below. In particular,
+    // neither argument can contain a call, mutation or an extra checked operation.
+    let (relation, x, y) = match &check.kind {
+        Logical::Binary(_, op, x, y) => (relation(op)?, x.as_ref(), y.as_ref()),
+        Logical::Call(call) => {
+            let [x, y] = call.args.as_slice() else { return None };
+            (functions.get(call.instance? as usize)?.predicate?, x, y)
+        }
         _ => return None,
     };
     let Logical::SliceIndex(data, at, _) = &x.kind else {
@@ -114,7 +141,7 @@ impl Body<'_, '_> {
         result
     }
     fn emit_scan(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
-        let Some(s) = recognize(test, stmts) else {
+        let Some(s) = recognize(self.functions, test, stmts) else {
             return Ok(());
         };
         let scalar = |id: u32| match self.locals[id as usize] {

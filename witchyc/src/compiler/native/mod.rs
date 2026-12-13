@@ -224,6 +224,7 @@ pub(super) fn checked() -> bool {
 }
 
 struct Function {
+    predicate: Option<cranelift_codegen::ir::condcodes::IntCC>,
     inputs: Vec<demand::Input>,
     allocator_marker: bool,
     id: FuncId,
@@ -465,6 +466,7 @@ fn object(
                 .declare_function(&name, linkage, &signature)
                 .map_err(error)?;
             Ok(Function {
+                predicate: if optimizer.predicates { body::scan::predicate(function) } else { None },
                 allocator_marker,
                 inputs: std::mem::take(&mut demanded.inputs[i]),
                 id,

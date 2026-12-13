@@ -565,6 +565,22 @@ fn main(console: Console<Write>):
             ir = body(scan, name, **isolate)
             assert "vhigh_bits" in ir and operation in ir, ir
             assert "vhigh_bits" not in body(scan, name, WITCHY_NATIVE_OPT_DISABLE="scan", **isolate)
+        direct = scan.read_text()
+        helper = direct.replace("fn first(", """fn same(left: U8, right: U8) -> Bool:
+    return left == right
+
+fn first(""").replace("bytes[i] == needle", "same(bytes[i], needle)")
+        scan.write_text(helper)
+        for name, op in [("first", "ctz"), ("count", "popcnt")]:
+            ir = body(scan, name, **isolate)
+            assert "vhigh_bits" in ir and op in ir, ir
+        for switch in ("predicates", "compositional"):
+            assert "vhigh_bits" not in body(scan, "count", WITCHY_NATIVE_OPT_DISABLE=switch)
+        # A checked expression with the same result on these inputs can trap.
+        scan.write_text(helper.replace("return left == right",
+                                       "return left + 1 == right + 1"))
+        assert "vhigh_bits" not in body(scan, "count", **isolate)
+        scan.write_text(direct)
         # Conditional updates to another live value invalidate the scan.
         scan.write_text(scan.read_text().replace("total += 1", "total += 1\n            total += i"))
         scan.with_suffix(".expected").write_text(f"31\n100\n65\n{66 + sum(range(65)) - 94}\n")
