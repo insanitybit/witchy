@@ -566,6 +566,37 @@ fn main(console: Console<Write>):
     assert outcomes[0] == outcomes[1]
 
 
+def check_exact_tails():
+    source = Path(tmp) / "exact.wy"
+    cases = [(2, 12), (3, 13), (0, 14), (0, 15), (2**64 - 16, 15), (3, 35)]
+    source.write_text("import console\n" + "".join(f"""
+fn fixed_{k}(seed: U64) -> U64:
+    let mut total = seed
+    let mut i: U64 = {start}
+    while i < {start + count}:
+        total += i % 17
+        i += 1
+    return total
+""" for k, (start, count) in enumerate(cases)) +
+        "\nfn main(console: Console<Write>):\n" +
+        "".join(f"    console.print_int(fixed_{k}(7))\n" for k in range(len(cases))))
+    expected = [7 + sum(i % 17 for i in range(start, start + count)) for start, count in cases]
+    for factor in ("auto", "2", "4"):
+        report = Path(tmp) / f"tails-{factor}.tsv"
+        result = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="fixed_", WITCHY_NATIVE_OPT_REPORT=str(report),
+                     WITCHY_NATIVE_UNROLL=factor, **isolated)
+        assert list(map(int, run(exe, "--output").stdout.split())) == expected
+        decisions = {row["instance_key"].split("@")[0]: row["decisions"]
+                     for row in csv.DictReader(report.open(), delimiter="\t") if row["pass"] == "unroll"}
+        for k, (_, count) in enumerate(cases):
+            width = (4, 4, 2, 2, 2, 4)[k] if factor == "auto" else int(factor)
+            decision = decisions[f"fixed_{k}"]
+            assert f"partial-{width}," in decision and f"tail={count % width}" in decision, decision
+            code = result.stderr.decode().split(f"; fixed_{k} after Cranelift's mid-end\n")[1].split("}", 1)[0]
+            assert code.count("brif") == 1, code
+
+
 def check_arithmetic():
     arithmetic = Path(tmp) / "arithmetic.wy"
     arithmetic.write_text("""import console
@@ -3949,7 +3980,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

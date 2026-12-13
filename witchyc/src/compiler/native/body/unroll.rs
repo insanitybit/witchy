@@ -729,10 +729,31 @@ impl Body<'_, '_> {
             }
             _ => shape,
         };
+        // For short constant ranges a pair avoids two extra scalar
+        // copies when the four-wide remainder would be two or three.
+        let shape = match shape {
+            Shape::Chunk(4) if self.loops.arithmetic && self.loops.factor.is_none()
+                && trip.is_some_and(|n| n < 32 && n % 4 >= 2) => Shape::Chunk(2),
+            other => other,
+        };
+        let exact = match (&shape, trip, self.literal_word(limit)) {
+            (Shape::Chunk(k), Some(n), Some(end)) if self.loops.arithmetic => {
+                // A known unsafe product still needs checked lowering in
+                // every lane. No speculative offset or fallback edge.
+                if census.offset.is_some_and(|op| end > u64::MAX / op.constant + 1) {
+                    census.offset = None;
+                }
+                let remainder = n % *k as u64;
+                Some((end - remainder, remainder as usize))
+            }
+            _ => None,
+        };
         let growth = match shape {
             Shape::Full(n) => n.saturating_sub(1) * census.cost,
             Shape::Chunk(k) => {
-                k * census.cost
+                // The original body already accounts for one copy.
+                let copies = exact.map_or(k, |(_, tail)| k + tail - 1);
+                copies * census.cost
                     + 8
                     + if census.offset.is_some() { k + 4 } else { 0 }
                     + if census.invariant.is_some() { 10 } else { 0 }
@@ -749,6 +770,12 @@ impl Body<'_, '_> {
             Shape::Chunk(_) => "partial-4",
         };
         self.loops.record(outcome, Some((&census, trip, growth)));
+        if let Some((_, tail)) = exact
+            && self.loops.measure && self.loops.decisions.len() < 4096
+        {
+            use std::fmt::Write;
+            write!(self.loops.decisions, ",tail={tail}").unwrap();
+        }
         self.loops.growth += growth;
         match shape {
             Shape::Full(n) => {
@@ -776,7 +803,8 @@ impl Body<'_, '_> {
                 // Every index below limit has a representable product when
                 // limit <= floor(MAX/stride)+1. Otherwise use the original
                 // checked loop, which may exit or trap before any overflow.
-                if let Some(op) = census.offset {
+                let stop = exact.map(|(end, _)| self.constant(end));
+                if let Some(op) = census.offset && stop.is_none() {
                     let max = self.constant(u64::MAX / op.constant + 1);
                     let safe = self
                         .fb
@@ -788,16 +816,22 @@ impl Body<'_, '_> {
                 }
                 self.switch_to(head);
                 let i = self.fb.use_var(counter);
-                // Wrapping subtraction is just an internal test. A reversed
-                // range always exits, even if the wrapped difference is large.
-                let ordered = self.fb.ins().icmp(IntCC::UnsignedLessThan, i, limit);
-                let left = self.fb.ins().isub(limit, i);
-                let k = self.constant(width as u64);
-                let fits = self
-                    .fb
-                    .ins()
-                    .icmp(IntCC::UnsignedGreaterThanOrEqual, left, k);
-                let enough = self.fb.ins().band(ordered, fits);
+                let enough = if let Some(stop) = stop {
+                    // The distance to stop is a multiple of width. A
+                    // complete chunk reaches at most stop, even at MAX.
+                    self.fb.ins().icmp(IntCC::UnsignedLessThan, i, stop)
+                } else {
+                    // Wrapping subtraction is just an internal test. A reversed
+                    // range always exits, even if the wrapped difference is large.
+                    let ordered = self.fb.ins().icmp(IntCC::UnsignedLessThan, i, limit);
+                    let left = self.fb.ins().isub(limit, i);
+                    let k = self.constant(width as u64);
+                    let fits = self
+                        .fb
+                        .ins()
+                        .icmp(IntCC::UnsignedGreaterThanOrEqual, left, k);
+                    self.fb.ins().band(ordered, fits)
+                };
                 self.fb.ins().brif(enough, run, &[], tail, &[]);
                 self.switch_to(run);
                 // Derive successive byte offsets by addition within a
@@ -817,6 +851,12 @@ impl Body<'_, '_> {
                 self.reuse = Reuse::default();
                 self.fb.ins().jump(head, &[]);
                 self.switch_to(tail);
+                if let Some((_, remainder)) = exact {
+                    for _ in 0..remainder {
+                        self.block(stmts, None)?;
+                    }
+                    return Ok(true);
+                }
                 Ok(false)
             }
         }
