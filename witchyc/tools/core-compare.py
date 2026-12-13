@@ -16,13 +16,15 @@ function lands in one category:
 Disagreements and emit errors fail the run unless the allowlist names them, each with its
 justification. An allowlist entry that no longer occurs among the programs run fails it too.
 
-  core-compare.py [--witchyc BIN] [--checker BIN] [--allow FILE] [--jobs N] [--list CATEGORY] PATH...
+  core-compare.py [--witchyc BIN] [--checker BIN] [--allow FILE] [--jobs N] [--cache DIR] [--list CATEGORY] PATH...
 
 A PATH is a `.wy` file or a directory searched for them. See borrowck/README.md.
 """
 import argparse
 import collections
 import concurrent.futures
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -76,6 +78,47 @@ def shown(path):
     return path
 
 
+# Checker results kept across runs (`--cache`). The model's verdicts depend only on the
+# checker and the core it reads, and most compiler changes leave a program's core as it was.
+CACHE = None
+_checker_digests = {}
+
+
+def checker_digest(checker):
+    if checker not in _checker_digests:
+        with open(checker, "rb") as f:
+            _checker_digests[checker] = hashlib.file_digest(f, "sha256").hexdigest()
+    return _checker_digests[checker]
+
+
+def check_core(core, checker):
+    """The checker's run on `core`, from `CACHE` when it has run on the same core before."""
+    entry = None
+    if CACHE:
+        key = hashlib.sha256(b"witchy.borrowck-verdict.v1\0" + checker_digest(checker).encode()
+                             + b"\0" + core.encode()).hexdigest()
+        entry = os.path.join(CACHE, key[:2], key)
+        try:
+            with open(entry) as f:
+                kept = json.load(f)
+            return subprocess.CompletedProcess([checker], kept["returncode"], kept["stdout"], kept["stderr"])
+        except (OSError, ValueError, KeyError):
+            pass
+    with tempfile.NamedTemporaryFile("w", suffix=".core", delete=False) as f:
+        f.write(core)
+        core_path = f.name
+    try:
+        checked = subprocess.run([checker, core_path], capture_output=True, text=True, timeout=300)
+    finally:
+        os.unlink(core_path)
+    if entry and checked.returncode == 0:
+        os.makedirs(os.path.dirname(entry), mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(entry), delete=False) as f:
+            json.dump({"returncode": checked.returncode, "stdout": checked.stdout, "stderr": checked.stderr}, f)
+        os.replace(f.name, entry)
+    return checked
+
+
 def compare(path, witchyc, checker):
     """Each function of one program: (name, category, detail)."""
     try:
@@ -99,13 +142,7 @@ def compare(path, witchyc, checker):
             cores[what] = (name, compiler, message or "")
     if not cores:
         return rows
-    with tempfile.NamedTemporaryFile("w", suffix=".core", delete=False) as f:
-        f.write(emitted.stdout)
-        core_path = f.name
-    try:
-        checked = subprocess.run([checker, core_path], capture_output=True, text=True, timeout=300)
-    finally:
-        os.unlink(core_path)
+    checked = check_core(emitted.stdout, checker)
     verdicts = {}
     for line in checked.stdout.splitlines():
         m = VERDICT.match(line)
@@ -161,8 +198,11 @@ def main():
     parser.add_argument("--checker", default=os.path.join(WITCHYC_DIR, "borrowck", ".lake", "build", "bin", "witchy-borrowck"))
     parser.add_argument("--allow", help="allowlist of justified disagreements")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    parser.add_argument("--cache", help="keep the checker's results here, keyed by checker and core")
     parser.add_argument("--list", action="append", default=[], help="print every function of this category (or a prefix of one, e.g. `outside`)")
     args = parser.parse_args()
+    global CACHE
+    CACHE = args.cache
     allowed = read_allowlist(args.allow)
     files = programs(args.paths)
     results = {}

@@ -1002,12 +1002,14 @@ def main():
     r.add_argument("--host", default=os.path.join(WITCHYC_DIR, "tools", "wasmtime-host", "target", "release", "witchy-wasmtime-host"))
     r.add_argument("--allow", help="allowlist of classes of justified disagreements")
     r.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    r.add_argument("--cache", help="keep the checker's results here, keyed by checker and core")
     r.add_argument("--save", help="directory for each disagreement found (program, and its minimised form)")
     r.add_argument("--minimise", action="store_true", help="cut each disagreement the allowlist does not cover down")
     r.add_argument("--minimise-all", action="store_true", help="cut every disagreement down, allowed or not")
     r.add_argument("--execute", action="store_true", help="build and run the minimised compiler-accepts cases")
     r.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
+    core_compare.CACHE = getattr(args, "cache", None)
     if args.command == "print":
         sys.stdout.write(generate(args.seed))
         return 0
