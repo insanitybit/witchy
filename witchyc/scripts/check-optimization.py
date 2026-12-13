@@ -1959,6 +1959,38 @@ fn observe(item: &mut Item, flag: Bool):
     else:
         item.number = 13
 
+fn nested(item: &mut Item, outer: Bool, inner: Bool):
+    item.number = 5
+    if outer:
+        if inner:
+            item.number = 21
+        else:
+            item.number = 22
+    else:
+        item.number = 23
+
+fn joined(item: &mut Item, flag: Bool):
+    item.number = 6
+    if flag:
+        item.tag = 3
+    else:
+        item.tag = 4
+    item.number = 24
+
+fn escape(item: &mut Item, outer: Bool, inner: Bool):
+    item.number = 7
+    if outer:
+        if inner:
+            return
+        item.tag = 5
+    item.number = 25
+
+fn checked_path(item: &mut Item, flag: Bool, x: U64):
+    item.number = 9
+    if flag:
+        item.tag = x + 1
+    item.number = 26
+
 fn main(console: Console<Write>):
     let mut item = Item(0, 0)
     replace(&mut item, true)
@@ -1975,9 +2007,30 @@ fn main(console: Console<Write>):
     console.print_int(item.number)
     observe(&mut item, false)
     console.print_int(item.number)
+    nested(&mut item, true, true)
+    console.print_int(item.number)
+    nested(&mut item, true, false)
+    console.print_int(item.number)
+    nested(&mut item, false, false)
+    console.print_int(item.number)
+    joined(&mut item, true)
+    console.print_int(item.number)
+    console.print_int(item.tag)
+    joined(&mut item, false)
+    console.print_int(item.tag)
+    escape(&mut item, true, true)
+    console.print_int(item.number)
+    escape(&mut item, true, false)
+    console.print_int(item.number)
+    console.print_int(item.tag)
+    checked_path(&mut item, true, 8)
+    console.print_int(item.tag)
+    checked_path(&mut item, false, 18446744073709551615)
+    console.print_int(item.number)
 """)
-    source.with_suffix(".expected").write_bytes(b"11\n1\n17\n12\n8\n8\n15\n13\n")
-    for name, saving in (("replace", 1), ("partial", 0), ("observe", 0)):
+    source.with_suffix(".expected").write_bytes(b"11\n1\n17\n12\n8\n8\n15\n13\n21\n22\n23\n24\n3\n4\n7\n25\n5\n9\n26\n")
+    for name, saving in (("replace", 1), ("partial", 0), ("observe", 0),
+                         ("nested", 1), ("joined", 1), ("escape", 0), ("checked_path", 0)):
         enabled = body(source, name, **isolated)
         disabled = body(source, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="overwrites")
         assert enabled.count("store ") + saving == disabled.count("store "), (enabled, disabled)

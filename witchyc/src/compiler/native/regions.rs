@@ -546,45 +546,69 @@ impl Regions {
 
     // A pending write before a branch dies only if every successor
     // overwrites exactly that field before any possible observation.
-    // Require distinct dominated arms and stop at the next control edge.
-    fn overwritten_on_arms(
+    // Walk every path through nested branches and joins. Revisit a
+    // shared suffix per path so a cycle always exhausts the local bound
+    // instead of counting a previously visited block as a successful exit.
+    fn overwritten_on_paths(
         &mut self, f: &Function, flow: &Flow, roots: &[(Value, Root)],
         block: Block, field: Field, stats: &mut Counts,
-    ) -> Option<[Inst; 2]> {
-        let mut arms = flow.cfg.succ_iter(block);
-        let targets = [arms.next()?, arms.next()?];
-        if arms.next().is_some() {
-            return None;
-        }
-        let mut witness = |arm| {
-            if arm == block || !flow.domtree.block_dominates(block, arm)
-                || flow.cfg.pred_iter(arm).nth(1).is_some()
-            {
+    ) -> Option<Vec<Inst>> {
+        let mut pending = vec![block];
+        let mut witnesses = Vec::new();
+        let mut cursor = 0;
+        while cursor < pending.len() {
+            let arm = pending[cursor];
+            cursor += 1;
+            if arm != block && !flow.domtree.block_dominates(block, arm) {
                 return None;
             }
-            for inst in f.layout.block_insts(arm).take(16) {
-                self.transfers = self.transfers.checked_sub(1)?;
-                stats.visits += 1;
-                let data = &f.dfg.insts[inst];
-                if let Data::Store { opcode: Op::Store, args: [value, addr], offset, flags } = *data {
-                    let at = place(f, flow, roots, addr, true)?;
-                    let written = Field::new(at, offset.into(), f.dfg.value_type(value), flags)?;
-                    if written == field {
-                        return Some(inst);
+            let mut next = arm == block;
+            if !next {
+                let before = witnesses.len();
+                for inst in f.layout.block_insts(arm).take(16) {
+                    self.transfers = self.transfers.checked_sub(1)?;
+                    stats.visits += 1;
+                    let data = &f.dfg.insts[inst];
+                    if let Data::Store { opcode: Op::Store, args: [value, addr], offset, flags } = *data {
+                        let at = place(f, flow, roots, addr, true)?;
+                        let written = Field::new(at, offset.into(), f.dfg.value_type(value), flags)?;
+                        if written == field {
+                            witnesses.push(inst);
+                            break;
+                        }
+                        if written.overlaps(field) {
+                            return None;
+                        }
+                        continue;
                     }
-                    if written.overlaps(field) {
+                    let op = data.opcode();
+                    if matches!(op, Op::Jump | Op::Brif) {
+                        next = true;
+                        break;
+                    }
+                    if op.can_load() || clobber(op) || op.can_trap() || op.other_side_effects() {
+                        return None;
+                    }
+                }
+                if !next {
+                    if witnesses.len() == before {
                         return None;
                     }
                     continue;
                 }
-                let op = data.opcode();
-                if op.can_load() || clobber(op) || op.can_trap() || op.other_side_effects() {
+            }
+            let successors = pending.len();
+            for target in flow.cfg.succ_iter(arm) {
+                if target == block || pending.len() >= 9 {
                     return None;
                 }
+                pending.push(target);
             }
-            None
-        };
-        Some([witness(targets[0])?, witness(targets[1])?])
+            if pending.len() == successors {
+                return None;
+            }
+        }
+        Some(witnesses)
     }
 
     // Reuse a previously evaluated field only if every path back to the
@@ -798,11 +822,11 @@ impl Regions {
                 }
                 if fields {
                     let opcode = d.insts[inst].opcode();
-                    if opcode == Op::Brif && merge && self.overwrites && self.transfers > 0 {
+                    if matches!(opcode, Op::Brif | Op::Jump) && merge && self.overwrites && self.transfers > 0 {
                         for cell in &memory.cells {
                             if let Some(store) = cell.pending
                                 && covered.len() < 16
-                                && let Some(arms) = self.overwritten_on_arms(
+                                && let Some(arms) = self.overwritten_on_paths(
                                     f, flow, roots, block, cell.field, stats,
                                 )
                             {
