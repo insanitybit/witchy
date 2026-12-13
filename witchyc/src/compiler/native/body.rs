@@ -13,6 +13,7 @@ pub(super) mod pairs;
 mod shared;
 pub(super) mod scan;
 pub(super) mod unroll;
+mod unswitch;
 mod slices;
 mod storage;
 mod boxes;
@@ -504,6 +505,27 @@ impl Body<'_, '_> {
         }
     }
 
+    fn lower_loop(&mut self, condition: &Expr, statements: &[Stmt]) -> Result<()> {
+        self.scan_prefix(condition, statements)?;
+        if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
+            return Ok(());
+        }
+        let (head, run, exit) = (
+            self.fb.create_block(),
+            self.fb.create_block(),
+            self.fb.create_block(),
+        );
+        self.fb.ins().jump(head, &[]);
+        self.switch_to(head);
+        self.branch(condition, run, exit)?;
+        self.switch_to(run);
+        if self.block(statements, Some((head, exit)))? {
+            self.fb.ins().jump(head, &[]);
+        }
+        self.switch_to(exit);
+        Ok(())
+    }
+
     fn block(&mut self, statements: &[Stmt], loop_blocks: Option<(Block, Block)>) -> Result<bool> {
         for statement in statements {
             match statement {
@@ -603,23 +625,9 @@ impl Body<'_, '_> {
                     self.switch_to(join);
                 }
                 Stmt::While(condition, statements, _) => {
-                    self.scan_prefix(condition, statements)?;
-                    if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {
-                        continue;
+                    if !self.unswitch(condition, statements)? {
+                        self.lower_loop(condition, statements)?;
                     }
-                    let (head, run, exit) = (
-                        self.fb.create_block(),
-                        self.fb.create_block(),
-                        self.fb.create_block(),
-                    );
-                    self.fb.ins().jump(head, &[]);
-                    self.switch_to(head);
-                    self.branch(condition, run, exit)?;
-                    self.switch_to(run);
-                    if self.block(statements, Some((head, exit)))? {
-                        self.fb.ins().jump(head, &[]);
-                    }
-                    self.switch_to(exit);
                 }
                 Stmt::Break | Stmt::Continue => {
                     let (head, exit) =

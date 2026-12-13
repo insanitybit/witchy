@@ -1,0 +1,232 @@
+//! Select an invariant scalar condition once before a loop, or peel
+//! the first iteration when it establishes a constant predicate. Neither
+//! original branch is speculated. Both versions retain the original
+//! test, including its zero-trip path, and lower through the ordinary
+//! loop machinery under the same module budget.
+use super::{Binary, Body, Expr, I64, InstBuilder, Local, Logical, Result, Stmt, Ty};
+
+#[derive(Default)]
+struct Census {
+    exits: bool,
+    writes: u64,
+    inputs: u64,
+    work: usize,
+}
+
+impl Census {
+    fn charge(&mut self, amount: usize) -> Option<()> {
+        self.work += amount;
+        (self.work <= 64).then_some(())
+    }
+
+    fn local(locals: &[Local], id: u32) -> Option<u64> {
+        if !matches!(locals.get(id as usize), Some(Local::Scalar(_, I64))) {
+            return None;
+        }
+        1u64.checked_shl(id)
+    }
+
+    fn expr(&mut self, locals: &[Local], e: &Expr, guard: bool) -> Option<()> {
+        self.charge(1)?;
+        if !matches!(e.ty, Ty::Bool | Ty::Unsigned(_)) {
+            return None;
+        }
+        match &e.kind {
+            Logical::U64(_) | Logical::Bool(_) => {}
+            Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
+                let bit = Self::local(locals, p.root)?;
+                if guard {
+                    self.inputs |= bit;
+                }
+            }
+            Logical::Not(x) | Logical::Widen(x) => self.expr(locals, x, guard)?,
+            Logical::Binary(_, op, a, b) => {
+                if guard
+                    && !matches!(
+                        op,
+                        Binary::Eq
+                            | Binary::Ne
+                            | Binary::Lt
+                            | Binary::Le
+                            | Binary::Gt
+                            | Binary::Ge
+                            | Binary::And
+                            | Binary::Or
+                    )
+                {
+                    return None;
+                }
+                self.expr(locals, a, guard)?;
+                self.expr(locals, b, guard)?;
+            }
+            Logical::Bits(_, args) if !guard && args.len() <= 2 => {
+                for arg in args {
+                    self.expr(locals, arg, false)?;
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn block(&mut self, locals: &[Local], stmts: &[Stmt]) -> Option<()> {
+        for stmt in stmts {
+            self.charge(1)?;
+            match stmt {
+                Stmt::StorePlace(_, p, _, e) if !p.pointer && p.projections.is_empty() => {
+                    self.writes |= Self::local(locals, p.root)?;
+                    self.expr(locals, e, false)?;
+                }
+                Stmt::Set(id, e) => {
+                    self.writes |= Self::local(locals, *id)?;
+                    self.expr(locals, e, false)?;
+                }
+                Stmt::Expire(ids) if ids.len() <= 16 => {
+                    self.charge(ids.len())?;
+                    for &id in ids {
+                        self.writes |= Self::local(locals, id)?;
+                    }
+                }
+                Stmt::Break | Stmt::Continue | Stmt::Trap(_) => self.exits = true,
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+}
+
+struct Version<'a> {
+    guard: &'a Expr,
+    prefix: &'a [Stmt],
+    arms: [&'a [Stmt]; 2],
+    suffix: &'a [Stmt],
+    cost: usize,
+    steady: Option<bool>,
+}
+
+impl Version<'_> {
+    // Only bounded scalar statements are copied. Cloning preserves
+    // original operation ordinals and local identities.
+    fn body(&self, arm: &[Stmt]) -> Vec<Stmt> {
+        self.prefix
+            .iter()
+            .chain(arm)
+            .chain(self.suffix)
+            .cloned()
+            .collect()
+    }
+}
+
+fn plan<'a>(locals: &[Local], test: &Expr, stmts: &'a [Stmt], at: usize) -> Option<Version<'a>> {
+    let Stmt::If(guard, yes, no) = &stmts[at] else {
+        return None;
+    };
+    let mut c = Census::default();
+    c.expr(locals, guard, true)?;
+    if c.inputs == 0 {
+        return None;
+    }
+    c.expr(locals, test, false)?;
+    let prefix = &stmts[..at];
+    let suffix = &stmts[at + 1..];
+    c.block(locals, prefix)?;
+    // A single assignment of a literal to the flag in the suffix
+    // establishes its value at every later header. Account for it
+    // separately so that any other write invalidates the decision.
+    let mut steady = None;
+    for stmt in suffix {
+        if let Logical::ReadPlace(p) = &guard.kind
+            && let Stmt::StorePlace(_, dst, None, value) = stmt
+            && dst.root == p.root
+            && !dst.pointer
+            && dst.projections.is_empty()
+            && let Logical::Bool(flag) = value.kind
+        {
+            if steady.replace(flag).is_some() {
+                return None;
+            }
+            c.charge(2)?;
+        } else {
+            c.block(locals, std::slice::from_ref(stmt))?;
+        }
+    }
+    let cost = c.work + 6;
+    c.block(locals, yes)?;
+    c.block(locals, no)?;
+    // Peeling requires all paths that repeat to pass the assignment.
+    // Ordinary unswitching preserves the original exits in each clone.
+    if steady.is_some() && c.exits {
+        return None;
+    }
+    (c.writes & c.inputs == 0).then_some(Version {
+        guard,
+        prefix,
+        arms: [yes, no],
+        suffix,
+        steady,
+        cost: if steady.is_some() { c.work + 6 } else { cost },
+    })
+}
+
+impl Body<'_, '_> {
+    pub(super) fn unswitch(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<bool> {
+        if (!self.loops.unswitch && !self.loops.peel)
+            || stmts.len() > 16
+            || self.loops.visits >= self.loops.visit_limit
+        {
+            return Ok(false);
+        }
+        let Some(at) = stmts.iter().position(|s| matches!(s, Stmt::If(..))) else {
+            return Ok(false);
+        };
+        self.loops.visits += 1;
+        self.loops.considered += 1;
+        let start = self.loops.measure.then(std::time::Instant::now);
+        let version = plan(&self.locals, test, stmts, at);
+        if let Some(start) = start {
+            self.loops.unswitch_ns += start.elapsed().as_nanos();
+        }
+        let Some(v) = version else { return Ok(false) };
+        if (v.steady.is_some() && !self.loops.peel) || (v.steady.is_none() && !self.loops.unswitch)
+        {
+            return Ok(false);
+        }
+        if v.cost > 36 || self.loops.growth + v.cost > self.loops.available {
+            self.loops.refused += 1;
+            return Ok(false);
+        }
+        self.loops.growth += v.cost;
+        self.loops.unswitch_growth += v.cost;
+        if let Some(flag) = v.steady {
+            self.loops.peeled += 1;
+            let first = self.fb.create_block();
+            let rest = self.fb.create_block();
+            let exit = self.fb.create_block();
+            self.branch(test, first, exit)?;
+            self.switch_to(first);
+            if self.block(stmts, Some((rest, exit)))? {
+                self.fb.ins().jump(rest, &[]);
+            }
+            self.switch_to(rest);
+            let arm = v.arms[usize::from(!flag)];
+            let body = v.body(arm);
+            self.lower_loop(test, &body)?;
+            self.fb.ins().jump(exit, &[]);
+            self.switch_to(exit);
+            return Ok(true);
+        }
+        self.loops.unswitched += 1;
+        let yes = self.fb.create_block();
+        let no = self.fb.create_block();
+        let join = self.fb.create_block();
+        self.branch(v.guard, yes, no)?;
+        for (entry, arm) in [yes, no].into_iter().zip(v.arms) {
+            self.switch_to(entry);
+            let body = v.body(arm);
+            self.lower_loop(test, &body)?;
+            self.fb.ins().jump(join, &[]);
+        }
+        self.switch_to(join);
+        Ok(true)
+    }
+}

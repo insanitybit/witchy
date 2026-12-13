@@ -34,6 +34,66 @@ def body(source, name, *flags, **options):
 
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "program"
+    versions = Path(tmp) / "versions.wy"
+    versions.write_text("""import console
+
+fn checksum(n: U64, high: Bool) -> U64:
+    let mut sum: U64 = 0
+    let mut i: U64 = 0
+    while i < n:
+        if high:
+            sum += i % 13
+        else:
+            sum += i % 31
+        i += 1
+    return sum
+
+fn alternate(n: U64) -> U64:
+    let mut total: U64 = 0
+    let mut high = true
+    for i in 0..n:
+        if high:
+            total += i
+        else:
+            total += 10
+        high = !high
+    return total
+
+fn lines(n: U64, start: Bool) -> U64:
+    let mut first = start
+    let mut sum: U64 = 0
+    for i in 0..n:
+        if first:
+            sum += 10
+        else:
+            sum += i % 13
+        first = false
+    return sum
+
+fn main(console: Console<Write>):
+    console.print_int(lines(0, true))
+    console.print_int(lines(4, true))
+    console.print_int(lines(5, false))
+    console.print_int(checksum(0, false))
+    console.print_int(checksum(20, true))
+    console.print_int(checksum(40, false))
+    console.print_int(alternate(11))
+""")
+    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n")
+    report = Path(tmp) / "versions.tsv"
+    opts = dict(WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
+    split = body(versions, "checksum", **opts)
+    with report.open() as stream:
+        decisions = {(r["instance_key"].split("@")[0], r["pass"]): r
+                     for r in csv.DictReader(stream, delimiter="\t")}
+    assert decisions["lines", "unswitch"]["removed"] == "1"
+    assert decisions["checksum", "unswitch"]["branches"] == "1"
+    assert decisions["checksum", "unroll"]["partial"] == "2"
+    assert decisions["alternate", "unswitch"]["status"] == "variant-or-effectful"
+    original = body(versions, "checksum", WITCHY_NATIVE_INLINING="off",
+                    WITCHY_NATIVE_OPT_DISABLE="unswitch")
+    assert split != original
+
     loops = Path(tmp) / "loops.wy"
     loops.write_text("""import console
 
@@ -1101,7 +1161,7 @@ fn main(console: Console<Write>):
     assert {row["status"] for row in rows} == {"disabled"}
     assert all(not row["decisions"] for row in rows)
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "effects", "induction", "unswitch"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)

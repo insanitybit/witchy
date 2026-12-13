@@ -49,6 +49,8 @@ pub(super) struct Pipeline {
     capture_budget: usize,
     pair_budget: usize,
     scan: bool,
+    unswitch: bool,
+    peel: bool,
     pub(super) predicates: bool,
     pub(super) conditions: bool,
     pub(super) divisors: bool,
@@ -107,6 +109,8 @@ impl Pipeline {
         }
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut effects = literals;
+        let mut unswitch = literals;
+        let mut peel = literals;
         let broad_reuse = match setting("WITCHY_NATIVE_REUSE")?.as_str() {
             "" | "auto" => false,
             "broad" => true,
@@ -142,11 +146,15 @@ impl Pipeline {
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
                 "induction" => induction = false,
+                "peel" => peel = false,
+                "unswitch" => unswitch = false,
                 "effects" => effects = false,
                 "compositional" => {
                     induction = false;
                     checked_values = false;
                     effects = false;
+                    unswitch = false;
+                    peel = false;
                     divisors = false;
                     predicates = false;
                     relations = false;
@@ -183,6 +191,8 @@ impl Pipeline {
             checked_values,
             broad_reuse,
             induction: induction.then_some(1 << 18),
+            unswitch,
+            peel,
             effects: effects.then(super::effects::Queries::new),
             regions: super::regions::Regions::new(regions, fields),
             regions_enabled: regions,
@@ -367,6 +377,8 @@ impl Pipeline {
         super::body::unroll::State {
             measure: self.report.is_some(),
             scan: self.scan,
+            unswitch: self.unswitch,
+            peel: self.peel,
             conditions: self.conditions,
             factor: self.unroll,
             available: self.expansion.min(256),
@@ -383,6 +395,13 @@ impl Pipeline {
         self.expansion -= state.growth;
         self.loop_visits -= state.visits;
         if let Some(report) = &mut self.report {
+            let status = if !self.unswitch && !self.peel { "disabled" }
+                else if state.unswitched + state.peeled != 0 { "applied" }
+                else if state.refused != 0 { "cost" }
+                else if state.considered != 0 { "variant-or-effectful" }
+                else { "no-branch" };
+            report.row(index, "lower", "", format_args!("unswitch\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t{}",
+                state.considered, state.unswitch_growth, state.unswitch_ns, state.unswitched, state.peeled, state.refused)).map_err(error)?;
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" } else { "no-scan" };
             report.row(index, "lower", "", format_args!("scan\t{index}\t{outcome}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t0",
                 state.scan_visits, state.scans * 40, state.scan_ns, state.scans)).map_err(error)?;
@@ -398,7 +417,7 @@ impl Pipeline {
                 "no-counted-loop"
             };
             report.row(index, "lower", "", format_args!("unroll\t{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
-                state.visits - state.scan_visits, state.growth - state.scans * 40, state.ns, state.full, state.partial, state.declined
+                state.visits - state.scan_visits - state.considered, state.growth - state.scans * 40 - state.unswitch_growth, state.ns, state.full, state.partial, state.declined
             ))
             .map_err(error)?;
         }
