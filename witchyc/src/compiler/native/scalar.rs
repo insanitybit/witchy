@@ -996,17 +996,18 @@ pub(super) fn run_with_loans(
     }
     let n = f.dfg.num_insts();
     // A small checked helper can be just a mask, an arithmetic
-    // operation, its trap and a return. Keep cheap rejection for leaves
-    // without unsigned checks and when interval analysis is disabled.
+    // operation, its trap and a return. A comparison can also expose
+    // a predicate to callers after removing an identity from its inputs.
     if n < 6
-        && !(counts.intervals
-            && n >= 4
+        && !(n >= 4
+            && (counts.intervals || counts.joined)
             && f.layout.blocks().take(6).any(|b| {
                 f.layout.block_insts(b).any(|i| {
-                    matches!(
-                        f.dfg.insts[i].opcode(),
-                        Op::UaddOverflow | Op::UsubOverflow | Op::UmulOverflow
-                    )
+                    match f.dfg.insts[i].opcode() {
+                        Op::UaddOverflow | Op::UsubOverflow | Op::UmulOverflow => counts.intervals,
+                        Op::Icmp => counts.joined,
+                        _ => false,
+                    }
                 })
             }))
     {

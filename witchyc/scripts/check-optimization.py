@@ -7390,6 +7390,16 @@ fn above(a: U8, b: U8) -> Bool:
             assert_scan(body(late, name), name)
             assert "load.i8x16" not in body(late, name, WITCHY_NATIVE_OPT_DISABLE="lateconditions")
         assert "load.i8x16" not in body(late, "count", **isolated)
+        # A tiny helper still needs scalar cleanup before publication.
+        identity = indirect.replace(wrappers, helper.replace("y < other", "y < (other | 0)"))
+        late.write_text(identity)
+        for name in ("first", "count"):
+            assert_scan(body(late, name), name)
+            assert "load.i8x16" not in body(late, name, WITCHY_NATIVE_OPT_DISABLE="joined")
+        late.write_text(identity.replace("other | 0", "other | 1"))
+        late.with_suffix(".expected").write_bytes(b"65\n4\n31\n68\n")
+        assert "load.i8x16" not in body(late, "count")
+        late.with_suffix(".expected").write_bytes(b"65\n4\n31\n5\n")
         # A non-leaf dependency must be available before the predicate,
         # even when both loops use it. Keep its two calls under opt-out.
         nested = indirect.replace("fn widen(", "fn widened(").replace(
