@@ -7485,6 +7485,25 @@ fn above(a: U8, b: U8) -> Bool:
                     if r["pass"] == "conditions" and r["stage"] == "post-inline"
                     and r["instance_key"].startswith("meets@"))
         assert row["status"] == "applied" and row["visits"] == "4" and "typed-revisit=true" in row["decisions"], row
+        # A shared widening dependency does not consume the published relation.
+        separate = Path(tmp) / "predicate-consumers.wy"
+        separate.write_text(joined.replace("fn meets", """fn unrelated(a: U8, b: U8) -> Bool:
+    return widen(a) + 1 < widen(b)
+
+fn meets""").replace("    values[63] = 7", """    values[63] = 7
+    if unrelated(values[0], values[31]):
+        console.print_int(1)
+    if unrelated(values[31], values[0]):
+        console.print_int(2)"""))
+        separate.with_suffix(".expected").write_bytes(b"1\n31\n6\n31\n68\n")
+        report = separate.with_suffix(".tsv")
+        assert_scan(body(separate, "count", WITCHY_NATIVE_OPT_REPORT=str(report)), "count")
+        with report.open() as stream:
+            retries = {r["instance_key"].split("@")[0]: r["decisions"]
+                       for r in csv.DictReader(stream, delimiter="\t")
+                       if r["pass"] == "conditions" and r["stage"] == "post-inline"}
+        assert "typed-revisit=true" in retries["meets"], retries
+        assert "typed-revisit=false" in retries["unrelated"], retries
         # A partial operation remains observable on the second arm.
         compound.write_text(joined.replace("|| a == b", "|| 10 / widen(a) == widen(b)"))
         traps = []

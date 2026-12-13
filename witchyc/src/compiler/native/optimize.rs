@@ -154,7 +154,7 @@ pub(super) struct Pipeline {
     condition_budget: usize,
     late_conditions: bool,
     revisit_conditions: bool,
-    published_condition: bool,
+    published_conditions: std::collections::BTreeSet<FuncId>,
     writer_budget: Option<usize>,
     order_budget: Option<usize>,
     pub(super) shifts: bool,
@@ -506,7 +506,7 @@ impl Pipeline {
             condition_budget: cap(4096),
             late_conditions,
             revisit_conditions,
-            published_condition: false,
+            published_conditions: Default::default(),
             writer_budget: (dependencies && regions && effects).then(|| cap(256)),
             order_budget: (dependencies && late_conditions).then(|| cap(4096)),
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
@@ -837,9 +837,22 @@ impl Pipeline {
             && matches!(function.inputs.as_slice(), [Input::All, Input::All])
     }
 
+    // Inspect direct imports before inlining adds transitive targets or
+    // removes calls. Only the typed interpreter needs this scheduling hint.
+    pub(super) fn needs_condition_revisit(
+        &self, source: &crate::compiler::logical_body::Function, function: &super::Function,
+        f: &cranelift_codegen::ir::Function,
+    ) -> bool {
+        self.revisit_conditions && !self.published_conditions.is_empty()
+            && self.condition_budget != 0 && f.dfg.ext_funcs.len() <= 48
+            && self.pending_condition(source, function)
+            && Candidates::calls(f).any(|id| self.published_conditions.contains(&id))
+    }
+
     pub(super) fn publish_condition(
         &mut self, index: usize, source: &crate::compiler::logical_body::Function,
         functions: &mut [super::Function], f: &cranelift_codegen::ir::Function,
+        revisit: bool,
     ) -> super::Result<()> {
         if !self.pending_condition(source, &functions[index]) {
             return Ok(());
@@ -856,7 +869,7 @@ impl Pipeline {
             (if functions[index].predicate.is_some() { "applied" } else { "unsupported" }, cost)
         };
         let mut retried = false;
-        if functions[index].predicate.is_none() && self.revisit_conditions && self.published_condition {
+        if functions[index].predicate.is_none() && revisit {
             let before = self.condition_budget;
             retried = before != 0;
             status = if retried {
@@ -873,7 +886,9 @@ impl Pipeline {
             };
             visits += before - self.condition_budget;
         }
-        self.published_condition |= functions[index].predicate.is_some();
+        if self.revisit_conditions && functions[index].predicate.is_some() {
+            self.published_conditions.insert(functions[index].id);
+        }
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let detail = format!("relation={:?},typed-revisit={retried},remaining={}", functions[index].predicate, self.condition_budget);
             report.row(contracts::CONDITIONS, index, "post-inline", &detail, format_args!(

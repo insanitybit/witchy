@@ -181,7 +181,7 @@ impl Candidates {
     }
 
     /// The functions `body` calls.
-    fn calls(body: &ir::Function) -> impl Iterator<Item = FuncId> + '_ {
+    pub(super) fn calls(body: &ir::Function) -> impl Iterator<Item = FuncId> + '_ {
         body.dfg.ext_funcs.values().filter_map(|function| match function.name {
             ExternalName::User(reference) => Some(&body.params.user_named_funcs()[reference]),
             _ => None,

@@ -649,6 +649,7 @@ fn object(
             let flow = optimizer.flow(&context.func);
             optimizer.regions(function.id, &mut context.func, Some(&flow), &lowered.roots, i, "pre-inline")?;
         }
+        let revisit = optimizer.needs_condition_revisit(&instance.function, function, &context.func);
         let mut calls = optimizer.prepare_calls(&candidates, &mut context.func);
         calls.stream = stream;
         if i != plan.main as usize {
@@ -688,7 +689,7 @@ fn object(
         optimizer.quotients(&mut context.func, i)?;
         optimizer.frames(&mut context.func, i)?;
         let function_id = function.id;
-        optimizer.publish_condition(i, &instance.function, &mut functions, &context.func)?;
+        optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {
