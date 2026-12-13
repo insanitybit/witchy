@@ -40,3 +40,27 @@ fn send(file: &File<Write>, input: &[U8]) -> Result<U64, WriteFailure>:
     if code != 0:
         return Err(WriteFailure(SinkFailed(code), count))
     return Ok(count)
+
+// Accept the complete slice. Small writes share the buffer. A large write
+// bypasses an empty buffer. Flush once before finishing the file.
+// On failure, done counts bytes of this input already accepted, including
+// bytes still queued. A flush failure leaves the unsent suffix in the buffer.
+pub fn write_all_file(buffer: &mut ByteBuffer, file: &File<Write>, input: &[U8]) -> Result<(), WriteFailure>:
+    let mut done: U64 = 0
+    while done < input.len():
+        let rest = input.part(done, input.len())
+        if buffer.buffered() == 0 && rest.len() >= buffer.capacity():
+            match send(file, rest):
+                Ok(count):
+                    if count == 0:
+                        return Err(WriteFailure(NoProgress, done))
+                    done += count
+                Err(failure):
+                    return Err(WriteFailure(failure.error, done + failure.done))
+        else:
+            let accepted = buffer.append(rest)
+            done += accepted
+            if done < input.len():
+                if let Err(error) = flush_file(buffer, file):
+                    return Err(WriteFailure(error, done))
+    return Ok(())

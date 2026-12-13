@@ -1,0 +1,52 @@
+// Unordered, descriptor-relative native traversal. Opening a child still
+// performs all the ordinary type, grant and symlink checks.
+import records
+import fs
+
+pub type EntryKind:
+    RegularEntry
+    DirectoryEntry
+    EntriesEnd
+
+pub sealed type DirectoryEntries:
+    source: File<Read>
+    rows: Records
+    length: U64
+
+impl DirectoryEntries:
+    pub fn open(dir: &Dir<Read>, allocator: &Allocator, capacity: U64) -> Result<DirectoryEntries, FsError>:
+        if capacity == 0:
+            return Err(TooLarge)
+        let Ok(rows): Records = Records.new(allocator, capacity, 0, 1025) else Err(code):
+            return Err(OutOfMemory)
+        let source = dir.raw_open_entries()
+        let code = source.raw_status()
+        if code != 0:
+            let closed = source.raw_close()
+            rows.discard()
+            return Err(Io)
+        return Ok(DirectoryEntries(source, rows, 0))
+
+    pub fn advance(self: &mut DirectoryEntries, allocator: &Allocator) -> Result<EntryKind, FsError>:
+        (*self).length = 0
+        let Ok(more): Bool = (*self).rows.advance(allocator, &(*self).source) else Err(code):
+            return Err(OutOfMemory)
+        if !more:
+            return Ok(EntriesEnd)
+        let bytes = (*self).rows.bytes()
+        if bytes.len() == 0 || !(*self).rows.terminated():
+            return Err(Io)
+        if bytes[bytes.len() - 1] == 47:
+            (*self).length = bytes.len() - 1
+            return Ok(DirectoryEntry)
+        (*self).length = bytes.len()
+        return Ok(RegularEntry)
+
+    pub fn name(self: &DirectoryEntries) -> &[U8]:
+        return (*self).rows.bytes().part(0, (*self).length)
+
+impl Discard for DirectoryEntries:
+    fn discard(self: DirectoryEntries):
+        let DirectoryEntries(source, rows, length) = self
+        source.close()
+        rows.discard()

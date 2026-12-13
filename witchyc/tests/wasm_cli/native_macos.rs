@@ -1245,3 +1245,57 @@ fn macos_native_buffered_file_copy_preserves_the_old_file_until_commit() {
     existing.read_to_end(&mut previous_bytes).unwrap();
     assert_eq!(previous_bytes, b"existing");
 }
+
+#[test]
+fn macos_native_stream_records_entries_and_unicode() {
+    let binding = std::env::var_os("WITCHY_WASM_TEST_READY_BINDING");
+    let lean = std::env::var_os("WITCHY_WASM_TEST_LEAN_ROOT");
+    if binding.is_none() && lean.is_none() {
+        eprintln!("skipped: standard library streams need a configured proof checker");
+        return;
+    }
+    let fixture = Fixture::new();
+    let root = fixture.0.join("root");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/file"), b"x").unwrap();
+    fs::write(root.join("long name\nwith newline"), b"").unwrap();
+    fs::write(root.join("plain"), b"").unwrap();
+    fs::write(root.join(".hidden"), b"").unwrap();
+    std::os::unix::fs::symlink("../input", root.join("link")).unwrap();
+    fs::write(fixture.0.join("stream.wy"), include_str!("../fixtures/bufio/stream.wy")).unwrap();
+    let mut compiler = Command::new(super::compiler_path());
+    if let Some(binding) = binding {
+        compiler.env("WITCHY_WASM_READY_BINDING", binding);
+    }
+    if let Some(lean) = lean {
+        compiler.env("WITCHY_WASM_LEAN_ROOT", lean);
+    }
+    let turn = super::share_library_proofs(&mut compiler);
+    let built = compiler.current_dir(&fixture.0)
+        .args(["build", "stream.wy", "-o", "stream", "--target=macos-arm64"])
+        .output().unwrap();
+    drop(turn);
+    assert!(built.status.success(), "{built:?}");
+    let run = |extra: &[&str]| {
+        Command::new(fixture.0.join("stream")).current_dir(&fixture.0)
+            .args(["--allocator", "--output", "--dir=root", "--file=input", "--write-file=output"])
+            .args(extra).output().unwrap()
+    };
+    for input in [b"".as_slice(), b"\n\nabc\r\n\xff\0Z\n\nlast", &[b'x'; 65536]] {
+        fs::write(fixture.0.join("input"), input).unwrap();
+        let output = run(&[]);
+        assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+        let mut names: Vec<_> = output.stdout.strip_suffix(b"!").unwrap().split(|&b| b == 0).collect();
+        names.sort();
+        assert_eq!(names, [b"".as_slice(), b".hidden", b"/sub", b"long name\nwith newline", b"plain"]);
+        assert_eq!(fs::read(fixture.0.join("output")).unwrap(), input);
+    }
+    let restricted = run(&["--data-only"]);
+    assert!(restricted.status.success(), "{restricted:?}");
+    assert!(matches!(&restricted.stdout[..], b"plain\0/sub\0!" | b"/sub\0plain\0!"));
+    fs::write(fixture.0.join("input"), [b'x'; 65537]).unwrap();
+    fs::write(fixture.0.join("output"), b"original").unwrap();
+    let limited = run(&[]);
+    assert!(limited.status.success() && limited.stdout.is_empty(), "{limited:?}");
+    assert_eq!(fs::read(fixture.0.join("output")).unwrap(), b"original");
+}

@@ -263,7 +263,7 @@ impl Lower<'_> {
                 return Err(error("read_small requires a native target")),
             s::Value::Host(crate::compiler::host::HostOp::PathBytes, ..) =>
                 return Err(error("staging a whole path requires a native target")),
-            s::Value::Host(crate::compiler::host::HostOp::OpenPlainList, ..) =>
+            s::Value::Host(crate::compiler::host::HostOp::OpenPlainList | crate::compiler::host::HostOp::OpenEntries, ..) =>
                 return Err(error("plain directory listings require a native target")),
             s::Value::Host(crate::compiler::host::HostOp::RemoveEmptyDir | crate::compiler::host::HostOp::RenameNew, ..) =>
                 return Err(error("exclusive entry moves and empty directory removal require a native target")),

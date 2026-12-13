@@ -150,6 +150,8 @@ pub(super) enum HostOp {
     /// before it), as a file to read. Names that are not UTF-8 or hold a newline are left out.
     OpenList,
     OpenPlainList,
+    /// Unsorted stream of plain entry names beneath the read grant (native).
+    OpenEntries,
     /// A whole path staged in one call (native): `raw_path_byte` for each of its bytes.
     PathBytes,
     ReadSmall,
@@ -394,6 +396,7 @@ impl HostOp {
             ("raw_close", _) if files => (Self::Close, Operand::None, Out::Number),
             ("raw_abandon", _) if files => (Self::Abandon, Operand::None, Out::Nothing),
             ("raw_probe", Host::Dir(_)) if reads => (Self::Probe, Operand::None, Out::Number),
+            ("raw_open_entries", Host::Dir(_)) if reads => (Self::OpenEntries, Operand::None, Out::Handle(Host::File(Right::Read))),
             ("raw_open_plain_list", Host::Dir(_)) if reads => (Self::OpenPlainList, Operand::None, Out::Handle(Host::File(Right::Read))),
             ("raw_open_list", Host::Dir(_)) if reads => (Self::OpenList, Operand::None, Out::Handle(Host::File(Right::Read))),
             ("raw_remove", Host::Dir(_)) if writes => (Self::Remove, Operand::None, Out::Number),

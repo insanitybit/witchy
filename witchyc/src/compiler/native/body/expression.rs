@@ -336,6 +336,7 @@ impl Body<'_, '_> {
                     HostOp::OpenDir => 5,
                     HostOp::OpenList => 6,
                     HostOp::OpenPlainList => 19,
+                    HostOp::OpenEntries => 21,
                     HostOp::MakeDir => 7,
                     HostOp::OpenNew => 9,
                     HostOp::Remove => 10,

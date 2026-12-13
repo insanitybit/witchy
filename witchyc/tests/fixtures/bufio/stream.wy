@@ -1,0 +1,93 @@
+import bufio
+import bufio_fs
+import console
+import entries
+import fs
+import records
+import unicode
+import utf
+import vec
+
+fn copy(a: &Allocator, input: &File<Read>, sink: &File<Write>, writer: &mut ByteBuffer) -> Bool:
+    let Ok(rows): Records = Records.new(a, 3, 10, 65536) else Err(code):
+        return false
+    using mut reader = rows:
+        while true:
+            let Ok(more): Bool = reader.advance(a, input) else Err(code):
+                return false
+            if !more:
+                break
+            if let Err(failure) = write_all_file(writer, sink, reader.bytes()):
+                return false
+            if reader.terminated():
+                if let Err(failure) = write_all_file(writer, sink, "\n".as_bytes()):
+                    return false
+    return flush_file(writer, sink).is_ok()
+
+fn scan(a: &Allocator, root: &Dir<Read>, out: &Console<Write>) -> Bool:
+    let Ok(stream): DirectoryEntries = DirectoryEntries.open(root, a, 1) else Err(code):
+        return false
+    using mut entries = stream:
+        while true:
+            let Ok(kind): EntryKind = entries.advance(a) else Err(code):
+                return false
+            if let EntriesEnd = kind:
+                break
+            if let DirectoryEntry = kind:
+                let Ok(child): Dir<Read> = root.child_dir(entries.name()) else Err(code):
+                    return false
+                child.close()
+                out.print_byte(47)
+            else:
+                let Ok(child): File<Read> = root.open_child(entries.name()) else Err(code):
+                    return false
+                child.close()
+            out.write_bytes(entries.name())
+            out.print_byte(0)
+    return true
+
+fn main(out: Console<Write>, root: Dir<Read>, input: File<Read>, sink: File<Write>, a: Allocator):
+    let Ok(storage): Vec<U8> = Vec.filled(&a, 4, 0) else Err(code):
+        sink.abandon()
+        input.close()
+        return
+    let mut writer = byte_buffer(storage)
+    let copied = copy(&a, &input, &sink, &mut writer)
+    writer.close()
+    input.close()
+    if !copied:
+        sink.abandon()
+        return
+    if let Err(code) = sink.finish():
+        return
+    let malformed: [U8; 5] = [65, 240, 128, 128, 128]
+    if valid_utf8_prefix(malformed.slice()) != 1 || valid_utf8(malformed.slice()):
+        return
+    if !valid_utf8("xλ🙂".as_bytes()) || previous_utf8("xλ🙂".as_bytes(), 7) != 3:
+        return
+    if simple_fold(931) != 963 || general_category(65) != 19573 || !unicode_whitespace(12288):
+        return
+    let nul: [U8; 3] = [97, 0, 98]
+    if let Ok(unexpected) = root.open_child(nul.slice()):
+        unexpected.close()
+        return
+    if let Ok(unexpected) = root.child_dir("..".as_bytes()):
+        unexpected.close()
+        return
+    if let Ok(unexpected) = root.child_dir("".as_bytes()):
+        unexpected.close()
+        return
+    if let Ok(unexpected) = root.child_dir("/sub".as_bytes()):
+        unexpected.close()
+        return
+    if let Ok(unexpected) = root.open_child("sub/file".as_bytes()):
+        unexpected.close()
+        return
+    if let Ok(unexpected) = root.child_dir(".".as_bytes()):
+        unexpected.close()
+        return
+    if let Ok(unexpected) = root.open_child("link".as_bytes()):
+        unexpected.close()
+        return
+    if scan(&a, &root, &out):
+        out.print_byte(33)

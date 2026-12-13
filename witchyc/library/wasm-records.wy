@@ -1,0 +1,93 @@
+// Delimiter-separated byte records over a reusable read buffer. A successful
+// advance lends the next record until the next mutation of the reader.
+import fs
+import vec
+
+pub type RecordError:
+    EmptyBuffer
+    RecordTooLong
+    RecordNoRoom
+
+pub sealed type Records:
+    block: Vec<U8>
+    spill: Vec<U8>
+    delimiter: U8
+    limit: U64
+    start: U64
+    stop: U64
+    next: U64
+    end: U64
+    terminated: Bool
+    eof: Bool
+
+impl Records:
+    pub fn new(a: &Allocator, capacity: U64, delimiter: U8, limit: U64) -> Result<Records, RecordError>:
+        if capacity == 0:
+            return Err(EmptyBuffer)
+        let Ok(block): Vec<U8> = Vec.filled(a, capacity, 0) else Err(code):
+            return Err(RecordNoRoom)
+        return Ok(Records(block, Vec.new(), delimiter, limit, 0, 0, 0, 0, false, false))
+
+    // Reset when switching sources. Any prefetched bytes are discarded.
+    pub fn reset(self: &mut Records):
+        (*self).spill.clear_mut()
+        (*self).start = 0
+        (*self).stop = 0
+        (*self).next = 0
+        (*self).end = 0
+        (*self).terminated = false
+        (*self).eof = false
+
+    pub fn bytes(self: &Records) -> &[U8]:
+        if (*self).spill.len() != 0:
+            return (*self).spill.as_slice()
+        return (*self).block.as_slice().part((*self).start, (*self).stop)
+
+    pub fn terminated(self: &Records) -> Bool:
+        return (*self).terminated
+
+    // The delimiter is excluded from the length limit and the returned bytes.
+    // After an error the caller must reset or discard the reader.
+    pub fn advance(self: &mut Records, a: &Allocator, source: &File<Read>) -> Result<Bool, RecordError>:
+        (*self).spill.clear_mut()
+        (*self).start = 0
+        (*self).stop = 0
+        (*self).terminated = false
+        if (*self).eof:
+            return Ok(false)
+        while true:
+            if (*self).next == (*self).end:
+                (*self).next = 0
+                (*self).end = source.read_some((*self).block.as_mut_slice())
+                if (*self).end == 0:
+                    (*self).eof = true
+                    return Ok((*self).spill.len() != 0)
+            let first = (*self).next
+            let mut pos = first
+            let end = (*self).end
+            let delimiter = (*self).delimiter
+            let block = (*self).block.as_slice()
+            while pos < end && block[pos] != delimiter:
+                pos += 1
+            if pos - first > (*self).limit - (*self).spill.len():
+                (*self).eof = true
+                return Err(RecordTooLong)
+            if pos == end || (*self).spill.len() != 0:
+                if let Err(code) = (*self).spill.extend_from_slice_mut(a, block.part(first, pos)):
+                    (*self).eof = true
+                    return Err(RecordNoRoom)
+            else:
+                (*self).start = first
+                (*self).stop = pos
+            if pos < end:
+                (*self).next = pos + 1
+                (*self).terminated = true
+                return Ok(true)
+            (*self).next = end
+        return Ok(false)
+
+impl Discard for Records:
+    fn discard(self: Records):
+        let Records(block, spill, delimiter, limit, start, stop, next, end, terminated, eof) = self
+        block.close()
+        spill.close()

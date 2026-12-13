@@ -357,7 +357,7 @@ const AT_SYMLINK_NOFOLLOW: c_int = 0x20;
 const AT_SYMLINK_NOFOLLOW: c_int = 0x100;
 
 /// An open directory stream. Dropping it closes it and its descriptor.
-struct Entries(*mut c_void);
+struct Entries(core::ptr::NonNull<c_void>);
 
 /// One record of a stream. The stream cannot be read again while it is held.
 struct Entry<'a> {
@@ -371,7 +371,7 @@ impl Entries {
         // SAFETY: the call takes any descriptor value and gives null for one
         // it cannot read as a directory.
         let dir = unsafe { fdopendir(fd) };
-        (!dir.is_null()).then_some(Self(dir))
+        core::ptr::NonNull::new(dir).map(Self)
     }
 
     /// The next record. `errno` is cleared first, so after `None` it is zero
@@ -379,7 +379,7 @@ impl Entries {
     fn next(&mut self) -> Option<Entry<'_>> {
         super::errno::set(0);
         // SAFETY: the stream is open until `self` is dropped.
-        let entry = unsafe { readdir(self.0) };
+        let entry = unsafe { readdir(self.0.as_ptr()) };
         if entry.is_null() {
             return None;
         }
@@ -399,7 +399,7 @@ impl Entries {
 impl Drop for Entries {
     fn drop(&mut self) {
         // SAFETY: the stream is open, and nothing uses it after this.
-        unsafe { closedir(self.0) };
+        unsafe { closedir(self.0.as_ptr()) };
     }
 }
 
@@ -1754,6 +1754,105 @@ pub(super) fn output_finish(
     c_int::from(code)
 }
 
+// Keep idle cursor space in zero-initialized storage, out of the launcher's
+// stack and constant data. A read takes ownership before dropping the lock.
+// The slot stays reserved for that stream until its file handle is closed.
+static STREAMS: super::global::State<[Option<EntryStream>; SLOTS]> =
+    super::global::State::new([const { None }; SLOTS]);
+
+// One incomplete record at most. The stream owns the descriptor via Entries.
+// Slot kind 8 grants neither directory access nor regular file operations.
+pub(super) struct EntryStream {
+    entries: Entries,
+    fd: c_int,
+    mode: u32,
+    pending: [u8; 1026],
+    start: usize,
+    end: usize,
+    done: u8,
+}
+
+impl EntryStream {
+    pub(super) fn open(base: c_int, mode: u32) -> Result<Self, c_int> {
+        if base < 0 {
+            return Err(REFUSED);
+        }
+        super::threads::unlocked(|| {
+            let fd = super::sys::openat(base, c".", DIRECTORY | CLOEXEC);
+            if fd < 0 {
+                return Err(IO_ERROR);
+            }
+            let Some(entries) = Entries::open(fd) else {
+                close(fd);
+                return Err(IO_ERROR);
+            };
+            Ok(Self { entries, fd, mode, pending: [0; 1026], start: 0, end: 0, done: 0 })
+        })
+    }
+
+    // Return one complete frame in pending. NUL separates names, slash marks
+    // a directory, and the otherwise impossible empty name signals an error.
+    fn advance(&mut self) -> Result<bool, ()> {
+        while let Some(entry) = self.entries.next() {
+            let bytes = entry.name.to_bytes();
+            if matches!(bytes, b"." | b"..")
+                || (self.mode != 0 && !super::grant_path::permitted_name(bytes, self.mode))
+            {
+                continue;
+            }
+            let directory = match entry.kind {
+                4 => true,
+                8 => false,
+                0 => match entry_stat(self.fd, entry.name).map_err(|_| ())?.mode & 0o170000 {
+                    0o040000 => true,
+                    0o100000 => false,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if bytes.is_empty() || bytes.len() > self.pending.len() - 2 || bytes.contains(&b'/') {
+                return Err(());
+            }
+            let n = bytes.len();
+            self.pending[..n].copy_from_slice(bytes);
+            self.pending[n] = if directory { b'/' } else { 0 };
+            self.pending[n + 1] = 0;
+            self.start = 0;
+            self.end = n + 1 + usize::from(directory);
+            return Ok(true);
+        }
+        if super::errno::get() == 0 { Ok(false) } else { Err(()) }
+    }
+
+    pub(super) fn read(&mut self, out: &mut [u8]) -> c_int {
+        let mut written = 0;
+        let limit = out.len().min(c_int::MAX as usize);
+        while written < limit {
+            if self.start == self.end {
+                if self.done != 0 {
+                    break;
+                }
+                match self.advance() {
+                    Ok(true) => {}
+                    result => {
+                        self.done = 1;
+                        if result.is_err() {
+                            out[written] = 0;
+                            written += 1;
+                        }
+                        break;
+                    }
+                }
+            }
+            let n = (limit - written).min(self.end - self.start);
+            out[written..written + n].copy_from_slice(&self.pending[self.start..self.start + n]);
+            written += n;
+            self.start += n;
+        }
+        written as c_int
+    }
+}
+
 /// The descriptors, kinds and listings of the open file and directory slots.
 /// A slot of kind 3 holds a listing as `Listing` describes, and no other copy
 /// of its pointer is in use.
@@ -2001,6 +2100,28 @@ impl Slots {
         true
     }
 
+    pub(super) fn put_stream(&mut self, slot: usize, stream: EntryStream, opening: bool) -> bool {
+        let expected = if opening { 0 } else { 8 };
+        if self.kinds.get(slot) != Some(&expected) {
+            return false;
+        }
+        STREAMS.with(|streams| {
+            if streams[slot].is_some() {
+                return false;
+            }
+            streams[slot] = Some(stream);
+            self.kinds[slot] = 8;
+            true
+        })
+    }
+
+    pub(super) fn take_stream(&self, slot: usize) -> Option<EntryStream> {
+        if self.kinds.get(slot) != Some(&8) {
+            return None;
+        }
+        STREAMS.with(|streams| streams[slot].take())
+    }
+
     /// Put a listing made without the lock into the free `slot`.
     pub(super) fn install_listing(&mut self, slot: usize, listing: Listing) -> bool {
         if self.kinds.get(slot) != Some(&0) {
@@ -2124,6 +2245,11 @@ impl Slots {
         let Some(&kind) = self.kinds.get(slot) else {
             return IO_ERROR;
         };
+        if kind == 8 {
+            STREAMS.with(|streams| streams[slot] = None);
+            self.kinds[slot] = 0;
+            return 0;
+        }
         if kind == 3 {
             // SAFETY: the slot holds a listing, whose bytes came from `malloc`
             // and are forgotten below.

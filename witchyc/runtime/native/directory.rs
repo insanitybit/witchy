@@ -171,7 +171,7 @@ unsafe extern "C" fn witchy_directory_read_small(handle: u64, address: u64, leng
 
 fn directory(op: u64, handle: u64, value: u64, buffer: Option<&mut [u8]>) -> u64 {
     let channel = channel();
-    if channel < 0 || op > 20 || (op == 20) != buffer.is_some() {
+    if channel < 0 || op > 21 || (op == 20) != buffer.is_some() {
         trap();
     }
     if (1..=IO).contains(&handle) && matches!(op, 2 | 3) {
@@ -213,7 +213,7 @@ fn directory(op: u64, handle: u64, value: u64, buffer: Option<&mut [u8]>) -> u64
         let write_ok = !write || witchy_io_root_close(channel, true) >= 0;
         return if read_ok && write_ok { 0 } else { IO };
     }
-    if (!write && matches!(op, 7..=15 | 17 | 18)) || (!read && matches!(op, 1 | 4 | 5 | 6 | 14 | 16 | 19 | 20)) {
+    if (!write && matches!(op, 7..=15 | 17 | 18)) || (!read && matches!(op, 1 | 4 | 5 | 6 | 14 | 16 | 19 | 20 | 21)) {
         trap();
     }
     let place = if source != SLOTS {
@@ -238,7 +238,7 @@ fn directory(op: u64, handle: u64, value: u64, buffer: Option<&mut [u8]>) -> u64
             Err(_) => IO,
         };
     }
-    if matches!(op, 4 | 5 | 6 | 14 | 15 | 19) {
+    if matches!(op, 4 | 5 | 6 | 14 | 15 | 19 | 21) {
         return open_unlocked(op, place, source);
     }
     PATHS.with(|paths| staged(paths, place, op, value, channel, source, entries))
@@ -273,14 +273,20 @@ fn open_unlocked(op: u64, place: usize, source: usize) -> u64 {
         _ => FILE,
     };
     let Some((slot, token)) = reserve() else { return 1 };
-    let made = if matches!(op, 6 | 19) {
-        list_at(base, mode, op == 19).map(Err)
+    let installed = if op == 21 {
+        super::dir_access::EntryStream::open(base, mode).map(|stream| {
+            super::io_state::with(|io| io.put_stream(slot, stream, true)) == Some(true)
+        })
     } else {
-        open_directory_at(open, base, path, mode).map(Ok)
+        let made = if matches!(op, 6 | 19) {
+            list_at(base, mode, op == 19).map(Err)
+        } else {
+            open_directory_at(open, base, path, mode).map(Ok)
+        };
+        made.map(|made| super::io_state::with(|io| io.install(slot as u32, made)) == Some(true))
     };
     // Other threads may have changed the entries while the lock was out: read them again.
     let mut entries = ENTRIES.get();
-    let installed = made.map(|made| super::io_state::with(|io| io.install(slot as u32, made)) == Some(true));
     let result = match installed {
         Ok(true) => {
             entries[slot].kind = kind;

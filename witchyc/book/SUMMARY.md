@@ -4,6 +4,7 @@
 
 - [Your first Witchy program](start.md)
 - [An introduction to capabilities](capabilities.md)
+- [Read records and directory entries](streams.md)
 - [Records, sums, and matching](types.md)
 - [Methods and generics](methods.md)
 - [Ownership and borrowing](ownership.md)

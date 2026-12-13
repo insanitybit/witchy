@@ -1,0 +1,65 @@
+// Input offsets always count bytes. Invalid encodings consume one byte and
+// produce a sentinel outside the scalar range.
+pub let INVALID_SCALAR = 1114112
+
+pub type Utf8Scalar:
+    value: U64
+    size: U64
+
+pub fn decode_utf8(data: &[U8], at: U64) -> Utf8Scalar:
+    if at >= data.len():
+        return Utf8Scalar(INVALID_SCALAR, 1)
+    let lead = U8.to_u64(data[at])
+    if lead < 128:
+        return Utf8Scalar(lead, 1)
+    if lead < 194 || lead > 244:
+        return Utf8Scalar(INVALID_SCALAR, 1)
+    let mut size: U64 = 2
+    let mut scalar = lead & 31
+    if lead >= 240:
+        size = 4
+        scalar = lead & 7
+    else if lead >= 224:
+        size = 3
+        scalar = lead & 15
+    if size > data.len() - at:
+        return Utf8Scalar(INVALID_SCALAR, 1)
+    for i in 1..size:
+        let part = U8.to_u64(data[at + i])
+        if part < 128 || part > 191:
+            return Utf8Scalar(INVALID_SCALAR, 1)
+        scalar = scalar * 64 + (part & 63)
+    if (size == 3 && scalar < 2048) || (size == 4 && scalar < 65536) || (scalar >= 55296 && scalar <= 57343) || scalar > 1114111:
+        return Utf8Scalar(INVALID_SCALAR, 1)
+    return Utf8Scalar(scalar, size)
+
+// Return the number of bytes in the longest well-formed prefix.
+// On failure the next byte starts the first malformed or truncated encoding.
+pub fn valid_utf8_prefix(data: &[U8]) -> U64:
+    let mut at: U64 = 0
+    while at < data.len():
+        while at < data.len() && data[at] < 128:
+            at += 1
+        if at == data.len():
+            break
+        let scalar = decode_utf8(data, at)
+        if scalar.value == INVALID_SCALAR:
+            break
+        at += scalar.size
+    return at
+
+pub fn valid_utf8(data: &[U8]) -> Bool:
+    return valid_utf8_prefix(data) == data.len()
+
+// Step backwards over one complete scalar or one invalid byte.
+pub fn previous_utf8(data: &[U8], at: U64) -> U64:
+    if at == 0:
+        return 0
+    if at > data.len():
+        return data.len()
+    let mut i = at - 1
+    while i > 0 && at - i < 4 && data[i] >= 128 && data[i] < 192:
+        i -= 1
+    if decode_utf8(data, i).size != at - i:
+        return at - 1
+    return i

@@ -169,6 +169,14 @@ impl Io {
         (self.slots.base(open, source, &self.bases()), self.mode)
     }
 
+    pub(super) fn put_stream(&mut self, slot: usize, stream: dir_access::EntryStream, opening: bool) -> bool {
+        self.slots.put_stream(slot, stream, opening)
+    }
+
+    pub(super) fn take_stream(&self, slot: usize) -> Option<dir_access::EntryStream> {
+        self.slots.take_stream(slot)
+    }
+
     /// Install a directory or listing made without the lock into the free `slot`.
     pub(super) fn install(&mut self, slot: u32, made: Result<(c_int, u32), dir_access::Listing>) -> bool {
         match made {

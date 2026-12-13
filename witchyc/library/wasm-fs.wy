@@ -2,8 +2,8 @@
 // `Dir<Write>` is authority over one directory subtree, with one right; `main` is
 // the only place a program gets one, and a `File` is opened from a `Dir`. The host
 // checks every path: plain names separated by `/`, no `..`, no absolute paths, and
-// no symbolic links followed. Paths and contents cross a byte at a time, so the
-// host never reads or writes guest memory; the loops here are ordinary checked Witchy.
+// no symbolic links followed. Native operations can borrow a complete path or
+// buffer for the duration of a call.
 import "wasm-string.wy"
 import "wasm-result.wy"
 import "wasm-vec.wy"
@@ -46,6 +46,16 @@ fn fs_error(code: U64) -> FsError:
     if code == 6:
         return AlreadyExists
     return Io
+
+// One component from a native entry stream. The runtime still checks
+// the grant policy and the type of the opened object on every open.
+fn valid_child(name: &[U8]) -> Bool:
+    if name.len() == 0 || (name[0] == 46 && (name.len() == 1 || (name.len() == 2 && name[1] == 46))):
+        return false
+    for i in 0..name.len():
+        if name[i] == 0 || name[i] == 47:
+            return false
+    return true
 
 impl Dir<Read>:
     // Gives the handle back. Optional, as for any capability, but a program that opens a
@@ -91,6 +101,29 @@ impl Dir<Read>:
         if result < 8:
             return Err(fs_error(result))
         return Ok(result - 8)
+
+    // A single child named by bytes, including a non-UTF-8 name (native).
+    pub fn open_child(dir: &Dir<Read>, name: &[U8]) -> Result<File<Read>, FsError>:
+        if !valid_child(name):
+            return Err(InvalidPath)
+        dir.raw_path(name)
+        let file = dir.raw_open_file()
+        let code = file.raw_status()
+        if code != 0:
+            let closed = file.raw_close()
+            return Err(fs_error(code))
+        return Ok(file)
+
+    pub fn child_dir(dir: &Dir<Read>, name: &[U8]) -> Result<Dir<Read>, FsError>:
+        if !valid_child(name):
+            return Err(InvalidPath)
+        dir.raw_path(name)
+        let child = dir.raw_open_dir()
+        let code = child.raw_status()
+        if code != 0:
+            let closed = child.raw_close()
+            return Err(fs_error(code))
+        return Ok(child)
 
     // The file at `path`, for reading.
     pub fn open(dir: &Dir<Read>, path: &str) -> Result<File<Read>, FsError>:

@@ -91,6 +91,15 @@ pub(super) fn witchy_io_file_read(_channel: c_int, slot: u32, bytes: &mut [u8]) 
             break if got >= 0 { got as c_int } else { super::dir_access::IO_ERROR };
         });
     }
+    // As for regular files, the caller owns the handle. Keep its slot
+    // reserved and move the cursor out before releasing the runtime lock.
+    if let Some(mut stream) = io_state::with(|io| io.take_stream(slot as usize)).flatten() {
+        let count = super::threads::unlocked(|| stream.read(bytes));
+        if io_state::with(|io| io.put_stream(slot as usize, stream, false)) != Some(true) {
+            return super::dir_access::IO_ERROR;
+        }
+        return count;
+    }
     io(|io| io.read(slot, bytes))
 }
 

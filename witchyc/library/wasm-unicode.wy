@@ -1,0 +1,42 @@
+// Unicode 17.0.0, locale independent. Packed table rows share repeated
+// properties and store the simple fold as a biased signed displacement.
+import unicode_data
+
+pub type UnicodeProperties:
+    category: U64
+    folded: U64
+    age_major: U64
+
+// category is the two-letter general category in big-endian ASCII, e.g.
+// 76 * 256 + 117 for Lu. Out-of-range values are unassigned and fold to self.
+pub fn unicode_properties(c: U64) -> UnicodeProperties:
+    if c > 1114111:
+        return UnicodeProperties(17262, c, 0)
+    let row = unicode_row(c)
+    let folded = c + ((row >> 5) & 262143) - 131072
+    return UnicodeProperties(category_code(row & 31), folded, row >> 23)
+
+pub fn simple_fold(c: U64) -> U64:
+    if c >= 65 && c <= 90:
+        return c + 32
+    if c < 128:
+        return c
+    // Latin-1 has two contiguous uppercase runs and one exceptional
+    // mapping, MICRO SIGN to GREEK SMALL LETTER MU.
+    if c < 256:
+        if (c >= 192 && c <= 214) || (c >= 216 && c <= 222):
+            return c + 32
+        if c == 181:
+            return 956
+        return c
+    if c > 1114111:
+        return c
+    return c + ((unicode_row(c) >> 5) & 262143) - 131072
+
+pub fn general_category(c: U64) -> U64:
+    return category_code(unicode_row(c) & 31)
+
+pub fn unicode_whitespace(c: U64) -> Bool:
+    if c < 128:
+        return c == 32 || (c >= 9 && c <= 13)
+    return c == 133 || general_category(c) / 256 == 90
