@@ -25,21 +25,29 @@ enum Operand {
 const MAX_ARGS: usize = 8;
 const MAX_STEPS: usize = 4;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Binary(Bits),
+    Mask(IntCC),
+    // Index of an earlier mask. Both arms are total byte expressions.
+    Select(u8),
+}
+
 // Steps are topologically ordered. A result index always references
 // a completed earlier step, even when a wrapper repeats a computed input.
 #[derive(Clone, Copy)]
 pub(in crate::compiler::native) struct Recipe {
-    steps: [(Bits, [Operand; 2]); MAX_STEPS],
+    steps: [(Step, [Operand; 2]); MAX_STEPS],
     len: usize,
     output: Operand,
 }
 
 impl Recipe {
     fn empty() -> Self {
-        Self { steps: [(Bits::Or, [Operand::First; 2]); MAX_STEPS], len: 0, output: Operand::First }
+        Self { steps: [(Step::Binary(Bits::Or), [Operand::First; 2]); MAX_STEPS], len: 0, output: Operand::First }
     }
 
-    fn push(&mut self, bits: Bits, inputs: [Operand; 2]) -> Option<Operand> {
+    fn push(&mut self, bits: Step, inputs: [Operand; 2]) -> Option<Operand> {
         // Only total operations enter this list. Share identical
         // subexpressions without dropping their input access checks.
         if let Some(i) = self.steps[..self.len].iter().position(|step| *step == (bits, inputs)) {
@@ -65,8 +73,13 @@ impl Recipe {
         {
             return None;
         }
-        let [prefix @ .., Stmt::Return(expr, drops, _)] = body(&f.body) else { return None };
-        if !drops.is_empty() || prefix.len() > MAX_STEPS {
+        let (prefix, tail) = match body(&f.body) {
+            [prefix @ .., branch @ Stmt::If(..), fallback @ Stmt::Return(..)] =>
+                (prefix, (branch, Some(fallback))),
+            [prefix @ .., last] => (prefix, (last, None)),
+            [] => return None,
+        };
+        if prefix.len() > MAX_STEPS {
             return None;
         }
         let mut bindings = [None; MAX_STEPS + MAX_ARGS];
@@ -82,7 +95,28 @@ impl Recipe {
                 return None;
             }
         }
-        self.expr(plan, expr, &bindings, fuel, depth)
+        let returned = |recipe: &mut Self, stmt: &Stmt, fuel: &mut usize| {
+            let Stmt::Return(expr, drops, _) = stmt else { return None };
+            if !drops.is_empty() { return None; }
+            recipe.expr(plan, expr, &bindings, fuel, depth)
+        };
+        let (last, fallback) = tail;
+        let Stmt::If(test, yes, no) = last else { return returned(self, last, fuel) };
+        let [taken] = body(yes) else { return None };
+        let skipped = match (body(no), fallback) {
+            ([], Some(stmt)) | ([stmt], None) => stmt,
+            _ => return None,
+        };
+        let Logical::Binary(_, op, left, right) = &test.kind else { return None };
+        let cc = super::relation(op)?;
+        let x = self.expr(plan, left, &bindings, fuel, depth)?;
+        let y = self.expr(plan, right, &bindings, fuel, depth)?;
+        let Operand::Result(mask) = self.push(Step::Mask(cc), [x, y])? else { return None };
+        // Speculation is limited to the same total operations as straight-line
+        // recipes. A failure, effect or unsupported arm rejects the entire call.
+        let a = returned(self, taken, fuel)?;
+        let b = returned(self, skipped, fuel)?;
+        self.push(Step::Select(mask), [a, b])
     }
 
     fn expr(
@@ -101,7 +135,7 @@ impl Recipe {
         let (op, args) = operation(e)?;
         let values = args.bind(|arg| self.expr(plan, arg, params, fuel, depth + 1))?;
         match op {
-            Operation::Direct(bits) => self.push(bits, [values[0], values[1]]),
+            Operation::Direct(bits) => self.push(Step::Binary(bits), [values[0], values[1]]),
             Operation::Call(id) => self.helper(plan, id, &values[..args.len], fuel, depth + 1),
         }
     }
@@ -229,7 +263,7 @@ impl<'a> Sources<'a> {
         let output = self.collect(expr, index, functions, &mut recipe, 0)?;
         recipe.output = output;
         if !zip && (self.extra.is_some() || self.other.is_some() || recipe.steps[..recipe.len].iter().any(|(bits, _)|
-            matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul)))
+            matches!(bits, Step::Binary(Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul))))
         {
             return None;
         }
@@ -275,7 +309,7 @@ impl<'a> Sources<'a> {
             self.collect(arg, index, functions, recipe, depth + 1)
         })?;
         match op {
-            Operation::Direct(bits) => recipe.push(bits, [actuals[0], actuals[1]]),
+            Operation::Direct(bits) => recipe.push(Step::Binary(bits), [actuals[0], actuals[1]]),
             Operation::Call(id) => {
                 let callee = functions.get(id)?.byte_op.as_deref()?;
                 let mut results = [actuals[0]; MAX_STEPS];
@@ -288,7 +322,14 @@ impl<'a> Sources<'a> {
                 };
                 for (i, &(bits, args)) in callee.steps[..callee.len].iter().enumerate() {
                     let inputs = args.map(|arg| remap(arg, &results));
-                    results[i] = recipe.push(bits, inputs)?;
+                    let step = match bits {
+                        Step::Select(mask) => {
+                            let Operand::Result(mapped) = results[usize::from(mask)] else { return None };
+                            Step::Select(mapped)
+                        }
+                        other => other,
+                    };
+                    results[i] = recipe.push(step, inputs)?;
                 }
                 Some(remap(callee.output, &results))
             }
@@ -375,7 +416,7 @@ fn kernel<'a>(
         let output = sources.collect(expr, visible, functions, &mut recipe, 0)?;
         recipe.output = output;
         if !zip && (sources.extra.is_some() || sources.other.is_some() || recipe.steps[..recipe.len].iter().any(|(bits, _)|
-            matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul)))
+            matches!(bits, Step::Binary(Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul))))
         {
             return None;
         }
@@ -681,14 +722,21 @@ impl Recipe {
                 Operand::Result(j) => scalar[usize::from(j)],
                 _ => literal(b, arg),
             });
-            if let [Some(x), Some(y)] = values {
+            if let [Some(x), Some(y)] = values
+                && !matches!(op, Step::Select(mask) if scalar[usize::from(mask)].is_none())
+            {
                 let byte = match op {
-                    Bits::WrapAdd => b.fb.ins().iadd(x, y),
-                    Bits::WrapSub => b.fb.ins().isub(x, y),
-                    Bits::WrapMul => b.fb.ins().imul(x, y),
-                    Bits::Xor => b.fb.ins().bxor(x, y),
-                    Bits::And => b.fb.ins().band(x, y),
-                    Bits::Or => b.fb.ins().bor(x, y),
+                    Step::Mask(cc) => {
+                        let bit = b.fb.ins().icmp(cc, x, y);
+                        b.fb.ins().ineg(bit)
+                    }
+                    Step::Select(mask) => b.fb.ins().select(scalar[usize::from(mask)].unwrap(), x, y),
+                    Step::Binary(Bits::WrapAdd) => b.fb.ins().iadd(x, y),
+                    Step::Binary(Bits::WrapSub) => b.fb.ins().isub(x, y),
+                    Step::Binary(Bits::WrapMul) => b.fb.ins().imul(x, y),
+                    Step::Binary(Bits::Xor) => b.fb.ins().bxor(x, y),
+                    Step::Binary(Bits::And) => b.fb.ins().band(x, y),
+                    Step::Binary(Bits::Or) => b.fb.ins().bor(x, y),
                     _ => unreachable!(),
                 };
                 scalar[i] = Some(byte);
@@ -733,12 +781,14 @@ impl Prepared {
             if results[step].is_some() { continue; }
             let [bytes, key] = [0, 1].map(|i| resolve(inputs[i], &results, constants[step][i]));
             results[step] = Some(match op {
-                Bits::WrapAdd => b.fb.ins().iadd(bytes, key),
-                Bits::WrapSub => b.fb.ins().isub(bytes, key),
-                Bits::WrapMul => b.byte_product(bytes, key),
-                Bits::Xor => b.fb.ins().bxor(bytes, key),
-                Bits::And => b.fb.ins().band(bytes, key),
-                Bits::Or => b.fb.ins().bor(bytes, key),
+                Step::Mask(cc) => b.fb.ins().icmp(cc, bytes, key),
+                Step::Select(mask) => b.fb.ins().bitselect(results[usize::from(mask)].unwrap(), bytes, key),
+                Step::Binary(Bits::WrapAdd) => b.fb.ins().iadd(bytes, key),
+                Step::Binary(Bits::WrapSub) => b.fb.ins().isub(bytes, key),
+                Step::Binary(Bits::WrapMul) => b.byte_product(bytes, key),
+                Step::Binary(Bits::Xor) => b.fb.ins().bxor(bytes, key),
+                Step::Binary(Bits::And) => b.fb.ins().band(bytes, key),
+                Step::Binary(Bits::Or) => b.fb.ins().bor(bytes, key),
                 _ => unreachable!(),
             });
         }

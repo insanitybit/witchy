@@ -1194,6 +1194,57 @@ fn main(console: Console<Write>):
     assert "i8x16" not in body(source, "from_input", **isolated, WITCHY_NATIVE_OPT_DISABLE="maps")
 
 
+def check_map_select():
+    source = Path(tmp) / "byte-select.wy"
+    program = """import console
+
+fn classify(x: U8, threshold: U8, key: U8) -> U8:
+    if x < threshold:
+        return x ^ key
+    return x & 127
+
+fn route(key: U8, byte: U8, threshold: U8) -> U8:
+    return classify(byte, threshold, key)
+
+fn paint(dst: &mut [U8], src: &[U8], threshold: U8, key: U8):
+    for i in 0..dst.len():
+        dst[i] = route(key, src[i], threshold)
+
+fn main(console: Console<Write>):
+    let mut src: [U8; 67] = [0; 67]
+    let mut dst: [U8; 67] = [0; 67]
+    for i in 0..67:
+        src[i] = U8.truncate(i * 31)
+    paint(dst.slice_mut(), src.slice(), 124, 91)
+    for i in 0..67:
+        console.print_int(U8.to_u64(dst[i]))
+"""
+    raw = [i * 31 & 255 for i in range(67)]
+
+    def check(text, expected):
+        source.write_text(text)
+        source.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+        return body(source, "paint", **isolated)
+
+    code = check(program, [x ^ 91 if x < 124 else x & 127 for x in raw])
+    assert "load.i8x16" in code and "bitselect" in code, code
+    assert "load.i8x16" not in body(source, "paint", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
+    # An earlier caller operation shifts the select's mask index.
+    changed = program.replace("src[i], threshold", "src[i] ^ 7, threshold")
+    changed = changed.replace("return x ^ key", "return key").replace("return x & 127", "return 33")
+    code = check(changed, [91 if (x ^ 7) < 124 else 33 for x in raw])
+    assert "load.i8x16" in code and "bitselect" in code, code
+    # The condition is invariant while the selected values vary by lane.
+    code = check(program.replace("x < threshold", "key >= threshold"), [x & 127 for x in raw])
+    assert "load.i8x16" in code, code
+
+    # Speculating either subtraction across the branch could introduce a trap.
+    safe = program.replace("return x ^ key", "return U8.truncate(U8.to_u64(threshold) - U8.to_u64(x))")
+    safe = safe.replace("return x & 127", "return U8.truncate(U8.to_u64(x) - U8.to_u64(threshold))")
+    code = check(safe, [abs(x - 124) for x in raw])
+    assert "load.i8x16" not in code, code
+
+
 def check_map_formals():
     source = Path(tmp) / "map-formals.wy"
     program = """import console
@@ -5611,7 +5662,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
