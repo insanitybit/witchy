@@ -128,8 +128,22 @@ fn recurrence<'a>(
     s: &'a Stmt,
     index: u32,
     functions: &[super::super::super::Function],
+    map: &mut Option<super::maps::Transform<'a>>, maps: bool, zip: bool,
 ) -> Option<(Kind, u32, &'a Expr)> {
     let read = |e: &'a Expr, index| read(e, index, functions);
+    let mut term = |e: &'a Expr| {
+        if let Some(bytes) = read(e, index) {
+            return Some(bytes);
+        }
+        if !maps || e.ty != Ty::U64 {
+            return None;
+        }
+        let (bytes, transform) = super::maps::Transform::analyze(
+            widened(e, functions)?, index, functions, zip,
+        )?;
+        *map = Some(transform);
+        Some(bytes)
+    };
     if let Stmt::If(test, yes, no) = s {
         if !body(no).is_empty() {
             return None;
@@ -168,7 +182,7 @@ fn recurrence<'a>(
         return None;
     }
     if let Some(Binary::Add) = op {
-        return Some((Kind::Sum, p.root, read(e, index)?));
+        return Some((Kind::Sum, p.root, term(e)?));
     }
     if op.is_some() {
         return None;
@@ -195,7 +209,7 @@ fn recurrence<'a>(
     } else {
         return None;
     };
-    Some((kind, p.root, read(input, index)?))
+    Some((kind, p.root, term(input)?))
 }
 
 // Sum the distance from a lower bound for widened bytes in an inclusive
@@ -408,6 +422,7 @@ impl Body<'_, '_> {
             filter = Some((cc, needle, source));
             update = step;
         }
+        let mut map = None;
         let mut interval = None;
         let (kind, total, bytes) = if let Some((bounds, value, total, bytes)) = range {
             if [id, visible].contains(&value)
@@ -423,7 +438,10 @@ impl Body<'_, '_> {
             }
             interval = Some(bounds);
             (Kind::Sum, total, bytes)
-        } else if let Some(plan) = recurrence(update, visible, self.functions) {
+        } else if let Some(plan) = recurrence(
+            update, visible, self.functions, &mut map,
+            self.loops.maps && filter.is_none(), self.loops.zipmaps,
+        ) {
             plan
         } else {
             return Ok(());
@@ -438,6 +456,9 @@ impl Body<'_, '_> {
             || matches!(n.kind, Logical::U64(0..=15))
         {
             self.loops.fold_short += 1;
+            return Ok(());
+        }
+        if map.as_ref().is_some_and(|m| !m.stable(self, &[id, visible, total])) {
             return Ok(());
         }
         if total == id
@@ -473,7 +494,7 @@ impl Body<'_, '_> {
             72
         } else {
             56
-        };
+        } + map.as_ref().map_or(0, |m| m.cost());
         if self.loops.growth + cost > self.loops.available {
             self.loops.fold_budget += 1;
             return Ok(());
@@ -528,6 +549,7 @@ impl Body<'_, '_> {
         } else {
             None
         };
+        let prepared = map.map(|m| m.prepare(self)).transpose()?;
         let head = self.fb.create_block();
         let finish = self.fb.create_block();
         let tail = self.fb.create_block();
@@ -550,6 +572,7 @@ impl Body<'_, '_> {
         let at = self.fb.use_var(index);
         let addr = self.fb.ins().iadd(base, at);
         let lanes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
+        let lanes = prepared.map_or(lanes, |m| m.transform(self, lanes));
         let lanes = subtract.map_or(lanes, |origin| self.fb.ins().isub(lanes, origin));
         let lanes = kind.filtered(self, lanes, mask);
         let part = kind.chunk(self, lanes);

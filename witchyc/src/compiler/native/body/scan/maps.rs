@@ -502,28 +502,7 @@ impl Body<'_, '_> {
         } else {
             None
         };
-        // Materialize literal vectors outside the loop. Preserve all
-        // input extent checks even for a constant result.
-        let output_literal = match k.op.map(|recipe| recipe.output) {
-            Some(Operand::Literal(n)) => {
-                let byte = self.fb.ins().iconst(I8, i64::from(n));
-                Some(self.fb.ins().splat(I8X16, byte))
-            }
-            _ => None,
-        };
-        let mut constants = [[None; 2]; MAX_STEPS];
-        if let Some(recipe) = k.op {
-            for (slot, (_, inputs)) in constants.iter_mut().zip(&recipe.steps[..recipe.len]) {
-                *slot = inputs.map(|operand| {
-                    if let Operand::Literal(n) = operand {
-                        let byte = self.fb.ins().iconst(I8, i64::from(n));
-                        Some(self.fb.ins().splat(I8X16, byte))
-                    } else {
-                        None
-                    }
-                });
-            }
-        }
+        let prepared = k.op.map(|recipe| recipe.prepare(self, key));
         let stop = self.chunk_stop(end, 16);
         let head = self.fb.create_block();
         let run = self.fb.create_block();
@@ -539,46 +518,12 @@ impl Body<'_, '_> {
             let addr = self.fb.ins().iadd(base, at);
             self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0)
         };
-        let result = if let Some(recipe) = k.op {
+        let result = if let Some(map) = prepared {
             let bytes = load(bases[0]);
             let other = k.other.map(|_| {
                 if bases[0] == bases[1] { bytes } else { load(bases[1]) }
             });
-            let resolve = |operand, results: &[Value; MAX_STEPS], literal: Option<Value>| {
-                match operand {
-                    Operand::First => bytes,
-                    Operand::Second => other.expect("second source"),
-                    Operand::Key => key.expect("invariant key"),
-                    Operand::Result(i) => results[usize::from(i)],
-                    Operand::Literal(_) => literal.expect("prepared literal"),
-                }
-            };
-            let mut results = [bytes; MAX_STEPS];
-            for (step, &(op, inputs)) in recipe.steps[..recipe.len].iter().enumerate() {
-                let [bytes, key] = [0, 1].map(|i| resolve(inputs[i], &results, constants[step][i]));
-                results[step] = match op {
-                    Bits::WrapAdd => self.fb.ins().iadd(bytes, key),
-                    Bits::WrapSub => self.fb.ins().isub(bytes, key),
-                    Bits::WrapMul => self.byte_product(bytes, key),
-                    Bits::Xor => self.fb.ins().bxor(bytes, key),
-                    Bits::And => self.fb.ins().band(bytes, key),
-                    Bits::Or => self.fb.ins().bor(bytes, key),
-                    _ => unreachable!(),
-                };
-            }
-            // Restore every local at the last completed scalar iteration.
-            // SSA cleanup removes dead lanes when a binding stays local.
-            for &(var, operand) in bindings.iter().flatten() {
-                let wide = if let Operand::Literal(n) = operand {
-                    self.fb.ins().iconst(I64, i64::from(n))
-                } else {
-                    let vector = resolve(operand, &results, None);
-                    let lane = self.fb.ins().extractlane(vector, 15);
-                    self.fb.ins().uextend(I64, lane)
-                };
-                self.fb.def_var(var, wide);
-            }
-            resolve(recipe.output, &results, output_literal)
+            map.emit(self, bytes, other, &bindings)
         } else {
             key.unwrap_or_else(|| load(bases[0]))
         };
@@ -599,5 +544,121 @@ impl Body<'_, '_> {
         self.fb.ins().jump(head, &[]);
         self.switch_to(tail);
         Ok(true)
+    }
+}
+
+pub(super) struct Transform<'a> {
+    recipe: Recipe,
+    key: Option<&'a Expr>,
+}
+
+pub(super) struct Prepared {
+    recipe: Recipe,
+    key: Option<Value>,
+    constants: [[Option<Value>; 2]; MAX_STEPS],
+    output_literal: Option<Value>,
+}
+
+impl<'a> Transform<'a> {
+    // Reductions currently prove one contiguous input extent. Repeated
+    // references to it may share the load. A second stream needs its own guard.
+    pub(super) fn analyze(
+        expr: &'a Expr, index: u32, functions: &[Function], zip: bool,
+    ) -> Option<(&'a Expr, Self)> {
+        let mut sources = Sources::default();
+        let mut recipe = Recipe::empty();
+        let output = sources.collect(expr, index, functions, &mut recipe, 0)?;
+        recipe.output = output;
+        if sources.other.is_some() || (!zip && recipe.steps[..recipe.len].iter().any(|(bits, _)|
+            matches!(bits, Bits::WrapAdd | Bits::WrapSub | Bits::WrapMul)))
+        {
+            return None;
+        }
+        Some((sources.first?, Self { recipe, key: sources.key }))
+    }
+
+    pub(super) fn cost(&self) -> usize {
+        8 + 16 * self.recipe.len
+    }
+
+    pub(super) fn stable(&self, b: &Body<'_, '_>, changed: &[u32]) -> bool {
+        self.key.is_none_or(|e| root(e).is_some_and(|id| !changed.contains(&id)
+            && matches!(b.locals[id as usize], Local::Scalar(_, I64))))
+    }
+
+    pub(super) fn prepare(self, b: &mut Body<'_, '_>) -> Result<Prepared> {
+        let key = if let Some(e) = self.key {
+            let word = b.one(e)?;
+            let byte = b.fb.ins().ireduce(I8, word);
+            Some(b.fb.ins().splat(I8X16, byte))
+        } else {
+            None
+        };
+        Ok(self.recipe.prepare(b, key))
+    }
+}
+
+impl Recipe {
+    fn prepare(self, b: &mut Body<'_, '_>, key: Option<Value>) -> Prepared {
+        let mut literal = |operand| match operand {
+            Operand::Literal(n) => {
+                let byte = b.fb.ins().iconst(I8, i64::from(n));
+                Some(b.fb.ins().splat(I8X16, byte))
+            }
+            _ => None,
+        };
+        let mut constants = [[None; 2]; MAX_STEPS];
+        for (slot, (_, inputs)) in constants.iter_mut().zip(&self.steps[..self.len]) {
+            *slot = inputs.map(&mut literal);
+        }
+        Prepared { recipe: self, key, constants, output_literal: literal(self.output) }
+    }
+}
+
+impl Prepared {
+    pub(super) fn transform(self, b: &mut Body<'_, '_>, bytes: Value) -> Value {
+        self.emit(b, bytes, None, &[])
+    }
+
+    fn emit(
+        self, b: &mut Body<'_, '_>, bytes: Value, other: Option<Value>,
+        bindings: &[Option<(cranelift_frontend::Variable, Operand)>],
+    ) -> Value {
+        let Self { recipe, key, constants, output_literal } = self;
+        let resolve = |operand, results: &[Value; MAX_STEPS], literal: Option<Value>| {
+            match operand {
+                Operand::First => bytes,
+                Operand::Second => other.expect("second source"),
+                Operand::Key => key.expect("invariant key"),
+                Operand::Result(i) => results[usize::from(i)],
+                Operand::Literal(_) => literal.expect("prepared literal"),
+            }
+        };
+        let mut results = [bytes; MAX_STEPS];
+        for (step, &(op, inputs)) in recipe.steps[..recipe.len].iter().enumerate() {
+            let [bytes, key] = [0, 1].map(|i| resolve(inputs[i], &results, constants[step][i]));
+            results[step] = match op {
+                Bits::WrapAdd => b.fb.ins().iadd(bytes, key),
+                Bits::WrapSub => b.fb.ins().isub(bytes, key),
+                Bits::WrapMul => b.byte_product(bytes, key),
+                Bits::Xor => b.fb.ins().bxor(bytes, key),
+                Bits::And => b.fb.ins().band(bytes, key),
+                Bits::Or => b.fb.ins().bor(bytes, key),
+                _ => unreachable!(),
+            };
+        }
+        // Restore every local at the last completed scalar iteration.
+        // SSA cleanup removes dead lanes when a binding stays local.
+        for &(var, operand) in bindings.iter().flatten() {
+            let wide = if let Operand::Literal(n) = operand {
+                b.fb.ins().iconst(I64, i64::from(n))
+            } else {
+                let vector = resolve(operand, &results, None);
+                let lane = b.fb.ins().extractlane(vector, 15);
+                b.fb.ins().uextend(I64, lane)
+            };
+            b.fb.def_var(var, wide);
+        }
+        resolve(recipe.output, &results, output_literal)
     }
 }
