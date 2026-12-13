@@ -5241,6 +5241,26 @@ fn main(console: Console<Write>):
     live.with_suffix(".expected").write_bytes(b"8\n24\n")
     assert "load.i64" in body(live, "audit", **isolated)
 
+    # Removing the only store enables a complete read survey and
+    # returned-field discovery before the caller is lowered.
+    writer = getter.replace(": &Account", ": &mut Account").replace(
+        "let row =", "let mut row =").replace("audit(&row", "audit(&mut row")
+    writer = writer.replace("    if (n", "    let saved = account.points\n    if (n").replace(
+        "return account.reserve", "account.points = account.reserve").replace("return account.points", "return saved")
+    live.write_text(writer)
+    live.with_suffix(".expected").write_bytes(b"8\n8\n")
+    survey = Path(tmp) / "writer-getter.tsv"
+    audit = body(live, "audit", WITCHY_NATIVE_OPT_REPORT=str(survey), **isolated)
+    assert "call fn" in audit and "load.i64" not in audit, audit
+    with survey.open() as stream:
+        changes = [r["decisions"] for r in csv.DictReader(stream, delimiter="\t")
+                   if r["pass"] == "regions" and r["stage"] == "revisit" and r["instance_key"].startswith("pick@")]
+    assert changes == [f"wave=1,{k}=applied" for k in ("writes", "reads", "returned-field")], changes
+    assert "load.i64" in body(live, "audit", WITCHY_NATIVE_OPT_DISABLE="revisit", **isolated)
+    live.write_text(writer.replace("> 15", "> 14"))
+    live.with_suffix(".expected").write_bytes(b"8\n24\n")
+    assert "load.i64" in body(live, "audit", **isolated)
+
     repeated = Path(tmp) / "live-reads.wy"
     calls = getter.replace("fn audit(account: &Account", "fn audit(account: &mut Account")
     calls = calls.replace("let row =", "let mut row =").replace("audit(&row", "audit(&mut row")

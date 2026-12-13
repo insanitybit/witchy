@@ -694,10 +694,26 @@ impl Regions {
     // dependencies. A common return field alone cannot justify call reuse.
     pub(super) fn refresh_reads(
         &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
+        write_survey: bool,
     ) -> Option<(usize, &'static str)> {
-        let old = self.reads.get(&id)?;
-        if !self.fields || old.len() < 2 {
+        if !self.fields {
             return None;
+        }
+        let old = self.reads.get(&id);
+        if let Some(fields) = old {
+            if fields.len() < 2 {
+                return None;
+            }
+        } else {
+            // A store precluded a read summary in the initial survey.
+            // Start one only after a complete rescan removed every write.
+            if !write_survey || !roots.iter().any(|(_, r)| r.owners.is_empty()) {
+                return None;
+            }
+            let writes = self.writes.get(&id)?;
+            if writes.whole != 0 || !writes.spans.is_empty() {
+                return None;
+            }
         }
         let cost = f.dfg.num_insts();
         if cost > 64 || cost > self.remaining {
@@ -731,7 +747,9 @@ impl Regions {
                 }
             }
         }
-        if live.len() >= old.len() || !live.iter().all(|field| old.contains(field)) {
+        if old.map_or(live.is_empty(), |old|
+            live.len() >= old.len() || !live.iter().all(|field| old.contains(field)))
+        {
             return Some((cost, "unchanged"));
         }
         self.reads.insert(id, live);

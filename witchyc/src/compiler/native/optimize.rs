@@ -1416,17 +1416,22 @@ impl Pipeline {
                     pending.before_values(f, &mut current, true);
                 }
                 if changed_edges && self.regions_enabled && !roots.is_empty() {
-                    for reads in [false, true] {
+                    // A removed store can turn a writer into a getter in
+                    // this same wave. Publish only complete facts, in order.
+                    enum Refresh { Writes, Reads, Result }
+                    let mut write_survey = false;
+                    for query in [Refresh::Writes, Refresh::Reads, Refresh::Result] {
                         let start = self.report.as_ref().map(|_| Instant::now());
-                        let refresh = if reads {
-                            self.regions.refresh_reads(id, f, &current, roots).map(|result| ("reads", result))
-                        } else {
-                            self.regions.refresh_writes(id, f, &current, roots)
-                                .map(|result| ("writes", result))
-                                .or_else(|| self.regions.refresh_result(id, f, &current, roots)
-                                    .map(|result| ("returned-field", result)))
+                        let (kind, refresh) = match query {
+                            Refresh::Writes => {
+                                let result = self.regions.refresh_writes(id, f, &current, roots);
+                                write_survey = result.is_some();
+                                ("writes", result)
+                            }
+                            Refresh::Reads => ("reads", self.regions.refresh_reads(id, f, &current, roots, write_survey)),
+                            Refresh::Result => ("returned-field", self.regions.refresh_result(id, f, &current, roots)),
                         };
-                        if let Some((kind, (cost, outcome))) = refresh
+                        if let Some((cost, outcome)) = refresh
                             && let (Some(report), Some(start)) = (&mut self.report, start)
                         {
                             let details = format!("wave={wave},{kind}={outcome}");
