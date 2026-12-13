@@ -91,7 +91,16 @@ fn main(console: Console<Write>):
     late.write_text(source)
     late.with_suffix(".expected").write_bytes(b"9624192\n")
     for disabled in ("", "revisit", "carried"):
-        ir = body(late, "main", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        trace = Path(tmp) / f"late-{disabled}.tsv"
+        ir = body(late, "main", WITCHY_NATIVE_OPT_DISABLE=disabled,
+                  WITCHY_NATIVE_OPT_REPORT=str(trace))
+        with trace.open() as stream:
+            visits = [row["pass"] for row in csv.DictReader(stream, delimiter="\t")
+                      if row["stage"] == "revisit" and row["instance_key"].startswith("main@")]
+        if not disabled:
+            assert visits.count("guards") == 1 and visits.index("induction") < visits.index("guards"), visits
+        elif disabled == "revisit":
+            assert not visits, visits
         assert (ir.index("umulhi") < ir.index("load.i8 ")) == (not disabled), ir
     # Keep the update when a reachable byte can change the threshold.
     late.write_text(source.replace("pixel > 255", "pixel > 200"))

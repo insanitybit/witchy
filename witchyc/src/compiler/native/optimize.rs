@@ -13,17 +13,31 @@ use std::{fs::File, io::Write, time::Instant};
 struct PendingFlow {
     control: bool,
     arguments: bool,
+    // Refreshing equivalences for a scalar or loop query does not
+    // discharge the separate obligation to reconsider predicates.
+    guards: bool,
 }
 
 impl PendingFlow {
     fn edges(&mut self, changed: bool) {
         self.control |= changed;
+        self.equivalences(changed);
+    }
+
+    fn equivalences(&mut self, changed: bool) {
         self.arguments |= changed;
+        self.guards |= changed;
+    }
+
+    fn take_guards(&mut self) -> bool {
+        std::mem::take(&mut self.guards)
     }
 
     fn scalar(&mut self, changes: &super::scalar::Counts) {
         self.edges(changes.branches != 0);
-        self.arguments |= changes.pruned != 0 || changes.converged;
+        self.equivalences(changes.converged);
+        // Dropping unused arguments cannot change a live predicate.
+        self.arguments |= changes.pruned != 0;
     }
 
     fn before_columns(&mut self, f: &cranelift_codegen::ir::Function, flow: &mut super::alias::Flow) {
@@ -959,7 +973,7 @@ impl Pipeline {
                 }
                 merged = self.merge_columns(f, Some(current), index, "post-scalar",
                     (values.repeated_checks == 0 && values.branches == 0).then_some(values.joins.as_slice()), reachable)? != 0;
-                pending.arguments |= merged;
+                pending.equivalences(merged);
             }
             // Even if guards remove nothing, they must see the new joins.
             pending.before_values(f, current, self.across_joins);
@@ -990,6 +1004,9 @@ impl Pipeline {
             && self.revisit && (values.converged || merged || values.branches + counts.removed > 0)
         {
             const MAX_WAVES: usize = 3;
+            // The first guard walk already observed initial scalar and
+            // column edits. Only subsequent changes need a second walk.
+            pending.take_guards();
             let mut guards_changed = counts.removed != 0;
             pending.edges(guards_changed);
             let mut candidates = counts.branches - counts.removed;
@@ -1008,7 +1025,7 @@ impl Pipeline {
                 // check. A guard edit or a later wave invalidates it again.
                 if live_columns && changed_edges && (wave > 1 || guards_changed) {
                     let removed = self.merge_columns(f, Some(&current), index, "live-edges", None, true)?;
-                    pending.arguments |= removed != 0;
+                    pending.equivalences(removed != 0);
                     pending.before_values(f, &mut current, true);
                 }
                 if changed_edges && self.regions_enabled && !roots.is_empty() {
@@ -1031,7 +1048,7 @@ impl Pipeline {
                             placement.push(inst);
                         }
                     }
-                    pending.arguments |= edited;
+                    pending.equivalences(edited);
                     pending.before_values(f, &mut current, true);
                 }
                 let start = self.report.as_ref().map(|_| Instant::now());
@@ -1047,8 +1064,9 @@ impl Pipeline {
                 candidates = candidates.saturating_sub(next.branches);
                 pending.scalar(&next);
                 let mut guards = super::guards::Counts::default();
-                if self.across_joins && candidates >= 2 && (guards_changed || next.branches != 0 || next.converged)
+                if self.guards && self.across_joins && candidates >= 2
                     && self.guard_budget.min(self.revisit_budget) >= f.dfg.num_insts()
+                    && pending.take_guards()
                 {
                     let guard_start = self.report.as_ref().map(|_| Instant::now());
                     pending.before_values(f, &mut current, true);
@@ -1072,7 +1090,7 @@ impl Pipeline {
                 // check. After an edge edit defer to the next fresh flow.
                 let joined = next.branches == 0 && !guards_changed && !next.joins.is_empty()
                     && self.merge_columns(f, Some(&current), index, "revisit", Some(&next.joins), false)? != 0;
-                pending.arguments |= joined;
+                pending.equivalences(joined);
                 let stable = next.branches == 0 && !next.converged && !guards_changed && !joined;
                 if let (Some(report), Some(ns)) = (&mut self.report, scalar_ns) {
                     let outcome = if status == "budget" { "budget" }
@@ -1296,4 +1314,15 @@ fn pending_flow_defers_equivalences_until_after_column_edits() {
     pending.before_values(&f, &mut flow, true);
     assert_eq!(flow.invariant(arg), y);
     assert!(!pending.control && !pending.arguments);
+    assert!(pending.take_guards());
+    assert!(!pending.take_guards());
+
+    // A column merge after the guard walk is enough on its own, even
+    // when the next scalar walk sees no new executable edges or joins.
+    pending.equivalences(true);
+    pending.before_values(&f, &mut flow, true);
+    pending.scalar(&super::scalar::Counts::default());
+    assert!(pending.take_guards());
+    pending.scalar(&super::scalar::Counts { pruned: 1, ..Default::default() });
+    assert!(!pending.take_guards());
 }

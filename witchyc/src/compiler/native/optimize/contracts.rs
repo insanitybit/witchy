@@ -188,7 +188,7 @@ pub(super) const INDUCTION: Contract = Contract {
     writes: "arguments,definitions,proposals",
     invalidates: "equivalences,uses,loop facts",
     charges: "loop visits",
-    consumers: "columns,scalar,placement",
+    consumers: "columns,scalar,guards,placement",
 };
 
 pub(super) const COLUMNS: Contract = Contract {
