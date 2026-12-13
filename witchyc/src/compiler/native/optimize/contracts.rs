@@ -27,7 +27,7 @@ pub(super) const WRITERS: Contract = Contract {
     reads: "borrowed parameters,wrapper statements,call targets",
     writes: "lowering order",
     invalidates: "candidate availability",
-    charges: "candidate bodies",
+    charges: "candidate bodies and up to eight dependency checks each",
     consumers: "regions,effects,inline",
 };
 

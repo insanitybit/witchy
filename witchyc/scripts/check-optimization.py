@@ -5276,6 +5276,11 @@ fn main(console: Console<Write>):
         audit = body(live, "audit", **isolated)
         assert "call fn" in audit and "load.i64" not in audit, audit
         assert "load.i64" in body(live, "audit", WITCHY_NATIVE_OPT_DISABLE="dependencies", **isolated)
+        middle = relay.replace("fn relay", "fn middle")
+        live.write_text(live.read_text().replace("saved = pick", "saved = middle")
+                        .replace("fn relay", middle + "fn relay"))
+        audit = body(live, "audit", **isolated)
+        assert "call fn" in audit and "load.i64" not in audit, audit
     live.write_text(live.read_text().replace("> 15", "> 14"))
     live.with_suffix(".expected").write_bytes(b"4\n8\n24\n")
     assert "load.i64" in body(live, "audit", **isolated)

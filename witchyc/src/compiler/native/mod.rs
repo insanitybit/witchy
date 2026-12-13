@@ -593,17 +593,8 @@ fn object(
         predicates = order;
     }
     if optimizer.schedule_writers() {
-        let mut kept = 0;
-        for pos in 0..rest.len() {
-            let i = rest[pos].0;
-            if optimizer.early_writer(&plan, source_leaves, i)? {
-                predicates.push(i);
-            } else {
-                rest[kept] = rest[pos];
-                kept += 1;
-            }
-        }
-        rest.truncate(kept);
+        let promoted = optimizer.early_writers(&plan, source_leaves, rest.iter().map(|r| r.0), &mut predicates)?;
+        rest.retain(|(i, _)| !promoted.contains(i));
     }
     let mut deferred_filters = Vec::new();
     let ready = first.len() + predicates.len();

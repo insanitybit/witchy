@@ -676,15 +676,52 @@ impl Pipeline {
 
     // Only change availability. The physical summary still has to prove
     // noninterference separately for every use in the caller.
-    pub(super) fn early_writer(
-        &mut self, plan: &crate::compiler::instances::Plan, leaves: &[bool], index: usize,
-    ) -> super::Result<bool> {
+    pub(super) fn early_writers(
+        &mut self, plan: &crate::compiler::instances::Plan, leaves: &[bool],
+        indices: impl Iterator<Item = usize>, order: &mut Vec<usize>,
+    ) -> super::Result<std::collections::BTreeSet<usize>> {
+        let mut promoted = std::collections::BTreeSet::new();
+        let mut pending = Vec::new();
+        for index in indices {
+            if let Some((id, ns)) = self.writer_target(plan, index)? {
+                pending.push((index, id, ns));
+            }
+        }
+        // Each charged wrapper has one dependency. Resolve at most eight
+        // layers in discovery order. Cycles never become ready.
+        for depth in 1..=8 {
+            let first = order.len();
+            let mut kept = 0;
+            for pos in 0..pending.len() {
+                let (index, id, ns) = pending[pos];
+                if leaves[plan.instances[id].definition.0 as usize] || promoted.contains(&id) {
+                    order.push(index);
+                    self.writer_report(index, ns, Ok((id, depth)))?;
+                } else {
+                    pending[kept] = pending[pos];
+                    kept += 1;
+                }
+            }
+            pending.truncate(kept);
+            if first == order.len() { break; }
+            promoted.extend(order[first..].iter().copied());
+            if pending.is_empty() { break; }
+        }
+        for (index, _, ns) in pending {
+            self.writer_report(index, ns, Err("nonleaf"))?;
+        }
+        Ok(promoted)
+    }
+
+    fn writer_target(
+        &mut self, plan: &crate::compiler::instances::Plan, index: usize,
+    ) -> super::Result<Option<(usize, u128)>> {
         use crate::compiler::logical_body::{Stmt, Ty, Value};
         let f = &plan.instances[index].function;
         if f.body.len() > 4 || f.params.len() > 8
             || !f.params.iter().any(|ty| matches!(ty, Ty::Borrow { .. }))
         {
-            return Ok(false);
+            return Ok(None);
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let decide = || {
@@ -719,29 +756,39 @@ impl Pipeline {
             };
             let Value::Call(call) = &expr.kind else { return Err("expression") };
             let id = call.instance.ok_or("unknown-target")? as usize;
-            if !leaves[plan.instances[id].definition.0 as usize] {
-                return Err("nonleaf");
-            }
             Ok(id)
         };
-        let (visits, decision) = match &mut self.writer_budget {
-            None => (0, Err("disabled")),
-            Some(0) => (0, Err("budget")),
+        let decision = match &mut self.writer_budget {
+            None => Err("disabled"),
+            Some(0) => Err("budget"),
             Some(fuel) => {
                 *fuel -= 1;
-                (1, decide())
+                decide()
             }
         };
-        if let (Some(report), Some(start)) = (&mut self.report, start) {
+        let ns = start.map_or(0, |s| s.elapsed().as_nanos());
+        match decision {
+            Ok(id) => Ok(Some((id, ns))),
+            Err(reason) => {
+                self.writer_report(index, ns, Err(reason))?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn writer_report(&mut self, index: usize, ns: u128, decision: Result<(usize, usize), &str>) -> super::Result<()> {
+        if let Some(report) = &mut self.report {
+            let visits = usize::from(!matches!(decision, Err("budget" | "disabled")));
             let (status, detail) = match decision {
-                Ok(id) => ("applied", format!("leaf={id}")),
+                Ok((id, 1)) => ("applied", format!("leaf={id}")),
+                Ok((id, depth)) => ("applied", format!("wrapper={id},depth={depth}")),
                 Err(reason) => (reason, String::new()),
             };
             report.row(contracts::WRITERS, index, "schedule", &detail, format_args!(
-                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", ns
             )).map_err(error)?;
         }
-        Ok(decision.is_ok())
+        Ok(())
     }
 
     // One bounded component query for all pending predicate roots.
