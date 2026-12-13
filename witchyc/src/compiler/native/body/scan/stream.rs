@@ -654,11 +654,14 @@ impl Body<'_, '_> {
             recipe.prepare(self, key)
         });
         let prepared = c.transform.map(|m| m.prepare(self)).transpose()?;
+        let sum = super::fold::Kind::Sum;
+        let initial = if c.sum { sum.initial(self) } else { seed };
+        let ty = self.fb.func.dfg.value_type(initial);
         let at = self.fb.append_block_param(head, I64);
-        let count = self.fb.append_block_param(head, I64);
+        let count = self.fb.append_block_param(head, ty);
         self.fb
             .ins()
-            .brif(safe, head, &[start.into(), seed.into()], tail, &[]);
+            .brif(safe, head, &[start.into(), initial.into()], tail, &[]);
         self.switch_to(head);
         let ptr = self.fb.ins().iadd(base, at);
         let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), ptr, 0);
@@ -666,12 +669,10 @@ impl Body<'_, '_> {
         // below contribute only where that predicate accepts the byte.
         let bytes = producer.map_or(bytes, |m| m.transform(self, bytes, None));
         let delta = if c.sum {
-            let kind = super::fold::Kind::Sum;
             let bytes = subtract.map_or(bytes, |origin| self.fb.ins().isub(bytes, origin));
             let values = prepared.map_or(bytes, |m| m.transform(self, bytes, None));
-            let lanes = kind.filtered(self, values, bytes, mask);
-            let part = kind.chunk(self, lanes);
-            kind.horizontal(self, part)
+            let lanes = sum.filtered(self, values, bytes, mask);
+            sum.chunk(self, lanes)
         } else {
             let (cc, splat) = mask.expect("a count requires a predicate");
             self.count_matches(bytes, cc, splat)
@@ -684,7 +685,8 @@ impl Body<'_, '_> {
             .brif(more, head, &[next.into(), acc.into()], finish, &[]);
         self.switch_to(finish);
         self.write_location(output, &[next])?;
-        self.fb.def_var(total, acc);
+        let result = if c.sum { sum.finish(self, seed, acc) } else { acc };
+        self.fb.def_var(total, result);
         self.fb.ins().jump(tail, &[]);
         self.switch_to(tail);
         self.loops.scans += 1;

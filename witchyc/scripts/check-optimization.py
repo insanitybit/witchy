@@ -2079,18 +2079,29 @@ fn main(console: Console<Write>):
     expected.extend([2**64 - 1, 2**64 - 1, 2**64 - 1, 65535, 201 & 13, 96])
     masked.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
     isolated = {"WITCHY_NATIVE_INLINING": "off"}
+    def assert_lane_sum(ir):
+        chunk = next(block for block in ir.split("\nblock") if "load.i8x16" in block)
+        assert "i64x2" in chunk and "extractlane" not in chunk, chunk
+        assert ir.count("extractlane") == 2, ir
+
     for name in ("filtered", "bits", "mapped_sum", "adapted"):
-        assert "load.i8x16" in body(masked, name, **isolated)
+        ir = body(masked, name, **isolated)
+        assert "load.i8x16" in ir
+        if name != "bits":
+            assert_lane_sum(ir)
         for switch in ("fold", "conditions"):
             assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
     for name in ("encoded_iter", "encoded_filter"):
         ir = body(masked, name, **isolated)
+        assert_lane_sum(ir)
         assert ir.count("load.i8x16") == 1 and "bxor" in ir and "iadd_pairwise" in ir, ir
         assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE="maps", **isolated)
     assert "load.i8x16" not in body(masked, "encoded_filter", WITCHY_NATIVE_OPT_DISABLE="mapcalls", **isolated)
     for name in ("produced", "produced_count"):
         ir = body(masked, name, **isolated)
         assert ir.count("load.i8x16") == 1 and "band" in ir, ir
+        if name == "produced":
+            assert_lane_sum(ir)
         for switch in ("stream", "mapcalls"):
             assert "load.i8x16" not in body(masked, name, WITCHY_NATIVE_OPT_DISABLE=switch, **isolated)
     assert "load.i8x16" not in body(masked, "different", **isolated)

@@ -290,6 +290,29 @@ impl Body<'_, '_> {
 }
 
 impl Kind {
+    // Seed once after the vector prefix. For checked sums the guard
+    // bounds the sum of all nonnegative terms plus the original seed,
+    // so every lane partial and the final combination fit as well.
+    pub(super) fn initial(self, b: &mut Body<'_, '_>) -> Value {
+        if matches!(self, Kind::Sum | Kind::Wrap) {
+            let zero = b.constant(0);
+            b.fb.ins().splat(I64X2, zero)
+        } else {
+            let neutral = b.constant(if matches!(self, Kind::And | Kind::Min) {
+                255
+            } else {
+                0
+            });
+            let byte = b.fb.ins().ireduce(I8, neutral);
+            b.fb.ins().splat(I8X16, byte)
+        }
+    }
+
+    pub(super) fn finish(self, b: &mut Body<'_, '_>, seed: Value, lanes: Value) -> Value {
+        let reduced = self.horizontal(b, lanes);
+        self.merge(b, seed, reduced)
+    }
+
     fn merge(self, b: &mut Body<'_, '_>, x: Value, y: Value) -> Value {
         match self {
             Self::Sum | Self::Wrap => b.fb.ins().iadd(x, y),
@@ -334,7 +357,7 @@ impl Kind {
         b.fb.ins().iadd(lo, hi)
     }
 
-    pub(super) fn horizontal(self, b: &mut Body<'_, '_>, value: Value) -> Value {
+    fn horizontal(self, b: &mut Body<'_, '_>, value: Value) -> Value {
         if matches!(self, Self::Max | Self::Min) {
             // Reduce within each 64-bit half, keeping the result at
             // the low byte. Shifted-in zeros never reach those two
@@ -584,18 +607,7 @@ impl Body<'_, '_> {
         let head = self.fb.create_block();
         let finish = self.fb.create_block();
         let tail = self.fb.create_block();
-        let initial = if matches!(kind, Kind::Sum | Kind::Wrap) {
-            let zero = self.constant(0);
-            self.fb.ins().splat(I64X2, zero)
-        } else {
-            let neutral = self.constant(if matches!(kind, Kind::And | Kind::Min) {
-                255
-            } else {
-                0
-            });
-            let byte = self.fb.ins().ireduce(I8, neutral);
-            self.fb.ins().splat(I8X16, byte)
-        };
+        let initial = kind.initial(self);
         let ty = self.fb.func.dfg.value_type(initial);
         let state = self.fb.append_block_param(head, ty);
         self.fb.ins().brif(safe, head, &[initial.into()], tail, &[]);
@@ -628,8 +640,7 @@ impl Body<'_, '_> {
             let last = self.fb.ins().iadd_imm_s(next, -1);
             self.fb.def_var(copy, last);
         }
-        let reduced = kind.horizontal(self, combined);
-        let value = kind.merge(self, seed, reduced);
+        let value = kind.finish(self, seed, combined);
         self.fb.def_var(acc, value);
         self.fb.ins().jump(tail, &[]);
         self.switch_to(tail);
