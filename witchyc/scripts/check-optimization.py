@@ -4827,6 +4827,50 @@ fn main(out: Console<Write>, input: Console<Read>):
     data.write_bytes(b"ABC")
     assert run(exe, "--output", f"--input={data}").stdout == b"65066\n0\n10\n10\n10\n77\n"
 
+    # A task query observes the active context. A pause also allows
+    # resumption with a new word and ends the window for prior reads.
+    task = Path(tmp) / "task-context.wy"
+    task.write_text("""import console
+import tasks
+
+fn score(data: &[U8]) -> U64:
+    return U8.to_u64(data[0])
+
+fn context() -> U64:
+    if memory.in_task():
+        return memory.first_word()
+    return 999
+
+fn observed(data: &[U8]) -> U64:
+    return score(data) + context() + score(data)
+
+fn crossing(data: &[U8]) -> U64 suspends:
+    return score(data) + pause_for(31) + score(data)
+
+fn work(out: Console<Write>) suspends:
+    let data: [U8; 2] = [5; 2]
+    out.print_int(observed(data.slice()))
+    out.print_int(crossing(data.slice()))
+    out.print_int(context())
+
+fn main(out: Console<Write>, allocator: Allocator):
+    out.print_int(context())
+    let Ok(made): Task = Task.spawn(&allocator, 8192, work, out) else Err(back):
+        return
+    let mut task = made
+    let first = task.resume(13)
+    let second = task.resume(57)
+    task.close()
+""")
+    for disabled in ("", "interleaved"):
+        result = run(compiler, "build", task, "-o", exe, "--target=native", "--profile=release",
+                     WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert run(exe, "--output", "--allocator").stdout == b"999\n23\n67\n57\n"
+        for name in ("observed", "crossing"):
+            section = result.stderr.decode().split(f"; {name} after Cranelift's mid-end")[1].split("}", 1)[0]
+            expected = 1 if name == "observed" and not disabled else 2
+            assert section.count("load.i8 ") == expected, section
+
     source = Path(tmp) / "logger.wy"
     source.write_text("""import console
 
