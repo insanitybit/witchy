@@ -4,7 +4,7 @@
 //! trap or diverge, and is never moved or discarded here.
 use super::alias::{Flow, Root};
 use cranelift_codegen::ir::{
-    ExternalName, Function, Inst, InstructionData as Data, Opcode as Op, Value, ValueDef,
+    Block, ExternalName, Function, Inst, InstructionData as Data, Opcode as Op, Value, ValueDef,
 };
 use cranelift_module::FuncId;
 use std::collections::BTreeMap;
@@ -198,7 +198,8 @@ impl BlockMemory {
 }
 
 // Keep only facts with the same reaching SSA value on every edge.
-// An unseen predecessor (including a back edge) is a complete barrier.
+// Back edges require a separate clobber check before reusing any facts.
+// Any unseen non-latch predecessor remains a complete barrier.
 // Pending stores never participate in cross-block dead store removal.
 #[derive(Default)]
 struct Transfers {
@@ -206,27 +207,35 @@ struct Transfers {
 }
 
 impl Transfers {
-    fn enter(&self, flow: &Flow, block: cranelift_codegen::ir::Block, memory: &mut BlockMemory) {
+    fn enter(&self, flow: &Flow, block: Block, memory: &mut BlockMemory) -> bool {
+        let mut latch = false;
+        let mut first = true;
         for (index, pred) in flow.cfg.pred_iter(block).enumerate() {
             if index >= 4 {
                 memory.cells.clear();
-                return;
+                return false;
+            }
+            if flow.domtree.block_dominates(block, pred.block) {
+                latch = true;
+                continue;
             }
             let Some((_, facts)) = self.exits.iter().find(|(b, _)| *b == pred.block) else {
                 memory.cells.clear();
-                return;
+                return false;
             };
-            if index == 0 {
+            if first {
                 memory.cells.extend_from_slice(facts);
+                first = false;
             } else {
                 memory.cells.retain(|cell| facts.iter().any(|other|
                     other.field == cell.field && other.value == cell.value));
             }
             if memory.cells.is_empty() {
-                return;
+                return false;
             }
         }
         memory.observe();
+        latch && !memory.cells.is_empty()
     }
 }
 
@@ -307,6 +316,58 @@ impl Regions {
         }
     }
 
+    // Reuse a previously evaluated field only if every path back to the
+    // header preserves it. Walk backwards from all latches through nested
+    // loops, ignoring exit-only paths. Never introduce a load on entry.
+    fn stable_fields(
+        &mut self,
+        f: &Function,
+        flow: &Flow,
+        roots: &[(Value, Root)],
+        header: Block,
+        memory: &mut BlockMemory,
+        stats: &mut Counts,
+    ) -> Option<()> {
+        let mut blocks = vec![header];
+        let mut next = 0;
+        while next < blocks.len() && !memory.cells.is_empty() {
+            let block = blocks[next];
+            next += 1;
+            for pred in flow.cfg.pred_iter(block) {
+                self.transfers = self.transfers.checked_sub(1)?;
+                if !flow.domtree.block_dominates(header, pred.block) {
+                    if block != header {
+                        return None;
+                    }
+                    continue;
+                }
+                if !blocks.contains(&pred.block) {
+                    if blocks.len() >= 32 {
+                        return None;
+                    }
+                    blocks.push(pred.block);
+                }
+            }
+            for inst in f.layout.block_insts(block) {
+                self.transfers = self.transfers.checked_sub(1)?;
+                stats.visits += 1;
+                if let Data::Store { opcode: Op::Store, args: [value, addr], offset, flags } =
+                    f.dfg.insts[inst]
+                {
+                    let at = place(f, flow, roots, addr, true)?;
+                    let field = Field::new(at, offset.into(), f.dfg.value_type(value), flags)?;
+                    memory.cells.retain(|cell| !cell.field.overlaps(field));
+                } else {
+                    let writes = self.effects(f, flow, roots, inst)?;
+                    if writes.whole != 0 || !writes.spans.is_empty() {
+                        memory.cells.retain(|cell| !writes.clobbers(cell.field));
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn run(
         &mut self,
         id: FuncId,
@@ -362,7 +423,11 @@ impl Regions {
                 && Some(block) != f.layout.entry_block() && self.transfers >= 32
             {
                 self.transfers -= 32;
-                transfers.enter(flow, block, &mut memory);
+                if transfers.enter(flow, block, &mut memory)
+                    && self.stable_fields(f, flow, roots, block, &mut memory, stats).is_none()
+                {
+                    memory.cells.clear();
+                }
                 stats.merged += memory.cells.len();
             }
             previous = Some(block);

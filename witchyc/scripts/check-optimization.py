@@ -351,6 +351,49 @@ fn main(console: Console<Write>):
         ir = body(bins, "count", WITCHY_NATIVE_OPT_DISABLE=disable)
         assert ir.count("load.i64") == loads, ir
 
+    # A pre-loop field survives every latch only if no path writes it.
+    stable_loop = Path(tmp) / "stable-loop.wy"
+    stable_loop.write_text("""import console
+
+type Acc:
+    rate: U64
+    hits: U64
+
+fn tick(row: &mut Acc, amount: U64):
+    row.hits += amount
+
+fn accumulate(row: &mut Acc, n: U64) -> U64:
+    let mut sum = row.rate
+    for i in 0..n:
+        tick(row, i)
+        sum += row.rate
+    return sum
+
+fn main(console: Console<Write>):
+    let mut row = Acc(7, 1)
+    console.print_int(accumulate(&mut row, 0))
+    console.print_int(accumulate(&mut row, 5))
+    console.print_int(row.hits)
+""")
+    stable_loop.with_suffix(".expected").write_bytes(b"7\n42\n11\n")
+    for disabled in ("", "diamonds"):
+        ir = body(stable_loop, "accumulate", WITCHY_NATIVE_INLINING="off",
+                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert "call fn" in ir and ir.count("load.i64") == (2 if disabled else 1), ir
+    original = stable_loop.read_text()
+    stable_loop.write_text(original.replace("row.hits += amount",
+                                            "row.hits += amount\n    if amount == 2:\n        row.rate += 1"))
+    stable_loop.with_suffix(".expected").write_bytes(b"7\n45\n11\n")
+    ir = body(stable_loop, "accumulate", WITCHY_NATIVE_INLINING="off")
+    assert ir.count("load.i64") == 2, ir
+    stable_loop.write_text(original.replace("tick(row, i)", """if i == 2:
+            row.rate += 1
+            continue
+        tick(row, i)"""))
+    stable_loop.with_suffix(".expected").write_bytes(b"7\n37\n9\n")
+    ir = body(stable_loop, "accumulate", WITCHY_NATIVE_INLINING="off")
+    assert ir.count("load.i64") >= 2, ir
+
     arithmetic = Path(tmp) / "arithmetic.wy"
     arithmetic.write_text("""import console
 
