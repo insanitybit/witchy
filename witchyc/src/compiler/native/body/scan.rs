@@ -352,47 +352,44 @@ impl Body<'_, '_> {
             None
         };
         let stop = self.chunk_stop(len, 16);
-        let head = self.fb.create_block();
         let run = self.fb.create_block();
         let tail = self.fb.create_block();
+        let start = self.fb.use_var(index);
+        let mut ready = self.chunk_fits(start, len, 16, stop);
         if s.limit.is_some() {
-            let fits = self
-                .fb
-                .ins()
-                .icmp(IntCC::UnsignedLessThanOrEqual, len, extent);
-            self.fb.ins().brif(fits, head, &[], tail, &[]);
-        } else {
-            self.fb.ins().jump(head, &[]);
+            let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, len, extent);
+            ready = self.fb.ins().band(ready, fits);
         }
-        self.switch_to(head);
-        let i = self.fb.use_var(index);
-        let mut ready = self.chunk_fits(i, len, 16, stop);
-        // No lane can overflow a count with at least sixteen increments
-        // left. Otherwise let the scalar path decide exactly which one fails.
         if let Some(v) = total {
+            // At most one increment per remaining byte. An inconclusive
+            // bound resumes scalar execution before the first access.
             let count = self.fb.use_var(v);
-            let limit = self.constant(u64::MAX - 16);
-            let room = self
-                .fb
-                .ins()
-                .icmp(IntCC::UnsignedLessThanOrEqual, count, limit);
-            ready = self.fb.ins().band(ready, room);
+            let room = self.fb.ins().bnot(count);
+            let remaining = self.fb.ins().isub(len, start);
+            let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, remaining, room);
+            ready = self.fb.ins().band(ready, fits);
         }
-        self.fb.ins().brif(ready, run, &[], tail, &[]);
-        self.switch_to(run);
-        let addr = self.fb.ins().iadd(base, i);
-        let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
+        let enter = if capture.is_some() { self.fb.create_block() } else { run };
+        self.fb.ins().brif(ready, enter, &[], tail, &[]);
         let broadcast = if let Some((place, offset)) = capture {
+            self.switch_to(enter);
             // Read only after the vector guard. The body cannot mutate
             // the receiver or call any code outside the summary.
             let base = self.place(place)?;
             let addr = self.fb.ins().iadd_imm_s(base, i64::from(offset));
             let byte = self.fb.ins().load(I8, MemFlagsData::new(), addr, 0);
-            self.fb.ins().splat(I8X16, byte)
+            let value = self.fb.ins().splat(I8X16, byte);
+            self.fb.ins().jump(run, &[]);
+            value
         } else {
             invariant.unwrap()
         };
+        self.switch_to(run);
+        let i = self.fb.use_var(index);
+        let addr = self.fb.ins().iadd(base, i);
+        let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
         let next = self.fb.ins().iadd_imm_s(i, 16);
+        let more = self.another_chunk(next, len, 16, stop);
         // A hit resumes in the original body, which defines both
         // locals again before using them. Otherwise retain lane 15.
         if let Some(copy) = copy {
@@ -410,7 +407,7 @@ impl Body<'_, '_> {
             let new = self.fb.ins().iadd(old, n);
             self.fb.def_var(v, new);
             self.fb.def_var(index, next);
-            self.fb.ins().jump(head, &[]);
+            self.fb.ins().brif(more, run, &[], tail, &[]);
         } else {
             // Re-enter the original scalar body at the first hit. Its
             // return expression, cleanup and ABI are emitted just once.
@@ -421,7 +418,8 @@ impl Body<'_, '_> {
             let delta = self.fb.ins().select(hit, lane, width);
             let resume = self.fb.ins().iadd(i, delta);
             self.fb.def_var(index, resume);
-            self.fb.ins().brif(hit, tail, &[], head, &[]);
+            let again = self.fb.ins().band_not(more, hit);
+            self.fb.ins().brif(again, run, &[], tail, &[]);
         }
         self.switch_to(tail);
         Ok(())

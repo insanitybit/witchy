@@ -4185,6 +4185,22 @@ fn main(console: Console<Write>):
         original = body(scan, "count", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolated)
         assert "vhigh_bits" in original and "popcnt" in original, original
         direct = scan.read_text()
+        # The remaining length is a conservative count bound. Sparse
+        # matches can reach the exact maximum through scalar fallback.
+        scan.write_text(direct.split("fn main(")[0] + """fn main(console: Console<Write>):
+    let mut values: [U8; 65] = [0; 65]
+    values[31] = 7
+    values[63] = 7
+    console.print_int(count(values.slice(), 7, 18446744073709551613))
+    console.print_int(count(values.slice(), 9, 18446744073709551615))
+    console.print_int(count(values.slice(), 0, 18446744073709551550))
+""")
+        scan.with_suffix(".expected").write_text(f"{2**64 - 1}\n{2**64 - 1}\n{2**64 - 3}\n")
+        ir = body(scan, "count", **isolated)
+        chunk = next(block for block in ir.split("\nblock") if "load.i8x16" in block)
+        header = chunk.split("(")[0]
+        assert f"block{header}(" in chunk and "bnot" not in chunk, chunk
+        scan.with_suffix(".expected").write_bytes(b"31\n6\n65\n66\n")
         explicit = direct.replace("i < bytes.len()", "bytes.len() > i").replace(
             "i += 1", "i = i + 1").replace("total += 1", "total = 1 + total")
         scan.write_text(explicit)
