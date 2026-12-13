@@ -13,7 +13,7 @@ pub(super) mod pairs;
 mod shared;
 pub(super) mod scan;
 pub(super) mod unroll;
-mod unswitch;
+pub(super) mod unswitch;
 mod slices;
 mod storage;
 mod boxes;

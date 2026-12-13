@@ -31,7 +31,7 @@ fn increment(s: &Stmt) -> Option<u32> {
     }
 }
 
-fn body(stmts: &[Stmt]) -> &[Stmt] {
+pub(super) fn body(stmts: &[Stmt]) -> &[Stmt] {
     match stmts {
         [rest @ .., Stmt::Expire(_)] => rest,
         _ => stmts,

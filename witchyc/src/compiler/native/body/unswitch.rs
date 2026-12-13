@@ -3,19 +3,41 @@
 //! original branch is speculated. Both versions retain the original
 //! test, including its zero-trip path, and lower through the ordinary
 //! loop machinery under the same module budget.
-use super::{Binary, Body, Expr, I64, InstBuilder, Local, Logical, Result, Stmt, Ty};
+use super::{Binary, Body, Expr, Function, I64, InstBuilder, Local, Logical, Result, Stmt, Ty};
 
 use crate::compiler::logical_body::Bits;
 
 #[derive(Default)]
-struct Census {
+struct Census<'a> {
+    functions: &'a [Function],
+    parameters: Option<usize>,
     exits: bool,
     inputs: [u32; 32],
     count: usize,
     work: usize,
 }
 
-impl Census {
+// A complete scalar leaf with no contracts, cleanup or nested calls.
+// Reuse exactly the same total-expression rules as the caller. Empty
+// function metadata prevents recursive summary lookup.
+pub(in crate::compiler::native) fn guard_cost(f: &super::LogicalFunction) -> Option<u8> {
+    if f.result != Ty::Bool || f.contract.is_some() || !(1..=4).contains(&f.params.len())
+        || !f.params.iter().all(|ty| matches!(ty, Ty::Bool | Ty::Unsigned(_)))
+    {
+        return None;
+    }
+    let [Stmt::Return(value, drops, _)] = super::scan::body(&f.body) else {
+        return None;
+    };
+    if !drops.is_empty() {
+        return None;
+    }
+    let mut census = Census { parameters: Some(f.params.len()), ..Default::default() };
+    census.expr(&[], value, true)?;
+    (census.work <= 12).then_some(census.work as u8)
+}
+
+impl Census<'_> {
     fn charge(&mut self, amount: usize) -> Option<()> {
         self.work += amount;
         (self.work <= 64).then_some(())
@@ -45,10 +67,23 @@ impl Census {
         match &e.kind {
             Logical::U64(_) | Logical::Bool(_) => {}
             Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
-                if guard {
+                if let Some(params) = self.parameters {
+                    if p.root as usize >= params {
+                        return None;
+                    }
+                } else if guard {
                     self.guard_or_write(locals, p.root, true)?;
                 } else if !matches!(locals.get(p.root as usize), Some(Local::Scalar(_, I64))) {
                     return None;
+                }
+            }
+            Logical::Call(call) if guard && call.contract_site.is_none() => {
+                let cost = self.functions.get(call.instance? as usize)?.guard_cost?;
+                self.charge(usize::from(cost))?;
+                // Even unused inputs are evaluated. Reject changing or
+                // potentially failing arguments before moving the call.
+                for arg in &call.args {
+                    self.expr(locals, arg, true)?;
                 }
             }
             Logical::Not(x) | Logical::Widen(x) => self.expr(locals, x, guard)?,
@@ -139,11 +174,11 @@ impl Version<'_> {
     }
 }
 
-fn plan<'a>(locals: &[Local], test: &Expr, stmts: &'a [Stmt], at: usize) -> Option<Version<'a>> {
+fn plan<'a>(functions: &[Function], locals: &[Local], test: &Expr, stmts: &'a [Stmt], at: usize) -> Option<Version<'a>> {
     let Stmt::If(guard, yes, no) = &stmts[at] else {
         return None;
     };
-    let mut c = Census::default();
+    let mut c = Census { functions, ..Default::default() };
     c.expr(locals, guard, true)?;
     if c.count == 0 {
         return None;
@@ -204,7 +239,7 @@ impl Body<'_, '_> {
         self.loops.visits += 1;
         self.loops.considered += 1;
         let start = self.loops.measure.then(std::time::Instant::now);
-        let version = plan(&self.locals, test, stmts, at);
+        let version = plan(self.functions, &self.locals, test, stmts, at);
         if let Some(start) = start {
             self.loops.unswitch_ns += start.elapsed().as_nanos();
         }

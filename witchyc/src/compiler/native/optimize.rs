@@ -71,7 +71,7 @@ pub(super) struct Pipeline {
     pub(super) fold: bool,
     pub(super) rangescan: bool,
     pub(super) stream: bool,
-    unswitch: bool,
+    pub(super) unswitch: bool,
     peel: bool,
     pub(super) arithmetic: bool,
     reductions: bool,

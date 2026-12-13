@@ -1457,6 +1457,35 @@ __LOCALS__
             total += 3
     return total
 
+fn enabled(mode: U64) -> Bool:
+    return (mode & 5) == 1
+
+fn wrapped(n: U64, flags: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if enabled(flags):
+            total += i
+        else:
+            total += 3
+    return total
+
+fn risky(amount: U64) -> Bool:
+    return (4 >> amount) == 1
+
+fn guarded(n: U64, amount: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if risky(amount):
+            total += 1
+    return total
+
+fn argument(n: U64, divisor: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if enabled(n / divisor):
+            total += 1
+    return total
+
 fn moving(n: U64) -> U64:
     let mut total: U64 = 0
     for i in 0..n:
@@ -1506,8 +1535,14 @@ fn main(console: Console<Write>):
     console.print_int(moving(7))
     console.print_int(shifting(0, 64))
     console.print_int(shifting(4, 2))
+    console.print_int(wrapped(6, 1))
+    console.print_int(wrapped(6, 5))
+    console.print_int(guarded(0, 64))
+    console.print_int(guarded(3, 2))
+    console.print_int(argument(0, 0))
+    console.print_int(argument(3, 2))
 """.replace("__LOCALS__", "\n".join(f"    let pad{i} = flags" for i in range(65))))
-    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n15\n18\n4\n0\n4\n")
+    versions.with_suffix(".expected").write_bytes(b"0\n16\n10\n0\n99\n501\n80\n15\n18\n4\n0\n4\n15\n18\n0\n3\n0\n3\n")
     report = Path(tmp) / "versions.tsv"
     opts = dict(WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_REPORT=str(report))
     split = body(versions, "checksum", **opts)
@@ -1515,7 +1550,8 @@ fn main(console: Console<Write>):
         decisions = {(r["instance_key"].split("@")[0], r["pass"]): r
                      for r in csv.DictReader(stream, delimiter="\t")}
     assert decisions["masked", "unswitch"]["branches"] == "1"
-    for name in ("moving", "shifting"):
+    assert decisions["wrapped", "unswitch"]["branches"] == "1"
+    for name in ("moving", "shifting", "guarded", "argument"):
         assert decisions[name, "unswitch"]["status"] == "variant-or-effectful"
     assert decisions["lines", "unswitch"]["removed"] == "1"
     assert decisions["checksum", "unswitch"]["branches"] == "1"
