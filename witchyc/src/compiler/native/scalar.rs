@@ -23,6 +23,7 @@ pub(super) struct Counts {
     pub projected_result: bool,
     pub prune: bool,
     pub pruned: usize,
+    pub converged: bool,
     pub joins: Vec<ir::Block>,
     pub bitfacts: bool,
     pub comparisons: usize,
@@ -268,6 +269,11 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
         return;
     }
     let mut values = [None; 16];
+    // Value numbering can make formerly distinct inputs identical without
+    // editing any edges. Detect that case during the existing argument walk.
+    // This is only a scheduling hint. Flow rechecks every incoming edge.
+    let watch_inputs = counts.joined && !counts.converged && counts.reused != 0;
+    let mut common = [None; 16];
     // A collision only schedules an exact all-edge comparison later.
     // Collect candidates during the existing incoming argument walk.
     let watch = counts.columns && counts.joins.len() < 16
@@ -289,9 +295,17 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
                 continue;
             }
             let mut seen = 0u64;
-            for (slot, arg) in values.iter_mut().zip(call.args(&f.dfg.value_lists)) {
+            for (index, (slot, arg)) in values.iter_mut().zip(call.args(&f.dfg.value_lists)).enumerate() {
                 let value = arg.as_value().and_then(|v| {
-                    let id = f.dfg.resolve_aliases(v).as_u32() as usize;
+                    let resolved = f.dfg.resolve_aliases(v);
+                    if watch_inputs {
+                        if first {
+                            common[index] = Some(resolved);
+                        } else if common[index] != Some(resolved) {
+                            common[index] = None;
+                        }
+                    }
+                    let id = resolved.as_u32() as usize;
                     if watch && !candidate {
                         let bit = 1u64 << (id % 64);
                         candidate = seen & bit != 0;
@@ -307,6 +321,11 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
             }
             first = false;
         }
+    }
+    if watch_inputs {
+        counts.converged = params.iter().zip(common).any(|(&param, input)| {
+            input.is_some_and(|v| v != param && flow.resolved(f, param) == param)
+        });
     }
     if candidate {
         counts.joins.push(block);

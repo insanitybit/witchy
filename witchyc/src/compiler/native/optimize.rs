@@ -827,6 +827,10 @@ impl Pipeline {
                 if !details.is_empty() { details.push(','); }
                 details.push_str(&format!("dead-arguments={}", values.pruned));
             }
+            if values.converged {
+                if !details.is_empty() { details.push(','); }
+                details.push_str("converged-inputs");
+            }
             if values.comparisons != 0 {
                 if !details.is_empty() { details.push(','); }
                 details.push_str(&format!("bounded-comparisons={}", values.comparisons));
@@ -847,7 +851,7 @@ impl Pipeline {
         }
         // Refresh before the first guard walk. A stable revisit may
         // never run guards again, even after a dead edge exposed a join.
-        if values.branches + values.pruned != 0 && let Some(current) = &mut flow {
+        if (values.branches + values.pruned != 0 || values.converged) && let Some(current) = &mut flow {
             current.refresh(f, values.branches != 0, self.across_joins);
         }
         // Recheck exposed joins, then discard the old incoming-value facts
@@ -913,11 +917,11 @@ impl Pipeline {
                 candidates = candidates.saturating_sub(next.branches);
                 dirty_edges = next.branches != 0;
                 let mut guards = super::guards::Counts::default();
-                if self.across_joins && candidates >= 2 && (guards_changed || next.branches != 0)
+                if self.across_joins && candidates >= 2 && (guards_changed || next.branches != 0 || next.converged)
                     && self.guard_budget.min(self.revisit_budget) >= f.dfg.num_insts()
                 {
                     let guard_start = self.report.as_ref().map(|_| Instant::now());
-                    if next.branches + next.pruned != 0 {
+                    if next.branches + next.pruned != 0 || next.converged {
                         current.refresh_scalar(f, dirty_edges);
                         dirty_edges = false;
                     }

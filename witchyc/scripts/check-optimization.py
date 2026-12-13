@@ -6523,6 +6523,37 @@ fn main(console: Console<Write>):
     join.with_suffix(".expected").write_bytes(b"22\n" * 16 + b"33\n" * 16)
     body(join, "choose", **isolated)
 
+    # The CFG stays intact when value numbering unifies the two inputs.
+    # A differing operand must still leave the second outcome observable.
+    join.write_text("""import console
+
+fn choose(x: U64, y: U64, limit: U64) -> U64:
+    let sum = x ^ y
+    if sum < limit:
+        let mut selected = sum
+        if x < y:
+            selected = y ^ x
+        if selected < limit:
+            return 11
+        return 22
+    return 33
+
+fn main(console: Console<Write>):
+    for i in 0..32:
+        console.print_int(choose(i, 13 + i % 2, 29 + i % 3))
+""")
+    inputs = [(i, 13 + i % 2, 29 + i % 3) for i in range(32)]
+    expected = [11 if x ^ y < limit else 33 for x, y, limit in inputs]
+    join.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+    for disabled in ("", "joined"):
+        code = body(join, "choose", **isolated, WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert code.count("brif") == (2 if disabled else 1), code
+    join.write_text(join.read_text().replace("selected = y ^ x", "selected = (y ^ x) ^ 32"))
+    expected = [33 if x ^ y >= limit else 22 if x < y else 11 for x, y, limit in inputs]
+    assert set(expected) == {11, 22, 33}
+    join.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+    body(join, "choose", **isolated)
+
 
 def check_ledger_calls():
     # Retain the call and its possible traps. Only an independent field
