@@ -1316,6 +1316,38 @@ fn main(console: Console<Write>):
     assert outcomes[0] == outcomes[1]
 
 
+    window = Path(tmp) / "window.wy"
+    samples = [(0, 0, 255), (7, 10, 1000), (10, 0, 100), (1, 255, 255),
+               (0, 256, 300), (0, 81, 79), (2**64 - 256, 2**64 - 200, 2**64 - 1)]
+    data = [i * 67 % 256 for i in range(49)]
+    window.write_text("""import console
+
+fn distance(data: &[U8], stop: U64, bias: U64, low: U64, high: U64) -> U64:
+    let mut total: U64 = 7
+    for i in 0..stop:
+        let value = bias + U8.to_u64(data[i])
+        if high >= value && low <= value:
+            total += value - low
+    return total
+
+fn main(console: Console<Write>):
+    let data: [U8; 49] = """ + str(data) + """
+    for stop in 0..50:
+""" + "".join(f"        console.print_int(distance(data.slice(), stop, {b}, {l}, {h}))\n"
+              for b, l, h in samples))
+    expected = [7 + sum(x + b - l for x in data[:stop] if l <= x + b <= h)
+                for stop in range(50) for b, l, h in samples]
+    window.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
+    packed = body(window, "distance", **isolated)
+    assert "load.i8x16" in packed and "iadd_pairwise" in packed, packed
+    assert "load.i8x16" not in body(window, "distance", WITCHY_NATIVE_OPT_DISABLE="fold", **isolated)
+    window.write_text(window.read_text().replace("value - low", "value - bias"))
+    expected = [7 + sum(x for x in data[:stop] if l <= x + b <= h)
+                for stop in range(50) for b, l, h in samples]
+    window.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
+    assert "load.i8x16" not in body(window, "distance", **isolated)
+
+
 def check_reductions():
     reductions = Path(tmp) / "reductions.wy"
     reductions.write_text("""import console

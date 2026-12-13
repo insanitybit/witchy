@@ -198,6 +198,83 @@ fn recurrence<'a>(
     Some((kind, p.root, read(input, index)?))
 }
 
+// Sum the distance from a lower bound for widened bytes in an inclusive
+// interval. Keep the original checked arithmetic on the scalar path.
+struct Window<'a> {
+    bias: &'a Expr,
+    low: &'a Expr,
+    high: &'a Expr,
+}
+
+fn window<'a>(
+    binding: &'a Stmt,
+    operation: &'a Stmt,
+    index: u32,
+    functions: &[super::super::super::Function],
+) -> Option<(Window<'a>, u32, u32, &'a Expr)> {
+    let Stmt::Set(value, source) = binding else { return None };
+    let Logical::Binary(_, Binary::Add, x, y) = &source.kind else { return None };
+    let (bytes, bias) = read(x, index, functions).map(|s| (s, y.as_ref()))
+        .or_else(|| read(y, index, functions).map(|s| (s, x.as_ref())))?;
+    let Stmt::If(check, yes, no) = operation else { return None };
+    let Logical::Binary(_, Binary::And, first, second) = &check.kind else { return None };
+    let mut low = None;
+    let mut high = None;
+    for term in [first, second] {
+        match &term.kind {
+            Logical::Binary(_, Binary::Ge, a, b) if root(a) == Some(*value) => low = Some(b.as_ref()),
+            Logical::Binary(_, Binary::Le, a, b) if root(b) == Some(*value) => low = Some(a.as_ref()),
+            Logical::Binary(_, Binary::Le, a, b) if root(a) == Some(*value) => high = Some(b.as_ref()),
+            Logical::Binary(_, Binary::Ge, a, b) if root(b) == Some(*value) => high = Some(a.as_ref()),
+            _ => return None,
+        }
+    }
+    let (low, high) = (low?, high?);
+    let [Stmt::StorePlace(_, p, Some(Binary::Add), term)] = body(yes) else { return None };
+    let Logical::Binary(_, Binary::Sub, a, b) = &term.kind else { return None };
+    let same = match (&low.kind, &b.kind) {
+        (Logical::U64(x), Logical::U64(y)) => x == y,
+        _ => root(low)? == root(b)?,
+    };
+    if !same || !body(no).is_empty() || root(a)? != *value || p.pointer
+        || !p.projections.is_empty() || p.ty != Ty::U64 || p.root == *value
+    {
+        return None;
+    }
+    Some((Window { bias, low, high }, *value, p.root, bytes))
+}
+
+impl Body<'_, '_> {
+    pub(super) fn reduction_window(
+        &mut self,
+        bias: Value,
+        low: Value,
+        high: Value,
+        safe: Value,
+    ) -> (Value, Value, Value) {
+        let le = IntCC::UnsignedLessThanOrEqual;
+        let limit = self.constant(u64::MAX - 255);
+        let defined = self.fb.ins().icmp(le, bias, limit);
+        let ordered = self.fb.ins().icmp(le, bias, low);
+        let nonempty = self.fb.ins().icmp(le, low, high);
+        let origin = self.fb.ins().isub(low, bias);
+        let narrow = self.fb.ins().icmp_imm_u(le, origin, 255);
+        let safe = [defined, ordered, nonempty, narrow].into_iter()
+            .fold(safe, |ok, guard| self.fb.ins().band(ok, guard));
+        // Below-origin lanes wrap to at least 256 - origin. Cap the
+        // accepted distance at 255 - origin to exclude all such lanes.
+        let max = self.constant(255);
+        let available = self.fb.ins().isub(max, origin);
+        let width = self.fb.ins().isub(high, low);
+        let width = self.fb.ins().umin(available, width);
+        let vectors = [origin, width].map(|v| {
+            let byte = self.fb.ins().ireduce(I8, v);
+            self.fb.ins().splat(I8X16, byte)
+        });
+        (safe, vectors[0], vectors[1])
+    }
+}
+
 impl Kind {
     fn merge(self, b: &mut Body<'_, '_>, x: Value, y: Value) -> Value {
         match self {
@@ -288,15 +365,25 @@ impl Body<'_, '_> {
             return Ok(());
         };
         let Some(id) = root(i) else { return Ok(()) };
-        let (visible, operation) = match body(stmts) {
-            [operation, step] if increment(step) == Some(id) => (id, operation),
-            [Stmt::Set(copy, source), step, operation]
+        let (visible, operations) = match body(stmts) {
+            [ops @ .., step] if increment(step) == Some(id) => (id, ops),
+            [Stmt::Set(copy, source), step, ops @ ..]
                 if root(source) == Some(id)
                     && *copy != id
                     && increment(step) == Some(id)
                     && matches!(self.locals[*copy as usize], Local::Scalar(_, I64)) =>
             {
-                (*copy, operation)
+                (*copy, ops)
+            }
+            _ => return Ok(()),
+        };
+        let (operation, range) = match operations {
+            [op] => (op, None),
+            [binding, op] if self.loops.conditions && self.loops.widen => {
+                let Some(plan) = window(binding, op, visible, self.functions) else {
+                    return Ok(());
+                };
+                (op, Some(plan))
             }
             _ => return Ok(()),
         };
@@ -320,7 +407,24 @@ impl Body<'_, '_> {
             filter = Some((cc, needle, source));
             update = step;
         }
-        let Some((kind, total, bytes)) = recurrence(update, visible, self.functions) else {
+        let mut interval = None;
+        let (kind, total, bytes) = if let Some((bounds, value, total, bytes)) = range {
+            if [id, visible].contains(&value)
+                || !matches!(self.locals[value as usize], Local::Scalar(_, I64))
+                || root(n) == Some(value)
+                || ![bounds.low, bounds.high, bounds.bias].iter().all(|e| {
+                    e.ty == Ty::U64 && (matches!(e.kind, Logical::U64(_))
+                        || root(e).is_some_and(|v| ![id, visible, value, total].contains(&v)
+                            && matches!(self.locals[v as usize], Local::Scalar(_, I64))))
+                })
+            {
+                return Ok(());
+            }
+            interval = Some(bounds);
+            (Kind::Sum, total, bytes)
+        } else if let Some(plan) = recurrence(update, visible, self.functions) {
+            plan
+        } else {
             return Ok(());
         };
         let Some(data) = root(bytes) else {
@@ -362,7 +466,9 @@ impl Body<'_, '_> {
         let Local::Scalar(acc, I64) = self.locals[total as usize] else {
             return Ok(());
         };
-        let cost = if filter.is_some() || matches!(kind, Kind::Min | Kind::Max) {
+        let cost = if interval.is_some() {
+            96
+        } else if filter.is_some() || matches!(kind, Kind::Min | Kind::Max) {
             72
         } else {
             56
@@ -403,7 +509,16 @@ impl Body<'_, '_> {
                 .icmp(IntCC::UnsignedLessThanOrEqual, left, count);
             safe = self.fb.ins().band(safe, fits);
         }
-        let mask = if let Some((cc, needle, _)) = filter {
+        let mut subtract = None;
+        let mask = if let Some(bounds) = interval {
+            let bias = self.one(bounds.bias)?;
+            let low = self.one(bounds.low)?;
+            let high = self.one(bounds.high)?;
+            let (guard, origin, width) = self.reduction_window(bias, low, high, safe);
+            safe = guard;
+            subtract = Some(origin);
+            Some((IntCC::UnsignedLessThanOrEqual, width))
+        } else if let Some((cc, needle, _)) = filter {
             // If every lane is inactive, a byte AND identity must
             // preserve the entire seed, including its high bits.
             if kind == Kind::And {
@@ -438,6 +553,7 @@ impl Body<'_, '_> {
         let at = self.fb.use_var(index);
         let addr = self.fb.ins().iadd(base, at);
         let lanes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
+        let lanes = subtract.map_or(lanes, |origin| self.fb.ins().isub(lanes, origin));
         let lanes = kind.filtered(self, lanes, mask);
         let part = kind.chunk(self, lanes);
         let combined = kind.merge(self, state, part);
