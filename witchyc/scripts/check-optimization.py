@@ -4747,6 +4747,13 @@ fn echo(log: &Logger) -> U64:
 fn observed(log: &Logger) -> U64:
     return echo(log) + echo(log)
 
+fn constant(log: &Logger) -> U64:
+    log.out.print_int(9)
+    return 1
+
+fn literal(log: &Logger) -> U64:
+    return constant(log) + constant(log)
+
 fn changed(log: &mut Logger) -> U64:
     let before = read(log)
     log.lines += 1
@@ -4756,6 +4763,7 @@ fn main(console: Console<Write>):
     let mut log = Logger(console, 7)
     log.out.print_int(repeated(&log))
     log.out.print_int(observed(&log))
+    log.out.print_int(literal(&log))
     let result = changed(&mut log)
     log.out.print_int(result)
 """)
@@ -4773,9 +4781,14 @@ fn main(console: Console<Write>):
                 rows = report.read_text().splitlines()
                 assert any("repeated@" in row and "delegated=true,exercised=false,captured=true,reachable=true,ambient=false" in row for row in rows)
                 assert any("observed@" in row and "exercised=true,captured=true" in row for row in rows)
-            assert run(exe, "--output").stdout == b"14\n7\n7\n14\n15\n"
+                # No field supplies the argument or result. The token
+                # load itself must contribute READ to the effect mask.
+                literal, = (r for r in rows if r.startswith("effects\t") and "literal@" in r)
+                mask = int(re.search(r"may=([0-9a-f]+),", literal)[1], 16)
+                assert mask & 1 and "exercised=true,captured=true,reachable=true,ambient=false" in literal, literal
+            assert run(exe, "--output").stdout == b"14\n7\n7\n14\n9\n9\n2\n15\n"
             assert not run(exe, reject=b"Console<Write> requires --output").stdout
-            for name in ("repeated", "observed", "changed"):
+            for name in ("repeated", "observed", "literal", "changed"):
                 marker = f"; {name} after Cranelift's mid-end\n"
                 section = result.stderr.decode().split(marker)[1].split("}", 1)[0]
                 assert section.count(" = call ") == (1 if name == "repeated" and not disabled else 2), section

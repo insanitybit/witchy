@@ -330,9 +330,17 @@ impl Local<'_> {
                 self.expr(slice, depth + 1)?;
                 self.expr(index, depth + 1)?;
             }
-            Value::Print(_, number, _) => {
+            Value::Print(receiver, number, _) => {
+                // Lowering evaluates the receiver and loads its token before
+                // the argument. Even a literal print reads through the loan.
+                if !receiver.projections.is_empty() {
+                    if !self.projected {
+                        return None;
+                    }
+                    self.shared_place(receiver, depth)?;
+                }
                 self.facts.exercised = true;
-                self.facts.may |= HOST | WRITE | BLOCK | TRAP | FAILURE;
+                self.facts.may |= READ | HOST | WRITE | BLOCK | TRAP | FAILURE;
                 self.expr(number, depth + 1)?;
             }
             Value::Not(x) | Value::Widen(x) | Value::Discard(x) => self.expr(x, depth + 1)?,
