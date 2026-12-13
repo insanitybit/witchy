@@ -264,6 +264,25 @@ impl Body<'_, '_> {
         self.fb.ins().popcnt(mask)
     }
 
+    fn record_scan(&mut self, test: &Expr, kind: &str) {
+        if !self.loops.measure || self.loops.scan_sites.len() >= 4096 {
+            return;
+        }
+        use std::fmt::Write as _;
+        let sites = &mut self.loops.scan_sites;
+        if !sites.is_empty() { sites.push('|'); }
+        if let Logical::Binary(site, ..) = &test.kind && *site != u32::MAX {
+            write!(sites, "{site}").unwrap();
+        } else if let Some(index) = ascending(test, self.loops.canonical).and_then(|(i, _)| root(i)) {
+            write!(sites, "local{index}").unwrap();
+        } else {
+            sites.push_str("loop");
+        }
+        // Distinguish lowered copies even for synthetic range conditions.
+        write!(sites, "#{}={kind}", self.loops.scan_visits).unwrap();
+        if sites.len() >= 4096 { sites.push_str("|limit"); }
+    }
+
     pub(super) fn scan_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<()> {
         if !self.loops.scan {
             return Ok(());
@@ -296,6 +315,7 @@ impl Body<'_, '_> {
                 self.loops.growth += 80;
                 self.loops.scans += 1;
                 self.loops.mapped += 1;
+                self.record_scan(test, "map");
                 return Ok(());
             }
             if self.loops.stream && self.stream_prefix(test, stmts)? {
@@ -405,6 +425,7 @@ impl Body<'_, '_> {
         }
         self.loops.growth += 40;
         self.loops.scans += 1;
+        self.record_scan(test, if total.is_some() { "count" } else { "first" });
         if self.loops.original_scan {
             debug_assert!(!expanded);
             return self.original_scan(s, index, total);

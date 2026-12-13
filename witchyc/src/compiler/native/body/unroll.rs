@@ -57,6 +57,7 @@ pub(in crate::compiler::native) struct State {
     pub refused: usize,
     pub scans: usize,
     pub scan_visits: usize,
+    pub scan_sites: String,
     pub scan_short: usize,
     pub scan_budget: usize,
     pub scan_ns: u128,

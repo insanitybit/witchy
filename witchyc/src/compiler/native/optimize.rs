@@ -1058,6 +1058,11 @@ impl Pipeline {
                 if !detail.is_empty() { detail.push(','); }
                 let _ = write!(detail, "short={},budget={}", state.scan_short, state.scan_budget);
             }
+            if !state.scan_sites.is_empty() {
+                if !detail.is_empty() { detail.push(','); }
+                detail.push_str("sites=");
+                detail.push_str(&state.scan_sites);
+            }
             let scan_growth = state.scans * 40 + state.stream_extra + state.ranged * 16 + state.mapped * 40 + state.zipped * 32 + state.map_extra;
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" }
                 else if state.scan_budget + state.map_limits != 0 { "budget" }

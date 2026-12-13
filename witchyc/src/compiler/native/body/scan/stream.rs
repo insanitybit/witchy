@@ -758,6 +758,7 @@ impl Body<'_, '_> {
         self.loops.scans += 1;
         self.loops.growth += cost;
         self.loops.streams += 1;
+        self.record_scan(test, if c.reduction.is_some() { "stream-fold" } else { "stream-count" });
         self.loops.stream_extra += cost - 40;
         Ok(true)
     }

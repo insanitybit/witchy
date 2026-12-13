@@ -2423,9 +2423,15 @@ fn main(console: Console<Write>):
                     for r in csv.DictReader(stream, delimiter="\t")
                     if r["pass"] == "scan" and r["status"] == "applied"}
     lane_note = ",lane-counts=1" if arm_counts else ""
-    assert selected["mapped"] == selected["filtered"] == "range=0,stream=1" + lane_note
-    assert selected["find"] == "range=1,stream=0"
-    assert selected["captured"] == "range=1,stream=0" + lane_note
+    for name, summary, kind in (
+        ("mapped", "range=0,stream=1" + lane_note, "stream-count"),
+        ("filtered", "range=0,stream=1" + lane_note, "stream-count"),
+        ("find", "range=1,stream=0", "first"),
+        ("captured", "range=1,stream=0" + lane_note, "count"),
+    ):
+        prefix, sites = selected[name].split(",sites=")
+        assert prefix == summary, selected[name]
+        assert re.fullmatch(r"(?:loop|local\d+|\d+)#1=" + kind, sites), sites
     assert "changing" not in selected
     ordinary = exe.read_bytes()
     for limit in ("0", "1", "39"):
