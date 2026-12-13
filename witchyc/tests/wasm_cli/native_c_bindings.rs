@@ -163,7 +163,9 @@ fn main(dir: Dir<Write>, out: Console<Write>):
 #[test]
 fn sqlite_is_a_package_that_keeps_its_files_in_a_granted_directory() {
     let fixture = Fixture::new();
-    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/sqlite3/sqlite3.wy");
+    // Cargo runs the harness in the package directory. Resolving the path here keeps the
+    // checkout out of the compiled harness, so other worktrees can reuse it.
+    let package = std::env::current_dir().unwrap().join("packages/sqlite3/sqlite3.wy");
     fs::write(fixture.0.join("main.packages"), format!("sqlite3: {}\n", package.display())).unwrap();
     fs::write(fixture.0.join("main.wy"), NOTES).unwrap();
     fs::create_dir(fixture.0.join("data")).unwrap();

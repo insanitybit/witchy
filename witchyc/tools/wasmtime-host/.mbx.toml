@@ -1,0 +1,2 @@
+# Remap this checkout so identical compilations are reused across worktrees.
+share_workspace_root = true
