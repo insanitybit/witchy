@@ -632,7 +632,7 @@ impl Body<'_, '_> {
         let len = if direct { extent } else { self.one(n)? };
         let start = self.fb.use_var(index);
         let seed = self.fb.use_var(acc);
-        let (mut safe, stop) = self.chunk_entry(start, len, 16);
+        let (traversal, mut safe) = super::ByteTraversal::enter(self, start, len);
         let tail = self.fb.create_block();
         // Skip interval setup and overflow arithmetic when no vector fits.
         if interval.is_some() {
@@ -644,31 +644,20 @@ impl Body<'_, '_> {
         if !direct {
             // The original test may use a caller-supplied limit. If
             // out of range, preserve the exact scalar failure point.
-            let bounded = self
-                .fb
-                .ins()
-                .icmp(IntCC::UnsignedLessThanOrEqual, len, extent);
+            let bounded = traversal.authorized(self, extent);
             safe = self.fb.ins().band(safe, bounded);
         }
         // Both streams are read-only. They may overlap, but all lanes
         // must be in bounds even if a scalar filter would skip a read.
         let second_base = if let Some(slice) = other {
             let (base, size) = self.slice(slice)?;
-            let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, len, size);
+            let fits = traversal.authorized(self, size);
             safe = self.fb.ins().band(safe, fits);
             Some(base)
         } else {
             None
         };
-        if kind == Kind::Sum {
-            let left = self.fb.ins().isub(len, start);
-            let count = self.byte_reduction_room(seed, true);
-            let fits = self
-                .fb
-                .ins()
-                .icmp(IntCC::UnsignedLessThanOrEqual, left, count);
-            safe = self.fb.ins().band(safe, fits);
-        }
+        safe = traversal.guard(self, safe, seed, Some(kind));
         let mut subtract = None;
         let mask = if let Some(bounds) = interval {
             let bias = self.one(bounds.bias)?;
@@ -695,12 +684,8 @@ impl Body<'_, '_> {
         self.fb.ins().brif(safe, head, &[initial.into()], tail, &[]);
         self.switch_to(head);
         let at = self.fb.use_var(index);
-        let addr = self.fb.ins().iadd(base, at);
-        let lanes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0);
-        let other = second_base.map(|base| {
-            let addr = self.fb.ins().iadd(base, at);
-            self.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0)
-        });
+        let lanes = traversal.read(self, base, at);
+        let other = second_base.map(|base| traversal.read(self, base, at));
         let lanes = subtract.map_or(lanes, |origin| self.fb.ins().isub(lanes, origin));
         // Compare the original input, then mask the transformed contribution.
         let tested = if test_second { other.expect("second filter source") } else { lanes };
@@ -708,9 +693,8 @@ impl Body<'_, '_> {
         let lanes = kind.filtered(self, values, tested, mask, seen);
         let part = kind.chunk(self, lanes);
         let combined = kind.merge(self, state, part);
-        let next = self.fb.ins().iadd_imm_s(at, 16);
+        let (next, again) = traversal.advance(self, at);
         self.fb.def_var(index, next);
-        let again = self.another_chunk(next, len, 16, stop);
         self.fb
             .ins()
             .brif(again, head, &[combined.into()], finish, &[]);

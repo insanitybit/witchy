@@ -663,26 +663,15 @@ impl Body<'_, '_> {
         let check = self.fb.create_block();
         let head = self.fb.create_block();
         let finish = self.fb.create_block();
-        let (long, stop) = self.chunk_entry(start, limit, 16);
+        let (traversal, long) = super::ByteTraversal::enter(self, start, limit);
         self.fb.ins().brif(long, check, &[], tail, &[]);
         self.switch_to(check);
         let env = self.place(c.environment)?;
         let slice = self.fb.ins().iadd_imm_s(env, i64::from(data.byte_offset));
         let base = self.load_word(slice);
         let len = self.fb.ins().load(I64, MemFlagsData::new(), slice, 8);
-        let authorized = self
-            .fb
-            .ins()
-            .icmp(IntCC::UnsignedLessThanOrEqual, limit, len);
-        // A byte contributes at most 255 to a sum or one to a count. If the remaining
-        // range might overflow, let the scalar loop find the first trap.
-        let mut safe = authorized;
-        if matches!(c.reduction, None | Some(Kind::Sum)) {
-            let left = self.fb.ins().isub(limit, start);
-            let room = self.byte_reduction_room(seed, c.reduction.is_some());
-            let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, left, room);
-            safe = self.fb.ins().band(safe, fits);
-        }
+        let authorized = traversal.authorized(self, len);
+        let mut safe = traversal.guard(self, authorized, seed, c.reduction);
         let mut subtract = None;
         let mask = if let Some((bias, filter, high, low)) = interval {
             let receiver = self.place(filter)?;
@@ -728,8 +717,7 @@ impl Body<'_, '_> {
             .ins()
             .brif(safe, head, &[start.into(), initial.into()], tail, &[]);
         self.switch_to(head);
-        let ptr = self.fb.ins().iadd(base, at);
-        let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), ptr, 0);
+        let bytes = traversal.read(self, base, at);
         // A producer runs before the predicate. Consumer transformations
         // below contribute only where that predicate accepts the byte.
         let bytes = producer.map_or(bytes, |m| m.transform(self, bytes, None));
@@ -744,8 +732,7 @@ impl Body<'_, '_> {
             let delta = self.count_matches(bytes, cc, splat);
             self.fb.ins().iadd(count, delta)
         };
-        let next = self.fb.ins().iadd_imm_s(at, 16);
-        let more = self.another_chunk(next, limit, 16, stop);
+        let (next, more) = traversal.advance(self, at);
         self.fb
             .ins()
             .brif(more, head, &[next.into(), acc.into()], finish, &[]);

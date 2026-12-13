@@ -10,6 +10,55 @@ use super::{
 use crate::compiler::scalar::Scalar;
 use cranelift_codegen::ir::types::{I8, I8X16, I16};
 
+use cranelift_codegen::ir::Value;
+
+// A unit-step read-only traversal after recovering the cursor from
+// either an indexed loop or private iterator state. Sources may alias.
+// The only loop-carried data dependence is the scalar reduction.
+struct ByteTraversal {
+    start: Value,
+    limit: Value,
+    stop: Option<Value>,
+}
+
+impl ByteTraversal {
+    const WIDTH: u64 = 16;
+
+    fn enter(b: &mut Body<'_, '_>, start: Value, limit: Value) -> (Self, Value) {
+        let (fits, stop) = b.chunk_entry(start, limit, Self::WIDTH);
+        (Self { start, limit, stop }, fits)
+    }
+
+    fn authorized(&self, b: &mut Body<'_, '_>, extent: Value) -> Value {
+        b.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, self.limit, extent)
+    }
+
+    // None is a count. Bound all remaining contributions, including
+    // filtered lanes. A failed guard resumes at the original cursor.
+    fn guard(&self, b: &mut Body<'_, '_>, safe: Value, seed: Value, kind: Option<fold::Kind>) -> Value {
+        let sum = match kind {
+            Some(fold::Kind::Sum) => true,
+            None => false,
+            Some(_) => return safe,
+        };
+        let left = b.fb.ins().isub(self.limit, self.start);
+        let room = b.byte_reduction_room(seed, sum);
+        let fits = b.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, left, room);
+        b.fb.ins().band(safe, fits)
+    }
+
+    fn read(&self, b: &mut Body<'_, '_>, base: Value, at: Value) -> Value {
+        let addr = b.fb.ins().iadd(base, at);
+        b.fb.ins().load(I8X16, MemFlagsData::new(), addr, 0)
+    }
+
+    fn advance(&self, b: &mut Body<'_, '_>, at: Value) -> (Value, Value) {
+        let next = b.fb.ins().iadd_imm_s(at, Self::WIDTH as i64);
+        let again = b.another_chunk(next, self.limit, Self::WIDTH, self.stop);
+        (next, again)
+    }
+}
+
 fn root(e: &Expr) -> Option<u32> {
     match &e.kind {
         Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => Some(p.root),
