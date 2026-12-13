@@ -63,6 +63,7 @@ pub(super) struct Pipeline {
     lanes: bool,
     maps: bool,
     zipmaps: bool,
+    pub(super) mapcall_budget: usize,
     pub(super) fold: bool,
     pub(super) rangescan: bool,
     pub(super) stream: bool,
@@ -165,6 +166,7 @@ impl Pipeline {
         let mut lanes = cfg!(target_arch = "aarch64") && scan;
         let mut maps = scan;
         let mut zipmaps = scan && cfg!(target_arch = "aarch64");
+        let mut mapcalls = zipmaps;
         let mut rangescan = scan;
         let mut stream = scan;
         let mut quotient = literals && cfg!(target_arch = "aarch64");
@@ -203,6 +205,7 @@ impl Pipeline {
                 "rangescan" => rangescan = false,
                 "widen" => widen = false,
                 "lanes" => lanes = false,
+                "mapcalls" => mapcalls = false,
                 "zipmaps" => zipmaps = false,
                 "maps" => maps = false,
                 "fold" => fold = false,
@@ -331,6 +334,7 @@ impl Pipeline {
             lanes: lanes && scan,
             maps: maps && scan,
             zipmaps,
+            mapcall_budget: if mapcalls && zipmaps && maps && scan { cap(4096) } else { 0 },
             fold,
             rangescan,
             stream,

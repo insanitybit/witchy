@@ -230,6 +230,7 @@ struct Function {
     arithmetic: Option<body::unroll::Arithmetic>,
     widen: Option<body::scan::fold::Widen>,
     stream: Option<body::scan::stream::Summary>,
+    byte_op: Option<super::logical_body::Bits>,
     captured_predicate: Option<(cranelift_codegen::ir::condcodes::IntCC, u32)>,
     predicate: Option<cranelift_codegen::ir::condcodes::IntCC>,
     inputs: Vec<demand::Input>,
@@ -486,6 +487,7 @@ fn object(
                     None
                 },
                 stream: if optimizer.stream { body::scan::stream::summary(function) } else { None },
+                byte_op: None,
                 captured_predicate: if optimizer.rangescan && optimizer.predicates { body::scan::captured(function) } else { None },
                 predicate: if optimizer.predicates { body::scan::predicate(function) } else { None },
                 allocator_marker,
@@ -507,6 +509,9 @@ fn object(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    if optimizer.mapcall_budget != 0 {
+        body::scan::maps::summarize(&plan, &mut functions, optimizer.mapcall_budget);
+    }
     if optimizer.conditions {
         body::scan::condition::extend(&plan, &mut functions);
     }

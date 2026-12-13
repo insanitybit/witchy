@@ -341,6 +341,23 @@ fn zip_bytes(dst: &mut [U8], src: &[U8], mask: &[U8]):
     for i in 0..dst.len():
         dst[i] = src[i] ^ mask[i]
 
+fn mix(left: U8, right: U8) -> U8:
+    return left ^ right
+
+fn swap_mix(x: U8, y: U8) -> U8:
+    return mix(y, x)
+
+fn same_operand(x: U8, y: U8) -> U8:
+    return x | x
+
+fn wrapped(dst: &mut [U8], src: &[U8], mask: &[U8]):
+    for i in 0..dst.len():
+        dst[i] = swap_mix(src[i], mask[i])
+
+fn repeated_input(dst: &mut [U8], src: &[U8], key: U8):
+    for i in 0..dst.len():
+        dst[i] = same_operand(src[i], key)
+
 fn main(console: Console<Write>):
     let mut a: [U8; 35] = [65; 35]
     let mut b: [U8; 35] = [0; 35]
@@ -356,22 +373,29 @@ fn main(console: Console<Write>):
     zip_bytes(c.slice_mut(), b.slice(), a.slice())
     console.print_int(U8.to_u64(c[31]))
     console.print_int(U8.to_u64(c[34]))
+    wrapped(c.slice_mut(), b.slice(), a.slice())
+    console.print_int(U8.to_u64(c[34]))
+    repeated_input(c.slice_mut(), a.slice(), 255)
+    console.print_int(U8.to_u64(c[31]))
+    console.print_int(U8.to_u64(c[34]))
 """)
-    for disabled in ("", "maps"):
+    for disabled in ("", "maps", "mapcalls"):
         result = run(compiler, "build", maps, "-o", exe, "--target=native",
                      "--profile=release", WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert run(exe, "--output").stdout == b"147\n104\n42\n66\n67\n"
-        for name in ("transform", "merge", "reset", "carry", "duplicate", "zip_bytes"):
+        assert run(exe, "--output").stdout == b"147\n104\n42\n66\n67\n67\n42\n42\n"
+        for name in ("transform", "merge", "reset", "carry", "duplicate", "zip_bytes", "wrapped", "repeated_input"):
             marker = f"; {name} after Cranelift's mid-end\n"
             ir = result.stderr.decode().split(marker)[1].split("}", 1)[0]
-            packed = name != "carry" and not disabled
-            if name in ("duplicate", "zip_bytes"):
+            packed = name not in ("carry", "repeated_input") and disabled != "maps"
+            if name == "wrapped" and disabled == "mapcalls":
+                packed = False
+            if name in ("duplicate", "zip_bytes", "wrapped"):
                 packed = packed and platform.machine() in ("arm64", "aarch64")
             assert ("i8x16" in ir) == packed, (name, ir)
             if packed:
                 assert "store " in ir
                 assert ("load.i8x16" in ir) == (name != "reset")
-                if name == "zip_bytes":
+                if name in ("zip_bytes", "wrapped"):
                     assert ir.count("load.i8x16") == 2 and "bxor" in ir, ir
 
     streams = Path(tmp) / "streams.wy"

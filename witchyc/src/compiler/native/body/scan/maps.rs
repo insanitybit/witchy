@@ -1,7 +1,82 @@
 //! Unit-stride byte stores. Recover the ephemeral cell loan and preserve
 //! every defined scalar on exit, including a rebound cell pointer.
 use super::*;
-use crate::compiler::logical_body::{Bits, Reach};
+use crate::compiler::{
+    instances::Plan,
+    logical_body::{Bits, Reach},
+    native::Function,
+};
+
+// Only total, commutative byte operations can forget argument order.
+// The caller still has to prove both lane accesses safe before packing.
+pub(in crate::compiler::native) fn summarize(
+    plan: &Plan,
+    functions: &mut [Function],
+    mut fuel: usize,
+) {
+    let byte = Ty::Unsigned(Scalar::U8);
+    for (i, target) in functions.iter_mut().enumerate() {
+        let mut id = i;
+        for _ in 0..8 {
+            if fuel == 0 {
+                return;
+            }
+            fuel -= 1;
+            let Some(instance) = plan.instances.get(id) else {
+                break;
+            };
+            let f = &instance.function;
+            if f.result != byte
+                || f.params.as_slice() != [byte, byte]
+                || f.suspends
+                || f.contract.is_some()
+                || !f.addressed.is_empty()
+            {
+                break;
+            }
+            let [Stmt::Return(expr, drops, _)] = body(&f.body) else {
+                break;
+            };
+            if !drops.is_empty() {
+                break;
+            }
+            let Some((op, args)) = operation(expr) else {
+                break;
+            };
+            if !matches!(
+                (root(&args[0]), root(&args[1])),
+                (Some(0), Some(1)) | (Some(1), Some(0))
+            ) {
+                break;
+            }
+            match op {
+                Operation::Direct(bits) => {
+                    target.byte_op = Some(bits);
+                    break;
+                }
+                Operation::Call(callee) => id = callee,
+            }
+        }
+    }
+}
+
+enum Operation {
+    Direct(Bits),
+    Call(usize),
+}
+
+fn operation(e: &Expr) -> Option<(Operation, &[Expr; 2])> {
+    match &e.kind {
+        Logical::Bits(op @ (Bits::Xor | Bits::And | Bits::Or), args) => {
+            Some((Operation::Direct(*op), args.as_slice().try_into().ok()?))
+        }
+        Logical::Call(call) if call.contract_site.is_none() => Some((
+            Operation::Call(call.instance? as usize),
+            call.args.as_slice().try_into().ok()?,
+        )),
+        _ => None,
+    }
+}
 
 struct Kernel<'a> {
     index: u32,
@@ -16,7 +91,12 @@ struct Kernel<'a> {
     op: Option<Bits>,
 }
 
-fn kernel<'a>(zip: bool, test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>> {
+fn kernel<'a>(
+    functions: &[Function],
+    zip: bool,
+    test: &'a Expr,
+    stmts: &'a [Stmt],
+) -> Option<Kernel<'a>> {
     let Logical::Binary(_, Binary::Lt, start, end) = &test.kind else {
         return None;
     };
@@ -62,9 +142,12 @@ fn kernel<'a>(zip: bool, test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>
         };
         (read.ty == byte && root(pos)? == visible).then_some(src.as_ref())
     };
-    let (source, other, key, op) = match &expr.kind {
-        Logical::Bits(op @ (Bits::Xor | Bits::And | Bits::Or), args) => {
-            let [a, b] = args.as_slice() else { return None };
+    let (source, other, key, op) = match operation(expr) {
+        Some((operation, [a, b])) => {
+            let op = match operation {
+                Operation::Direct(bits) => bits,
+                Operation::Call(id) => functions.get(id)?.byte_op?,
+            };
             let (read, key) = if matches!(a.kind, Logical::SliceIndex(..)) {
                 (a, b)
             } else {
@@ -72,12 +155,14 @@ fn kernel<'a>(zip: bool, test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>
             };
             let src = input(read)?;
             if zip && matches!(key.kind, Logical::SliceIndex(..)) {
-                (Some(src), Some(input(key)?), None, Some(*op))
+                (Some(src), Some(input(key)?), None, Some(op))
             } else {
-                (Some(src), None, Some(key), Some(*op))
+                (Some(src), None, Some(key), Some(op))
             }
         }
-        Logical::SliceIndex(..) if zip => (Some(input(expr)?), None, None, None),
+        None if zip && matches!(expr.kind, Logical::SliceIndex(..)) => {
+            (Some(input(expr)?), None, None, None)
+        }
         _ => (None, None, Some(expr), None),
     };
     let stable = |id| id != visible && id != index && id != *cell && Some(id) != saved;
@@ -115,7 +200,7 @@ fn kernel<'a>(zip: bool, test: &'a Expr, stmts: &'a [Stmt]) -> Option<Kernel<'a>
 
 impl Body<'_, '_> {
     pub(super) fn map_prefix(&mut self, test: &Expr, stmts: &[Stmt]) -> Result<bool> {
-        let Some(k) = kernel(self.loops.zipmaps, test, stmts) else {
+        let Some(k) = kernel(self.functions, self.loops.zipmaps, test, stmts) else {
             return Ok(false);
         };
         let scalar = |id: u32| match self.locals[id as usize] {

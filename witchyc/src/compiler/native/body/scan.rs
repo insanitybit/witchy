@@ -488,4 +488,4 @@ pub(in crate::compiler::native) fn captured(
     Some((cc, *ordinal))
 }
 
-mod maps;
+pub(in crate::compiler::native) mod maps;
