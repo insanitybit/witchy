@@ -3227,6 +3227,18 @@ fn main(console: Console<Write>):
         assert ir.count("load.i8x16") == 2 and "iadd_pairwise" in ir, ir
         assert "umulhi" not in ir, ir  # Known seeds of zero and one.
         assert "load.i8x16" not in body(folds, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="zipmaps")
+    named = Path(tmp) / "named-maps.wy"
+    source = folds.read_text()
+    for expr in ("masked_byte(bytes[i], key)", "bytes[i] ^ other[i]"):
+        rhs = f"U8.to_u64({expr})"
+        assert source.count("\n        sum += " + rhs) == 1
+        source = source.replace("\n        sum += " + rhs, f"\n        let word = {rhs}\n        sum += word")
+    named.write_text(source)
+    named.with_suffix(".expected").write_bytes(folds.with_suffix(".expected").read_bytes())
+    for name, loads, switch in (("encoded_sum", 1, "mapcalls"), ("cross_sum", 2, "zipmaps")):
+        code = body(named, name, **isolated)
+        assert code.count("load.i8x16") == loads and "iadd_pairwise" in code, code
+        assert "load.i8x16" not in body(named, name, **isolated, WITCHY_NATIVE_OPT_DISABLE=switch)
     assert "load.i8x16" in body(folds, "selected_first", **isolated)
     original = body(folds, "partial", WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_OPT_DISABLE="arithmetic")
     for code, test in ((packed, "icmp ult"), (original, "icmp uge")):

@@ -147,32 +147,37 @@ fn read<'a>(
     Some(slice)
 }
 
+// Analyze the same byte producer whether it is written inline or
+// bound once before the update. The caller checks all changing locals.
+fn term<'a>(
+    e: &'a Expr, index: u32, functions: &[super::super::super::Function],
+    map: &mut Option<super::maps::Transform<'a>>, maps: bool, zip: bool,
+) -> Option<&'a Expr> {
+    if let Some(bytes) = read(e, index, functions) {
+        return Some(bytes);
+    }
+    if !maps || e.ty != Ty::U64 {
+        return None;
+    }
+    let (bytes, transform) = super::maps::Transform::analyze(
+        widened(e, functions)?, index, functions, zip,
+    )?;
+    *map = Some(transform);
+    Some(bytes)
+}
+
 fn recurrence<'a>(
     s: &'a Stmt,
     index: u32,
     functions: &[super::super::super::Function],
     map: &mut Option<super::maps::Transform<'a>>, maps: bool, zip: bool,
 ) -> Option<(Kind, u32, &'a Expr)> {
-    let read = |e: &'a Expr, index| read(e, index, functions);
-    let mut term = |e: &'a Expr| {
-        if let Some(bytes) = read(e, index) {
-            return Some(bytes);
-        }
-        if !maps || e.ty != Ty::U64 {
-            return None;
-        }
-        let (bytes, transform) = super::maps::Transform::analyze(
-            widened(e, functions)?, index, functions, zip,
-        )?;
-        *map = Some(transform);
-        Some(bytes)
-    };
     if let Some((kind, total, compared, stored)) = extremum(s) {
-        let bytes = read(stored, index)?;
-        return (root(read(compared, index)?) == root(bytes)).then_some((kind, total, bytes));
+        let bytes = read(stored, index, functions)?;
+        return (root(read(compared, index, functions)?) == root(bytes)).then_some((kind, total, bytes));
     }
     let (kind, total, input) = accumulator(s)?;
-    Some((kind, total, term(input)?))
+    Some((kind, total, term(input, index, functions, map, maps, zip)?))
 }
 
 // The caller must establish that both expressions produce the
@@ -475,11 +480,14 @@ impl Body<'_, '_> {
         } else {
             operations
         };
+        let mut map = None;
         let mut local = None;
         let (operation, range) = match operations {
             [op] => (op, None),
             [Stmt::Set(value, source), op] if self.loops.widen
-                && let Some(bytes) = read(source, visible, self.functions) =>
+                && let Some(bytes) = term(
+                    source, visible, self.functions, &mut map, self.loops.maps, self.loops.zipmaps,
+                ) =>
             {
                 // Only consume the binding if it supplies the entire term.
                 // The comparison and assignment must use the same value.
@@ -540,7 +548,6 @@ impl Body<'_, '_> {
             update = step;
         }
         let binding = local.map_or_else(|| range.as_ref().map_or(id, |r| r.1), |r| r.0);
-        let mut map = None;
         let mut interval = None;
         let (kind, total, bytes) = if let Some((_, kind, total, bytes)) = local {
             (kind, total, bytes)
@@ -600,7 +607,7 @@ impl Body<'_, '_> {
             self.loops.fold_short += 1;
             return Ok("short");
         }
-        if map.as_ref().is_some_and(|m| !m.stable(self, &[id, visible, total])) {
+        if map.as_ref().is_some_and(|m| !m.stable(self, &[id, visible, total, binding])) {
             return Ok("map-mutated");
         }
         if total == id
