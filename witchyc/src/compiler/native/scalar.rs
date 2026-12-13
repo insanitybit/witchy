@@ -513,6 +513,23 @@ struct Bounds {
     possible: u64,
 }
 
+// Each pair gives the mandatory and possible one bits. Carry into
+// each bit is monotone in the lower input bits. Borrow reverses the
+// left operand's order. Where both operand bits are fixed, agreement
+// of the two extreme results therefore proves the result bit fixed.
+// This describes only the low word and can never discharge a trap.
+pub(super) fn sum_bits(
+    (a, x): (u64, u64), (b, y): (u64, u64), subtract: bool,
+) -> (u64, u64) {
+    let (first, last) = if subtract {
+        (a.wrapping_sub(y), x.wrapping_sub(b))
+    } else {
+        (a.wrapping_add(b), x.wrapping_add(y))
+    };
+    let varying = (a ^ x) | (b ^ y) | (first ^ last);
+    (first & !varying, first | varying)
+}
+
 impl Bounds {
     fn union(self, other: Self) -> Self {
         Self {
@@ -759,9 +776,24 @@ fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize, joins: Joins<'_>)
                 }
                 Op::Urem if b.hi > 0 => Bounds::interval(0, a.hi.min(b.hi - 1)),
                 Op::Udiv => Bounds::interval(0, a.hi / b.lo.max(1)),
-                _ => a.arithmetic(b, op, mask)
-                    .or_else(|| paired_arithmetic(f, joins, [x, y], op, mask, fuel))
-                    .unwrap_or(unknown),
+                _ => {
+                    let range = a.arithmetic(b, op, mask)
+                        .or_else(|| paired_arithmetic(f, joins, [x, y], op, mask, fuel));
+                    if matches!(op, Op::Iadd | Op::Isub | Op::UaddOverflow | Op::UsubOverflow) {
+                        let (ones, possible) = sum_bits(
+                            (a.ones, a.possible), (b.ones, b.possible),
+                            matches!(op, Op::Isub | Op::UsubOverflow),
+                        );
+                        let mut result = range.unwrap_or(unknown);
+                        result.ones |= ones & mask;
+                        result.possible &= possible;
+                        result.lo = result.lo.max(result.ones);
+                        result.hi = result.hi.min(result.possible);
+                        result
+                    } else {
+                        range.unwrap_or(unknown)
+                    }
+                }
             })
         }
         _ => Some(unknown),
@@ -1343,6 +1375,26 @@ mod tests {
         assert!(!same_argument(&f, left, right, &mut 8));
         assert!(!same_argument(&f, a, byte, &mut 8));
         assert!(same_argument(&f, x, x, &mut 0));
+    }
+
+    #[test]
+    fn known_sum_bits_cover_every_four_bit_input_and_wrap() {
+        for x in 0..16u64 {
+            for y in 0..16u64 {
+                for mx in 0..16 {
+                    for my in 0..16 {
+                        let a = (x & mx, x | (!mx & 15));
+                        let b = (y & my, y | (!my & 15));
+                        for (sub, actual) in [(false, x + y), (true, x.wrapping_sub(y))] {
+                            let (ones, possible) = sum_bits(a, b, sub);
+                            assert_eq!(actual & ones, ones);
+                            assert_eq!(actual & possible, actual);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(sum_bits((0, u64::MAX - 7), (5, 5), false), (5, u64::MAX - 2));
     }
 
     #[test]

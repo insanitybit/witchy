@@ -5547,6 +5547,42 @@ fn main(console: Console<Write>):
 
 
 def check_argument_ranges():
+    carries = Path(tmp) / "carries.wy"
+    carries.write_text("""import console
+
+fn decide(x: U64, flag: Bool) -> U64:
+    if flag:
+        return x
+    return 99
+
+fn plus(x: U64) -> U64:
+    let v = U64.wrapping_add(x & 248, 13)
+    if v & 7 != 5:
+        return 99
+    return v
+
+fn minus(x: U64) -> U64:
+    let v = U64.wrapping_sub(x & 248, 3)
+    if v & 7 != 5:
+        return 99
+    return v
+
+fn main(console: Console<Write>):
+    for i in 0..256:
+        console.print_int(plus(i))
+        console.print_int(minus(i))
+        console.print_int(decide(i, U64.wrapping_sub(i & 248, 3) & 7 == 5))
+        console.print_int(decide(i, U64.wrapping_add(i & 248, 13) & 7 == 5))
+""")
+    expected = [v for i in range(256) for v in
+                ((i & 248) + 13, ((i & 248) - 3) % (1 << 64), i, i)]
+    carries.with_suffix(".expected").write_text("".join(f"{v}\n" for v in expected))
+    for name in ("plus", "minus"):
+        assert "brif" not in body(carries, name, **isolated)
+        assert "brif" in body(carries, name, **isolated, WITCHY_NATIVE_OPT_DISABLE="bitfacts")
+    assert "(i64) -> i64" in body(carries, "decide", **isolated)
+    assert "brif" in body(carries, "decide", **isolated, WITCHY_NATIVE_OPT_DISABLE="computed")
+
     source = Path(tmp) / "argument_ranges.wy"
     source.write_text("""import console
 

@@ -159,6 +159,12 @@ impl Calculation {
             match self.op {
                 Operator::Widen(source) => return Consensus::known(az | !source, ao & source),
                 Operator::Bits(Bits::Not) => return narrow(ao, az),
+                Operator::Bits(op @ (Bits::WrapAdd | Bits::WrapSub)) => {
+                    let (ones, possible) = super::scalar::sum_bits(
+                        (ao, !az), (bo, !bz), op == Bits::WrapSub,
+                    );
+                    return narrow(!possible, ones);
+                }
                 Operator::Bits(op @ (Bits::Shl | Bits::Shr)) => {
                     let Literal(n) = right else { return Dynamic };
                     if n >= u64::from(self.maximum.count_ones()) {
