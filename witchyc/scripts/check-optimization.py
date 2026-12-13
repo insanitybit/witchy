@@ -6610,6 +6610,23 @@ fn above(a: U8, b: U8) -> Bool:
             assert_scan(body(late, name), name)
             assert "load.i8x16" not in body(late, name, WITCHY_NATIVE_OPT_DISABLE="lateconditions")
         assert "load.i8x16" not in body(late, "count", **isolated)
+        # A non-leaf dependency must be available before the predicate,
+        # even when both loops use it. Keep its two calls under opt-out.
+        nested = indirect.replace("fn widen(", "fn widened(").replace(
+            "fn above(", "fn widen(x: U8) -> U64:\n    return widened(x)\n\nfn above(")
+        late.write_text(nested)
+        for name in ("first", "count"):
+            assert_scan(body(late, name), name)
+            assert "load.i8x16" not in body(late, name, WITCHY_NATIVE_OPT_DISABLE="dependencies")
+        limited = Path(tmp) / "dependency-limit.tsv"
+        body(late, "count", WITCHY_NATIVE_OPT_REPORT=str(limited), WITCHY_NATIVE_OPT_BUDGET="7")
+        with limited.open() as stream:
+            rows = [r for r in csv.DictReader(stream, delimiter="\t") if r["pass"] == "dependencies"]
+        assert len(rows) == 1 and rows[0]["status"] == "budget" and int(rows[0]["visits"]) == 7, rows
+        # A cycle is never itself evidence for eliminating a call.
+        late.write_text(nested.replace("    return widened(x)",
+            "    if x == 255:\n        return widen(x)\n    return widened(x)"))
+        assert "load.i8x16" not in body(late, "count")
         # The same comparison with an observable failing operation must
         # retain its ordinary execution even when the result is unused.
         late.write_text(indirect.replace("    return widen(b)", "    let _ = 10 / widen(a)\n    return widen(b)"))

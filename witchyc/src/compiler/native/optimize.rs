@@ -139,6 +139,7 @@ pub(super) struct Pipeline {
     pub(super) conditions: bool,
     condition_budget: usize,
     late_conditions: bool,
+    order_budget: Option<usize>,
     pub(super) shifts: bool,
     pub(super) divisors: bool,
     quotient: bool,
@@ -238,6 +239,7 @@ impl Pipeline {
         let mut regions = literals && super::alias::enabled();
         let mut conditions = scan;
         let mut late_conditions = true;
+        let mut dependencies = true;
         let mut fold = scan;
         let mut widen = scan;
         let mut original_scan = false;
@@ -376,6 +378,7 @@ impl Pipeline {
                 "regions" => regions = false,
                 "conditions" => conditions = false,
                 "lateconditions" => late_conditions = false,
+                "dependencies" => dependencies = false,
                 "predicates" => predicates = false,
                 "dominators" => across_joins = false,
                 "executable" => executable = false,
@@ -464,6 +467,7 @@ impl Pipeline {
             conditions: scan && predicates && conditions,
             condition_budget: cap(4096),
             late_conditions,
+            order_budget: (dependencies && late_conditions).then(|| cap(4096)),
             aggregate_budget: if aggregates { cap(1 << 20) } else { 0 },
             local_budget: cap(65536),
             result_budget: if calls && results { cap(8192) } else { 0 },
@@ -556,6 +560,35 @@ impl Pipeline {
             },
         )?;
         Ok(())
+    }
+
+    // One bounded component query for all pending predicate roots.
+    pub(super) fn helper_order(
+        &mut self, plan: &crate::compiler::instances::Plan, leaves: &[bool], roots: &[usize],
+    ) -> super::Result<Option<Vec<usize>>> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.order_budget.unwrap_or(0);
+        let order = self.order_budget.as_mut().and_then(|fuel| {
+            if *fuel == 0 || roots.len() > 256 {
+                return None;
+            }
+            super::effects::helper_order(plan, leaves, roots, fuel)
+        });
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let index = roots[0];
+            let visits = before - self.order_budget.unwrap_or(0);
+            let status = match &order {
+                None if self.order_budget.is_none() => "disabled",
+                None => "budget",
+                Some(ids) if ids == roots => "unchanged",
+                Some(_) => "applied",
+            };
+            let details = format!("roots={},order={:?}", roots.len(), order.as_deref().unwrap_or_default());
+            report.row(contracts::DEPENDENCIES, index, "schedule", &details, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+            )).map_err(error)?;
+        }
+        Ok(order)
     }
 
     pub(super) fn pending_condition(

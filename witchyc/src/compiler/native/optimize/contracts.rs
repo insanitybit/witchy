@@ -21,6 +21,16 @@ pub(super) const CALLS: Contract = Contract {
     consumers: "storage,lower,inline",
 };
 
+pub(super) const DEPENDENCIES: Contract = Contract {
+    name: "dependencies",
+    requires: "private signatures,unresolved predicates",
+    reads: "specialized scalar calls",
+    writes: "lowering order",
+    invalidates: "candidate availability",
+    charges: "instances,logical nodes",
+    consumers: "inline,conditions",
+};
+
 pub(super) const CONDITIONS: Contract = Contract {
     name: "conditions",
     requires: "verified functions",

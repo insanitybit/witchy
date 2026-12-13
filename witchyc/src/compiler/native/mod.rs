@@ -547,23 +547,32 @@ fn object(
         .iter()
         .enumerate()
         .partition(|(_, instance)| source_leaves[instance.definition.0 as usize]);
-    // A shared predicate may be discovered before its second caller.
-    // Lower unresolved byte predicates after leaves so both callers can
-    // see relations exposed by inlining. Keep reverse discovery order
-    // within each group. Recursion or an unavailable callee stays opaque.
+    // A shared predicate or its dependencies may have been discovered
+    // before a later caller. Schedule just that slice after source leaves.
     let mut rest = rest;
     let mut predicates = Vec::new();
     if optimizer.conditions {
         rest.retain(|&(i, instance)| {
             if optimizer.pending_condition(&instance.function, &functions[i]) {
-                predicates.push((i, instance));
+                predicates.push(i);
                 false
             } else {
                 true
             }
         });
     }
-    for (i, instance) in first.into_iter().chain(predicates.into_iter().rev()).chain(rest.into_iter().rev()) {
+    predicates.reverse();
+    if !predicates.is_empty() && candidates.enabled()
+        && let Some(order) = optimizer.helper_order(&plan, source_leaves, &predicates)?
+    {
+        if order.len() > predicates.len() {
+            let promoted: BTreeSet<_> = order.iter().copied().collect();
+            rest.retain(|(i, _)| !promoted.contains(i));
+        }
+        predicates = order;
+    }
+    let early = predicates.into_iter().map(|i| (i, &plan.instances[i]));
+    for (i, instance) in first.into_iter().chain(early).chain(rest.into_iter().rev()) {
         let phase = Instant::now();
         let function = &functions[i];
         context.func.signature = function.signature.clone();

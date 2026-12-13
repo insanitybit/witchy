@@ -125,6 +125,70 @@ struct Local<'a> {
     fuel: &'a mut usize,
 }
 
+// Scheduling only. No effect or termination fact is inferred from this
+// subgraph. Source leaves are already available and need no second visit.
+pub(super) fn helper_order(
+    plan: &Plan,
+    leaves: &[bool],
+    roots: &[usize],
+    fuel: &mut usize,
+) -> Option<Vec<usize>> {
+    let mut slots = BTreeMap::new();
+    let mut ids = Vec::new();
+    let mut edges = Vec::new();
+    let add = |id, slots: &mut BTreeMap<usize, usize>, ids: &mut Vec<usize>| {
+        if let Some(&slot) = slots.get(&id) {
+            return Some(slot);
+        }
+        let slot = ids.len();
+        if slot == 256 {
+            return None;
+        }
+        slots.insert(id, slot);
+        ids.push(id);
+        Some(slot)
+    };
+    for &root in roots {
+        add(root, &mut slots, &mut ids)?;
+    }
+    while edges.len() < ids.len() {
+        let id = ids[edges.len()];
+        let f = &plan.instances.get(id)?.function;
+        let mut calls = Vec::new();
+        let mut local = Local {
+            projected: false,
+            shared_roots: 0,
+            live_borrows: 0,
+            facts: Summary::default(),
+            calls: Vec::new(),
+            fuel,
+        };
+        local.charge(0)?;
+        if id != plan.main as usize && scalar(f.result) && f.body.len() <= 16
+            && !f.suspends && !f.required && local.block(&f.body, 0).is_some()
+        {
+            for target in local.calls {
+                let definition = plan.instances.get(target)?.definition.0 as usize;
+                if !leaves[definition] && target != plan.main as usize {
+                    calls.push(add(target, &mut slots, &mut ids)?);
+                }
+            }
+        }
+        // An unsupported body is opaque. A depleted walk must not
+        // publish a partial schedule, even at the last root.
+        if *fuel == 0 {
+            return None;
+        }
+        edges.push(calls);
+    }
+    let components = call_graph::components(&edges);
+    // Tarjan finishes callees first. Preserve reverse discovery within
+    // recursive components and leave cycle rejection to the inliner.
+    let mut order = (0..ids.len()).collect::<Vec<_>>();
+    order.sort_unstable_by_key(|&i| (components[i], std::cmp::Reverse(ids[i])));
+    Some(order.into_iter().map(|i| ids[i]).collect())
+}
+
 impl Local<'_> {
     fn charge(&mut self, depth: usize) -> Option<()> {
         *self.fuel = self.fuel.checked_sub(1)?;
