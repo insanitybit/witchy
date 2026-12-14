@@ -7,7 +7,7 @@ policy controls the actual resource and runtime limits.
 | Work | Imports and authority |
 | --- | --- |
 | File, directory, and socket byte I/O | `fs` takes a file or directory with the requested rights. `net` uses a granted connection, listener, or dial capability. [File APIs](wasm-files.md) · [Network grants](wasm-capabilities.md) |
-| Buffered byte streams | `bufio` owns preallocated storage. `bufio_fs` and `bufio_net` borrow the file or socket for each transfer. [Buffer lifetimes and partial writes](wasm-bufio.md) |
+| Buffered byte streams | `bufio` owns preallocated storage. `bufio_console`, `bufio_fs` and `bufio_net` borrow the console, file or socket for each transfer. [Buffer lifetimes and partial writes](wasm-bufio.md) |
 | HTTP/1.1 and HTTPS | `http`, `http_framing`, and `https` use a connected socket or established TLS session. Caller-supplied buffers bound head and body storage in the framed readers. `https_fs` streams a bounded response into a staged file or sends an exact-length response body from a readable file. [HTTP framing and compatibility helpers](wasm-http.md) · [TLS, certificates, and HTTPS](wasm-tls.md) |
 | HTTP URLs and origins | `url` returns views borrowing the original bytes. The caller provides connection authority and certificate trust. [Canonical origin profile](wasm-url.md) |
 | JSON | `json` emits events and `json_tree` builds and serializes an owned tree. Both use the allocator supplied by the caller. [Grammar and bounds](wasm-json.md) |

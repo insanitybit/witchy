@@ -4,6 +4,9 @@
 a vector into `bufio.byte_buffer`. Its length fixes the buffer capacity. The
 buffer holds no I/O capability and never allocates while transferring bytes.
 
+- `bufio_console` accepts a `Console<Read>` or `Console<Write>` for each call.
+  [The console fixture](../tests/fixtures/bufio/console.wy) reads across
+  refills and combines small writes.
 - `bufio_fs.read_file`, `write_file`, and `flush_file` take a file handle with
   the rights they need. [The file-copy fixture](../tests/fixtures/bufio/files.wy)
   shows a complete transfer between explicitly granted files.
@@ -15,6 +18,30 @@ A read returns the number of bytes copied into the caller's slice. A nonempty
 read returning zero means EOF. With no bytes buffered, a sufficiently large
 read goes straight to the handle. Zero-capacity buffers use direct I/O for
 both reads and writes.
+
+## Console transfers
+
+Use one buffer per direction. Keep using the same input buffer while it
+holds unread bytes. Reading directly from the console during that time
+would skip the prefetched prefix.
+
+- `fill_console(&mut buffer, input)` returns the number of bytes available.
+  Inspect `buffer.readable()` and then call `buffer.consume(count)` once
+  the borrow ends. A zero-capacity buffer returns `Err(NoProgress)` here.
+- `read_console(&mut buffer, input, destination)` copies up to one available
+  span. A native refill accepts a short read. On Wasm a refill requests one
+  byte so an interactive sender can wait for a reply after sending it.
+- `read_until_console(&mut buffer, input, delimiter, destination)` copies
+  through the delimiter, including it, or stops at a full destination or
+  EOF. The count can include a final unterminated fragment. Check the last
+  byte to decide whether a full destination ended the record.
+- `write_all_console(&mut buffer, output, bytes)` batches small writes.
+  Call `flush_console(&mut buffer, output)` before switching writers, waiting
+  for a reply or closing. This hands pending bytes to the console. The
+  launcher's line buffering and plain rendering still apply. Console
+  failures follow the ordinary console behavior.
+
+## File and socket transfers
 
 A write reports how much of its input it accepted. Repeat with the remaining
 prefix when necessary, and flush after the final write. If a flush delivers a

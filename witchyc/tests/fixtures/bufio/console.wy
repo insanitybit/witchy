@@ -1,0 +1,48 @@
+import bufio
+import bufio_console
+import console
+import vec
+
+fn check(reader: &mut ByteBuffer, input: &Console<Read>, output: &Console<Write>) -> Result<(), StreamError>:
+    let mut data: [U8; 5] = [0; 5]
+    if read_until_console(reader, input, 10, data.slice_mut().part(0, 0))? != 0:
+        unreachable
+    let available = fill_console(reader, input)?
+    let same = fill_console(reader, input)?
+    if available == 0 || same != available || reader.readable()[0] != 10:
+        unreachable
+    if read_until_console(reader, input, 10, data.slice_mut())? != 1 || data[0] != 10:
+        unreachable
+    if read_until_console(reader, input, 10, data.slice_mut())? != 5 || data[4] != 101:
+        unreachable
+    output.write_bytes(data.slice())
+    if read_until_console(reader, input, 10, data.slice_mut())? != 2 || data[1] != 10:
+        unreachable
+    output.write_bytes(data.slice().part(0, 2))
+    if read_until_console(reader, input, 58, data.slice_mut())? != 2 || data[0] != 120 || data[1] != 58:
+        unreachable
+    if read_console(reader, input, data.slice_mut().part(0, 1))? != 1 || data[0] != 121:
+        unreachable
+    if read_until_console(reader, input, 0, data.slice_mut())? != 2 || data[0] != 90 || data[1] != 10:
+        unreachable
+    if read_console(reader, input, data.slice_mut())? != 0:
+        unreachable
+    return Ok(())
+
+fn main(input: Console<Read>, output: Console<Write>, allocator: Allocator):
+    let mut direct = bufio.byte_buffer(Vec.new())
+    let mut prefix: [U8; 2] = [0; 2]
+    if let Err(NoProgress) = fill_console(&mut direct, &input):
+        if let Ok(count) = read_until_console(&mut direct, &input, 58, prefix.slice_mut()):
+            write_all_console(&mut direct, &output, prefix.slice().part(0, count))
+    direct.close()
+    let Ok(storage): Vec<U8> = Vec.filled(&allocator, 3, 0) else Err(code):
+        return
+    let mut buffer = bufio.byte_buffer(storage)
+    if let Ok(_) = check(&mut buffer, &input, &output):
+        write_all_console(&mut buffer, &output, "hi".as_bytes())
+        write_all_console(&mut buffer, &output, " there".as_bytes())
+        write_all_console(&mut buffer, &output, "\n".as_bytes())
+        flush_console(&mut buffer, &output)
+        flush_console(&mut buffer, &output)
+    buffer.close()

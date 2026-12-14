@@ -19,6 +19,27 @@ While `advance` returns true, `rows.bytes()` borrows the current record. Consume
 
 For output import `bufio` and `bufio_fs`. Pass a `ByteBuffer` made with `byte_buffer(storage)` to `write_all_file(&mut buffer, &sink, bytes)`. Small slices share space. Large slices can bypass an empty buffer. Zero capacity selects direct writes. A failure reports the accepted prefix of this input in `done`, including queued bytes. A failed flush retains its unsent suffix. Flush with `flush_file` before finishing the file. Closing the buffer releases storage without flushing. Abandon a staged file on unrecoverable failure.
 
+## Read a console stream in pieces
+
+Import `bufio`, `bufio_console`, `console` and `vec`. Give the reader an
+initialized vector and keep it for the whole stream. This example copies a
+line at a time, splitting long lines and preserving the final fragment at EOF.
+
+```witchy
+fn copy_lines(reader: &mut ByteBuffer, input: &Console<Read>, output: &Console<Write>) -> Result<(), StreamError>:
+    let mut piece: [U8; 128] = [0; 128]
+    while true:
+        let n = read_until_console(reader, input, 10, piece.slice_mut())?
+        if n == 0:
+            break
+        output.write_bytes(piece.slice().part(0, n))
+    return Ok(())
+```
+
+For a borrowed view, use `fill_console`, inspect `reader.readable()` and
+then consume the processed prefix. Use a separate buffer for output.
+See [buffered I/O](../docs/wasm-bufio.md) for flushing and short reads.
+
 ## Walk a native directory
 
 Import `entries` and `fs`. Open `DirectoryEntries.open(&root, &allocator, 4096)` on a readable directory and hold the result with `using mut`. Use a positive byte capacity. Zero returns `TooLarge`. Each `advance(&allocator)` yields `RegularEntry`, `DirectoryEntry` or `EntriesEnd`, or an error. Stop on error. The cursor owns a separate descriptor and a runtime handle until discarded, including after EOF. Budget both when recursing.

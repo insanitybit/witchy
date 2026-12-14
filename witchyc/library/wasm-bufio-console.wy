@@ -1,0 +1,89 @@
+// Use separate buffers for input and output. Keep reading through the
+// same buffer while it holds bytes, including after a delimiter.
+import bufio
+import console
+
+// The caller supplies a nonempty slice. On Wasm, ask for one byte so
+// an interactive peer need never send a second byte to finish a refill.
+fn receive(input: &Console<Read>, destination: &mut [U8]) -> U64:
+    static if target.backend == .Native:
+        return input.next_bytes(destination)
+    let byte = input.next_byte()
+    if byte == 256:
+        return 0
+    destination[0] = U8.truncate(byte)
+    return 1
+
+// Lend the current span via buffer.readable(). Consume a prefix before
+// refilling. A zero result means EOF.
+pub fn fill_console(buffer: &mut ByteBuffer, input: &Console<Read>) -> Result<U64, StreamError>:
+    if buffer.buffered() != 0:
+        return Ok(buffer.buffered())
+    if buffer.capacity() == 0:
+        return Err(NoProgress)
+    let count = receive(input, buffer.writable())
+    buffer.commit(count)?
+    return Ok(count)
+
+pub fn read_console(buffer: &mut ByteBuffer, input: &Console<Read>, destination: &mut [U8]) -> Result<U64, StreamError>:
+    if destination.len() == 0:
+        return Ok(0)
+    if buffer.buffered() == 0 && destination.len() >= buffer.capacity():
+        return Ok(receive(input, destination))
+    fill_console(buffer, input)?
+    return Ok(buffer.drain(destination))
+
+fn find_delimiter(bytes: &[U8], delimiter: U8) -> U64:
+    let mut i: U64 = 0
+    while i < bytes.len():
+        if bytes[i] == delimiter:
+            return i
+        i += 1
+    return bytes.len()
+
+// Copy through the delimiter (inclusive), a full destination or EOF.
+// Longer records can be read in pieces without losing any input.
+pub fn read_until_console(buffer: &mut ByteBuffer, input: &Console<Read>, delimiter: U8, destination: &mut [U8]) -> Result<U64, StreamError>:
+    let mut at: U64 = 0
+    if buffer.capacity() == 0:
+        while at < destination.len():
+            let byte = input.next_byte()
+            if byte == 256:
+                break
+            destination[at] = U8.truncate(byte)
+            at += 1
+            if byte == U8.to_u64(delimiter):
+                break
+        return Ok(at)
+    while at < destination.len():
+        let mut size = fill_console(buffer, input)?
+        if size == 0:
+            break
+        if size > destination.len() - at:
+            size = destination.len() - at
+        let end = find_delimiter(buffer.readable().part(0, size), delimiter)
+        if end < size:
+            return Ok(at + buffer.drain(destination.part(at, at + end + 1)))
+        at += buffer.drain(destination.part(at, at + size))
+    return Ok(at)
+
+// Hand pending bytes to the console. Its normal line buffering and
+// rendering rules still apply.
+pub fn flush_console(buffer: &mut ByteBuffer, output: &Console<Write>):
+    let count = buffer.buffered()
+    if count != 0:
+        output.write_bytes(buffer.readable())
+        if let Err(_) = buffer.consume(count):
+            unreachable
+
+// Flush before waiting for a reply, switching writers or closing.
+pub fn write_all_console(buffer: &mut ByteBuffer, output: &Console<Write>, bytes: &[U8]):
+    let mut at: U64 = 0
+    while at < bytes.len():
+        let rest = bytes.part(at, bytes.len())
+        if buffer.buffered() == 0 && rest.len() >= buffer.capacity():
+            output.write_bytes(rest)
+            return
+        at += buffer.append(rest)
+        if at < bytes.len():
+            flush_console(buffer, output)

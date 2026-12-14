@@ -99,6 +99,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-entries.wy", include_str!("../../library/wasm-entries.wy")),
     ("wasm-records.wy", include_str!("../../library/wasm-records.wy")),
     ("wasm-bufio.wy", include_str!("../../library/wasm-bufio.wy")),
+    ("wasm-bufio-console.wy", include_str!("../../library/wasm-bufio-console.wy")),
     ("wasm-bufio-fs.wy", include_str!("../../library/wasm-bufio-fs.wy")),
     ("wasm-bufio-net.wy", include_str!("../../library/wasm-bufio-net.wy")),
     ("wasm-console.wy", include_str!("../../library/wasm-console.wy")),

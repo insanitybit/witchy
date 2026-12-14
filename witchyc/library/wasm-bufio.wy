@@ -47,22 +47,32 @@ impl ByteBuffer:
     pub fn consume(self: &mut ByteBuffer, count: U64) -> Result<(), StreamError>:
         if count > self.buffered():
             return Err(InvalidCount)
-        (*self).head += count
-        if (*self).head == (*self).end:
+        let next = (*self).head + count
+        self.advance_to(next)
+        return Ok(())
+
+    // The caller has bounded the new head by the readable end.
+    fn advance_to(self: &mut ByteBuffer, next: U64):
+        if next == (*self).end:
             (*self).head = 0
             (*self).end = 0
-        return Ok(())
+        else:
+            (*self).head = next
 
     pub fn drain(self: &mut ByteBuffer, output: &mut [U8]) -> U64:
         let count = smaller(output.len(), self.buffered())
-        output.part(0, count).copy_from(self.readable().part(0, count))
-        let advanced = self.consume(count)
+        let start = (*self).head
+        let next = start + count
+        output.part(0, count).copy_from((*self).storage.as_slice().part(start, next))
+        self.advance_to(next)
         return count
 
     pub fn append(self: &mut ByteBuffer, input: &[U8]) -> U64:
-        let count = smaller(input.len(), self.capacity() - (*self).end)
-        self.writable().part(0, count).copy_from(input.part(0, count))
-        let committed = self.commit(count)
+        let start = (*self).end
+        let count = smaller(input.len(), self.capacity() - start)
+        let next = start + count
+        (*self).storage.as_mut_slice().part(start, next).copy_from(input.part(0, count))
+        (*self).end = next
         return count
 
     // A failed write may have consumed bytes. Retain only the unsent suffix.

@@ -82,6 +82,16 @@ impl Console<Read>:
     pub fn read_exact(input: &Console<Read>, destination: &mut [U8]) -> Result<(), ConsoleReadError>:
         let length = destination.len()
         let mut at: U64 = 0
+        static if target.backend == .Native:
+            // Large transfers can go straight into their destination.
+            // Small fields retain the byte reader's shared read-ahead.
+            if length >= 512:
+                while at < length:
+                    let got = input.next_bytes(destination.part(at, length))
+                    if got == 0:
+                        return Err(ShortConsoleInput(at))
+                    at += got
+                return Ok(())
         while length - at >= 7:
             let run = input.next_run()
             let count = run >> 56
