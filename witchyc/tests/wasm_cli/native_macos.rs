@@ -271,6 +271,28 @@ fn main(out: Console<Write>):
     assert_eq!(run.stdout, b"7\n42\n");
 }
 
+// Wait for one line without extending the connection deadline. Reap
+// the reader even if the child never announces its listener.
+fn listener_notice(
+    child: &mut std::process::Child,
+    pipe: impl std::io::Read + Send,
+    timeout: std::time::Duration,
+) -> std::io::Result<String> {
+    use std::io::{self, BufRead, BufReader};
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let mut line = String::new();
+            let read = BufReader::new(pipe.take(256)).read_line(&mut line);
+            let _ = send.send(read.map(|_| line));
+        });
+        receive.recv_timeout(timeout).map_err(|error| {
+            let _ = child.kill();
+            io::Error::other(format!("waiting for the listener: {error}"))
+        })?
+    })
+}
+
 #[test]
 fn macos_native_listener_accepts_on_explicit_endpoint() {
     use std::io::{Read, Write};
@@ -280,7 +302,8 @@ fn macos_native_listener_accepts_on_explicit_endpoint() {
     let fixture = Fixture::new();
     fs::write(
         fixture.0.join("main.wy"),
-        r#"fn main(listener: Listener):
+        r#"fn main(listener: Listener, out: Console<Write>):
+    out.print_int(1)
     let entry = listener.raw_handle() * 256 + 1
     let mut entries: [U64; 2] = [entry, 0]
     let ready = memory.poll(entries.slice_mut())
@@ -302,31 +325,42 @@ fn macos_native_listener_accepts_on_explicit_endpoint() {
     .unwrap();
     fixture.runtime_program("main.wy", "server", None);
     let server = fixture.0.join("server");
-    let denied = Command::new(&server).output().unwrap();
+    let denied = Command::new(&server).arg("--output").output().unwrap();
     assert_eq!(denied.status.code(), Some(2), "{denied:?}");
 
     let probe = TcpListener::bind("[::1]:0").unwrap();
     let endpoint = probe.local_addr().unwrap();
     drop(probe);
-    let mut child = Command::new(&server).arg(format!("--listen=::1:{}", endpoint.port())).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let result = loop {
-        match TcpStream::connect(endpoint) {
-            Ok(mut peer) => {
-                peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-                let mut reply = vec![0; endpoint.to_string().len() + 1];
-                let end = reply.len() - 1;
-                break peer.read_exact(&mut reply[..end])
-                    .and_then(|()| peer.write_all(b"a"))
-                    .and_then(|()| peer.read_exact(&mut reply[end..]))
-                    .map(|()| reply);
-            }
-            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Err(error) => break Err(error),
+    // This case deliberately grants a specific nonzero port. Start the
+    // client only after the process has opened its listener.
+    let mut child = Command::new(&server)
+        .arg(format!("--listen=::1:{}", endpoint.port()))
+        .args(["--output", "--stream-output"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = (|| -> std::io::Result<_> {
+        let timeout = Duration::from_secs(2);
+        let deadline = Instant::now() + timeout;
+        let stdout = child.stdout.take().unwrap();
+        if listener_notice(&mut child, stdout, timeout)? != "1\n" {
+            return Err(std::io::Error::other("incorrect listener readiness marker"));
         }
-    };
-    assert!(child.wait().unwrap().success());
+        let mut peer = TcpStream::connect_timeout(&endpoint, deadline.saturating_duration_since(Instant::now()))?;
+        peer.set_read_timeout(Some(timeout))?;
+        let mut reply = vec![0; endpoint.to_string().len() + 1];
+        let end = reply.len() - 1;
+        peer.read_exact(&mut reply[..end])?;
+        peer.write_all(b"a")?;
+        peer.read_exact(&mut reply[end..])?;
+        Ok(reply)
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
     assert_eq!(result.unwrap(), format!("{endpoint}b").as_bytes());
+    assert!(status.success(), "{status}");
 }
 
 #[test]
@@ -359,12 +393,49 @@ fn macos_native_try_accept_reports_would_block_without_a_peer() {
     assert_eq!(run.stdout, b"7\n1\n4\n");
 }
 
+// Ask the server for the port it actually owns. Between dropping a
+// probe socket and launching the server a second test could take it.
+fn with_loopback_server<T>(
+    fixture: &Fixture,
+    exchange: impl FnOnce(std::net::TcpStream, std::net::SocketAddr, std::time::Duration) -> std::io::Result<T>,
+) -> (T, Vec<u8>) {
+    use std::io;
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(fixture.0.join("server"))
+        .args(["--output", "--listen=127.0.0.1:0"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = (|| {
+        let timeout = Duration::from_secs(2);
+        let deadline = Instant::now() + timeout;
+        let stderr = child.stderr.take().unwrap();
+        let line = listener_notice(&mut child, stderr, timeout)?;
+        let endpoint = line.strip_prefix("witchy: listening on ")
+            .and_then(|text| text.strip_suffix('\n'))
+            .and_then(|text| text.parse::<SocketAddr>().ok())
+            .filter(|addr| addr.ip() == Ipv4Addr::LOCALHOST && addr.port() != 0)
+            .ok_or_else(|| io::Error::other(format!("expected the server's loopback address, got {line:?}")))?;
+        let first = TcpStream::connect_timeout(&endpoint, deadline.saturating_duration_since(Instant::now()))?;
+        exchange(first, endpoint, timeout)
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let run = child.wait_with_output().unwrap();
+    let reply = result.unwrap_or_else(|error| panic!("loopback exchange: {error}, {run:?}"));
+    assert!(run.status.success(), "{run:?}");
+    (reply, run.stdout)
+}
+
 #[test]
 fn macos_native_listener_accepts_again_after_stream_reset() {
     use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpStream;
     use std::os::fd::AsRawFd;
-    use std::time::{Duration, Instant};
 
     #[repr(C)]
     struct Linger {
@@ -392,26 +463,7 @@ fn macos_native_listener_accepts_again_after_stream_reset() {
     )
     .unwrap();
     fixture.runtime_program("main.wy", "server", None);
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = probe.local_addr().unwrap();
-    drop(probe);
-    let child = Command::new(fixture.0.join("server"))
-        .arg("--output")
-        .arg(format!("--listen={endpoint}"))
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    let exchange = || -> std::io::Result<()> {
-        let timeout = Duration::from_secs(2);
-        let deadline = Instant::now() + timeout;
-        let mut first = loop {
-            match TcpStream::connect(endpoint) {
-                Ok(stream) => break stream,
-                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                Err(error) => return Err(error),
-            }
-        };
+    let ((), stdout) = with_loopback_server(&fixture, |mut first, endpoint, timeout| {
         first.set_read_timeout(Some(timeout))?;
         let mut marker = [0];
         first.read_exact(&mut marker)?;
@@ -430,19 +482,14 @@ fn macos_native_listener_accepts_again_after_stream_reset() {
         }
         drop(first);
         TcpStream::connect_timeout(&endpoint, timeout)?.write_all(b"Z")
-    };
-    let result = exchange();
-    let run = child.wait_with_output().unwrap();
-    result.unwrap();
-    assert!(run.status.success(), "{run:?}");
-    assert_eq!(run.stdout, b"257\n90\n");
+    });
+    assert_eq!(stdout, b"257\n90\n");
 }
 
 #[test]
 fn macos_native_group_wait_distinguishes_two_live_sockets() {
     use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::time::{Duration, Instant};
+    use std::net::TcpStream;
 
     let fixture = Fixture::new();
     fs::write(
@@ -470,25 +517,7 @@ fn macos_native_group_wait_distinguishes_two_live_sockets() {
     )
     .unwrap();
     fixture.runtime_program("main.wy", "server", None);
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = probe.local_addr().unwrap();
-    drop(probe);
-    let mut child = Command::new(fixture.0.join("server"))
-        .args(["--output"])
-        .arg(format!("--listen={endpoint}"))
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let exchange = || -> std::io::Result<[u8; 1]> {
-        let timeout = Duration::from_secs(2);
-        let deadline = Instant::now() + timeout;
-        let mut first = loop {
-            match TcpStream::connect(endpoint) {
-                Ok(stream) => break stream,
-                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                Err(error) => return Err(error),
-            }
-        };
+    let (reply, stdout) = with_loopback_server(&fixture, |mut first, endpoint, timeout| {
         let mut second = TcpStream::connect_timeout(&endpoint, timeout)?;
         second.set_read_timeout(Some(timeout))?;
         second.write_all(b"Y")?;
@@ -496,15 +525,9 @@ fn macos_native_group_wait_distinguishes_two_live_sockets() {
         second.read_exact(&mut reply)?;
         first.write_all(b"A")?;
         Ok(reply)
-    };
-    let reply = exchange();
-    if reply.is_err() {
-        let _ = child.kill();
-    }
-    let run = child.wait_with_output().unwrap();
-    assert_eq!(reply.unwrap(), *b"Z");
-    assert!(run.status.success(), "{run:?}");
-    assert_eq!(run.stdout, b"1\n0\n1\n65\n0\n");
+    });
+    assert_eq!(reply, *b"Z");
+    assert_eq!(stdout, b"1\n0\n1\n65\n0\n");
 }
 
 #[test]
