@@ -1,0 +1,1 @@
+build: --heap-pages=3

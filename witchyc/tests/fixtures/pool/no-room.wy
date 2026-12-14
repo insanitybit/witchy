@@ -11,7 +11,8 @@ fn main(console: Console<Write>, allocator: Allocator):
     // Take the whole heap in halves until nothing is left.
     let mut hoard: Vec<Vec<U8>> = Vec.new()
     let mut size: U64 = 65536
-    while size > 0:
+    // Stop at 4 MiB on native. The small Wasm heap runs out first.
+    while size > 0 && hoard.len() < 64:
         let made: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, size)
         match made:
             Ok(block):

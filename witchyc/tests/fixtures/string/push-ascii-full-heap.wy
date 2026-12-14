@@ -12,7 +12,8 @@ fn main(console: Console<Write>, allocator: Allocator):
         line.close()
         return
     let mut hogs = h
-    let mut size: U64 = 1 << 30
+    // Bound the probe on native as well as on the small Wasm heap.
+    let mut size: U64 = 65536
     while size > 0 && hogs.len() < hogs.capacity():
         let asked: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, size)
         match asked:

@@ -10,11 +10,12 @@ import vec
 fn buffer(allocator: &Allocator) -> Result<Vec<U8>, U64>:
     return Vec.with_capacity(allocator, 8192)
 
-// How many 8 KiB buffers fit now; each is given back before this returns.
+// Probe at most 64 blocks. The three-page Wasm heap cannot hold that
+// many. A native run must never try to exhaust the machine's memory.
 fn room(allocator: &Allocator) -> U64:
     let mut held: Vec<Vec<U8>> = Vec.new()
     let mut count: U64 = 0
-    while true:
+    while count < 64:
         let Ok(made) = buffer(allocator) else Err(code):
             break
         match held.push_mut(allocator, made):
@@ -30,7 +31,7 @@ fn main(console: Console<Write>, allocator: Allocator):
     let before = room(&allocator)
     brand Id.pool<Vec<U8>>() as mut buffers:
         let mut filled: U64 = 0
-        while true:
+        while filled < 64:
             let Ok(made) = buffer(&allocator) else Err(code):
                 break
             match buffers.insert(&allocator, made):
@@ -44,8 +45,13 @@ fn main(console: Console<Write>, allocator: Allocator):
                     break
         if room(&allocator) < 2:
             console.line("full")
+        else if filled == 64:
+            console.line("64 insertions")
         if buffers.len() + 1 == filled:
             console.line("one removed")
         buffers.discard()
     if room(&allocator) == before:
-        console.line("all given back")
+        if before == 64:
+            console.line("room for another batch")
+        else:
+            console.line("all given back")
