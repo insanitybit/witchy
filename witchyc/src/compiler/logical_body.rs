@@ -84,6 +84,38 @@ pub(super) struct Expr {
     pub kind: Value,
 }
 
+/// Operations on workers available only to the checked library wrappers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WorkerOp {
+    Supported,
+    Open,
+    Close,
+    Stat,
+    Cancel,
+    Cancelled,
+    Ready,
+    Token,
+    /// One synchronous call outside the current logical task, on its physical stack.
+    Inline,
+}
+
+/// A standalone thread borrows the allocator. A pooled job names a
+/// library-owned team and its extra externally retained storage in bytes.
+#[derive(Clone, Debug)]
+pub(super) enum WorkerTarget {
+    Dedicated(Box<Expr>),
+    Pool(Box<[Expr; 2]>),
+}
+
+impl WorkerTarget {
+    pub fn operands(&self) -> &[Expr] {
+        match self {
+            Self::Dedicated(grant) => std::slice::from_ref(grant),
+            Self::Pool(args) => args.as_slice(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Value {
     /// An implicit operand of a host call. Source expressions cannot construct one.
@@ -180,11 +212,12 @@ pub(super) enum Value {
     /// Threads (library/wasm-thread.wy). `ThreadSpawn` starts an OS thread that runs `entry`,
     /// a call `work.call_once(input)` whose argument is evaluated here and moved to the thread.
     /// `Result<RawThread, A>`: the argument handed back when no thread starts (always, on Wasm).
-    ThreadSpawn { allocator: Box<Expr>, entry: Box<Expr> },
+    ThreadSpawn { target: WorkerTarget, entry: Box<Expr> },
     /// Wait for a thread (`RawThread`, moved) and take what its work gave back, of this
     /// expression's type. Unchecked: nothing ties the type to the thread's work but the code
     /// that passes the handle (library/wasm-thread.wy keeps them together in `Thread<R>`).
     ThreadJoin(Box<Expr>),
+    Worker(WorkerOp, Vec<Expr>),
     /// A call of a C function a package declares `trusted extern fn` (docs/c-bindings.md): its
     /// symbol, then its arguments. A slice passes as its address and length, a `Dir` as its
     /// handle, a scalar as itself; the result is a scalar or nothing. Native only.

@@ -350,11 +350,11 @@ impl Scan<'_> {
             Value::TaskFinish(value) | Value::TaskStatus(value) | Value::Pause(value) | Value::ThreadJoin(value) => {
                 self.expression(value)
             }
-            Value::ThreadSpawn { allocator, entry } => {
-                self.expression(allocator);
+            Value::ThreadSpawn { target, entry } => {
+                for arg in target.operands() { self.expression(arg); }
                 self.expression(entry);
             }
-            Value::Foreign(_, args) => {
+            Value::Worker(_, args) | Value::Foreign(_, args) => {
                 for arg in args { self.expression(arg); }
             }
         }

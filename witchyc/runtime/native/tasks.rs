@@ -98,18 +98,24 @@ static mut KEY: Key = 0;
 
 unsafe extern "C" {
     fn pthread_key_create(key: *mut Key, destructor: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int;
+    fn pthread_key_delete(key: Key) -> c_int;
     fn pthread_getspecific(key: Key) -> *mut c_void;
     fn pthread_setspecific(key: Key, value: *const c_void) -> c_int;
 }
 
 /// Called once, before the first thread starts: the launching thread's
 /// running task moves to its own thread's place.
-pub(super) fn before_threads() {
+pub(super) fn before_threads() -> bool {
     unsafe {
-        if pthread_key_create(&raw mut KEY, None) != 0 || pthread_setspecific(KEY, CURRENT.cast()) != 0 {
-            trap();
+        if pthread_key_create(&raw mut KEY, None) != 0 {
+            return false;
+        }
+        if pthread_setspecific(KEY, CURRENT.cast()) != 0 {
+            pthread_key_delete(KEY);
+            return false;
         }
     }
+    true
 }
 
 fn current() -> *mut Task {
@@ -129,6 +135,27 @@ fn set_current(task: *mut Task) {
         unsafe { CURRENT = task };
     }
 }
+
+/// Switch logical context without changing stacks or their guard pages.
+/// The generated caller keeps the old value in its own frame. Entry never
+/// pauses. Nested launches can establish TLS while the worker runs.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_worker_enter() -> u64 {
+    let parent = current();
+    super::threads::workers::enter_inline();
+    set_current(ptr::null_mut());
+    parent as u64
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn witchy_worker_leave(parent: u64) {
+    if !current().is_null() {
+        trap();
+    }
+    super::threads::workers::leave_inline();
+    set_current(parent as *mut Task);
+}
+
 static NEXT: Global<u64> = Global::new(SLOTS as u64);
 
 fn trap() -> ! {

@@ -517,6 +517,7 @@ fn subprocess_helper() {
 #[cfg(test)]
 #[test]
 fn executes_granted_program_and_enforces_timeout() {
+    let _grants = super::global::test_grants();
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let executable = std::env::current_exe().unwrap();
@@ -600,4 +601,5 @@ fn executes_granted_program_and_enforces_timeout() {
             .any(|window| window == b"witchy-exec-hello")
     );
     super::io_state::stop();
+    super::exec_programs::clear_test_programs();
 }

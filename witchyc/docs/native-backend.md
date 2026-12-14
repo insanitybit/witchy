@@ -204,18 +204,29 @@ up to 256 live tasks. On Linux, the guest seccomp filter permits an
 allocator-enabled program to remove access with `mprotect(PROT_NONE)` for these
 guards. Adding access with `mprotect` is denied.
 
-`import thread` gives `Thread.spawn(allocator, work)`, where `work` is a
-`once fn() -> R`, and `join`, which waits and gives back what it made
-([library/wasm-thread.wy](../library/wasm-thread.wy)). Native threads are OS
-threads (pthread, 8 MiB stack). A thread's input and result may not hold
-references or raw pointers. The runtime's own state is guarded by one lock,
-taken around each runtime call only once a second thread exists, and let go
-around the system calls of reading a file, `read_small`, and opening, listing or
-probing a directory. Threads share standard output through `Console.share`
-(each write whole) and directories through `Dir.try_clone`; the handle table
-holds 255 directories and files at once across all threads. On Wasm the
-work runs in place at spawn. See "Threads: `Thread.spawn` over a runtime
-lock" in [decisions](decisions.md).
+[Threads and parallel work](parallel.md) use pthreads with an 8 MiB
+stack. `Thread.try_start` distinguishes independent launch from refusal.
+`Thread.spawn` may run inline. Inline workers save and clear the current
+task on entry, restore it on return and keep the caller's stack bounds.
+On Wasm, `Thread.spawn` and scoped work run inline. A strict start or
+offload submission returns its uncalled closure.
+
+`import parallel` provides blocking scoped teams and task-aware offload.
+Both use [the native pool](../runtime/native/workers.rs). A pooled handle
+is an odd generation value. A dedicated handle is an aligned pointer.
+The sealed library owns the pairing of a raw handle with its result type.
+The generated adapter loads the selected physical parameters before
+writing the return value into the same transfer buffer. It supports
+packed two-lane parameters and results. The runtime checks result size,
+and collection frees the buffer after publication.
+
+The [runtime lock](../runtime/native/threads.rs) protects shared tables
+once threading begins. Each standard stream has a separate lock.
+`Console.share` keeps individual writes whole. `Dir.try_clone` provides
+another directory handle. The table holds 255 directories and files at
+once across all threads. File reads, selected directory calls and blocking
+network waits can release the shared lock while using reserved resources.
+The pool has a separate mutex for admission and completion.
 
 Native qualification compiled and ran all 25 successful fixtures under
 `tests/fixtures/tasks` with expected output, including nested tasks,
@@ -1049,7 +1060,7 @@ Linux sandbox; the crates are described below.
 | Boundary | Current evidence | Remaining obligation |
 |---|---|---|
 | Heap allocation and raw copies | Core harnesses cover allocation layout, checked ranges and overlapping copies. | Establish raw-pointer preconditions at each ABI caller and cover cases outside the modeled bounds. |
-| Global state | Kani exercises the table and in-place state operations sequentially. | Establish that every runtime call holds the runtime lock once a second thread exists, and exclude access from signal handlers or while an exclusive borrow spans a switch. |
+| Global state | Kani exercises table and in-place state operations sequentially. Pool tests exercise publication and shutdown. | Verify the synchronization discipline for each shared cell, including callbacks, socket waits and separate stream locks. |
 | Task stacks | Kani verifies stack layout arithmetic. The macOS and Linux musl fixtures check register preservation, guard protection and overflow fault location, stack reclamation, slot exhaustion, and injected setup and cleanup failures. | The switching and overflow checks exercise selected call sequences. They do not prove all task interleavings or OS failure combinations. |
 | OS adapters | Selected Darwin and Linux layouts and signatures are compared against C headers. Runtime fixtures exercise child waits and Linux metadata. Kani logic and sandbox harnesses cover bounded parsing and state transitions. | Check remaining C signatures and layouts, Linux ABI behavior, initialized return lengths, and descriptor ownership through failure and cleanup paths. |
 | Crypto | Kani proves digest length admission and early rejection. CommonCrypto and pinned AWS-LC fixtures exercise selected calls on macOS and Linux ARM64. | Check the remaining Rust pointer, buffer, ownership and callback contracts against the linked provider on each supported platform. |
@@ -1065,18 +1076,20 @@ created by the switch and bootstrap code itself.
 The installed runtime signal handler has its own state path.
 `request_stop`, installed while an `Exec` child runs, sets an atomic flag.
 It does not touch `Global` or `State`. The runtime's other signal
-dispositions install SIG_IGN or SIG_DFL. The runtime starts OS threads only
-for `Thread.spawn` (`threads.rs`). Its state cells are reached under the
-runtime lock once a second thread exists; allocation, slice copies and the
-clock use atomics or caller-owned memory and take no lock. Task switching
-occurs on the calling thread. Tracing every `State::with` closure through
-its callees remains open.
+dispositions install SIG_IGN or SIG_DFL. Dedicated and pooled workers start through
+`threads.rs`. Shared tables use the runtime lock once threading starts.
+Standard stream operations, worker coordination and per-socket buffers
+use the ownership or synchronization rules above. Allocation accounting
+uses atomics. Task switching stays on the calling thread. Tracing every
+`State::with` closure through its callees remains open.
 
 The timer ABI confines its `TIMERS` borrows to table lookup, insertion
 or retirement. It copies the deadline before writing to the ABI output.
-The socket close and transfer paths retain a `SOCKETS`
-borrow during synchronous libc I/O, with no task switch
-or guest callback. Group membership edits nest the
+Socket operations reserve a slot under the runtime lock. A blocking
+transfer retains exclusive use of that slot's buffer while the lock is
+released. An unlocked descriptor poll pins requested sockets with
+close-on-exec duplicates and checks the original tokens again on return.
+Group membership edits nest the
 `SOCKETS` borrow inside `GROUPS`, and address assembly returns owned
 copies of its temporary data. The Exec state is moved out of its cell
 before a request is served, so a spawn during the request does not find
@@ -1413,7 +1426,7 @@ the cryptographic providers below.
 
 | Boundary | Files in `runtime/native/` | Safety obligations |
 |---|---|---|
-| Heap, runtime entry, global state and threads | `global.rs`, `heap.rs`, `runtime_abi.rs`, `threads.rs` | Raw payload pointer provenance and lifetime, occupancy, handle generation, process-state access under the runtime lock, and thread start and join. |
+| Heap, runtime entry, global state and threads | `global.rs`, `heap.rs`, `runtime_abi.rs`, `threads.rs`, `workers.rs` | Raw payload pointer provenance and lifetime, occupancy, generation checks, mutex and stream ownership, admission rollback, publication before collection, thread start and join. |
 | Task contexts | `task_switch.rs`, `tasks.rs` | Live stack and context ownership across switches and reclamation, including abnormal termination. |
 | Libc and platform setup | `sys.rs`, `errno.rs`, `linux_stat.rs`, `linux_sandbox.rs`, `seatbelt.rs`, `seatbelt_fds.rs`, `secret_guard.rs`, `deadline.rs`, `clock_random.rs` | FFI argument layout, initialized kernel outputs, signal behavior, and lifetime of process resources. |
 | Launcher and grants | `launch_args.rs`, `launch_env.rs`, `launch_flags.rs`, `launch_lock.rs`, `launch_plan.rs`, `launch_walk.rs`, `file_grant.rs`, `read_aliases.rs`, `policy_grants_abi.rs` | Bounds and lifetimes for argv, environment and launch-plan buffers, plus grant ownership. |

@@ -1,0 +1,13 @@
+// A fatal failure stays fatal even if no caller requests this result.
+import parallel
+
+fn fail() -> U64:
+    unreachable
+
+fn main(allocator: Allocator):
+    let Ok(made): Parallel<U64> = Parallel.new(&allocator, 1, 1, 4096) else Err(code):
+        return
+    brand team(made) as opened:
+        using mut group = opened:
+            let Ok(ticket) = group.start(once fn() -> U64: fail()) else Err(back):
+                return

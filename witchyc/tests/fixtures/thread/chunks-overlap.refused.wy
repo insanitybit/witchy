@@ -1,0 +1,17 @@
+import parallel
+fn update(data: &mut [U64], at: U64, n: U64):
+    for i in 0..data.len():
+        data[i] += n + at + i
+fn main(out: Console<Write>, allocator: Allocator):
+    let mut data: [U64; 11] = [3; 11]
+    let Ok(batch): Parallel<U64> = Parallel.new(&allocator, 2, 3, 4096) else Err(code):
+        unreachable
+    brand team(batch) as opened:
+        using mut group = opened:
+            let live = data.slice_mut()
+            let by: U64 = 9
+            if let Err(why) = group.chunks(data.slice_mut(), 2, fn(x: &mut [U64], at: U64) -> (): update(x, at, by)):
+                unreachable
+            out.print_int(live[0])
+            out.print_int(data[10])
+            out.print_int(group.stats().submitted)

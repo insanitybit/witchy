@@ -154,11 +154,12 @@ impl Effects {
             }
             // A thread runs its work's own body, checked where it is defined; a join may trap
             // on a handle the runtime does not know.
-            Value::ThreadSpawn { allocator, entry } => {
+            Value::ThreadSpawn { target, entry } => {
                 self.always |= TASK;
-                self.expr(allocator);
+                self.args(target.operands());
                 if let Value::Call(call) = &entry.kind { self.args(&call.args); }
             }
+            Value::Worker(_, args) => self.args(args),
             Value::ThreadJoin(thread) => {
                 self.always |= TASK;
                 self.expr(thread);

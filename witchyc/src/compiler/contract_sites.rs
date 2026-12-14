@@ -18,8 +18,8 @@ impl Walk<'_>{
             Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator);self.value(bytes);self.value(entry);}
             Value::TaskStep(v,w)=>{self.value(v);self.value(w);}
             Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)|Value::ThreadJoin(v)=>self.value(v),
-            Value::ThreadSpawn{allocator,entry}=>{self.value(allocator);self.value(entry);}
-            Value::Foreign(_,vs)=>for v in vs{self.value(v);},
+            Value::ThreadSpawn{target,entry}=>{for t in target.operands(){self.value(t);}self.value(entry);}
+            Value::Worker(_,vs)|Value::Foreign(_,vs)=>for v in vs{self.value(v);},
             Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
         }}
         fn body(&mut self,body:&[Stmt]){for s in body{match s{

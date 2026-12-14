@@ -1,6 +1,6 @@
 //! Type and ownership checks for the `memory` namespace primitives.
 use super::*;
-use crate::compiler::logical_body::{EntryGrant, Ghost, PointerKind};
+use crate::compiler::logical_body::{EntryGrant, Ghost, PointerKind, WorkerOp, WorkerTarget};
 
 impl Checker<'_> {
     /// A pool is changed through `&` (`claim`, `pool_add`), and the proof follows it by the place
@@ -383,6 +383,14 @@ impl Checker<'_> {
         args: &[a::Expr],
         expected: Option<Ty>,
     ) -> Result<(Ty, Value)> {
+        // Only the shipped wrappers may pair raw handles with their result type
+        // or switch the ambient task. Never infer trust from the module's name.
+        if method.starts_with("thread_") && !self.reach.standard(self.module) {
+            return Err(error("raw thread operations are private to the standard library; use import thread"));
+        }
+        if matches!(method, "ask" | "pause_forwarded") && !self.reach.standard(self.module) {
+            return Err(error("raw scheduler tokens are private to the standard library; use import tasks or scheduler"));
+        }
         if method == "utf8_unchecked" {
             if !self.memory_proof {
                 return Err(self.proof_required("refining bytes to UTF-8 requires a memory proof"));
@@ -534,20 +542,61 @@ impl Checker<'_> {
             // `work` (`once fn() -> R`, which does not pause), moved to it. `Ok(RawThread)`,
             // or `Err(work)` when no thread starts (on Wasm, always). Used by
             // library/wasm-thread.wy, which keeps the handle with its result type.
-            "thread_spawn" => {
-                if self.contracted { return Err(error("a function with a contract cannot start a thread")); }
-                let [allocator, work] = args else { return Err(error("memory.thread_spawn takes an allocator and a closure")); };
+            "thread_supported" if args.is_empty() => (Ty::Bool, Value::Worker(WorkerOp::Supported, vec![])),
+            "thread_cancelled" if args.is_empty() => (Ty::Bool, Value::Worker(WorkerOp::Cancelled, vec![])),
+            "thread_open" => {
+                let [grant, width, jobs, bytes] = args else { return Err(error("expected allocator and worker limits")); };
                 let saved = (self.lent(), self.carried.len());
-                let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
+                let allocator = self.argument(grant, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
                 self.unlend(saved);
-                let allocator = allocator?;
-                // The call is checked as written, `work.call_once()`, and counts as a call of
-                // this function: one that is not `suspends` can start only work that never
-                // pauses, since a thread runs outside every task.
-                let call = a::Expr { kind: a::Expression::Call(Box::new(a::Expr { kind: a::Expression::Field(Box::new(work.clone()), "call_once".into()), span: work.span.clone() }), vec![]), span: work.span.clone() };
+                let mut values = vec![allocator?];
+                for arg in [width, jobs, bytes] { values.push(self.expect(arg, Ty::U64)?); }
+                (Ty::U64, Value::Worker(WorkerOp::Open, values))
+            }
+            "thread_stat" | "thread_close" => {
+                let (ty, op) = match (method, args.len()) {
+                    ("thread_stat", 2) => (Ty::U64, WorkerOp::Stat),
+                    ("thread_close", 1) => (Ty::Unit, WorkerOp::Close),
+                    _ => return Err(error("invalid worker pool operation")),
+                };
+                let values = args.iter().map(|arg| self.expect(arg, Ty::U64)).collect::<Result<_>>()?;
+                (ty, Value::Worker(op, values))
+            }
+            "thread_token" | "thread_ready" | "thread_cancel" => {
+                let [raw] = args else { return Err(error("expected one job")); };
+                let (ty, op) = match method {
+                    "thread_token" => (Ty::U64, WorkerOp::Token),
+                    "thread_ready" => (Ty::Bool, WorkerOp::Ready),
+                    _ => (Ty::Unit, WorkerOp::Cancel),
+                };
+                let saved = (self.lent(), self.carried.len());
+                let loan = self.argument(raw, Ty::Borrow { mutable: false, pointee: Pointee::Host(crate::compiler::host::Host::Thread) });
+                self.unlend(saved);
+                (ty, Value::Worker(op, vec![loan?]))
+            }
+            "thread_spawn" | "thread_submit" | "thread_inline" => {
+                if self.contracted || self.suspends { return Err(error("worker entry requires a nonsuspending library wrapper without a contract")); }
+                let (target, work, loan) = match (method, args) {
+                    ("thread_inline", [work, loan @ ..]) if loan.len() <= 1 => (None, work, loan),
+                    ("thread_submit", [id, retained, work, loan @ ..]) if loan.len() <= 1 => {
+                        let values = [self.expect(id, Ty::U64)?, self.expect(retained, Ty::U64)?];
+                        (Some(WorkerTarget::Pool(Box::new(values))), work, loan)
+                    }
+                    ("thread_spawn", [allocator, work]) => {
+                        let saved = (self.lent(), self.carried.len());
+                        let allocator = self.argument(allocator, Ty::Borrow { mutable: false, pointee: Pointee::Allocator });
+                        self.unlend(saved);
+                        (Some(WorkerTarget::Dedicated(Box::new(allocator?))), work, &args[..0])
+                    }
+                    _ => return Err(error("invalid worker entry arguments")),
+                };
+                // A direct checked call keeps both the worker and its typed
+                // arguments visible to the normal effect and instance passes.
+                let method = a::Expr { kind: a::Expression::Field(Box::new(work.clone()), "call_once".into()), span: work.span.clone() };
+                let call = a::Expr { kind: a::Expression::Call(Box::new(method), loan.to_vec()), span: work.span.clone() };
                 let entry = self.expr(&call)?;
                 let Value::Call(ref instance) = entry.kind else { return Err(error("memory.thread_spawn runs a closure that takes over what it needs: `fn() -> U64: count(file)`")) };
-                let [given] = instance.args.as_slice() else { return Err(error("memory.thread_spawn runs a closure with no arguments")) };
+                let Some(given) = instance.args.first() else { return Err(error("a worker takes one owned input")) };
                 let input_ty = given.ty;
                 for (ty, what) in [(input_ty, "takes over"), (entry.ty, "gives back")] {
                     if self.layouts.lends(ty) || matches!(ty, Ty::Borrow { .. }) {
@@ -557,8 +606,11 @@ impl Checker<'_> {
                         return Err(error(format!("the parameter type `{shown}` may not live long enough: what a thread {what} moves to another thread, which may outlive this call; bound it `{shown}: 'static`")));
                     }
                 }
+                let Some(target) = target else {
+                    return Ok((entry.ty, Value::Worker(WorkerOp::Inline, vec![entry])));
+                };
                 let ty = self.layouts.result([Ty::Host(crate::compiler::host::Host::Thread), input_ty])?;
-                (ty, Value::ThreadSpawn { allocator: Box::new(allocator), entry: Box::new(entry) })
+                (ty, Value::ThreadSpawn { target, entry: Box::new(entry) })
             }
             // `memory.thread_join(thread)`: wait for the thread and take what its work gave back,
             // of the type the context names (`let result: R = memory.thread_join(raw)`).

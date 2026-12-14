@@ -213,9 +213,8 @@ impl Body<'_, '_> {
                 let mode = self.fb.ins().iconst(I64, mode);
                 let print = self.module.declare_func_in_func(self.print, self.fb.func);
                 self.reads.clear();
-                self.runtime(super::storage::Runtime::RuntimeEnter, &[])?;
+                // The runtime locks only the selected output stream.
                 self.fb.ins().call(print, &[token, number, mode, count]);
-                self.runtime(super::storage::Runtime::RuntimeLeave, &[])?;
                 return Ok(vec![]);
             }
             Logical::Not(inner) => {
@@ -833,8 +832,49 @@ impl Body<'_, '_> {
                 return self.spawn_task(expr.ty, allocator, bytes, entry),
             Logical::TaskStep(task, word) =>
                 return self.step_task(expr.ty, task, word),
-            Logical::ThreadSpawn { allocator, entry } =>
-                return self.spawn_thread(expr.ty, allocator, entry),
+            Logical::ThreadSpawn { target, entry } =>
+                return self.spawn_thread(expr.ty, target, entry),
+            Logical::Worker(op, args) => {
+                use crate::compiler::logical_body::WorkerOp;
+                use super::storage::Runtime;
+                match op {
+                    WorkerOp::Supported => self.constant(1),
+                    WorkerOp::Open => {
+                        let allocator = self.allocator_grant(&args[0])?;
+                        let width = self.one(&args[1])?;
+                        let jobs = self.one(&args[2])?;
+                        let bytes = self.one(&args[3])?;
+                        self.runtime_value(Runtime::WorkerPool, &[allocator, width, jobs, bytes])?
+                    }
+                    WorkerOp::Stat => {
+                        let pool = self.one(&args[0])?;
+                        let field = self.one(&args[1])?;
+                        self.runtime_value(Runtime::WorkerStat, &[pool, field])?
+                    }
+                    WorkerOp::Close => {
+                        let pool = self.one(&args[0])?;
+                        self.runtime(Runtime::WorkerClose, &[pool])?;
+                        return Ok(vec![]);
+                    }
+                    WorkerOp::Cancelled => self.runtime_value(Runtime::WorkerCancelled, &[])?,
+                    WorkerOp::Cancel => {
+                        let ticket = self.handle(&args[0])?;
+                        self.runtime(Runtime::WorkerCancel, &[ticket])?;
+                        return Ok(vec![]);
+                    }
+                    WorkerOp::Token | WorkerOp::Ready => {
+                        let ticket = self.handle(&args[0])?;
+                        let kind = if *op == WorkerOp::Token { Runtime::WorkerToken } else { Runtime::WorkerReady };
+                        self.runtime_value(kind, &[ticket])?
+                    }
+                    WorkerOp::Inline => {
+                        let parent = self.runtime_value(Runtime::WorkerEnter, &[])?;
+                        let result = self.expr(&args[0])?;
+                        self.runtime(Runtime::WorkerLeave, &[parent])?;
+                        return Ok(result);
+                    }
+                }
+            }
             Logical::ThreadJoin(thread) =>
                 return self.join_thread(expr.ty, thread),
             Logical::Foreign(symbol, args) =>

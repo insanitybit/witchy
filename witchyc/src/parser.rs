@@ -9,8 +9,10 @@ pub const OPENING: &str = "#open";
 const RANGE: &str = "Range";
 const RANGE_INCLUSIVE: &str = "RangeInclusive";
 const OPTION: &str = "Option";
-/// `impl !Move for Name` while the file is read: taken out into `Program::immovable`.
+/// Temporary implementation names for type restrictions, split out after parsing.
 const IMMOVABLE: &str = "#!Move";
+const LOCAL: &str = "#!Send";
+const EXCLUSIVE: &str = "#!Sync";
 
 mod constant;
 pub(crate) mod generator;
@@ -523,10 +525,23 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
     if let Some(saved) = pending {
         PARSER_CHECKPOINT.with_borrow_mut(|slot| *slot = Some(saved));
     }
-    // `impl !Move for Name` was read as an impl so the declaration loop could go on: it is the
-    // program's list of immovable records, not an impl.
-    declarations.retain(|d| !matches!(d, Declaration::Impl { implements: Some(name), .. } if name == IMMOVABLE));
-    let program = Program { immovable: std::mem::take(&mut parser.immovable), unmoved: std::mem::take(&mut parser.unmoved), pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
+    // Keep the markers in the parser checkpoint. Extract their renamed
+    // targets here so fresh and resumed parses use the same type restrictions.
+    let mut worker_limits = Vec::new();
+    declarations.retain(|d| {
+        if let Declaration::Impl { implements: Some(name), target: Type::Named(target, _), span, .. } = d {
+            let limit = match name.as_str() {
+                IMMOVABLE => return false,
+                LOCAL => WorkerLimit::Local,
+                EXCLUSIVE => WorkerLimit::Exclusive,
+                _ => return true,
+            };
+            worker_limits.push((target.clone(), limit, span.clone()));
+            return false;
+        }
+        true
+    });
+    let program = Program { worker_limits, immovable: std::mem::take(&mut parser.immovable), unmoved: std::mem::take(&mut parser.unmoved), pointer_width: target.pointer_width(), text_literals: parser.texts, type_uses: std::mem::take(&mut parser.uses), type_homes, packages, language, starts: modules.to_vec(), test_cases, test_reporter: None, test_members: members.clone(), test_edges: Default::default(), test_adapter: None, coverage_modules: Default::default(), proof_views:Default::default(), declarations, derived: parser.derived, implements: Vec::new(), private: parser.private, imports: parser.imports, capabilities: parser.capabilities, grantable: parser.grantable, generators: parser.generators, inline_generators: parser.inline_generators, key_roots: Vec::new(), deferred_generators: parser.deferred };
     #[cfg(test)]
     if reused {
         let fresh = parse_target_inner(original_source, modules, members, test_entry, production_entry, target, false)?;
@@ -1423,7 +1438,22 @@ impl Parser {
             // moved (OWNERSHIP-DESIGN §8, case 3). Kept as the program's list, not an impl.
             if self.symbol("!") {
                 let at = self.token().span.clone();
-                if self.name()? != "Move" { return Err(Diagnostic::new("W0100", at, "`impl !` is written only as `impl !Move for Type`")); }
+                let property = self.name()?;
+                if matches!(property.as_str(), "Send" | "Sync") {
+                    // Negative declarations cover all instances of one family.
+                    if !generics.is_empty() || !lifetimes.names.is_empty() || !self.keyword("for") {
+                        return Err(self.error("write `impl !Send for Type` or `impl !Sync for Type` without parameters"));
+                    }
+                    let at = self.token().span.clone();
+                    let target = self.ty()?;
+                    if !matches!(&target, Type::Named(_, args) if args.is_empty()) {
+                        return Err(Diagnostic::new("W0100", at, "name the record or sum itself, without arguments"));
+                    }
+                    self.expect(Kind::Newline)?;
+                    let marker = if property == "Send" { LOCAL } else { EXCLUSIVE };
+                    return Ok(Declaration::Impl { generics, lifetimes, any, bounds, nosuspend, implements: Some(marker.into()), trait_arguments: Vec::new(), target, outputs: Vec::new(), methods: Vec::new(), span: at });
+                }
+                if property != "Move" { return Err(Diagnostic::new("W0100", at, "expected `impl !Move`, `impl !Send` or `impl !Sync`")); }
                 if !generics.is_empty() || !lifetimes.names.is_empty() { return Err(Diagnostic::new("W0100", span, "`impl !Move` is for a record with no type or lifetime parameters: `impl !Move for Waiter`")); }
                 if !self.keyword("for") { return Err(self.error("`impl !Move` names its type: `impl !Move for Waiter`")); }
                 let at = self.token().span.clone();

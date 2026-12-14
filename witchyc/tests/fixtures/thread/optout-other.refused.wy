@@ -1,0 +1,6 @@
+import vec
+
+impl !Sync for Vec
+
+fn main():
+    return

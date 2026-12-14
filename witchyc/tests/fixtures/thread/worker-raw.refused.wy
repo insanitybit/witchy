@@ -1,0 +1,12 @@
+import thread
+
+fn peek(n: U64) -> U64:
+    let owner: Box<U64> = memory.box_from_word(n)
+    let borrow = memory.box_ref(&owner)
+    let value = *borrow
+    let _ = memory.box_into_word(owner)
+    return value
+
+fn main(out: Console<Write>, heap: Allocator):
+    let t: Thread<U64> = Thread.inline(once fn() -> U64: peek(0))
+    out.print_int(t.join())

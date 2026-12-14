@@ -2,7 +2,7 @@
 // frequency of each 1- and 2-letter run, most frequent first, and the counts of five longer runs.
 // A run of k letters is a key of 2 bits a letter in a HashMap<U64, U64>.
 import console
-import thread
+import parallel
 import tasks
 import float
 import vec
@@ -32,7 +32,7 @@ fn letter(c: U64) -> U8:
     return 'T'
 
 // Every run of k letters counted. Err: no memory.
-fn count(allocator: &Allocator, sequence: &Vec<U8>, k: U64) -> Result<HashMap<U64, U64>, U64>:
+fn count(allocator: &Allocator, sequence: &[U8], k: U64) -> Result<HashMap<U64, U64>, U64>:
     let mut map: HashMap<U64, U64> = HashMap.new(allocator, 64)?
     let mut key: U64 = 0
     let mut mask: U64 = 1
@@ -72,7 +72,7 @@ fn write_key(console: &Console<Write>, key: U64, k: U64):
         console.print_byte(letter(key / unit % 4))
         unit = unit / 4
 
-fn frequencies(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U8>, k: U64):
+fn frequencies(console: &Console<Write>, allocator: &Allocator, sequence: &[U8], k: U64):
     let Ok(map): HashMap<U64, U64> = count(allocator, sequence, k) else Err(code):
         return
     let Ok(made): Vec<Count> = Vec.with_capacity(allocator, map.len()) else Err(code):
@@ -96,16 +96,7 @@ fn frequencies(console: &Console<Write>, allocator: &Allocator, sequence: &Vec<U
     console.line("")
     counts.close()
 
-// A thread owns its input until join. Keep the original for the caller.
-fn snapshot(allocator: &Allocator, input: &Vec<U8>) -> Vec<U8>:
-    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, input.len()) else Err(code):
-        unreachable
-    let mut data = made
-    if let Err(code) = data.push_all_copy_mut(input):
-        unreachable
-    return data
-
-fn lookup(heap: Allocator, sequence: Vec<U8>, run: Text) -> U64:
+fn lookup(heap: Allocator, sequence: &[U8], run: Text) -> U64:
     let k = run.byte_len()
     let mut key: U64 = 0
     for index in 0..k:
@@ -114,8 +105,7 @@ fn lookup(heap: Allocator, sequence: Vec<U8>, run: Text) -> U64:
                 key = key * 4 + code(byte)
             Err(e):
                 unreachable
-    let result = count(&heap, &sequence, k)
-    sequence.close()
+    let result = count(&heap, sequence, k)
     let Ok(map) = result else Err(e):
         unreachable
     let mut answer: U64 = 0
@@ -124,13 +114,17 @@ fn lookup(heap: Allocator, sequence: Vec<U8>, run: Text) -> U64:
     map.discard()
     return answer
 
-fn start(allocator: &Allocator, sequence: &Vec<U8>, run: Text) -> Thread<U64>:
+fn start<G: Brand>(group: &mut Team<G, U64>, data: &[U8], allocator: &Allocator, run: Text) -> Ticket<G>:
+    keeps data
     let heap = allocator.share()
-    let data: Vec<U8> = snapshot(allocator, sequence)
-    return Thread.spawn(allocator, once fn() -> U64: lookup(heap, data, run))
+    let Ok(key) = group.spawn(data, once fn(part: &[U8]) -> U64: lookup(heap, part, run)) else Err(back):
+        unreachable
+    return key
 
-fn report(console: &Console<Write>, job: Thread<U64>, run: Text):
-    console.write_u64(job.join())
+fn report<G: Brand>(console: &Console<Write>, group: &mut Team<G, U64>, job: Ticket<G>, run: Text):
+    let Some(value) = group.join(job) else None:
+        unreachable
+    console.write_u64(value)
     console.write("\t")
     console.line(run)
 
@@ -158,21 +152,28 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
                             going = false
             Err(end):
                 going = false
-    let pattern4: Text = "GGTATTTTAATTTATAGT"
-    let job4 = start(&allocator, &sequence, pattern4)
-    let pattern3: Text = "GGTATTTTAATT"
-    let job3 = start(&allocator, &sequence, pattern3)
-    let pattern2: Text = "GGTATT"
-    let job2 = start(&allocator, &sequence, pattern2)
-    let pattern1: Text = "GGTA"
-    let job1 = start(&allocator, &sequence, pattern1)
-    let pattern0: Text = "GGT"
-    let job0 = start(&allocator, &sequence, pattern0)
-    frequencies(&console, &allocator, &sequence, 1)
-    frequencies(&console, &allocator, &sequence, 2)
+    // Lend the one initialized input to every worker through the last join.
+    let data: &[U8] = sequence.as_slice()
+    let Ok(batch): Parallel<U64> = Parallel.new(&allocator, 5, 5, 4096) else Err(why):
+        sequence.close()
+        return
+    brand team(batch) as opened:
+        using mut workers = opened:
+            let pattern4: Text = "GGTATTTTAATTTATAGT"
+            let job4 = start(&mut workers, data, &allocator, pattern4)
+            let pattern3: Text = "GGTATTTTAATT"
+            let job3 = start(&mut workers, data, &allocator, pattern3)
+            let pattern2: Text = "GGTATT"
+            let job2 = start(&mut workers, data, &allocator, pattern2)
+            let pattern1: Text = "GGTA"
+            let job1 = start(&mut workers, data, &allocator, pattern1)
+            let pattern0: Text = "GGT"
+            let job0 = start(&mut workers, data, &allocator, pattern0)
+            frequencies(&console, &allocator, data, 1)
+            frequencies(&console, &allocator, data, 2)
+            report(&console, &mut workers, job0, pattern0)
+            report(&console, &mut workers, job1, pattern1)
+            report(&console, &mut workers, job2, pattern2)
+            report(&console, &mut workers, job3, pattern3)
+            report(&console, &mut workers, job4, pattern4)
     sequence.close()
-    report(&console, job0, pattern0)
-    report(&console, job1, pattern1)
-    report(&console, job2, pattern2)
-    report(&console, job3, pattern3)
-    report(&console, job4, pattern4)

@@ -185,3 +185,7 @@ impl Statement:
     // A text or blob column, copied into `out` as far as it fits; its full length.
     pub fn column_bytes(self: &Statement, column: U64, out: &mut [U8]) -> U64:
         return witchy_sqlite3_column_bytes(self.handle, column, out)
+
+// Keep a connection and each statement on the thread that owns the foreign handle.
+impl !Send for Database
+impl !Send for Statement

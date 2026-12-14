@@ -475,3 +475,6 @@ impl<G: Brand, R: 'static + Any + Discard> Drain for Scope<G, R>:
         let Scope(group) = self
         group.drain()
 
+// State kept on one executor or accessed only by its owner.
+impl !Send for TaskGroup
+impl !Send for Scope

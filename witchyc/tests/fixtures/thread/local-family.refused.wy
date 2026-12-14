@@ -1,0 +1,18 @@
+import thread
+
+type Value<T>:
+    SomeValue(T)
+    NoValue
+impl !Send for Value
+
+fn read(input: Value<U64>) -> U64:
+    match input:
+        SomeValue(n):
+            return n
+        NoValue:
+            return 0
+
+fn main(out: Console<Write>, heap: Allocator):
+    let value: Value<U64> = SomeValue(1)
+    let worker: Thread<U64> = Thread.spawn(&heap, once fn() -> U64: read(value))
+    out.print_int(worker.join())

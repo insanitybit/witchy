@@ -95,18 +95,33 @@ pub(super) enum Runtime {
     TaskFinish,
     ThreadSpawn,
     ThreadJoin,
+    WorkerEnter,
+    WorkerLeave,
+    WorkerPool,
+    WorkerSubmit,
+    WorkerStat,
+    WorkerClose,
+    WorkerCancelled,
+    WorkerCancel,
+    WorkerToken,
+    WorkerReady,
     RuntimeEnter,
     RuntimeLeave,
 }
 
 impl Runtime {
-    /// Whether a call takes the runtime lock (runtime/native/threads.rs). Not those that
-    /// run the program's own code (a task's step and pause), wait for a thread, or touch
-    /// only memory the caller owns and atomic counters.
+    /// Whether the emitter takes the shared table lock for this call.
+    /// Task switches, stream I/O, worker dispatch and joins use their own
+    /// synchronization. Caller-owned memory and atomic counters need none.
     fn locked(self) -> bool {
         !matches!(
             self,
             Self::TaskStep | Self::TaskPause | Self::ThreadSpawn | Self::ThreadJoin
+                | Self::ReadInput | Self::ReadInputBulk
+                | Self::WorkerEnter | Self::WorkerLeave
+                | Self::WorkerPool | Self::WorkerSubmit | Self::WorkerStat
+                | Self::WorkerClose | Self::WorkerCancelled | Self::WorkerCancel
+                | Self::WorkerToken | Self::WorkerReady
                 | Self::RuntimeEnter | Self::RuntimeLeave | Self::AllocateArray
                 | Self::AllocateBytes | Self::ReleaseBytes | Self::FillArray
                 | Self::FreshPosition | Self::CopySlice | Self::ClockNow
@@ -128,6 +143,16 @@ impl Runtime {
             Self::TaskFinish => base("witchy_task_finish", 1, false),
             Self::ThreadSpawn => base("witchy_thread_spawn", 5, true),
             Self::ThreadJoin => base("witchy_thread_join", 3, false),
+            Self::WorkerPool => base("witchy_worker_pool", 4, true),
+            Self::WorkerSubmit => base("witchy_worker_submit", 6, true),
+            Self::WorkerStat => base("witchy_worker_stat", 2, true),
+            Self::WorkerClose => base("witchy_worker_close", 1, false),
+            Self::WorkerCancelled => base("witchy_worker_cancelled", 0, true),
+            Self::WorkerCancel => base("witchy_worker_cancel", 1, false),
+            Self::WorkerToken => base("witchy_worker_token", 1, true),
+            Self::WorkerReady => base("witchy_worker_ready", 1, true),
+            Self::WorkerEnter => base("witchy_worker_enter", 0, true),
+            Self::WorkerLeave => base("witchy_worker_leave", 1, false),
             Self::RuntimeEnter => base("witchy_runtime_enter", 0, false),
             Self::RuntimeLeave => base("witchy_runtime_leave", 0, false),
             Self::CheckedAllocateArray => base("witchy_checked_allocate_array", 4, true),

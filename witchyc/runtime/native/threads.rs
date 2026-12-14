@@ -1,20 +1,24 @@
-//! OS threads (`Thread.spawn`, library/wasm-thread.wy), and the lock that keeps
-//! the runtime's own state to one thread at a time.
+//! Dedicated OS threads, bounded teams and synchronization for runtime tables.
 //!
-//! The program's code runs in parallel. A call into the runtime takes the
-//! runtime lock (`witchy_runtime_enter` and `witchy_runtime_leave`, emitted
-//! around each call) once a second thread has started; until then the lock is
-//! not taken. Allocation, slice copies, the clock and thread start and join
-//! take no lock: they touch no runtime state, or only atomics.
+//! Before the first launch the program has a single thread. Afterwards
+//! the compiler brackets calls that use shared tables with
+//! `witchy_runtime_enter` and `witchy_runtime_leave`. Each standard stream
+//! has its own lock. Blocking stream operations run outside the table lock.
+//! Allocation, slice copies, clock reads and thread joins need no table
+//! lock. The worker registry synchronizes admission and publication separately.
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
+
+#[path = "workers.rs"]
+pub(super) mod workers;
 
 use core::ffi::{c_int, c_void};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 unsafe extern "C" {
     fn pthread_mutex_init(mutex: *mut c_void, attributes: *const c_void) -> c_int;
+    fn pthread_mutex_destroy(mutex: *mut c_void) -> c_int;
     fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
     fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
     fn pthread_attr_init(attributes: *mut c_void) -> c_int;
@@ -43,6 +47,9 @@ struct Lock(core::cell::UnsafeCell<Opaque>);
 unsafe impl Sync for Lock {}
 
 static LOCK: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
+static INPUT: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
+static OUTPUT: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
+static ERROR: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 /// Set before the first thread starts; never cleared.
 static THREADED: AtomicBool = AtomicBool::new(false);
 
@@ -70,6 +77,25 @@ pub(super) extern "C" fn witchy_runtime_leave() {
     if threaded() && unsafe { pthread_mutex_unlock(LOCK.0.get().cast()) } != 0 {
         trap();
     }
+}
+
+/// The stream's lock protects the complete read or print call and its
+/// buffering state. The closure never runs guest code, launches a thread,
+/// or enters another runtime operation.
+fn stream<R>(lock: &Lock, f: impl FnOnce() -> R) -> R {
+    if !threaded() { return f(); }
+    if unsafe { pthread_mutex_lock(lock.0.get().cast()) } != 0 { trap() }
+    let result = f();
+    if unsafe { pthread_mutex_unlock(lock.0.get().cast()) } != 0 { trap() }
+    result
+}
+
+pub(super) fn input<R>(f: impl FnOnce() -> R) -> R {
+    stream(&INPUT, f)
+}
+
+pub(super) fn output(stderr: bool, f: impl FnOnce()) {
+    stream(if stderr { &ERROR } else { &OUTPUT }, f);
 }
 
 /// Run `f` holding the runtime lock, for runtime code reached by a call that
@@ -120,13 +146,42 @@ fn first_thread() -> bool {
     if threaded() {
         return true;
     }
-    // SAFETY: no other thread exists yet, so nothing else uses the lock.
-    if unsafe { pthread_mutex_init(LOCK.0.get().cast(), core::ptr::null()) } != 0 {
+    // SAFETY: no other thread exists yet. Publish only after every
+    // mutex and the task key are usable, unwinding a partial setup.
+    let locks = [&LOCK, &INPUT, &OUTPUT, &ERROR];
+    let mut count = 0;
+    for lock in locks {
+        if unsafe { pthread_mutex_init(lock.0.get().cast(), core::ptr::null()) } != 0 { break; }
+        count += 1;
+    }
+    if count != locks.len() || !super::tasks::before_threads() {
+        for lock in locks[..count].iter().rev() {
+            unsafe { pthread_mutex_destroy(lock.0.get().cast()); }
+        }
         return false;
     }
-    super::tasks::before_threads();
     THREADED.store(true, Ordering::Release);
     true
+}
+
+/// The caller provides a fresh output for the thread id and keeps the
+/// entry argument live until this thread has been joined.
+unsafe fn launch(
+    id: *mut usize,
+    run: extern "C" fn(*mut c_void) -> *mut c_void,
+    argument: *mut c_void,
+) -> bool {
+    let mut attributes = Opaque([0; 8]);
+    let attributes = (&raw mut attributes).cast::<c_void>();
+    unsafe {
+        if pthread_attr_init(attributes) != 0 {
+            return false;
+        }
+        let ok = pthread_attr_setstacksize(attributes, STACK) == 0
+            && pthread_create(id, attributes, run, argument) == 0;
+        pthread_attr_destroy(attributes);
+        ok
+    }
 }
 
 /// Start a thread that runs `entry` on a copy of `lanes` input words. Its
@@ -142,6 +197,20 @@ unsafe extern "C" fn witchy_thread_spawn(
     input: *const u64,
     lanes: usize,
     result: usize,
+) -> u64 {
+    // SAFETY: this is the OS launcher for the transfer described above.
+    unsafe { start_owned(allocator, entry, input, lanes, result, launch) }
+}
+
+/// Same buffer contract as `witchy_thread_spawn`. A refused launch must
+/// leave the entry uncalled and retain no reference to its argument.
+unsafe fn start_owned(
+    allocator: u64,
+    entry: Option<Entry>,
+    input: *const u64,
+    lanes: usize,
+    result: usize,
+    start_thread: unsafe fn(*mut usize, extern "C" fn(*mut c_void) -> *mut c_void, *mut c_void) -> bool,
 ) -> u64 {
     let Some(entry) = entry else { trap() };
     if allocator != 2 || (lanes != 0 && input.is_null()) {
@@ -160,18 +229,11 @@ unsafe extern "C" fn witchy_thread_spawn(
     // caller supplies `lanes` input words.
     unsafe {
         block.write(Block { entry, thread: 0, result });
-        core::ptr::copy_nonoverlapping(input, data(block).cast(), lanes);
-    }
-    let mut attributes = Opaque([0; 8]);
-    let attributes = (&raw mut attributes).cast::<c_void>();
-    let started = unsafe {
-        pthread_attr_init(attributes) == 0 && {
-            let ok = pthread_attr_setstacksize(attributes, STACK) == 0
-                && pthread_create(&raw mut (*block).thread, attributes, start, block.cast()) == 0;
-            pthread_attr_destroy(attributes);
-            ok
+        if lanes != 0 {
+            core::ptr::copy_nonoverlapping(input, data(block).cast(), lanes);
         }
-    };
+    }
+    let started = unsafe { start_thread(&raw mut (*block).thread, start, block.cast()) };
     if !started {
         unsafe { free(block.cast()) };
         return 0;
@@ -186,6 +248,11 @@ unsafe extern "C" fn witchy_thread_spawn(
 /// for `result` bytes, the size the thread was started with.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_thread_join(handle: u64, out: *mut u8, result: usize) {
+    // A pooled handle has its low bit set. Pthread handles are aligned
+    // block addresses. Both carry exactly one result to the joiner.
+    if handle & 1 != 0 {
+        return unsafe { workers::collect(handle, out, result) };
+    }
     let block = handle as *mut Block;
     if block.is_null() || (result != 0 && out.is_null()) {
         trap();
@@ -195,7 +262,9 @@ unsafe extern "C" fn witchy_thread_join(handle: u64, out: *mut u8, result: usize
         if (*block).result != result || pthread_join((*block).thread, core::ptr::null_mut()) != 0 {
             trap();
         }
-        core::ptr::copy_nonoverlapping(data(block), out, result);
+        if result != 0 {
+            core::ptr::copy_nonoverlapping(data(block), out, result);
+        }
         free(block.cast());
     }
 }

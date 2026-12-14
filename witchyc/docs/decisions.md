@@ -8214,3 +8214,35 @@ Step 6 of `docs/design-native-runtime.md`, finished.
   every version that has passed. `t/test borrowck` runs seeds 0 to 19999 and is run before
   merging such a change (AGENTS.md). The seeds of the match-arm hole were outside 0 to 1999,
   which is why its allowlist entries outlived its fix.
+
+## Structured async and parallel work (2026-12-13)
+
+This refines the 11 December thread decision. The [worker contract](parallel.md)
+describes the public operations and their progress guarantees.
+
+- Direct suspending calls and cooperative task groups keep their stacks on
+  one thread. A worker begins outside the launching task, also when executed
+  inline. Otherwise a cancelled parent can change a callback's result just
+  because a host lacks threads.
+- `Thread.try_start` either starts an independent thread or returns the
+  untouched work. `Thread.spawn` and blocking teams permit inline completion.
+  Code that waits for the caller to act needs the independent guarantee.
+- Transfer, shared access and address stability answer separate questions.
+  Check concrete inputs, results and worker callees after specialization.
+  `!Send` and `!Sync` can restrict a type family. A box can move without
+  moving its contents, but its contents must still permit transfer.
+  Only the library pairs raw handles with typed results.
+- A branded team owns the lifetime of each shared slice loan. Tickets can be
+  copied and forgotten because the team joins and disposes every remaining
+  result before releasing any loan. Disjoint updates use checked unique
+  splits and join inside the call. An owned offload queue drains by suspending,
+  keeping its scheduler free to run other tasks.
+- Reserve queue and result space before dispatch. Publish completion under
+  the registry mutex. A stop request never grants access to a buffer. Even
+  during cancellation the owner waits for completion and collects exactly
+  once. Nonterminating or permanently blocked jobs can prevent shutdown.
+- Keep standard streams and worker completion independent of shared table
+  locks. A blocking socket call reserves its slot across the wait. This lets
+  a timer and an unrelated stream make progress during a pending read.
+  Wasm runs inline-capable jobs serially and returns work when independent
+  execution is required.

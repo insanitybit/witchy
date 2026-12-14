@@ -420,8 +420,10 @@ are in tests/native-linux/manifest-checks.sh and tests/wasm_cli/native_linux.rs.
   before confinement. Sealing and opening run under the program's seccomp filter.
   The native CLI test checks both AES-GCM suites, a bad tag, a
   short nonce, unchanged output on refusal, and 48-byte tag comparison.
-- **Threads and tasks**: `Thread.spawn` starts pthreads, as on macOS. Tasks use the same
-  cooperative scheduler and ARM64 stack switch as macOS. Each Linux task has inaccessible guard
-  regions at both ends of its stack.
+- **Threads and tasks** use the same [worker contract](parallel.md) as macOS.
+  Independent starts and bounded pools use pthreads. Worker completions wake
+  the cooperative scheduler. A suspended task stays on the thread that runs
+  its scheduler. Each Linux task has inaccessible guard regions at both ends
+  of its stack.
 - **Refused without the AWS-LC FIPS build**: secrets (`[secrets]`, a store,
   and object identities of secrets).

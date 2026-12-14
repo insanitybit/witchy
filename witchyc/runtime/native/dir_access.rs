@@ -956,6 +956,7 @@ fn remove_file(parent: c_int, leaf: &CStr) -> u8 {
 #[cfg(test)]
 #[test]
 fn protected_tree_finds_secrets_inside_nested_directory() {
+    let _grants = super::global::test_grants();
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let root = std::env::temp_dir().join(format!("witchy-protected-tree-{}", std::process::id()));
@@ -2280,6 +2281,7 @@ impl Slots {
 #[cfg(test)]
 #[test]
 fn staged_publication_replaces_file_and_refuses_hard_links() {
+    let _grants = super::global::test_grants();
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let root = std::env::temp_dir().join(format!("witchy-publish-{}", std::process::id()));

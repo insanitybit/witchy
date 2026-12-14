@@ -1,0 +1,63 @@
+// The same input can be read by several workers. Tickets are local to
+// one opening. Reusing a slot can never revive an old ticket.
+import parallel
+
+type Input:
+    codes: [U8; 5]
+    marks: [U8; 3]
+
+fn sum(data: &[U8], seed: U64) -> U64:
+    let mut total = seed
+    for i in 0..data.len():
+        total += U8.to_u64(data[i])
+    return total
+
+fn run(allocator: &Allocator, width: U64, bytes: U64) -> U64:
+    let mut input = Input([3; 5], [7; 3])
+    let codes: &[U8] = input.codes.slice()
+    let marks: &[U8] = input.marks.slice()
+    let Ok(batch): Parallel<U64> = Parallel.new(allocator, width, 3, bytes) else Err(why):
+        unreachable
+    let mut total: U64 = 0
+    brand team(batch) as opened:
+        using mut group = opened:
+            let Ok(first) = group.spawn(codes, once fn(x: &[U8]) -> U64: sum(x, 1)) else Err(refused):
+                unreachable
+            if width > 0:
+                let Ok(second) = group.spawn(marks, once fn(x: &[U8]) -> U64: sum(x, 2)) else Err(refused):
+                    unreachable
+                let Some(b) = group.join(second) else None:
+                    unreachable
+                total += b
+            else:
+                total += sum(marks, 2)
+            for i in 0..8:
+                let Ok(next) = group.spawn(codes, once fn(x: &[U8]) -> U64: sum(x, i)) else Err(refused):
+                    unreachable
+                let Some(n) = group.join(next) else None:
+                    unreachable
+                total += n
+            let Some(a) = group.join(first) else None:
+                unreachable
+            total += a
+            let Ok(last) = group.start(once fn() -> U64: 42) else Err(refused):
+                unreachable
+            group.cancel(first)
+            if let Some(bad) = group.join(first):
+                unreachable
+            let Some(c) = group.join(last) else None:
+                unreachable
+            total += c
+            if group.len() != 0 || group.stats().bytes != 0:
+                unreachable
+            // Leave one borrowed result for the implicit join.
+            let Ok(left) = group.spawn(marks, once fn(x: &[U8]) -> U64: sum(x, 0)) else Err(refused):
+                unreachable
+    input.codes[0] = 9
+    input.marks[0] = 4
+    return total + U8.to_u64(input.codes[0]) + U8.to_u64(input.marks[0])
+
+fn main(out: Console<Write>, allocator: Allocator):
+    out.print_int(run(&allocator, 2, 4096))
+    out.print_int(run(&allocator, 0, 4096))
+    out.print_int(run(&allocator, 1, 1))

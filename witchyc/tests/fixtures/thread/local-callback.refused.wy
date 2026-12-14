@@ -1,0 +1,13 @@
+import thread
+
+type Local:
+    value: U64
+impl !Send for Local
+
+fn give<F: 'static + fn() -> U64 nosuspend>(work: F) -> U64:
+    let t: Thread<U64> = Thread.inline(once fn() -> U64: work())
+    return t.join()
+
+fn main(out: Console<Write>, heap: Allocator):
+    let value: Local = Local(17)
+    out.print_int(give(fn() -> U64: value.value))

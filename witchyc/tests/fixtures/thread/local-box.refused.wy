@@ -1,0 +1,25 @@
+// A pinned payload may also require destruction on the creating thread.
+import thread
+import tasks
+
+type Node:
+    mark: U64
+impl !Move for Node
+impl !Send for Node
+
+impl Discard for Node:
+    fn discard(self: &mut Node):
+        return
+
+fn make(heap: Allocator) -> Box<Node>:
+    let made: Result<Box<Node>, ()> = memory.try_box_with(&heap, fn() -> Node: Node(38))
+    let Ok(first): Box<Node> = made else Err(none):
+        unreachable
+    return first
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let maker = allocator.share()
+    let a: Thread<Box<Node>> = Thread.spawn(&allocator, once fn() -> Box<Node>: make(maker))
+    let node = a.join()
+    let value = memory.box_ref(&node)
+    out.print_int((*value).mark)

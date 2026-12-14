@@ -70,6 +70,8 @@ struct Buffer {
     end: usize,
 }
 
+// Only accessed through the two guest read entry points. Both hold
+// the stdin lock for the entire operation, including read-ahead.
 static INPUT: super::global::State<Buffer> = super::global::State::new(Buffer { bytes: [0; 8192], at: 0, end: 0 });
 
 /// One `read(2)` of stdin into `out`: the count, 0 at the end. An error traps.
@@ -126,7 +128,8 @@ unsafe extern "C" fn witchy_read_input_bulk(grant: u64, address: u64, length: us
         trap();
     }
     // SAFETY: this is the caller's exclusive slice. No pointer escapes.
-    read_some(unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) }, false) as u64
+    let output = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
+    super::threads::input(|| read_some(output, false) as u64)
 }
 
 #[unsafe(no_mangle)]
@@ -134,6 +137,10 @@ extern "C" fn witchy_read(grant: u64, run: u64) -> u64 {
     if grant != 8 {
         trap();
     }
+    super::threads::input(|| read_run(run))
+}
+
+fn read_run(run: u64) -> u64 {
     if run == 0 {
         return next_byte().map_or(256, u64::from);
     }

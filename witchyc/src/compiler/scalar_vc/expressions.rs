@@ -467,8 +467,8 @@ impl Context<'_> {
             Value::TaskStep(value, word) => { self.effects(value)?; self.effects(word)?; }
             Value::TaskFinish(value) | Value::TaskStatus(value) | Value::Pause(value) | Value::ThreadJoin(value) => self.effects(value)?,
             // The thread's work runs elsewhere, on what was moved to it: only the operands here.
-            Value::Foreign(_, args) => { for arg in args { self.effects(arg)?; } }
-            Value::ThreadSpawn { allocator, entry } => { self.effects(allocator)?; if let Value::Call(call) = &entry.kind { for arg in &call.args { self.effects(arg)?; } } }
+            Value::Worker(_, args) | Value::Foreign(_, args) => { for arg in args { self.effects(arg)?; } }
+            Value::ThreadSpawn { target, entry } => { for arg in target.operands() { self.effects(arg)?; } if let Value::Call(call) = &entry.kind { for arg in &call.args { self.effects(arg)?; } } }
             // The two values change places, and what is known of their scalar parts goes with them.
             Value::Exchange(left, right) => {
                 self.place(left)?;

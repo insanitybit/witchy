@@ -1,0 +1,7 @@
+import scheduler
+
+fn corrupt(s: &mut Scheduler):
+    (*s).waiters = 0
+
+fn main():
+    return

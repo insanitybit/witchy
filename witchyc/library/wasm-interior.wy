@@ -35,3 +35,6 @@ impl<T: 'static> Cell<T>:
     pub fn into_inner(self: Cell<T>) -> T:
         let Cell(value) = self
         return value
+
+// State kept on one executor or accessed only by its owner.
+impl !Sync for Cell

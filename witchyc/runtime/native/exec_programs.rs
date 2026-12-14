@@ -186,6 +186,18 @@ pub(super) fn witchy_exec_setup(directory: c_int, names: &[&CStr]) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn clear_test_programs() {
+    PROGRAMS.with(|programs| {
+        for entry in &programs.entries[..programs.count] {
+            if entry.fd >= 0 {
+                assert_eq!(close(entry.fd), 0);
+            }
+        }
+        *programs = Programs::EMPTY;
+    });
+}
+
+#[cfg(test)]
 #[test]
 fn unconfigured_grant_fails_closed() {
     let mut programs = Programs::EMPTY;
@@ -200,6 +212,7 @@ fn unconfigured_grant_fails_closed() {
 #[cfg(test)]
 #[test]
 fn setup_records_opened_executable_identity() {
+    let _grants = super::global::test_grants();
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
@@ -228,6 +241,6 @@ fn setup_records_opened_executable_identity() {
         info.device as u64,
         info.inode.wrapping_add(1)
     ));
-    close(descriptors[0]);
+    clear_test_programs();
     std::fs::remove_dir_all(root).unwrap();
 }

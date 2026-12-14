@@ -1,7 +1,18 @@
 //! Process state of the runtime. The program may run several threads; the
-//! runtime's code runs on one at a time, under the runtime lock (threads.rs).
+//! shared tables are accessed under the runtime lock (threads.rs). Each
+//! standard stream has a separate lock. A socket queue is reserved under
+//! the runtime lock for the duration of one transfer, including its wait.
 
 use core::cell::{Cell, UnsafeCell};
+
+// A runtime instance has one launch configuration. Grant tests run in the
+// same process, including directory checks that read the executable table.
+#[cfg(test)]
+pub(crate) fn test_grants() -> impl Drop {
+    extern crate std;
+    static GRANTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    GRANTS.lock().unwrap()
+}
 
 /// A value held for the life of the process. It is copied in and out, so no
 /// reference to it exists to outlive a write.
@@ -39,7 +50,10 @@ pub struct State<T> {
     used: Cell<bool>,
 }
 
-// SAFETY: as for `Global`: runtime code runs on one thread at a time.
+// SAFETY: as for `Global`, a single lock protects all uses of each
+// value after workers start. The input buffer uses the stdin lock. A
+// socket queue's single user sets and clears its busy flag under the
+// runtime lock. No other user can enter `with` during a reservation.
 unsafe impl<T> Sync for State<T> {}
 
 impl<T> State<T> {

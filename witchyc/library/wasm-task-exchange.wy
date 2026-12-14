@@ -538,3 +538,7 @@ impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Port<C, R>:
 impl<C: 'static + Any + Discard, R: 'static + Any + Discard> Discard for Port<C, R>:
     fn discard(self: Port<C, R>):
         self.close()
+
+// State kept on one executor or accessed only by its owner.
+impl !Send for Port
+impl !Send for Exchange

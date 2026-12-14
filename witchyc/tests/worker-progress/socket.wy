@@ -1,0 +1,53 @@
+// The peer waits for the scheduler before connecting and before each
+// byte. Accept, poll and read must all leave unrelated timers runnable.
+import parallel
+import scheduler
+import tasks
+import net
+
+fn read(listener: Listener, out: Console<Write>) -> U64:
+    out.print_int(41)
+    let socket = listener.raw_accept()
+    if socket.raw_status() != 0:
+        unreachable
+    let mut entries: [U64; 1] = [wait_entry(socket.raw_handle(), true, false); 1]
+    out.print_int(42)
+    while poll(entries.slice_mut()) == 0:
+        ()
+    if !entry_readable(entries[0]) || socket.raw_recv_byte() != 65:
+        unreachable
+    out.print_int(43)
+    let byte = socket.raw_recv_byte()
+    let closed = socket.raw_close()
+    return byte
+
+fn run(own: Allocator, out: Console<Write>, listener: Listener, clock: Clock) -> U64 suspends:
+    let Ok(created): Offload<U64> = Offload.new(&own, 1, 1, 4096) else Err(why):
+        unreachable
+    using mut queue = created:
+        let watch = listener.wait_entry()
+        let copy: Console<Write> = out.share()
+        let Ok(job) = queue.submit(0, once fn() -> U64: read(listener, copy)) else Err(back):
+            unreachable
+        let Ok(entry) = queue.wait_entry(job) else Err(reason):
+            unreachable
+        for turn in 0..3:
+            // Poll the worker, timer and listening socket together.
+            // A socket wake does not by itself complete the sleep.
+            pause(ALSO + entry)
+            pause(ALSO + watch)
+            if let Err(why) = clock.sleep(20):
+                unreachable
+            out.print_int(turn + 73)
+        let Ok(n) = queue.wait(job) else Err(reason):
+            unreachable
+        return n
+
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
+    let own = allocator.share()
+    let out: Console<Write> = console.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 65536) else Err(why):
+        unreachable
+    let Ok(n) = runtime.block_on(once fn() -> U64: run(own, out, listener, clock)) else Err(why):
+        unreachable
+    console.print_int(n)

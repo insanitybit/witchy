@@ -227,7 +227,6 @@ pub(super) fn stream_operation(endpoints: &[Endpoint], listener: c_int, slot: &m
             let mut timed_out = false;
             *slot = witchy_io_accept_stream(listener, if wait { 5000 } else { 0 }, &mut timed_out);
             if *slot >= 0 {
-                local_service::accepted_connection();
                 0
             } else if timed_out {
                 -3

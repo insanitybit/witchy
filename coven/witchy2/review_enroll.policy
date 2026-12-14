@@ -33,7 +33,7 @@ tuf/webauthn.wy: Allocator ; no unchecked ; digest sha384:ddc36d3d63b0a46678b743
 review/challenge_bindings.wy: Allocator ; no unchecked ; digest sha384:e298f0d718b3f9e9d5f7055313dfc552be74cda091feab1e25f5db56f66afdbcfc6fadb4aa85680956f3910546d2a757
 review/enrollment_policy.wy: Allocator ; no unchecked ; digest sha384:2f55ac7930cff54585e91b1449f7e6a85a02c815c9de108e7f83e1aae3c62f3806c6d2fdabc80b3327738caf50a18b35
 review/policy_document.wy: Allocator ; no unchecked ; digest sha384:1662d7055a1457c94c7a89f9c37ab9b2c30d9bc3452f086174edec9f0bd1e5bfa6ffea29026a4c14c46bfa479cb5fb5e
-@sqlite3: Dir<Write> ; digest sha384:d7df0652e9b2a09b3f9c460c65e211bbc8fe34a1854b75d0e3b3272e7d67197bcbb73b482f6ad4af8debd6aeebebbc57
+@sqlite3: Dir<Write> ; digest sha384:79cf705f69eeb323d0eb46f78d4b105656f297c1e02ee655499ffc258cffc2bc5cb00eefce63f7d1c51fc27534723a43
 sqlite_transaction.wy: Dir<Write> ; no unchecked ; digest sha384:08947deabdb8758daa9542490cfb8a6dea256d8fda3a600f9203f86e2798e4ab09865b8e512b584a862bda7b757288e2
 review/enrollment_read.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:fb4514ede554e684e008d04345e8ac162dce21ad8adb1cb4f478418eb5192483dc0971be9492ad7230e41bf2fcf050d4
 review_enroll.wy: Allocator, Console<Read>, Console<Write>, Dir<Write> ; no unchecked ; digest sha384:9655325147ff74845d958045f8794d927b9ab37c12b34a1a1d8de7f83273fb3159150085d0e76f7a40fdbc7416bbc8ec

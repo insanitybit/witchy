@@ -1,0 +1,56 @@
+import parallel
+
+fn never():
+    unreachable
+
+fn update(part: &mut [U64], start: U64, by: U64):
+    for i in 0..part.len():
+        part[i] += by + start + i
+
+fn bump(part: &mut [U64], by: U64) -> U64:
+    for i in 0..part.len():
+        part[i] += by
+    return part.len()
+
+fn run(heap: &Allocator, width: U64) -> U64:
+    let Ok(batch): Parallel<U64> = Parallel.new(heap, width, 3, 4096) else Err(code):
+        unreachable
+    let mut data: [U64; 67] = [1; 67]
+    let mut count: U64 = 0
+    brand team(batch) as opened:
+        using mut group = opened:
+            let by: U64 = 9
+            for size in 1..70:
+                if let Err(why) = group.chunks(data.slice_mut(), size, fn(x: &mut [U64], at: U64) -> (): update(x, at, by)):
+                    unreachable
+                for i in 0..67:
+                    if data[i] != 1 + (by + i) * size:
+                        unreachable
+                count += 1
+            if let Ok = group.chunks(data.slice_mut(), 0, fn(x: &mut [U64], at: U64) -> (): never()):
+                unreachable
+            let all = data.slice_mut()
+            if let Err(why) = group.chunks(all.part(22, 22), 1, fn(x: &mut [U64], at: U64) -> (): never()):
+                unreachable
+            for cut in 0..68:
+                let Ok(both) = group.split(data.slice_mut(), cut, once fn(x: &mut [U64]) -> U64: bump(x, 7), once fn(y: &mut [U64]) -> U64: bump(y, 13)) else Err(refused):
+                    unreachable
+                let (a, b) = both
+                if a != cut || a + b != 67:
+                    unreachable
+            let Err(outside) = group.split(data.slice_mut(), 68, once fn(x: &mut [U64]) -> U64: bump(x, 7), once fn(y: &mut [U64]) -> U64: bump(y, 13)) else Ok(values):
+                unreachable
+            let (a, b) = outside.work
+            a.discard()
+            b.discard()
+            if group.stats().outstanding != 0:
+                unreachable
+    for i in 0..67:
+        if data[i] != 1 + (9 + i) * count + (i + 1) * 13 + (67 - i) * 7:
+            unreachable
+    return data[0] + data[66]
+
+fn main(out: Console<Write>, allocator: Allocator):
+    out.print_int(run(&allocator, 3))
+    out.print_int(run(&allocator, 1))
+    out.print_int(run(&allocator, 0))

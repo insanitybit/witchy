@@ -1,6 +1,11 @@
 #![allow(dead_code)]
 #[path = "../../../runtime/native/global.rs"]
 mod global;
+#[path = "../../../runtime/native/sys.rs"]
+#[allow(suspicious_runtime_symbol_definitions)]
+mod sys;
+#[path = "../../../runtime/native/threads.rs"]
+mod threads;
 #[path = "../../../runtime/native/tasks.rs"]
 mod tasks;
 

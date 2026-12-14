@@ -1,0 +1,80 @@
+// The worker can finish only after the parent's timer runs, the child
+// is cancelled and the stop request reaches its worker. The pool drains
+// the completion once even when the child gives up its wait.
+import parallel
+import scheduler
+import tasks
+import task_group
+import net
+import vec
+
+type Completion:
+    owned: Vec<U64>
+
+impl Discard for Completion:
+    fn discard(self: Completion):
+        let Completion(owned) = self
+        owned.discard()
+
+fn acknowledge(out: Console<Write>, value: Completion) -> Completion:
+    while !stop_requested():
+        if first_word() != 0:
+            unreachable
+    out.print_int(19)
+    return value
+
+fn child(heap: Allocator, out: Console<Write>) -> U64 suspends:
+    let Ok(made): Offload<Completion> = Offload.new(&heap, 1, 1, 4096) else Err(code):
+        unreachable
+    using mut queue = made:
+        let Ok(owner): Vec<U64> = Vec.with_capacity(&heap, 8) else Err(code):
+            unreachable
+        let value: Completion = Completion(owner)
+        let Ok(key) = queue.submit(64, once fn() -> Completion: acknowledge(out, value)) else Err(back):
+            back.work.discard()
+            return 0
+        match queue.wait(key):
+            Ok(wrong):
+                unreachable
+            Err(reason):
+                if first_word() != CANCELLED:
+                    unreachable
+                let Err(back) = queue.submit(0, once fn() -> Completion: impossible()) else Ok(wrong):
+                    unreachable
+                match back.why:
+                    Stopping:
+                        back.work.discard()
+                        return 7
+                    _:
+                        unreachable
+
+fn impossible() -> Completion:
+    unreachable
+
+fn parent(heap: Allocator, out: Console<Write>, clock: Clock) -> U64 suspends:
+    let Ok(tasks): TaskGroup<U64> = TaskGroup.new(&heap, 1, 65536) else Err(code):
+        unreachable
+    using mut group = tasks:
+        let owned = heap.share()
+        let Ok(key) = group.spawn(once fn() -> U64: child(owned, out)) else Err(back):
+            unreachable
+        pass()
+        if let Err(why) = clock.sleep(2):
+            unreachable
+        group.cancel(key)
+        let Ok(ended) = group.join(key) else Err(why):
+            unreachable
+        match ended:
+            Completed(value):
+                return value
+            Unstarted:
+                unreachable
+
+fn main(console: Console<Write>, allocator: Allocator, clock: Clock):
+    let heap = allocator.share()
+    let out: Console<Write> = console.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 65536) else Err(why):
+        unreachable
+    let Ok(result) = runtime.block_on(once fn() -> U64: parent(heap, out, clock)) else Err(why):
+        unreachable
+    console.print_int(result)

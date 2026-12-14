@@ -354,6 +354,19 @@ impl Emitter<'_> {
             // The word in the running task's token place; outside a task, a trap.
             // Outside a task, 0: nothing was handed in.
             Value::Unreachable => out.push(0x00),
+            Value::Worker(call) => {
+                // Hide only task identity. LOW, HIGH and SP still protect the
+                // launching stack. The entry cannot suspend. A nested worker
+                // saves its own parent, and returns every result lane intact.
+                let parent = self.temporary(Ty::Bool);
+                indexed(out, 0x23, TASK);
+                indexed(out, 0x21, parent);
+                Self::i32_const(out, 0);
+                indexed(out, 0x24, TASK);
+                self.expr(out, call);
+                indexed(out, 0x20, parent);
+                indexed(out, 0x24, TASK);
+            }
             Value::TaskWord => {
                 indexed(out, 0x23, TASK); out.push(0x45);
                 out.extend([0x04, 0x7e]); out.extend([0x42, 0]);

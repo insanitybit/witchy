@@ -146,6 +146,11 @@ pub(super) struct Types {
     /// `impl !Move for Name`: records made in their final place and never moved
     /// (OWNERSHIP-DESIGN §8, case 3).
     pub immovable: BTreeSet<String>,
+    // Bundles contain at most 64 files. A standard library file can
+    // participate in the audited private box/word protocol.
+    pub(super) standard_files: u64,
+    worker_local: BTreeSet<String>,
+    worker_exclusive: BTreeSet<String>,
     /// `type Links<T: ?Move>`: the type parameters of records that may be given a `!Move` type.
     pub unmoved: BTreeSet<(String, usize)>,
     /// Function type parameters declared `T: ?Move`.
@@ -206,7 +211,7 @@ impl PartialEq for Walked { fn eq(&self, _: &Self) -> bool { true } }
 impl std::fmt::Debug for Walked { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Walked") } }
 /// The questions `Walked` keeps answers to.
 #[derive(Clone, Copy)]
-enum Walk { Lends = 0, Carries = 1, Unique = 2 }
+enum Walk { Lends = 0, Carries = 1, Unique = 2, Transfer = 3 }
 fn reserved(name: &str) -> bool { Scalar::named(name).is_some() || matches!(name, "Usize" | "str" | "Bool" | "Console" | "Dir" | "File" | "Clock" | "Rand" | "Env" | "Args" | "Net" | "Socket" | "Listener" | "LocalService" | "Stderr" | "TlsSigner" | "Mldsa87Signer" | "P384Key" | "Group" | "Task" | "Exec" | "Run" | "Secret" | "SecretStore" | "main") || reserved_intrinsic_name(name) }
 pub(super) fn reserved_intrinsic_name(name: &str) -> bool {
     matches!(name, "Result" | "Ok" | "Err" | "discard" | "Allocation" | "Allocator")
@@ -277,12 +282,34 @@ impl Types {
         let sum_spans = program.declarations.iter().filter_map(|d| match d { a::Declaration::Sum { span, .. } => Some(span.clone()), _ => None }).collect::<Vec<_>>();
         let mut types = Self {
             pointer_width: program.pointer_width,
+            standard_files: program.packages.iter().enumerate().take(64)
+                .fold(0, |bits, (i, (_, standard))| bits | (u64::from(*standard) << i)),
             text_literals: program.text_literals.iter().map(|text| text.as_str().into()).collect(),
             generators: program.generators.iter().map(|(name, _)| name.clone()).collect(),
             generator_spans: program.generators.iter().cloned().collect(),
             unmoved: program.unmoved.iter().cloned().collect(),
             ..Self::default()
         };
+        for (name, limit, span) in &program.worker_limits {
+            *at = place(span);
+            let file = program.starts.partition_point(|first| *first <= span.start).saturating_sub(1) as u32;
+            let (marker, names) = match limit {
+                a::WorkerLimit::Local => ("!Send", &mut types.worker_local),
+                a::WorkerLimit::Exclusive => ("!Sync", &mut types.worker_exclusive),
+            };
+            let declared_here = program.declarations.iter().any(|declaration| match declaration {
+                a::Declaration::Record { name: found, module, .. } | a::Declaration::Sum { name: found, module, .. } =>
+                    found == name && *module == file && !program.language.contains(name),
+                _ => false,
+            });
+            let shown = name.split('@').next().unwrap_or(name);
+            if !declared_here {
+                return Err(error(format!("`impl {marker} for {shown}` belongs in the file declaring that record or sum")));
+            }
+            if !names.insert(name.clone()) {
+                return Err(error(format!("`impl {marker} for {shown}` is said twice")));
+            }
+        }
         // `impl !Move for Name` names a record with no parameters, declared in the same file,
         // once (OWNERSHIP-DESIGN §8, case 3).
         for (name, span) in &program.immovable {
@@ -1387,26 +1414,58 @@ impl Types {
     /// of a type parameter counts only where it is held as a view (`borrowed`): what an
     /// instance gives any other is admitted where the instance is made.
     pub fn lends(&self, t: Ty) -> bool { self.lends_by(t, false) }
-    /// Whether a value of this type holds a raw pointer anywhere it owns: what may not move
-    /// to another thread (library/wasm-thread.wy), as Rust's raw pointers are not `Send`.
-    /// The libraries that share state between tasks through words keep a pointer in each
-    /// type that does (`Exchange`, `Port`, a task group's members).
-    pub fn holds_raw_pointer(&self, t: Ty) -> bool {
-        let mut pending = vec![t];
-        let mut seen = Vec::new();
+    /// Inspect the closed, specialized graph. A cycle is safe only if every
+    /// reachable edge was inspected. Never cache a provisional answer inside
+    /// a cycle. The positive transfer cache is shared by subsequent jobs.
+    pub fn worker_refusal(&self, root: Ty, shared: bool) -> Option<(Ty, &'static str)> {
+        use super::host::Host;
+        if !shared && self.recalled(root, Walk::Transfer) == Some(true) { return None; }
+        let mut pending = vec![root];
+        let mut seen = std::collections::HashSet::new();
         while let Some(t) = pending.pop() {
-            if seen.contains(&t) { continue; }
-            seen.push(t);
+            if !seen.insert(t) { continue; }
+            if self.building(t) { return Some((t, "its storage is not fully known")); }
+            if let Some(name) = self.nominal(t) {
+                if self.worker_local.contains(name) { return Some((t, "it is !Send and belongs to one thread")); }
+                if shared && self.worker_exclusive.contains(name) { return Some((t, "it is !Sync and requires exclusive access")); }
+            }
             match t {
-                Ty::Pointer(..) => return true,
-                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
-                Ty::Aggregate(i) => pending.extend(self.aggregates[i as usize].fields.iter().map(|f| f.ty)),
+                Ty::Borrow { .. } | Ty::Slice(_) => return Some((t, "ordinary worker captures and results hold no references")),
+                Ty::Pointer(..) => return Some((t, "worker values hold no raw pointers")),
+                Ty::Token(..) => return Some((t, "a permission token stays with its memory protocol")),
+                Ty::Param { .. } => return Some((t, "the type has no concrete representation")),
+                Ty::Host(Host::Task | Host::Thread) =>
+                    return Some((t, "a task stack or raw join handle belongs to its executor")),
+                // These handles address process resources, synchronized
+                // by the runtime. Require a decision for each new handle.
+                Ty::Console | Ty::Input | Ty::Allocator | Ty::Host(
+                    Host::Dir(_) | Host::File(_) | Host::Clock | Host::Rand | Host::Env
+                    | Host::Args | Host::Net | Host::Socket | Host::Listener | Host::Group
+                    | Host::Exec | Host::Run | Host::Secret(_) | Host::SecretStore | Host::Grants
+                    | Host::Signer | Host::TlsSigner | Host::Mldsa87Signer | Host::LocalService
+                    | Host::Stderr | Host::P384Key
+                ) => {
+                    if shared { return Some((t, "a worker cannot borrow a capability")); }
+                }
+                Ty::OwnedBox(_) | Ty::Allocation(_) if shared =>
+                    return Some((t, "shared elements must have plain inline storage")),
                 Ty::OwnedBox(i) | Ty::Allocation(i) => pending.push(self.element_layouts[i as usize].element),
-                Ty::Token(_, i) => pending.extend(self.token_holds(i)),
-                _ => {}
+                Ty::Sum(i) => pending.extend(self.sums[i as usize].arms.iter().copied()),
+                Ty::Aggregate(i) => {
+                    let aggregate = &self.aggregates[i as usize];
+                    match aggregate.kind {
+                        Kind::Array(element, _) => pending.push(element),
+                        Kind::Record(_) => pending.extend(aggregate.fields.iter().map(|f| f.ty)),
+                    }
+                }
+                Ty::Unit | Ty::Unsigned(_) | Ty::I64 | Ty::F64 | Ty::Bool => {}
+            }
+            if shared && !self.properties(t).copy {
+                return Some((t, "shared elements must be plain copied data"));
             }
         }
-        false
+        if !shared { self.remember(root, Walk::Transfer, true, true); }
+        None
     }
     /// Whether a value of this type may carry loans in generic code: `lends`, or it is or holds
     /// a value of a type parameter not bounded `'static`, which may be given a reference

@@ -311,6 +311,15 @@ may be given one ([values that never move](wasm-references.md#values-that-never-
 No sum, array, tuple or anonymous record holds one.
 The scheduler's waiters are such values, linked by address
 ([the wait queue](wasm-scheduler-waiters.md)).
+
+Worker safety is separate from address stability. A record or sum can
+declare `impl !Send for Name` to keep ownership on one thread or
+`impl !Sync for Name` to bar concurrent shared worker access. Each applies
+to every instance of the named family in its defining file. The compiler
+checks the concrete contents of inputs and results, including owned boxes.
+A scoped slice also requires an appropriate loan through the last join.
+See [parallel work](parallel.md) for the rules and examples.
+
 Destructuring a view can expose the individual loans it holds. An inherent
 method can use a view receiver such as `self: Self { &mut count }` to borrow
 only the listed fields.
@@ -646,6 +655,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Function values, inferred closure types, captures, closures used once, `fn` and `once fn` as bounds and as the trait of an impl (several on one type), and `nosuspend` on a function's, impl's or `gen fn`'s type parameter | [Closures](wasm-closures.md) |
 | `gen fn`, `yield`, generator methods, nested generators, and generators that hold a sequence or a function value | [Generators](wasm-generators.md) |
 | Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [suspension rules](design-async.md) |
+| Parallel work, transfer and sharing | [Threads, scoped slices, worker queues, `!Send` and `!Sync`](parallel.md) |
 | Contracts, `old`, loop invariants, `assert`, lemmas, named predicates, and guarded clauses | [Contracts](#contracts-and-proofs), [proof models](wasm-proofs.md), [named predicates](wasm-spec-predicates.md) |
 | `pure fn`, `nopanic fn`, `unreachable`, and defined runtime traps | [Function guarantees](#contracts-and-proofs), [trap diagnostics](wasm-traps.md) |
 | Imports, privacy, package graph, and file policies | [Modules](wasm-modules.md), [packages](wasm-packages.md), [capability policy](wasm-capabilities.md) |

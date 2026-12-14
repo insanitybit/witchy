@@ -359,7 +359,9 @@ pub type Round:
     // Whether anything was stepped or ready.
     ready: Bool
 
-pub type Scheduler:
+// Runner and waiter words refer to live task storage. Only this module
+// may change or construct the table, even where all fields look transferable.
+pub sealed type Scheduler:
     // The tasks stepped, four numbers to a slot: the core's word (0 for a free slot), the
     // slot's generation, flags, and how many of the host's entries it waits on.
     runners: Vec<U64>
@@ -957,3 +959,9 @@ fn settle(scheduler: Scheduler):
             // The work has finished, and a task started under it is in a group, which waits
             // for it before the work can finish.
             unreachable
+
+// State kept on one executor or accessed only by its owner.
+impl !Send for Scheduler
+impl !Send for Waiter
+impl !Send for Links
+impl !Send for Asker

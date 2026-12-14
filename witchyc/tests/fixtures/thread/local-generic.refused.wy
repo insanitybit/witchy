@@ -1,0 +1,20 @@
+import thread
+
+type Local:
+    value: U64
+impl !Send for Local
+
+type Wrap<T>:
+    field: T
+
+type Choice<T>:
+    Yes(Wrap<T>)
+    No
+
+fn read<T>(x: Choice<T>) -> U64:
+    return 5
+
+fn main(out: Console<Write>, heap: Allocator):
+    let v: Choice<Local> = Yes(Wrap(Local(5)))
+    let t: Thread<U64> = Thread.spawn(&heap, once fn() -> U64: read(v))
+    out.print_int(t.join())

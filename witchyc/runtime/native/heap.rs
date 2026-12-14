@@ -1,6 +1,5 @@
-//! Native allocator ABI. Calls are serialized on the guest thread and never
-//! suspend. The compiler owns the
-//! lifetime and aliasing discipline for addresses returned to guest code.
+//! Native allocator ABI. Workers can allocate concurrently. The compiler
+//! enforces lifetime and aliasing rules for addresses given to guest code.
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
@@ -56,11 +55,13 @@ use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
 /// The bytes of live allocations, and whether `main` was given an allocator.
 /// Atomic: any of the program's threads may allocate.
 static BYTES: AtomicUsize = AtomicUsize::new(0);
+static HIGH_WATER: AtomicUsize = AtomicUsize::new(0);
 // Set once before guest threads start. Fold the optional diagnostics into
 // the existing capability check so normal allocations never update a counter.
 const GRANT: u8 = 1;
 const COUNT: u8 = 2;
 const LIVE: u8 = 4;
+const PEAK: u8 = 8;
 static MODE: AtomicU8 = AtomicU8::new(0);
 
 /// How many times the program asked for an allocation (granted or not). A run with
@@ -74,7 +75,8 @@ fn diagnostics() -> u8 {
     }
     let count = !unsafe { getenv(c"WITCHY_COUNT_ALLOCATIONS".as_ptr()) }.is_null();
     let live = !unsafe { getenv(c"WITCHY_REPORT_LIVE".as_ptr()) }.is_null();
-    (if count { COUNT } else { 0 }) | (if live { LIVE } else { 0 })
+    let peak = !unsafe { getenv(c"WITCHY_REPORT_PEAK".as_ptr()) }.is_null();
+    (if count { COUNT } else { 0 }) | (if live { LIVE } else { 0 }) | (if peak { PEAK } else { 0 })
 }
 
 pub(super) fn report_allocations() {
@@ -83,6 +85,10 @@ pub(super) fn report_allocations() {
     let flags = if mode == 0 { diagnostics() } else { mode };
     if flags & COUNT != 0 {
         say(*b"allocations: 00000000000000000000\n", ALLOCATIONS.load(Relaxed));
+    }
+    // Guest allocation payload only. Excludes OS stacks and runtime bookkeeping.
+    if flags & PEAK != 0 {
+        say(*b"peak bytes:  00000000000000000000\n", HIGH_WATER.load(Relaxed) as u64);
     }
     // `WITCHY_REPORT_LIVE`: the bytes of every allocation not released when the program
     // returns. A program that released each owner once says 0 (scripts/native-vec-fuzz.py).
@@ -163,8 +169,11 @@ fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
         return ptr::null_mut();
     }
     let data = unsafe { malloc(bytes) }.cast::<u8>();
-    if mode & LIVE != 0 && !data.is_null() {
-        BYTES.fetch_add(bytes, Relaxed);
+    if mode & (LIVE | PEAK) != 0 && !data.is_null() {
+        let total = BYTES.fetch_add(bytes, Relaxed) + bytes;
+        if mode & PEAK != 0 {
+            HIGH_WATER.fetch_max(total, Relaxed);
+        }
     }
     data
 }
@@ -180,7 +189,7 @@ extern "C" fn witchy_allocate_array(grant: u64, count: usize, stride: usize, ali
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_release_bytes(data: *mut u8, bytes: usize) {
     if bytes != 0 {
-        if MODE.load(Relaxed) & LIVE != 0 {
+        if MODE.load(Relaxed) & (LIVE | PEAK) != 0 {
             BYTES.fetch_sub(bytes, Relaxed);
         }
         unsafe { free(data.cast()) };

@@ -1,0 +1,61 @@
+// One worker, one admission slot. The first job cannot finish before
+// the task requests stop. A refused job must be returned uncalled.
+import parallel
+import tasks
+import scheduler
+
+fn until_stopped() -> U64:
+    while !stop_requested():
+        if first_word() != 0:
+            unreachable
+    return 17
+
+fn run(own: Allocator) -> U64 suspends:
+    let Ok(created): Offload<U64> = Offload.new(&own, 1, 1, 4096) else Err(why):
+        unreachable
+    using mut queue = created:
+        let Ok(first) = queue.submit(128, once fn() -> U64: until_stopped()) else Err(back):
+            back.work.discard()
+            if queue.stats().workers != 0:
+                unreachable
+            return 0
+        if queue.len() != 1 || queue.stats().bytes < 128:
+            unreachable
+        let Err(failed) = queue.submit(0, once fn() -> U64: 9) else Ok(job):
+            unreachable
+        let b = failed.work.call_once()
+        let Ok(pending) = queue.try_take(first) else Err(why):
+            unreachable
+        if let Some(bad) = pending:
+            unreachable
+        queue.cancel(first)
+        let Ok(a) = queue.wait(first) else Err(why):
+            unreachable
+        let Err(large) = queue.submit(4096, once fn() -> U64: 7) else Ok(job):
+            unreachable
+        let c = large.work.call_once()
+        let Ok(second) = queue.submit(24, once fn() -> U64: 42) else Err(back):
+            unreachable
+        queue.cancel(first)
+        if let Ok(bad) = queue.wait(first):
+            unreachable
+        let Ok(d) = queue.wait(second) else Err(why):
+            unreachable
+        let stats = queue.stats()
+        if stats.outstanding != 0 || stats.bytes != 0 || stats.submitted != 2 || stats.peak_bytes > 4096 || stats.peak_queued != 1:
+            unreachable
+        // Leave a worker running. Returning from the block requests stop
+        // and waits for actual completion before giving up the result.
+        let Ok(left) = queue.submit(0, once fn() -> U64: until_stopped()) else Err(back):
+            unreachable
+        return a + b + c + d
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 65536) else Err(why):
+        unreachable
+    match runtime.block_on(once fn() -> U64: run(own)):
+        Ok(answer):
+            console.print_int(answer)
+        Err(why):
+            unreachable

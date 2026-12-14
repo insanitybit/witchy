@@ -1,0 +1,92 @@
+// A completed job remains observable until collected. A slot from the
+// wrong pool never identifies a result, even at the same queue position.
+import parallel
+import tasks
+import scheduler
+import net
+import task_exchange
+
+fn run(heap: Allocator, clock: Clock) -> U64 suspends:
+    let Ok(a): Offload<U64> = Offload.new(&heap, 1, 1, 4096) else Err(reason):
+        unreachable
+    using mut first = a:
+        let Ok(b): Offload<U64> = Offload.new(&heap, 1, 1, 4096) else Err(reason):
+            unreachable
+        using mut second = b:
+            let Ok(x) = first.submit(0, once fn() -> U64: 17) else Err(refused):
+                refused.work.discard()
+                return 0
+            let Ok(y) = second.submit(0, once fn() -> U64: 25) else Err(refused):
+                unreachable
+            if let Ok(wrong) = first.wait_entry(y):
+                unreachable
+            if let Ok(wrong) = second.try_take(x):
+                unreachable
+            first.cancel(y)
+            let Ok(entry) = first.wait_entry(x) else Err(why):
+                unreachable
+            let timer = clock.timer(clock.now_ms() + 2000)
+            pause(ALSO + timer)
+            let woke = pause_for(entry)
+            clock.end_timer(timer)
+            if entry_slot(woke) != entry_slot(entry) || !entry_readable(woke):
+                unreachable
+            // The wake is not a claim. It must still be ready.
+            let again = pause_for(entry)
+            if again != woke || first.len() != 1:
+                unreachable
+            let Ok(ready) = first.try_take(x) else Err(why):
+                unreachable
+            let Some(l) = ready else None:
+                unreachable
+            let Ok(r) = second.wait(y) else Err(why):
+                unreachable
+            let mut stale: [U64; 1] = [entry; 1]
+            if poll(stale.slice_mut()) != 1 || !entry_closed(stale[0]):
+                unreachable
+            if let Ok(wrong) = first.wait_entry(x):
+                unreachable
+            return l + r
+
+// Step a task by hand. Resume it with cancellation only *after* the
+// worker has published, before the task has seen its readiness notification.
+fn published(heap: Allocator) suspends:
+    let Ok(batch): Offload<U64> = Offload.new(&heap, 1, 1, 256) else Err(reason):
+        unreachable
+    using mut queue = batch:
+        let Ok(key) = queue.submit(0, once fn() -> U64: 109) else Err(back):
+            back.work.discard()
+            if queue.stats().workers != 0:
+                unreachable
+            return
+        let Ok(entry) = queue.wait_entry(key) else Err(why):
+            unreachable
+        let word = pause_for(entry)
+        if word != CANCELLED:
+            unreachable
+        let Ok(value) = queue.wait(key) else Err(why):
+            unreachable
+        if value != 109 || queue.len() != 0:
+            unreachable
+
+fn check_publication(heap: &Allocator):
+    let Ok(mut task): Task = Task.spawn(heap, 65536, published, heap.share()) else Err(back):
+        unreachable
+    if let Err(entry) = task.resume(31):
+        let mut entries: [U64; 1] = [entry; 1]
+        while poll(entries.slice_mut()) == 0:
+            ()
+        if !entry_readable(entries[0]):
+            unreachable
+        if let Err(again) = task.resume(CANCELLED):
+            unreachable
+    task.close()
+
+fn main(out: Console<Write>, allocator: Allocator, clock: Clock):
+    check_publication(&allocator)
+    let heap = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 65536) else Err(why):
+        unreachable
+    let Ok(n) = runtime.block_on(once fn() -> U64: run(heap, clock)) else Err(why):
+        unreachable
+    out.print_int(n)

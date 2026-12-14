@@ -1,0 +1,7 @@
+type Owner:
+    value: U64
+impl !Send for Owner
+impl !Send for Owner
+
+fn main():
+    return

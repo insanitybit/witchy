@@ -285,10 +285,19 @@ impl Lower<'_> {
             // (library/wasm-thread.wy), so there is never a handle to join.
             s::Value::ThreadSpawn{entry,..}=>{
                 let s::Value::Call(call)=entry.kind else { return Err(error("a thread's work is a call")) };
-                let [input]=<[s::Expr;1]>::try_from(call.args).map_err(|_| error("a thread's work takes one input"))? ;
+                // A scoped argument is a named loan in the wrapper. It
+                // stays there on refusal. Only the owned input comes back.
+                let input=call.args.into_iter().next().ok_or_else(|| error("missing worker input"))?;
                 c::Value::Sum{arm:1,payload:Box::new(self.expr(input,locals)?)}
             },
             s::Value::ThreadJoin(_)=>c::Value::Unreachable,
+            s::Value::Worker(op,mut args)=>match op {
+                s::WorkerOp::Supported | s::WorkerOp::Cancelled => c::Value::Bool(false),
+                s::WorkerOp::Open | s::WorkerOp::Stat => c::Value::U64(0),
+                s::WorkerOp::Close => c::Value::Unit,
+                s::WorkerOp::Cancel | s::WorkerOp::Ready | s::WorkerOp::Token => c::Value::Unreachable,
+                s::WorkerOp::Inline => c::Value::Worker(Box::new(self.expr(args.remove(0),locals)?)),
+            },
             s::Value::Foreign(symbol,_)=>return Err(Diagnostic::new("W0403", 0..0, format!("`{symbol}` is a C function (`trusted extern fn`), which requires a native target"))),
             s::Value::EmptyAlloc{type_id}=>c::Value::EmptyAlloc{type_id:self.buffer(type_id-1)?+1},
             s::Value::TryAlloc{allocator,capacity,type_id}=>c::Value::TryAlloc{allocator:Box::new(self.expr(*allocator,locals)?),capacity:Box::new(self.expr(*capacity,locals)?),type_id:self.buffer(type_id-1)?+1},

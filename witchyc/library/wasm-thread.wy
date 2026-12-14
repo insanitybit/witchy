@@ -1,18 +1,15 @@
-// Threads: work that runs at the same time as the code that started it, on an OS thread of
-// its own (docs/design-native-runtime.md, `import thread`).
-//
-//     let counted = Thread.spawn(&allocator, fn() -> U64: count(file))
-//     let mine = count(other)
-//     let total = mine + counted.join()
-//
-// `spawn` moves the closure, and what it took over, to a new thread. The work runs outside
-// every task, so it never pauses (`nosuspend`). What it takes over and gives back holds no
-// references and no raw pointers: threads share nothing but what the runtime shares (files,
-// sockets, the console, the allocator), and each value has one owner at a time. `join` waits
-// for the work and gives back what it made. A `Thread` is an owner: it must be joined.
-//
-// When no thread starts (on Wasm, which runs one; or no memory or a system limit), the work
-// runs in `spawn`, and `join` gives back what it made then.
+// Owned work outside every task. `spawn` may run inline before it returns,
+// including on Wasm. Never have such work wait on the caller. Use `try_start`
+// when independent progress is required. A successful handle must be joined.
+// Joining blocks the OS thread. Use offload for work awaited by a task.
+
+pub type StartError:
+    NoThreads
+    Unavailable
+
+pub type StartFailure<W>:
+    why: StartError
+    work: W
 
 type Started<R>:
     Running(RawThread)
@@ -22,13 +19,35 @@ pub sealed type Thread<R>:
     state: Started<R>
 
 impl<R: 'static + Any> Thread<R>:
+    // Either start an independent OS thread or return the uncalled closure.
+    pub fn try_start<W: 'static + Any + once fn() -> R nosuspend>(allocator: &Allocator, work: W) -> Result<Thread<R>, StartFailure<W>>:
+        match memory.thread_spawn(allocator, work):
+            Ok(raw):
+                return Ok(Thread(Running(raw)))
+            Err(unstarted):
+                if memory.thread_supported():
+                    return Err(StartFailure(Unavailable, unstarted))
+                return Err(StartFailure(NoThreads, unstarted))
+
+    // Force the same isolated execution as the no-thread fallback.
+    pub fn inline<W: 'static + Any + once fn() -> R nosuspend>(work: W) -> Thread<R>:
+        return Thread(Done(memory.thread_inline(work)))
+
+    // True when this handle owns an independent OS thread.
+    pub fn independent(self: &Thread<R>) -> Bool:
+        match &(*self).state:
+            Running(_):
+                return true
+            Done(_):
+                return false
+
     // Starts `work` on a thread of its own, or runs it here when none starts.
     pub fn spawn<W: 'static + Any + once fn() -> R nosuspend>(allocator: &Allocator, work: W) -> Thread<R>:
         match memory.thread_spawn(allocator, work):
             Ok(raw):
                 return Thread(Running(raw))
             Err(unstarted):
-                return Thread(Done(unstarted.call_once()))
+                return Thread(Done(memory.thread_inline(unstarted)))
 
     // Waits for the work to finish and gives back what it made.
     pub fn join(self: Thread<R>) -> R:

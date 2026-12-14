@@ -123,6 +123,26 @@ impl Io {
         Bases { root: self.root, write_root: self.write_root, combined: self.combined, mode: self.mode }
     }
 
+    // Copy only the requested endpoint and descriptor. A blocking operation
+    // cannot retain a reference into IO after releasing the runtime lock.
+    pub(super) fn stream_fd(&self, slot: u32) -> Option<c_int> {
+        self.streams.get(slot as usize).copied()
+    }
+
+    pub(super) fn endpoint(&self, index: u32) -> Option<Endpoint> {
+        self.endpoints[..self.endpoint_count].get(index as usize).copied()
+    }
+
+    pub(super) fn sockets(&self) -> (c_int, [c_int; SLOTS]) {
+        (self.listener, self.streams)
+    }
+
+    pub(super) fn install_stream(&mut self, slot: u32, fd: c_int) {
+        let saved = &mut self.streams[slot as usize];
+        assert!(*saved < 0 && fd >= 0);
+        *saved = fd;
+    }
+
     /// A stream operation on `slot`; see `stream_operation`.
     pub(super) fn stream(&mut self, slot: u32, operation: Stream<'_>) -> c_int {
         let Some(stream) = self.streams.get_mut(slot as usize) else {

@@ -1,0 +1,383 @@
+// Structured parallel work. A Team joins before ending a loan. Offload
+// suspends while it waits. The queue always owns every admitted result.
+import "wasm-vec.wy"
+import "wasm-tasks.wy"
+
+pub type PoolError:
+    InvalidLimits
+    NoMemory
+    InsideTask
+
+pub type Refusal:
+    Full
+    NoWorker
+    Stopping
+    WrongContext
+    InvalidRange
+
+pub type Rejected<W>:
+    why: Refusal
+    work: W
+
+pub type WorkerStats:
+    workers: U64
+    outstanding: U64
+    bytes: U64
+    peak_bytes: U64
+    peak_queued: U64
+    submitted: U64
+
+// A cooperative signal. Even after a request the worker owns its input,
+// finishes normally, and gives back one result.
+pub fn stop_requested() -> Bool:
+    return memory.thread_cancelled()
+
+type Outcome<R>:
+    Vacant
+    Local(R)
+    Running(RawThread)
+
+type Member<R>:
+    generation: U64
+    outcome: Outcome<R>
+
+type Queue<R>:
+    id: U64
+    slots: Vec<Member<R>>
+    live: U64
+    serial: U64
+impl !Send for Queue
+
+impl<R: 'static + Any + Discard> Queue<R>:
+    fn make(allocator: &Allocator, workers: U64, capacity: U64, bytes: U64) -> Result<Queue<R>, PoolError>:
+        if workers > 32 || capacity == 0 || capacity > 1024 || bytes == 0 || bytes > 67108864:
+            return Err(InvalidLimits)
+        let Ok(made): Vec<Member<R>> = Vec.with_capacity(allocator, capacity) else Err(code):
+            return Err(NoMemory)
+        // Reserve every result slot before creating any worker.
+        let mut slots = made
+        while slots.len() < capacity:
+            let empty: Member<R> = Member(0, Vacant)
+            if let Err(back) = slots.push_spare_mut(empty):
+                unreachable
+        let id = memory.thread_open(allocator, workers, capacity, bytes)
+        return Ok(Queue(id, slots, 0, 0))
+
+    fn stats(self: &Queue<R>) -> WorkerStats:
+        let id = (*self).id
+        return WorkerStats(memory.thread_stat(id, 0), memory.thread_stat(id, 1), memory.thread_stat(id, 2), memory.thread_stat(id, 3), memory.thread_stat(id, 4), memory.thread_stat(id, 5))
+
+    fn free_slot(self: &Queue<R>) -> Option<U64>:
+        if (*self).live == (*self).slots.len():
+            return None
+        for i in 0..(*self).slots.len():
+            if let Ok(slot) = (*self).slots.at(i):
+                if (*slot).generation == 0:
+                    return Some(i)
+        unreachable
+
+    fn valid(self: &Queue<R>, index: U64, generation: U64) -> Bool:
+        if let Ok(slot) = (*self).slots.at(index):
+            return generation != 0 && (*slot).generation == generation
+        return false
+
+    fn install(self: &mut Queue<R>, index: U64, generation: U64, work: Outcome<R>):
+        let Ok(old) = (*self).slots.replace_mut(index, Member(generation, work)) else Err(lost):
+            unreachable
+        match old.outcome:
+            Vacant:
+                (*self).live += 1
+            Local(lost):
+                unreachable
+            Running(lost):
+                unreachable
+
+    fn collect(self: &mut Queue<R>, index: U64) -> R:
+        let empty: Member<R> = Member(0, Vacant)
+        let Ok(taken) = (*self).slots.replace_mut(index, empty) else Err(lost):
+            unreachable
+        (*self).live -= 1
+        match taken.outcome:
+            Vacant:
+                unreachable
+            Local(value):
+                return value
+            Running(raw):
+                let value: R = memory.thread_join(raw)
+                return value
+
+    fn cancel(self: &Queue<R>, index: U64):
+        if let Ok(slot) = (*self).slots.at(index):
+            if let Running(raw) = &(*slot).outcome:
+                memory.thread_cancel(raw)
+
+    // Zero means complete or empty. The token is a generation, never
+    // a pointer. It can be checked any number of times before collection.
+    fn waiting(self: &Queue<R>, index: U64) -> U64:
+        if let Ok(slot) = (*self).slots.at(index):
+            if let Running(raw) = &(*slot).outcome:
+                if !memory.thread_ready(raw):
+                    return memory.thread_token(raw)
+        return 0
+
+    fn occupied(self: &Queue<R>, index: U64) -> Bool:
+        if let Ok(slot) = (*self).slots.at(index):
+            return (*slot).generation != 0
+        return false
+
+    fn cancel_all(self: &Queue<R>):
+        for i in 0..(*self).slots.len():
+            (*self).cancel(i)
+
+    fn end(self: Queue<R>):
+        let Queue(id, stored, live, serial) = self
+        if live != 0:
+            unreachable
+        let mut slots = stored
+        while slots.len() > 0:
+            let Ok(slot) = slots.take_last_mut() else Err(code):
+                unreachable
+            match slot.outcome:
+                Vacant:
+                    ()
+                Local(lost):
+                    unreachable
+                Running(lost):
+                    unreachable
+        slots.release_empty()
+        memory.thread_close(id)
+
+// Open a blocking team only outside tasks. A zero width forces inline
+// execution. A refused pool or Wasm likewise yields a working serial team.
+pub sealed type Parallel<R>:
+    queue: Queue<R>
+
+impl<R: 'static + Any + Discard> Parallel<R>:
+    pub fn new(allocator: &Allocator, workers: U64, capacity: U64, bytes: U64) -> Result<Parallel<R>, PoolError>:
+        if memory.in_task():
+            return Err(InsideTask)
+        let queue: Queue<R> = Queue.make(allocator, workers, capacity, bytes)?
+        return Ok(Parallel(queue))
+
+impl<R: 'static + Any + Discard> Discard for Parallel<R>:
+    fn discard(self: Parallel<R>):
+        let Parallel(queue) = self
+        queue.end()
+
+pub sealed type Team<G, R>:
+    queue: Queue<R>
+
+pub sealed type Ticket<G>:
+    slot: U64
+    generation: U64
+
+pub fn team<G: Fresh, R: 'static + Any + Discard>(batch: Parallel<R>) -> Team<G, R>:
+    let Parallel(queue) = batch
+    return Team(queue)
+
+impl<G: Brand, R: 'static + Any + Discard> Team<G, R>:
+    pub fn stats(self: &Team<G, R>) -> WorkerStats:
+        return (*self).queue.stats()
+
+    pub fn len(self: &Team<G, R>) -> U64:
+        return (*self).queue.live
+
+    fn register(self: &mut Team<G, R>, index: U64, work: Outcome<R>) -> Ticket<G>:
+        (*self).queue.serial += 1
+        let serial = (*self).queue.serial
+        (*self).queue.install(index, serial, work)
+        return Ticket(index, serial)
+
+    // Independent jobs must be able to complete inline. Each worker sees
+    // the original slice, whose loan lasts through the entire team.
+    pub fn spawn<T: 'static, W: 'static + Any + once fn(&[T]) -> R nosuspend>(self: &mut Team<G, R>, input: &[T], work: W) -> Result<Ticket<G>, Rejected<W>>:
+        keeps input
+        if memory.in_task():
+            return Err(Rejected(WrongContext, work))
+        let Some(i) = (*self).queue.free_slot() else None:
+            return Err(Rejected(Full, work))
+        match memory.thread_submit((*self).queue.id, 0, work, input):
+            Ok(raw):
+                return Ok((*self).register(i, Running(raw)))
+            Err(back):
+                let value: R = memory.thread_inline(back, input)
+                return Ok((*self).register(i, Local(value)))
+
+    pub fn start<W: 'static + Any + once fn() -> R nosuspend>(self: &mut Team<G, R>, work: W) -> Result<Ticket<G>, Rejected<W>>:
+        if memory.in_task():
+            return Err(Rejected(WrongContext, work))
+        let Some(i) = (*self).queue.free_slot() else None:
+            return Err(Rejected(Full, work))
+        match memory.thread_submit((*self).queue.id, 0, work):
+            Ok(raw):
+                return Ok((*self).register(i, Running(raw)))
+            Err(back):
+                let value: R = memory.thread_inline(back)
+                return Ok((*self).register(i, Local(value)))
+
+    // The existing checked split is the only source of the two unique
+    // slices. Neither slice outlives this call, even on the inline path.
+    pub fn split<T: 'static, A: 'static + Any + once fn(&mut [T]) -> R nosuspend, B: 'static + Any + once fn(&mut [T]) -> R nosuspend>(self: &mut Team<G, R>, data: &mut [T], at: U64, left: A, right: B) -> Result<(R, R), Rejected<(A, B)>>:
+        if memory.in_task():
+            return Err(Rejected(WrongContext, (left, right)))
+        if at > data.len():
+            return Err(Rejected(InvalidRange, (left, right)))
+        let (first, last) = data.split_at_mut(at)
+        match memory.thread_submit((*self).queue.id, 0, left, first):
+            Ok(raw):
+                let b: R = memory.thread_inline(right, last)
+                let a: R = memory.thread_join(raw)
+                return Ok((a, b))
+            Err(back):
+                let a: R = memory.thread_inline(back, first)
+                let b: R = memory.thread_inline(right, last)
+                return Ok((a, b))
+
+    // Each callback gets a unique interval and its starting position.
+    // A final partial interval runs once. Empty input invokes no callback.
+    pub fn chunks<T: 'static, F: 'static + fn(&mut [T], U64) -> () nosuspend>(self: &mut Team<G, R>, data: &mut [T], size: U64, work: F) -> Result<(), PoolError>:
+        if memory.in_task():
+            return Err(InsideTask)
+        if size == 0:
+            return Err(InvalidLimits)
+        let id = (*self).queue.id
+        partition(id, memory.thread_stat(id, 0), data, 0, size, work)
+        return Ok(())
+
+    pub fn cancel(self: &Team<G, R>, ticket: Ticket<G>):
+        if (*self).queue.valid(ticket.slot, ticket.generation):
+            (*self).queue.cancel(ticket.slot)
+
+    // A ticket may be copied, but a result can be claimed only once.
+    pub fn join(self: &mut Team<G, R>, ticket: Ticket<G>) -> Option<R>:
+        if !(*self).queue.valid(ticket.slot, ticket.generation):
+            return None
+        return Some((*self).queue.collect(ticket.slot))
+
+// At most one partition per worker plus one on the caller. Each
+// split is checked and held through its join. Stack depth is bounded by
+// the worker limit, independent of the number of chunks.
+fn partition<T: 'static, F: 'static + fn(&mut [T], U64) -> () nosuspend>(id: U64, spare: U64, data: &mut [T], offset: U64, size: U64, work: F):
+    if spare == 0 || data.len() <= size:
+        let local = once fn(part: &mut [T]) -> U64: each(part, offset, size, work)
+        let done: U64 = memory.thread_inline(local, data)
+        return
+    let count = 1 + (data.len() - 1) / size
+    let boundary = (1 + (count - 1) / (spare + 1)) * size
+    let (front, rest) = data.split_at_mut(boundary)
+    let first = once fn(part: &mut [T]) -> U64: each(part, offset, size, work)
+    match memory.thread_submit(id, 0, first, front):
+        Ok(raw):
+            partition(id, spare - 1, rest, offset + boundary, size, work)
+            let done: U64 = memory.thread_join(raw)
+        Err(back):
+            let done: U64 = memory.thread_inline(back, front)
+            partition(id, 0, rest, offset + boundary, size, work)
+
+fn each<T: 'static, F: 'static + fn(&mut [T], U64) -> ()>(part: &mut [T], offset: U64, size: U64, work: F) -> U64:
+    let mut start: U64 = 0
+    while start < part.len():
+        let mut end = part.len()
+        if size < end - start:
+            end = start + size
+        work(part.part(start, end), offset + start)
+        start = end
+    return start
+
+impl<G: Brand, R: 'static + Any + Discard> Discard for Team<G, R>:
+    fn discard(self: Team<G, R>):
+        let Team(stored) = self
+        let mut queue = stored
+        queue.cancel_all()
+        for i in 0..queue.slots.len():
+            if queue.occupied(i):
+                let value = queue.collect(i)
+                value.discard()
+        queue.end()
+
+// A receipt never owns the job. Each admitted generation is unique across
+// all pools. Copying a receipt does not duplicate ownership of its result.
+pub sealed type Job:
+    slot: U64
+    generation: U64
+
+pub type AwaitError:
+    Stale
+    Cancelled
+
+pub sealed type Offload<R>:
+    queue: Queue<R>
+
+impl<R: 'static + Any + Discard> Offload<R>:
+    pub fn new(allocator: &Allocator, workers: U64, capacity: U64, bytes: U64) -> Result<Offload<R>, PoolError>:
+        let queue: Queue<R> = Queue.make(allocator, workers, capacity, bytes)?
+        return Ok(Offload(queue))
+
+    pub fn stats(self: &Offload<R>) -> WorkerStats:
+        return (*self).queue.stats()
+
+    pub fn len(self: &Offload<R>) -> U64:
+        return (*self).queue.live
+
+    // A successful submission never runs on the scheduler thread. Charge
+    // additionally retained storage until the result is actually collected.
+    pub fn submit<W: 'static + Any + once fn() -> R nosuspend>(self: &mut Offload<R>, retained: U64, work: W) -> Result<Job, Rejected<W>>:
+        if !memory.in_task():
+            return Err(Rejected(WrongContext, work))
+        if first_word() == CANCELLED:
+            return Err(Rejected(Stopping, work))
+        let Some(i) = (*self).queue.free_slot() else None:
+            return Err(Rejected(Full, work))
+        match memory.thread_submit((*self).queue.id, retained, work):
+            Ok(raw):
+                let token = memory.thread_token(&raw)
+                (*self).queue.install(i, token, Running(raw))
+                return Ok(Job(i, token))
+            Err(back):
+                return Err(Rejected(NoWorker, back))
+
+    pub fn cancel(self: &Offload<R>, job: Job):
+        if (*self).queue.valid(job.slot, job.generation):
+            (*self).queue.cancel(job.slot)
+
+    // A host poll entry for pause_for or ALSO, like a timer. It stays
+    // readable until collection, even if completion beat registration.
+    // Only try_take and wait can transfer the result.
+    pub fn wait_entry(self: &Offload<R>, job: Job) -> Result<U64, AwaitError>:
+        if !(*self).queue.valid(job.slot, job.generation):
+            return Err(Stale)
+        return Ok(job.generation)
+
+    pub fn try_take(self: &mut Offload<R>, job: Job) -> Result<Option<R>, AwaitError>:
+        if !(*self).queue.valid(job.slot, job.generation):
+            return Err(Stale)
+        if (*self).queue.waiting(job.slot) != 0:
+            return Ok(None)
+        return Ok(Some((*self).queue.collect(job.slot)))
+
+    // A published result wins a race with cancellation. Otherwise signal
+    // stop and leave collection to a later wait or the mandatory drain.
+    pub fn wait(self: &mut Offload<R>, job: Job) -> Result<R, AwaitError> suspends:
+        if !(*self).queue.valid(job.slot, job.generation):
+            return Err(Stale)
+        while (*self).queue.waiting(job.slot) != 0:
+            if first_word() == CANCELLED:
+                (*self).queue.cancel(job.slot)
+                return Err(Cancelled)
+            let woke = pause_for(job.generation)
+        return Ok((*self).queue.collect(job.slot))
+
+impl<R: 'static + Any + Discard> Drain for Offload<R>:
+    fn drain(self: Offload<R>) suspends:
+        let Offload(stored) = self
+        let mut queue = stored
+        queue.cancel_all()
+        for i in 0..queue.slots.len():
+            if queue.occupied(i):
+                let mut key = queue.waiting(i)
+                while key != 0:
+                    let woke = pause_for(key)
+                    key = queue.waiting(i)
+                let value = queue.collect(i)
+                value.discard()
+        queue.end()

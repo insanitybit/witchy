@@ -9,7 +9,8 @@ plain form for a host without the binding (Linux): each fixture is built for the
 the compiler on that host and run there.
 
 - `name.wy` is built, run with its `run:` flags (the Wasm host's metering flags left out,
-  as native-checked.py leaves them), and its output compared with `name.expected`.
+  as native-checked.py leaves them), and its output compared with `name.native.expected` when
+  present or `name.expected` otherwise.
 - `name.refused.wy` must not build, and every line of `name.refused.expected` must be in
   the compiler's messages.
 - `name.traps.wy` is not run here.
@@ -52,6 +53,9 @@ def one(index, fixture, scratch):
     if fixture.name.endswith('.traps.wy'):
         return 'skipped', f'skipped     {name} (a trap fixture)'
     expected = fixture.with_suffix('.expected')
+    native = fixture.with_suffix('.native.expected')
+    if not fixture.name.endswith('.refused.wy') and native.is_file():
+        expected = native
     if not expected.exists():
         return 'skipped', f'skipped     {name} (no .expected)'
     exe = Path(scratch) / f'{index}.exe'

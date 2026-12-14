@@ -177,3 +177,30 @@ fn main(out: Console<Write>, allocator: Allocator):
         .unwrap();
     assert!(!built.status.success(), "{built:?}");
 }
+
+#[test]
+fn worker_context_does_not_inherit_the_resuming_task() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("main.wy"), include_str!("../fixtures/thread/context.wy")).unwrap();
+    let mut compiler = Command::new(super::compiler_path());
+    compiler.current_dir(&fixture.0)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["build", "main.wy", "-o", "threads", "--target=native"]);
+    if let Some(binding) = std::env::var_os("WITCHY_WASM_TEST_READY_BINDING") {
+        compiler.env("WITCHY_WASM_READY_BINDING", binding);
+    } else if let Some(root) = std::env::var_os("WITCHY_WASM_TEST_LEAN_ROOT") {
+        compiler.env("WITCHY_WASM_LEAN_ROOT", root);
+    } else {
+        eprintln!("skipped worker context test because the task library needs the proof toolchain");
+        return;
+    }
+    let turn = super::share_library_proofs(&mut compiler);
+    let built = compiler.output().unwrap();
+    drop(turn);
+    assert!(built.status.success(), "{built:?}");
+    let run = Command::new(fixture.0.join("threads"))
+        .args(["--output", "--allocator"]).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, include_bytes!("../fixtures/thread/context.expected"), "{run:?}");
+}

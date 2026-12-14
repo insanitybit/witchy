@@ -1,0 +1,37 @@
+import parallel
+import scheduler
+import tasks
+import net
+
+fn read(input: Console<Read>, out: Console<Write>) -> U64:
+    out.print_int(41)
+    match input.read_byte():
+        Ok(byte):
+            return U8.to_u64(byte)
+        Err(end):
+            return 0
+
+fn run(own: Allocator, out: Console<Write>, input: Console<Read>, clock: Clock) -> U64 suspends:
+    let Ok(created): Offload<U64> = Offload.new(&own, 1, 1, 4096) else Err(why):
+        unreachable
+    using mut queue = created:
+        let copy: Console<Write> = out.share()
+        let Ok(job) = queue.submit(0, once fn() -> U64: read(input, copy)) else Err(back):
+            unreachable
+        for turn in 0..64:
+            pass()
+        if let Err(code) = clock.sleep(5):
+            unreachable
+        out.print_int(73)
+        let Ok(n) = queue.wait(job) else Err(reason):
+            unreachable
+        return n
+
+fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator, clock: Clock):
+    let own = allocator.share()
+    let out: Console<Write> = console.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 65536) else Err(why):
+        unreachable
+    let Ok(n) = runtime.block_on(once fn() -> U64: run(own, out, input, clock)) else Err(why):
+        unreachable
+    console.print_int(n)

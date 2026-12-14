@@ -48,3 +48,7 @@ mod native_file_identity;
 #[cfg(test)]
 #[path = "../runtime/native/grant_path.rs"]
 mod native_broker_path;
+
+// The native worker tests exercise the actual launch, TLS and publication paths.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos"), any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod worker_runtime;

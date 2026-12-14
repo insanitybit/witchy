@@ -76,21 +76,27 @@ unsafe extern "C" fn witchy_launch_console(
         };
         return false;
     }
-    if streaming
-        && (!output
-            || unsafe { setvbuf(stream, core::ptr::null_mut(), LINE_BUFFERED, BUFFER_SIZE) } != 0)
-    {
-        unsafe {
-            fputs(
-                c"--stream-output requires a working --output grant\n".as_ptr(),
-                stderr,
-            )
-        };
-        return false;
-    }
-    #[cfg(all(not(test), target_os = "linux"))]
-    if output && !streaming && !unsafe { witchy_buffer_console(stream, stderr) } {
-        return false;
+    // Establish buffering exactly once before confinement. Linux needs a
+    // permanent buffer even for line mode. A second setvbuf at guest entry
+    // would discard the requested line mode and stall a pipe handshake.
+    #[cfg(target_os = "linux")]
+    static mut BUFFER: [u8; BUFFER_SIZE] = [0; BUFFER_SIZE];
+    #[cfg(target_os = "linux")]
+    let buffer = (&raw mut BUFFER).cast();
+    #[cfg(target_os = "macos")]
+    let buffer = core::ptr::null_mut();
+    const FULLY_BUFFERED: core::ffi::c_int = 0;
+    if streaming || (output && cfg!(target_os = "linux")) {
+        let mode = if streaming { LINE_BUFFERED } else { FULLY_BUFFERED };
+        if !output || unsafe { setvbuf(stream, buffer, mode, BUFFER_SIZE) } != 0 {
+            let message = if streaming {
+                c"--stream-output requires a working --output grant\n"
+            } else {
+                c"native sandbox could not initialize stdout\n"
+            };
+            unsafe { fputs(message.as_ptr(), stderr) };
+            return false;
+        }
     }
     unsafe {
         STREAM = stream;
@@ -98,35 +104,6 @@ unsafe extern "C" fn witchy_launch_console(
         LINE_START = true;
     }
     true
-}
-
-/// Install the Linux buffer before seccomp so flush needs only write(1).
-#[cfg(all(not(test), target_os = "linux"))]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn witchy_buffer_console(
-    stream: *mut core::ffi::c_void,
-    stderr: *mut core::ffi::c_void,
-) -> bool {
-    static mut BUFFER: [u8; BUFFER_SIZE] = [0; BUFFER_SIZE];
-    const FULLY_BUFFERED: core::ffi::c_int = 0;
-    if unsafe {
-        setvbuf(
-            stream,
-            (&raw mut BUFFER).cast(),
-            FULLY_BUFFERED,
-            BUFFER_SIZE,
-        )
-    } == 0
-    {
-        return true;
-    }
-    unsafe {
-        fputs(
-            c"native sandbox could not initialize stdout\n".as_ptr(),
-            stderr,
-        )
-    };
-    false
 }
 
 fn decimal(mut value: u64, buffer: &mut [u8; 21]) -> &[u8] {
@@ -153,6 +130,12 @@ fn decimal(mut value: u64, buffer: &mut [u8; 21]) -> &[u8] {
 // duration of the call. The runtime never keeps the pointer or writes through it.
 unsafe extern "C" fn witchy_print(console: u64, value: u64, mode: u64, count: usize) {
     let stderr = console == super::stderr_grant::GRANT;
+    // SAFETY: the loan is live through the synchronous, serialized write.
+    super::threads::output(stderr, || unsafe { print_locked(console, value, mode, count, stderr) });
+}
+
+#[cfg(not(test))]
+unsafe fn print_locked(console: u64, value: u64, mode: u64, count: usize, stderr: bool) {
     if console != 1 && !(stderr && super::sys::stderr_enabled()) {
         exit(2)
     }

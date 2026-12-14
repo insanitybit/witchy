@@ -1,0 +1,16 @@
+import parallel
+
+fn main(out: Console<Write>, heap: Allocator):
+    let mut data: [U8; 8] = [3; 8]
+    let shared: &[U8] = data.slice()
+    let Ok(batch): Parallel<U64> = Parallel.new(&heap, 2, 3, 4096) else Err(code):
+        unreachable
+    brand team(batch) as opened:
+        using mut group = opened:
+            let Ok(key) = group.spawn(shared, once fn(x: &[U8]) -> U64: x.len()) else Err(refused):
+                unreachable
+            let Ok(batch2): Parallel<U64> = Parallel.new(&heap, 0, 1, 256) else Err(code):
+                unreachable
+            brand team(batch2) as inner:
+                using mut nested = inner:
+                    let _ = nested.join(key)

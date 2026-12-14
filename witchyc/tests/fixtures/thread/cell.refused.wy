@@ -1,0 +1,13 @@
+import parallel
+import interior
+
+fn main(out: Console<Write>, heap: Allocator):
+    let data: [Cell<U64>; 2] = [Cell.new(0); 2]
+    let shared: &[Cell<U64>] = data.slice()
+    let Ok(batch): Parallel<U64> = Parallel.new(&heap, 2, 3, 4096) else Err(code):
+        unreachable
+    brand team(batch) as opened:
+        using mut group = opened:
+            let Ok(key) = group.spawn(shared, once fn(x: &[Cell<U64>]) -> U64: x.len()) else Err(refused):
+                unreachable
+            out.print_int(group.len())

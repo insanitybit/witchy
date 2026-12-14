@@ -1,0 +1,54 @@
+import console
+import thread
+import tasks
+
+type Pair:
+    first: U64
+    second: U64
+
+fn observe() -> U64:
+    return first_word()
+
+fn nested() -> U64:
+    let inner: Thread<U64> = Thread.inline(once fn() -> U64: observe())
+    if inner.independent():
+        unreachable
+    return inner.join() + first_word()
+
+type Input:
+    out: Console<Write>
+    heap: Allocator
+
+fn probe(input: Input) suspends:
+    let Input(out, heap) = input
+    out.print_int(first_word())
+    let forced: Thread<U64> = Thread.inline(once fn() -> U64: nested())
+    out.print_int(forced.join())
+    let normal: Thread<U64> = Thread.spawn(&heap, once fn() -> U64: observe())
+    out.print_int(normal.join())
+    match Thread.try_start(&heap, once fn() -> Pair: Pair(observe(), 42)):
+        Ok(worker):
+            if !worker.independent():
+                unreachable
+            let pair = worker.join()
+            out.print_int(pair.first + pair.second)
+        Err(refused):
+            let job: Thread<Pair> = Thread.inline(refused.work)
+            let pair = job.join()
+            out.print_int(pair.first + pair.second)
+    out.print_int(first_word())
+
+fn run(out: Console<Write>, allocator: &Allocator, stop: Bool):
+    let heap = allocator.share()
+    let Ok(made): Task = Task.spawn(allocator, 65536, probe, Input(out, heap)) else Err(back):
+        unreachable
+    let mut task = made
+    if stop:
+        let _ = task.cancel()
+    else:
+        let _ = task.resume(73)
+    task.close()
+
+fn main(out: Console<Write>, allocator: Allocator):
+    run(out.share(), &allocator, false)
+    run(out, &allocator, true)

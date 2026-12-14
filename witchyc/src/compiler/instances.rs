@@ -69,10 +69,82 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
     }
 }
 struct Pending {definition:FunctionId,arguments:Vec<Ty>,body:Option<Function>,active:bool}
-struct Builder {functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
+struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
     /// What `nosuspend` type parameters ask of each instance (effects.rs).
     quiet:super::effects::Quiet}
 impl Builder {
+    fn require_worker_type(&self, ty: Ty, shared: bool, role: &str) -> Result<()> {
+        if let Some((failed, why)) = self.types.worker_refusal(ty, shared) {
+            let name = self.types.type_name(failed).unwrap_or_else(|_| format!("{failed:?}"));
+            return Err(Diagnostic::new("W0401", 0..0, format!("thread {role} contains `{name}`: {why}")));
+        }
+        Ok(())
+    }
+
+    fn check_thread_entry(&mut self, entry: &Expr) -> Result<()> {
+        let Value::Call(call) = &entry.kind else { return Err(error("expected a worker call")); };
+        let Some(capture) = call.args.first() else { return Err(error("missing worker input")); };
+        self.require_worker_type(capture.ty, false, "capture")?;
+        self.require_worker_type(entry.ty, false, "result")?;
+        // Only the shipped scoped operations supply another argument.
+        // It is a separate parameter, never part of the owned closure.
+        match &call.args[1..] {
+            [] => {}
+            [Expr { ty: Ty::Borrow { mutable, pointee: Pointee::Slice(id) }, .. }] => {
+                let element = self.types.slice_element(*id);
+                self.require_worker_type(element, !mutable, "slice")?;
+                if !self.types.properties(element).copy || self.types.immovable_type(element) {
+                    return Err(error("parallel slices require movable, copied elements"));
+                }
+            }
+            _ => return Err(error("only a scoped slice may be lent to a worker")),
+        }
+        self.workers.push(call.instance.ok_or_else(|| error("unresolved worker entry"))?);
+        Ok(())
+    }
+
+    // A trusted C declaration says nothing about concurrent access to
+    // foreign state. Check specialized callees too, including destructors
+    // and task entry points. Programs without workers pay no traversal.
+    fn check_worker_calls(&mut self) -> Result<()> {
+        use super::logical_visit::Visit;
+        if self.workers.is_empty() { return Ok(()); }
+        struct Calls<'a> {
+            pending: &'a mut Vec<u32>,
+            foreign: bool,
+            box_word: bool,
+        }
+        impl Visit for Calls<'_> {
+            fn operation(&mut self, e: &Expr) {
+                use super::operations::BoxOp;
+                self.foreign |= matches!(e.kind, Value::Foreign(..));
+                self.box_word |= matches!(e.kind, Value::BoxOp(BoxOp::IntoWord | BoxOp::FromWord, ..));
+            }
+            fn call(&mut self, call: &InstanceCall, _: bool) {
+                if let Some(id) = call.instance { self.pending.push(id); }
+                for arg in &call.args { self.expr(arg); }
+            }
+        }
+        let mut seen = vec![false; self.pending.len()];
+        while let Some(id) = self.workers.pop() {
+            if std::mem::replace(&mut seen[id as usize], true) { continue; }
+            let function = self.pending[id as usize].body.as_ref().ok_or_else(|| error("missing worker body"))?;
+            let mut calls = Calls { pending: &mut self.workers, foreign: false, box_word: false };
+            calls.block(&function.body);
+            // A word could otherwise hide a pointer to the caller's local
+            // state. Only the library can use its private ownership protocol.
+            if calls.box_word && (function.module >= 64 || (self.types.standard_files >> function.module) & 1 == 0) {
+                return Err(Diagnostic::new("W0401", function.span.0..function.span.1,
+                    "a worker cannot exchange ownership of a box through an unchecked address"));
+            }
+            if calls.foreign {
+                return Err(Diagnostic::new("W0401", function.span.0..function.span.1,
+                    "a worker cannot call a trusted extern function without a thread-safety contract"));
+            }
+        }
+        Ok(())
+    }
+
     fn register(&mut self,definition:FunctionId,arguments:Vec<Ty>)->Result<u32>{
         debug_assert_eq!(self.functions[definition.0 as usize].definition,definition);
         // Brands are erased here (docs/design-brands.md): checking is done, a brand is a type
@@ -174,16 +246,26 @@ impl Builder {
             // The entry call is planned like any call: its instance is the task's first function.
             Value::TaskSpawn{allocator,bytes,entry}=>Value::TaskSpawn{allocator:Box::new(self.expr(*allocator,owner,args)?),bytes:Box::new(self.expr(*bytes,owner,args)?),entry:Box::new(self.expr(*entry,owner,args)?)},
             Value::TaskStatus(v)=>Value::TaskStatus(Box::new(self.expr(*v,owner,args)?)),
-            Value::TaskStep(v,w)=>Value::TaskStep(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*w,owner,args)?)),Value::TaskFinish(v)=>Value::TaskFinish(Box::new(self.expr(*v,owner,args)?)),Value::ThreadSpawn{allocator,entry}=>{
+            Value::TaskStep(v,w)=>Value::TaskStep(Box::new(self.expr(*v,owner,args)?),Box::new(self.expr(*w,owner,args)?)),Value::TaskFinish(v)=>Value::TaskFinish(Box::new(self.expr(*v,owner,args)?)),Value::ThreadSpawn{target,entry}=>{
                 let entry=self.expr(*entry,owner,args)?;
-                // What moves to the thread and back, as each instance has it: no references
-                // (the library bounds both `'static`) and no raw pointers.
-                let input=match &entry.kind { Value::Call(call)=>call.args.first().map(|a| a.ty), _=>None };
-                if input.into_iter().chain([entry.ty]).any(|t| self.types.lends(t) || self.types.holds_raw_pointer(t)) {
-                    return Err(error("what a thread takes over and gives back holds no references and no raw pointers: a value shared through a word (an exchange's port, a task group) stays on the thread that made it"));
+                self.check_thread_entry(&entry)?;
+                let target = match target {
+                    WorkerTarget::Dedicated(grant) => WorkerTarget::Dedicated(Box::new(self.expr(*grant, owner, args)?)),
+                    WorkerTarget::Pool(values) => {
+                        let [id, retained] = *values;
+                        WorkerTarget::Pool(Box::new([self.expr(id, owner, args)?, self.expr(retained, owner, args)?]))
+                    }
+                };
+                Value::ThreadSpawn { target, entry:Box::new(entry) }
+            },
+            Value::Worker(op,vs)=>{
+                let vs=vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<Vec<_>>>()?;
+                if op == WorkerOp::Inline {
+                    self.check_thread_entry(&vs[0])?;
                 }
-                Value::ThreadSpawn{allocator:Box::new(self.expr(*allocator,owner,args)?),entry:Box::new(entry)}
-            },Value::ThreadJoin(v)=>Value::ThreadJoin(Box::new(self.expr(*v,owner,args)?)),Value::Foreign(symbol,vs)=>Value::Foreign(symbol,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
+                Value::Worker(op,vs)
+            },
+            Value::ThreadJoin(v)=>Value::ThreadJoin(Box::new(self.expr(*v,owner,args)?)),Value::Foreign(symbol,vs)=>Value::Foreign(symbol,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
             Value::Pause(v)=>Value::Pause(Box::new(self.expr(*v,owner,args)?)),
             Value::Call(mut call)=>{
                 call.result=self.types.substitute(call.result,owner,args)?;
@@ -332,7 +414,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    let mut b=Builder{workers:vec![],functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those
@@ -344,6 +426,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     for d in promised{let i=b.register(d,vec![])?;b.expand(i)?;}
     let reached=b.pending.len();b.limit=usize::MAX;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
+    b.check_worker_calls()?;
     b.types.validate_reference_storage()?;
     b.types.validate_brand_values(b.pending.iter().filter_map(|instance| instance.body.as_ref()).flat_map(|function| {
         function.locals.iter().map(|local| local.ty).chain(std::iter::once(function.result))

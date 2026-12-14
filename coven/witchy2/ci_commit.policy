@@ -47,7 +47,7 @@ ci/authorize.wy: Allocator, Secret<Seal> ; no unchecked ; digest sha384:606c75eb
 candidate_plan.wy: Allocator ; no unchecked ; digest sha384:3bf0a922515eac56a56a9e6d85558f32b587c4de53591023c35dd1202ea57d8298154773f67cbab9189b003eaa917810
 ci/commit_plan.wy: Allocator ; no unchecked ; digest sha384:b32a092b4a53b559e04231b599f253ffe0cddfa044ec761c3a9e321e7c42afb20b61aedd318d38fe6abd03c0151cbb5f
 <standard>/wasm-console-bytes.wy: Console<Read> ; no unchecked ; digest sha384:ee35f41f1676747975a94aa357a8cfb18a08ea868f2f2062cb2699c4fcd08b3684221c34a1e52d1f8a17b991e11da28c
-@sqlite3: Dir<Write> ; digest sha384:d7df0652e9b2a09b3f9c460c65e211bbc8fe34a1854b75d0e3b3272e7d67197bcbb73b482f6ad4af8debd6aeebebbc57
+@sqlite3: Dir<Write> ; digest sha384:79cf705f69eeb323d0eb46f78d4b105656f297c1e02ee655499ffc258cffc2bc5cb00eefce63f7d1c51fc27534723a43
 sqlite_transaction.wy: Dir<Write> ; no unchecked ; digest sha384:08947deabdb8758daa9542490cfb8a6dea256d8fda3a600f9203f86e2798e4ab09865b8e512b584a862bda7b757288e2
 sqlite_reply.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:eb2ae0f31edcfb095f0bfd6e05d0b1e8ef0bddfd3c2e6e48933170112e00ee6f5787cd40c0d40742dc76b43403dd207f
 ci/storage_schema.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:98e6f83f485b6f50c63d5e08d9ba69e3cddd89956b564a121b6fa692416bd9f5b6f1c02c081dd7118b489af9c3d7ecee

@@ -267,7 +267,10 @@ pub(super) fn witchy_bind_path_grants(required: u64, supplied: u64, file: Source
 fn a_granted_file_refuses_hard_links_and_reads_as_asked() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let root = std::env::temp_dir().join(format!("witchy-file-grant-{}", std::process::id()));
+    // Resolve only the test parent. On macOS TMPDIR can start with a
+    // symlink, which the grant quite deliberately refuses to traverse.
+    let parent = std::env::temp_dir().canonicalize().unwrap();
+    let root = parent.join(format!("witchy-file-grant-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("file"), b"ok").unwrap();
     std::fs::hard_link(root.join("file"), root.join("link")).unwrap();

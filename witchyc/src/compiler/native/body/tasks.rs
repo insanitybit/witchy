@@ -1,5 +1,5 @@
 use super::{Body, I64, InstBuilder, LANE_BYTES, Result, Value, error, storage::Runtime};
-use crate::compiler::logical_body::{Expr, Ty, Value as Logical};
+use crate::compiler::logical_body::{Expr, Ty, Value as Logical, WorkerTarget};
 use cranelift_codegen::ir::{AbiParam, MemFlagsData, StackSlotData, StackSlotKind};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
@@ -114,9 +114,6 @@ impl Body<'_, '_> {
     /// writes it through a result pointer (as `Function::indirect_result` says) rather than
     /// returning its lanes.
     fn thread_result(&self, ty: Ty) -> Result<(u32, bool)> {
-        if self.layout.vector_pair(ty)?.is_some() {
-            return Err(error("a thread's work cannot give back a two-lane vector record (two F64, or U64 low/high or first/second) yet: add another field"));
-        }
         let lanes = self.layout.lanes(ty)?;
         if lanes > super::super::DIRECT_RESULT_WORDS {
             Ok((self.layout.storage(ty)?.size, true))
@@ -127,7 +124,7 @@ impl Body<'_, '_> {
 
     /// Adapt the runtime's buffer to the work's ABI: read every input lane, run the work,
     /// and write what it gives back at the same address.
-    fn thread_entry(&mut self, function: FuncId, lanes: u32, indirect: bool) -> Result<Value> {
+    fn thread_entry(&mut self, function: FuncId, params: &[AbiParam], lanes: u32, indirect: bool) -> Result<Value> {
         let mut context = self.module.make_context();
         context.func.signature.params.push(AbiParam::new(I64));
         context.func.signature.params.push(AbiParam::new(I64));
@@ -144,11 +141,18 @@ impl Body<'_, '_> {
         builder.seal_block(entry);
         let input = builder.block_params(entry)[0];
         let output = builder.block_params(entry)[1];
-        let mut arguments = (0..lanes)
-            .map(|lane| builder.ins().load(I64, MemFlagsData::new(), input, (lane * LANE_BYTES) as i32))
-            .collect::<Vec<_>>();
-        if indirect {
-            arguments.insert(0, output);
+        // Buffers always carry scalar lanes. Private calls may instead
+        // take or return one packed vector. Store it whole on return.
+        let mut arguments = Vec::with_capacity(params.len());
+        let mut offset = 0;
+        if indirect { arguments.push(output); }
+        for param in params.iter().skip(usize::from(indirect)) {
+            let ty = param.value_type;
+            arguments.push(builder.ins().load(ty, MemFlagsData::new(), input, offset as i32));
+            offset += ty.bytes();
+        }
+        if offset != lanes * LANE_BYTES {
+            return Err(error("worker parameter layout disagrees with transfer buffer"));
         }
         let call = builder.ins().call(target, &arguments);
         let results = builder.inst_results(call).to_vec();
@@ -162,37 +166,33 @@ impl Body<'_, '_> {
         Ok(self.fb.ins().func_addr(I64, reference))
     }
 
-    pub(super) fn spawn_thread(&mut self, result: Ty, allocator: &Expr, entry: &Expr) -> Result<Vec<Value>> {
+    pub(super) fn spawn_thread(&mut self, result: Ty, target: &WorkerTarget, entry: &Expr) -> Result<Vec<Value>> {
+        use super::super::demand::Input;
         let Logical::Call(call) = &entry.kind else {
-            return Err(error("a thread's work must be a direct call"));
-        };
-        let [input] = call.args.as_slice() else {
-            return Err(error("a thread's work must take one input"));
+            return Err(error("a worker must be a direct call"));
         };
         let instance = call.instance.ok_or_else(|| error("unresolved thread work"))?;
-        if self.layout.vector_pair(input.ty)?.is_some() {
-            return Err(error("a thread's work cannot take a two-lane vector record (two F64, or U64 low/high or first/second) yet: add another field"));
-        }
-        let demand = self.functions[instance as usize].inputs[0];
-        let given = self.functions[instance as usize].result;
-        let (bytes, indirect) = self.thread_result(given)?;
-        let function = self.functions[instance as usize].id;
-        let grant = self.allocator_grant(allocator)?;
-        let values = self.abi_lanes(input)?;
-        // As for a task: evaluate the whole input, pass the work only what it reads, and
-        // hand the whole input back if the thread cannot start.
-        use super::super::demand::Input;
-        self.charge_frame(values.len() as u32)?;
-        let selected;
-        let payload = match demand {
-            Input::All => values.as_slice(),
-            Input::Fields(bits) => {
-                selected = super::super::demand::fields(bits).map(|i| values[i]).collect::<Vec<_>>();
-                selected.as_slice()
-            }
-            Input::Omit => &[],
-            Input::Constant(_) => return Err(error("thread inputs cannot use private call constants")),
+        let function = &self.functions[instance as usize];
+        let (bytes, indirect) = self.thread_result(function.result)?;
+        let (grant, charge) = match target {
+            WorkerTarget::Dedicated(allocator) => (self.allocator_grant(allocator)?, None),
+            WorkerTarget::Pool(args) => (self.one(&args[0])?, Some(self.one(&args[1])?)),
         };
+        // Preserve all evaluations and return the entire closure on
+        // refusal. A scoped loan is a separate ABI input and never moves.
+        let mut capture = Vec::new();
+        let mut payload = Vec::new();
+        for (index, input) in call.args.iter().enumerate() {
+            let values = self.abi_lanes(input)?;
+            self.charge_frame(values.len() as u32)?;
+            match function.inputs[index] {
+                Input::All => payload.extend_from_slice(&values),
+                Input::Fields(bits) => payload.extend(super::super::demand::fields(bits).map(|i| values[i])),
+                Input::Omit => {}
+                Input::Constant(_) => return Err(error("worker inputs cannot use private call constants")),
+            }
+            if index == 0 { capture = values; }
+        }
         let lanes = payload.len() as u32;
         let count = self.constant(u64::from(lanes));
         let address = if lanes == 0 {
@@ -205,11 +205,14 @@ impl Body<'_, '_> {
             }
             self.fb.ins().stack_addr(I64, slot, 0)
         };
-        let entry = self.thread_entry(function, lanes, indirect)?;
+        let entry = self.thread_entry(function.id, &function.signature.params, lanes, indirect)?;
         let bytes = self.constant(u64::from(bytes));
-        let handle = self.runtime_value(Runtime::ThreadSpawn, &[grant, entry, address, count, bytes])?;
+        let handle = match charge {
+            Some(retained) => self.runtime_value(Runtime::WorkerSubmit, &[grant, entry, address, count, bytes, retained])?,
+            None => self.runtime_value(Runtime::ThreadSpawn, &[grant, entry, address, count, bytes])?,
+        };
         let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, handle, 0);
-        self.result(result, failed, |_| Ok(vec![handle]), |_| Ok(values))
+        self.result(result, failed, |_| Ok(vec![handle]), |_| Ok(capture))
     }
 
     pub(super) fn join_thread(&mut self, result: Ty, thread: &Expr) -> Result<Vec<Value>> {

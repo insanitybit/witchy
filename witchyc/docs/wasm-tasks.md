@@ -6,6 +6,10 @@ and its reasons are in docs/design-async.md; this is the reference. `import task
 `import net` for sockets, listeners and timers, `import scheduler` for the runtime that
 steps a program's tasks).
 
+Use [workers](parallel.md) to move CPU work or a blocking operation off
+the scheduler thread. `Offload.wait` suspends the calling task while the
+scheduler keeps stepping other tasks. `Thread.join` blocks that thread.
+
 ## Running a program's tasks
 
 ```

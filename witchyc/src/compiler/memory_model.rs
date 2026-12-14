@@ -37,8 +37,8 @@ impl Inventory{
         Value::TaskSpawn{allocator,bytes,entry}=>{self.value(allocator,program);self.value(bytes,program);self.value(entry,program);},
         Value::TaskStep(v,w)=>{self.value(v,program);self.value(w,program);},
         Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)|Value::ThreadJoin(v)=>self.value(v,program),
-        Value::ThreadSpawn{allocator,entry}=>{self.value(allocator,program);self.value(entry,program);},
-        Value::Foreign(_,vs)=>for v in vs{self.value(v,program);},
+        Value::ThreadSpawn{target,entry}=>{for t in target.operands(){self.value(t,program);}self.value(entry,program);},
+        Value::Worker(_,vs)|Value::Foreign(_,vs)=>for v in vs{self.value(v,program);},
         Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn body(&mut self,body:&[Stmt],program:&Program){for s in body{match s{

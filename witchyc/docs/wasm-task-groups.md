@@ -6,6 +6,10 @@ task, so a task advances while the one that owns its group waits on something el
 [Tasks](wasm-tasks.md); the typed exchange between a task and the code that owns state is
 in [Task exchange](wasm-task-exchange.md).
 
+For a bounded pool of independent workers, see [offloading from a task](parallel.md#offloading-from-a-task).
+The queue owns a job even if a task stops waiting. Leaving its `using` block
+waits for actual completion.
+
 ```
 fn fetch_both(own: &Allocator, one: Source, two: Source) -> Result<U64, U64> suspends:
     using mut group: TaskGroup<U64> = TaskGroup.new(own, 2, 4096)?:

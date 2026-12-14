@@ -1,0 +1,25 @@
+// A strict start never attempts to read on this caller. After both
+// progress messages the controlling process writes exactly one byte.
+import thread
+import console
+
+fn read(input: Console<Read>, out: Console<Write>) -> U64:
+    out.print_int(41)
+    match input.read_byte():
+        Ok(byte):
+            return U8.to_u64(byte)
+        Err(end):
+            return 0
+
+fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
+    let out: Console<Write> = console.share()
+    match Thread.try_start(&allocator, once fn() -> U64: read(input, out)):
+        Ok(worker):
+            if !worker.independent():
+                unreachable
+            console.print_int(73)
+            console.print_int(worker.join())
+        Err(refused):
+            console.print_int(73)
+            let deferred: Thread<U64> = Thread.inline(refused.work)
+            console.print_int(deferred.join())

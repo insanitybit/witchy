@@ -71,3 +71,7 @@ impl<G: Brand, T: Any + Discard> Discard for GhostCell<G, T>:
     fn discard(self: GhostCell<G, T>):
         let GhostCell(value) = self
         value.discard()
+
+// State kept on one executor or accessed only by its owner.
+impl !Send for GhostCell
+impl !Send for GhostToken

@@ -10,7 +10,7 @@ pub(super) const REMOVE_EMPTY_DIR: u8 = 35;
 
 use super::dir_access::{DirectoryChange, Open};
 use super::io_state::{self, Io};
-use super::net_access::Stream;
+use super::net_access::{Stream, stream_operation};
 
 /// Run `f` on the program's I/O state; `IO_ERROR` when it has none.
 fn io(f: impl FnOnce(&mut Io) -> c_int) -> c_int {
@@ -24,13 +24,40 @@ pub(super) fn directory_descriptor(source: u32, writable: bool) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_net_connect(_channel: c_int, slot: u32, endpoint: u32) -> c_int {
-    io(|io| io.stream(slot, Stream::Connect(endpoint as usize)))
+    if !super::threads::threaded() {
+        return io(|io| io.stream(slot, Stream::Connect(endpoint as usize)));
+    }
+    let Some(remote) = io_state::with(|io| io.endpoint(endpoint)).flatten() else {
+        return IO_ERROR;
+    };
+    let mut fd = -1;
+    let status = super::threads::unlocked(|| {
+        stream_operation(&[remote], -1, &mut fd, Stream::Connect(0))
+    });
+    if status == 0 {
+        io_state::with(|io| io.install_stream(slot, fd)).unwrap();
+    }
+    status
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_net_accept(_channel: c_int, slot: u32, wait: bool) -> c_int {
-    let status = io(|io| io.stream(slot, Stream::Accept { wait }));
+    let status = if wait && super::threads::threaded() {
+        // The listener is a launch grant and remains open through shutdown.
+        let Some(listener) = io_state::with(|io| io.sockets().0) else { return IO_ERROR };
+        let mut fd = -1;
+        let status = super::threads::unlocked(|| {
+            stream_operation(&[], listener, &mut fd, Stream::Accept { wait })
+        });
+        if status == 0 {
+            io_state::with(|io| io.install_stream(slot, fd)).unwrap();
+        }
+        status
+    } else {
+        io(|io| io.stream(slot, Stream::Accept { wait }))
+    };
     if status == 0 {
+        super::net_access::local_service::accepted_connection();
         ACCEPTED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
     status
@@ -48,12 +75,24 @@ extern "C" fn witchy_net_close(_channel: c_int, slot: u32) -> c_int {
     io(|io| io.stream(slot, Stream::Close))
 }
 
+// net_guest reserves the socket across this call, so neither close nor
+// another transfer can reuse the descriptor. Only send and receive use it.
+fn blocking_transfer(slot: u32, operation: Stream<'_>) -> c_int {
+    if !super::threads::threaded() {
+        return io(|io| io.stream(slot, operation));
+    }
+    let Some(mut fd) = io_state::with(|io| io.stream_fd(slot)).flatten() else {
+        return IO_ERROR;
+    };
+    super::threads::unlocked(|| stream_operation(&[], -1, &mut fd, operation))
+}
+
 pub(super) fn witchy_net_send(_channel: c_int, slot: u32, bytes: &[u8]) -> c_int {
-    io(|io| io.stream(slot, Stream::Send { bytes, wait: true }))
+    blocking_transfer(slot, Stream::Send { bytes, wait: true })
 }
 
 pub(super) fn witchy_net_receive(_channel: c_int, slot: u32, bytes: &mut [u8]) -> c_int {
-    io(|io| io.stream(slot, Stream::Receive { bytes, wait: true }))
+    blocking_transfer(slot, Stream::Receive { bytes, wait: true })
 }
 
 pub(super) fn witchy_net_try_send(_channel: c_int, slot: u32, bytes: &[u8]) -> c_int {
@@ -65,7 +104,41 @@ pub(super) fn witchy_net_try_receive(_channel: c_int, slot: u32, bytes: &mut [u8
 }
 
 pub(super) fn witchy_net_poll(_channel: c_int, entries: &mut [u8; 17], timeout: u32) -> c_int {
-    io(|io| io.poll(entries, timeout))
+    if timeout == 0 || !super::threads::threaded() {
+        return io(|io| io.poll(entries, timeout));
+    }
+    let Some((listener, mut sockets)) = io_state::with(|io| io.sockets()) else { return IO_ERROR };
+    if timeout > 5000 { return IO_ERROR; }
+    // A raw integer poll entry does not keep a socket alive. Pin requested
+    // descriptors for the unlocked wait so a recycled fd cannot be confused
+    // with the original socket. The guest rechecks generation on return.
+    // The listener is held until process shutdown.
+    let mut complete = true;
+    for (i, fd) in sockets.iter_mut().enumerate() {
+        if entries[i + 1] & 4 != 0 && *fd >= 0 {
+            *fd = super::sys::duplicate_close_on_exec(*fd, 3);
+            complete &= *fd >= 0;
+        } else {
+            *fd = -1;
+        }
+    }
+    let ok = complete && super::threads::unlocked(|| {
+        super::socket_primitives::witchy_io_readiness(listener, &sockets, entries, timeout as c_int)
+    });
+    for copy in sockets {
+        if copy >= 0 {
+            unsafe extern "C" {
+                safe fn close(fd: c_int) -> c_int;
+            }
+            close(copy);
+        }
+    }
+    if !complete {
+        // Descriptor pressure must not turn a readiness query into a trap.
+        // Poll once under the lock and allow a spurious wakeup.
+        return io(|io| io.poll(entries, 0));
+    }
+    if ok { 0 } else { IO_ERROR }
 }
 
 pub(super) fn witchy_io_file_open(_channel: c_int, slot: u32, path: &[u8], kind: u32) -> c_int {
@@ -249,10 +322,25 @@ mod tests {
         let (sender, receiver) = UnixStream::pair().unwrap();
         let bytes = b"framed payload";
         let mut received = [0u8; 14];
-        assert!(witchy_io_send(sender.as_raw_fd(), bytes));
-        assert!(witchy_io_receive(receiver.as_raw_fd(), &mut received));
-        assert_eq!(&received, bytes);
+        let mut tx = sender.as_raw_fd();
+        let mut rx = receiver.as_raw_fd();
+        let mut sent = 0;
+        while sent < bytes.len() {
+            let send = Stream::Send { bytes: &bytes[sent..], wait: true };
+            let n = stream_operation(&[], -1, &mut tx, send);
+            assert!(n > 0);
+            sent += n as usize;
+        }
         drop(sender);
-        assert!(!witchy_io_receive(receiver.as_raw_fd(), &mut received[..1]));
+        let mut read = 0;
+        while read < received.len() {
+            let receive = Stream::Receive { bytes: &mut received[read..], wait: true };
+            let n = stream_operation(&[], -1, &mut rx, receive);
+            assert!(n > 0);
+            read += n as usize;
+        }
+        assert_eq!(&received, bytes);
+        let eof = Stream::Receive { bytes: &mut received[..1], wait: true };
+        assert_eq!(stream_operation(&[], -1, &mut rx, eof), 0);
     }
 }

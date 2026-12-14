@@ -364,8 +364,8 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         Value::TaskFinish(v)|Value::TaskStatus(v)|Value::Pause(v)=>value(v,out),
         // What a join gives back is typed by the code that asks: unchecked, as a word's box is.
         Value::ThreadJoin(v)=>{out.words=true;value(v,out);},
-        Value::ThreadSpawn{allocator,entry}=>{value(allocator,out);value(entry,out);},
-        Value::Foreign(_,vs)=>{out.words=true;for v in vs{value(v,out);}},
+        Value::ThreadSpawn{target,entry}=>{for t in target.operands(){value(t,out);}value(entry,out);},
+        Value::Worker(_,vs)|Value::Foreign(_,vs)=>{out.words=true;for v in vs{value(v,out);}},
         Value::StaticStr(_) | Value::Unit|Value::U64(_)|Value::Bool(_)|Value::EntryConsole|Value::EntryInput|Value::EntryAllocator|Value::EmptyAlloc{..}|Value::TaskWord|Value::InTask|Value::EntryHost(..) | Value::HostArgument(_)=>{},
     }}
     fn walk(body:&[Stmt],out:&mut ProofOnlyNodes){for s in body{match s{

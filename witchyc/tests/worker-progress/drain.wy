@@ -1,0 +1,69 @@
+// The parent cannot finish the child by cancelling it. Another timer
+// must keep working while a real read still owns its result storage.
+import parallel
+import task_group
+import scheduler
+import tasks
+import vec
+import net
+
+fn delayed(input: Console<Read>, out: Console<Write>, data: Vec<U64>) -> Vec<U64>:
+    out.print_int(41)
+    let Ok(byte) = input.read_byte() else Err(why):
+        unreachable
+    if !stop_requested():
+        unreachable
+    out.print_int(U8.to_u64(byte))
+    return data
+
+fn child(heap: Allocator, input: Console<Read>, out: Console<Write>) -> U64 suspends:
+    let Ok(created): Offload<Vec<U64>> = Offload.new(&heap, 1, 1, 4096) else Err(why):
+        unreachable
+    using mut queue = created:
+        let Ok(data): Vec<U64> = Vec.with_capacity(&heap, 16) else Err(why):
+            unreachable
+        let log: Console<Write> = out.share()
+        let Ok(key) = queue.submit(128, once fn() -> Vec<U64>: delayed(input, log, data)) else Err(back):
+            unreachable
+        let Err(why) = queue.wait(key) else Ok(bad):
+            unreachable
+        if first_word() != CANCELLED || queue.len() != 1 || queue.stats().bytes < 128:
+            unreachable
+        out.print_int(73)
+        return 19
+
+fn run(heap: Allocator, input: Console<Read>, out: Console<Write>, clock: Clock) -> U64 suspends:
+    let Ok(tasks): TaskGroup<U64> = TaskGroup.new(&heap, 1, 65536) else Err(why):
+        unreachable
+    using mut group = tasks:
+        let owned = heap.share()
+        let log: Console<Write> = out.share()
+        let Ok(key) = group.spawn(once fn() -> U64: child(owned, input, log)) else Err(back):
+            unreachable
+        pass()
+        if let Err(why) = clock.sleep(2):
+            unreachable
+        group.cancel(key)
+        if let Err(why) = clock.sleep(2):
+            unreachable
+        let Ok(done) = group.finished(key) else Err(why):
+            unreachable
+        if done:
+            unreachable
+        out.print_int(74)
+        let Ok(ended) = group.join(key) else Err(why):
+            unreachable
+        match ended:
+            Completed(n):
+                return n
+            Unstarted:
+                unreachable
+
+fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator, clock: Clock):
+    let heap = allocator.share()
+    let out: Console<Write> = console.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 65536) else Err(why):
+        unreachable
+    let Ok(n) = runtime.block_on(once fn() -> U64: run(heap, input, out, clock)) else Err(why):
+        unreachable
+    console.print_int(n)

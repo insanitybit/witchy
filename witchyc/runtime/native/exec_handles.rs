@@ -541,6 +541,7 @@ pub(super) fn program_names() -> (*const *const c_char, u32) {
 #[cfg(test)]
 #[test]
 fn guest_handles_run_only_a_granted_program() {
+    let _grants = super::global::test_grants();
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use super::sys;
@@ -592,4 +593,5 @@ fn guest_handles_run_only_a_granted_program() {
             .any(|part| part == b"witchy-exec-hello")
     );
     super::io_state::stop();
+    super::exec_programs::clear_test_programs();
 }

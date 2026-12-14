@@ -1,5 +1,5 @@
 # Reviewed capabilities for the local release and enrollment challenge issuer.
-@sqlite3: Dir<Write> ; digest sha384:d7df0652e9b2a09b3f9c460c65e211bbc8fe34a1854b75d0e3b3272e7d67197bcbb73b482f6ad4af8debd6aeebebbc57
+@sqlite3: Dir<Write> ; digest sha384:79cf705f69eeb323d0eb46f78d4b105656f297c1e02ee655499ffc258cffc2bc5cb00eefce63f7d1c51fc27534723a43
 <standard>/wasm-vec.wy: Allocator ; digest sha384:c5bb7652af61d01f9e45d3fdae24d27b5c08b7807fb084ef020520592bbb53074f345f1546829a82e055ad827d453aef
 <standard>/wasm-vec-text.wy: Allocator ; digest sha384:a103e037aa26ed7f92d52cb3615212963dd623e6c651bf093fc19586f59ea8ff1c6394632ccb53bfd74e9633a06cec5c
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522

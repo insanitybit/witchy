@@ -120,6 +120,7 @@ pub(super) enum Value {
     Unreachable,
     /// Whether code is running inside a task (`memory.in_task()`).
     InTask,
+    Worker(Box<Expr>),
     /// Give back a finished task's memory; one that has not finished traps.
     TaskFinish(Box<Expr>),
     /// End this step of the running task, waiting for `token`.

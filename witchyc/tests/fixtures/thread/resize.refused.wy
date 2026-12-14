@@ -1,0 +1,17 @@
+import parallel
+import vec
+
+fn main(out: Console<Write>, heap: Allocator):
+    let Ok(made): Vec<U8> = Vec.with_capacity(&heap, 4) else Err(code):
+        unreachable
+    let mut data = made
+    let _ = data.push_mut(&heap, 3)
+    let shared: &[U8] = data.as_slice()
+    let Ok(batch): Parallel<U64> = Parallel.new(&heap, 2, 3, 4096) else Err(code):
+        unreachable
+    brand team(batch) as opened:
+        using mut group = opened:
+            let Ok(key) = group.spawn(shared, once fn(x: &[U8]) -> U64: x.len()) else Err(refused):
+                unreachable
+            let _ = data.push_mut(&heap, 4)
+    data.close()

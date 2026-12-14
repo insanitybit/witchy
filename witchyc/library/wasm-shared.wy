@@ -74,3 +74,6 @@ impl<T: Any + Discard> Discard for Shared<T>:
     fn discard(self: Shared<T>):
         let value = self.into_inner()
         value.discard()
+
+// State kept on one executor or accessed only by its owner.
+impl !Send for Shared

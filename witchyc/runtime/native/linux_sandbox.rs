@@ -14,7 +14,6 @@ unsafe extern "C" {
     fn prctl(option: c_int, ...) -> c_int;
     safe fn close(fd: c_int) -> c_int;
     fn setvbuf(stream: *mut c_void, buffer: *mut c_char, mode: c_int, size: usize) -> c_int;
-    static mut stdout: *mut c_void;
     static mut stdin: *mut c_void;
 }
 
@@ -646,12 +645,10 @@ extern "C" fn witchy_confine(
     if !sys::reserve_standard_streams(output, input) {
         return false;
     }
-    static mut OUTPUT_BUFFER: [u8; 8192] = [0; 8192];
+    // witchy_launch_console has already installed the stdout buffer
+    // with the requested mode. Only stdin still needs storage here.
     static mut INPUT_BUFFER: [u8; 8192] = [0; 8192];
-    // SAFETY: the buffers are static and used only by these streams.
-    if (output && unsafe { setvbuf(stdout, (&raw mut OUTPUT_BUFFER).cast(), 0, 8192) } != 0)
-        || (input && unsafe { setvbuf(stdin, (&raw mut INPUT_BUFFER).cast(), 0, 8192) } != 0)
-    {
+    if input && unsafe { setvbuf(stdin, (&raw mut INPUT_BUFFER).cast(), 0, 8192) } != 0 {
         return false;
     }
     confine_in_process(output, input)

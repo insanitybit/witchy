@@ -1,0 +1,9 @@
+import thread
+import tasks
+fn value() -> Task:
+    unreachable
+
+fn main(out: Console<Write>, heap: Allocator):
+    let t: Thread<Task> = Thread.inline(once fn() -> Task: value())
+    let x = t.join()
+    unreachable

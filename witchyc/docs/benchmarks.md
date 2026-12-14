@@ -19,10 +19,12 @@ Mandelbrot assigns twenty horizontal bands to workers. Trees assigns one
 depth per worker. Reverse complement moves whole records to workers in
 batches of up to eight and writes the results in input order. It also
 uses buffered slice output, so its timing includes an I/O change.
-The five long nucleotide queries and nine regex counts each use a private
-input copy per worker. The main thread handles frequency tables or regex
-substitutions. Timings include copies, thread startup, joins and output.
-Thread creation can fall back to synchronous execution.
+The five long nucleotide queries and nine regex counts lend one shared
+input slice to a [scoped team](parallel.md). Each worker returns a count.
+The caller runs the frequency tables or regex substitutions, collects the
+counts in output order and closes the input after the scope. Timings include
+worker startup, admission, joins, cleanup and output. These programs permit
+inline fallback when workers are unavailable.
 
 The harness checks exact stdout before measuring launch-through-exit time.
 It covers string construction and scanning, array and numerical loops, tree

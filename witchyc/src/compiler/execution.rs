@@ -3,7 +3,7 @@
 use super::{
     caps, files,
     instances::Plan,
-    logical_body::{Expr, InstanceCall, Pointee, Stmt, Ty, Value},
+    logical_body::{Expr, InstanceCall, Pointee, Stmt, Ty, Value, WorkerOp, WorkerTarget},
     logical_place::{Place, Projection},
     logical_visit::Visit,
     operations::{BoxOp as B, StorageOp},
@@ -342,11 +342,33 @@ impl Visit for Local<'_> {
             }
             TaskStatus(_) | InTask | TaskWord => self.add("read scheduler state", "task state"),
             TaskFinish(_) => self.add("release", "task storage"),
-            ThreadSpawn { .. } => {
+            ThreadSpawn { target: WorkerTarget::Pool(_), .. } => {
+                self.add("submit job", "bounded worker queue");
+                self.record(Effect::Allocate, "worker transfer");
+                self.record(Effect::RuntimeAllocation, "worker transfer");
+            }
+            ThreadSpawn { target: WorkerTarget::Dedicated(_), .. } => {
                 self.add("create thread", "thread spawn");
                 self.record(Effect::Allocate, "thread storage");
                 self.record(Effect::RuntimeAllocation, "thread creation");
             }
+            Worker(op, _) => match op {
+                WorkerOp::Supported => {}
+                WorkerOp::Open => {
+                    self.add("create thread", "worker pool");
+                    self.record(Effect::Allocate, "worker pool");
+                    self.record(Effect::RuntimeAllocation, "worker creation");
+                }
+                WorkerOp::Close => {
+                    self.record(Effect::Block, "worker shutdown");
+                    self.add("release", "worker pool");
+                }
+                WorkerOp::Cancel => self.add("request stop", "worker cancellation"),
+                WorkerOp::Ready | WorkerOp::Cancelled
+                | WorkerOp::Stat | WorkerOp::Token =>
+                    self.add("read scheduler state", "worker state"),
+                WorkerOp::Inline => self.add("enter worker", "isolated task context"),
+            },
             ThreadJoin(_) => {
                 self.record(Effect::Block, "thread join");
                 self.add("release", "thread storage");

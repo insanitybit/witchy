@@ -12,8 +12,8 @@ accesses also check the generated address against independent runtime state).
 What each must do is decided by its name and by scripts/native-checked.list, never by the
 builds agreeing ("both builds" below is all three):
 
-  FIXTURE.wy            both builds exit 0 and print FIXTURE.expected, with nothing on
-                        standard error.
+  FIXTURE.wy            all builds exit 0 with empty standard error. Output must equal
+                        FIXTURE.native.expected if present, otherwise FIXTURE.expected.
   FIXTURE.traps.wy      both builds are accepted and stop with a trap (SIGILL or SIGTRAP on
                         macOS) having printed nothing. A native trap says nothing of its
                         cause, so this does not tell the intended trap from another.
@@ -248,9 +248,10 @@ def show(result):
 def one(index, fixture, scratch):
     """(outcome, line, suggestion): outcome is pass, fail, timeout or the list's kind."""
     key = name(fixture)
-    expected_file = fixture.with_suffix('.expected')
-    expected = expected_file.read_bytes()
     kind = 'refused' if fixture.name.endswith('.refused.wy') else 'traps' if fixture.name.endswith('.traps.wy') else 'runs'
+    native = fixture.with_suffix('.native.expected')
+    expected_file = native if kind == 'runs' and native.is_file() else fixture.with_suffix('.expected')
+    expected = expected_file.read_bytes()
     rule = listed.get(key)
     if rule and rule[0] == 'skipped':
         return 'skipped', f'skipped        {key} ({rule[1]})', None

@@ -46,15 +46,24 @@ pub(super) trait Visit {
                 }
             }
             // A thread's work, like a task's, takes its argument now and runs later.
-            ThreadSpawn { allocator, entry } => {
-                self.allocator(allocator);
+            ThreadSpawn { target, entry } => {
+                match target {
+                    super::logical_body::WorkerTarget::Dedicated(allocator) => self.allocator(allocator),
+                    super::logical_body::WorkerTarget::Pool(args) => {
+                        for arg in args.iter() { self.expr(arg); }
+                    }
+                }
                 if let Call(c) = &entry.kind {
                     self.call(c, true);
                 } else {
                     self.expr(entry);
                 }
             }
-            Foreign(_, args) => {
+            Worker(super::logical_body::WorkerOp::Open, args) => {
+                self.allocator(&args[0]);
+                for arg in &args[1..] { self.expr(arg); }
+            }
+            Worker(_, args) | Foreign(_, args) => {
                 for arg in args {
                     self.expr(arg);
                 }

@@ -12,13 +12,22 @@ const SOCKET_CHUNK: usize = 16384;
 /// The first socket token. Tokens count up from here, clear of the grant handles.
 const FIRST_SOCKET: u64 = 131072;
 
-// The guest's one thread is the table's only user.
+// Only the slot metadata is shared under the runtime lock. A blocking
+// transfer reserves its own queue until it has reacquired the lock.
 #[derive(Clone, Copy)]
 struct NativeSocket {
     handle: u64,
-    queued_length: usize,
     accepted: bool,
     grouped: bool,
+    busy: bool,
+}
+
+impl NativeSocket {
+    const EMPTY: Self = Self { handle: 0, accepted: false, grouped: false, busy: false };
+}
+
+struct Buffer {
+    queued_length: usize,
     queued: [u8; SOCKET_CHUNK],
 }
 
@@ -28,15 +37,7 @@ unsafe extern "C" {
 
 const SOCKET_IO_ERROR: c_int = 5;
 
-impl NativeSocket {
-    const EMPTY: Self = Self {
-        handle: 0,
-        queued_length: 0,
-        accepted: false,
-        grouped: false,
-        queued: [0; SOCKET_CHUNK],
-    };
-
+impl Buffer {
     fn flush(&mut self, channel: c_int, slot: u32) -> c_int {
         if self.queued_length > self.queued.len() {
             return SOCKET_IO_ERROR;
@@ -50,10 +51,24 @@ impl NativeSocket {
     }
 }
 
-// A use of the table may wait in a blocking socket call: no task is switched and no guest code runs inside one. No signal or
-// exit handler reaches the table.
 static SOCKETS: State<[NativeSocket; SOCKET_SLOTS]> =
     State::new([NativeSocket::EMPTY; SOCKET_SLOTS]);
+static BUFFERS: [State<Buffer>; SOCKET_SLOTS] =
+    [const { State::new(Buffer { queued_length: 0, queued: [0; SOCKET_CHUNK] }) }; SOCKET_SLOTS];
+
+// Only an owned Socket can transfer or close. Keep that exclusion in
+// the runtime as well. While the owner waits it holds no reference to
+// either shared table. Readiness checks inspect only the slot metadata.
+fn with_buffer<R>(slot: u32, f: impl FnOnce(&mut Buffer) -> R) -> R {
+    let i = slot as usize;
+    SOCKETS.with(|sockets| {
+        if sockets[i].busy { socket_trap() }
+        sockets[i].busy = true;
+    });
+    let result = BUFFERS[i].with(f);
+    SOCKETS.with(|sockets| sockets[i].busy = false);
+    result
+}
 
 /// The token of the socket in `slot`, and whether it is in a group. A slot past
 /// the table reads as empty.
@@ -67,31 +82,16 @@ fn socket_state(slot: usize) -> (u64, bool) {
 
 /// Must not be called inside a use of the socket table.
 fn socket_close(channel: c_int, slot: u32) -> c_int {
-    SOCKETS.with(|sockets| {
-        let Some(socket) = sockets.get_mut(slot as usize) else {
-            return SOCKET_IO_ERROR;
-        };
-        let flushed = socket.flush(channel, slot);
-        let closed = witchy_net_close(channel, slot);
-        socket.handle = 0;
-        socket.accepted = false;
-        socket.grouped = false;
-        if flushed != 0 || closed != 0 {
-            SOCKET_IO_ERROR
-        } else {
-            0
-        }
-    })
+    let flushed = with_buffer(slot, |queue| queue.flush(channel, slot));
+    let closed = witchy_net_close(channel, slot);
+    SOCKETS.with(|sockets| sockets[slot as usize] = NativeSocket::EMPTY);
+    if flushed != 0 || closed != 0 { SOCKET_IO_ERROR } else { 0 }
 }
 
 // The guest dispatcher validates the live socket and supplies a guest
 // pointer for slice operations. Only the bounded transfer reaches the ABI.
-// Must not be called inside a use of the socket table.
 unsafe fn socket_transfer(channel: c_int, slot: u32, op: u64, operand: u64, count: u64) -> u64 {
-    SOCKETS.with(|sockets| {
-        let Some(socket) = sockets.get_mut(slot as usize) else {
-            socket_trap()
-        };
+    with_buffer(slot, |socket| {
         // SAFETY: the caller's promise about `operand` and `count`.
         unsafe { transfer(socket, channel, slot, op, operand, count) }
     })
@@ -99,7 +99,7 @@ unsafe fn socket_transfer(channel: c_int, slot: u32, op: u64, operand: u64, coun
 
 /// As `socket_transfer`, on the socket that `slot` names.
 unsafe fn transfer(
-    socket: &mut NativeSocket,
+    socket: &mut Buffer,
     channel: c_int,
     slot: u32,
     op: u64,
@@ -268,7 +268,7 @@ fn socket_group(op: u64, handle: u64, operand: u64) -> u64 {
                 return token;
             }
             let socket = &mut sockets[operand as usize % SOCKET_SLOTS];
-            if op != 16 || operand == 0 || socket.handle != operand || socket.grouped {
+            if op != 16 || operand == 0 || socket.handle != operand || socket.grouped || socket.busy {
                 socket_trap();
             }
             let Some(index) = group.members.iter().position(|member| *member == 0) else {
@@ -308,6 +308,7 @@ fn socket_close_group(channel: c_int, handle: u64) -> bool {
 
 enum PollTarget {
     Socket(usize),
+    Worker(u64),
     Timer(u64),
     Closed,
 }
@@ -324,6 +325,7 @@ unsafe fn socket_poll(
         fn witchy_timer_due(handle: u64, due: *mut u64) -> bool;
         safe fn witchy_clock_now_ms(grant: u64) -> u64;
     }
+    use super::threads::workers;
     const LISTENER_SLOT: u64 = 16_777_215;
     const CLOCK: u64 = 16;
 
@@ -354,6 +356,9 @@ unsafe fn socket_poll(
         } else {
             slot
         };
+        if group.is_none() && workers::is_ticket(handle) {
+            return PollTarget::Worker(handle);
+        }
         if handle == LISTENER && listener {
             return PollTarget::Socket(0);
         }
@@ -372,6 +377,7 @@ unsafe fn socket_poll(
     let mut request = [0; SOCKET_SLOTS + 1];
     let mut timeout = 5000;
     let mut has_socket = false;
+    let mut has_worker = false;
     let mut soonest: Option<u64> = None;
     for &entry in entries.iter() {
         if entry == 0 && group.is_none() {
@@ -383,6 +389,10 @@ unsafe fn socket_poll(
                 has_socket = true;
             }
             PollTarget::Timer(due) => soonest = Some(soonest.map_or(due, |time| time.min(due))),
+            PollTarget::Worker(ticket) => {
+                has_worker = true;
+                if workers::flags(ticket) != 0 { timeout = 0; }
+            }
             PollTarget::Closed => timeout = 0,
         }
     }
@@ -391,17 +401,25 @@ unsafe fn socket_poll(
             .saturating_sub(witchy_clock_now_ms(CLOCK))
             .min(timeout.into()) as u32;
     }
+    if has_worker && timeout != 0 {
+        // Completion can itself require the runtime lock. With sockets,
+        // sleep at most one millisecond before checking descriptors too.
+        // No host table reference is live across this unlocked interval.
+        let wait = if has_socket { timeout.min(1) } else { timeout };
+        super::threads::unlocked(|| workers::wait(entries, wait));
+        timeout = 0;
+    }
     if channel < 0 {
-        // No network grant, so no socket: `memory.poll` in a program with no network
-        // waits here, and only for a timer.
+        // With no network grant, only timers and worker entries may wait.
+        // The worker wait above already accounted for the earliest timer.
         if has_socket {
             socket_trap();
         }
         if soonest.is_some() && timeout != 0 {
-            super::sys::nanosleep(&super::sys::Timespec {
+            super::threads::unlocked(|| super::sys::nanosleep(&super::sys::Timespec {
                 seconds: i64::from(timeout / 1000),
                 nanos: i64::from(timeout % 1000) * 1_000_000,
-            });
+            }));
         }
     } else if (has_socket || soonest.is_some())
         && super::io_calls::witchy_net_poll(channel, &mut request, timeout) < 0
@@ -423,6 +441,7 @@ unsafe fn socket_poll(
                     0
                 }
             }
+            PollTarget::Worker(ticket) => workers::flags(ticket),
             PollTarget::Closed => 16,
         };
         *entry = (*entry & !28) | flags;
@@ -453,7 +472,13 @@ fn socket_open(channel: c_int, op: u64, endpoint: u32) -> u64 {
         }
         NEXT_SOCKET.set(token + 1);
         let slot = token as usize % SOCKET_SLOTS;
-        if socket_state(slot).0 != 0 {
+        // Reserve before releasing the runtime lock in connect or accept.
+        // Only publish the new handle after its descriptor is installed.
+        if SOCKETS.with(|sockets| {
+            if sockets[slot].handle != 0 || sockets[slot].busy { return true; }
+            sockets[slot].busy = true;
+            false
+        }) {
             continue;
         }
         let result = {
@@ -463,6 +488,7 @@ fn socket_open(channel: c_int, op: u64, endpoint: u32) -> u64 {
                 _ => socket_trap(),
             }
         };
+        SOCKETS.with(|sockets| sockets[slot].busy = false);
         let error = match result {
             0 => {
                 // The socket call is over, so the table is used only here.

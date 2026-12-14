@@ -1,7 +1,7 @@
 // Benchmarks Game regex-redux. The byte matcher handles the syntax used by
 // these patterns: literals, escapes, classes, repetition, and alternatives.
 import console
-import thread
+import parallel
 import vec
 
 fn accepts(pattern: &[U8], start: U64, end: U64, byte: U8) -> Bool:
@@ -91,28 +91,18 @@ fn count(input: &[U8], pattern: &str) -> U64:
                 at += 1
     return found
 
-// A thread owns its input until join. Keep the original for the caller.
-fn snapshot(allocator: &Allocator, input: &Vec<U8>) -> Vec<U8>:
-    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, input.len()) else Err(code):
+fn start<G: Brand>(group: &mut Team<G, U64>, data: &[U8], pattern: Text) -> Ticket<G>:
+    keeps data
+    let Ok(key) = group.spawn(data, once fn(part: &[U8]) -> U64: count(part, pattern)) else Err(back):
         unreachable
-    let mut data = made
-    if let Err(code) = data.push_all_copy_mut(input):
+    return key
+
+fn report<G: Brand>(console: &Console<Write>, group: &mut Team<G, U64>, job: Ticket<G>, pattern: Text):
+    let Some(value) = group.join(job) else None:
         unreachable
-    return data
-
-fn scan(data: Vec<U8>, pattern: Text) -> U64:
-    let total = count(data.as_slice(), pattern)
-    data.close()
-    return total
-
-fn start(allocator: &Allocator, input: &Vec<U8>, pattern: Text) -> Thread<U64>:
-    let data: Vec<U8> = snapshot(allocator, input)
-    return Thread.spawn(allocator, once fn() -> U64: scan(data, pattern))
-
-fn report(console: &Console<Write>, job: Thread<U64>, pattern: Text):
     console.write(pattern)
     console.print_byte(' ')
-    console.print_int(job.join())
+    console.print_int(value)
 
 fn replace(allocator: &Allocator, input: &[U8], pattern: &str, replacement: &str) -> Result<Vec<U8>, U64>:
     let Ok(made): Vec<U8> = Vec.with_capacity(allocator, input.len()) else Err(code):
@@ -175,36 +165,44 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     raw.close()
     let Ok(cleaned): Vec<U8> = cleaned_result else Err(code):
         return
-    let pattern0: Text = "agggtaaa|tttaccct"
-    let job0 = start(&allocator, &cleaned, pattern0)
-    let pattern1: Text = "[cgt]gggtaaa|tttaccc[acg]"
-    let job1 = start(&allocator, &cleaned, pattern1)
-    let pattern2: Text = "a[act]ggtaaa|tttacc[agt]t"
-    let job2 = start(&allocator, &cleaned, pattern2)
-    let pattern3: Text = "ag[act]gtaaa|tttac[agt]ct"
-    let job3 = start(&allocator, &cleaned, pattern3)
-    let pattern4: Text = "agg[act]taaa|ttta[agt]cct"
-    let job4 = start(&allocator, &cleaned, pattern4)
-    let pattern5: Text = "aggg[acg]aaa|ttt[cgt]ccct"
-    let job5 = start(&allocator, &cleaned, pattern5)
-    let pattern6: Text = "agggt[cgt]aa|tt[acg]accct"
-    let job6 = start(&allocator, &cleaned, pattern6)
-    let pattern7: Text = "agggta[cgt]a|t[acg]taccct"
-    let job7 = start(&allocator, &cleaned, pattern7)
-    let pattern8: Text = "agggtaa[cgt]|[acg]ttaccct"
-    let job8 = start(&allocator, &cleaned, pattern8)
+    // Lend the one initialized input to every worker through the last join.
+    let data: &[U8] = cleaned.as_slice()
+    let Ok(batch): Parallel<U64> = Parallel.new(&allocator, 9, 9, 4096) else Err(why):
+        cleaned.close()
+        return
     let length = cleaned.len()
-    let result = substitutions(&allocator, cleaned.as_slice())
+    let mut result: Result<U64, U64> = Err(1)
+    brand team(batch) as opened:
+        using mut workers = opened:
+            let pattern0: Text = "agggtaaa|tttaccct"
+            let job0 = start(&mut workers, data, pattern0)
+            let pattern1: Text = "[cgt]gggtaaa|tttaccc[acg]"
+            let job1 = start(&mut workers, data, pattern1)
+            let pattern2: Text = "a[act]ggtaaa|tttacc[agt]t"
+            let job2 = start(&mut workers, data, pattern2)
+            let pattern3: Text = "ag[act]gtaaa|tttac[agt]ct"
+            let job3 = start(&mut workers, data, pattern3)
+            let pattern4: Text = "agg[act]taaa|ttta[agt]cct"
+            let job4 = start(&mut workers, data, pattern4)
+            let pattern5: Text = "aggg[acg]aaa|ttt[cgt]ccct"
+            let job5 = start(&mut workers, data, pattern5)
+            let pattern6: Text = "agggt[cgt]aa|tt[acg]accct"
+            let job6 = start(&mut workers, data, pattern6)
+            let pattern7: Text = "agggta[cgt]a|t[acg]taccct"
+            let job7 = start(&mut workers, data, pattern7)
+            let pattern8: Text = "agggtaa[cgt]|[acg]ttaccct"
+            let job8 = start(&mut workers, data, pattern8)
+            result = substitutions(&allocator, data)
+            report(&console, &mut workers, job0, pattern0)
+            report(&console, &mut workers, job1, pattern1)
+            report(&console, &mut workers, job2, pattern2)
+            report(&console, &mut workers, job3, pattern3)
+            report(&console, &mut workers, job4, pattern4)
+            report(&console, &mut workers, job5, pattern5)
+            report(&console, &mut workers, job6, pattern6)
+            report(&console, &mut workers, job7, pattern7)
+            report(&console, &mut workers, job8, pattern8)
     cleaned.close()
-    report(&console, job0, pattern0)
-    report(&console, job1, pattern1)
-    report(&console, job2, pattern2)
-    report(&console, job3, pattern3)
-    report(&console, job4, pattern4)
-    report(&console, job5, pattern5)
-    report(&console, job6, pattern6)
-    report(&console, job7, pattern7)
-    report(&console, job8, pattern8)
     let Ok(final_length) = result else Err(code):
         return
     console.line("")

@@ -1,0 +1,60 @@
+// Each outstanding result owns storage. Leaving a nested scope in any
+// of these ways must join, discard the result and release the loan.
+import parallel
+import tasks
+import vec
+
+fn filled(heap: Allocator, data: &[U8]) -> Vec<U64>:
+    let Ok(storage): Vec<U64> = Vec.with_capacity(&heap, data.len()) else Err(why):
+        unreachable
+    let mut result = storage
+    for i in 0..data.len():
+        if data[i] != 3:
+            unreachable
+        if let Err(back) = result.push_spare_mut(i):
+            unreachable
+    return result
+
+fn failure() -> Result<U64, U64>:
+    return Err(23)
+
+fn leave(heap: &Allocator, data: &[U8], mode: U64) -> Result<U64, U64>:
+    let mut loops: U64 = 0
+    while loops < 2:
+        loops += 1
+        let Ok(batch): Parallel<Vec<U64>> = Parallel.new(heap, 1, 1, 256) else Err(why):
+            unreachable
+        brand team(batch) as opened:
+            using mut workers = opened:
+                let one = heap.share()
+                let Ok(first) = workers.spawn(data, once fn(x: &[U8]) -> Vec<U64>: filled(one, x)) else Err(back):
+                    unreachable
+                let Ok(made): Parallel<Vec<U64>> = Parallel.new(heap, 1, 1, 256) else Err(why):
+                    unreachable
+                brand team(made) as next:
+                    using mut inner = next:
+                        let two = heap.share()
+                        let Ok(other) = inner.spawn(data, once fn(x: &[U8]) -> Vec<U64>: filled(two, x)) else Err(back):
+                            unreachable
+                        if mode == 1:
+                            return Ok(17)
+                        if mode == 2:
+                            let n = failure()?
+                            return Ok(n)
+                        if mode == 3:
+                            break
+                        if mode == 4:
+                            continue
+        loops += 1
+    return Ok(loops)
+
+fn main(out: Console<Write>, heap: Allocator):
+    let mut a: [U8; 13] = [3; 13]
+    for mode in 0..5:
+        match leave(&heap, a.slice(), mode):
+            Ok(n):
+                out.print_int(n)
+            Err(code):
+                out.print_int(code)
+        a[0] = 4
+        a[0] = 3

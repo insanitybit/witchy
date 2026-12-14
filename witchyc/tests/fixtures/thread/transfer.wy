@@ -1,0 +1,47 @@
+// Ownership of a box can move while its payload stays in place. A Cell
+// travels exclusively. A vector is moved into the worker and back out.
+import thread
+import tasks
+import vec
+import interior
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+impl Discard for Node:
+    fn discard(self: &mut Node):
+        return
+
+fn make(heap: Allocator) -> Box<Node>:
+    let made: Result<Box<Node>, ()> = memory.try_box_with(&heap, fn() -> Node: Node(38))
+    let Ok(first): Box<Node> = made else Err(none):
+        unreachable
+    return first
+
+fn advance(cell: Cell<U64>) -> U64:
+    cell.set(cell.get() + 1)
+    return cell.into_inner()
+
+fn fill(heap: Allocator, data: Vec<U64>) -> Vec<U64>:
+    let mut v = data
+    for i in 0..16:
+        if let Err(code) = v.push_mut(&heap, i):
+            unreachable
+    return v
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let maker = allocator.share()
+    let cell: Cell<U64> = Cell.new(8)
+    let heap = allocator.share()
+    let data: Vec<U64> = Vec.new()
+    let a: Thread<Box<Node>> = Thread.spawn(&allocator, once fn() -> Box<Node>: make(maker))
+    let b: Thread<U64> = Thread.spawn(&allocator, once fn() -> U64: advance(cell))
+    let c: Thread<Vec<U64>> = Thread.spawn(&allocator, once fn() -> Vec<U64>: fill(heap, data))
+    let node = a.join()
+    let value = memory.box_ref(&node)
+    out.print_int((*value).mark)
+    out.print_int(b.join())
+    let numbers = c.join()
+    out.print_int(numbers[15])
+    numbers.close()

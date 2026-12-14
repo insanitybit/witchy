@@ -1,0 +1,84 @@
+// A strict refusal hands back all the captures, including the owned
+// allocation. The inline fallback consumes them exactly once.
+import thread
+import tasks
+import vec
+
+type Pair:
+    x: F64
+    y: F64
+
+fn step(a: Pair, values: Vec<U64>) -> Pair:
+    if values.len() != 1 || values[0] != 7 || first_word() != 0:
+        unreachable
+    values.close()
+    return Pair(a.x + 4.0, a.y * 2.0)
+
+fn check(worker: Thread<Pair>):
+    let value = worker.join()
+    if value.x != 5.25 || value.y != 7.0:
+        unreachable
+
+fn child(n: U64) suspends:
+    let resumed = pause_for(first_word() + n)
+    if resumed != 51:
+        unreachable
+
+fn drive(heap: Allocator) -> U64:
+    if memory.in_task() || first_word() != 0:
+        unreachable
+    let Ok(mut task): Task = Task.spawn(&heap, 65536, child, 3) else Err(back):
+        unreachable
+    let Err(token) = task.resume(39) else Ok:
+        unreachable
+    if let Err(next) = task.resume(51):
+        unreachable
+    task.close()
+    if memory.in_task():
+        unreachable
+    return token
+
+// Exercise the first real thread creation from an inline callback while
+// a task stack is active. Transferring the two floats also checks the
+// packed input and result ABI independently of the Vec below.
+fn first_start(heap: &Allocator, x: F64, y: F64) -> U64:
+    let task: Thread<Pair> = Thread.spawn(heap, once fn() -> Pair: Pair(y, x))
+    let p = task.join()
+    if p.x != y || p.y != x || first_word() != 0 || memory.in_task():
+        unreachable
+    return 42
+
+fn parent(heap: Allocator) suspends:
+    let other = heap.share()
+    let first: Thread<U64> = Thread.inline(once fn() -> U64: first_start(&other, 1.25, 9.5))
+    if first.join() != 42 || first_word() != 73 || !memory.in_task():
+        unreachable
+    let inner: Thread<U64> = Thread.inline(once fn() -> U64: drive(heap))
+    if inner.join() != 42 || first_word() != 73 || !memory.in_task():
+        unreachable
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let heap = allocator.share()
+    let Ok(mut task): Task = Task.spawn(&allocator, 65536, parent, heap) else Err(back):
+        unreachable
+    if let Err(next) = task.resume(73):
+        unreachable
+    task.close()
+    let Ok(mut v): Vec<U64> = Vec.with_capacity(&allocator, 1) else Err(code):
+        unreachable
+    if let Err(back) = v.push_spare_mut(7):
+        unreachable
+    let a = Pair(1.25, 3.5)
+    match Thread.try_start(&allocator, once fn() -> Pair: step(a, v)):
+        Ok(job):
+            if !job.independent():
+                unreachable
+            check(job)
+            out.print_int(1)
+        Err(refused):
+            match refused.why:
+                NoThreads:
+                    out.print_int(0)
+                Unavailable:
+                    out.print_int(2)
+            check(Thread.inline(refused.work))

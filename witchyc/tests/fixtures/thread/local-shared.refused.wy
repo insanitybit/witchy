@@ -1,0 +1,10 @@
+import thread
+import shared
+fn unwrap(s: Shared<U64>) -> U64:
+    return s.into_inner()
+
+fn main(out: Console<Write>, heap: Allocator):
+    let Ok(value): Shared<U64> = Shared.new(&heap, 7) else Err(back):
+        unreachable
+    let t: Thread<U64> = Thread.spawn(&heap, once fn() -> U64: unwrap(value))
+    out.print_int(t.join())

@@ -66,6 +66,25 @@ fn adder(fixture: &Fixture, flags: &str) {
 }
 
 #[test]
+fn a_worker_needs_a_thread_safety_contract_even_across_helpers() {
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    fs::write(fixture.0.join("main.wy"), r#"import "@adder"
+import thread
+
+fn convert(n: U64) -> U64:
+    return U8.to_u64(adder.adder_low(n))
+
+fn main(out: Console<Write>, heap: Allocator):
+    let worker: Thread<U64> = Thread.spawn(&heap, once fn() -> U64: convert(17))
+    out.print_int(worker.join())
+"#).unwrap();
+    let built = build(&fixture, "worker", &["--target=native"]);
+    assert!(!built.status.success(), "{built:?}");
+    assert!(String::from_utf8_lossy(&built.stderr).contains("a worker cannot call a trusted extern"), "{built:?}");
+}
+
+#[test]
 fn a_package_calls_its_own_c_code() {
     let fixture = Fixture::new();
     adder(&fixture, "# none needed\n-DUNUSED=1\n");

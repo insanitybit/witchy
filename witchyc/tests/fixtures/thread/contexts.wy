@@ -1,0 +1,31 @@
+import parallel
+import tasks
+import scheduler
+
+fn isolate(batch: Parallel<U64>, heap: Allocator) -> U64 suspends:
+    let result: Result<Parallel<U64>, PoolError> = Parallel.new(&heap, 2, 1, 256)
+    let Err(reason) = result else Ok(created):
+        unreachable
+    brand team(batch) as opened:
+        using mut group = opened:
+            let mut pair: [U64; 2] = [9; 2]
+            let Err(back) = group.split(pair.slice_mut(), 1, once fn(x: &mut [U64]) -> U64: x[0], once fn(y: &mut [U64]) -> U64: y[0]) else Ok(values):
+                unreachable
+            let (a, b) = back.work
+            a.discard()
+            b.discard()
+            let Err(start) = group.start(once fn() -> U64: 19) else Ok(key):
+                unreachable
+            if group.len() != 0:
+                unreachable
+            return start.work.call_once()
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let Ok(created): Parallel<U64> = Parallel.new(&allocator, 1, 1, 256) else Err(why):
+        unreachable
+    let heap = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 65536) else Err(why):
+        unreachable
+    let Ok(n) = runtime.block_on(once fn() -> U64: isolate(created, heap)) else Err(why):
+        unreachable
+    out.print_int(n)

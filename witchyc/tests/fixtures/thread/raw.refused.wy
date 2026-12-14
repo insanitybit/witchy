@@ -1,0 +1,5 @@
+import thread
+
+fn main(out: Console<Write>, heap: Allocator):
+    let _ = memory.thread_open(&heap, 1, 1, 512)
+    out.print_int(0)

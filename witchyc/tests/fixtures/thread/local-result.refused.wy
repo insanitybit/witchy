@@ -1,0 +1,9 @@
+import thread
+
+type Local:
+    value: U64
+impl !Send for Local
+
+fn main(out: Console<Write>, heap: Allocator):
+    let t: Thread<Local> = Thread.inline(once fn() -> Local: Local(7))
+    out.print_int(t.join().value)

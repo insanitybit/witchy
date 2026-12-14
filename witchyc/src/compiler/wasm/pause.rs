@@ -44,7 +44,7 @@ pub(super) fn children(value: &Value) -> Vec<&Expr> {
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
         Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
         | Value::Project(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
-        | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
+        | Value::Worker(v) | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
         Value::TaskStep(v, w) => vec![v, w],
         Value::Storage { receiver, index, value, .. } => { let mut all: Vec<&Expr> = vec![receiver, index]; if let Some(v) = value { all.push(v); } all }
         Value::Aggregate(vs) | Value::Signed(_, vs) | Value::Float(_, vs) | Value::Bits(_, vs) | Value::BoxOp(_, _, vs) | Value::Call(_, vs) | Value::Host(_, _, vs) => vs.iter().collect(),
@@ -64,7 +64,7 @@ fn children_mut(value: &mut Value) -> Vec<&mut Expr> {
         Value::TryAlloc { allocator, capacity, .. } => vec![allocator, capacity],
         Value::Discard(v) | Value::Sum { payload: v, .. } | Value::Repeat(v, _) | Value::Retag(v, _)
         | Value::Project(v, _) | Value::Widen(v) | Value::Not(v) | Value::Stored(_, v) | Value::Print(_, v, _)
-        | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
+        | Value::Worker(v) | Value::TaskFinish(v) | Value::TaskStatus(v) | Value::Pause(v) => vec![v],
         Value::TaskStep(v, w) => vec![v, w],
         Value::Storage { receiver, index, value, .. } => { let mut all: Vec<&mut Expr> = vec![receiver, index]; if let Some(v) = value { all.push(v); } all }
         Value::Aggregate(vs) | Value::Signed(_, vs) | Value::Float(_, vs) | Value::Bits(_, vs) | Value::BoxOp(_, _, vs) | Value::Call(_, vs) | Value::Host(_, _, vs) => vs.iter_mut().collect(),
@@ -90,7 +90,7 @@ pub(super) fn places(value: &Value) -> Vec<&Place> {
         | Value::Sum { .. } | Value::Repeat(..) | Value::Retag(..) | Value::Project(..) | Value::Index(..) | Value::SliceAt(..) | Value::SliceIndex(..)
         | Value::SlicePart(..) | Value::SliceWithin(..) | Value::SliceCopy(..) | Value::SliceReadLe64(..) | Value::Widen(_) | Value::Signed(..) | Value::Float(..) | Value::Bits(..) | Value::Not(_) | Value::Binary(..)
         | Value::Call(..) | Value::Host(_, None, _) | Value::TaskSpawn { .. } | Value::TaskStep(..) | Value::TaskStatus(_) | Value::TaskWord
-        | Value::InTask | Value::TaskFinish(..) | Value::Pause(_) => vec![],
+        | Value::Worker(_) | Value::InTask | Value::TaskFinish(..) | Value::Pause(_) => vec![],
     }
 }
 pub(super) fn indices(place: &Place) -> impl Iterator<Item = &Expr> {
@@ -148,7 +148,7 @@ pub(super) fn lower(program: &mut Program, spans: &[(usize, usize)]) -> Result<(
         match &e.kind {
             Value::Pause(_) => { *direct = true; *uses = true; }
             Value::Call(f, _) => calls.push(*f),
-            Value::TaskStep(..) | Value::TaskFinish(..) | Value::TaskStatus(_) | Value::TaskWord | Value::InTask => *uses = true,
+            Value::TaskStep(..) | Value::TaskFinish(..) | Value::TaskStatus(_) | Value::TaskWord | Value::InTask | Value::Worker(_) => *uses = true,
             Value::TaskSpawn { entry, .. } => {
                 *uses = true;
                 if let Value::Call(f, args) = &entry.kind && let [input] = args.as_slice() {
