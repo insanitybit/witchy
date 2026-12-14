@@ -98,10 +98,16 @@ if [ "$suite" != python ]; then
         if [ -z "${RUST_TEST_THREADS+x}" ]; then
             cpus=$(getconf _NPROCESSORS_ONLN)
             if [ "$cpus" -gt 1 ]; then
-                # The host suite finishes earlier than the compiler suite.
-                # Leave the compiler more workers when the suites can overlap.
-                host_threads=$((cpus / 2))
-                if [ "$host_threads" -gt 2 ]; then host_threads=2; fi
+                # Many host tests wait on pipes and deadlines. On larger
+                # machines keep the compiler pool full while they wait.
+                if [ "$cpus" -ge 12 ]; then
+                    host_threads=3
+                    compiler_threads=$cpus
+                else
+                    host_threads=$((cpus / 2))
+                    if [ "$host_threads" -gt 2 ]; then host_threads=2; fi
+                    compiler_threads=$((cpus - host_threads))
+                fi
                 RUST_TEST_THREADS="$host_threads" host_tests &
                 host_pid=$!
             fi
@@ -110,7 +116,7 @@ if [ "$suite" != python ]; then
     (
         unset WITCHY_WASM_READY_BINDING WITCHY_WASM_LEAN_ROOT
         if [ -n "$host_pid" ]; then
-            export RUST_TEST_THREADS=$((cpus - host_threads))
+            export RUST_TEST_THREADS="$compiler_threads"
         fi
         t/compiler-cargo test "$@"
     ) || status=$?
@@ -157,6 +163,8 @@ if [ "$suite" != rust ]; then
         # resident one out and then put the regular host back.
         # Both builds are skipped when nothing the host is built from is newer than
         # the resident engine copied out last time.
+        # Prune the separate t/build --parallel output tree before
+        # descending into it, even when running just one test.
         resident_engine="$PWD/target/resident-engine"
         resident_binary="$resident_engine/witchy-wasmtime-host"
         host_build() {
@@ -164,8 +172,9 @@ if [ "$suite" != rust ]; then
                 --manifest-path witchyc/tools/wasmtime-host/Cargo.toml "$@"
         }
         if [ ! -x "$resident_binary" ] || [ ! -x "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" ] ||
-           [ -n "$(find witchyc/tools/wasmtime-host mise.toml -newer "$resident_binary" \
-               ! -path 'witchyc/tools/wasmtime-host/target*' -print -quit)" ]; then
+           [ -n "$(find witchyc/tools/wasmtime-host mise.toml \
+               -path 'witchyc/tools/wasmtime-host/target' -prune -o \
+               -newer "$resident_binary" -print -quit)" ]; then
             host_build --features resident
             mkdir -p "$resident_engine"
             cp "$CARGO_TARGET_DIR/release/witchy-wasmtime-host" "$resident_binary.new"
