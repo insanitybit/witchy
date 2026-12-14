@@ -45,6 +45,7 @@ def reported_body(source, name, phase, stage="post-simplify", *, decision="", **
         row, = [r for r in csv.DictReader(stream, delimiter="\t")
                 if r["pass"] == phase and r["stage"] == stage and r["instance_key"].startswith(name + "@")
                 and decision in r["decisions"]]
+    report.unlink()  # The compiler creates a fresh report for each configuration.
     assert body(source, name, **options) == code and exe.read_bytes() == image
     return code, row["decisions"]
 
@@ -91,8 +92,12 @@ fn main(console: Console<Write>):
 """)
     carried.with_suffix(".expected").write_bytes(b"9624192\n")
     for disabled in ("", "carried"):
-        ir = body(carried, "main", WITCHY_NATIVE_OPT_DISABLE=disabled)
-        assert (ir.index("umulhi") < ir.index("load.i8 ")) == (not disabled), ir
+        ir, sites = reported_body(carried, "main", "induction", stage="post-inline",
+                                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        # Cranelift can now hoist the calculation independently. Check the
+        # Witchy decision at its source and final placement in both modes.
+        assert ("=propose-inversion" in sites) == (not disabled), sites
+        assert ir.index("umulhi") < ir.index("load.i8 "), ir
     # A range proof disconnects the only writer after inlining. Revisit
     # the latch before deciding where to place the threshold computation.
     late = Path(tmp) / "late-carried.wy"
@@ -107,13 +112,17 @@ fn main(console: Console<Write>):
         ir = body(late, "main", WITCHY_NATIVE_OPT_DISABLE=disabled,
                   WITCHY_NATIVE_OPT_REPORT=str(trace))
         with trace.open() as stream:
-            visits = [row["pass"] for row in csv.DictReader(stream, delimiter="\t")
-                      if row["stage"] == "revisit" and row["instance_key"].startswith("main@")]
+            revisits = [row for row in csv.DictReader(stream, delimiter="\t")
+                        if row["stage"] == "revisit" and row["instance_key"].startswith("main@")]
+        visits = [row["pass"] for row in revisits]
+        inverted = any(row["pass"] == "induction" and "=propose-inversion" in row["decisions"]
+                       for row in revisits)
+        assert inverted == (not disabled), revisits
         if not disabled:
             assert visits.count("guards") == 1 and visits.index("induction") < visits.index("guards"), visits
         elif disabled == "revisit":
             assert not visits, visits
-        assert (ir.index("umulhi") < ir.index("load.i8 ")) == (not disabled), ir
+        assert ir.index("umulhi") < ir.index("load.i8 "), ir
     # Keep the update when a reachable byte can change the threshold.
     late.write_text(source.replace("pixel > 255", "pixel > 200"))
     expected = sum(93 * (37 if 37 < 31 + j % 47 else 1) + 1 + 161 * 37 + 8
@@ -2967,15 +2976,17 @@ fn main(console: Console<Write>):
     placement.with_suffix(".expected").write_bytes(b"6297742394772641616\n")
     placed, sites = reported_body(placement, "main", "placement")
     assert re.search(r"block\d+/inst\d+=inverted", sites), sites
-    sunk = body(placement, "main", WITCHY_NATIVE_OPT_DISABLE="placement")
+    plain, sites = reported_body(placement, "main", "placement", WITCHY_NATIVE_OPT_DISABLE="placement")
+    assert not sites, sites
     # The replicated byte must be available before the inner header.
     # Keep range elimination intact when inverting its branch.
     def location(ir, op):
         return ir[:ir.index(op)].count("\nblock")
 
     assert location(placed, " = imul") < location(placed, " = load.i64"), placed
-    assert location(sunk, " = imul") == location(sunk, " = load.i64"), sunk
-    assert placed.count("trap") == sunk.count("trap")
+    # Upstream loop tracking also keeps the mask out of the loop without inversion.
+    assert location(plain, " = imul") < location(plain, " = load.i64"), plain
+    assert placed.count("trap") == plain.count("trap")
 
 
 def check_ordered_filter():

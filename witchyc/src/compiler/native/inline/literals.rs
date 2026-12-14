@@ -70,18 +70,8 @@ impl Candidates {
             }
             stats.visits += body.dfg.num_insts();
             stats.loads += promote(body, stats.literal_sites.as_mut());
-            for gv in body.stencil.global_values.values_mut() {
-                let ir::GlobalValueData::Symbol {
-                    name: ExternalName::User(r),
-                    ..
-                } = gv
-                else {
-                    unreachable!()
-                };
-                *r = f
-                    .params
-                    .ensure_user_func_name(body.params.user_named_funcs()[*r].clone());
-            }
+            // Leave symbols indexed in the callee. Cranelift translates
+            // them through its user-name table when it copies the body.
         }
         prepared
     }

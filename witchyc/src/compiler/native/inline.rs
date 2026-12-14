@@ -96,7 +96,7 @@ impl Candidates {
         } else {
             SMALL_WRAPPER
         };
-        // Heap and literal symbols must be checked or remapped at each call site.
+        // Only admit symbol globals, which the CLIF inliner can translate.
         let symbols_only = body.global_values.values().all(|gv| {
             matches!(
                 gv,
@@ -260,10 +260,10 @@ impl Inline for Caller<'_> {
         else {
             return InlineCommand::KeepCall;
         };
-        // The inliner copies symbol references verbatim. Only a prepared
-        // constant call may use a body remapped into the caller's namespace.
+        // Allow a call to introduce new symbols only when a known
+        // argument selects static data in a prepared leaf.
         let prepared = self.prepared.get(&callee);
-        let remapped = prepared.filter(|_| {
+        let known_literal = prepared.filter(|_| {
             arguments.len() == 1 && literals::constant(&caller.dfg, arguments[0])
         });
         macro_rules! literal {
@@ -274,11 +274,11 @@ impl Inline for Caller<'_> {
                 }
             };
         }
-        if remapped.is_none() && !literals::same_names(caller, body) {
+        if known_literal.is_none() && !literals::same_names(caller, body) {
             literal!("argument");
             return InlineCommand::KeepCall;
         }
-        let body = remapped.unwrap_or(body);
+        let body = known_literal.unwrap_or(body);
         let cost = body.dfg.num_insts();
         if cost > self.instructions || *frame > self.frame {
             literal!("budget");
@@ -298,7 +298,10 @@ impl Inline for Caller<'_> {
                 .iter()
                 .any(|&value| stack_address(&caller.dfg, value).is_some());
         let exposes_stack = self.candidates.selective && (*indirect_result || stack_argument);
-        let chosen = if cost > *limit && (!exposes_stack || cost > *limit + EXPOSURE_ALLOWANCE) {
+        // Allow the same small expansion for an exposed literal as for a stack slot.
+        // The caller still pays for every instruction before folding.
+        let allow_extra = exposes_stack || (self.candidates.selective && known_literal.is_some());
+        let chosen = if cost > *limit && (!allow_extra || cost > *limit + EXPOSURE_ALLOWANCE) {
             let Some(copy) = self.stats.special.specialize(caller, site, arguments, body, *limit) else {
                 literal!("size");
                 return InlineCommand::KeepCall;
@@ -307,7 +310,7 @@ impl Inline for Caller<'_> {
         } else {
             Cow::Borrowed(body)
         };
-        if remapped.is_some() {
+        if known_literal.is_some() {
             literal!("inline");
             self.stats.inlined += 1;
             self.stats.expansion += cost;
@@ -428,6 +431,48 @@ mod tests {
         let table = pos.ins().symbol_value(I64, heap);
         let word = pos.ins().load(I64, ir::MemFlagsData::new(), table, 0);
         (function, block, word)
+    }
+
+    #[test]
+    fn a_prepared_leaf_keeps_its_symbol_when_the_caller_names_a_function_first() {
+        use cranelift_codegen::cursor::FuncCursor;
+
+        let (mut leaf, block, word) = reads_the_heap(1);
+        leaf.signature.params.push(AbiParam::new(I64));
+        let index = leaf.dfg.append_block_param(block, I64);
+        let mut pos = FuncCursor::new(&mut leaf).at_bottom(block);
+        // Just past the ordinary leaf limit, as for a literal table with multiple arms.
+        let mut value = word;
+        for _ in 0..SMALL_LEAF {
+            value = pos.ins().iadd(value, index);
+        }
+        pos.ins().return_(&[value]);
+        let mut candidates = candidates(&[]);
+        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, &mut 0);
+
+        let mut caller = ir::Function::new();
+        caller.signature.returns.push(AbiParam::new(I64));
+        let name = caller.declare_imported_user_function(UserExternalName::new(0, 1));
+        let signature = caller.import_signature(leaf.signature.clone());
+        let callee = caller.import_function(ExtFuncData {
+            name: ExternalName::User(name), signature, colocated: true, patchable: false,
+        });
+        let entry = caller.dfg.make_block();
+        caller.layout.append_block(entry);
+        let mut pos = FuncCursor::new(&mut caller).at_bottom(entry);
+        let arg = pos.ins().iconst(I64, 3);
+        let call = pos.ins().call(callee, &[arg]);
+        let value = pos.func.dfg.inst_results(call)[0];
+        pos.ins().return_(&[value]);
+
+        let mut stats = Default::default();
+        let prepared = candidates.prepare_literals(&mut caller, &mut stats);
+        let mut context = Context::for_function(caller);
+        candidates.inline(&mut context, 0, FuncId::from_u32(0), &prepared, &mut stats).unwrap();
+        assert_eq!(stats.inlined, 1);
+        let symbol = context.func.global_values.values().next().unwrap();
+        let ir::GlobalValueData::Symbol { name: ExternalName::User(id), .. } = symbol else { panic!() };
+        assert_eq!(context.func.params.user_named_funcs()[*id], UserExternalName::new(1, 0));
     }
 
     #[test]
