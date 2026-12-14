@@ -29,7 +29,7 @@ fn write(addr: &Stmt, store: &Stmt, slice: u32, index: u32, source: u32) -> Opti
     let Stmt::Set(cell, expr) = addr else {
         return None;
     };
-    let Logical::SliceAt(dst, at, Reach::Trap) = &expr.kind else {
+    let Logical::SliceAt(dst, at, Reach::Trap(_)) = &expr.kind else {
         return None;
     };
     let Stmt::StorePlace(_, place, None, rhs) = store else {
