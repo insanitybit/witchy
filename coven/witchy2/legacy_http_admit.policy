@@ -1,5 +1,5 @@
 # Read one accepted connection and stage only a complete admitted publication.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:1b9fc24474facf9cfe8aaf2f34352bb0368f0b36d8fc428dfbf4aace0b604a606cadde6be2ce949fd5b724828ee327fa
+<standard>/wasm-vec.wy: Allocator ; digest sha384:cff2ad030fd017375713f5c9ecffbe2bcd6d571706b01516b2ea454d46ea35e8b7b71cb350865fb2837d14bce1352f99
 <standard>/wasm-vec-text.wy: nothing ; digest sha384:3e4836e3a3c8765d3883015d633f5e9ba96122535f08ffcfe5b41ca3b81bb9b3f026218e94ccd117e9256d4290c480ea
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
@@ -20,5 +20,5 @@
 <standard>/wasm-http-framing.wy: nothing ; no unchecked ; digest sha384:4b903b60773d9cb0ff2908e6bff018c0ba3801c39f2e289298f3764ff825f081943fd74557ee8c4a10172dfa96209323
 <standard>/wasm-http-head.wy: nothing ; no unchecked ; digest sha384:0d67b01c013299cd1f9dd589ace5f9574d318825794046eeb8578e797fe0cfd29ffd3d94161d283901b1d5cacb07acc4
 <standard>/wasm-http.wy: nothing ; no unchecked ; digest sha384:1ed85a9e5a1a8edd9ff8c549dd5d40dfb3f7ed37d966ae2e4b05a6ab8ae632b83f88367878e994ece4d9e74257785ab0
-<standard>/wasm-console-bytes.wy: Console<Read> ; no unchecked ; digest sha384:ee35f41f1676747975a94aa357a8cfb18a08ea868f2f2062cb2699c4fcd08b3684221c34a1e52d1f8a17b991e11da28c
+<standard>/wasm-console-bytes.wy: Console<Read> ; no unchecked ; digest sha384:0381a8e0d936afa42e67029fffa27162f5ef6994780f75b534e615f59d667ddde716dbd9bb209ef76acdf77988a9825d
 legacy_http_admit.wy: Allocator, Args, Console<Read>, Console<Write>, File<Write> ; no unchecked ; digest sha384:7218c43dff1f0e0a2c98fb1cb1d49ba52d4c84de6dbdd36f4ad2a68f02680ce3f5a3f28b52e69680010e0c9e6e60fa00
