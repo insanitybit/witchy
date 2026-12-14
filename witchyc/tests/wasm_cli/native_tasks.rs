@@ -36,7 +36,7 @@ fn main(allocator: Allocator, out: Console<Write>):
 "#,
     )
     .unwrap();
-    build_task(&fixture);
+    fixture.native_program("main.wy", "task", None);
     let run = Command::new(fixture.0.join("task"))
         .args(["--output", "--allocator"])
         .output()
@@ -76,7 +76,7 @@ fn main(allocator: Allocator, out: Console<Write>):
     )
     .unwrap();
 
-    build_task(&fixture);
+    fixture.native_program("main.wy", "task", None);
     let run = Command::new(fixture.0.join("task"))
         .args(["--output", "--allocator"])
         .output()
@@ -85,15 +85,4 @@ fn main(allocator: Allocator, out: Console<Write>):
     let guard_fault = if cfg!(target_os = "macos") { 10 } else { 11 };
     assert_eq!(run.status.signal(), Some(guard_fault), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
-}
-
-fn build_task(fixture: &Fixture) {
-    let built = Command::new(super::compiler_path())
-        .current_dir(&fixture.0)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "main.wy", "-o", "task", "--target=native"])
-        .output()
-        .unwrap();
-    assert!(built.status.success(), "{built:?}");
 }

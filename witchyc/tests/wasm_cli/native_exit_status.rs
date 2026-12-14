@@ -22,14 +22,7 @@ fn main(args: Args, out: Console<Write>) -> Result<(), U64>:
     return Ok(())
 "#).unwrap();
     fs::write(fixture.0.join("tool.grants.toml"), "[launch]\nversion = 1\n[args]\nargs = { count = 4, max-bytes = 8 }\n").unwrap();
-    let built = Command::new(super::compiler_path())
-        .current_dir(&fixture.0)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "tool.wy", "-o", "tool", "--target=native", "--manifest=tool.grants.toml"])
-        .output()
-        .unwrap();
-    assert!(built.status.success(), "{built:?}");
+    fixture.native_program("tool.wy", "tool", Some("tool.grants.toml"));
     for (count, expected) in [0, 37, 99, 1, 1].into_iter().enumerate() {
         let mut run = Command::new(fixture.0.join("tool"));
         run.env_clear();
@@ -63,14 +56,7 @@ fn native_command_line_words_are_data() {
     let manifest = "[launch]\nversion = 1\n[args]\nargs = { count = 3, max-bytes = 32, command-line = true }\n";
     fs::write(fixture.0.join("words.wy"), source).unwrap();
     fs::write(fixture.0.join("words.toml"), manifest).unwrap();
-    let built = Command::new(super::compiler_path())
-        .current_dir(&fixture.0)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "words.wy", "-o", "words", "--target=native", "--manifest=words.toml"])
-        .output()
-        .unwrap();
-    assert!(built.status.success(), "{built:?}");
+    fixture.native_program("words.wy", "words", Some("words.toml"));
 
     let run = |words: &[&str]| {
         Command::new(fixture.0.join("words")).env_clear().args(words).output().unwrap()
@@ -105,14 +91,7 @@ fn native_stderr_has_its_own_stream_grant() {
     assert!(!missing.status.success(), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("[stderr].error"), "{missing:?}");
     fs::write(fixture.0.join("tool.toml"), format!("{manifest}[stderr]\nerror = true\n")).unwrap();
-    let built = Command::new(super::compiler_path())
-        .current_dir(&fixture.0)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "tool.wy", "-o", "tool", "--target=native", "--manifest=tool.toml"])
-        .output()
-        .unwrap();
-    assert!(built.status.success(), "{built:?}");
+    fixture.native_program("tool.wy", "tool", Some("tool.toml"));
     let binary = fixture.0.join("tool");
     let result = Command::new(&binary).env_clear().output().unwrap();
     assert_eq!(result.status.code(), Some(17), "{result:?}");
@@ -156,14 +135,7 @@ fn native_exec_takes_the_command_deadline_it_asks_for() {
         "[launch]\nversion = 1\n[stderr]\nerr = true\n[exec]\nexec = {{ dir = \"{}\", programs = [\"true\"] }}\n",
         bin.canonicalize().unwrap().display(),
     )).unwrap();
-    let built = Command::new(super::compiler_path())
-        .current_dir(&fixture.0)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["build", "tool.wy", "-o", "tool", "--target=native", "--manifest=launch.toml"])
-        .output()
-        .unwrap();
-    assert!(built.status.success(), "{built:?}");
+    fixture.native_program("tool.wy", "tool", Some("launch.toml"));
     let tool = fixture.0.join("tool");
     let diagnostics = fixture.0.join("diagnostics");
     let run = Command::new(&tool)

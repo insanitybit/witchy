@@ -49,7 +49,7 @@ fn native_threads_run_work_moved_to_them_and_join_its_result() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("main.wy"), SOURCE).unwrap();
     fs::write(fixture.0.join("input"), vec![b'x'; 300_000]).unwrap();
-    build(&fixture, "--target=native");
+    fixture.native_program("main.wy", "threads", None);
     let run = Command::new(fixture.0.join("threads"))
         .current_dir(&fixture.0)
         .args(["--output", "--allocator", "--file=input"])

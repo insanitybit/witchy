@@ -16,11 +16,22 @@ impl Fixture {
             option = format!("--manifest={path}");
             args.push(&option);
         }
-        let entry = self.runtime_entry(&args, source, grants);
-        self.materialize(&self.0.join(name), entry, || {
+        self.runtime_image(&args, source, name, grants, || {
             let built = self.run(&args);
             assert!(built.status.success(), "{built:?}");
         });
+    }
+
+    pub(super) fn runtime_image(
+        &self,
+        args: &[&str],
+        source: &str,
+        name: &str,
+        grants: Option<&str>,
+        build: impl FnOnce(),
+    ) {
+        let entry = self.runtime_entry(args, source, grants);
+        self.materialize(&self.0.join(name), entry, build);
     }
 
     /// Only for self-contained, single-source drivers of the runtime ABI.
@@ -111,9 +122,8 @@ impl Fixture {
         let manifest = grants
             .map(|p| fs::read_to_string(self.0.join(p)).unwrap())
             .unwrap_or_default();
-        // Imported files and fixture-specific paths are outside this cache's scope.
         let fixture = self.0.file_name().unwrap().to_str().unwrap();
-        if program.contains("import") || program.contains(fixture) || manifest.contains(fixture) {
+        if !self_contained(&program, &manifest, fixture) {
             return None;
         }
         static COMPILER: LazyLock<Sha256> = LazyLock::new(|| {
@@ -132,6 +142,36 @@ impl Fixture {
         }
         Some(Entry::new(input, &COMPILER))
     }
+}
+
+fn self_contained(program: &str, manifest: &str, fixture: &str) -> bool {
+    // The compiler digest includes the built-in thread module. Exclude
+    // every other import and any reference to the current fixture.
+    let body = program.strip_prefix("import thread\n").unwrap_or(program);
+    !body.contains("import") && !program.contains(fixture) && !manifest.contains(fixture)
+}
+
+#[test]
+fn runtime_cache_excludes_external_inputs() {
+    let source = "import thread\nfn main():\n    return\n";
+    assert!(self_contained(source, "", "fixture-id"));
+    assert!(!self_contained(
+        "import thread\nimport console\n",
+        "",
+        "fixture-id"
+    ));
+    assert!(!self_contained(
+        "import \"relative.wy\"\n",
+        "",
+        "fixture-id"
+    ));
+    assert!(!self_contained("import thread_extra\n", "", "fixture-id"));
+    assert!(!self_contained("print(\"fixture-id\")", "", "fixture-id"));
+    assert!(!self_contained(
+        source,
+        "dir = \"/tmp/fixture-id\"",
+        "fixture-id"
+    ));
 }
 
 fn field(hash: &mut Sha256, data: &[u8]) {

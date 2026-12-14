@@ -60,6 +60,32 @@ impl Fixture {
             .output()
             .expect("execute compiler")
     }
+
+    /// Build a host runtime fixture in its own directory. Tests of the
+    /// compiler, proofs and publication issue their own compiler commands.
+    #[cfg(witchy_native_host)]
+    fn native_program(&self, source: &str, name: &str, grants: Option<&str>) {
+        let mut args = vec!["build", source, "-o", name, "--target=native"];
+        let option;
+        if let Some(path) = grants {
+            option = format!("--manifest={path}");
+            args.push(&option);
+        }
+        let build = || {
+            let built = Command::new(compiler_path())
+                .current_dir(&self.0)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(built.status.success(), "{built:?}");
+        };
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        self.runtime_image(&args, source, name, grants, build);
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        build();
+    }
 }
 
 impl Drop for Fixture {
