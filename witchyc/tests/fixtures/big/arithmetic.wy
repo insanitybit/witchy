@@ -22,6 +22,33 @@ fn check(allocator: &Allocator) -> Result<Bool, U64>:
                 if !left.subtract(&right) || left.subtract(&expected):
                     return Ok(false)
                 right.multiply_word(allocator, 0)?
+                if !equal(&left, &right):
+                    return Ok(false)
+                // Build two all-ones limbs, then propagate a carry through
+                // both of them. The second limb is beyond the short source.
+                right.set_word(allocator, 18446744073709551615)?
+                left.copy_from(allocator, &right)?
+                left.multiply_word(allocator, 2147483648)?
+                left.multiply_word(allocator, 2147483648)?
+                left.multiply_word(allocator, 4)?
+                left.add_scaled(allocator, &right, 1)?
+                expected.copy_from(allocator, &left)?
+                right.set_word(allocator, 1)?
+                left.add_scaled(allocator, &right, 1)?
+                // The incoming borrow wraps the all-ones middle limb.
+                if !left.subtract(&expected) || !equal(&left, &right):
+                    return Ok(false)
+                // Ignore stale spare limbs when the source is longer.
+                left.set_word(allocator, 0)?
+                left.add_scaled(allocator, &expected, 1)?
+                if !equal(&left, &expected):
+                    return Ok(false)
+                // Both halves of the second limb reach the maximum sum.
+                // x + x * (2^32 - 1) equals x * 2^32.
+                right.copy_from(allocator, &left)?
+                left.add_scaled(allocator, &expected, 4294967295)?
+                right.multiply_word(allocator, 2147483648)?
+                right.multiply_word(allocator, 2)?
                 return Ok(equal(&left, &right))
 
 fn equal(left: &BigNat, right: &BigNat) -> Bool:

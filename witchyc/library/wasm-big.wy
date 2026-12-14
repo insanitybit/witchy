@@ -49,8 +49,7 @@ impl BigNat:
         value.room(allocator, used)?
         let input = (*source).limbs.as_slice()
         let output = (*value).limbs.as_mut_slice()
-        for i in 0..used:
-            output[i] = input[i]
+        output.part(0, used).copy_from(input.part(0, used))
         (*value).used = used
         return Ok(())
 
@@ -105,26 +104,31 @@ impl BigNat:
         let input = (*source).limbs.as_slice()
         let output = (*value).limbs.as_mut_slice()
         let mut carry: U64 = 0
-        let mut i: U64 = 0
-        while i < count || carry != 0:
-            let mut sum = carry
-            carry = 0
-            if i < count:
-                let product = U64.widening_mul(input[i], U32.to_u64(factor))
-                let low = U64.wrapping_add(sum, product.low)
-                if low < sum:
-                    carry = 1
-                carry += product.high
-                sum = low
-            if i < used:
-                let low = U64.wrapping_add(sum, output[i])
-                if low < sum:
-                    carry += 1
-                sum = low
-            output[i] = sum
+        // Multiply and add one 32-bit half at a time. Each partial sum
+        // fits in U64, even with the largest incoming carry. For a
+        // 32-bit mask m the maximum is m*m + m + m = 2^64 - 1.
+        let scale = U32.to_u64(factor)
+        let mask: U64 = 4294967295
+        for i in 0..count:
+            let limb = input[i]
+            let addend: U64 = if i < used: output[i] else: 0
+            let lower = U64.wrapping_mul(limb & mask, scale)
+            let upper = U64.wrapping_mul(limb >> 32, scale)
+            let lo = U64.wrapping_add(U64.wrapping_add(lower, addend & mask), carry)
+            let hi = U64.wrapping_add(U64.wrapping_add(upper, addend >> 32), lo >> 32)
+            output[i] = (hi << 32) | (lo & mask)
+            carry = hi >> 32
+        // Beyond the source only a pending carry can change the value.
+        let mut i = count
+        while i < used && carry != 0:
+            let low = U64.wrapping_add(output[i], carry)
+            output[i] = low
+            carry = if low < carry: 1 else: 0
             i += 1
-        if i > used:
-            (*value).used = i
+        (*value).used = longest
+        if carry != 0:
+            output[longest] = carry
+            (*value).used = longest + 1
         return Ok(())
 
     // Return false and leave value unchanged if the difference would be negative.
@@ -138,20 +142,21 @@ impl BigNat:
                 let input = (*other).limbs.as_slice()
                 let output = (*value).limbs.as_mut_slice()
                 let mut borrow: U64 = 0
-                let mut i: U64 = 0
-                while i < count || borrow != 0:
-                    let mut right = borrow
-                    borrow = 0
-                    if i < count:
-                        right = U64.wrapping_add(input[i], right)
-                        if right < input[i]:
-                            borrow = 1
+                for i in 0..count:
                     let left = output[i]
-                    if left < right:
-                        output[i] = (18446744073709551615 - right) + left + 1
-                        borrow = 1
-                    else:
-                        output[i] = left - right
+                    let right = input[i]
+                    let diff = U64.wrapping_sub(U64.wrapping_sub(left, right), borrow)
+                    output[i] = diff
+                    // At the top bit, 0 minus 1 always borrows and 1
+                    // minus 0 never does. For equal bits, diff's top bit
+                    // is the borrow into that bit, which propagates out.
+                    let inverted = left ^ 18446744073709551615
+                    borrow = ((inverted & right) | ((inverted | right) & diff)) >> 63
+                let mut i = count
+                while borrow != 0:
+                    let left = output[i]
+                    output[i] = U64.wrapping_sub(left, 1)
+                    borrow = if left == 0: 1 else: 0
                     i += 1
                 let mut remaining = used
                 while remaining > 0 && output[remaining - 1] == 0:
