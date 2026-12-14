@@ -1,9 +1,9 @@
 """File, listener and process boundaries of the local HTTP example."""
 
 import contextlib
-import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import socket
@@ -92,7 +92,20 @@ class HttpFileServer(unittest.TestCase):
         self.addCleanup((public / "leak.txt").unlink)
         self.addCleanup((public / "alias.txt").unlink)
         record = self.root / "build.json"
-        server = subprocess.Popen([GRIMOIRE, "run", "--record", record, "app"], cwd=self.root, env=self.env,
+        # A run stopped while serving never publishes a completion record.
+        # Observe its arguments at the engine boundary, then exec the real
+        # host with the same descriptors, arguments and process group.
+        host = shutil.which(self.env.get("WITCHY_WASMTIME_HOST", "witchy-wasmtime-host"))
+        self.assertIsNotNone(host)
+        arguments = self.root / "host-arguments"
+        wrapper = self.root / "start-host"
+        wrapper.write_text(f"""#!/bin/sh
+printf '%s\\000' "$@" > {shlex.quote(str(arguments))} || exit 1
+exec {shlex.quote(host)} "$@"
+""")
+        wrapper.chmod(0o700)
+        env = dict(self.env, WITCHY_WASMTIME_HOST=str(wrapper))
+        server = subprocess.Popen([GRIMOIRE, "run", "--record", record, "app"], cwd=self.root, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             deadline = time.monotonic() + 120
@@ -145,7 +158,12 @@ class HttpFileServer(unittest.TestCase):
             os.killpg(server.pid, 0)
         # Exactly what the executable's document grants: one loopback listener, one read-only
         # directory opened without links, the clock; and no outbound network.
-        flags = json.loads(record.read_text())["host_flags"]
+        self.assertFalse(record.exists(), err)
+        descriptor, *flags, pin, lifeline, end = arguments.read_text().split("\0")
+        self.assertEqual(end, "")
+        self.assertRegex(descriptor, r"^--module-fd=[0-9]+$")
+        self.assertRegex(pin, r"^--module-pin=sha384:[0-9a-f]{96}$")
+        self.assertRegex(lifeline, r"^--lifeline=fd:[0-9]+$")
         self.assertEqual(flags, ["--allocator", "--output", f"--listen=127.0.0.1:{self.port}", "--clock",
                                  f"--dir={self.app / 'site'}", "--no-links", "--dir-id={0.st_dev}:{0.st_ino}".format(os.stat(self.app / "site")), "--data-only", "--stream-output", "--plain-output", "--deadline-ms=300000", "--unmetered",
                                  "--net-bytes=1048576", "--fs-bytes=1048576", "--output-bytes=65536", "--memory-pages=4",
