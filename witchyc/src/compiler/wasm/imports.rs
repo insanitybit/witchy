@@ -96,6 +96,7 @@ impl HostOp {
             Self::Probe => "fs_probe", Self::OpenList => "fs_open_list", Self::Remove => "fs_remove",
             Self::OpenAppend => "fs_open_append", Self::OpenNew => "fs_open_new",
             Self::RenameFrom => "fs_rename_from", Self::Rename => "fs_rename", Self::ReadBulk => "fs_read", Self::WriteBulk => "fs_write",
+            Self::NetOnlyBytes | Self::NetConnectBytes | Self::NetStartConnect => unreachable!("native network operations are refused before Wasm emission"),
             Self::SeekFile | Self::InputBulk | Self::ReadSmall | Self::OpenPlainList | Self::OpenEntries | Self::PathBytes | Self::RemoveEmptyDir | Self::RenameNew => unreachable!("native directory operations are refused before Wasm emission"),
             Self::SnapshotRemaining => "fs_snapshot_remaining",
             Self::ClockNow => "clock_now_ms", Self::ClockTimer => "clock_timer", Self::ClockTimerEnd => "clock_timer_end", Self::RandNext => "rand_u64", Self::GrantNameByte => "grant_name_byte", Self::GrantLookup => "grant_lookup",

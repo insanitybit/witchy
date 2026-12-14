@@ -29,6 +29,7 @@ mod linux_stat;
 mod secret_guard;
 /// The runtime lock: this test runs one thread.
 mod threads {
+    pub(super) fn publication<R>(f: impl FnOnce() -> R) -> R { f() }
     pub(super) fn unlocked<R>(f: impl FnOnce() -> R) -> R {
         f()
     }

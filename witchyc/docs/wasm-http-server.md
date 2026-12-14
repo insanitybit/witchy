@@ -71,9 +71,9 @@ The runtime is the program's, and so are its limits:
   `limits.connections`, plus one for the task that calls `serve`, plus the program's other
   tasks. `serve` asks the runtime how many more tasks it can step before it accepts
   anything, and returns `Err(RuntimeTooSmall)` when that is fewer than
-  `limits.connections`. A runtime steps at most 2000 tasks, so `connections` is at most
-  1999. A task the program starts later takes a place too; a connection that arrives when
-  the runtime is full is answered 503.
+  `limits.connections`. Reserve one task for `serve`. This leaves at most 4095
+  connections on native and 1999 on Wasm. Other tasks also take places.
+  A connection that arrives when the runtime is full receives 503.
 - **Stack.** `apply` runs in the task that calls `serve`, on its stack. When that task is
   the runtime's work, its stack is the runtime's `stack_bytes`; the examples give it
   64 KiB. A connection's task has `Limits.stack_bytes` (32 KiB), which `extract` runs on.
@@ -82,7 +82,7 @@ The runtime is the program's, and so are its limits:
 
 | `ServeError` | |
 | --- | --- |
-| `BadLimits` | A limit is zero, `connections` is past 1999, `queue` is past 4096, or `head_bytes` is under 64. |
+| `BadLimits` | A limit is zero, `connections` reaches `scheduler_task_limit()`, `queue` is past 4096, or `head_bytes` is under 64. |
 | `ServeNoRuntime` | Nothing stepping the calling task is a runtime. |
 | `RuntimeTooSmall` | The runtime has room for fewer tasks than `limits.connections`. |
 | `ServeNoMemory` | No memory to start. |
@@ -235,11 +235,11 @@ tasks the runtime has room for (`runtime_room`): fewer than `limits.connections`
 task cannot be started, for want of memory, is answered 503: `spawn` hands the work back
 unstarted, and `serve` takes the socket out of it.
 
-A native process holds 16 streams ([native backend](native-backend.md)), so a native
-server serves at most 16 connections at once whatever `Limits.connections` says. One more
-waits in the listen backlog until a stream closes; it is not answered 503. The heap also
-bounds the count: a connection needs its stack and its head and body buffers, and one
-that cannot have them is answered 503.
+The [native runtime](native-backend.md#endpoint-scoped-networking) allocates
+socket slots as connections arrive. Size the process descriptor limit for
+the listener, sockets, kernel event queue and other open files. Each task
+also needs a guarded stack, head and body buffers. Other schedulers and
+directly spawned tasks share the native process limit of 4096 live tasks.
 
 A refusal is written and the connection closed without reading what the client has still
 to send. A client that sends on can have the connection reset and lose the answer: a body

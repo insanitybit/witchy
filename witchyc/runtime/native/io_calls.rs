@@ -8,9 +8,10 @@ pub(super) mod file_limits;
 const IO_ERROR: c_int = -1;
 pub(super) const REMOVE_EMPTY_DIR: u8 = 35;
 
-use super::dir_access::{DirectoryChange, Open};
+use super::dir_access::{self, DirectoryChange, Output};
+use super::threads;
 use super::io_state::{self, Io};
-use super::net_access::{Stream, stream_operation};
+
 
 /// Run `f` on the program's I/O state; `IO_ERROR` when it has none.
 fn io(f: impl FnOnce(&mut Io) -> c_int) -> c_int {
@@ -22,45 +23,9 @@ pub(super) fn directory_descriptor(source: u32, writable: bool) -> c_int {
     io_state::with(|io| io.directory(source, writable)).unwrap_or(-1)
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn witchy_net_connect(_channel: c_int, slot: u32, endpoint: u32) -> c_int {
-    if !super::threads::threaded() {
-        return io(|io| io.stream(slot, Stream::Connect(endpoint as usize)));
-    }
-    let Some(remote) = io_state::with(|io| io.endpoint(endpoint)).flatten() else {
-        return IO_ERROR;
-    };
-    let mut fd = -1;
-    let status = super::threads::unlocked(|| {
-        stream_operation(&[remote], -1, &mut fd, Stream::Connect(0))
-    });
-    if status == 0 {
-        io_state::with(|io| io.install_stream(slot, fd)).unwrap();
-    }
-    status
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_net_accept(_channel: c_int, slot: u32, wait: bool) -> c_int {
-    let status = if wait && super::threads::threaded() {
-        // The listener is a launch grant and remains open through shutdown.
-        let Some(listener) = io_state::with(|io| io.sockets().0) else { return IO_ERROR };
-        let mut fd = -1;
-        let status = super::threads::unlocked(|| {
-            stream_operation(&[], listener, &mut fd, Stream::Accept { wait })
-        });
-        if status == 0 {
-            io_state::with(|io| io.install_stream(slot, fd)).unwrap();
-        }
-        status
-    } else {
-        io(|io| io.stream(slot, Stream::Accept { wait }))
-    };
-    if status == 0 {
-        super::net_access::local_service::accepted_connection();
-        ACCEPTED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    }
-    status
+pub(super) fn accepted_connection() {
+    super::net_access::local_service::accepted_connection();
+    ACCEPTED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// How many connections this program has accepted.
@@ -68,87 +33,6 @@ static ACCEPTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::
 
 pub(super) fn accepted() -> u64 {
     ACCEPTED.load(core::sync::atomic::Ordering::Relaxed)
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_net_close(_channel: c_int, slot: u32) -> c_int {
-    io(|io| io.stream(slot, Stream::Close))
-}
-
-// net_guest reserves the socket across this call, so neither close nor
-// another transfer can reuse the descriptor. Only send and receive use it.
-fn blocking_transfer(slot: u32, operation: Stream<'_>) -> c_int {
-    if !super::threads::threaded() {
-        return io(|io| io.stream(slot, operation));
-    }
-    let Some(mut fd) = io_state::with(|io| io.stream_fd(slot)).flatten() else {
-        return IO_ERROR;
-    };
-    super::threads::unlocked(|| stream_operation(&[], -1, &mut fd, operation))
-}
-
-pub(super) fn witchy_net_send(_channel: c_int, slot: u32, bytes: &[u8]) -> c_int {
-    blocking_transfer(slot, Stream::Send { bytes, wait: true })
-}
-
-pub(super) fn witchy_net_receive(_channel: c_int, slot: u32, bytes: &mut [u8]) -> c_int {
-    blocking_transfer(slot, Stream::Receive { bytes, wait: true })
-}
-
-pub(super) fn witchy_net_try_send(_channel: c_int, slot: u32, bytes: &[u8]) -> c_int {
-    io(|io| io.stream(slot, Stream::Send { bytes, wait: false }))
-}
-
-pub(super) fn witchy_net_try_receive(_channel: c_int, slot: u32, bytes: &mut [u8]) -> c_int {
-    io(|io| io.stream(slot, Stream::Receive { bytes, wait: false }))
-}
-
-pub(super) fn witchy_net_poll(_channel: c_int, entries: &mut [u8; 17], timeout: u32) -> c_int {
-    if timeout == 0 || !super::threads::threaded() {
-        return io(|io| io.poll(entries, timeout));
-    }
-    let Some((listener, mut sockets)) = io_state::with(|io| io.sockets()) else { return IO_ERROR };
-    if timeout > 5000 { return IO_ERROR; }
-    // A raw integer poll entry does not keep a socket alive. Pin requested
-    // descriptors for the unlocked wait so a recycled fd cannot be confused
-    // with the original socket. The guest rechecks generation on return.
-    // The listener is held until process shutdown.
-    let mut complete = true;
-    for (i, fd) in sockets.iter_mut().enumerate() {
-        if entries[i + 1] & 4 != 0 && *fd >= 0 {
-            *fd = super::sys::duplicate_close_on_exec(*fd, 3);
-            complete &= *fd >= 0;
-        } else {
-            *fd = -1;
-        }
-    }
-    let ok = complete && super::threads::unlocked(|| {
-        super::socket_primitives::witchy_io_readiness(listener, &sockets, entries, timeout as c_int)
-    });
-    for copy in sockets {
-        if copy >= 0 {
-            unsafe extern "C" {
-                safe fn close(fd: c_int) -> c_int;
-            }
-            close(copy);
-        }
-    }
-    if !complete {
-        // Descriptor pressure must not turn a readiness query into a trap.
-        // Poll once under the lock and allow a spurious wakeup.
-        return io(|io| io.poll(entries, 0));
-    }
-    if ok { 0 } else { IO_ERROR }
-}
-
-pub(super) fn witchy_io_file_open(_channel: c_int, slot: u32, path: &[u8], kind: u32) -> c_int {
-    let open = match kind {
-        6 => Open::FullDir,
-        4 => Open::WriteDir,
-        2 => Open::ReadDir,
-        _ => Open::File,
-    };
-    io(|io| io.open(slot, open, path))
 }
 
 pub(super) fn witchy_io_file_read(_channel: c_int, slot: u32, bytes: &mut [u8]) -> c_int {
@@ -176,66 +60,85 @@ pub(super) fn witchy_io_file_read(_channel: c_int, slot: u32, bytes: &mut [u8]) 
     io(|io| io.read(slot, bytes))
 }
 
-pub(super) fn open_snapshot(_channel: c_int, slot: u32, path: &[u8]) -> Result<u64, c_int> {
-    io_state::with(|io| io.snapshot(slot, path)).unwrap_or(Err(IO_ERROR))
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn witchy_io_file_close(_channel: c_int, slot: u32) -> c_int {
     io(|io| io.close_slot(slot))
 }
 
-pub(super) fn witchy_io_file_probe(_channel: c_int, path: &[u8]) -> c_int {
-    io_state::with(|io| io.probe(path)).unwrap_or(0)
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_io_directory_list(_channel: c_int, slot: u32, source: u8, plain: bool) -> c_int {
-    io(|io| io.list(slot, source, plain))
+fn finish(slot: usize, commit: bool) -> c_int {
+    let Some((mut output, staging)) = io_state::with(|io| io.take_output(slot)).flatten() else {
+        return IO_ERROR;
+    };
+    threads::unlocked(|| dir_access::output_finish(&mut output, commit, slot == io_state::SLOTS, staging))
 }
 
 pub(super) fn witchy_io_file_commit(_channel: c_int, slot: u32) -> c_int {
-    io(|io| io.output_finish(slot, true))
+    finish(slot as usize, true)
 }
 
-/// Write `bytes` to the output in `slot`: the count, or a negative result.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_io_output_drop(_channel: c_int, slot: u32) -> c_int {
+    finish(slot as usize, false)
+}
+
+/// No borrow of IO or another file's scratch buffer can span a blocking write.
 pub(super) fn witchy_io_output_write(slot: u32, bytes: &[u8]) -> c_int {
-    io(|io| io.output_write(slot, bytes))
+    let slot = slot as usize;
+    let Some((mut output, staging)) = io_state::with(|io| io.take_output(slot)).flatten() else {
+        return IO_ERROR;
+    };
+    let result = threads::unlocked(|| dir_access::output_write(&mut output, bytes, staging));
+    io_state::with(|io| io.put_output(slot, output));
+    result
+}
+
+pub(super) fn witchy_io_output_open(
+    _channel: c_int, slot: u32, path: &[u8], exclusive: bool, append: bool,
+) -> c_int {
+    let Some(&source) = path.first() else { return IO_ERROR };
+    if slot as usize >= io_state::SLOTS { return IO_ERROR; }
+    let Some((base, mode)) = io_state::with(|io| io.write_base(u32::from(source))) else {
+        return IO_ERROR;
+    };
+    let mut output = Output::EMPTY;
+    let result = threads::unlocked(|| dir_access::output_open(base, mode, path, exclusive, append, &mut output));
+    if result == 0 {
+        io_state::with(|io| io.put_output(slot as usize, output));
+    }
+    result
 }
 
 pub(super) fn witchy_io_directory_change(
-    _channel: c_int,
-    source: u32,
-    path: &[u8],
-    operation: u8,
+    _channel: c_int, source: u32, path: &[u8], operation: u8,
 ) -> c_int {
     let change = match operation {
         17 => DirectoryChange::Make,
         21 => DirectoryChange::RemoveFile,
         _ => DirectoryChange::RemoveEmptyDir,
     };
-    io_state::with(|io| io.change(source, path, change)).unwrap_or(5)
-}
-
-pub(super) fn witchy_io_output_open(
-    _channel: c_int,
-    slot: u32,
-    path: &[u8],
-    exclusive: bool,
-    append: bool,
-) -> c_int {
-    io(|io| io.output_open(slot, path, exclusive, append))
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn witchy_io_output_drop(_channel: c_int, slot: u32) -> c_int {
-    io(|io| io.output_finish(slot, false))
+    let (base, mode) = io_state::with(|io| io.write_base(source)).unwrap_or((-1, 0));
+    let mut scratch = [0; 16384];
+    if base < 0 || path.is_empty() || path.len() >= scratch.len() { return 5; }
+    scratch[..path.len()].copy_from_slice(path);
+    threads::unlocked(|| threads::publication(|| {
+        c_int::from(dir_access::witchy_io_modify_directory(base, &mut scratch, path.len(), mode, change))
+    }))
 }
 
 pub(super) fn witchy_io_rename(
     _channel: c_int, source: u32, from: &[u8], to: &[u8], exclusive: bool,
 ) -> c_int {
-    io_state::with(|io| io.rename(source, from, to, exclusive)).unwrap_or(5)
+    let (base, mode) = io_state::with(|io| io.write_base(source)).unwrap_or((-1, 0));
+    if base < 0 { return 5; }
+    let mut scratch = [0; 16384];
+    let total = from.len() + to.len() + 2;
+    if from.is_empty() || to.is_empty() || total >= scratch.len() { return 2; }
+    scratch[..2].copy_from_slice(&(from.len() as u16).to_be_bytes());
+    scratch[2..2 + from.len()].copy_from_slice(from);
+    scratch[2 + from.len()..total].copy_from_slice(to);
+    threads::unlocked(|| threads::publication(|| {
+        c_int::from(dir_access::witchy_io_rename_rooted(base, &mut scratch, total, mode, exclusive))
+    }))
 }
 
 #[unsafe(no_mangle)]
@@ -288,32 +191,9 @@ pub(super) fn witchy_io_exec_out(_channel: c_int, bytes: &mut [u8]) -> c_int {
     io_state::exec_output(bytes)
 }
 
-/// Flush a launcher-owned byte queue whose first `length` bytes are pending.
-/// The queue is consumed even if the socket fails, so close or retry cannot
-/// resend a transmitted prefix.
-pub(super) fn witchy_net_flush_queue(
-    channel: c_int,
-    slot: u32,
-    bytes: &[u8],
-    length: &mut usize,
-) -> c_int {
-    let left = core::mem::replace(length, 0);
-    let Some(mut bytes) = bytes.get(..left) else {
-        return IO_ERROR;
-    };
-    while !bytes.is_empty() {
-        let sent = witchy_net_send(channel, slot, bytes);
-        if sent <= 0 || sent as usize > bytes.len() {
-            return IO_ERROR;
-        }
-        bytes = &bytes[sent as usize..];
-    }
-    0
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::net_access::{Stream, stream_operation};
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
 

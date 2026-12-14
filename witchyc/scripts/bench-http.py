@@ -9,8 +9,6 @@ executables for this machine. Measured (docs/design-qualification.md names the t
 
 - echo: examples/echo/tasks.wy, 32 connections x 1000 round trips x 64 bytes.
 - http: examples/http/users.wy, `GET /users/1` on 32 keep-alive connections x 1000.
-  Native defaults to 15 load and idle connections. The sixteenth stream is
-  needed by the request that stops the server or the idle client in the fairness test.
 - fair: the same with one more connection open and silent throughout.
 - idle: resident memory with no connection and with 48 idle keep-alive connections
   (each has made one request), native only.
@@ -36,12 +34,10 @@ def main():
     p.add_argument('--binding', type=Path)
     p.add_argument('--proof-cache', type=Path)
     p.add_argument('--repeat', type=int, default=5)
-    p.add_argument('--connections', type=int, help='load connections and idle ones held at stop (native 15, Wasm 32)')
-    p.add_argument('--idle', type=int, help='idle connections for memory measurement (native 15, Wasm 48)')
+    p.add_argument('--connections', type=int, default=32, help='load connections and idle ones held at stop (default 32)')
+    p.add_argument('--idle', type=int, default=48, help='idle connections for memory measurement (default 48)')
     a = p.parse_args()
     if not a.native and not a.runtime: p.error('--runtime or --native')
-    if a.connections is None: a.connections = 15 if a.native else 32
-    if a.idle is None: a.idle = 15 if a.native else 48
     if min(a.repeat, a.connections, a.idle) < 1: p.error('repeat, connections and idle must be positive')
     repo = Path(__file__).resolve().parents[1]
     env = dict(os.environ)

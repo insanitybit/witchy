@@ -532,6 +532,7 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
     for number in [
         abi::CONNECT, abi::ACCEPT, abi::ACCEPT4, abi::SETSOCKOPT, abi::GETSOCKOPT,
         abi::GETSOCKNAME, abi::GETPEERNAME, abi::RECVFROM, abi::SHUTDOWN, abi::PPOLL,
+        abi::EPOLL_CREATE1, abi::EPOLL_CTL, abi::EPOLL_PWAIT, abi::EVENTFD2,
         abi::PSELECT6, abi::CLOCK_GETTIME, abi::CLOCK_NANOSLEEP, abi::NANOSLEEP,
         abi::BRK, abi::MUNMAP, abi::MREMAP, abi::MADVISE, abi::RT_SIGACTION, abi::RT_SIGPROCMASK,
         abi::RT_SIGRETURN, abi::GETPID, abi::GETTID, abi::GETUID, abi::EXIT, abi::EXIT_GROUP,
@@ -557,7 +558,9 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
     }
     // glibc on x86-64 can use poll directly instead of ppoll.
     #[cfg(target_arch = "x86_64")]
-    code.syscall(abi::POLL, &[result(ALLOW)]);
+    for number in [abi::POLL, abi::EPOLL_WAIT] {
+        code.syscall(number, &[result(ALLOW)]);
+    }
     code.add(&[result(DENY)]);
     if code.install() {
         return true;

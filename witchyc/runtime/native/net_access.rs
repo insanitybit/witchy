@@ -207,8 +207,6 @@ pub(super) fn stream_operation(endpoints: &[Endpoint], listener: c_int, slot: &m
     const DONTWAIT: c_int = 0x80;
     #[cfg(target_os = "linux")]
     const DONTWAIT: c_int = 0x40;
-    #[cfg(target_os = "macos")]
-    const NONBLOCK: c_int = 4;
     const IO_ERROR: c_int = -1;
     const REFUSED: c_int = -2;
     let stream = *slot;
@@ -251,17 +249,8 @@ pub(super) fn stream_operation(endpoints: &[Endpoint], listener: c_int, slot: &m
                 Stream::Send { wait, .. } | Stream::Receive { wait, .. } => *wait,
                 _ => true,
             };
-            // macOS waits in a `MSG_DONTWAIT` send on a blocking socket when some of the
-            // bytes fit and the rest do not, for as long as the send timeout: one
-            // connection whose peer stopped reading held every other one up. The
-            // descriptor is made non-blocking for the length of a `try` transfer.
-            #[cfg(target_os = "macos")]
-            let restore = if !wait {
-                let flags = sys::status_flags(stream);
-                (flags >= 0 && sys::set_status_flags(stream, flags | NONBLOCK) >= 0).then_some(flags)
-            } else {
-                None
-            };
+            let writing = matches!(operation, Stream::Send { .. });
+            let mut waited = false;
             let mut operation = operation;
             let outcome = loop {
                 let (result, count) = match &mut operation {
@@ -281,12 +270,17 @@ pub(super) fn stream_operation(endpoints: &[Endpoint], listener: c_int, slot: &m
                 if result < 0 && error == EINTR {
                     continue;
                 }
-                break if result < 0 && !wait && error == EAGAIN { -4 } else { REFUSED };
+                if result < 0 && error == EAGAIN {
+                    if !wait {
+                        break -4;
+                    }
+                    if !waited && super::socket_primitives::ready(stream, writing, 5000) == 1 {
+                        waited = true;
+                        continue;
+                    }
+                }
+                break REFUSED;
             };
-            #[cfg(target_os = "macos")]
-            if let Some(flags) = restore {
-                sys::set_status_flags(stream, flags);
-            }
             outcome
         }
     }
@@ -300,6 +294,7 @@ pub(super) fn witchy_io_stop_checked(
 ) -> bool {
     if *channel == super::io_state::GUEST {
         *channel = -1;
+        super::net_guest::shutdown();
         super::io_state::stop();
     }
     true

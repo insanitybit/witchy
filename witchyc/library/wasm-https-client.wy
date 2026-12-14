@@ -9,21 +9,40 @@ pub type ConnectError:
     TcpConnectFailed(U64)
     TlsHandshakeFailed(SessionError)
 
-// The origin binds the endpoint, the TLS server name, and the HTTP authority
-// available to the caller. The host still enforces the Net grant and deadlines.
-pub fn connect(net: &Net, origin: HttpOrigin, roots: &[U8], rng: &Rand, clock: &Clock, allocator: &Allocator, transcript: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<SecureSession, ConnectError>:
-    if !origin.is_https():
-        return Err(NotHttpsOrigin)
+// parse_origin omits the default port from the HTTP authority. The
+// grant check needs an explicit port, in one call on threaded targets.
+fn dial_origin(net: &Net, origin: HttpOrigin) -> Result<Socket, ConnectError>:
+    static if target.backend == .Native:
+        let host = origin.authority().as_bytes()
+        if origin.port() != 443:
+            return Ok(net.raw_connect_bytes(host))
+        let mut address: [U8; 255] = [0; 255]
+        let size = host.len()
+        if size > 255 - 4:
+            // An endpoint longer than 255 bytes cannot match a grant.
+            return Err(TcpConnectFailed(1))
+        for i in 0..size:
+            address[i] = host[i]
+        address[size] = ':'
+        address[size + 1] = '4'
+        address[size + 2] = '4'
+        address[size + 3] = '3'
+        return Ok(net.raw_connect_bytes(address.slice().part(0, size + 4)))
     for byte in origin.authority().as_bytes():
         net.raw_addr_byte(*byte)
-    // parse_origin omits the default port from the HTTP authority. The host
-    // expects an explicit port when matching a connection to a Net grant.
     if origin.port() == 443:
         net.raw_addr_byte(':')
         net.raw_addr_byte('4')
         net.raw_addr_byte('4')
         net.raw_addr_byte('3')
-    let socket = net.raw_connect()
+    return Ok(net.raw_connect())
+
+// The origin binds the endpoint, the TLS server name, and the HTTP authority
+// available to the caller. The host still enforces the Net grant and deadlines.
+pub fn connect(net: &Net, origin: HttpOrigin, roots: &[U8], rng: &Rand, clock: &Clock, allocator: &Allocator, transcript: &mut [U8], plaintext: &mut [U8], wire: &mut [U8]) -> Result<SecureSession, ConnectError>:
+    if !origin.is_https():
+        return Err(NotHttpsOrigin)
+    let socket = dial_origin(net, origin)?
     let status = socket.raw_status()
     if status != 0:
         socket.close()

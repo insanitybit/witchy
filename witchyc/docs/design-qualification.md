@@ -94,11 +94,10 @@ Echo, round trips per second and p99 in us, first run (existing, then new):
 | T13 | closed at 2,001 ms | closed at 2,002 ms | met |
 | T14 | all complete; p99 918 us, 1.65 times echo | all complete; 1,181 us, 0.97 | met |
 
-The native figures are at 15 connections and not the 32 and 48 the thresholds name: a
-native process holds 16 streams (docs/native-backend.md), a limit this work found in the
-way and did not change. A connection past it waits in the listen backlog until a stream
-closes. The native echo task server stops answering at the seventeenth connection for the
-same reason, with the existing compiler too.
+These historical native figures used 15 connections because that runtime
+held 16 streams. The [current native runtime](native-backend.md#endpoint-scoped-networking)
+grows its socket table on demand. The HTTP benchmark now defaults to the
+original 32 load connections and 48 idle connections on native too.
 
 T12 was 2,043 ms when first measured: a stopping server waited out the time limit of
 every idle connection. `serve` now closes a connection with no request begun as soon as it

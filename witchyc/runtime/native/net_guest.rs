@@ -1,512 +1,471 @@
-//! The program's network ABI: its sockets, groups and readiness polls, made as
-//! direct socket calls.
-
+//! Native socket owners, group slots and scheduler waits. The launch
+//! grants and resolved endpoints stay in Io. Live connections grow on demand.
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
+#[path = "net_storage.rs"]
+mod storage;
+#[path = "net_reactor.rs"]
+mod reactor;
 
-use super::global::{Global, State};
+use super::{
+    global::{Global, State}, io_state, net_access::{Stream, stream_operation},
+    socket_primitives::{dial_succeeded, monotonic_ms, ready, start_dial}, threads,
+};
 use core::ffi::{CStr, c_int};
+use reactor::{Driver, Source};
+use storage::{List, Slab};
 
-const SOCKET_SLOTS: usize = 16;
 const SOCKET_CHUNK: usize = 16384;
-/// The first socket token. Tokens count up from here, clear of the grant handles.
 const FIRST_SOCKET: u64 = 131072;
+const SOCKET_INDICES: usize = 1 << 20;
+const GENERATIONS: u64 = (GROUP_BASE - FIRST_SOCKET) / SOCKET_INDICES as u64;
+const GROUP_BASE: u64 = 1 << 47;
+const TIMER_BIT: u64 = 1 << 48;
+const LISTENER: u64 = 512;
+const LISTENER_SLOT: u64 = 16_777_215;
+const IO: u64 = 5;
+const WOULD_BLOCK: u64 = 7;
+const REFUSED: u64 = 4;
+const TIMED_OUT: u64 = 6;
+const TOO_LARGE: u64 = 3;
 
-// Only the slot metadata is shared under the runtime lock. A blocking
-// transfer reserves its own queue until it has reacquired the lock.
+fn socket_trap() -> ! { hardware_trap::trap() }
+
+fn slot(handle: u64) -> usize {
+    handle.wrapping_sub(FIRST_SOCKET) as usize % SOCKET_INDICES
+}
+
 #[derive(Clone, Copy)]
-struct NativeSocket {
-    handle: u64,
+struct Connecting {
+    endpoint: u32,
+    deadline: u64,
+}
+
+struct Socket {
+    source: Source,
     accepted: bool,
     grouped: bool,
     busy: bool,
+    connecting: Option<Connecting>,
+    failure: u64,
+    queued: List<u8>,
 }
 
-impl NativeSocket {
-    const EMPTY: Self = Self { handle: 0, accepted: false, grouped: false, busy: false };
+static SOCKETS: State<Slab<Socket>> = State::new(Slab::new());
+
+fn listener_fd() -> c_int {
+    io_state::with(|io| io.listener()).unwrap_or(-1)
 }
 
-struct Buffer {
-    queued_length: usize,
-    queued: [u8; SOCKET_CHUNK],
-}
-
-unsafe extern "C" {
-    safe fn witchy_net_close(channel: c_int, slot: u32) -> c_int;
-}
-
-const SOCKET_IO_ERROR: c_int = 5;
-
-impl Buffer {
-    fn flush(&mut self, channel: c_int, slot: u32) -> c_int {
-        if self.queued_length > self.queued.len() {
-            return SOCKET_IO_ERROR;
-        }
-        super::io_calls::witchy_net_flush_queue(
-            channel,
-            slot,
-            &self.queued,
-            &mut self.queued_length,
-        )
+fn descriptor(token: u64) -> Option<Source> {
+    if token == LISTENER {
+        let fd = listener_fd();
+        return (fd >= 0).then_some(Source { token, fd, attempt: 0 });
     }
-}
-
-static SOCKETS: State<[NativeSocket; SOCKET_SLOTS]> =
-    State::new([NativeSocket::EMPTY; SOCKET_SLOTS]);
-static BUFFERS: [State<Buffer>; SOCKET_SLOTS] =
-    [const { State::new(Buffer { queued_length: 0, queued: [0; SOCKET_CHUNK] }) }; SOCKET_SLOTS];
-
-// Only an owned Socket can transfer or close. Keep that exclusion in
-// the runtime as well. While the owner waits it holds no reference to
-// either shared table. Readiness checks inspect only the slot metadata.
-fn with_buffer<R>(slot: u32, f: impl FnOnce(&mut Buffer) -> R) -> R {
-    let i = slot as usize;
-    SOCKETS.with(|sockets| {
-        if sockets[i].busy { socket_trap() }
-        sockets[i].busy = true;
-    });
-    let result = BUFFERS[i].with(f);
-    SOCKETS.with(|sockets| sockets[i].busy = false);
-    result
-}
-
-/// The token of the socket in `slot`, and whether it is in a group. A slot past
-/// the table reads as empty.
-fn socket_state(slot: usize) -> (u64, bool) {
-    SOCKETS.with(|sockets| {
-        sockets
-            .get(slot)
-            .map_or((0, false), |socket| (socket.handle, socket.grouped))
+    SOCKETS.with(|table| {
+        let source = table.get(slot(token))?.source;
+        (source.token == token && source.fd >= 0).then_some(source)
     })
 }
 
-/// Must not be called inside a use of the socket table.
-fn socket_close(channel: c_int, slot: u32) -> c_int {
-    let flushed = with_buffer(slot, |queue| queue.flush(channel, slot));
-    let closed = witchy_net_close(channel, slot);
-    SOCKETS.with(|sockets| sockets[slot as usize] = NativeSocket::EMPTY);
-    if flushed != 0 || closed != 0 { SOCKET_IO_ERROR } else { 0 }
+fn operate(fd: c_int, op: Stream<'_>) -> c_int {
+    let mut fd = fd;
+    let wait = matches!(op, Stream::Send { wait: true, .. } | Stream::Receive { wait: true, .. });
+    let run = || stream_operation(&[], -1, &mut fd, op);
+    if wait { threads::unlocked(run) } else { run() }
+}
+
+fn flush(fd: c_int, queue: &mut List<u8>) -> bool {
+    let mut offset = 0;
+    while offset < queue.len() {
+        let sent = operate(fd, Stream::Send { bytes: &queue[offset..], wait: true });
+        if sent <= 0 {
+            queue.truncate(0);
+            return false;
+        }
+        offset += sent as usize;
+    }
+    queue.truncate(0);
+    true
+}
+
+// Move the queue out before dropping the runtime lock. A table grow on
+// another thread can then move every slot, including this reservation.
+fn with_socket<R>(index: usize, f: impl FnOnce(c_int, &mut List<u8>) -> R) -> R {
+    let (fd, mut queue) = SOCKETS.with(|table| {
+        let socket = table.get_mut(index).unwrap();
+        if socket.busy { socket_trap() }
+        socket.busy = true;
+        (socket.source.fd, core::mem::replace(&mut socket.queued, List::new()))
+    });
+    let result = f(fd, &mut queue);
+    SOCKETS.with(|table| {
+        let socket = table.get_mut(index).unwrap();
+        socket.queued = queue;
+        socket.busy = false;
+    });
+    result
+}
+
+fn socket_close(index: usize) -> u64 {
+    let flushed = with_socket(index, flush);
+    let socket = SOCKETS.with(|table| table.remove(index)).unwrap();
+    let closed = operate(socket.source.fd, Stream::Close);
+    reactor::changed();
+    if !flushed || closed != 0 { IO } else { 0 }
 }
 
 // The guest dispatcher validates the live socket and supplies a guest
 // pointer for slice operations. Only the bounded transfer reaches the ABI.
-unsafe fn socket_transfer(channel: c_int, slot: u32, op: u64, operand: u64, count: u64) -> u64 {
-    with_buffer(slot, |socket| {
-        // SAFETY: the caller's promise about `operand` and `count`.
-        unsafe { transfer(socket, channel, slot, op, operand, count) }
-    })
-}
-
-/// As `socket_transfer`, on the socket that `slot` names.
-unsafe fn transfer(
-    socket: &mut Buffer,
-    channel: c_int,
-    slot: u32,
-    op: u64,
-    operand: u64,
-    count: u64,
-) -> u64 {
-    use super::io_calls::{
-        witchy_net_receive, witchy_net_send, witchy_net_try_receive, witchy_net_try_send,
-    };
-    const IO: u64 = SOCKET_IO_ERROR as u64;
-    const WOULD_BLOCK: u64 = 7;
-
+unsafe fn transfer(queue: &mut List<u8>, fd: c_int, op: u64, operand: u64, count: u64) -> u64 {
     let transfer_error = |status| (if status == -4 { WOULD_BLOCK } else { IO }) << 32;
     if op == 4 {
-        let Ok(byte) = u8::try_from(operand) else {
-            socket_trap()
-        };
-        if socket.queued_length == SOCKET_CHUNK && socket.flush(channel, slot) != 0 {
-            return IO;
-        }
-        let Some(out) = socket.queued.get_mut(socket.queued_length) else {
-            return IO;
-        };
-        *out = byte;
-        socket.queued_length += 1;
-        return 0;
+        let Ok(byte) = u8::try_from(operand) else { socket_trap() };
+        if queue.len() == SOCKET_CHUNK && !flush(fd, queue) { return IO; }
+        return if queue.push(byte) { 0 } else { IO };
     }
     if op == 5 {
-        if socket.flush(channel, slot) != 0 {
-            return 257;
-        }
+        if !flush(fd, queue) { return 257; }
         let mut byte = 0;
-        let size = witchy_net_receive(channel, slot, core::slice::from_mut(&mut byte));
-        return match size {
-            ..0 => 257,
-            0 => 256,
-            _ => u64::from(byte),
-        };
+        let size = operate(fd, Stream::Receive { bytes: core::slice::from_mut(&mut byte), wait: true });
+        return match size { ..0 => 257, 0 => 256, _ => u64::from(byte) };
     }
-
-    let nonblocking = matches!(op, 12 | 13);
-    if nonblocking {
-        if socket.queued_length != 0 {
-            let Some(queued) = socket.queued.get(..socket.queued_length) else {
-                return IO << 32;
-            };
-            let sent = witchy_net_try_send(channel, slot, queued);
-            if sent < 0 {
-                return transfer_error(sent);
-            }
-            let sent = sent as usize;
-            if sent > socket.queued_length || socket.queued_length > SOCKET_CHUNK {
-                return IO << 32;
-            }
-            socket.queued.copy_within(sent..socket.queued_length, 0);
-            socket.queued_length -= sent;
-            if socket.queued_length != 0 {
-                return WOULD_BLOCK << 32;
-            }
-        }
-    } else if socket.flush(channel, slot) != 0 {
-        return IO << 32;
+    let wait = !matches!(op, 12 | 13);
+    if wait {
+        if !flush(fd, queue) { return IO << 32; }
+    } else if !queue.is_empty() {
+        let sent = operate(fd, Stream::Send { bytes: queue, wait: false });
+        if sent < 0 { return transfer_error(sent); }
+        let left = queue.len() - sent as usize;
+        queue.copy_within(sent as usize.., 0);
+        queue.truncate(left);
+        if left != 0 { return WOULD_BLOCK << 32; }
     }
-
     let len = count.min(SOCKET_CHUNK as u64) as usize;
-    let bytes = operand as usize as *mut u8;
-    let missing = bytes.is_null() && len != 0;
-    // An empty span needs no guest memory, and its address may be null.
-    let bytes = if len == 0 {
-        core::ptr::NonNull::dangling().as_ptr()
-    } else {
-        bytes
-    };
-    // SAFETY: the guest dispatcher supplies a span of `count` bytes, readable
-    // for a send and writable for a receive, and `len` is at most `count`.
-    // No span is formed from a null address.
-    let size = unsafe {
+    let bytes = if len == 0 { core::ptr::NonNull::dangling().as_ptr() } else { operand as usize as *mut u8 };
+    if bytes.is_null() { return IO << 32; }
+    // SAFETY: the guest dispatcher supplies a span of count bytes,
+    // readable for send and writable for receive. len is at most count.
+    let operation = unsafe {
         match op {
-            7 | 8 | 12 | 13 if missing => -1,
-            7 => witchy_net_send(channel, slot, core::slice::from_raw_parts(bytes, len)),
-            8 => witchy_net_receive(channel, slot, core::slice::from_raw_parts_mut(bytes, len)),
-            12 => witchy_net_try_send(channel, slot, core::slice::from_raw_parts(bytes, len)),
-            13 => {
-                witchy_net_try_receive(channel, slot, core::slice::from_raw_parts_mut(bytes, len))
-            }
+            7 | 12 => Stream::Send { bytes: core::slice::from_raw_parts(bytes, len), wait },
+            8 | 13 => Stream::Receive { bytes: core::slice::from_raw_parts_mut(bytes, len), wait },
             _ => socket_trap(),
         }
     };
-    if size < 0 {
-        return if nonblocking {
-            transfer_error(size)
-        } else {
-            IO << 32
-        };
-    }
-    size as u64
+    let size = operate(fd, operation);
+    if size < 0 { transfer_error(size) } else { size as u64 }
 }
 
-#[derive(Clone, Copy)]
 struct NetworkGroup {
     handle: u64,
-    members: [u64; SOCKET_SLOTS],
+    members: Slab<u64>,
     listener: bool,
 }
 
 const GROUP_SLOTS: usize = 64;
-const GROUP_BASE: u64 = 1 << 47;
-const TIMER_BIT: u64 = 1 << 48;
-const LISTENER: u64 = 512;
-
-static GROUPS: State<[NetworkGroup; GROUP_SLOTS]> = State::new(
-    [NetworkGroup {
-        handle: 0,
-        members: [0; SOCKET_SLOTS],
-        listener: false,
-    }; GROUP_SLOTS],
-);
+static GROUPS: State<[Option<NetworkGroup>; GROUP_SLOTS]> =
+    State::new([const { None }; GROUP_SLOTS]);
 static NEXT_GROUP: Global<u64> = Global::new(GROUP_BASE);
 
-fn socket_trap() -> ! {
-    hardware_trap::trap()
-}
-
-fn live_group(groups: &mut [NetworkGroup; GROUP_SLOTS], handle: u64) -> Option<&mut NetworkGroup> {
-    let group = &mut groups[handle as usize % GROUP_SLOTS];
-    (handle != 0 && group.handle == handle).then_some(group)
+fn group_mut(groups: &mut [Option<NetworkGroup>], handle: u64) -> &mut NetworkGroup {
+    groups[handle as usize % GROUP_SLOTS].as_mut()
+        .filter(|g| g.handle == handle).unwrap_or_else(|| socket_trap())
 }
 
 fn socket_group(op: u64, handle: u64, operand: u64) -> u64 {
-    // The socket table is used inside the use of the groups, and nowhere are
-    // the groups used inside a use of the socket table.
     GROUPS.with(|groups| {
         if op == 15 {
             for _ in 0..GROUP_SLOTS {
                 let token = NEXT_GROUP.get();
-                if token >= TIMER_BIT {
-                    break;
-                }
+                if token >= TIMER_BIT { break; }
                 NEXT_GROUP.set(token + 1);
                 let group = &mut groups[token as usize % GROUP_SLOTS];
-                if group.handle == 0 {
-                    *group = NetworkGroup {
-                        handle: token,
-                        members: [0; SOCKET_SLOTS],
-                        listener: handle == LISTENER,
-                    };
+                if group.is_none() {
+                    *group = Some(NetworkGroup { handle: token, members: Slab::new(), listener: handle == LISTENER });
                     return token;
                 }
             }
             socket_trap();
         }
-        let group = live_group(groups, handle).unwrap_or_else(|| socket_trap());
+        let group = group_mut(groups, handle);
         SOCKETS.with(|sockets| {
-            if op == 17 {
-                let member = group
-                    .members
-                    .get_mut(operand as usize)
-                    .unwrap_or_else(|| socket_trap());
-                let token = *member;
-                let socket = &mut sockets[token as usize % SOCKET_SLOTS];
-                if token == 0 || socket.handle != token {
-                    socket_trap();
-                }
-                *member = 0;
-                socket.grouped = false;
-                return token;
-            }
-            let socket = &mut sockets[operand as usize % SOCKET_SLOTS];
-            if op != 16 || operand == 0 || socket.handle != operand || socket.grouped || socket.busy {
+            let token = if op == 17 {
+                group.members.remove(operand as usize).unwrap_or_else(|| socket_trap())
+            } else { operand };
+            let socket = sockets.get_mut(slot(token)).unwrap_or_else(|| socket_trap());
+            if socket.source.token != token || socket.busy || socket.connecting.is_some() || socket.failure != 0 || socket.grouped != (op == 17) {
                 socket_trap();
             }
-            let Some(index) = group.members.iter().position(|member| *member == 0) else {
-                socket_trap();
-            };
-            group.members[index] = operand;
-            socket.grouped = true;
-            index as u64
+            socket.grouped = op == 16;
+            reactor::changed();
+            if op == 17 { return token; }
+            group.members.insert(SOCKET_INDICES, u64::MAX, |_, _| token)
+                .unwrap_or_else(|| socket_trap()) as u64
         })
     })
 }
 
-/// The members of the live group `handle`, copied out.
-fn group_members(handle: u64) -> Option<[u64; SOCKET_SLOTS]> {
-    GROUPS.with(|groups| live_group(groups, handle).map(|group| group.members))
-}
-
-fn socket_close_group(channel: c_int, handle: u64) -> bool {
-    // The members are copied out, so neither table is in use while a member
-    // is closed.
-    let Some(members) = group_members(handle) else {
-        return false;
-    };
-    for token in members {
-        if token != 0 {
-            let slot = token as usize % SOCKET_SLOTS;
-            if socket_state(slot).0 != token {
-                socket_trap();
-            }
-            socket_close(channel, slot as u32);
-        }
+fn socket_close_group(handle: u64) -> bool {
+    let group = GROUPS.with(|groups| {
+        let place = &mut groups[handle as usize % GROUP_SLOTS];
+        if place.as_ref()?.handle == handle { place.take() } else { None }
+    });
+    let Some(group) = group else { return false };
+    for &token in group.members.values() {
+        socket_close(slot(token));
     }
-    // Closing a socket changes no group, so this is the group found above.
-    GROUPS.with(|groups| groups[handle as usize % GROUP_SLOTS].handle = 0);
     true
 }
 
-enum PollTarget {
-    Socket(usize),
+pub(super) fn shutdown() {
+    reactor::shutdown();
+    GROUPS.with(|groups| *groups = [const { None }; GROUP_SLOTS]);
+    SOCKETS.with(|sockets| {
+        for socket in sockets.values() {
+            operate(socket.source.fd, Stream::Close);
+        }
+        *sockets = Slab::new();
+    });
+}
+
+enum Target {
+    Socket(Source, Option<u64>),
     Worker(u64),
     Timer(u64),
     Closed,
 }
 
-// The dispatcher supplies the group (if any) and the writable guest entries.
-unsafe fn socket_poll(
-    channel: c_int,
-    listener: bool,
-    entries: *mut u64,
-    count: u64,
-    group: u64,
-) -> u64 {
+fn target(group: u64, index: u64) -> Target {
     unsafe extern "C" {
         fn witchy_timer_due(handle: u64, due: *mut u64) -> bool;
-        safe fn witchy_clock_now_ms(grant: u64) -> u64;
     }
-    use super::threads::workers;
-    const LISTENER_SLOT: u64 = 16_777_215;
-    const CLOCK: u64 = 16;
-
-    if count > 4097 {
-        socket_trap();
-    }
-    // A copy: nothing below changes a group.
-    let group = if group == 0 {
-        None
+    let token = if group == 0 {
+        index
     } else {
-        let live = GROUPS.with(|groups| live_group(groups, group).map(|group| *group));
-        Some(live.unwrap_or_else(|| socket_trap()))
-    };
-    if count == 0 {
-        return 0;
-    }
-    let entries = unsafe { core::slice::from_raw_parts_mut(entries, count as usize) };
-    let target = |slot: u64| {
-        let handle = if let Some(group) = &group {
-            if slot == LISTENER_SLOT {
-                if !group.listener {
-                    socket_trap();
-                }
+        GROUPS.with(|groups| {
+            let group = group_mut(groups, group);
+            if index == LISTENER_SLOT {
+                if !group.listener { socket_trap(); }
                 LISTENER
             } else {
-                group.members.get(slot as usize).copied().unwrap_or(0)
+                group.members.get(index as usize).copied().unwrap_or(0)
             }
-        } else {
-            slot
-        };
-        if group.is_none() && workers::is_ticket(handle) {
-            return PollTarget::Worker(handle);
-        }
-        if handle == LISTENER && listener {
-            return PollTarget::Socket(0);
-        }
-        let index = handle as usize % SOCKET_SLOTS;
-        let (token, grouped) = socket_state(index);
-        if handle != 0 && token == handle && (group.is_some() || !grouped) {
-            return PollTarget::Socket(index + 1);
-        }
-        let mut due = 0;
-        if group.is_none() && unsafe { witchy_timer_due(handle, &mut due) } {
-            return PollTarget::Timer(due);
-        }
-        PollTarget::Closed
+        })
     };
-
-    let mut request = [0; SOCKET_SLOTS + 1];
-    let mut timeout = 5000;
-    let mut has_socket = false;
-    let mut has_worker = false;
-    let mut soonest: Option<u64> = None;
-    for &entry in entries.iter() {
-        if entry == 0 && group.is_none() {
-            continue;
+    if token == LISTENER {
+        return descriptor(token).map_or(Target::Closed, |source| Target::Socket(source, None));
+    }
+    if group == 0 && threads::workers::is_ticket(token) {
+        return Target::Worker(token);
+    }
+    if group == 0 && token >= TIMER_BIT {
+        let mut due = 0;
+        // SAFETY: one initialized writable deadline.
+        if unsafe { witchy_timer_due(token, &mut due) } {
+            return Target::Timer(due);
         }
-        match target(entry >> 8) {
-            PollTarget::Socket(index) => {
-                request[index] |= (entry as u8 & 3) | 4;
+    }
+    SOCKETS.with(|table| {
+        let Some(socket) = table.get(slot(token)) else { return Target::Closed };
+        if socket.source.token != token || socket.grouped != (group != 0) || socket.source.fd < 0 {
+            return Target::Closed;
+        }
+        Target::Socket(socket.source, socket.connecting.map(|c| c.deadline))
+    })
+}
+
+// The dispatcher supplies writable guest entries. No shared table or
+// reference to a socket stays borrowed during a blocking wait.
+unsafe fn socket_poll(entries: *mut u64, count: u64, group: u64) -> u64 {
+    if group != 0 {
+        GROUPS.with(|groups| { group_mut(groups, group); });
+    }
+    if count == 0 { return 0; }
+    if count > 8193 { socket_trap(); }
+    // SAFETY: the guest supplies an exclusive slice of count entries.
+    let entries = unsafe { core::slice::from_raw_parts_mut(entries, count as usize) };
+    if group == 0 && entries.iter().all(|entry| *entry == 0) {
+        return 0;
+    }
+    // User events can coalesce or refer to a different socket or team.
+    // Recheck them against the original deadline, including after EINTR.
+    let until = monotonic_ms() + 5000;
+    let mut timeout = 5000;
+    loop {
+        let ready = poll_once(entries, group, timeout);
+        if ready != 0 {
+            return ready;
+        }
+        let left = until.saturating_sub(monotonic_ms());
+        if left == 0 {
+            return 0;
+        }
+        timeout = left as u32;
+    }
+}
+
+fn poll_once(entries: &mut [u64], group: u64, mut timeout: u32) -> u64 {
+    unsafe extern "C" {
+        safe fn witchy_clock_now_ms(grant: u64) -> u64;
+    }
+    use threads::workers;
+    const CLOCK: u64 = 16;
+    let reusable = entries.len() >= 32 && !threads::threaded();
+    let mut driver = None;
+    if reusable && let Some(mut previous) = Driver::idle() {
+        if let Some(ready) = previous.reuse(entries, group, timeout) {
+            previous.recycle();
+            return ready;
+        }
+        driver = Some(previous);
+    }
+    let mut has_worker = false;
+    let mut has_socket = false;
+    let mut timer = None;
+    let mut dial = u64::MAX;
+    for &entry in entries.iter() {
+        if entry == 0 && group == 0 { continue; }
+        match target(group, entry >> 8) {
+            Target::Socket(source, deadline) => {
                 has_socket = true;
+                if !driver.get_or_insert_with(Driver::take).request(source, entry as u8) {
+                    socket_trap();
+                }
+                if let Some(due) = deadline { dial = dial.min(due); }
             }
-            PollTarget::Timer(due) => soonest = Some(soonest.map_or(due, |time| time.min(due))),
-            PollTarget::Worker(ticket) => {
+            Target::Timer(due) => timer = Some(due.min(timer.unwrap_or(due))),
+            Target::Worker(ticket) => {
                 has_worker = true;
                 if workers::flags(ticket) != 0 { timeout = 0; }
             }
-            PollTarget::Closed => timeout = 0,
+            Target::Closed => timeout = 0,
         }
     }
-    if let Some(due) = soonest.filter(|_| timeout != 0) {
-        timeout = due
-            .saturating_sub(witchy_clock_now_ms(CLOCK))
-            .min(timeout.into()) as u32;
+    if let Some(timer) = timer && timeout != 0 {
+        timeout = timer.saturating_sub(witchy_clock_now_ms(CLOCK)).min(timeout.into()) as u32;
     }
-    if has_worker && timeout != 0 {
-        // Completion can itself require the runtime lock. With sockets,
-        // sleep at most one millisecond before checking descriptors too.
-        // No host table reference is live across this unlocked interval.
-        let wait = if has_socket { timeout.min(1) } else { timeout };
-        super::threads::unlocked(|| workers::wait(entries, wait));
-        timeout = 0;
+    if dial != u64::MAX && timeout != 0 {
+        timeout = dial.saturating_sub(monotonic_ms()).min(timeout.into()) as u32;
     }
-    if channel < 0 {
-        // With no network grant, only timers and worker entries may wait.
-        // The worker wait above already accounted for the earliest timer.
-        if has_socket {
-            socket_trap();
-        }
-        if soonest.is_some() && timeout != 0 {
-            super::threads::unlocked(|| super::sys::nanosleep(&super::sys::Timespec {
+    if has_socket {
+        let cache = (reusable && timeout != 0 && dial == u64::MAX
+            && !has_worker && timer.is_none()).then_some(group);
+        if !driver.as_mut().unwrap().wait(entries, has_worker, timeout, cache) { socket_trap(); }
+    } else if timeout != 0 {
+        if has_worker {
+            threads::unlocked(|| workers::wait(entries, timeout));
+        } else if timer.is_some() {
+            threads::unlocked(|| super::sys::nanosleep(&super::sys::Timespec {
                 seconds: i64::from(timeout / 1000),
                 nanos: i64::from(timeout % 1000) * 1_000_000,
             }));
         }
-    } else if (has_socket || soonest.is_some())
-        && super::io_calls::witchy_net_poll(channel, &mut request, timeout) < 0
-    {
-        socket_trap();
     }
-    let now = soonest.map_or(0, |_| witchy_clock_now_ms(CLOCK));
+    let now = if timer.is_none() { 0 } else { witchy_clock_now_ms(CLOCK) };
+    let elapsed = if dial == u64::MAX { 0 } else { monotonic_ms() };
     let mut ready = 0;
     for entry in entries {
-        if *entry == 0 && group.is_none() {
-            continue;
-        }
-        let flags = match target(*entry >> 8) {
-            PollTarget::Socket(index) => u64::from(request[index]) & (16 | ((*entry & 3) << 2)),
-            PollTarget::Timer(due) => {
-                if now >= due {
-                    4
-                } else {
-                    0
-                }
+        if *entry == 0 && group == 0 { continue; }
+        let flags = match target(group, *entry >> 8) {
+            Target::Socket(_, Some(due)) if elapsed >= due => 16,
+            Target::Socket(source, _) => {
+                let flags = driver.as_ref().map_or(16, |d| d.flags(source));
+                u64::from(flags) & (16 | ((*entry & 3) << 2))
             }
-            PollTarget::Worker(ticket) => workers::flags(ticket),
-            PollTarget::Closed => 16,
+            Target::Timer(due) => if now >= due { 4 } else { 0 },
+            Target::Worker(ticket) => workers::flags(ticket),
+            Target::Closed => 16,
         };
         *entry = (*entry & !28) | flags;
         ready += u64::from(flags != 0);
     }
+    if let Some(driver) = driver { driver.recycle(); }
     ready
 }
 
-static NEXT_SOCKET: Global<u64> = Global::new(FIRST_SOCKET);
-
-// The dispatcher validates the grant and resolves the endpoint before opening.
-fn socket_open(channel: c_int, op: u64, endpoint: u32) -> u64 {
-    unsafe extern "C" {
-        safe fn witchy_net_connect(channel: c_int, slot: u32, endpoint: u32) -> c_int;
-        safe fn witchy_net_accept(channel: c_int, slot: u32, wait: bool) -> c_int;
-    }
-    const FAILED_HANDLE: u64 = 8;
-    const TOO_LARGE: u64 = 3;
-    const REFUSED: u64 = 4;
-    const TIMED_OUT: u64 = 6;
-    const WOULD_BLOCK: u64 = 7;
-    const IO_TIMED_OUT: c_int = -3;
-
-    for _ in 0..SOCKET_SLOTS {
-        let token = NEXT_SOCKET.get();
-        if token >= GROUP_BASE {
-            break;
+// Try the launcher's numeric answers in order. No resolution or blocking
+// connect occurs in a task. Each attempt gets the synchronous five seconds.
+fn next_address(endpoint: u32, start: u8) -> Option<(c_int, u8, Option<Connecting>)> {
+    let remote = io_state::with(|io| io.endpoint(endpoint))??;
+    for i in start as usize..remote.count as usize {
+        let address = &remote.addresses[i].0[..remote.lengths[i] as usize];
+        if let Some((fd, pending)) = start_dial(address) {
+            let connecting = pending.then(|| Connecting { endpoint, deadline: monotonic_ms() + 5000 });
+            return Some((fd, i as u8, connecting));
         }
-        NEXT_SOCKET.set(token + 1);
-        let slot = token as usize % SOCKET_SLOTS;
-        // Reserve before releasing the runtime lock in connect or accept.
-        // Only publish the new handle after its descriptor is installed.
-        if SOCKETS.with(|sockets| {
-            if sockets[slot].handle != 0 || sockets[slot].busy { return true; }
-            sockets[slot].busy = true;
-            false
-        }) {
-            continue;
-        }
-        let result = {
-            match op {
-                2 => witchy_net_connect(channel, slot as u32, endpoint),
-                9 | 11 => witchy_net_accept(channel, slot as u32, op == 9),
-                _ => socket_trap(),
-            }
-        };
-        SOCKETS.with(|sockets| sockets[slot].busy = false);
-        let error = match result {
-            0 => {
-                // The socket call is over, so the table is used only here.
-                SOCKETS.with(|sockets| {
-                    let socket = &mut sockets[slot];
-                    socket.handle = token;
-                    socket.accepted = op != 2;
-                });
-                return token;
-            }
-            IO_TIMED_OUT if op == 9 => TIMED_OUT,
-            IO_TIMED_OUT => WOULD_BLOCK,
-            _ if op == 2 => REFUSED,
-            _ => SOCKET_IO_ERROR as u64,
-        };
-        return FAILED_HANDLE + error;
     }
-    FAILED_HANDLE + TOO_LARGE
+    None
+}
+
+fn connection_status(socket: &mut Socket) -> u64 {
+    let Some(pending) = socket.connecting else { return socket.failure };
+    let fd = socket.source.fd;
+    let result = ready(fd, true, 0);
+    if result == 0 && monotonic_ms() < pending.deadline { return WOULD_BLOCK; }
+    if result < 0 && super::errno::get() == 4 { return WOULD_BLOCK; }
+    socket.connecting = None;
+    if result == 1 && dial_succeeded(fd) { return 0; }
+    operate(fd, Stream::Close);
+    reactor::changed();
+    if let Some((fd, attempt, next)) = next_address(pending.endpoint, socket.source.attempt + 1) {
+        socket.source.fd = fd;
+        socket.source.attempt = attempt;
+        socket.connecting = next;
+        if next.is_some() { WOULD_BLOCK } else { 0 }
+    } else {
+        socket.source.fd = -1;
+        socket.failure = if result == 0 { TIMED_OUT } else { REFUSED };
+        socket.failure
+    }
+}
+
+fn socket_open(op: u64, endpoint: u32) -> u64 {
+    let accepted = matches!(op, 9 | 11);
+    let (fd, attempt, connecting) = if op == 14 {
+        let Some(started) = next_address(endpoint, 0) else { return FAILED_HANDLE + REFUSED };
+        started
+    } else {
+        let mut fd = -1;
+        let status = if accepted {
+            let listener = listener_fd();
+            let mut accept = || stream_operation(&[], listener, &mut fd, Stream::Accept { wait: op == 9 });
+            if op == 9 { threads::unlocked(accept) } else { accept() }
+        } else {
+            let Some(remote) = io_state::with(|io| io.endpoint(endpoint)).flatten() else {
+                return FAILED_HANDLE + REFUSED;
+            };
+            threads::unlocked(|| stream_operation(&[remote], -1, &mut fd, Stream::Connect(0)))
+        };
+        if status != 0 {
+            return FAILED_HANDLE + match status {
+                -3 if op == 9 => TIMED_OUT,
+                -3 => WOULD_BLOCK,
+                _ if accepted => IO,
+                _ => REFUSED,
+            };
+        }
+        (fd, 0, None)
+    };
+    // The descriptor stays local until installed, including across unlocked
+    // blocking calls. A refused table grow must close the unclaimed fd.
+    let handle = SOCKETS.with(|table| {
+        let index = table.insert(SOCKET_INDICES, GENERATIONS, |index, generation| {
+            let token = FIRST_SOCKET + generation * SOCKET_INDICES as u64 + index as u64;
+            Socket {
+                source: Source { token, fd, attempt },
+                accepted, grouped: false, busy: false, connecting, failure: 0, queued: List::new(),
+            }
+        })?;
+        Some(table.get(index)?.source.token)
+    });
+    if let Some(handle) = handle {
+        if accepted { super::io_calls::accepted_connection(); }
+        handle
+    } else {
+        operate(fd, Stream::Close);
+        FAILED_HANDLE + TOO_LARGE
+    }
 }
 
 const NET: u64 = 4;
@@ -640,7 +599,7 @@ unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count
         if handle != 0 {
             socket_trap();
         }
-        return unsafe { socket_poll(channel, listener.is_some(), operand as *mut u64, count, 0) };
+        return unsafe { socket_poll(operand as *mut u64, count, 0) };
     }
     if channel < 0 || endpoint_count > ENDPOINT_LIMIT {
         socket_trap();
@@ -653,7 +612,7 @@ unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count
     let listener_grant = handle == LISTENER && listening;
     let failed = handle > FAILED_HANDLE && handle <= FAILED_HANDLE + 7;
     match op {
-        0..=2 => {
+        0..=2 | 14 | 20 | 21 => {
             if !net {
                 socket_trap();
             }
@@ -663,9 +622,20 @@ unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count
                 push_address_byte(index, byte);
                 return 0;
             }
-            // A copy, so the table is not in use while endpoints are compared
-            // and the socket is opened.
-            let Some(address) = take_address(index) else {
+            // The native library always supplies one complete address.
+            // Keep byte staging only for callers of the original raw ABI.
+            let address = if matches!(op, 14 | 20 | 21) {
+                if count == 0 || count >= 256 || operand == 0 {
+                    return FAILED_HANDLE + 1;
+                }
+                let len = count as usize;
+                let mut bytes = [0; 256];
+                // SAFETY: the compiler supplies a readable byte slice for this call.
+                bytes[..len].copy_from_slice(unsafe { core::slice::from_raw_parts(operand as *const u8, len) });
+                PendingAddress { bytes, len }
+            } else if let Some(address) = take_address(index) {
+                address
+            } else {
                 return FAILED_HANDLE + 1;
             };
             let Ok(candidate) = CStr::from_bytes_with_nul(&address.bytes[..=address.len]) else {
@@ -682,48 +652,46 @@ unsafe extern "C" fn witchy_native_net(op: u64, handle: u64, operand: u64, count
             let Some(endpoint) = endpoint else {
                 return FAILED_HANDLE + 1;
             };
-            return if op == 1 {
+            return if matches!(op, 1 | 20) {
                 FIRST_NARROWED + endpoint as u64
             } else {
-                socket_open(channel, op, endpoint as u32)
+                socket_open(op, endpoint as u32)
             };
         }
-        9 | 11 if listener_grant => return socket_open(channel, op, 0),
+        9 | 11 if listener_grant => return socket_open(op, 0),
         9 | 11 => socket_trap(),
         18 => {
             if handle == 0 {
                 socket_trap();
             }
-            return unsafe { socket_poll(channel, listening, operand as *mut u64, count, handle) };
+            return unsafe { socket_poll(operand as *mut u64, count, handle) };
         }
         15 if !(net || listener_grant) => socket_trap(),
         15..=17 => return socket_group(op, handle, operand),
-        6 if socket_close_group(channel, handle) || net || failed => return 0,
+        6 if socket_close_group(handle) || net || failed => return 0,
         _ => {}
     }
-    let slot = handle as usize % SOCKET_SLOTS;
-    // Copies: the transfer and the close below use the table themselves.
-    let (token, grouped, accepted) = SOCKETS.with(|sockets| {
-        let socket = &sockets[slot];
-        (socket.handle, socket.grouped, socket.accepted)
-    });
-    let live = handle != 0 && token == handle;
     if op == 3 {
-        if net || live {
-            return 0;
-        }
-        if failed {
-            return handle - FAILED_HANDLE;
-        }
+        if net { return 0; }
+        if failed { return handle - FAILED_HANDLE; }
     }
-    if !live || grouped {
-        socket_trap();
-    }
+    let index = slot(handle);
+    let (accepted, status) = SOCKETS.with(|table| {
+        let socket = table.get_mut(index).unwrap_or_else(|| socket_trap());
+        if socket.source.token != handle || socket.grouped || socket.busy { socket_trap(); }
+        if !matches!(op, 3 | 6) && (socket.connecting.is_some() || socket.failure != 0) {
+            socket_trap();
+        }
+        let status = if op == 3 { connection_status(socket) } else { 0 };
+        (socket.accepted, status)
+    });
     match op {
-        4 | 5 | 7 | 8 | 12 | 13 => unsafe {
-            socket_transfer(channel, slot as u32, op, operand, count)
-        },
-        6 => socket_close(channel, slot as u32) as u64,
+        3 => status,
+        4 | 5 | 7 | 8 | 12 | 13 => with_socket(index, |fd, queue| {
+            // SAFETY: the guest supplied the span for this transfer.
+            unsafe { transfer(queue, fd, op, operand, count) }
+        }),
+        6 => socket_close(index),
         10 if accepted && count != 0 => {
             let Some(endpoint) = listener else { return 0 };
             // The guest ABI supplies a writable span. Limit it to the maximum

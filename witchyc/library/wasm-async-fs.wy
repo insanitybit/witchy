@@ -1,0 +1,237 @@
+// Bounded file work for a scheduler task. A request owns its directory
+// handle, path and any data until the worker finishes. No loan crosses
+// the worker boundary. The pool drains every uncollected completion.
+import "wasm-fs.wy"
+import "wasm-parallel.wy"
+import "wasm-vec.wy"
+import "wasm-string.wy"
+import "wasm-tasks.wy"
+
+pub type AsyncFsError:
+    FileError(FsError)
+    FileRefused(Refusal)
+    FileWait(AwaitError)
+    FileStopped
+
+pub type FileCompletion:
+    FileBytes(Vec<U8>)
+    FileWritten(U64)
+
+impl Discard for FileCompletion:
+    fn discard(self: FileCompletion):
+        match self:
+            FileBytes(bytes):
+                bytes.close()
+            FileWritten(count):
+                ()
+
+type Finished:
+    result: Result<FileCompletion, AsyncFsError>
+
+impl Discard for Finished:
+    fn discard(self: Finished):
+        match self.result:
+            Ok(value):
+                value.discard()
+            Err(why):
+                ()
+
+// A refused closure must give back its duplicate even if never called.
+type ReadRoot:
+    dir: Dir<Read>
+
+impl Discard for ReadRoot:
+    fn discard(self: ReadRoot):
+        self.dir.close()
+
+type WriteRoot:
+    dir: Dir<Write>
+
+impl Discard for WriteRoot:
+    fn discard(self: WriteRoot):
+        self.dir.close()
+
+pub sealed type FilePool:
+    queue: Offload<Finished>
+    heap: Allocator
+    capacity: U64
+    budget: U64
+
+impl FilePool:
+    pub fn new(heap: &Allocator, workers: U64, capacity: U64, budget: U64) -> Result<FilePool, PoolError>:
+        let queue: Offload<Finished> = Offload.new(heap, workers, capacity, budget)?
+        return Ok(FilePool(queue, heap.share(), capacity, budget))
+
+    pub fn stats(self: &FilePool) -> WorkerStats:
+        return (*self).queue.stats()
+
+    // Reject before allocating a copy. Offload performs the final check
+    // including the actual closure and result layouts.
+    fn charge(self: &FilePool, path: &str, size: U64) -> Result<U64, AsyncFsError>:
+        if !memory.in_task():
+            return Err(FileRefused(WrongContext))
+        if first_word() == CANCELLED:
+            return Err(FileRefused(Stopping))
+        if path.byte_len() == 0 || path.byte_len() > 4094:
+            return Err(FileError(InvalidPath))
+        if (*self).queue.len() >= (*self).capacity:
+            return Err(FileRefused(Full))
+        let used = self.stats()
+        if used.workers == 0:
+            return Err(FileRefused(NoWorker))
+        let available = (*self).budget - used.bytes
+        if size > available || path.byte_len() > available - size:
+            return Err(FileRefused(Full))
+        return Ok(size + path.byte_len())
+
+    // Read through EOF. Exceeding limit returns TooLarge, never a prefix.
+    pub fn start_read(self: &mut FilePool, dir: &Dir<Read>, path: &str, limit: U64) -> Result<Job, AsyncFsError>:
+        let charge = self.charge(path, limit)?
+        let heap: Allocator = (*self).heap.share()
+        let Ok(name): String = String.from_str(&heap, path) else Err(code):
+            return Err(FileError(NoRoom(code)))
+        let Ok(copy) = dir.try_clone() else Err(why):
+            name.close()
+            return Err(FileError(why))
+        let root: ReadRoot = ReadRoot(copy)
+        match (*self).queue.submit(charge, once fn() -> Finished: read_work(root, heap, name, limit)):
+            Ok(job):
+                return Ok(job)
+            Err(back):
+                let why = back.why
+                back.work.discard()
+                return Err(FileRefused(why))
+
+    // Copy the input before returning. Later changes to the caller's
+    // buffer cannot affect the staged write.
+    pub fn start_write(self: &mut FilePool, dir: &Dir<Write>, path: &str, data: &[U8]) -> Result<Job, AsyncFsError>:
+        let charge = self.charge(path, data.len())?
+        let heap: Allocator = (*self).heap.share()
+        let Ok(name): String = String.from_str(&heap, path) else Err(code):
+            return Err(FileError(NoRoom(code)))
+        let Ok(mut bytes): Vec<U8> = Vec.with_capacity(&heap, data.len()) else Err(code):
+            name.close()
+            return Err(FileError(NoRoom(code)))
+        if let Err(code) = bytes.extend_from_slice_mut(&heap, data):
+            bytes.close()
+            name.close()
+            return Err(FileError(NoRoom(code)))
+        let Ok(copy) = dir.try_clone() else Err(why):
+            name.close()
+            bytes.close()
+            return Err(FileError(why))
+        let root: WriteRoot = WriteRoot(copy)
+        match (*self).queue.submit(charge, once fn() -> Finished: write_work(root, name, bytes)):
+            Ok(job):
+                return Ok(job)
+            Err(back):
+                let why = back.why
+                back.work.discard()
+                return Err(FileRefused(why))
+
+    pub fn wait_entry(self: &FilePool, job: Job) -> Result<U64, AwaitError>:
+        return (*self).queue.wait_entry(job)
+
+    pub fn cancel(self: &FilePool, job: Job):
+        (*self).queue.cancel(job)
+
+    pub fn try_take(self: &mut FilePool, job: Job) -> Result<Option<FileCompletion>, AsyncFsError>:
+        let Ok(ready) = (*self).queue.try_take(job) else Err(why):
+            return Err(FileWait(why))
+        let Some(done) = ready else None:
+            return Ok(None)
+        let value = done.result?
+        return Ok(Some(value))
+
+    pub fn wait(self: &mut FilePool, job: Job) -> Result<FileCompletion, AsyncFsError> suspends:
+        let Ok(done) = (*self).queue.wait(job) else Err(why):
+            return Err(FileWait(why))
+        return done.result
+
+    pub fn read(self: &mut FilePool, dir: &Dir<Read>, path: &str, limit: U64) -> Result<Vec<U8>, AsyncFsError> suspends:
+        let job = self.start_read(dir, path, limit)?
+        let value = self.wait(job)?
+        let FileBytes(data) = value else FileWritten(count):
+            unreachable
+        return Ok(data)
+
+    pub fn write(self: &mut FilePool, dir: &Dir<Write>, path: &str, data: &[U8]) -> Result<U64, AsyncFsError> suspends:
+        let job = self.start_write(dir, path, data)?
+        let value = self.wait(job)?
+        let FileWritten(count) = value else FileBytes(bytes):
+            unreachable
+        return Ok(count)
+
+impl Drain for FilePool:
+    fn drain(self: FilePool) suspends:
+        let FilePool(queue, heap, capacity, budget) = self
+        queue.drain()
+
+fn read_work(root: ReadRoot, heap: Allocator, path: String, limit: U64) -> Finished:
+    let result = read_file(&root.dir, &heap, &path, limit)
+    root.discard()
+    path.close()
+    return Finished(result)
+
+fn read_file(dir: &Dir<Read>, heap: &Allocator, path: &String, limit: U64) -> Result<FileCompletion, AsyncFsError>:
+    if stop_requested():
+        return Err(FileStopped)
+    let Ok(file) = dir.open_path(path) else Err(why):
+        return Err(FileError(why))
+    let Ok(mut data) = Vec.filled_ascii(heap, limit, 0) else Err(code):
+        file.close()
+        return Err(FileError(NoRoom(code)))
+    let result = read_buffer(&file, data.as_mut_slice())
+    file.close()
+    let Ok(count) = result else Err(why):
+        data.close()
+        return Err(why)
+    data.truncate_mut(count)
+    return Ok(FileBytes(data))
+
+fn read_buffer(file: &File<Read>, data: &mut [U8]) -> Result<U64, AsyncFsError>:
+    let mut at: U64 = 0
+    let end = data.len()
+    while at < end:
+        if stop_requested():
+            return Err(FileStopped)
+        let count = file.read_some(data.part(at, end))
+        if count == 0:
+            return Ok(at)
+        at += count
+    let mut extra: [U8; 1] = [0]
+    if file.read_some(extra.slice_mut()) != 0:
+        return Err(FileError(TooLarge))
+    return Ok(at)
+
+fn write_work(root: WriteRoot, path: String, data: Vec<U8>) -> Finished:
+    let result = write_file(&root.dir, &path, data.as_slice())
+    root.discard()
+    path.close()
+    data.close()
+    return Finished(result)
+
+fn write_file(dir: &Dir<Write>, path: &String, data: &[U8]) -> Result<FileCompletion, AsyncFsError>:
+    if stop_requested():
+        return Err(FileStopped)
+    let Ok(file) = dir.create_path(path) else Err(why):
+        return Err(FileError(why))
+    let mut at: U64 = 0
+    while at < data.len():
+        if stop_requested():
+            file.abandon()
+            return Err(FileStopped)
+        let mut end = data.len()
+        if end - at > 65536:
+            end = at + 65536
+        if let Err(why) = file.write_bytes(data.part(at, end)):
+            file.abandon()
+            return Err(FileError(why))
+        at = end
+    // Once publication starts, report its outcome even if stop races it.
+    if stop_requested():
+        file.abandon()
+        return Err(FileStopped)
+    if let Err(why) = file.finish():
+        return Err(FileError(why))
+    return Ok(FileWritten(at))

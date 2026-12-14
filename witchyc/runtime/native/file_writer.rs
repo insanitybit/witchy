@@ -119,8 +119,15 @@ unsafe extern "C" fn witchy_open_directory_output(
         if bytes.is_null() {
             return IO;
         }
+        // Reserve the slot before dropping the runtime lock. Never put back an old
+        // copy of the other slots after an open that allowed another writer to run.
+        outputs[slot].handle = handle;
+        OUTPUTS.set(outputs);
         let result = witchy_io_output_open(channel(), slot as u32, path, exclusive, append);
+        let mut outputs = OUTPUTS.get();
         if result != 0 {
+            outputs[slot] = Output::EMPTY;
+            OUTPUTS.set(outputs);
             unsafe { free(bytes.cast()) };
             return status(result);
         }
@@ -137,7 +144,7 @@ unsafe extern "C" fn witchy_open_directory_output(
 }
 
 /// For a slice write, the guest emitter supplies a readable span. Output
-/// buffers are private to the runtime and calls are serialized.
+/// buffers are private to each owned file until it is finished or abandoned.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_write_file(op: u64, handle: u64, value: u64, count: u64) -> u64 {
     let channel = channel();

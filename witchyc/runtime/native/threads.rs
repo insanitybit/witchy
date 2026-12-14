@@ -49,6 +49,7 @@ unsafe impl Sync for Lock {}
 static LOCK: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 static INPUT: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 static OUTPUT: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
+static PUBLICATION: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 static ERROR: Lock = Lock(core::cell::UnsafeCell::new(Opaque([0; 8])));
 /// Set before the first thread starts; never cleared.
 static THREADED: AtomicBool = AtomicBool::new(false);
@@ -90,6 +91,12 @@ fn stream<R>(lock: &Lock, f: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Namespace changes and complete appends are serialized independently of guest tasks.
+/// The caller has released the runtime lock and owns its paths and descriptors.
+pub(super) fn publication<R>(f: impl FnOnce() -> R) -> R {
+    stream(&PUBLICATION, f)
+}
+
 pub(super) fn input<R>(f: impl FnOnce() -> R) -> R {
     stream(&INPUT, f)
 }
@@ -108,7 +115,7 @@ pub(super) fn locked<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// Run `f` without the runtime lock, inside a runtime call that holds it: for a wait on a
-/// descriptor only the calling thread uses. `f` must not reach runtime state.
+/// descriptor only the calling thread uses. `f` may read frozen launch facts and must not borrow shared mutable runtime state.
 pub(super) fn unlocked<R>(f: impl FnOnce() -> R) -> R {
     witchy_runtime_leave();
     let result = f();
@@ -148,7 +155,7 @@ fn first_thread() -> bool {
     }
     // SAFETY: no other thread exists yet. Publish only after every
     // mutex and the task key are usable, unwinding a partial setup.
-    let locks = [&LOCK, &INPUT, &OUTPUT, &ERROR];
+    let locks = [&LOCK, &INPUT, &OUTPUT, &ERROR, &PUBLICATION];
     let mut count = 0;
     for lock in locks {
         if unsafe { pthread_mutex_init(lock.0.get().cast(), core::ptr::null()) } != 0 { break; }

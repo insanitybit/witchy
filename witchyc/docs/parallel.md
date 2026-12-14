@@ -222,13 +222,104 @@ Generations prevent stale receipts from claiming a reused slot. The
 runtime never executes guest work or joins an OS thread while holding
 the queue mutex.
 
-The scheduler rechecks completion under the same mutex before sleeping.
-With socket waits present it requests at most one millisecond of worker
-sleep before checking descriptors again. Native console streams have separate
-locks. Blocking socket operations reserve their slot and release the
-shared runtime lock during the wait. Concurrent writes can arrive in
-either order. Operations on the same stream can still block one another.
-This model gives no general nonblocking guarantee for arbitrary host calls.
+## Native event I/O
+
+Use `listener.accept()`, `net.connect_async(address)`, `socket.read(buffer)`
+and `socket.write(bytes)` inside a task. Use `try_accept`, `try_read` and
+`try_write` to drive an explicit loop. A readiness indication means the
+caller should retry. Reads can return fewer bytes than requested, including
+zero at EOF. Use `read_exact_async` to wait for a full buffer.
+
+Native `only`, `connect` and `connect_async` each pass the whole address
+to the runtime in one call. Concurrent users of grants for the same
+endpoint cannot mix their addresses. Each dial checks the endpoint against
+the `Net` grant, including any narrowing by `only`.
+
+`connect_async` is native-only. It tries the numeric
+answers prepared at launch in order. A pending TCP connection waits for
+writability or failure, with a five-second timeout per answer. Only the
+owner consumes the socket error. A cancelled task closes the pending
+descriptor and returns `Err(Cancelled)`. See [the dial and cancellation
+example](../tests/event-io/connect.wy). Synchronous `connect` and blocking
+library protocols can still occupy the calling thread.
+
+The [event driver](../runtime/native/net_reactor.rs) uses level-triggered
+kqueue on macOS and epoll on Linux. It merges duplicate interests, keeps
+registrations across waits and reports results in the original entry slots.
+An unchanged set of established sockets on one thread needs one validation
+pass and updates only the ready entries. The public array API still takes
+work proportional to the number of entries. Overlapping waits own separate
+kernel queues. One idle queue is retained for reuse.
+
+The scheduler uses the earliest timer or pending dial deadline to limit
+the wait. With sockets and worker jobs together, it registers a wake handle
+and rechecks job completion under the publication mutex before sleeping.
+A completing worker signals the queue through a user event on Darwin or
+an eventfd on Linux. Worker-only waits use a condition variable. The
+scheduler releases the runtime lock while sleeping and rechecks handles
+after waking. Under descriptor pressure the driver can fall back to
+`poll`, rechecking concurrent activity at most 10 ms apart when threaded.
+The ordinary path needs no periodic worker polling.
+
+## File work from tasks
+
+Import `async_fs`, `fs`, `parallel` and `tasks`. Create a `FilePool` in
+a suspending function and keep it in a `using mut` scope. A pool reuses
+the workers and limits of `Offload`. Regular file operations may sleep
+in the OS. The worker owns the operation while the
+scheduler continues to step other tasks.
+
+```witchy
+import async_fs
+import fs
+import parallel
+import tasks
+import vec
+
+type CopyError:
+    PoolFailed(PoolError)
+    CopyFailed(AsyncFsError)
+
+fn copy(heap: &Allocator, input: &Dir<Read>, output: &Dir<Write>) -> Result<U64, CopyError> suspends:
+    let Ok(made) = FilePool.new(heap, 2, 4, 1048576) else Err(why):
+        return Err(PoolFailed(why))
+    using mut files = made:
+        let Ok(data) = files.read(input, "in", 200000) else Err(why):
+            return Err(CopyFailed(why))
+        let result = files.write(output, "out", data.as_slice())
+        data.close()
+        let Ok(count) = result else Err(why):
+            return Err(CopyFailed(why))
+        return Ok(count)
+```
+
+| Operation | Contract |
+|---|---|
+| `FilePool.new(heap, workers, capacity, budget)` | Returns a pool or `PoolError`. The limits and `stats()` fields match `Offload`. With zero workers, including Wasm, a valid request from a running task returns `FileRefused(NoWorker)`. |
+| `read(dir, path, limit)` | Suspends until EOF. Returns an owned `Vec<U8>` or `FileError(TooLarge)` if more than `limit` bytes were available. Close the returned vector. |
+| `write(dir, path, bytes)` | Suspends through staged replacement and returns the number of bytes written. Preserves the directory capability's publication rules. |
+| `start_read`, `start_write` | Use the same arguments and return a `Job`. Submit several requests before waiting to overlap them. A submitted request owns its path, a handle with the same directory rights and a copy of any source bytes. |
+| `wait_entry(job)`, `try_take(job)`, `wait(job)` | Use the entry with `pause_for` or `ALSO`. Polling preserves the result. Collect once with `try_take` or suspending `wait`. Results are `FileBytes(bytes)` or `FileWritten(count)`. |
+| `cancel(job)` | Requests cooperative stop. The job still belongs to the pool until collection or drain. |
+
+Budget for the path, the entire read limit or write payload, and the
+closure and result layouts. Admission can also fail for lack of memory
+or directory handles. A worker keeps its charge until collection. A read
+allocates the requested limit on the worker. Submission copies write
+data on the caller, so bound individual requests as well as the queue.
+
+A worker checks for stop between chunks. It abandons an unpublished
+write when it observes stop. Once publication has started, cancellation
+cannot undo it. `FileStopped` means the operation observed stop.
+`FileWait(Cancelled)` means the waiting task was cancelled and the
+operation may still complete. A stale receipt gives `FileWait(Stale)`.
+Leaving the scope drains outstanding work and disposes of uncollected
+results. Drain may have to wait for an OS operation to return.
+
+See [the file tests](../tests/event-io/files.wy) for overlapping requests,
+refusal, cancellation and ownership. Native console streams have separate
+locks. The runtime serializes namespace changes and complete appends.
+Concurrent writes can arrive in either order.
 
 ## Exercising the contract
 
@@ -238,8 +329,11 @@ configuration available, run the following commands.
 ```sh
 python3 scripts/check-parallel.py "$WITCHYC" "$WASM_HOST" --stress 5
 python3 scripts/check-parallel.py "$WITCHYC" --native-only
+python3 scripts/check-event-io.py "$WITCHYC" "$WASM_HOST" --stress 3
 ```
 
+The event I/O check exercises kernel readiness on the current host,
+mixed timers and completions, file publication, and target-specific refusals.
 The first command compares both targets, checks admission diagnostics
 and effects, and runs native pipe, socket and fatal-trap subprocess tests.
 The socket peer waits for timers before connecting and sending each byte.
@@ -248,3 +342,14 @@ scheduler watches a job, a timer and the listener together. `--checked`
 and `--off` select native diagnostics. The second command is for a native
 builder without a Wasm host. The Rust `worker_runtime` tests cover
 capacity, partial creation, cancellation, generation reuse and shutdown.
+
+
+To measure native loopback I/O, run
+`python3 scripts/bench-native-io.py "$WITCHYC" --output results.json`.
+The [driver](../scripts/bench-native-io.py) reserves the host through MBX
+and needs Go for its load generator and reference server. It compares
+the explicit event loop and the task server at up to 2,048 connections,
+including an eight-active case. The client checks the connection and
+round in each reply. Client latency and throughput start after a readiness
+probe. Server CPU time includes launch, accept and teardown. A separate
+measurement wakes a scheduler waiting for both a listener and a worker.

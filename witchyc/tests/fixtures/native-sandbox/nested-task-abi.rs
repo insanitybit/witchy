@@ -279,7 +279,7 @@ fn stale_after_slot_reuse() {
         witchy_task_step(first, 0);
         witchy_task_finish(first);
     }
-    for _ in 1..256 {
+    for _ in 1..tasks::SLOTS {
         let task = unsafe { witchy_task_spawn(2, 4096, Some(empty), std::ptr::null(), 0) };
         assert_ne!(task, 0);
         unsafe {
@@ -288,14 +288,14 @@ fn stale_after_slot_reuse() {
         }
     }
     let replacement = unsafe { witchy_task_spawn(2, 4096, Some(empty), std::ptr::null(), 0) };
-    assert_eq!(replacement, first + 256);
+    assert_eq!(replacement, first + tasks::SLOTS as u64);
     assert_eq!(unsafe { witchy_task_status(replacement) }, 0);
     unsafe { witchy_task_status(first) };
 }
 
 fn full_task_table_recovers_one_slot() {
     let spawn = || unsafe { witchy_task_spawn(2, 4096, Some(empty), std::ptr::null(), 0) };
-    let mut handles = [0; 256];
+    let mut handles = [0; tasks::SLOTS];
     for handle in &mut handles {
         *handle = spawn();
         assert_ne!(*handle, 0);

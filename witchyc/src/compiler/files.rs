@@ -127,6 +127,7 @@ pub(super) static STANDARD: &[(&str, &str)] = &[
     ("wasm-format.wy", include_str!("../../library/wasm-format.wy")),
     ("wasm-pointer-format.wy", include_str!("../../library/wasm-pointer-format.wy")),
     ("wasm-fs.wy", include_str!("../../library/wasm-fs.wy")),
+    ("wasm-async-fs.wy", include_str!("../../library/wasm-async-fs.wy")),
     ("wasm-word.wy", include_str!("../../library/wasm-word.wy")),
     ("wasm-simd.wy", include_str!("../../library/wasm-simd.wy")),
     ("wasm-foldhash.wy", include_str!("../../library/wasm-foldhash.wy")),

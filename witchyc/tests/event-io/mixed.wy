@@ -1,0 +1,80 @@
+// The peer holds a worker on stdin and a socket on loopback. Check each
+// wake source in isolation, then close a socket while a worker watches
+// its borrowed integer entry from a second kernel queue.
+import parallel
+import scheduler
+import tasks
+import net
+
+fn until_byte(input: Console<Read>) -> U64:
+    let Ok(byte) = input.read_byte() else Err(end):
+        unreachable
+    return U8.to_u64(byte)
+
+fn until_closed(key: U64, out: Console<Write>) -> U64:
+    let mut watch = [key]
+    out.print_int(54)
+    if poll(watch.slice_mut()) != 1 || !entry_closed(watch[0]):
+        unreachable
+    return 7
+
+fn run(heap: Allocator, out: Console<Write>, input: Console<Read>, listener: Listener, clock: Clock) -> U64 suspends:
+    let Ok(created): Offload<U64> = Offload.new(&heap, 1, 2, 4096) else Err(why):
+        unreachable
+    using mut queue = created:
+        let Ok(job) = queue.submit(0, once fn() -> U64: until_byte(input)) else Err(back):
+            unreachable
+        let Ok(key) = queue.wait_entry(job) else Err(why):
+            unreachable
+        let watch = listener.wait_entry()
+        let short = clock.timer(clock.now_ms() + 15)
+        pause(ALSO + key)
+        pause(ALSO + watch)
+        let first = pause_for(short)
+        if entry_slot(first) != entry_slot(short):
+            unreachable
+        clock.end_timer(short)
+        out.print_int(51)
+        let long = clock.timer(clock.now_ms() + 10000)
+        pause(ALSO + long)
+        pause(ALSO + key)
+        let second = pause_for(watch)
+        if entry_slot(second) != entry_slot(key) || !entry_readable(second):
+            unreachable
+        let Ok(value) = queue.wait(job) else Err(why):
+            unreachable
+        out.print_int(52)
+        pause(ALSO + long)
+        let third = pause_for(watch)
+        if entry_slot(third) != entry_slot(watch):
+            unreachable
+        let Ok(socket) = listener.try_accept() else Err(reason):
+            unreachable
+        let token: U64 = wait_entry(socket.raw_handle(), true, false)
+        let copy: Console<Write> = out.share()
+        let Ok(other) = queue.submit(0, once fn() -> U64: until_closed(token, copy)) else Err(back):
+            unreachable
+        let Ok(pending) = queue.wait_entry(other) else Err(why):
+            unreachable
+        pause(ALSO + pending)
+        pause(ALSO + watch)
+        let slept = clock.sleep(30)
+        socket.close()
+        pause(ALSO + pending)
+        pause(ALSO + watch)
+        let end = pause_for(long)
+        if entry_slot(end) != entry_slot(pending):
+            unreachable
+        clock.end_timer(long)
+        let Ok(extra) = queue.wait(other) else Err(reason):
+            unreachable
+        return value + extra
+
+fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator, listener: Listener, clock: Clock):
+    let heap = allocator.share()
+    let out: Console<Write> = console.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 65536) else Err(why):
+        unreachable
+    let Ok(value) = runtime.block_on(once fn() -> U64: run(heap, out, input, listener, clock)) else Err(why):
+        unreachable
+    console.print_int(value)

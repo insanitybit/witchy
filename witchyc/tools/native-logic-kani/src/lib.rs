@@ -71,6 +71,9 @@ mod launch_plan;
 mod launch_plan_validate;
 #[path = "../../../runtime/native/launch_walk.rs"]
 mod launch_walk;
+#[cfg(target_os = "linux")]
+#[path = "../../../runtime/native/linux_stat.rs"]
+mod linux_stat;
 #[path = "../../../runtime/native/net_guest.rs"]
 mod net_guest;
 #[path = "../../../runtime/native/policy_grants.rs"]

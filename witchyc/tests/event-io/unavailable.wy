@@ -1,0 +1,31 @@
+// A pool without workers may never silently run blocking I/O on a task.
+import async_fs
+import parallel
+import scheduler
+import tasks
+import fs
+
+fn run(heap: Allocator, input: Dir<Read>) -> U64 suspends:
+    let Ok(made) = FilePool.new(&heap, 0, 1, 4096) else Err(why):
+        unreachable
+    using mut pool = made:
+        let Err(error) = pool.start_read(&input, "payload", 1) else Ok(job):
+            unreachable
+        input.close()
+        match error:
+            FileRefused(why):
+                match why:
+                    NoWorker:
+                        return pool.stats().submitted
+                    _:
+                        unreachable
+            _:
+                unreachable
+
+fn main(console: Console<Write>, allocator: Allocator, input: Dir<Read>):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 2, 32768) else Err(why):
+        unreachable
+    let Ok(n) = runtime.block_on(once fn() -> U64: run(own, input)) else Err(why):
+        unreachable
+    console.print_int(n)

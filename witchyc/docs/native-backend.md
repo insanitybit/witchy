@@ -132,22 +132,28 @@ heap budget; operators limit a run with the operating system's tools. See
 
 ### Endpoint-scoped networking
 
-The [Redis example](../examples/redis/README.md) uses shared `Net` and owned
-`Socket` on Wasmtime and macOS ARM64. Native launch accepts up to 16 comma-separated
-endpoints with `--net=HOST:PORT,...` when `main` declares `Net`. The program
-holds its TCP streams. It dials lazily using the endpoint index selected from the launch grant.
-A dial carries no address. The launcher resolves names once before the
-sandbox is installed and retains up to eight numeric answers per grant.
+The [Redis example](../examples/redis/README.md) uses a shared `Net` and owned
+`Socket`. Native launch accepts up to 16 comma-separated endpoints with
+`--net=HOST:PORT,...` when `main` declares `Net`. The launcher resolves each
+endpoint to at most eight numeric answers before installing the sandbox.
+A dial selects one granted endpoint. `Net.only` narrows that choice.
+Linux also restricts TCP connect to the granted ports through Landlock.
 
-macOS also accepts `--listen=IP:PORT` for a declared `Listener`.
-The runtime binds on startup. Port zero selects an available port, and
-accepted sockets report the bound port. Blocking accept waits up to five seconds.
-Nonblocking try_accept returns WouldBlock if no connection is ready.
-Native networking supports blocking and nonblocking TCP with up to 16 live streams per process
-across both grants. Listener endpoints are explicit numeric IPv4 or IPv6 addresses. `Net.only` succeeds only for the exact granted
-endpoint. Closing an owned socket invalidates its handle. A later connection
-gets a fresh handle. Linux ARM64 also supports outbound `Net` and `Listener`
-in launch manifests. Landlock restricts TCP connect to the granted ports.
+For a declared `Listener`, `--listen=IP:PORT` binds a numeric IPv4 or IPv6
+address at startup. Port zero selects an available port. Accepted sockets
+report the bound port. Blocking accept waits up to five seconds.
+`try_accept` returns `WouldBlock` if no connection is ready.
+
+Native socket storage grows on demand across both grants. Up to 1,048,576
+socket slots are representable. Available memory and the process descriptor
+limit usually bind much earlier. Closing a socket invalidates its generation.
+A group owns each socket from `add` to `take` or group close. There are 64
+group handles per process. A vacant group slot reads as closed. A new member
+can reuse that slot, so update the corresponding wait entry after `add`.
+
+Use [suspending I/O](parallel.md#native-event-io) for a task. Native TCP
+sockets stay nonblocking, including those returned by `connect` and
+`accept_blocking`. Synchronous methods wait on the calling thread.
 
 Native `File<Read>` uses an explicit `--file=PATH` startup grant on macOS.
 Startup opens a regular file, rejecting symlinks in any path component, and
@@ -200,7 +206,7 @@ Spawn copies the flattened task input, and a compiler-generated entry
 adapter passes it to the selected Witchy function. Step and pause exchange
 words on the calling thread. Close releases a finished task. Native
 stacks have a 64 KiB minimum and a 1 MiB maximum, and the runtime supports
-up to 256 live tasks. On Linux, the guest seccomp filter permits an
+up to 4096 live tasks across the process. On Linux, the guest seccomp filter permits an
 allocator-enabled program to remove access with `mprotect(PROT_NONE)` for these
 guards. Adding access with `mprotect` is denied.
 
@@ -820,10 +826,10 @@ separate offline probe installs a C signal handler on an alternate
 stack and compared `si_addr` with the lower guard range recorded
 by the mapping wrapper. The recursive task overflow reached that
 range on both ARM64 targets, with SIGBUS on macOS and SIGSEGV on Linux.
-The fixture also fills all 256 task slots, checks that a further spawn
+The fixture also fills the task table, checks that a further spawn
 returns zero, finishes one task and replaces it with a distinct handle.
 It checks that the table is full again and runs and finishes every
-remaining task. This passed on both ARM64 targets. The test exercises
+remaining task. The original 256-slot check passed on both ARM64 targets. The test exercises
 slot exhaustion. A separate scratch build redirected only the task
 module's OS symbols and injected failures at `mmap`, the first
 `mprotect`, and task-record `malloc`. On macOS and Linux ARM64,

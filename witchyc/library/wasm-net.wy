@@ -5,7 +5,7 @@
 // checked slice, which it reads or fills within the program's memory, and say how far a
 // transfer got.
 //
-// Inside a task (library/wasm-tasks.wy), `read`, `write` and `accept` pause the task where a
+// Inside a task, `read`, `write`, `accept` and native `connect_async` pause the task where a
 // blocking call would wait, with a wait entry for the socket or listener as the token; the
 // runtime stepping the tasks (library/wasm-scheduler.wy) waits for every task's entry at once
 // with `poll` and steps those that are ready.
@@ -26,7 +26,7 @@ pub type NetError:
     Refused
     // The connection failed.
     Io
-    // No one connected within the host's wait (`accept`).
+    // The host timed out waiting for a connection.
     TimedOut
     // What was received is not UTF-8 text.
     NotText
@@ -168,10 +168,23 @@ impl Net:
                     return
             index += 1
 
+    // Native grants for one endpoint can be used on several threads.
+    // Keep matching the whole address within a single runtime call.
+    fn narrow_address(net: &Net, address: &str) -> Net:
+        static if target.backend == .Native:
+            return net.raw_only_bytes(address.as_bytes())
+        net.send_address(address)
+        return net.raw_only()
+
+    fn dial_address(net: &Net, address: &str) -> Socket:
+        static if target.backend == .Native:
+            return net.raw_connect_bytes(address.as_bytes())
+        net.send_address(address)
+        return net.raw_connect()
+
     // A `Net` that reaches `address` alone, if this one reaches it.
     pub fn only(net: &Net, address: &str) -> Result<Net, NetError>:
-        net.send_address(address)
-        let narrowed = net.raw_only()
+        let narrowed = net.narrow_address(address)
         let code = narrowed.raw_status()
         if code != 0:
             let closed = narrowed.raw_close()
@@ -180,12 +193,28 @@ impl Net:
 
     // A connection to `address`, written `host:port` exactly as granted.
     pub fn connect(net: &Net, address: &str) -> Result<Socket, NetError>:
-        net.send_address(address)
-        let socket = net.raw_connect()
+        let socket = net.dial_address(address)
         let code = socket.raw_status()
         if code != 0:
             let closed = socket.raw_close()
             return Err(net_error(code))
+        return Ok(socket)
+
+    // As connect, with a nonblocking native handshake. The socket stays
+    // owned by this task until success. Only the launcher resolves names.
+    pub fn connect_async(net: &Net, address: &str) -> Result<Socket, NetError> suspends:
+        if first_word() == CANCELLED:
+            return Err(Cancelled)
+        let socket = net.raw_start_connect(address.as_bytes())
+        let mut status = socket.raw_status()
+        while status == 7:
+            if pause_for(wait_entry(socket.raw_handle(), false, true)) == CANCELLED:
+                socket.close()
+                return Err(Cancelled)
+            status = socket.raw_status()
+        if status != 0:
+            socket.close()
+            return Err(net_error(status))
         return Ok(socket)
 
 impl Group:
@@ -242,7 +271,7 @@ impl Listener:
                             return Err(error)
         return Err(Cancelled)
 
-    // The next connection, for code that is not a task: the whole program waits.
+    // Wait on the calling thread for the next connection.
     // Err(TimedOut): no one connected within the host's wait.
     pub fn accept_blocking(listener: &Listener) -> Result<Socket, NetError>:
         let socket = listener.raw_accept()
@@ -275,9 +304,7 @@ impl Socket:
         return Ok(())
 
     // What has been received, without waiting: Ok(count), Ok(0) at the end, Err(WouldBlock)
-    // when nothing has come yet. Right after a read that came up short it says WouldBlock
-    // once without asking the system, which is usually right and saves a call: poll (or
-    // ask again) to learn what has come since.
+    // when nothing has come yet. Poll the entry and try again on readiness.
     pub fn try_read(socket: &Socket, buffer: &mut [U8]) -> Result<U64, NetError>:
         let packed = socket.raw_try_recv(buffer)
         let code = packed / 4294967296

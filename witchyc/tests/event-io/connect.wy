@@ -1,0 +1,103 @@
+// The harness substitutes loopback endpoints chosen for the run.
+import net
+import tasks
+import scheduler
+
+fn cancelled(net: Net) suspends:
+    match net.connect_async("127.0.0.1:47691"):
+        Ok(wrong):
+            unreachable
+        Err(reason):
+            match reason:
+                Cancelled:
+                    report(19)
+                _:
+                    unreachable
+
+fn run(net: Net, listener: Listener) -> U64 suspends:
+    // Simulate another call part way through the byte-oriented ABI.
+    // Complete addresses must ignore its prefix and leave it alone.
+    static if target.backend == .Native:
+        for byte in "127.0.0.1:47691".as_bytes():
+            net.raw_addr_byte(*byte)
+        let Err(reason) = net.connect("127.0.0.1:47692") else Ok(wrong):
+            unreachable
+        match reason:
+            Refused:
+                ()
+            _:
+                unreachable
+    let Ok(only) = net.only("127.0.0.1:47691") else Err(why):
+        unreachable
+    let Err(denied) = only.connect_async("127.0.0.1:47692") else Ok(wrong):
+        unreachable
+    match denied:
+        NotGranted:
+            ()
+        _:
+            unreachable
+    let Err(refusal) = net.connect_async("127.0.0.1:47692") else Ok(wrong):
+        unreachable
+    match refusal:
+        Refused:
+            ()
+        _:
+            unreachable
+    static if target.backend == .Native:
+        let partial = net.raw_only()
+        if partial.raw_status() != 0:
+            unreachable
+        let closed = partial.raw_close()
+    let mut stale: U64 = 0
+    let mut total: U64 = 0
+    for i in 0..64:
+        let Ok(sender) = only.connect_async("127.0.0.1:47691") else Err(why):
+            unreachable
+        let Ok(receiver) = listener.accept() else Err(why):
+            unreachable
+        let mut entries: [U64; 5] = [0; 5]
+        entries[0] = wait_entry(sender.raw_handle(), false, true)
+        entries[1] = wait_entry(sender.raw_handle(), true, false)
+        entries[2] = entries[0]
+        entries[3] = stale
+        let ready = poll(entries.slice_mut())
+        if !entry_writable(entries[0]) || entry_readable(entries[1]) || !entry_writable(entries[2]) || entries[4] != HOLE:
+            unreachable
+        if i > 0 && (!entry_closed(entries[3]) || entry_writable(entries[3]) || ready != 3):
+            unreachable
+        stale = entries[0]
+        if let Err(why) = sender.write("ok".as_bytes()):
+            unreachable
+        let mut data: [U8; 2] = [0; 2]
+        if let Err(why) = receiver.read_exact_async(data.slice_mut()):
+            unreachable
+        if data[0] != 111 || data[1] != 107:
+            unreachable
+        // The dialler closes first so its ephemeral port owns TIME_WAIT.
+        sender.close()
+        let mut end = [wait_entry(receiver.raw_handle(), true, false)]
+        let n = poll(end.slice_mut())
+        if n != 1 || !(entry_closed(end[0]) || entry_readable(end[0])):
+            unreachable
+        let Ok(count) = receiver.read(data.slice_mut()) else Err(error):
+            unreachable
+        if count != 0:
+            unreachable
+        receiver.close()
+        total += 1
+    return total
+
+fn main(console: Console<Write>, allocator: Allocator, net: Net, listener: Listener):
+    let Ok(single) = net.only("127.0.0.1:47691") else Err(why):
+        unreachable
+    let Ok(mut task) = Task.spawn(&allocator, 16384, cancelled, single) else Err(back):
+        unreachable
+    let Ok(value) = task.cancel() else Err(why):
+        unreachable
+    task.close()
+    console.print_int(value)
+    let Ok(mut runtime): Runtime = Runtime.new(&allocator) else Err(why):
+        unreachable
+    let Ok(n) = runtime.block_on(once fn() -> U64: run(net, listener)) else Err(why):
+        unreachable
+    console.print_int(n)

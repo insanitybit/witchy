@@ -1,0 +1,134 @@
+import async_fs
+import fs
+import parallel
+import scheduler
+import tasks
+import vec
+
+fn run(heap: Allocator, input: Dir<Read>, output: Dir<Write>) -> U64 suspends:
+    // Charge fits until accounting includes the closure and result.
+    // Repeating beyond the directory table size exposes leaked handles.
+    let Ok(small) = FilePool.new(&heap, 1, 1, 128) else Err(why):
+        unreachable
+    using mut tiny = small:
+        let data: [U8; 127] = [1; 127]
+        for i in 0..300:
+            let Err(r) = tiny.start_read(&input, "x", 127) else Ok(job):
+                unreachable
+            let Err(w) = tiny.start_write(&output, "y", data.slice()) else Ok(job):
+                unreachable
+            match r:
+                FileRefused(refusal):
+                    ()
+                _:
+                    unreachable
+            match w:
+                FileRefused(refusal):
+                    ()
+                _:
+                    unreachable
+        if tiny.stats().submitted != 0:
+            unreachable
+    let Ok(made) = FilePool.new(&heap, 2, 2, 1048576) else Err(why):
+        unreachable
+    using mut files = made:
+        let Ok(first) = files.start_read(&input, "payload", 200000) else Err(why):
+            unreachable
+        let Ok(second) = files.start_read(&input, "empty", 0) else Err(why):
+            unreachable
+        let Err(full) = files.start_write(&output, "refused", "never".as_bytes()) else Ok(job):
+            unreachable
+        match full:
+            FileRefused(refusal):
+                match refusal:
+                    Full:
+                        ()
+                    _:
+                        unreachable
+            _:
+                unreachable
+        let Ok(key) = files.wait_entry(second) else Err(why):
+            unreachable
+        let word = pause_for(key)
+        let Ok(maybe) = files.try_take(second) else Err(reason):
+            unreachable
+        let Some(ready) = maybe else None:
+            unreachable
+        let FileBytes(empty) = ready else FileWritten(count):
+            unreachable
+        if empty.len() != 0:
+            unreachable
+        empty.close()
+        let Ok(value) = files.wait(first) else Err(reason):
+            unreachable
+        let FileBytes(payload) = value else FileWritten(count):
+            unreachable
+        if payload.len() != 200000:
+            unreachable
+        let Ok(wrote) = files.write(&output, "copy", payload.as_slice()) else Err(why):
+            unreachable
+        payload.close()
+        let Err(stale) = files.wait_entry(first) else Ok(oops):
+            unreachable
+        let mut snapshot: [U8; 3] = [65, 66, 67]
+        let Ok(write) = files.start_write(&output, "snapshot", snapshot.slice()) else Err(why):
+            unreachable
+        snapshot[0] = 90
+        let Ok(write_two) = files.start_write(&output, "other", snapshot.slice()) else Err(why):
+            unreachable
+        let Ok(done_a) = files.wait(write_two) else Err(why):
+            unreachable
+        let FileWritten(a) = done_a else FileBytes(wrong):
+            unreachable
+        let Ok(done_b) = files.wait(write) else Err(why):
+            unreachable
+        let FileWritten(b) = done_b else FileBytes(wrong):
+            unreachable
+        if a != 3 || b != 3:
+            unreachable
+        let Err(escape) = files.write(&output, "../escape", snapshot.slice()) else Ok(escaped):
+            unreachable
+        let Err(link_failure) = files.read(&input, "link", 200000) else Ok(bytes):
+            unreachable
+        let Ok(data) = files.read(&input, "payload", 200000) else Err(why):
+            unreachable
+        let Ok(cancelled) = files.start_write(&output, "cancelled", data.as_slice()) else Err(why):
+            unreachable
+        files.cancel(cancelled)
+        data.close()
+        match files.wait(cancelled):
+            Ok(result):
+                result.discard()
+            Err(error):
+                match error:
+                    FileStopped:
+                        ()
+                    _:
+                        unreachable
+        let Err(why) = files.read(&input, "payload", 199999) else Ok(wrong):
+            unreachable
+        match why:
+            FileError(cause):
+                match cause:
+                    TooLarge:
+                        ()
+                    _:
+                        unreachable
+            _:
+                unreachable
+        if files.stats().bytes != 0:
+            unreachable
+        let Ok(last) = files.start_read(&input, "payload", 200000) else Err(error):
+            unreachable
+        files.cancel(last)
+        input.close()
+        output.close()
+        return wrote
+
+fn main(console: Console<Write>, allocator: Allocator, input: Dir<Read>, output: Dir<Write>):
+    let own = allocator.share()
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 8, 131072) else Err(why):
+        unreachable
+    let Ok(n) = runtime.block_on(once fn() -> U64: run(own, input, output)) else Err(why):
+        unreachable
+    console.print_int(n)

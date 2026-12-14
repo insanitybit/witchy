@@ -17,7 +17,7 @@ use core::{
     ptr,
 };
 
-const SLOTS: usize = 256;
+pub(crate) const SLOTS: usize = 4096;
 const LANES: usize = 256;
 
 #[repr(C, align(16))]

@@ -370,6 +370,9 @@ pub sealed type Scheduler:
     // The first entry reads ready at once while tasks are queued.
     entries: Vec<U64>
     owners: Vec<U64>
+    // Everything before this position is still live. Most rounds
+    // rearm a few sockets at the end of a long list of idle ones.
+    first_gone: U64
     // The head of the list of waiters (a `Waiter` of its own, boxed: its address), and the
     // keys raised since the last poll.
     waiters: U64
@@ -382,11 +385,24 @@ pub sealed type Scheduler:
     finished: U64
     reported: U64
 
+// Maximum tasks in one scheduler. Other schedulers and directly spawned
+// tasks share the native process table. Allocation can still fail earlier.
+pub fn scheduler_task_limit() -> U64:
+    static if target.backend == .Native:
+        return 4096
+    return 2000
+
+fn host_wait_limit() -> U64:
+    static if target.backend == .Native:
+        // Two waits per task and the scheduler kick at index zero.
+        return 8193
+    return 4096
+
 impl Scheduler:
     // A scheduler for up to `limit` tasks at once. Err(1): no memory; Err(2): a limit of 0, or
-    // past 2000.
+    // past scheduler_task_limit().
     pub fn new(allocator: &Allocator, limit: U64) -> Result<Scheduler, U64>:
-        if limit == 0 || limit > 2000:
+        if limit == 0 || limit > scheduler_task_limit():
             return Err(2)
         let Ok(table): Vec<U64> = Vec.filled(allocator, limit * 4, 0) else Err(code):
             return Err(1)
@@ -440,7 +456,7 @@ impl Scheduler:
         set_next(waiters, waiters)
         set_prev(waiters, waiters)
         let raised: Vec<U64> = Vec.new()
-        return Ok(Scheduler(runners, free, entries, owners, waiters, raised, queue, 0, 0, 0, 0))
+        return Ok(Scheduler(runners, free, entries, owners, GONE, waiters, raised, queue, 0, 0, 0, 0))
 
     // Whether nothing can happen: no task is queued, and none waits on anything of the
     // host's. Tasks still live then wait only for keys no task will raise.
@@ -519,7 +535,7 @@ impl Scheduler:
                 let entry = (*scheduler).entries[k]
                 let owner = (*scheduler).owners[k]
                 if owner != GONE && (entry_readable(entry) || entry_writable(entry) || entry_closed(entry)):
-                    (*scheduler).owners.index_set(k, GONE)
+                    (*scheduler).remove_entry(k)
                     (*scheduler).runners.index_set(owner * 4 + 3, (*scheduler).runners[owner * 4 + 3] - 1)
                     (*scheduler).enqueue(allocator, owner, entry)
                 k += 1
@@ -719,9 +735,11 @@ impl Scheduler:
             if (*scheduler).runners[slot * 4 + 2] / LINKED % 2 == 0:
                 (*scheduler).runners.index_set(slot * 4 + 2, (*scheduler).runners[slot * 4 + 2] + LINKED)
             return
-        // The host waits on no more than 4096 entries: a task whose wait would pass that is
-        // stepped again instead, as if its entry had closed.
-        if (*scheduler).entries.len() >= 4096:
+        // Reclaim spent entries before enforcing the host limit. Entries
+        // already queued carry the slot and word, never an array index.
+        if (*scheduler).entries.len() >= host_wait_limit():
+            (*scheduler).compact()
+        if (*scheduler).entries.len() >= host_wait_limit():
             (*scheduler).enqueue(allocator, slot, request + 16)
             return
         if let Err(_) = (*scheduler).entries.push_mut(allocator, request):
@@ -737,7 +755,7 @@ impl Scheduler:
         let mut j: U64 = 1
         while j < (*scheduler).owners.len():
             if (*scheduler).owners[j] == slot:
-                (*scheduler).owners.index_set(j, GONE)
+                (*scheduler).remove_entry(j)
             j += 1
         (*scheduler).runners.index_set(slot * 4 + 3, 0)
 
@@ -754,10 +772,18 @@ impl Scheduler:
                 unlink(at)
             at = next
 
+    fn remove_entry(scheduler: &mut Scheduler, position: U64):
+        if position < (*scheduler).first_gone:
+            (*scheduler).first_gone = position
+        (*scheduler).owners.index_set(position, GONE)
+
     // Removes the entries no task waits for, keeping the others in order.
     fn compact(scheduler: &mut Scheduler):
-        let mut kept: U64 = 1
-        let mut j: U64 = 1
+        if (*scheduler).first_gone == GONE:
+            return
+        let mut kept = (*scheduler).first_gone
+        let mut j = kept + 1
+        (*scheduler).first_gone = GONE
         while j < (*scheduler).owners.len():
             let owner = (*scheduler).owners[j]
             if owner != GONE:
@@ -784,7 +810,7 @@ impl Scheduler:
     pub fn close(scheduler: Scheduler) -> Result<(), Scheduler>:
         if scheduler.live > 0:
             return Err(scheduler)
-        let Scheduler(runners, free, entries, owners, waiters, raised, queue, next, live, finished, reported) = scheduler
+        let Scheduler(runners, free, entries, owners, first_gone, waiters, raised, queue, next, live, finished, reported) = scheduler
         runners.close()
         free.close()
         entries.close()
@@ -807,7 +833,7 @@ pub type RunError:
     InsideTask
     // Every task waits on something no task and no poll will ever make ready.
     Stalled
-    // A limit the runtime cannot be made with: no task, more than 2000, or a stack no task
+    // A limit the runtime cannot be made with: no task, past the task limit, or a stack no task
     // can have.
     BadLimits
 
@@ -865,10 +891,10 @@ impl Runtime:
     pub fn new(allocator: &Allocator) -> Result<Runtime, RunError>:
         return Runtime.with_limits(allocator, 64, 16384)
 
-    // A runtime for up to `tasks` tasks at once (the work `block_on` runs is one; 1 to 2000),
+    // A runtime for up to `tasks` tasks at once (the work `block_on` runs is one; 1 to scheduler_task_limit()),
     // whose work runs on a stack of `stack_bytes` (512 to 1 MiB, a multiple of 16).
     pub fn with_limits(allocator: &Allocator, tasks: U64, stack_bytes: U64) -> Result<Runtime, RunError>:
-        if tasks == 0 || tasks > 2000 || stack_bytes < 512 || stack_bytes > 1048576 || stack_bytes % 16 != 0:
+        if tasks == 0 || tasks > scheduler_task_limit() || stack_bytes < 512 || stack_bytes > 1048576 || stack_bytes % 16 != 0:
             return Err(BadLimits)
         let Ok(scheduler): Scheduler = Scheduler.new(allocator, tasks) else Err(code):
             return Err(NoMemory)

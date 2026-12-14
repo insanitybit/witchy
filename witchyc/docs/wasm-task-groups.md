@@ -36,8 +36,8 @@ entries, which it polls together.
 | | |
 |---|---|
 | `Runtime.new(&allocator)` | A runtime for up to 64 tasks at once, whose work runs on a stack of 16 KiB. `Err(NoMemory)`. |
-| `Runtime.with_limits(&allocator, tasks, stack_bytes)` | The same with the limits named: 1 to 2000 tasks (the work is one of them), a stack of 512 bytes to 1 MiB in multiples of 16. `Err(BadLimits)` otherwise. |
-| `runtime.block_on(work)` | Runs `work`, a closure `fn() -> R` that takes over what it uses, until it finishes: `Ok(what it gave back)`. `R` is any value that can be discarded (`R: Discard`): `()`, a number, a `Result<(), U64>`, an owner. It waits on the sockets, listeners and timers the tasks pause on. When every task waits and nothing of the host's is waited for, nothing can wake one: every task is told to stop and stepped until it has, what the work gave back is discarded, and the result is `Err(Stalled)`. The runtime is borrowed (`&mut`), and runs the next piece of work as it ran this one (`net/run-typed.wy`). From code that is not a task: `Err(InsideTask)` otherwise, the work discarded (`net/run-task-inside.wy`). |
+| `Runtime.with_limits(&allocator, tasks, stack_bytes)` | Accepts 1 to `scheduler_task_limit()` tasks including the work, with a stack of 512 bytes to 1 MiB in multiples of 16. `Err(BadLimits)` otherwise. |
+| `runtime.block_on(work)` | Runs `work`, a closure `fn() -> R` that takes over what it uses, until it finishes: `Ok(what it gave back)`. `R` is any value that can be discarded (`R: Discard`): `()`, a number, a `Result<(), U64>`, an owner. It waits on the sockets, listeners, timers and worker jobs the tasks pause on. When every task waits and nothing of the host's is waited for, nothing can wake one: every task is told to stop and stepped until it has, what the work gave back is discarded, and the result is `Err(Stalled)`. The runtime is borrowed (`&mut`), and runs the next piece of work as it ran this one (`net/run-typed.wy`). From code that is not a task: `Err(InsideTask)` otherwise, the work discarded (`net/run-task-inside.wy`). |
 | `runtime.reported()` | The sum of what the tasks of every `block_on` so far reported (`report(value)`). |
 | `RunError` | `NoMemory`, `InsideTask`, `Stalled`, `BadLimits`. `impl From<RunError> for U64` gives a number for each (1 to 4), which `?` calls in a function whose errors are numbers: `Runtime.new(&allocator)?` in a `main` that returns `Result<(), U64>`. |
 | `Discard` | A runtime's memory is given back when its scope ends. No task is left then: a runtime waits in `block_on` and nowhere else. |
@@ -64,15 +64,18 @@ Rules the scheduler keeps:
   it already waits on (`net/parked-keeps-waits.wy`). A wakeup queued for it before it was
   parked is handed to the pause that ends its step, not to the report it goes on from
   (`waiters/join-parked.wy`).
-- The host waits on at most 4096 entries. A task whose wait would pass that is stepped
-  again as if its entry had closed.
+- `scheduler_task_limit()` returns 4096 on native and 2000 on Wasm. A native
+  process shares its 4096 live task slots across all schedulers and direct spawns.
+- A host poll takes at most 8193 entries on native and 4096 on Wasm, including
+  one reserved scheduler entry. After reclaiming spent entries, a wait that
+  would exceed the limit resumes as if its entry had closed.
 
 A runtime is made of a `Scheduler`: the table of tasks, what each waits for, and the queue
 of those to step. Code that steps tasks itself, a round at a time, holds one:
 
 | | |
 |---|---|
-| `Scheduler.new(&allocator, limit)` | A scheduler for up to `limit` tasks at once (1 to 2000). |
+| `Scheduler.new(&allocator, limit)` | A scheduler for up to `limit` tasks at once (1 to 4096 on native, 1 to 2000 on Wasm). |
 | `scheduler.start(&allocator, task)` | Takes a task over and queues its first step. `Err(task)`: no memory, or at the limit. |
 | `scheduler.step_ready(&allocator)` | One round: waits until something a task waits for is ready, or the run's deadline, and steps every task that is ready or queued. While tasks are queued it does not wait. With nothing of the host's to wait for it does not ask the host: tasks that wait only on each other are stepped without a poll. |
 | `scheduler.idle()` | Whether nothing can happen: no task is queued and nothing of the host's is waited for. |

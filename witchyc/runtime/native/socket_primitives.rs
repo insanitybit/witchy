@@ -2,20 +2,6 @@
 use super::sys;
 use core::ffi::{CStr, c_int};
 
-#[repr(C)]
-struct Timeval {
-    seconds: i64,
-    #[cfg(target_os = "macos")]
-    micros: i32,
-    #[cfg(target_os = "linux")]
-    micros: i64,
-}
-const _: () = {
-    assert!(size_of::<Timeval>() == 16 && align_of::<Timeval>() == 8);
-    assert!(core::mem::offset_of!(Timeval, seconds) == 0);
-    assert!(core::mem::offset_of!(Timeval, micros) == 8);
-};
-
 pub(super) use super::sys::PollFd;
 unsafe extern "C" {
     safe fn close(fd: c_int) -> c_int;
@@ -25,14 +11,6 @@ unsafe extern "C" {
 const SOL_SOCKET: c_int = 0xffff;
 #[cfg(target_os = "linux")]
 const SOL_SOCKET: c_int = 1;
-#[cfg(target_os = "macos")]
-const SO_RCVTIMEO: c_int = 0x1006;
-#[cfg(target_os = "linux")]
-const SO_RCVTIMEO: c_int = 20;
-#[cfg(target_os = "macos")]
-const SO_SNDTIMEO: c_int = 0x1005;
-#[cfg(target_os = "linux")]
-const SO_SNDTIMEO: c_int = 21;
 #[cfg(target_os = "macos")]
 const SO_ERROR: c_int = 0x1007;
 #[cfg(target_os = "linux")]
@@ -58,144 +36,91 @@ fn family(head: [u8; 2]) -> c_int {
     }
 }
 
-pub(super) fn witchy_io_set_timeout(fd: c_int) -> bool {
-    let timeout = Timeval {
-        seconds: 5,
-        micros: 0,
-    };
-    sys::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout) == 0
-        && sys::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout) == 0
+/// Wait only for a synchronous operation on a single descriptor.
+pub(super) fn ready(fd: c_int, write: bool, timeout: c_int) -> c_int {
+    let mut poll = PollFd { fd, events: if write { 4 } else { 1 }, returned: 0 };
+    sys::poll(core::slice::from_mut(&mut poll), timeout)
 }
 
-#[cfg(target_os = "macos")]
-fn accepted_peer_closed(fd: c_int) -> bool {
-    const EINVAL: c_int = 22;
-    const POLLIN: i16 = 1;
-    const POLLHUP: i16 = 0x10;
-    if super::errno::get() != EINVAL {
-        return false;
-    }
-    let mut ready = PollFd {
-        fd,
-        events: POLLIN,
-        returned: 0,
-    };
-    sys::poll(core::slice::from_mut(&mut ready), 0) == 1 && ready.returned & POLLHUP != 0
+pub(super) fn monotonic_ms() -> u64 {
+    #[cfg(target_os = "macos")]
+    const MONOTONIC: c_int = 6;
+    #[cfg(target_os = "linux")]
+    const MONOTONIC: c_int = 1;
+    let mut now = sys::Timespec { seconds: 0, nanos: 0 };
+    assert_eq!(sys::clock_gettime(MONOTONIC, &mut now), 0);
+    now.seconds as u64 * 1000 + now.nanos as u64 / 1_000_000
 }
 
-/// Sets `timed_out` when no connection came within `timeout`.
+/// Keep sockets nonblocking for their whole lifetime. In particular a
+/// Darwin send that fits only partly can sleep despite MSG_DONTWAIT on
+/// a blocking socket. Synchronous callers explicitly wait on EAGAIN.
 pub(super) fn witchy_io_accept_stream(
     listener: c_int,
     timeout: c_int,
     timed_out: &mut bool,
 ) -> c_int {
-    const POLLIN: i16 = 1;
-    let mut ready = PollFd {
-        fd: listener,
-        events: POLLIN,
-        returned: 0,
-    };
-    let result = sys::poll(core::slice::from_mut(&mut ready), timeout);
-    *timed_out = result == 0;
-    if result != 1 {
-        return -1;
+    #[cfg(target_os = "macos")]
+    const EAGAIN: c_int = 35;
+    #[cfg(target_os = "linux")]
+    const EAGAIN: c_int = 11;
+    *timed_out = false;
+    if timeout != 0 {
+        let result = ready(listener, false, timeout);
+        *timed_out = result == 0;
+        if result != 1 { return -1; }
     }
     let stream = sys::accept(listener);
     if stream < 0 {
+        *timed_out = super::errno::get() == EAGAIN;
         return -1;
     }
-    let blocking = sys::set_status_flags(stream, 0) >= 0;
-    if blocking && witchy_io_set_timeout(stream) {
+    if sys::set_status_flags(stream, O_NONBLOCK) >= 0 && sys::set_descriptor_flags(stream, 1) == 0 {
         return stream;
-    }
-    // Darwin can return EINVAL for socket options when both directions close.
-    // Treat a confirmed hangup as an accept that produced no usable connection.
-    #[cfg(target_os = "macos")]
-    if blocking && accepted_peer_closed(stream) {
-        *timed_out = true;
     }
     close(stream);
     -1
 }
 
-/// `address` is all of a socket address the resolver initialized.
-pub(super) fn witchy_io_dial(address: &[u8]) -> c_int {
+/// Return a connected or connecting descriptor and whether it needs a
+/// readiness check. The address is one launch-resolved numeric answer.
+pub(super) fn start_dial(address: &[u8]) -> Option<(c_int, bool)> {
     unsafe extern "C" {
         safe fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int;
     }
-    const SOCK_STREAM: c_int = 1;
     #[cfg(target_os = "macos")]
     const EINPROGRESS: c_int = 36;
     #[cfg(target_os = "linux")]
     const EINPROGRESS: c_int = 115;
-    const POLLOUT: i16 = 4;
-    let &[first, second, ..] = address else {
-        return -1;
-    };
-    let family = family([first, second]);
-    let fd = socket(family, SOCK_STREAM, 0);
-    if fd < 0 {
-        return -1;
+    let &[first, second, ..] = address else { return None };
+    let fd = witchy_io_private_descriptor(socket(family([first, second]), 1, 0));
+    if fd < 0 { return None; }
+    if sys::set_status_flags(fd, O_NONBLOCK) >= 0 {
+        if sys::connect(fd, address) == 0 {
+            return Some((fd, false));
+        }
+        if super::errno::get() == EINPROGRESS {
+            return Some((fd, true));
+        }
     }
-    let flags = sys::status_flags(fd);
-    let connected = flags >= 0
-        && sys::set_status_flags(fd, flags | O_NONBLOCK) >= 0
-        && (sys::connect(fd, address) == 0 || {
-            let mut ready = PollFd {
-                fd,
-                events: POLLOUT,
-                returned: 0,
-            };
-            let mut error = 0;
-            super::errno::get() == EINPROGRESS
-                && sys::poll(core::slice::from_mut(&mut ready), 5000) == 1
-                && sys::getsockopt_int(fd, SOL_SOCKET, SO_ERROR, &mut error) == 0
-                && error == 0
-        });
-    if connected && sys::set_status_flags(fd, flags) >= 0 && witchy_io_set_timeout(fd) {
+    close(fd);
+    None
+}
+
+/// SO_ERROR is meaningful only after readiness. Reading it consumes the
+/// error, so only the owner calls this, never a poll on an integer token.
+pub(super) fn dial_succeeded(fd: c_int) -> bool {
+    let mut error = 0;
+    sys::getsockopt_int(fd, SOL_SOCKET, SO_ERROR, &mut error) == 0 && error == 0
+}
+
+pub(super) fn witchy_io_dial(address: &[u8]) -> c_int {
+    let Some((fd, pending)) = start_dial(address) else { return -1 };
+    if !pending || (ready(fd, true, 5000) == 1 && dial_succeeded(fd)) {
         return fd;
     }
     close(fd);
     -1
-}
-
-/// One request byte for the listener and one for each stream, each replaced
-/// by what is ready.
-pub(super) fn witchy_io_readiness(
-    listener: c_int,
-    streams: &[c_int; 16],
-    entries: &mut [u8; 17],
-    timeout: c_int,
-) -> bool {
-    let mut fds = [const {
-        PollFd {
-            fd: -1,
-            events: 0,
-            returned: 0,
-        }
-    }; 17];
-    let descriptors = core::iter::once(listener).chain(streams.iter().copied());
-    for ((fd, &wanted), pollfd) in descriptors.zip(entries.iter()).zip(&mut fds) {
-        if wanted > 7 || (wanted & 4 != 0 && fd < 0) {
-            return false;
-        }
-        pollfd.fd = if wanted & 4 != 0 { fd } else { -1 };
-        pollfd.events = i16::from(wanted & 1) | (i16::from(wanted & 2) << 1);
-    }
-    const EINTR: c_int = 4;
-    if sys::poll(&mut fds, timeout) < 0 && super::errno::get() != EINTR {
-        return false;
-    }
-    for (entry, fd) in entries.iter_mut().zip(&fds) {
-        *entry = (if fd.returned & 1 != 0 { 4 } else { 0 })
-            | (if fd.returned & 4 != 0 { 8 } else { 0 })
-            | (if fd.returned & (8 | 16 | 32) != 0 {
-                16
-            } else {
-                0
-            });
-    }
-    true
 }
 
 pub(super) fn witchy_io_private_descriptor(fd: c_int) -> c_int {
@@ -252,7 +177,7 @@ pub(super) fn witchy_io_bind_listener(
     let ok = reusable
         && (family != AF_INET6 || sys::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on) == 0)
         && sys::bind(fd, bound) == 0
-        && listen(fd, 16) == 0
+        && listen(fd, 4096) == 0
         && sys::set_status_flags(fd, O_NONBLOCK) == 0
         && sys::getsockname(fd, bound, &mut len) == 0;
     if !ok || len < 4 {
@@ -379,6 +304,13 @@ mod tests {
         let mut timed_out = false;
         let accepted = witchy_io_accept_stream(listener, 1000, &mut timed_out);
         assert!(accepted >= 0 && !timed_out);
+        for fd in [listener, dial, accepted] {
+            let flags = sys::status_flags(fd);
+            assert!(flags >= 0 && flags & O_NONBLOCK != 0);
+            assert_eq!(sys::descriptor_flags(fd), 1); // FD_CLOEXEC
+        }
+        assert_eq!(ready(accepted, false, 0), 0);
+        assert_eq!(ready(accepted, true, 0), 1);
         close(dial);
         close(accepted);
         close(listener);

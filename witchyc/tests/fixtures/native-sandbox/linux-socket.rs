@@ -6,19 +6,29 @@ mod socket_primitives;
 mod sys;
 
 #[test]
-fn sets_both_socket_timeouts() {
-    use std::{os::fd::AsRawFd, os::unix::net::UnixStream, time::Duration};
+fn waits_expire_in_both_directions_on_nonblocking_sockets() {
+    use std::{os::fd::AsRawFd, os::unix::net::UnixStream};
 
-    let (socket, _peer) = UnixStream::pair().unwrap();
+    let (socket, peer) = UnixStream::pair().unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let fd = socket.as_raw_fd();
+    // Deadlines belong to the individual poll, leaving the fd nonblocking.
+    assert_eq!(socket_primitives::ready(fd, false, 1), 0);
+    assert_eq!(socket_primitives::ready(fd, true, 0), 1);
+    let data = [0; 8192];
+    loop {
+        let result = sys::send(fd, &data, 0);
+        if result < 0 {
+            assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock);
+            break;
+        }
+        assert_ne!(result, 0);
+    }
+    assert_eq!(socket_primitives::ready(fd, true, 1), 0);
+    assert_eq!(sys::send(peer.as_raw_fd(), b"x", 0), 1);
+    assert_eq!(socket_primitives::ready(fd, false, 1000), 1);
     assert_eq!(socket.read_timeout().unwrap(), None);
     assert_eq!(socket.write_timeout().unwrap(), None);
-    assert!(socket_primitives::witchy_io_set_timeout(
-        socket.as_raw_fd()
-    ));
-    let timeout = Some(Duration::from_secs(5));
-    assert_eq!(socket.read_timeout().unwrap(), timeout);
-    assert_eq!(socket.write_timeout().unwrap(), timeout);
-    assert!(!socket_primitives::witchy_io_set_timeout(-1));
 }
 
 #[test]

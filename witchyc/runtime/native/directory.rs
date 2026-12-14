@@ -1,4 +1,4 @@
-//! Guest directory handles and path staging on the serialized guest thread.
+//! Guest directory handles. Move paths out of shared staging before waiting on I/O.
 
 #[path = "hardware_trap.rs"]
 mod hardware_trap;
@@ -7,7 +7,7 @@ use super::global::{Global, State};
 use core::ffi::c_int;
 
 use super::io_calls::{
-    witchy_io_directory_change, witchy_io_file_open, witchy_io_file_probe,
+    witchy_io_directory_change,
     witchy_io_rename, REMOVE_EMPTY_DIR,
 };
 use super::file_reader::channel;
@@ -63,12 +63,8 @@ struct Entry {
 }
 
 static ENTRIES: Global<[Entry; SLOTS]> = Global::new([Entry { handle: 0, kind: 0 }; SLOTS]);
-/// The paths staged for each slot, then for the read root and the write root.
-///
-/// `witchy_directory` holds them for the rest of its call, across the direct
-/// call that reads the staged bytes. That call is blocking system calls: it switches no task, runs no guest code and does
-/// not come back here, and `witchy_open_directory_output` stages an output
-/// and does the same. So no use begins inside another.
+/// Per-slot and root staging for the byte-at-a-time ABI. Take a path
+/// out of this table before an operation that releases the runtime lock.
 static PATHS: State<[Paths; SLOTS + 2]> = State::new([Paths::EMPTY; SLOTS + 2]);
 const READ_PATH: usize = SLOTS;
 const WRITE_PATH: usize = SLOTS + 1;
@@ -84,7 +80,6 @@ unsafe extern "C" {
         exclusive: bool,
         append: bool,
     ) -> u64;
-    safe fn witchy_io_directory_list(channel: c_int, slot: u32, source: u8, plain: bool) -> c_int;
     safe fn exit(status: c_int) -> !;
 }
 
@@ -177,8 +172,6 @@ fn directory(op: u64, handle: u64, value: u64, buffer: Option<&mut [u8]>) -> u64
     if (1..=IO).contains(&handle) && matches!(op, 2 | 3) {
         return if op == 2 { handle } else { 0 };
     }
-    // This call's copy of the entries, put back after each change. Nothing it
-    // calls reads or writes them.
     let mut entries = ENTRIES.get();
     let (source, rights) = match handle {
         READ_ROOT => (SLOTS, READ),
@@ -223,43 +216,79 @@ fn directory(op: u64, handle: u64, value: u64, buffer: Option<&mut [u8]>) -> u64
     } else {
         READ_PATH
     };
+    if matches!(op, 0 | 12) {
+        return PATHS.with(|paths| {
+            let Paths { path, from } = &mut paths[place];
+            if op == 0 {
+                path.push(u8::try_from(value).unwrap_or_else(|_| trap()));
+            } else {
+                *from = *path;
+                path.len = 0;
+            }
+            0
+        });
+    }
+    if matches!(op, 13 | 18) {
+        return rename(place, source, op == 18);
+    }
+
+    let mut path = [0u8; PATH_CAPACITY];
+    let empty = matches!(op, 5 | 6 | 14 | 15 | 19 | 21);
+    let len = match PATHS.with(|paths| take_path(paths, place, source, &mut path, empty)) {
+        Ok(len) => len,
+        Err(code) => return if op == 4 { 0 } else { code },
+    };
+    let path = &path[..len + 1];
     if let Some(buffer) = buffer {
-        // The path leaves the staging area first: the read runs without the runtime lock, and
-        // with no borrow of runtime state that another thread could reach meanwhile.
-        let mut path = [0u8; PATH_CAPACITY];
-        let len = match PATHS.with(|paths| take_path(paths, place, source, &mut path, false)) {
-            Ok(len) => len,
-            Err(code) => return code,
-        };
         let (base, mode) = super::io_state::with(|io| io.read_base(source as u8)).unwrap_or((-1, 0));
-        return match super::dir_access::read_whole(base, mode, &path[..len + 1], buffer) {
+        return match super::dir_access::read_whole(base, mode, path, buffer) {
             Ok(count) => count as u64 + 8,
             Err(code @ 1..=5) => code as u64,
             Err(_) => IO,
         };
     }
-    if matches!(op, 4 | 5 | 6 | 14 | 15 | 19 | 21) {
-        return open_unlocked(op, place, source);
+    match op {
+        7 | 10 | 17 => {
+            let operation = match op {
+                7 => 17,
+                10 => 21,
+                _ => REMOVE_EMPTY_DIR,
+            };
+            witchy_io_directory_change(channel, source as u32, &path[1..], operation) as u64
+        }
+        // SAFETY: the path stays local and live across the call, including its unlocked part.
+        8 | 9 | 11 => unsafe {
+            witchy_open_directory_output(path.as_ptr(), path.len(), op == 9, op == 11)
+        },
+        _ => open_unlocked(op, path, source),
     }
-    PATHS.with(|paths| staged(paths, place, op, value, channel, source, entries))
 }
 
-/// Probes, directory opens and listings. Their system calls run without the runtime lock,
-/// so other threads' opens and reads go on meanwhile: the path leaves the staging area first,
-/// and the new handle's slot is reserved (its kind 0, which no operation accepts) until what
-/// was opened is installed.
-fn open_unlocked(op: u64, place: usize, source: usize) -> u64 {
-    use super::dir_access::{Open, list_at, open_directory_at, probe_at};
-    let mut path = [0u8; PATH_CAPACITY];
-    let len = match PATHS.with(|paths| take_path(paths, place, source, &mut path, op != 4)) {
-        Ok(len) => len,
-        Err(code) => return if op == 4 { 0 } else { code },
-    };
-    let path = &path[..len + 1];
+fn rename(place: usize, source: usize, exclusive: bool) -> u64 {
+    let (from, path) = PATHS.with(|paths| {
+        let staged = &mut paths[place];
+        let pair = (staged.from, staged.path);
+        staged.from.len = 0;
+        staged.path.len = 0;
+        pair
+    });
+    if from.len >= PATH_CAPACITY - 1 || path.len >= PATH_CAPACITY - 1 {
+        return 2;
+    }
+    witchy_io_rename(
+        channel(), source as u32, &from.bytes[1..1 + from.len], &path.bytes[1..1 + path.len], exclusive,
+    ) as u64
+}
+
+/// Open without the runtime lock. Hold the new slot at kind 0 until installation.
+fn open_unlocked(op: u64, path: &[u8], source: usize) -> u64 {
+    use super::dir_access::{Open, list_at, open_at, probe_at};
     let open = match op {
+        1 => Open::File,
         4 => Open::Probe,
         14 => Open::FullDir,
         15 => Open::WriteDir,
+        16 => Open::Snapshot,
         _ => Open::ReadDir,
     };
     let (base, mode) = super::io_state::with(|io| io.base_for(open, source as u8)).unwrap_or((-1, 0));
@@ -281,7 +310,12 @@ fn open_unlocked(op: u64, place: usize, source: usize) -> u64 {
         let made = if matches!(op, 6 | 19) {
             list_at(base, mode, op == 19).map(Err)
         } else {
-            open_directory_at(open, base, path, mode).map(Ok)
+            open_at(open, base, path, mode).map(|(fd, kind, length)| {
+                if let Some(length) = length {
+                    super::file_reader::bind_snapshot(slot, length);
+                }
+                Ok((fd, kind))
+            })
         };
         made.map(|made| super::io_state::with(|io| io.install(slot as u32, made)) == Some(true))
     };
@@ -300,6 +334,10 @@ fn open_unlocked(op: u64, place: usize, source: usize) -> u64 {
         Ok(false) => {
             entries[slot].handle = 0;
             IO
+        }
+        Err(-1) if matches!(op, 1 | 16) => {
+            super::sys::write(2, b"witchy: the directory grant reached a secret's source, or the operation failed; the run is stopped\n");
+            exit(2);
         }
         Err(code) => {
             entries[slot].handle = 0;
@@ -341,120 +379,6 @@ fn take_path(paths: &mut [Paths; SLOTS + 2], place: usize, source: usize, path: 
     path[0] = source as u8;
     path[1..=len].copy_from_slice(&staged.bytes[1..=len]);
     Ok(len)
-}
-
-/// The part of `witchy_directory` that reads or changes the paths staged at
-/// `place`, for a source and rights it has already checked.
-fn staged(
-    paths: &mut [Paths; SLOTS + 2],
-    place: usize,
-    op: u64,
-    value: u64,
-    channel: c_int,
-    source: usize,
-    mut entries: [Entry; SLOTS],
-) -> u64 {
-    let Paths { path, from } = paths.get_mut(place).unwrap_or_else(|| trap());
-    if op == 0 {
-        path.push(u8::try_from(value).unwrap_or_else(|_| trap()));
-        return 0;
-    }
-    if op == 12 {
-        *from = *path;
-        path.len = 0;
-        return 0;
-    }
-    let len = core::mem::take(&mut path.len);
-    if matches!(op, 13 | 18) {
-        let from_len = core::mem::take(&mut from.len);
-        if from_len >= PATH_CAPACITY - 1 || len >= PATH_CAPACITY - 1 {
-            return 2;
-        }
-        return witchy_io_rename(
-            channel,
-            source as u32,
-            &from.bytes[1..1 + from_len],
-            &path.bytes[1..1 + len],
-            op == 18,
-        ) as u64;
-    }
-    // An empty path lists the directory, or opens it again (`try_clone`).
-    if !matches!(op, 5 | 6 | 14 | 15 | 19) && (len == 0 || len == PATH_CAPACITY - 1) {
-        return if op == 4 { 0 } else { 2 };
-    }
-    if len == PATH_CAPACITY - 1 {
-        return if op == 4 { 0 } else { 2 };
-    }
-    path.bytes[0] = source as u8;
-    // `Path::push` keeps the source byte and `len` path bytes inside the array.
-    let bytes = &path.bytes[..len + 1];
-    match op {
-        7 | 10 | 17 => {
-            let operation = match op {
-                7 => 17,
-                10 => 21,
-                _ => REMOVE_EMPTY_DIR,
-            };
-            return witchy_io_directory_change(channel, source as u32, &bytes[1..], operation) as u64;
-        }
-        8 | 9 | 11 => {
-            return unsafe {
-                witchy_open_directory_output(bytes.as_ptr(), bytes.len(), op == 9, op == 11)
-            };
-        }
-        4 => return witchy_io_file_probe(channel, bytes) as u64,
-        _ => {}
-    }
-    let kind = match op {
-        14 => BOTH,
-        15 => WRITE,
-        5 => READ,
-        _ => FILE,
-    };
-    for _ in 0..SLOTS {
-        let token = NEXT.get();
-        if token == u64::MAX {
-            break;
-        }
-        NEXT.set(token + 1);
-        let slot = token as usize % SLOTS;
-        if entries[slot].handle != 0 {
-            continue;
-        }
-        // The source path belongs to a live slot or a root, so the new
-        // slot is another place. The path borrow ends before it is reset.
-        let result = if matches!(op, 6 | 19) {
-            witchy_io_directory_list(channel, slot as u32, source as u8, op == 19)
-        } else if op == 16 {
-            match super::io_calls::open_snapshot(channel, slot as u32, bytes) {
-                Ok(length) => {
-                    super::file_reader::bind_snapshot(slot, length);
-                    0
-                }
-                Err(code) => code,
-            }
-        } else {
-            witchy_io_file_open(channel, slot as u32, bytes, kind)
-        };
-        if result == -1 {
-            super::sys::write(2, b"witchy: the directory grant reached a secret's source, or the operation failed; the run is stopped\n");
-            exit(2);
-        }
-        if result != 0 {
-            return if result < 0 { IO } else { result as u64 };
-        }
-        entries[slot] = Entry {
-            handle: token,
-            kind,
-        };
-        ENTRIES.set(entries);
-        // `slot` is below `SLOTS`.
-        let opened = &mut paths[slot];
-        opened.path.len = 0;
-        opened.from.len = 0;
-        return token;
-    }
-    1
 }
 
 /// Resolve directory paths and additional grants without opening anything.

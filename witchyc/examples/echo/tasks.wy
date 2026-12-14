@@ -54,8 +54,7 @@ fn finished(group: &mut TaskGroup<U64>) -> U64 suspends:
 // echoed, once every one has finished.
 fn serve(listener: Listener, allocator: Allocator, connections: U64) -> Result<U64, U64> suspends:
     let mut echoed: U64 = 0
-    // A runtime steps 64 tasks at once (`Runtime.new`): this one, and 63 connections.
-    using mut group: TaskGroup<U64> = TaskGroup.new(&allocator, 63, 4096)?:
+    using mut group: TaskGroup<U64> = TaskGroup.new(&allocator, concurrency(connections), 4096)?:
         let mut accepted: U64 = 0
         while accepted < connections:
             // At the group's limit, a connection finishes before the next is accepted.
@@ -77,9 +76,20 @@ fn serve(listener: Listener, allocator: Allocator, connections: U64) -> Result<U
             echoed += finished(&mut group)
     return Ok(echoed)
 
+// Keep the small Wasm heap usable. Native callers can keep every
+// connection active up to the runtime limit, reserving one task for serve.
+fn concurrency(connections: U64) -> U64:
+    static if target.backend == .Native:
+        if connections == 0:
+            return 1
+        if connections < scheduler_task_limit():
+            return connections
+        return scheduler_task_limit() - 1
+    return 63
+
 fn main(console: Console<Write>, listener: Listener, allocator: Allocator, load: Load) -> Result<(), U64>:
-    let mut runtime = Runtime.new(&allocator)?
     let connections: U64 = load.connections
+    let mut runtime = Runtime.with_limits(&allocator, concurrency(connections) + 1, 16384)?
     let echoed = runtime.block_on(fn() -> Result<U64, U64>: serve(listener, allocator, connections))??
     console.print_int(echoed)
     return Ok(())

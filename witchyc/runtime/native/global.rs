@@ -21,8 +21,9 @@ pub struct Global<T>(Cell<T>);
 // SAFETY: this holds for the whole runtime, not for this type alone. Runtime
 // code runs under the runtime lock once the program has a second thread
 // (threads.rs), a forked child has its own copy, and no signal handler it
-// installs reaches a `Global`. A runtime entry point the compiler calls
-// without the lock touches no `Global`.
+// installs reaches a `Global`. Launch facts (aliases, executable and secret
+// identities, publication policy) are frozen before the first thread starts.
+// Those values may be copied concurrently with other reads during unlocked I/O.
 unsafe impl<T> Sync for Global<T> {}
 
 impl<T: Copy> Global<T> {

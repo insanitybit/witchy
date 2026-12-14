@@ -3,7 +3,7 @@
 use super::linux_stat::stat;
 #[cfg(target_os = "macos")]
 use super::seatbelt::stat;
-use super::global::State;
+use super::global::Global;
 use super::sys;
 use core::ffi::{CStr, c_char, c_int};
 
@@ -35,6 +35,7 @@ impl Program {
     };
 }
 
+#[derive(Copy, Clone)]
 struct Programs {
     entries: [Program; MAX_PROGRAMS],
     count: usize,
@@ -61,52 +62,53 @@ impl Programs {
 }
 
 // Initialization finishes before the program runs; later uses only read.
-// Every use below is short and calls nothing that comes back here; none forks.
-static PROGRAMS: State<Programs> = State::new(Programs::EMPTY);
+// Publication can check a protected identity concurrently with Exec. A read must
+// leave the table untouched, including any borrow tracking on the runtime thread.
+static PROGRAMS: Global<Programs> = Global::new(Programs::EMPTY);
 
 pub(super) fn configured() -> bool {
-    PROGRAMS.with(|programs| programs.configured)
+    PROGRAMS.get().configured
 }
 
 pub(super) fn program(index: usize) -> Option<Program> {
-    PROGRAMS.with(|programs| {
-        programs
-            .entries
-            .get(index)
-            .copied()
-            .filter(|program| index < programs.count && program.fd >= 0)
-    })
+    let programs = PROGRAMS.get();
+    programs
+        .entries
+        .get(index)
+        .copied()
+        .filter(|program| index < programs.count && program.fd >= 0)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_exec_granted() {
-    PROGRAMS.with(|programs| programs.granted = true)
+    let mut programs = PROGRAMS.get();
+    programs.granted = true;
+    PROGRAMS.set(programs);
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn witchy_exec_guarded() -> bool {
-    PROGRAMS.with(|programs| programs.guarded())
+    PROGRAMS.get().guarded()
 }
 
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn witchy_exec_program(device: u64, inode: u64) -> bool {
-    PROGRAMS.with(|programs| programs.protected(device, inode))
+    PROGRAMS.get().protected(device, inode)
 }
 
 /// Writes the open program descriptors to the front of `out`; returns how many.
 pub(super) fn witchy_exec_descriptors(out: &mut [c_int]) -> usize {
-    PROGRAMS.with(|programs| {
-        let mut count = 0;
-        for entry in &programs.entries[..programs.count] {
-            if entry.fd >= 0
-                && let Some(slot) = out.get_mut(count)
-            {
-                *slot = entry.fd;
-                count += 1;
-            }
+    let programs = PROGRAMS.get();
+    let mut count = 0;
+    for entry in &programs.entries[..programs.count] {
+        if entry.fd >= 0
+            && let Some(slot) = out.get_mut(count)
+        {
+            *slot = entry.fd;
+            count += 1;
         }
-        count
-    })
+    }
+    count
 }
 
 /// The launcher's and the decoder fuzz driver's entry (the driver,
@@ -142,59 +144,57 @@ pub(super) fn witchy_exec_setup(directory: c_int, names: &[&CStr]) -> bool {
     if directory < 0 || names.len() > MAX_PROGRAMS {
         return false;
     }
-    // The opens, the stat and the closes below call nothing that uses `PROGRAMS`.
-    PROGRAMS.with(|programs| {
-        for (index, name) in names.iter().enumerate() {
-            let bytes = name.to_bytes();
-            if !super::exec_environment::witchy_exec_plain(bytes) {
-                return false;
-            }
-            let entry = &mut programs.entries[index];
-            entry.name[..bytes.len()].copy_from_slice(bytes);
-            entry.name[bytes.len()] = 0;
-            #[cfg(target_os = "macos")]
-            let mut fd = sys::openat(directory, name, OPEN_FLAGS);
-            #[cfg(target_os = "linux")]
-            let mut fd = super::linux_stat::openat_no_symlinks(directory, name, OPEN_FLAGS);
-            if (0..=2).contains(&fd) {
-                let moved = sys::duplicate_close_on_exec(fd, 3);
-                close(fd);
-                fd = moved;
-            }
-            let info = if fd >= 0 { stat(fd) } else { None };
-            let accepted = info.as_ref().is_some_and(|info| {
-                info.mode & 0o170000 == 0o100000
-                    && info.mode & 0o111 != 0
-                    && info.size <= PROGRAM_LIMIT
-            });
-            if fd >= 0 && !accepted {
-                close(fd);
-                fd = -1;
-            }
-            entry.fd = fd;
-            entry.device = info
-                .as_ref()
-                .filter(|_| accepted)
-                .map_or(0, |info| info.device as u64);
-            entry.inode = info.filter(|_| accepted).map_or(0, |info| info.inode);
+    if names.iter().any(|name| !super::exec_environment::witchy_exec_plain(name.to_bytes())) {
+        return false;
+    }
+    let mut programs = PROGRAMS.get();
+    for (index, name) in names.iter().enumerate() {
+        let bytes = name.to_bytes();
+        let entry = &mut programs.entries[index];
+        entry.name[..bytes.len()].copy_from_slice(bytes);
+        entry.name[bytes.len()] = 0;
+        #[cfg(target_os = "macos")]
+        let mut fd = sys::openat(directory, name, OPEN_FLAGS);
+        #[cfg(target_os = "linux")]
+        let mut fd = super::linux_stat::openat_no_symlinks(directory, name, OPEN_FLAGS);
+        if (0..=2).contains(&fd) {
+            let moved = sys::duplicate_close_on_exec(fd, 3);
+            close(fd);
+            fd = moved;
         }
-        programs.count = names.len();
-        close(directory);
-        programs.configured = true;
-        true
-    })
+        let info = if fd >= 0 { stat(fd) } else { None };
+        let accepted = info.as_ref().is_some_and(|info| {
+            info.mode & 0o170000 == 0o100000
+                && info.mode & 0o111 != 0
+                && info.size <= PROGRAM_LIMIT
+        });
+        if fd >= 0 && !accepted {
+            close(fd);
+            fd = -1;
+        }
+        entry.fd = fd;
+        entry.device = info
+            .as_ref()
+            .filter(|_| accepted)
+            .map_or(0, |info| info.device as u64);
+        entry.inode = info.filter(|_| accepted).map_or(0, |info| info.inode);
+    }
+    programs.count = names.len();
+    close(directory);
+    programs.configured = true;
+    PROGRAMS.set(programs);
+    true
 }
 
 #[cfg(test)]
 pub(super) fn clear_test_programs() {
-    PROGRAMS.with(|programs| {
-        for entry in &programs.entries[..programs.count] {
-            if entry.fd >= 0 {
-                assert_eq!(close(entry.fd), 0);
-            }
+    let programs = PROGRAMS.get();
+    for entry in &programs.entries[..programs.count] {
+        if entry.fd >= 0 {
+            assert_eq!(close(entry.fd), 0);
         }
-        *programs = Programs::EMPTY;
-    });
+    }
+    PROGRAMS.set(Programs::EMPTY);
 }
 
 #[cfg(test)]

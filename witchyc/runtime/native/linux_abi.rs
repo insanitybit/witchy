@@ -11,6 +11,10 @@ macro_rules! syscalls {
 }
 
 syscalls! {
+    EVENTFD2: 19, 290;
+    EPOLL_CREATE1: 20, 291;
+    EPOLL_CTL: 21, 233;
+    EPOLL_PWAIT: 22, 281;
     DUP: 23, 32;
     DUP3: 24, 292;
     FCNTL: 25, 72;
@@ -108,5 +112,7 @@ pub(crate) const O_NOFOLLOW: i32 = 0o100000;
 #[cfg(target_arch = "x86_64")]
 pub(crate) const O_NOFOLLOW: i32 = 0o400000;
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) const EPOLL_WAIT: u32 = 232;
 #[cfg(target_arch = "x86_64")]
 pub(crate) const POLL: u32 = 7;

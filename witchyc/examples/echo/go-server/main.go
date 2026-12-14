@@ -13,6 +13,7 @@ import (
 func main() {
 	listener, err := net.Listen("tcp", os.Args[1])
 	if err != nil { panic(err) }
+	if os.Args[1] == "127.0.0.1:0" { fmt.Fprintln(os.Stderr, "listening", listener.Addr()) }
 	n, _ := strconv.Atoi(os.Args[2])
 	var total int64
 	var wait sync.WaitGroup

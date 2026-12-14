@@ -875,7 +875,7 @@ pub type ServeError:
     // The runtime has room for fewer tasks than `limits.connections`: make it with
     // `Runtime.with_limits` for the connections, `serve`'s own task and the program's others.
     RuntimeTooSmall
-    // A limit is zero, or past what a server holds (1999 connections, 4096 queued).
+    // A limit is zero, or past what a server holds (one task per connection plus the server, 4096 queued).
     BadLimits
 
 // What a runtime's work may give back (`Discard`), as `Served` is.
@@ -934,7 +934,7 @@ fn reaped<G: Brand>(scope: &mut Scope<G, U64>) -> U64:
 // stop, and the scope is left once every task has ended: nothing of the routes or the state
 // is in use after that.
 pub fn serve<C: 'static + Any + Discard, X: 'static + Any + Extract<C>, S: Any + Apply<C>>(listener: &Listener, allocator: &Allocator, clock: &Clock, routes: &X, state: &mut S, limits: Limits) -> Result<Served, ServeError> suspends:
-    if limits.connections == 0 || limits.connections > 1999 || limits.queue == 0 || limits.queue > 4096 || limits.head_bytes < 64 || limits.exchange_ms == 0:
+    if limits.connections == 0 || limits.connections >= scheduler_task_limit() || limits.queue == 0 || limits.queue > 4096 || limits.head_bytes < 64 || limits.exchange_ms == 0:
         return Err(BadLimits)
     match runtime_room(allocator):
         Ok(room):

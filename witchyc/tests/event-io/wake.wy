@@ -1,0 +1,48 @@
+// stdin stays blocked until the peer is ready to time its single wake.
+// First a connection arrives while the worker is blocked. Then the worker
+// completes while the listening socket is idle.
+import net
+import tasks
+import parallel
+import scheduler
+
+fn read(input: Console<Read>, out: Console<Write>) -> U64:
+    out.print_int(1)
+    let Ok(byte) = input.read_byte() else Err(why):
+        unreachable
+    return U8.to_u64(byte)
+
+fn run(own: Allocator, input: Console<Read>, out: Console<Write>, listener: Listener) -> U64 suspends:
+    let Ok(pool): Offload<U64> = Offload.new(&own, 1, 1, 4096) else Err(reason):
+        unreachable
+    using mut queue = pool:
+        let reply: Console<Write> = out.share()
+        let Ok(job) = queue.submit(0, once fn() -> U64: read(input, reply)) else Err(back):
+            unreachable
+        let Ok(entry) = queue.wait_entry(job) else Err(why):
+            unreachable
+        pause(ALSO + entry)
+        let arrival = pause_for(listener.wait_entry())
+        if entry_slot(arrival) != entry_slot(listener.wait_entry()) || !entry_readable(arrival):
+            unreachable
+        let Ok(socket) = listener.try_accept() else Err(error):
+            unreachable
+        socket.close()
+        out.print_int(2)
+        pause(ALSO + entry)
+        let woke = pause_for(listener.wait_entry())
+        if entry_slot(woke) != entry_slot(entry) || !entry_readable(woke):
+            unreachable
+        let Ok(answer) = queue.wait(job) else Err(why):
+            unreachable
+        out.print_int(answer)
+        return queue.stats().outstanding
+
+fn main(console: Console<Write>, allocator: Allocator, input: Console<Read>, listener: Listener):
+    let Ok(mut runtime): Runtime = Runtime.with_limits(&allocator, 4, 65536) else Err(why):
+        unreachable
+    let own = allocator.share()
+    let out: Console<Write> = console.share()
+    let Ok(n) = runtime.block_on(once fn() -> U64: run(own, input, out, listener)) else Err(why):
+        unreachable
+    console.print_int(n)

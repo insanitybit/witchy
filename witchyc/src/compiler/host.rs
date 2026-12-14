@@ -217,6 +217,12 @@ pub(super) enum HostOp {
     NetOnly,
     /// A TCP connection to the address built, if this `Net` reaches it.
     NetConnect,
+    /// Match a whole address atomically, even when two callers have
+    /// narrowed their grants to the same endpoint.
+    NetOnlyBytes,
+    NetConnectBytes,
+    /// Start a native nonblocking dial. NetStatus advances pending attempts.
+    NetStartConnect,
     /// 0, or the error code a `NetOnly` or `NetConnect` failed with.
     NetStatus,
     /// Queue one byte to send. An error code, or 0.
@@ -426,6 +432,9 @@ impl HostOp {
             ("raw_byte", Host::Args) => (Self::ArgsByte, Operand::Given(Scalar::U64), Out::Number),
             ("raw_addr_byte", Host::Net) => (Self::NetAddrByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_only", Host::Net) => (Self::NetOnly, Operand::None, Out::Handle(Host::Net)),
+            ("raw_only_bytes", Host::Net) => (Self::NetOnlyBytes, Operand::Bytes(false), Out::Handle(Host::Net)),
+            ("raw_connect_bytes", Host::Net) => (Self::NetConnectBytes, Operand::Bytes(false), Out::Handle(Host::Socket)),
+            ("raw_start_connect", Host::Net) => (Self::NetStartConnect, Operand::Bytes(false), Out::Handle(Host::Socket)),
             ("raw_connect", Host::Net) => (Self::NetConnect, Operand::None, Out::Handle(Host::Socket)),
             ("raw_accept", Host::Listener) => (Self::NetAccept, Operand::None, Out::Handle(Host::Socket)),
             ("raw_name_byte", Host::Exec) => (Self::ExecNameByte, Operand::Given(Scalar::U8), Out::Nothing),

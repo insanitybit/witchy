@@ -241,7 +241,18 @@ impl Job {
     };
 }
 
+// Only mixed socket/worker waits need a kernel wake. The driver owns
+// the descriptor until it removes the subscription under MUTEX. A
+// notification coalesces and never waits for the reader.
+#[derive(Clone, Copy)]
+pub(crate) struct Wake {
+    pub(crate) fd: c_int,
+    pub(crate) signal: fn(c_int),
+}
+
 struct Registry {
+    wakes: [Option<Wake>; SLOTS],
+    waiting: usize,
     teams: [Team; TEAMS],
     jobs: [Job; SLOTS],
     threads: usize,
@@ -256,6 +267,8 @@ fn slot(ticket: u64) -> usize {
 
 impl Registry {
     const EMPTY: Self = Self {
+        wakes: [None; SLOTS],
+        waiting: 0,
         teams: [Team::EMPTY; TEAMS],
         jobs: [Job::EMPTY; SLOTS],
         threads: 0,
@@ -465,7 +478,11 @@ extern "C" fn worker(argument: *mut c_void) -> *mut c_void {
             }
         }
         let mut guard = Guard::acquire();
-        guard.registry().jobs[slot(job.ticket)].ready = true;
+        let registry = guard.registry();
+        registry.jobs[slot(job.ticket)].ready = true;
+        for wake in registry.wakes[..registry.waiting].iter().flatten() {
+            (wake.signal)(wake.fd);
+        }
         guard.wake(&DONE);
     }
 }
@@ -667,6 +684,41 @@ pub(crate) fn flags(ticket: u64) -> u64 {
     }
 }
 
+fn completed(registry: &Registry, entries: &[u64]) -> bool {
+    entries.iter().map(|entry| entry >> 8).filter(|id| is_ticket(*id)).any(|ticket| {
+        let job = &registry.jobs[slot(ticket)];
+        job.ticket != ticket || job.ready
+    })
+}
+
+/// Register and recheck under the publication mutex. A completion before
+/// registration skips the sleep, one after it posts to this exact queue.
+/// The sleeping thread holds neither the runtime nor the publication lock.
+pub(crate) fn with_wake<R>(entries: &[u64], wake: Wake, sleep: impl FnOnce(bool) -> R) -> R {
+    let subscribed = READY.load(Ordering::Acquire) && {
+        let mut guard = Guard::acquire();
+        let registry = guard.registry();
+        if registry.waiting == SLOTS || completed(registry, entries) {
+            false
+        } else {
+            registry.wakes[registry.waiting] = Some(wake);
+            registry.waiting += 1;
+            true
+        }
+    };
+    let result = sleep(subscribed);
+    if subscribed {
+        let mut guard = Guard::acquire();
+        let registry = guard.registry();
+        let index = registry.wakes[..registry.waiting].iter()
+            .position(|w| w.is_some_and(|w| w.fd == wake.fd)).unwrap_or_else(|| trap());
+        registry.waiting -= 1;
+        registry.wakes[index] = registry.wakes[registry.waiting].take();
+        registry.wakes[registry.waiting] = None;
+    }
+    result
+}
+
 /// Check again under the publication mutex before sleeping. A worker
 /// finishing between the poll's first scan and this wait cannot be lost.
 pub(crate) fn wait(entries: &[u64], timeout: u32) {
@@ -674,11 +726,8 @@ pub(crate) fn wait(entries: &[u64], timeout: u32) {
         return;
     }
     let mut guard = Guard::acquire();
-    for ticket in entries.iter().map(|e| e >> 8).filter(|id| is_ticket(*id)) {
-        let job = &guard.registry().jobs[slot(ticket)];
-        if job.ticket != ticket || job.ready {
-            return;
-        }
+    if completed(guard.registry(), entries) {
+        return;
     }
     // The scheduler inspects readiness after every wake, including a
     // timeout or a completion for a different team.

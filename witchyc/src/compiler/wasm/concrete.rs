@@ -255,6 +255,10 @@ impl Lower<'_> {
                 c::Value::Call(call.instance.expect("registered concrete call instance"),call.args.into_iter().map(|a|self.expr(a,locals)).collect::<Result<_>>()?)},
             s::Value::Read(p,r)=>c::Value::Read(self.place(p,locals)?,r),
             s::Value::HostArgument(argument)=>c::Value::U64(super::imports::argument(argument)),
+            s::Value::Host(crate::compiler::host::HostOp::NetOnlyBytes | crate::compiler::host::HostOp::NetConnectBytes, ..) =>
+                return Err(error("a whole network address requires a native target")),
+            s::Value::Host(crate::compiler::host::HostOp::NetStartConnect, ..) =>
+                return Err(error("nonblocking connect requires a native target")),
             s::Value::Host(crate::compiler::host::HostOp::SeekFile, ..) =>
                 return Err(error("file positioning requires a native target")),
             s::Value::Host(crate::compiler::host::HostOp::InputBulk, ..) =>

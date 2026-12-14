@@ -863,7 +863,6 @@ pub(super) fn witchy_io_modify_directory(
     len: usize,
     data_only: u32,
     change: DirectoryChange,
-    _entries: &mut u64,
 ) -> u8 {
     if len >= 16383 {
         return 2;
@@ -1541,11 +1540,6 @@ impl Staged {
         self.fd >= 0
     }
 
-    /// Whether anything is staged.
-    pub(super) fn held(&self) -> bool {
-        self.fd >= 0 || self.length != 0
-    }
-
     /// Remove the staged file and forget what was written.
     fn discard(&mut self, directory: c_int) {
         if self.fd >= 0 {
@@ -1569,36 +1563,21 @@ pub(super) const IO_ERROR: c_int = -1;
 pub(super) const SLOTS: usize = 255;
 pub(super) const REFUSED: c_int = -2;
 
-/// Open the parent directory of an output at `path`, a source byte then the
-/// relative path, into `slot`. Zero, or a failure code from 1 to 5.
+/// Open the parent below a checked writable base. The caller owns the new output.
 pub(super) fn output_open(
-    operation: u8,
-    slot: usize,
-    path: &[u8],
-    scratch: &mut [u8; 16384],
-    outputs: &mut [Output; 16],
-    write_root: c_int,
-    files: &[c_int; SLOTS],
-    kinds: &[u32; SLOTS],
+    base: c_int,
     data_only: u32,
+    path: &[u8],
+    exclusive: bool,
+    append: bool,
+    output: &mut Output,
 ) -> c_int {
     let count = path.len();
-    let Some(output) = outputs.get_mut(slot) else {
-        return IO_ERROR;
-    };
-    output.staged = Staged::EMPTY;
     if output.parent >= 0 || !(2..16384).contains(&count) {
         return IO_ERROR;
     }
+    let mut scratch = [0; 16384];
     scratch[..count].copy_from_slice(path);
-    let source = usize::from(scratch[0]);
-    let base = if source == SLOTS {
-        write_root
-    } else if kinds.get(source).is_some_and(|kind| kind & 4 != 0) {
-        files.get(source).copied().unwrap_or(-1)
-    } else {
-        -1
-    };
     let mut failure = 2;
     if base >= 0 && super::grant_path::relative_path(&scratch[1..count], data_only) {
         scratch[count] = 0;
@@ -1618,57 +1597,18 @@ pub(super) fn output_open(
             };
         }
     }
-    output.mode = match operation {
-        22 => 2,
-        20 => 1,
-        _ => 0,
-    };
+    output.mode = if append { 2 } else { u32::from(exclusive) };
     if output.parent >= 0 { 0 } else { failure }
 }
 
-/// The root output's descriptors and the program's staged write to it.
-pub(super) struct RootOutput<'a> {
-    pub(super) parent: &'a mut c_int,
-    pub(super) name: Option<&'a CStr>,
-    pub(super) exclusive: bool,
-    pub(super) staged: &'a mut Staged,
-}
-
-/// Where the output in `slot` (16 for the root output) is published, how,
-/// under which name, the directory it is staged in, and what is staged.
-fn output_place<'a>(
-    slot: usize,
-    outputs: &'a mut [Output; 16],
-    root: RootOutput<'a>,
-    staging: c_int,
-) -> Option<(&'a mut c_int, Option<&'a CStr>, u32, c_int, &'a mut Staged)> {
-    let (parent, name, mode, staged) = if slot == 16 {
-        let mode = if root_output_is_link() { 3 } else { u32::from(root.exclusive) };
-        (root.parent, root.name, mode, root.staged)
-    } else {
-        let output = outputs.get_mut(slot)?;
-        // Opening the slot stored its name with a NUL.
-        (&mut output.parent, text(&output.name), output.mode, &mut output.staged)
-    };
+/// This operation owns the staged descriptor until the whole write completes.
+pub(super) fn output_write(output: &mut Output, bytes: &[u8], staging: c_int) -> c_int {
+    let Output { parent, mode, staged, .. } = output;
+    let mode = *mode;
     if *parent < 0 {
-        return None;
-    }
-    let directory = if staging >= 0 && slot < 16 { staging } else { *parent };
-    Some((parent, name, mode, directory, staged))
-}
-
-/// Write `bytes` to the output in `slot`: the count written, or
-/// `IO_ERROR`, or `TOO_LARGE` for a link target past its limit.
-pub(super) fn output_write(
-    slot: usize,
-    bytes: &[u8],
-    outputs: &mut [Output; 16],
-    root: RootOutput<'_>,
-    staging: c_int,
-) -> c_int {
-    let Some((parent, _, mode, directory, staged)) = output_place(slot, outputs, root, staging) else {
         return IO_ERROR;
-    };
+    }
+    let directory = if staging >= 0 { staging } else { *parent };
     if mode == 3 {
         let Some(room) = staged.link.get_mut(staged.length..staged.length + bytes.len()) else {
             return TOO_LARGE;
@@ -1696,46 +1636,46 @@ pub(super) fn output_write(
     bytes.len() as c_int
 }
 
-/// Publish what was written to the output in `slot` (16 for the root
-/// output), or drop it. A code from 0 to 6, or `IO_ERROR`.
-pub(super) fn output_finish(
-    slot: usize,
-    commit: bool,
-    scratch: &mut [u8; 16384],
-    outputs: &mut [Output; 16],
-    root: RootOutput<'_>,
-    staging: c_int,
-) -> c_int {
-    let Some((parent, name, mode, directory, staged)) = output_place(slot, outputs, root, staging) else {
+/// Publish or discard a staged write. Data and directory syncs run outside both locks.
+/// Only the namespace change itself (including one complete append) is serialized.
+pub(super) fn output_finish(output: &mut Output, commit: bool, root: bool, staging: c_int) -> c_int {
+    let Output { parent, name, mode, staged } = output;
+    if *parent < 0 {
         return IO_ERROR;
-    };
+    }
+    let directory = if staging >= 0 { staging } else { *parent };
+    let mode = *mode;
     let mut code = 0;
     if commit {
-        let Some(name) = name else {
+        let Some(name) = text(name).filter(|name| !name.is_empty()) else {
+            staged.discard(directory);
+            close(*parent);
+            *parent = -1;
             return IO_ERROR;
         };
+        let scratch = &mut [0; 16384];
         code = if mode == 3 {
             let temp = temporary_name(false);
             let length = staged.length;
             let link = &staged.link;
-            publish_relative_link(
+            super::threads::publication(|| publish_relative_link(
                 |chunk| {
                     chunk.copy_from_slice(&link[..chunk.len()]);
                     true
                 },
                 *parent, name, length, scratch, temp.as_ref().and_then(|temp| text(temp)),
-            )
+            ))
         } else if staged.failed || !staged.create(directory, directory != *parent, mode) {
             staged.discard(directory);
             5
         } else {
-            let mut ok = !(slot < 16 && public_directory_output()) || publish_mode(staged.fd, 0o644);
+            let mut ok = root || !public_directory_output() || publish_mode(staged.fd, 0o644);
             ok = ok && sync_descriptor(staged.fd);
             let fd = staged.fd;
             let temp = staged.name;
             *staged = Staged::EMPTY;
             match text(&temp) {
-                Some(temp) => publish(directory, temp, *parent, name, fd, scratch, mode, ok),
+                Some(temp) => super::threads::publication(|| publish(directory, temp, *parent, name, fd, scratch, mode, ok)),
                 None => {
                     close(fd);
                     5
@@ -1743,7 +1683,7 @@ pub(super) fn output_finish(
             }
         };
         if code == 0 {
-            let durable = if slot == 16 { SYNC_ROOT_OUTPUT.get() } else { public_directory_output() };
+            let durable = if root { SYNC_ROOT_OUTPUT.get() } else { public_directory_output() };
             if durable && !sync_descriptor(*parent) {
                 code = 5;
             }
@@ -1868,7 +1808,6 @@ pub(super) struct Bases {
     pub(super) root: c_int,
     pub(super) write_root: c_int,
     pub(super) combined: bool,
-    pub(super) mode: u32,
 }
 
 /// Open `path` (its source byte first) below `base`: (the descriptor or -1, its kind, a
@@ -1911,32 +1850,45 @@ pub(super) fn open_from(open: Open, base: c_int, path: &[u8], mode: u32, scratch
     Some((opened, kind, code))
 }
 
-/// Open the directory at `path` (its source byte first; no more: `base` itself again) below
-/// `base`, without the runtime lock: (the descriptor, its slot kind), or a failure code.
-pub(super) fn open_directory_at(open: Open, base: c_int, path: &[u8], mode: u32) -> Result<(c_int, u32), c_int> {
+/// Open a file or directory below the caller's descriptor, with no borrow of the slot tables.
+/// A snapshot binds the length of the same descriptor that will supply the bytes.
+pub(super) fn open_at(open: Open, base: c_int, path: &[u8], mode: u32) -> Result<(c_int, u32, Option<u64>), c_int> {
     super::threads::unlocked(|| {
-        let (opened, kind, code) = if path.len() == 1 {
-            if base < 0 {
+        let (fd, kind, code) = if path.len() == 1 {
+            if base < 0 || !matches!(open, Open::ReadDir | Open::WriteDir | Open::FullDir) {
                 return Err(IO_ERROR);
             }
-            let fd = open_checked(base, c".", DIRECTORY | NO_LINK_READ);
-            (fd, if fd >= 0 { 2 } else { 0 }, 5)
+            // Dir.try_clone needs its own lifetime. Listings always open their own cursor.
+            let fd = super::sys::duplicate_close_on_exec(base, 3);
+            (fd, 2, 5)
         } else {
-            let mut scratch = [0u8; 16384];
-            open_from(open, base, path, mode, &mut scratch).ok_or(IO_ERROR)?
+            open_from(open, base, path, mode, &mut [0; 16384]).ok_or(IO_ERROR)?
         };
-        if opened >= 0 && kind == 2 {
-            Ok((opened, match open {
-                Open::FullDir => 6,
-                Open::WriteDir => 4,
-                _ => 2,
-            }))
-        } else if opened >= 0 {
-            close(opened);
-            Err(4)
-        } else {
-            Err(c_int::from(code))
+        if fd < 0 {
+            return Err(c_int::from(code));
         }
+        let expected = if matches!(open, Open::File | Open::Snapshot) { 1 } else { 2 };
+        if kind != expected {
+            close(fd);
+            return Err(4);
+        }
+        let length = if open == Open::Snapshot {
+            match super::file_grant::regular_length(fd) {
+                Ok(length) => Some(length),
+                Err(code) => {
+                    close(fd);
+                    return Err(c_int::from(code));
+                }
+            }
+        } else {
+            None
+        };
+        let rights = match open {
+            Open::FullDir => 6,
+            Open::WriteDir => 4,
+            _ => kind,
+        };
+        Ok((fd, rights, length))
     })
 }
 
@@ -2023,23 +1975,6 @@ impl Slots {
         listings: [const { Listing { bytes: core::ptr::null_mut(), length: 0, cursor: 0 } }; SLOTS],
     };
 
-    /// Open `path`, a source byte then the relative path, as `open` asks.
-    /// The opened descriptor, its kind (1 a file, 2 a directory) and, when
-    /// none was opened, a failure code.
-    fn open_path(&self, open: Open, path: &[u8], bases: &Bases, scratch: &mut [u8; 16384]) -> Option<(c_int, u32, u8)> {
-        let base = self.base(open, *path.first()?, bases);
-        if path.len() == 1 && matches!(open, Open::ReadDir | Open::WriteDir | Open::FullDir) {
-            // No path: the directory itself again (`Dir.try_clone`), a descriptor of its own
-            // with the rights `base` already allowed.
-            if base < 0 {
-                return None;
-            }
-            let fd = open_checked(base, c".", DIRECTORY | NO_LINK_READ);
-            return Some((fd, if fd >= 0 { 2 } else { 0 }, 5));
-        }
-        open_from(open, base, path, bases.mode, scratch)
-    }
-
     /// The descriptor an open of `open` from `source` (`SLOTS` a root, else a directory slot)
     /// starts at, or -1.
     pub(super) fn base(&self, open: Open, source: u8, bases: &Bases) -> c_int {
@@ -2066,31 +2001,7 @@ impl Slots {
         }
     }
 
-    /// Open a file or directory into the free `slot`: zero, or a failure code.
-    pub(super) fn open(&mut self, slot: usize, open: Open, path: &[u8], bases: &Bases, scratch: &mut [u8; 16384]) -> c_int {
-        if self.kinds.get(slot) != Some(&0) || matches!(open, Open::Probe | Open::Snapshot) {
-            return IO_ERROR;
-        }
-        let Some((opened, kind, code)) = self.open_path(open, path, bases, scratch) else {
-            return IO_ERROR;
-        };
-        if opened >= 0 && kind == if open == Open::File { 1 } else { 2 } {
-            self.files[slot] = opened;
-            self.kinds[slot] = match open {
-                Open::FullDir => 6,
-                Open::WriteDir => 4,
-                _ => kind,
-            };
-            0
-        } else if opened >= 0 {
-            close(opened);
-            4
-        } else {
-            c_int::from(code)
-        }
-    }
-
-    /// Put a directory opened without the lock into the free `slot`.
+    /// Put a file or directory opened without the lock into the free `slot`.
     pub(super) fn install(&mut self, slot: usize, fd: c_int, kind: u32) -> bool {
         if self.kinds.get(slot) != Some(&0) {
             close(fd);
@@ -2135,46 +2046,6 @@ impl Slots {
         true
     }
 
-    /// What `path` names: 0 nothing, 1 a file, 2 a directory.
-    pub(super) fn probe(&self, path: &[u8], bases: &Bases, scratch: &mut [u8; 16384]) -> c_int {
-        let Some((opened, kind, _)) = self.open_path(Open::Probe, path, bases, scratch) else {
-            return 0;
-        };
-        if opened >= 0 {
-            close(opened);
-        }
-        kind as c_int
-    }
-
-    /// Open the file at `path` into the free `slot`: its length, or a
-    /// failure code. The program reads exactly that many bytes from it.
-    pub(super) fn snapshot(&mut self, slot: usize, path: &[u8], bases: &Bases, scratch: &mut [u8; 16384]) -> Result<u64, c_int> {
-        if self.kinds.get(slot) != Some(&0) {
-            return Err(IO_ERROR);
-        }
-        let Some((opened, kind, code)) = self.open_path(Open::Snapshot, path, bases, scratch) else {
-            return Err(IO_ERROR);
-        };
-        if opened < 0 {
-            return Err(c_int::from(code));
-        }
-        if kind != 1 {
-            close(opened);
-            return Err(4);
-        }
-        match super::file_grant::regular_length(opened) {
-            Ok(length) => {
-                self.files[slot] = opened;
-                self.kinds[slot] = 1;
-                Ok(length)
-            }
-            Err(code) => {
-                close(opened);
-                Err(c_int::from(code))
-            }
-        }
-    }
-
     /// The descriptor of the regular file open in `slot`, if that is what it holds.
     pub(super) fn file_descriptor(&self, slot: usize) -> Option<c_int> {
         let fd = *self.files.get(slot)?;
@@ -2192,26 +2063,6 @@ impl Slots {
         }
         let size = super::file_grant::regular_length(fd).ok()?;
         (lseek(fd, i64::try_from(offset).ok()?, 0) >= 0).then_some(size)
-    }
-
-    /// List the directory `source` (`SLOTS` the read root) into the free `slot`.
-    pub(super) fn list(&mut self, slot: usize, source: usize, root: c_int, mode: u32, plain: bool) -> c_int {
-        if self.kinds.get(slot) != Some(&0) {
-            return IO_ERROR;
-        }
-        let base = if source == SLOTS {
-            root
-        } else if self.kinds.get(source).is_some_and(|k| matches!(k, 2 | 6)) {
-            self.files[source]
-        } else {
-            -1
-        };
-        if base >= 0 && witchy_io_list_directory(base, &mut self.listings[slot], mode, plain) {
-            self.kinds[slot] = 3;
-            0
-        } else {
-            REFUSED
-        }
     }
 
     /// Read into `out` from the file or listing in `slot`: the count, or `IO_ERROR`.
