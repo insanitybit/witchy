@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")/.."
+script_dir=${0%/*}
+[ "$script_dir" != "$0" ] || script_dir=.
+CDPATH= cd -- "$script_dir/.."
 
 action=$1
 shift

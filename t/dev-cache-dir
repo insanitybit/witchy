@@ -6,7 +6,9 @@
 #   t/dev-cache-dir                 the directory itself
 #   t/dev-cache-dir proof-checker   the checker for this worktree's helper sources
 set -eu
-cd "$(dirname "$0")/.."
+script_dir=${0%/*}
+[ "$script_dir" != "$0" ] || script_dir=.
+CDPATH= cd -- "$script_dir/.."
 
 if [ -n "${XDG_CACHE_HOME:-}" ]; then
     base=$XDG_CACHE_HOME
@@ -25,7 +27,7 @@ case "$#:${1:-}" in
         # every input before it reuses a checker; this only selects the directory.
         # Use the same SHA implementation as shasum in one process per lookup.
         # Keep the exact "path digest\n" records so existing bindings still match.
-        key=$(cd witchyc && perl -MDigest::SHA -e '
+        key=$(cd ./witchyc && perl -MDigest::SHA -e '
             my $key = Digest::SHA->new(256);
             for my $file (@ARGV) {
                 open my $input, "<:raw", $file or die "$file: $!\n";

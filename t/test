@@ -1,20 +1,61 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")/.."
+script_dir=${0%/*}
+[ "$script_dir" != "$0" ] || script_dir=.
+CDPATH= cd -- "$script_dir/.."
 
 export CARGO_TARGET_DIR="$PWD/witchyc/target"
+case "${1:-}" in
+    rust|python|borrowck) suite=$1; shift ;;
+    "") suite=all ;;
+    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | python [Grimoire test options] | borrowck]" >&2; exit 2 ;;
+esac
+
+# Only the CLI integration tests select external proof tools. Avoid
+# locating them for an explicit library or scalar test, with an optional
+# filter and harness arguments. Other Cargo options can add test targets.
+unit_selection() {
+    if [ "${1:-}" = --incremental ]; then shift; fi
+    if [ "${1:-}" = --lib ]; then
+        shift
+    elif [ "${1:-}" = --test ] && [ "${2:-}" = wasm_scalar ]; then
+        shift 2
+    else
+        return 1
+    fi
+    for arg do
+        case "$arg" in
+            --) break ;;
+            -*) return 1 ;;
+        esac
+    done
+    return 0
+}
+if [ "$suite" = rust ] && unit_selection "$@"; then
+    unset WITCHY_WASM_READY_BINDING WITCHY_WASM_LEAN_ROOT
+    exec t/compiler-cargo test "$@"
+fi
+
+# One test should not queue for every CPU. Count possible matches while
+# finding the proof tools. This only sets a worker limit. Unittest still
+# discovers the tests, including inherited and generated methods.
+method_count_pid=
+if [ "$suite" = python ] && [ "$#" -eq 2 ] && [ "$1" = -k ]; then
+    case "$2" in
+        *'*'*) ;;
+        test_?*|*.test_?*)
+            (test "$(LC_ALL=C grep -hF -e "${2##*.}" grimoire/tests/*.py | wc -l)" -eq 1) &
+            method_count_pid=$!
+            ;;
+    esac
+fi
+
 proof_tools=$(t/dev-cache-dir proof-checker)
 dev_cache=${proof_tools%/proof-checkers/*}
 lean_root="$dev_cache/lean-4.36.0-darwin_aarch64"
 if [ -x "$lean_root/bin/lean" ]; then
     export WITCHY_WASM_TEST_LEAN_ROOT="${WITCHY_WASM_TEST_LEAN_ROOT:-$lean_root}"
 fi
-
-case "${1:-}" in
-    rust|python|borrowck) suite=$1; shift ;;
-    "") suite=all ;;
-    *) echo "Usage: t/test [rust [--incremental] [cargo test options] | python [Grimoire test options] | borrowck]" >&2; exit 2 ;;
-esac
 
 # The loan checker's Lean reference model (witchyc/borrowck/README.md): Lean 4.36.0 from
 # WITCHY_LEAN_BIN, or where `t/bootstrap --proofs` installs it. Nothing here downloads it.
@@ -29,11 +70,11 @@ borrowck_tests() {
     # every fixture (witchyc/tools/core-compare.py) and on the generated programs of the
     # seeds $1 (witchyc/tools/gen-loans.py). A pass is recorded for borrowck_inputs.
     seeds=$1
-    inputs=$(borrowck_inputs)
+    inputs=$(borrowck_inputs) || return 1
     t/compiler-cargo build --bin witchyc &&
     (
         export PATH="$borrowck_lean:$PATH"
-        cd witchyc/borrowck
+        cd ./witchyc/borrowck
         lake build >/dev/null && sh run-tests.sh && sh check-proof.sh
     ) &&
     mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
@@ -50,9 +91,28 @@ borrowck_tests() {
 # The content of what the comparison checks: the compiler's checking (loan checking and
 # `emit-core` among it), the model and the comparison tools.
 borrowck_inputs() {
-    git ls-files -co --exclude-standard -z -- witchyc/src/compiler/check witchyc/borrowck \
-        witchyc/tools/core-compare.py witchyc/tools/gen-loans.py |
-        sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-64
+    # Keep the sorted "digest  path" records used by shasum. Check both
+    # the file list and each read before trusting or writing a pass stamp.
+    perl -MDigest::SHA -e '
+        open my $git, "-|", qw(git ls-files -co --exclude-standard -z --), @ARGV or die "$!\n";
+        local $/ = "\0";
+        my @paths = <$git>;
+        close $git or die "cannot list loan checker inputs\n";
+        my $key = Digest::SHA->new(256);
+        for my $path (sort @paths) {
+            chomp $path;
+            open my $input, "<:raw", $path or do {
+                next if $!{ENOENT};  # tracked deletion
+                die "$path: $!\n";
+            };
+            my $digest = Digest::SHA->new(256)->addfile($input)->hexdigest;
+            my $escaped = $path =~ s/([\\\n])/$1 eq "\n" ? "\\n" : "\\\\"/ge;
+            $key->add("\\") if $escaped;
+            $key->add("$digest  $path\n");
+        }
+        print $key->hexdigest;
+    ' witchyc/src/compiler/check witchyc/borrowck \
+        witchyc/tools/core-compare.py witchyc/tools/gen-loans.py
 }
 
 if [ -f "$proof_tools/ready-binding.txt" ]; then
@@ -128,7 +188,8 @@ if [ "$suite" != python ]; then
         fi
     fi
 fi
-if [ "$suite" = all ] && [ ! -e "$dev_cache/borrowck-passed/$(borrowck_inputs)" ]; then
+if [ "$suite" = all ]; then inputs=$(borrowck_inputs); fi
+if [ "$suite" = all ] && [ ! -e "$dev_cache/borrowck-passed/$inputs" ]; then
     # What the comparison checks changed since it last passed: run its quick form.
     if [ -n "$borrowck_lean" ]; then
         echo "Loan checking, emit-core or the reference model changed: comparing seeds 0 to 1999 (t/test borrowck runs all 20000)" >&2
@@ -195,13 +256,21 @@ if [ "$suite" != rust ]; then
     if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}" ]; then
         export WITCHY_WASM_READY_BINDING="${WITCHY_WASM_READY_BINDING:-$WITCHY_WASM_TEST_READY_BINDING}"
     fi
-    cpus=$(getconf _NPROCESSORS_ONLN)
-    if [ "$cpus" -gt 16 ]; then cpus=16; fi
+    if [ -n "$method_count_pid" ] && wait "$method_count_pid"; then
+        jobs=1
+        set -- --jobs 1 "$@"
+    fi
     # A focused run with one worker need not wait for the entire machine.
     # Leave option validation and error messages to the suite's parser.
-    case "$jobs" in
-        [1-9]|1[0-5]) if [ "$jobs" -lt "$cpus" ]; then cpus=$jobs; fi ;;
-    esac
+    if [ "$jobs" = 1 ]; then
+        cpus=1
+    else
+        cpus=$(getconf _NPROCESSORS_ONLN)
+        if [ "$cpus" -gt 16 ]; then cpus=16; fi
+        case "$jobs" in
+            [2-9]|1[0-5]) if [ "$jobs" -lt "$cpus" ]; then cpus=$jobs; fi ;;
+        esac
+    fi
     mise exec -- mbx reserve --cpus "$cpus" -- \
         uv run --no-project --managed-python --python 3.15.2 python grimoire/tests/run.py "$@" || status=$?
 fi
