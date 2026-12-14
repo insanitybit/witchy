@@ -8,6 +8,9 @@ pub(super) const MARKER: &str = "fixed-header.chunked-v1";
 const INVENTORY_MARKER: &str = "fixed-header.inventory-v1";
 pub(super) const DOMAIN: &str = "witchy.scalar.packed-imports.v1";
 const CHUNK: usize = 4 * 1024 * 1024;
+// CHUNK is part of the SDK identity. Stream each leaf through a smaller
+// reusable buffer so twelve workers need only 6 MiB of read buffers.
+const READ_SIZE: usize = 512 * 1024;
 const MAX_WORKERS: usize = 12;
 
 pub(super) fn identity(root: &Path) -> io::Result<String> {
@@ -57,12 +60,16 @@ pub(super) fn identity(root: &Path) -> io::Result<String> {
             let work = &chunks[i * chunks.len()/slots..(i+1)*chunks.len()/slots];
             let entries = &entries_to_hash;
             tasks.push(thread::Builder::new().spawn_scoped(scope, move || {
-                let mut buffer = vec![0; CHUNK];
+                let mut buffer = vec![0; READ_SIZE];
                 work.iter().map(|&(entry, offset, size)| {
                     let (file, _, _) = entries[entry].1.as_ref().expect("file for chunk");
-                    let data = &mut buffer[..size];
-                    file.read_exact_at(data, offset)?;
-                    super::bytes(data)
+                    let mut hash = Hash::new()?;
+                    for start in (0..size).step_by(READ_SIZE) {
+                        let data = &mut buffer[..(size - start).min(READ_SIZE)];
+                        file.read_exact_at(data, offset + start as u64)?;
+                        hash.update(data)?;
+                    }
+                    hash.finish()
                 }).collect::<io::Result<Vec<_>>>()
             })?);
         }
@@ -100,6 +107,9 @@ mod tests {
         fs::create_dir_all(root.join("lib/lean")).unwrap();
         let path = root.join("fixed-header.modules");
         let mut data = vec![0; 2 * CHUNK + 13];
+        data[READ_SIZE - 1] = 2;
+        data[READ_SIZE] = 3;
+        data[CHUNK - 1] = 4;
         data[CHUNK] = 1;
         fs::write(&path, &data).unwrap();
 
