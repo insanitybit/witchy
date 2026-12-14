@@ -772,6 +772,45 @@ fn main(output: Console<Write>, input: Console<Read>, allocator: Allocator):
     data.write_bytes(payload)
     assert run(exe, "--allocator", "--output", "--input=" + str(data)).stdout == payload + b"done\n"
 
+    # The worker cannot print. Private output must retain its order across
+    # empty, exact-capacity, direct and single-byte writes after a spawn.
+    emit = """import console
+import thread
+import vec
+
+fn answer() -> U64:
+    return 42
+
+fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
+    out.line("ready")
+    let ch = input.next_byte()
+    let work: Thread<U64> = Thread.spawn(&allocator, once fn() -> U64: answer())
+    out.print_int(ch)
+    let Ok(data): Vec<U8> = Vec.filled(&allocator, 32773, 106) else Err(code):
+        unreachable
+    let bytes = data.as_slice()
+    out.write_bytes(bytes.part(0, 0))
+    out.write_bytes(bytes.part(0, 16366))
+    out.print_byte(0)
+    out.write_bytes(bytes.part(0, 16384))
+    out.print_byte(10)
+    out.write_bytes(bytes)
+    for n in 0..32769:
+        out.print_byte(97)
+    out.print_int(work.join())
+    data.close()
+"""
+    byte_program(emit, streams="input=buffered,output=local")
+    data.write_bytes(b"[")
+    expected = (b"ready\n91\n" + b"j" * 16366 + b"\0" + b"j" * 16384
+                + b"\n" + b"j" * 32773 + b"a" * 32769 + b"42\n")
+    for flags in ([], ["--stream-output"], ["--measure-sandbox"]):
+        actual = run(exe, "--allocator", "--output", "--input=" + str(data), *flags).stdout
+        if "--measure-sandbox" in flags:
+            actual, header, ns = actual.rpartition(b"witchy sandbox ns ")
+            assert header and int(ns) >= 0
+        assert actual == expected
+
 
 def check_choices():
     choices = Path(tmp) / "choices.wy"

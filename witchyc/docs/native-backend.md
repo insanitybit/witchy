@@ -1721,6 +1721,13 @@ streams synchronized. Grant checks, output rendering and flush rules still
 apply. The [buffered console adapter](wasm-bufio.md) lets callers work on
 larger chunks.
 
+When only the launching thread can print, the native runtime batches
+small redirected writes into a 16 KiB buffer. It drains pending bytes
+before large writes, normal shutdown, and the optional sandbox timing
+trailer. Process exit can flush only a complete published prefix. Terminals,
+streaming output, plain rendering, shared output and stderr keep their
+existing paths. Use `--stream-output` for interactive pipe protocols.
+
 If every input operation is a byte read and workers cannot read, the native
 inliner can put the fast path in the caller. All readers share one 8 KiB
 buffer in the executable. A refill checks the grant and accepts a short

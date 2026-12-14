@@ -27,6 +27,7 @@ fn render(bytes: &[u8], line_start: &mut bool, mut write: impl FnMut(&[u8]) -> b
 
 #[cfg(not(test))]
 unsafe extern "C" {
+    safe fn isatty(fd: core::ffi::c_int) -> core::ffi::c_int;
     fn fputc(byte: core::ffi::c_int, stream: *mut core::ffi::c_void) -> core::ffi::c_int;
     fn putc_unlocked(byte: core::ffi::c_int, stream: *mut core::ffi::c_void) -> core::ffi::c_int;
     fn fwrite(bytes: *const u8, size: usize, count: usize, stream: *mut core::ffi::c_void)
@@ -39,6 +40,14 @@ unsafe extern "C" {
 static mut STREAM: *mut core::ffi::c_void = core::ptr::null_mut();
 #[cfg(not(test))]
 static mut PLAIN: bool = false;
+#[cfg(not(test))]
+static mut COALESCE: bool = false;
+#[cfg(not(test))]
+mod buffer;
+#[cfg(not(test))]
+pub(super) fn finish() -> bool {
+    buffer::finish()
+}
 #[cfg(not(test))]
 static mut LINE_START: bool = true;
 
@@ -103,6 +112,7 @@ unsafe extern "C" fn witchy_launch_console(
     unsafe {
         STREAM = stream;
         PLAIN = plain;
+        COALESCE = output && !streaming && isatty(1) == 0 && super::sys::atexit(buffer::on_exit) == 0;
         LINE_START = true;
     }
     true
@@ -133,7 +143,7 @@ pub(super) fn decimal(mut value: u64, buffer: &mut [u8; 21]) -> &[u8] {
 unsafe extern "C" fn witchy_print(console: u64, value: u64, mode: u64, count: usize) {
     let stderr = console == super::stderr_grant::GRANT;
     // SAFETY: the loan is live through the synchronous, serialized write.
-    super::threads::output(stderr, || unsafe { print_locked(console, value, mode, count, stderr) });
+    super::threads::output(stderr, || unsafe { print_locked(console, value, mode, count, stderr, false) });
 }
 
 /// SAFETY: the emitter proves that no worker reaches a print operation.
@@ -141,12 +151,17 @@ unsafe extern "C" fn witchy_print(console: u64, value: u64, mode: u64, count: us
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_print_local(console: u64, value: u64, mode: u64, count: usize) {
-    // Use stdio's byte path so the stream keeps its buffering, newline
-    // and error behavior. Plain output still needs rendering.
     if console == 1 && mode == 0 && value <= 255 && !unsafe { PLAIN } {
         let stream = unsafe { STREAM };
         if stream.is_null() {
             exit(2)
+        }
+        if unsafe { COALESCE } {
+            // SAFETY: the emitter selected this entry for one producer.
+            if !unsafe { buffer::append(&[value as u8]) } {
+                exit(2)
+            }
+            return;
         }
         let byte = value as core::ffi::c_int;
         // SAFETY: the launcher installed this stream before guest entry.
@@ -163,11 +178,11 @@ unsafe extern "C" fn witchy_print_local(console: u64, value: u64, mode: u64, cou
         return;
     }
     let stderr = console == super::stderr_grant::GRANT;
-    unsafe { print_locked(console, value, mode, count, stderr) }
+    unsafe { print_locked(console, value, mode, count, stderr, true) }
 }
 
 #[cfg(not(test))]
-unsafe fn print_locked(console: u64, value: u64, mode: u64, count: usize, stderr: bool) {
+unsafe fn print_locked(console: u64, value: u64, mode: u64, count: usize, stderr: bool, local: bool) {
     if console != 1 && !(stderr && super::sys::stderr_enabled()) {
         exit(2)
     }
@@ -202,7 +217,10 @@ unsafe fn print_locked(console: u64, value: u64, mode: u64, count: usize, stderr
     }
     let write =
         |chunk: &[u8]| (unsafe { fwrite(chunk.as_ptr(), 1, chunk.len(), stream) }) == chunk.len();
-    let ok = if unsafe { PLAIN } {
+    let ok = if local && unsafe { COALESCE } {
+        // SAFETY: only witchy_print_local requests this path.
+        unsafe { buffer::append(bytes) }
+    } else if unsafe { PLAIN } {
         render(bytes, unsafe { &mut *(&raw mut LINE_START) }, write)
     } else {
         write(bytes)

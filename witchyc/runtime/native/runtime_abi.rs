@@ -200,7 +200,7 @@ fn witchy_run_guest(
     // declares, and the launch admitted exactly those; the process is
     // confined, and the allocator is allowed when the entry may use it.
     let status = unsafe { witchy_entry_status(grants) } as core::ffi::c_int;
-    let status = if output && stdout.flush() < 0 { 2 } else { status };
+    let status = if output && (!console::finish() || stdout.flush() < 0) { 2 } else { status };
     heap::report_allocations();
     // Only the explicit benchmark option requests this trailer. Stderr may
     // be closed, so use the granted stdout after all program bytes.

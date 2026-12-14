@@ -312,6 +312,7 @@ extern "C" fn stop_launched_io() {
             fn fflush(stream: *mut core::ffi::c_void) -> c_int;
             safe fn _exit(status: c_int) -> !;
         }
+        super::console::finish();
         // SAFETY: a null stream asks for every open output stream to be flushed.
         unsafe { fflush(core::ptr::null_mut()) };
         _exit(2)
