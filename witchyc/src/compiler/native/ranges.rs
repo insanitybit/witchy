@@ -286,14 +286,15 @@ impl Facts {
         let Some(result) = a.combine(&b, if add { 1 } else { -1 }) else {
             return;
         };
-        let safe = if add {
-            Form::constant(MAX)
-                .minus(&result)
-                .is_some_and(|g| self.proves(&g))
-        } else {
-            self.proves(&result)
-        };
-        if safe || checked {
+        // A successful check proves the mathematical operation in range
+        // for the rest of this path. E.g. after checking (cursor + width),
+        // every smaller nonnegative offset also fits. Keep the inequality
+        // as well as the equality between the low word and its expression.
+        let limit = if add { Form::constant(MAX).minus(&result) } else { Some(result.clone()) };
+        if checked || limit.as_ref().is_some_and(|g| self.proves(g)) {
+            if checked && self.bounds.len() < 24 && let Some(bound) = limit {
+                self.bounds.push(bound);
+            }
             self.forms.insert(results[0], result);
             if let Some(&flag) = results.get(1) {
                 self.safe.insert(flag);
@@ -721,6 +722,68 @@ mod tests {
         eliminate(&mut f);
         assert!(traps.into_iter().all(|trap| f.layout.inst_block(trap).is_none()));
         assert!(f.layout.inst_block(keep).is_some());
+    }
+
+    // The first trap establishes a bound on its continuation. Compare every
+    // removed trap with an unsigned oracle at both ends of the interval.
+    #[test]
+    fn checked_offsets_keep_the_first_failure_and_all_stronger_guards() {
+        for add in [false, true] {
+            for stride in [1u64, 64, u64::MAX / 2, u64::MAX - 1] {
+                for delta in [stride - 1, stride, stride + 1] {
+                    let mut f = Function::new();
+                    let entry = f.dfg.make_block();
+                    f.layout.append_block(entry);
+                    let base = f.dfg.append_block_param(entry, I64);
+                    let other = f.dfg.append_block_param(entry, I64);
+                    let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+                    let mut guard = |v, offset: u64| {
+                        let n = pos.ins().iconst(I64, offset as i64);
+                        let (_, flag) = if add { pos.ins().uadd_overflow(v, n) }
+                            else { pos.ins().usub_overflow(v, n) };
+                        pos.ins().trapnz(flag, TrapCode::unwrap_user(1))
+                    };
+                    let first = guard(base, stride);
+                    let next = guard(base, delta);
+                    let unrelated = guard(other, stride);
+                    pos.ins().return_(&[]);
+                    let mut disabled = f.clone();
+                    let flow = super::super::alias::Flow::new(&disabled);
+                    eliminate_with(&mut disabled, &flow, "no-continuation", &mut 65536);
+                    assert_eq!(disabled.layout.inst_block(next).is_some(), delta > 0);
+                    eliminate(&mut f);
+                    assert!(f.layout.inst_block(first).is_some());
+                    assert!(f.layout.inst_block(unrelated).is_some());
+                    let last = if add { u64::MAX - stride } else { stride };
+                    let fails = if add { last.checked_add(delta) } else { last.checked_sub(delta) }.is_none();
+                    assert_eq!(f.layout.inst_block(next).is_some(), fails, "{add} {stride} {delta}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bypassed_check_establishes_no_bound_at_a_join() {
+        let mut f = Function::new();
+        let [entry, checked, join] = [(); 3].map(|_| f.dfg.make_block());
+        for b in [entry, checked, join] { f.layout.append_block(b); }
+        let base = f.dfg.append_block_param(entry, I64);
+        let cond = f.dfg.append_block_param(entry, cranelift_codegen::ir::types::I8);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        pos.ins().brif(cond, checked, &[], join, &[]);
+        pos.goto_bottom(checked);
+        let large = pos.ins().iconst(I64, 64);
+        let (_, flag) = pos.ins().uadd_overflow(base, large);
+        let first = pos.ins().trapnz(flag, TrapCode::unwrap_user(1));
+        pos.ins().jump(join, &[]);
+        pos.goto_bottom(join);
+        let small = pos.ins().iconst(I64, 32);
+        let (_, flag) = pos.ins().uadd_overflow(base, small);
+        let second = pos.ins().trapnz(flag, TrapCode::unwrap_user(2));
+        pos.ins().return_(&[]);
+        eliminate(&mut f);
+        assert!(f.layout.inst_block(first).is_some());
+        assert!(f.layout.inst_block(second).is_some());
     }
 
     // Test both branch directions, strict boundaries and unrelated operands

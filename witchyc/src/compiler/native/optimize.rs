@@ -1772,7 +1772,11 @@ impl Pipeline {
         } else {
             &[]
         };
-        let checked_values = self.checked_values && self.reuse_candidate(f);
+        // The cost screen for loop-carried state used to disable even
+        // adjacent identical checks in a function with unrelated calls.
+        // Reuse both SSA results (including the overflow bit) under the
+        // scalar pass's existing dominance, use and work limits.
+        let checked_values = self.checked_values;
         let status = match flow.as_ref() {
             _ if !self.scalar => "disabled",
             None => "no-flow",

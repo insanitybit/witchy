@@ -5297,10 +5297,20 @@ fn main(console: Console<Write>):
     console.print_int(collect(5, 20))
 """)
     loops.with_suffix(".expected").write_bytes(b'210\n96\n')
-    shared = body(loops, "collect", WITCHY_NATIVE_INLINING="off")
-    separate = body(loops, "collect", WITCHY_NATIVE_INLINING="off",
-                    WITCHY_NATIVE_OPT_DISABLE="checked-values")
-    assert shared.count("trapnz") < separate.count("trapnz"), (shared, separate)
+    # Two independent proofs: reuse both results of the checked operation,
+    # or derive the bound from the first trap on its successful continuation.
+    # Isolate each pass and also check the shipping combination.
+    def traps(**options):
+        return body(loops, "collect", WITCHY_NATIVE_INLINING="off", **options).count("trapnz")
+
+    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="checked-values")
+    no_fact = dict(WITCHY_NATIVE_RANGES="no-continuation")
+    neither = traps(**disabled, **no_fact)
+    reused = traps(**no_fact)
+    inferred = traps(**disabled)
+    both = traps()
+    assert 0 < both <= min(reused, inferred), (both, reused, inferred)
+    assert max(reused, inferred) < neither, (reused, inferred, neither)
 
 
 def check_field_cycle():
