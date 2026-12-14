@@ -707,6 +707,17 @@ impl<T: Any> Vec<T>:
                 prefix_release_empty(back.data, 0)
                 return Err(1)
 
+    fn grow_for_push(vector: &mut Vec<T>, allocator: &Allocator) -> Result<(), U64>:
+        ensures vector.len() == old(vector.len())
+        ensures elements.kept_below(vector.data, vector.len())
+        proof:
+            auto
+        let capacity = vector.capacity()
+        // Past this, doubling would leave the range of U64.
+        if capacity > 4611686018427387903:
+            return Err(1)
+        return vector.reserve_mut(allocator, capacity * 2 + 4)
+
     // Append, doubling the capacity when the vector is full. Err: the allocator
     // had no room; the item comes back and the vector is as it was.
     pub fn push_mut(vector: &mut Vec<T>, allocator: &Allocator, item: T) -> Result<(), T>:
@@ -720,13 +731,12 @@ impl<T: Any> Vec<T>:
                 elements.kept_below(vector.data, vector.len())
         proof:
             auto
-        let capacity = vector.capacity()
-        if vector.len() == capacity:
-            // Past this, doubling would leave the range of U64.
-            if capacity > 4611686018427387903:
-                return Err(item)
-            if let Err(code) = vector.reserve_mut(allocator, capacity * 2 + 4):
-                return Err(item)
+        // On the common path the same length and capacity still guard
+        // the insertion. Only a full vector needs a new allocation.
+        if vector.len() < vector.capacity():
+            return vector.push_spare_mut(item)
+        if let Err(code) = vector.grow_for_push(allocator):
+            return Err(item)
         return vector.push_spare_mut(item)
 
 impl<T: Any> Vec<T>:

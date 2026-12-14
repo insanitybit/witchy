@@ -294,7 +294,7 @@ impl FieldJoin {
     }
 }
 
-fn clobber(op: Op) -> bool {
+pub(super) fn clobber(op: Op) -> bool {
     op.can_store() || op.is_call() || matches!(op, Op::Fence | Op::AtomicLoad | Op::StackSwitch)
 }
 

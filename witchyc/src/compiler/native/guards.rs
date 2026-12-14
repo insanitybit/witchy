@@ -1,8 +1,8 @@
 //! Simplify branches after range and alias analysis. All flow facts expire
 //! when pending edits commit. No instruction preceding a branch is moved.
-use super::alias::Flow;
+use super::{alias::Flow, regions::clobber};
 use cranelift_codegen::ir::{
-    Function, InstructionData as Data, Opcode as Op, ValueDef, condcodes::{CondCode, IntCC},
+    Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::{CondCode, IntCC},
 };
 
 // Same-width integers have five possible joint orderings. When sign
@@ -60,6 +60,35 @@ impl Counts {
     }
 }
 
+// Two plain loads of the same address can be equal even in a function
+// that writes on another path. Walk back only through a unique chain of
+// predecessors. A merge, an intervening effect or a long path ends the
+// proof. The first load must belong to this execution of the chain.
+fn stable_between(
+    f: &Function, flow: &Flow, from: Value, to: Value,
+    counts: &mut Counts, remaining: &mut usize,
+) -> Option<bool> {
+    let [ValueDef::Result(start, 0), ValueDef::Result(mut at, 0)] =
+        [from, to].map(|v| f.dfg.value_def(v)) else { return Some(false) };
+    let Some(origin) = f.layout.inst_block(start) else { return Some(false) };
+    for _ in 0..32 {
+        if !counts.charge(remaining, at) { return None }
+        if let Some(prev) = f.layout.prev_inst(at) {
+            at = prev;
+        } else {
+            let Some(block) = f.layout.inst_block(at) else { return Some(false) };
+            if block == origin || Some(block) == f.layout.entry_block() { return Some(false) }
+            let mut predecessors = flow.cfg.pred_iter(block);
+            let Some(edge) = predecessors.next() else { return Some(false) };
+            if predecessors.next().is_some() { return Some(false) }
+            at = edge.inst;
+        }
+        if at == start { return Some(true) }
+        if clobber(f.dfg.insts[at].opcode()) { return Some(false) }
+    }
+    Some(false)
+}
+
 pub(super) fn simplify(
     f: &mut Function,
     flow: &Flow,
@@ -82,7 +111,7 @@ pub(super) fn simplify(
                 return "budget";
             }
             let op = f.dfg.insts[i].opcode();
-            if op.can_store() || op.is_call() || op == Op::AtomicLoad || op == Op::Fence {
+            if clobber(op) {
                 read_only = false;
             }
             if op == Op::Brif {
@@ -145,12 +174,6 @@ pub(super) fn simplify(
             imm,
         } => Some(imm.bits()),
         _ => None,
-    };
-    let equal = |a, b| {
-        a == b
-            || (f.dfg.value_type(a) == f.dfg.value_type(b)
-                && (literal(a).is_some_and(|x| Some(x) == literal(b))
-                    || (read_only && address(a).is_some_and(|x| Some(x) == address(b)))))
     };
     for block in f.layout.blocks() {
         if across_joins && !flow.domtree.is_reachable(block) {
@@ -215,6 +238,19 @@ pub(super) fn simplify(
                         break;
                     }
                     if let Some((cc, a, b)) = comparison(arg) {
+                        let mut exhausted = false;
+                        let mut equal = |x, y| {
+                            if x == y { return true }
+                            if f.dfg.value_type(x) != f.dfg.value_type(y) { return false }
+                            if let Some(c) = literal(x) { return Some(c) == literal(y) }
+                            if !address(x).is_some_and(|place| Some(place) == address(y)) { return false }
+                            if read_only { return true }
+                            if !across_joins || exhausted { return false }
+                            match stable_between(f, flow, x, y, counts, remaining) {
+                                Some(same) => same,
+                                None => { exhausted = true; false }
+                            }
+                        };
                         let cc = if equal(a, test.1) && equal(b, test.2) {
                             Some(cc)
                         } else if equal(a, test.2) && equal(b, test.1) {
@@ -222,6 +258,7 @@ pub(super) fn simplify(
                         } else {
                             None
                         };
+                        if exhausted { return "budget" }
                         if let Some(cc) = cc {
                             let known = if child == yes { cc } else { cc.complement() };
                             if across_joins {
@@ -469,6 +506,7 @@ mod tests {
         for truth in [false, true] {
             for case in [
                 "same", "inverse", "swapped", "write", "dead-write", "other", "join", "budget",
+                "earlier-write", "later-write", "other-arm", "fence",
             ] {
                 let mut f = Function::new();
                 let [entry, next, hit, miss] = [(); 4].map(|_| f.dfg.make_block());
@@ -480,6 +518,9 @@ mod tests {
                 pos.goto_bottom(entry);
                 let length = pos.ins().load(I64, MemFlagsData::new(), base, 8);
                 let first = pos.ins().icmp(UnsignedLessThan, index, length);
+                if case == "earlier-write" {
+                    pos.ins().store(MemFlagsData::new(), index, base, 8);
+                }
                 let fallback = if case == "join" { next } else { miss };
                 let (yes, no) = if truth {
                     (next, fallback)
@@ -491,8 +532,14 @@ mod tests {
                 if case == "write" {
                     pos.ins().store(MemFlagsData::new(), index, base, 8);
                 }
+                if case == "fence" {
+                    pos.ins().fence();
+                }
                 let pointer = if case == "other" { other } else { base };
                 let again = pos.ins().load(I64, MemFlagsData::new(), pointer, 8);
+                if case == "later-write" {
+                    pos.ins().store(MemFlagsData::new(), index, base, 8);
+                }
                 let second = match case {
                     "inverse" => pos.ins().icmp(UnsignedLessThan.complement(), index, again),
                     "swapped" => pos.ins().icmp(UnsignedLessThan.swap_args(), again, index),
@@ -501,6 +548,9 @@ mod tests {
                 let branch = pos.ins().brif(second, hit, &[], miss, &[]);
                 for exit in [hit, miss] {
                     pos.goto_bottom(exit);
+                    if case == "other-arm" && exit == miss {
+                        pos.ins().store(MemFlagsData::new(), index, base, 8);
+                    }
                     pos.ins().return_(&[]);
                 }
                 if case == "dead-write" {
@@ -515,9 +565,11 @@ mod tests {
                 let mut budget = if case == "budget" { 4 } else { 100 };
                 let status = simplify(&mut f, &flow, &mut counts, &mut budget, true);
                 assert_eq!(status == "budget", case == "budget");
+                let stable = matches!(case, "same" | "inverse" | "swapped" | "dead-write"
+                    | "later-write" | "other-arm");
                 match f.dfg.insts[branch] {
                     Data::Jump { destination, .. } => {
-                        assert!(matches!(case, "same" | "inverse" | "swapped" | "dead-write"));
+                        assert!(stable, "{case}");
                         assert_eq!(
                             destination.block(&f.dfg.value_lists),
                             if truth != (case == "inverse") {
@@ -527,7 +579,7 @@ mod tests {
                             }
                         );
                     }
-                    Data::Brif { .. } => assert!(!matches!(case, "same" | "inverse" | "swapped" | "dead-write")),
+                    Data::Brif { .. } => assert!(!stable, "{case}"),
                     _ => panic!("unexpected terminator"),
                 }
             }
