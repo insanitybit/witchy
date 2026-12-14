@@ -1110,3 +1110,44 @@ fn region_budgets_and_overflow_leave_the_entire_function_untagged() {
     assert_eq!(loads(&f), (2, 0));
     assert_eq!(f.dfg.alias_regions.len(), 0);
 }
+
+#[test]
+fn deep_address_and_wide_tagged_join_give_up_without_partial_tags() {
+    let (mut f, entry) = function(1);
+    let p = f.dfg.block_params(entry)[0];
+    let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+    let earlier = buffer(&mut pos, p);
+    let zero = pos.ins().iconst(I64, 0);
+    let mut address = p;
+    for _ in 0..MAX_ADDRESS_DEPTH {
+        address = pos.ins().iadd(address, zero);
+    }
+    // The other side has a known base. Hitting the depth limit must not
+    // let it win by default.
+    let sum = pos.ins().iadd(p, address);
+    buffer(&mut pos, sum);
+    pos.ins().return_(&[earlier]);
+    assert!(annotate(&mut f, &[(p, slice_root(false))]).is_err());
+    assert_eq!(loads(&f), (2, 0));
+    assert_eq!(f.dfg.alias_regions.len(), 0);
+
+    for (width, keep) in [(8, true), (192, false)] {
+        let (mut f, entry) = function(1);
+        let p = f.dfg.block_params(entry)[0];
+        let join = f.dfg.make_block();
+        f.layout.append_block(join);
+        for _ in 0..=width { f.dfg.append_block_param(join, I64); }
+        let lane = f.dfg.block_params(join)[0];
+        let independent = f.dfg.block_params(join)[width];
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let zero = pos.ins().iconst(I64, 0);
+        let mut alternative = vec![zero.into(); width];
+        alternative.push(p.into());
+        pos.ins().brif(p, join, &vec![p.into(); width+1], join, &alternative);
+        pos.goto_bottom(join);
+        pos.ins().return_(&[lane]);
+        let flow = Flow::new(&f);
+        assert_eq!(matches!(flow.same.get(&lane), Some(Join::Tagged { .. })), keep);
+        assert_eq!(flow.invariant(independent), p);
+    }
+}

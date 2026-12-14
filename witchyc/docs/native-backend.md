@@ -92,9 +92,14 @@ function. Large frames keep the original barriers on stack stores. Region
 metadata supplies no extra alignment or permission to speculate loads.
 `WITCHY_NATIVE_ALIAS=0` during compilation disables these regions.
 
-The classifier considers at most 16,384 tagged accesses and 65,536
-region and block pairs per function. It distinguishes up to 16 stack
-slots. When considering a small `nopanic` wrapper with complete arithmetic,
+Per function, the classifier budgets 4,096 fields for pointer offsets,
+16,384 tagged accesses and 65,536 region and block pairs. It distinguishes
+up to 16 stack slots. Tracing one address stops at depth 64. The optional
+analysis of tagged joins has separate limits of 65,536 input comparisons
+for tag sets and 65,536 lane and block pairs for cached tests. Exhausting
+the tag budget leaves ordinary unambiguous joins usable.
+
+When considering a small `nopanic` wrapper with complete arithmetic,
 array and slice coverage, the inliner counts each direct leaf call's
 instructions and logical frame. The group must fit within one quarter of
 the ordinary budgets and within the caller's remaining space. The normal

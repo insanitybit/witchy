@@ -214,6 +214,9 @@ pub(super) fn lower(
     }
     let mut roots = Vec::new();
     let mut views = Vec::new();
+    // Bound both the walk and the number of retained owner offsets over
+    // the entire function, even for repeated nested record parameters.
+    let mut alias_fields = 4096;
     for (i, ty) in function.params.iter().enumerate() {
         match abi.inputs[i] {
             super::demand::Input::Omit => continue,
@@ -246,7 +249,7 @@ pub(super) fn lower(
             .by_ref()
             .take(layout.lanes(*ty)? as usize)
             .collect::<Vec<_>>();
-        if let ([value], Some(root)) = (values.as_slice(), alias_root(layout, *ty)?) {
+        if let ([value], Some(root)) = (values.as_slice(), alias_root(layout, *ty, &mut alias_fields)?) {
             roots.push((*value, root));
         } else if let Ty::Borrow { mutable, pointee } = *ty {
             // The second word of a slice is a count, never a storage
@@ -288,15 +291,33 @@ pub(super) fn lower(
 
 /// A record or array whose storage the loan rule separates. For a shared
 /// record, shared views stored in it join the same read group as the record.
-fn alias_root(layout: &Layout, ty: Ty) -> Result<Option<super::alias::Root>> {
+fn alias_root(layout: &Layout, ty: Ty, fields_left: &mut usize) -> Result<Option<super::alias::Root>> {
     let Ty::Borrow { mutable, pointee: crate::compiler::logical_body::Pointee::Aggregate(id) } = ty else {
         return Ok(None);
     };
     let record = Ty::Aggregate(id);
     let mut owners = std::collections::BTreeSet::new();
-    if !pointer_offsets(layout, record, !mutable, 0, &mut owners, 0)? { return Ok(None); }
+    if !pointer_offsets(layout, record, !mutable, 0, &mut owners, 0, fields_left)? { return Ok(None); }
     let bytes = if layout.aggregate(record)?.fields.is_empty() { 0 } else { layout.storage(record)?.size };
     Ok(Some(super::alias::Root { mutable, owners, bytes }))
+}
+
+#[test]
+fn loan_offsets_charge_nested_fields_and_abandon_incomplete_roots() {
+    use crate::compiler::logical_body::Pointee;
+    let mut types = crate::compiler::semantic_types::Types::default();
+    let shared = |ty| Ty::Borrow { mutable: false, pointee: Pointee::from_ty(ty).unwrap() };
+    let inner = types.anonymous(vec![("a".into(), shared(Ty::U64)), ("b".into(), Ty::U64)]).unwrap();
+    let outer = types.anonymous(vec![("a".into(), shared(Ty::U64)), ("b".into(), inner)]).unwrap();
+    let layout = Layout::new(&types);
+    let mut fields = 7;
+    let root = alias_root(&layout, shared(outer), &mut fields).unwrap().unwrap();
+    assert_eq!(root.owners, [0, 8].into());
+    assert_eq!(fields, 3);
+    // After discovering a pointer in the outer record, the remaining
+    // budget cannot cover its second field. Never keep a partial root.
+    assert!(alias_root(&layout, shared(outer), &mut fields).unwrap().is_none());
+    assert_eq!(fields, 1);
 }
 
 /// A fixed nested record is still inline. Walking it takes no extra
@@ -304,9 +325,16 @@ fn alias_root(layout: &Layout, ty: Ty) -> Result<Option<super::alias::Root>> {
 /// Never infer an owner from bits in a sum, a loan, or a buffer element.
 fn pointer_offsets(
     layout: &Layout, record: Ty, shared: bool, base: i64, owners: &mut BTreeSet<i64>, depth: u8,
+    fields_left: &mut usize,
 ) -> Result<bool> {
     if depth >= 8 { return Ok(false); }
-    for ordinal in 0..layout.aggregate(record)?.fields.len() as u32 {
+    let aggregate = layout.aggregate(record)?;
+    if matches!(aggregate.kind, crate::compiler::semantic_types::Kind::Array(..))
+        && layout.is_plain_data(record) { return Ok(true); }
+    let fields = aggregate.fields.len();
+    let Some(remaining) = fields_left.checked_sub(fields) else { return Ok(false) };
+    *fields_left = remaining;
+    for ordinal in 0..fields as u32 {
         let field = layout.field(record, ordinal)?;
         let offset = base + i64::from(field.byte_offset);
         match field.ty {
@@ -330,7 +358,7 @@ fn pointer_offsets(
             }
             other if layout.is_plain_data(other) => {}
             nested @ Ty::Aggregate(_) if matches!(layout.aggregate(nested)?.kind, crate::compiler::semantic_types::Kind::Record(_)) => {
-                if !pointer_offsets(layout, nested, shared, offset, owners, depth + 1)? { return Ok(false); }
+                if !pointer_offsets(layout, nested, shared, offset, owners, depth + 1, fields_left)? { return Ok(false); }
             }
             _ => return Ok(false),
         }

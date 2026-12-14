@@ -70,6 +70,9 @@ const WIDEST: i64 = 16;
 // block. On large functions the original untagged IR remains valid.
 const MAX_ACCESSES: usize = 16_384;
 const MAX_REGION_BLOCKS: usize = 65_536;
+const MAX_TAG_INPUTS: usize = 65_536;
+const MAX_ADDRESS_DEPTH: u8 = 64;
+const MAX_STEPS: u32 = 1_000_000;
 
 /// On unless `WITCHY_NATIVE_ALIAS=0`.
 pub(super) fn enabled() -> bool {
@@ -220,13 +223,13 @@ pub(super) fn annotate_with(
                 InstructionData::Store { args, offset, .. } => (args[1], i64::from(i32::from(offset))),
                 _ => unreachable!(),
             };
-            let Some(place) = analysis.pointer(address, block) else {
+            let Some(place) = analysis.pointer(address, block, 0) else {
                 return Err(format!("{inst}: an address with no single base"));
             };
             let Some(constant) = place.constant.checked_add(offset) else {
                 return Err(format!("{inst}: offset out of range"));
             };
-            let region = match analysis.base(place.base, place.at) {
+            let region = match analysis.base(place.base, place.at, 0) {
                 Base::Frame(slot) if frame => Region::Frame(slot),
                 Base::Frame(_) => continue,
                 Base::Literal if !store && borrowed_data => Region::Record(Group::Shared),
@@ -257,6 +260,11 @@ pub(super) fn annotate_with(
         }
     }
 
+    // Giving up on one side of a sum must never make its other side
+    // look like the only possible base. Reject the entire attempt.
+    if analysis.steps.get() > MAX_STEPS {
+        return Err("alias walk budget".into());
+    }
     // Flags are interned with a 16-bit index, one value reserved.
     // Preflight the worst case (one new entry per access) so exhaustion
     // can never leave only some instructions tagged.
@@ -318,9 +326,10 @@ struct Analysis<'a> {
 
 impl Analysis<'_> {
     /// Whether this function's walk has gone on long enough to give up on it.
-    fn spent(&self) -> bool {
-        self.steps.set(self.steps.get() + 1);
-        self.steps.get() > 1_000_000
+    fn spent(&self, depth: u8) -> bool {
+        let charge = if depth >= MAX_ADDRESS_DEPTH { MAX_STEPS + 1 } else { 1 };
+        self.steps.set(self.steps.get().saturating_add(charge));
+        self.steps.get() > MAX_STEPS
     }
 
     /// `value` used in block `at`, through the block parameters it stands for there.
@@ -355,6 +364,11 @@ impl Analysis<'_> {
             return false;
         }
         let mut cache = self.tested.borrow_mut();
+        if !cache.contains_key(&lane)
+            && (cache.len() + 1).saturating_mul(self.function.dfg.num_blocks()) > MAX_REGION_BLOCKS {
+            self.steps.set(MAX_STEPS + 1);
+            return false;
+        }
         let passed = cache.entry(lane).or_insert_with(|| self.tests(*join, tags));
         if passed.contains(&at) {
             return true;
@@ -366,7 +380,7 @@ impl Analysis<'_> {
             if block == *join || passed.contains(&block) || !seen.insert(block) {
                 continue;
             }
-            if block == at || self.spent() {
+            if block == at || self.spent(0) {
                 return false;
             }
             work.extend(self.cfg.succ_iter(block));
@@ -438,8 +452,8 @@ impl Analysis<'_> {
 
     /// `value`, used in block `at`, as a base plus a constant (and whether a non-constant part
     /// was added): the base is the one operand of an addition that is itself an address.
-    fn pointer(&self, value: Value, at: ir::Block) -> Option<Place> {
-        if self.spent() {
+    fn pointer(&self, value: Value, at: ir::Block, depth: u8) -> Option<Place> {
+        if self.spent(depth) {
             return None;
         }
         let value = self.resolve(value, at);
@@ -456,10 +470,10 @@ impl Analysis<'_> {
                 InstructionData::Binary { opcode: Opcode::Iadd, args } => {
                     for (this, other) in [(args[0], args[1]), (args[1], args[0])] {
                         if let Some(c) = self.constant(other) {
-                            return add(self.pointer(this, here)?, c, false);
+                            return add(self.pointer(this, here, depth + 1)?, c, false);
                         }
                     }
-                    let based = |v: Value| self.pointer(v, here).filter(|p| !matches!(self.base(p.base, p.at), Base::Unknown(_)));
+                    let based = |v: Value| self.pointer(v, here, depth + 1).filter(|p| !matches!(self.base(p.base, p.at, depth + 1), Base::Unknown(_)));
                     return match (based(args[0]), based(args[1])) {
                         (Some(place), None) => add(place, 0, true),
                         (None, Some(place)) => add(place, 0, true),
@@ -472,8 +486,8 @@ impl Analysis<'_> {
         Some(Place { base: value, constant: 0, variable: false, at })
     }
 
-    fn base(&self, value: Value, at: ir::Block) -> Base {
-        if self.spent() {
+    fn base(&self, value: Value, at: ir::Block, depth: u8) -> Base {
+        if self.spent(depth) {
             return Base::Unknown("an address too deep to follow".into());
         }
         let value = self.resolve(value, at);
@@ -486,10 +500,10 @@ impl Analysis<'_> {
                 InstructionData::StackAddr { opcode: Opcode::StackAddr, stack_slot, .. } => Base::Frame(stack_slot),
                 InstructionData::Load { opcode: Opcode::Load, arg, offset, .. } => {
                     let here = self.function.layout.inst_block(inst).expect("in the layout");
-                    let Some(owner) = self.pointer(arg, here) else {
+                    let Some(owner) = self.pointer(arg, here, depth + 1) else {
                         return Base::Unknown("a loaded pointer with no single base".into());
                     };
-                    let origin = self.base(owner.base, owner.at);
+                    let origin = self.base(owner.base, owner.at, depth + 1);
                     if let Base::Param(param) = origin {
                         if !owner.variable && dfg.value_type(value) == ir::types::I64
                             && let Some(field) = owner.constant.checked_add(i64::from(i32::from(offset)))
@@ -636,6 +650,11 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
     }
     // A tagged lane: one value that is no constant, and on every other arm a constant for some
     // other parameter of the join.
+    // Each candidate can retain one tag set per other parameter and
+    // one constant per incoming edge in each set. Never materialize a
+    // quadratic collection on a wide join. The unconditional equivalences
+    // are independent of the optional lanes and remain usable.
+    let mut remaining = MAX_TAG_INPUTS;
     let mut lanes = BTreeMap::new();
     for (&block, arrivals) in &edges {
         let params = dfg.block_params(block);
@@ -658,6 +677,9 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
                 _ => true,
             };
             for &value in values.iter().filter(|&&v| constant(v).is_none() && fixed(v)) {
+                let cost = params.len().saturating_mul(arrivals.len());
+                let Some(left) = remaining.checked_sub(cost) else { return same };
+                remaining = left;
                 // Every edge that does not give `value` is another arm, including one that carries
                 // the lane back unchanged: it may set the tag afresh while the lane keeps what an
                 // earlier entry gave it. Only an edge that carries the tag back unchanged as well
