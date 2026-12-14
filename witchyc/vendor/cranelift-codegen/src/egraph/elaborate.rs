@@ -135,6 +135,8 @@ enum ElabStackEntry {
 enum BlockStackEntry {
     Elaborate { block: Block, idom: Option<Block> },
     Pop,
+    PopLoop,
+    RestoreLoop(LoopStackEntry),
 }
 
 impl<'a> Elaborator<'a> {
@@ -177,12 +179,15 @@ impl<'a> Elaborator<'a> {
             self.value_to_elaborated_value.depth()
         );
 
-        // Pop any loop levels we're no longer in.
+        // A loop exit can precede an in-loop sibling in dominator-tree
+        // order. Undo each change when leaving this subtree so every
+        // child starts with its immediate dominator's loop stack.
         while let Some(inner_loop) = self.loop_stack.last() {
             if self.loop_analysis.is_in_loop(block, inner_loop.lp) {
                 break;
             }
-            self.loop_stack.pop();
+            let exited = self.loop_stack.pop().unwrap();
+            self.block_stack.push(BlockStackEntry::RestoreLoop(exited));
         }
 
         // Note that if the *entry* block is a loop header, we will
@@ -193,6 +198,7 @@ impl<'a> Elaborator<'a> {
         // and loop depths will not match.
         if let Some(idom) = idom {
             if let Some(lp) = self.loop_analysis.is_loop_header(block) {
+                self.block_stack.push(BlockStackEntry::PopLoop);
                 self.loop_stack.push(LoopStackEntry {
                     lp,
                     // Any code hoisted out of this loop will have code
@@ -850,6 +856,10 @@ impl<'a> Elaborator<'a> {
                     // we can't `.rev()` above.)
                     self.block_stack[block_stack_end..].reverse();
                 }
+                BlockStackEntry::PopLoop => {
+                    self.loop_stack.pop().unwrap();
+                }
+                BlockStackEntry::RestoreLoop(exited) => self.loop_stack.push(exited),
                 BlockStackEntry::Pop => {
                     self.value_to_elaborated_value.decrement_depth();
                 }

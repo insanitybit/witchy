@@ -67,8 +67,8 @@ sha2 = "=0.10.9"
 sha2 = "=0.10.9"
 
 # Cranelift's build scripts name their output directory in compiled code, so
-# MBX keyed them to each checkout. These copies differ from the released crates
-# only in reaching generated sources through OUT_DIR (vendor/README.md).
+# MBX keyed them to each checkout. See vendor/README.md for the OUT_DIR
+# changes and the loop tracking fix in cranelift-codegen.
 [patch.crates-io]
 cranelift-codegen = { path = "vendor/cranelift-codegen" }
 cranelift-assembler-x64 = { path = "vendor/cranelift-assembler-x64" }

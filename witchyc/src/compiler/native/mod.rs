@@ -745,3 +745,6 @@ mod signer_binding;
 #[cfg(test)]
 #[path = "../../../runtime/native/env_names.rs"]
 mod env_names;
+
+#[cfg(test)]
+mod loop_tests;

@@ -1,7 +1,7 @@
 # Patched dependencies
 
-Released crates with one change each, applied through `[patch.crates-io]` in
-`../Cargo.toml`. Replace a copy with the new release and reapply its change
+Released crates with local changes applied through `[patch.crates-io]` in
+`../Cargo.toml`. Replace a copy with the new release and reapply any changes still needed
 when upgrading Cranelift.
 
 Cranelift's build scripts named their output directory in compiled code. MBX
@@ -14,5 +14,9 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
   and each `src/isa/*/lower/isle/generated_code.rs`. `build.rs` also records
   the package version alone, as the released crate does, instead of the
   enclosing Git commit.
+  In `src/egraph/elaborate.rs`, restore the parent’s loop stack after each
+  dominator subtree so visiting a loop exit first preserves invariant code
+  motion in the body. Check `src/compiler/native/loop_tests.rs` in Witchy
+  when upgrading.
 - `cranelift-assembler-x64` 0.136.7: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
