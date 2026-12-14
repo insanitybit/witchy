@@ -7,6 +7,8 @@ use cranelift_codegen::ir::{
 };
 use std::collections::HashMap;
 
+mod divisors;
+
 #[derive(Default)]
 pub(super) struct Counts {
     pub visits: usize,
@@ -1058,6 +1060,7 @@ pub(super) fn run_with_loans(
     };
     let mut fuel = allowance;
     let mut proven_flags = Vec::new();
+    let mut shifts = Vec::new();
     let mut seen = HashMap::<Key, (ir::Block, Inst)>::new();
     let mut pure = Vec::new();
     let mut branches = Vec::new();
@@ -1189,6 +1192,14 @@ pub(super) fn run_with_loans(
                 record!("{i}=joined-quotient-zero");
                 f.dfg.insts[i] = Data::UnaryImm { opcode: Op::Iconst, imm: 0.into() };
                 counts.folded += 1;
+            }
+            if counts.quotient && counts.bitfacts && shifts.len() < 8 && fuel != 0
+                && let Data::Binary { opcode: Op::Udiv | Op::Urem, args: [_, divisor] } = f.dfg.insts[i]
+                && divisors::single_bit(f, flow, &pending, divisor, &mut fuel)
+            {
+                // Defer new instructions until the operand counts and
+                // value-indexed tables for this walk are no longer used.
+                shifts.push(i);
             }
             let Some(mut k) = key(f, i, checked, counts.joined) else { continue };
             if counts.joined
@@ -1404,6 +1415,11 @@ pub(super) fn run_with_loans(
         *left -= cost;
         counts.visits += cost;
         super::induction::finite(f, flow, &uses, &mut branches);
+    }
+    for i in shifts {
+        divisors::reduce(f, i);
+        counts.folded += 1;
+        record!("{i}=single-bit-divisor");
     }
     counts.branches = branches.len();
     for (i, destination) in branches {

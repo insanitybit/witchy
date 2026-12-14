@@ -1872,6 +1872,17 @@ dividend in one block. Indexed address calculations are likewise reusable
 within a block. The bounds decisions and memory loads remain separate from
 address calculation. Float expressions load into floating-point registers.
 
+For a dynamic unsigned divisor the scalar pass can prove that at most
+one bit is set. It follows the incoming values of a join, including loop
+seeds and back edges, through shifts, doubling, products and selects.
+On success a remainder becomes a mask and a quotient becomes a right
+shift by the count of trailing zeros. A wrapped product or shift can
+still produce zero. The original divide-by-zero trap stays at the
+operation and checked producers keep their own failure behavior.
+Each query tracks at most 32 values within the scalar work budget, with
+up to eight rewrites per walk. Look for `single-bit-divisor` in the
+scalar report. Disabling `bitfacts` or `quotient` disables this rewrite.
+
 Two-word native results return directly, and unaddressed records with two
 scalar fields can live in SSA. The inliner accepts small call-bearing
 wrappers and charges their original frames and instruction counts. The

@@ -579,6 +579,22 @@ def byte_program(text, *, streams, **options):
     return trace.stderr.split(b"; main after Cranelift's mid-end\n")[1], rows
 
 
+def checked_failures(expected):
+    """Input zero succeeds. The other three exercise distinct checked failures."""
+    data = Path(tmp).resolve() / "mode"
+    outcomes = []
+    for mode in range(4):
+        data.write_bytes(bytes([mode]))
+        proc = subprocess.run([exe, "--output", "--input=" + str(data)],
+                              capture_output=True, env=env, timeout=10)
+        if mode:
+            assert proc.returncode and not proc.stdout, (mode, proc.stderr)
+        else:
+            assert proc.returncode == 0 and proc.stdout == expected
+        outcomes.append(proc.returncode)
+    return outcomes
+
+
 def check_byte_tables():
     # The argument has a side effect. The cold failure on 255 must prevent
     # tabulation even when no byte in an actual input triggers that failure.
@@ -6528,6 +6544,107 @@ fn main(console: Console<Write>):
         "--profile=release", reject=b"a shift by as many bits")
 
 
+def check_single_bit_divisors():
+    # All incoming seeds and every back edge have to preserve the bit
+    # bound. The "mixed" loop has one arm that invalidates it.
+    source = """import console
+
+fn suffix(x: U64, n: U64) -> U64:
+    let mut window: U64 = 1
+    for i in 0..n:
+        window = window * 4
+    return x % window
+
+fn pages(x: U64, n: U64, wide: Bool) -> U64:
+    let mut factor: U64 = 2
+    if wide:
+        factor = 8
+    for i in 0..n:
+        factor += factor
+    return x / factor
+
+fn mixed(x: U64, n: U64) -> U64:
+    let mut step: U64 = 1
+    for i in 0..n:
+        if i == 3:
+            step = 3
+        else:
+            step = step * 4
+    return x % step
+
+fn wrapped(x: U64, n: U64) -> U64:
+    let mut factor: U64 = 1
+    for i in 0..n:
+        factor = U64.wrapping_mul(factor, 2)
+    return x / factor
+
+fn main(out: Console<Write>):
+    for n in 0..32:
+        for x in 0..8:
+            let v = 18446744073709551615 - U64.wrapping_mul(x, 127345679)
+            out.print_int(suffix(v, n))
+            out.print_int(pages(v, n, x == 6))
+            out.print_int(mixed(v, n))
+            out.print_int(wrapped(v, n * 2 + 1))
+"""
+    expected = []
+    for n in range(32):
+        for x in range(8):
+            value = 2**64 - 1 - x * 127345679
+            mixed = 4**n if n < 4 else 3 * 4**(n - 4)
+            expected.extend([value % 4**n, value // ((8 if x == 6 else 2) << n),
+                             value % mixed, value >> (2 * n + 1)])
+
+    def selected(rows):
+        return {r["instance_key"].split("@")[0]: r["decisions"].count("single-bit-divisor")
+                for r in rows if "single-bit-divisor" in r["decisions"]}
+
+    isolated = dict(WITCHY_NATIVE_ARGUMENTS="off", WITCHY_NATIVE_INLINING="off")
+    for disabled in ("", "bitfacts", "quotient"):
+        _, rows = byte_program(source, streams="input=absent,output=local",
+                               WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert selected(rows) == ({} if disabled else {"pages": 1, "suffix": 1, "wrapped": 1}), selected(rows)
+        assert list(map(int, run(exe, "--output").stdout.splitlines())) == expected
+
+    # A wrapped product may be zero. Both division and remainder must
+    # still trap, and a checked product must keep its own overflow check.
+    failing = """import console
+
+fn shift(n: U64, x: U64, rem: Bool) -> U64:
+    let mut d: U64 = 1
+    for i in 0..n:
+        d = U64.wrapping_mul(d, 2)
+    if rem:
+        return x % d
+    return x / d
+
+fn guarded(n: U64, x: U64) -> U64:
+    let mut d: U64 = 1
+    for i in 0..n:
+        d = d * 4
+    return x % d
+
+fn main(out: Console<Write>, input: Console<Read>):
+    let mode = input.next_byte()
+    if mode == 0:
+        out.print_int(shift(63, 18446744073709551615, false))
+        out.print_int(guarded(31, 33))
+    else if mode == 1:
+        out.print_int(shift(64, 4, false))
+    else if mode == 2:
+        out.print_int(shift(65, 17, true))
+    else:
+        out.print_int(guarded(32, 90))
+"""
+    outcomes = []
+    for disabled in ("", "quotient"):
+        _, rows = byte_program(failing, streams="input=local,output=local",
+                               WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
+        assert selected(rows) == ({} if disabled else {"shift": 2, "guarded": 1}), selected(rows)
+        outcomes.append(checked_failures(b"1\n33\n"))
+    assert outcomes[0] == outcomes[1]
+
+
 def check_divisor():
     divisor = Path(tmp) / "divisor.wy"
     divisor.write_text("""import console
@@ -9217,22 +9334,13 @@ fn main(out: Console<Write>, input: Console<Read>):
     else:
         out.print_int(run(data.slice(), "", 1))
 """
-    data = Path(tmp).resolve() / "mode"
     outcomes = []
     for disabled in ("", "bytepaths"):
         _, rows = byte_program(failing, streams="input=buffered,output=local",
                                WITCHY_NATIVE_OPT_DISABLE=disabled)
         assert selected(rows) == ({} if disabled else {"run": "byte-path"})
-        for mode in range(4):
-            data.write_bytes(bytes([mode]))
-            proc = subprocess.run([exe, "--output", "--input=" + str(data)],
-                                  capture_output=True, env=env, timeout=10)
-            if mode:
-                assert proc.returncode and not proc.stdout, (mode, proc.stderr)
-            else:
-                assert proc.returncode == 0 and proc.stdout == b"6\n"
-            outcomes.append(proc.returncode)
-    assert outcomes[:4] == outcomes[4:]
+        outcomes.append(checked_failures(b"6\n"))
+    assert outcomes[0] == outcomes[1]
 
 
 def check_dispatch_index():
@@ -9658,7 +9766,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
