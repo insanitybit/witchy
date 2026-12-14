@@ -8980,6 +8980,19 @@ fn main(console: Console<Write>):
     assert "trapnz" in scalar, scalar
 
 
+def assert_capture_storage(pipeline, name):
+    # Without capture specialization there are two distinct closure
+    # slots. Stack regions let Cranelift recover their values across
+    # stores. Isolate both passes and keep the full no-storage check.
+    disabled = dict(WITCHY_NATIVE_OPT_DISABLE="captures")
+    slow = body(pipeline, name, WITCHY_NATIVE_ALIAS="0", **disabled)
+    forwarded = body(pipeline, name, **disabled)
+    fast = body(pipeline, name)
+    assert "load.i64" in slow and "store " in slow, slow
+    assert "load.i64" not in forwarded and "store " in forwarded, forwarded
+    assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
+
+
 def check_fold():
     pipeline = Path(tmp) / "fold.wy"
     pipeline.write_text("""import console
@@ -8996,10 +9009,7 @@ fn main(console: Console<Write>):
     console.print_int(fold(0, 0, 0, 0))
 """)
     pipeline.with_suffix(".expected").write_text('1092\n0\n')
-    fast = body(pipeline, "fold")
-    slow = body(pipeline, "fold", WITCHY_NATIVE_OPT_DISABLE="captures")
-    assert "load.i64" in slow and "store " in slow, slow
-    assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
+    assert_capture_storage(pipeline, "fold")
 
 
 def check_early():
@@ -9017,10 +9027,7 @@ fn main(console: Console<Write>):
     console.print_int(pick(2, 2, 0, 0))
 """)
     pipeline.with_suffix(".expected").write_text('20\n0\n')
-    fast = body(pipeline, "pick")
-    slow = body(pipeline, "pick", WITCHY_NATIVE_OPT_DISABLE="captures")
-    assert "load.i64" in slow and "store " in slow, slow
-    assert all(op not in fast for op in ("load.i64", "store ", "call ")), fast
+    assert_capture_storage(pipeline, "pick")
 
 
 def check_pairs():

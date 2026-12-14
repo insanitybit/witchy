@@ -8,7 +8,9 @@
 //! one region. In 0.138.1 a store with no region is a barrier to every region (`classify`),
 //! but a load with no region is in a region of its own and is forwarded across stores tagged
 //! with any region. For that reason a function gets regions on all of its heap accesses or on
-//! none. Its own frame's accesses stay untagged, so a store to the frame ends all forwarding.
+//! none. Also keep independent explicit frame slots separate. Cranelift's
+//! stack_load and stack_store builders expand to plain memory accesses
+//! through stack_addr and take exactly the same region as an inlined loan.
 //!
 //! The regions here come from the loan rule. A `&mut` parameter's storage is reached through
 //! no other parameter while the call runs, and a `&` parameter's storage is not written while
@@ -32,7 +34,11 @@
 //!
 //! * `param + c` for a trusted parameter: that parameter's record.
 //! * `load(param + owner_offset) + i`: an element reached through a known pointer field.
-//! * `stack_addr`: the function's own frame, left with no region (no parameter reaches it).
+//! * `stack_addr`: one explicit frame slot. No incoming argument reaches
+//!   a fresh local, even when a slice-using function has been inlined.
+//!   Every offset of a slot belongs to the same region. A call receiving
+//!   an address fences all regions. A returned address of unknown origin
+//!   vetoes classification if it is dereferenced.
 //!
 //! Each `&mut` parameter's record and payloads are regions of its own. All `&`
 //! parameters share one group, since two of them may be the same storage
@@ -60,6 +66,11 @@ use std::collections::{BTreeMap, BTreeSet};
 const OWNER: i64 = 8;
 const WIDEST: i64 = 16;
 
+// Bound temporary tags as well as the backend's table of regions per
+// block. On large functions the original untagged IR remains valid.
+const MAX_ACCESSES: usize = 16_384;
+const MAX_REGION_BLOCKS: usize = 65_536;
+
 /// On unless `WITCHY_NATIVE_ALIAS=0`.
 pub(super) fn enabled() -> bool {
     std::env::var_os("WITCHY_NATIVE_ALIAS").is_none_or(|value| value != "0")
@@ -82,6 +93,7 @@ enum Group {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Region {
+    Frame(ir::StackSlot),
     Record(Group),
     Payload(Group),
 }
@@ -187,6 +199,9 @@ pub(super) fn annotate_with(
     // A shared slice may be a view into read-only data, including one
     // reached through a record. Use the shared group on both paths.
     let borrowed_data = roots.values().any(|(_, root)| !root.mutable);
+    // Bound the extra regions in Cranelift's per-block tables. Large
+    // frames retain the original barriers on all frame stores.
+    let frame = function.sized_stack_slots.len() <= 16;
     let mut tagged = Vec::new();
     for block in function.layout.blocks() {
         for inst in function.layout.block_insts(block) {
@@ -208,9 +223,12 @@ pub(super) fn annotate_with(
             let Some(place) = analysis.pointer(address, block) else {
                 return Err(format!("{inst}: an address with no single base"));
             };
-            let constant = place.constant + offset;
+            let Some(constant) = place.constant.checked_add(offset) else {
+                return Err(format!("{inst}: offset out of range"));
+            };
             let region = match analysis.base(place.base, place.at) {
-                Base::Frame => continue,
+                Base::Frame(slot) if frame => Region::Frame(slot),
+                Base::Frame(_) => continue,
                 Base::Literal if !store && borrowed_data => Region::Record(Group::Shared),
                 Base::Literal if !store => continue,
                 Base::Literal => return Err(format!("{inst}: a store to data")),
@@ -219,7 +237,7 @@ pub(super) fn annotate_with(
                     // the pointer, which holds only while no owner field is written:
                     // `memory.exchange` of two owners is plain loads and stores, and would put one
                     // buffer under two parameters' regions.
-                    Some(&(_, root)) if store && root.owners.iter().any(|&owner| place.variable || (constant < owner + OWNER && owner < constant + WIDEST)) => {
+                    Some(&(_, root)) if store && root.owners.iter().any(|&owner| place.variable || (constant < owner + OWNER && owner < constant.saturating_add(WIDEST))) => {
                         return Err(format!("{inst}: a store that may write an owner field"));
                     }
                     Some(&(index, root)) => Region::Record(group(index, root)),
@@ -232,14 +250,29 @@ pub(super) fn annotate_with(
             if store && matches!(region, Region::Record(Group::Shared) | Region::Payload(Group::Shared)) {
                 return Err(format!("{inst}: a store through a shared borrow"));
             }
+            if tagged.len() == MAX_ACCESSES {
+                return Err("too many accesses to classify".into());
+            }
             tagged.push((inst, region));
         }
     }
 
+    // Flags are interned with a 16-bit index, one value reserved.
+    // Preflight the worst case (one new entry per access) so exhaustion
+    // can never leave only some instructions tagged.
+    if tagged.is_empty() { return Ok(0); }
+    let room = usize::from(u16::MAX).checked_sub(tagged.len())
+        .and_then(|n| ir::MemFlags::with_number(n as u32));
+    if room.is_none_or(|id| function.dfg.mem_flags.is_valid(id)) {
+        return Err("too many memory flags".to_string());
+    }
     let mut ids = BTreeMap::new();
     for &(_, region) in &tagged {
         let next = ids.len() as u32;
         ids.entry(region).or_insert(next);
+    }
+    if ids.len().saturating_mul(function.dfg.num_blocks()) > MAX_REGION_BLOCKS {
+        return Err("alias region table budget".into());
     }
     let regions: BTreeMap<Region, ir::AliasRegion> = ids
         .into_iter()
@@ -266,7 +299,7 @@ struct Place {
 enum Base {
     Param(Value),
     Literal,
-    Frame,
+    Frame(ir::StackSlot),
     Allocation(Group),
     Unknown(String),
 }
@@ -412,9 +445,9 @@ impl Analysis<'_> {
         let value = self.resolve(value, at);
         let dfg = &self.function.dfg;
         let add = |mut place: Place, constant: i64, variable: bool| {
-            place.constant += constant;
+            place.constant = place.constant.checked_add(constant)?;
             place.variable |= variable;
-            place
+            Some(place)
         };
         if let ir::ValueDef::Result(inst, _) = dfg.value_def(value) {
             // The operands are used where this instruction is.
@@ -423,13 +456,13 @@ impl Analysis<'_> {
                 InstructionData::Binary { opcode: Opcode::Iadd, args } => {
                     for (this, other) in [(args[0], args[1]), (args[1], args[0])] {
                         if let Some(c) = self.constant(other) {
-                            return Some(add(self.pointer(this, here)?, c, false));
+                            return add(self.pointer(this, here)?, c, false);
                         }
                     }
                     let based = |v: Value| self.pointer(v, here).filter(|p| !matches!(self.base(p.base, p.at), Base::Unknown(_)));
                     return match (based(args[0]), based(args[1])) {
-                        (Some(place), None) => Some(add(place, 0, true)),
-                        (None, Some(place)) => Some(add(place, 0, true)),
+                        (Some(place), None) => add(place, 0, true),
+                        (None, Some(place)) => add(place, 0, true),
                         _ => None,
                     };
                 }
@@ -450,7 +483,7 @@ impl Analysis<'_> {
             ir::ValueDef::Param(..) => Base::Unknown("a block parameter with several values".into()),
             ir::ValueDef::Result(inst, _) => match dfg.insts[inst] {
                 InstructionData::UnaryGlobalValue { opcode: Opcode::SymbolValue, .. } => Base::Literal,
-                InstructionData::StackAddr { opcode: Opcode::StackAddr, .. } => Base::Frame,
+                InstructionData::StackAddr { opcode: Opcode::StackAddr, stack_slot, .. } => Base::Frame(stack_slot),
                 InstructionData::Load { opcode: Opcode::Load, arg, offset, .. } => {
                     let here = self.function.layout.inst_block(inst).expect("in the layout");
                     let Some(owner) = self.pointer(arg, here) else {
@@ -458,8 +491,8 @@ impl Analysis<'_> {
                     };
                     let origin = self.base(owner.base, owner.at);
                     if let Base::Param(param) = origin {
-                        let field = owner.constant + i64::from(i32::from(offset));
                         if !owner.variable && dfg.value_type(value) == ir::types::I64
+                            && let Some(field) = owner.constant.checked_add(i64::from(i32::from(offset)))
                             && let Some(&(index, root)) = self.roots.get(&param)
                             && root.owners.contains(&field)
                         {

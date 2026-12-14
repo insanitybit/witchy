@@ -1033,3 +1033,80 @@ fn a_shared_record_describes_the_data_lane_but_never_the_adjacent_length() {
         }
     }
 }
+
+fn slots(f: &mut ir::Function, n: usize) -> Vec<ir::StackSlot> {
+    (0..n).map(|_| f.create_sized_stack_slot(ir::StackSlotData::new(
+        ir::StackSlotKind::ExplicitSlot, 32, 3,
+    ))).collect()
+}
+
+#[test]
+fn inlined_loans_on_local_arrays_keep_separate_slots_and_merge_sibling_views() {
+    for (count, separate) in [(2, false), (2, true), (16, true), (17, true)] {
+        let (mut f, block) = function(1);
+        let frames = slots(&mut f, count);
+        let at = f.dfg.block_params(block)[0];
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let a = pos.ins().stack_addr(I64, frames[0], 0);
+        let b = pos.ins().stack_addr(I64, frames[if separate { count - 1 } else { 0 }], 0);
+        let mask = pos.ins().iconst(I64, 24);
+        let off = pos.ins().band(at, mask);
+        let dst = pos.ins().iadd(b, off);
+        let x = buffer(&mut pos, a);
+        pos.ins().store(MemFlagsData::new(), at, dst, 0);
+        let y = buffer(&mut pos, a);
+        let result = pos.ins().iadd(x, y);
+        pos.ins().return_(&[result]);
+        let bounded = count <= 16;
+        assert_eq!(annotate(&mut f, &[]), Ok(if bounded { 3 } else { 0 }));
+        assert_eq!(loads(&optimize(f)).0, if bounded && separate { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn cranelifts_stack_builders_and_sibling_views_use_the_same_region() {
+    let (mut f, block) = function(0);
+    let frames = slots(&mut f, 2);
+    let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+    let a = pos.ins().stack_addr(I64, frames[0], 8);
+    let b = pos.ins().stack_addr(I64, frames[1], 0);
+    let x = buffer(&mut pos, a);
+    let y = buffer(&mut pos, b);
+    let store = pos.ins().stack_store(I64, y, frames[0], 8);
+    let z = pos.ins().stack_load(I64, I64, frames[0], 8);
+    let sum = pos.ins().iadd(x, z);
+    pos.ins().return_(&[sum]);
+    assert_eq!(annotate(&mut f, &[]), Ok(4));
+    let tag = |i: ir::Inst| f.dfg.insts[i].alias_region(&f.dfg).unwrap();
+    let load = |v| tag(f.dfg.value_def(v).unwrap_inst());
+    assert_eq!(load(x), tag(store));
+    assert_eq!(load(x), load(z));
+    assert_ne!(load(x), load(y));
+    // Preserve the access properties the stack builder supplied.
+    assert!(f.dfg.insts[store].memflags_data(&f.dfg).unwrap().notrap());
+}
+
+#[test]
+fn region_budgets_and_overflow_leave_the_entire_function_untagged() {
+    let (mut f, entry) = function(65);
+    let roots: Vec<_> = f.dfg.block_params(entry).iter().map(|&v| (v, slice_root(true))).collect();
+    for _ in 0..1024 { f.dfg.make_block(); }
+    let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+    for (v, _) in &roots { buffer(&mut pos, *v); }
+    pos.ins().return_(&[roots[0].0]);
+    assert_eq!(annotate(&mut f, &roots), Err("alias region table budget".into()));
+    assert_eq!(loads(&f), (65, 0));
+    assert_eq!(f.dfg.alias_regions.len(), 0);
+
+    let (mut f, entry) = function(1);
+    let p = f.dfg.block_params(entry)[0];
+    let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+    buffer(&mut pos, p);
+    let delta = pos.ins().iconst(I64, i64::MAX);
+    let far = pos.ins().iadd(p, delta);
+    let x = pos.ins().load(I64, MemFlagsData::new(), far, 1);
+    pos.ins().return_(&[x]);
+    assert!(annotate(&mut f, &[(p, slice_root(false))]).is_err());
+    assert_eq!(loads(&f), (2, 0));
+    assert_eq!(f.dfg.alias_regions.len(), 0);
+}
