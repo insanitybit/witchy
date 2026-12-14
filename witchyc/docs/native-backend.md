@@ -1735,14 +1735,16 @@ read immediately. A zero-length read yields the usual 256 sentinel.
 Mixed readers keep the runtime cursor so a block read can drain bytes
 fetched by an earlier byte read.
 
-After inlining, a loop that appends unchanged bytes until a delimiter
-can copy several bytes per iteration. The compiler checks the original
+After inlining, a loop that appends unchanged bytes with or without
+delimiter tests can copy several bytes per iteration. The compiler checks the original
 grant, the bytes already read, destination capacity, address overlap
 and any state that controls the ordinary path. A group of 16 ordinary
 bytes needs one vector load and store. A separate walk can prove that
 a separator only advances the input cursor. Groups of these separators
 need no access to the destination. Mixed groups keep both cursors in
-registers and append only the retained bytes. Any other delimiter
+registers and append only the retained bytes. An ordinary prefix of
+eight to fifteen bytes uses two overlapping word copies that both
+stop before the delimiter. Any other delimiter
 resumes the original path at that byte. Growth, short tails, refills
 and errors also stay on the original path. An additional observable
 update on the ordinary path prevents this transformation.

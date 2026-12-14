@@ -8827,12 +8827,15 @@ fn copy(input: &Console<Read>, output: &Console<Write>, alloc: &Allocator):
 fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
     copy(&input, &out, &allocator)
 """
-    _, rows = byte_program(helper, streams="input=buffered,output=local")
-    assert any(r["pass"] == "inputruns" and r["instance_key"].startswith("copy@")
-               and r["status"] == "applied" for r in rows)
-    payload = bytes(range(256)) * 34
-    data.write_bytes(payload)
-    assert run(exe, "--output", "--allocator", "--input=" + str(data)).stdout == payload.replace(b"\x01", b"")
+    plain = helper.replace("                if byte != 1:\n    ", "")
+    for source in (helper, plain):
+        _, rows = byte_program(source, streams="input=buffered,output=local")
+        assert any(r["pass"] == "inputruns" and r["instance_key"].startswith("copy@")
+                   and r["status"] == "applied" for r in rows)
+        for payload in (bytes(range(256)) * 34, b"\x01" * 19, b"w" * 16385):
+            data.write_bytes(payload)
+            want = payload if source == plain else payload.replace(b"\x01", b"")
+            assert run(exe, "--output", "--allocator", "--input=" + str(data)).stdout == want
 
 
 def check_dispatch_index():
