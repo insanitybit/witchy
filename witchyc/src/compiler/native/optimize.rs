@@ -100,6 +100,7 @@ pub(super) struct Pipeline {
     pub(super) local_streams: bool,
     pub(super) buffer_input: bool,
     pub(super) descending_budget: usize,
+    table_budget: Option<usize>,
     interleaved: bool,
     effects: Option<super::effects::Queries>,
     placement: bool,
@@ -181,7 +182,7 @@ pub(super) struct Pipeline {
     edges: bool,
     shortcuts: bool,
     relays: bool,
-    literals: bool,
+    pub(super) literals: bool,
     guards: bool,
     scalar: bool,
     scalar_budget: usize,
@@ -234,6 +235,7 @@ impl Pipeline {
         let mut local_streams = literals;
         let mut buffer_input = literals;
         let mut descending = literals;
+        let mut bytetable = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
         let mut projections = literals;
@@ -329,6 +331,7 @@ impl Pipeline {
                 "stdio" => local_streams = false,
                 "byteinput" => buffer_input = false,
                 "descending" => descending = false,
+                "bytetable" => bytetable = false,
                 "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
                 "widen" => widen = false,
@@ -456,6 +459,7 @@ impl Pipeline {
             local_streams: local_streams && ceiling != 0,
             buffer_input: buffer_input && ceiling >= 32,
             descending_budget: if descending { cap(1 << 16) } else { 0 },
+            table_budget: bytetable.then_some(cap(1 << 17)),
             checked_values,
             joined,
             bitfacts,
@@ -880,6 +884,44 @@ impl Pipeline {
         let details = format!("input={input},output={output}");
         report.row(contracts::STDIO, index, "plan", &details, format_args!(
             "{index}\t{status}\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0")).map_err(error)
+    }
+
+    pub(super) fn publish_byte_table(
+        &mut self, index: usize, source: &crate::compiler::logical_body::Function,
+        function: &mut super::Function, f: &cranelift_codegen::ir::Function,
+        literals: &std::collections::BTreeMap<std::sync::Arc<str>, cranelift_module::DataId>,
+    ) -> super::Result<()> {
+        use crate::compiler::{logical_body::Ty, scalar::Scalar};
+        let byte = Ty::Unsigned(Scalar::U8);
+        // Even a classifier returning a wider unsigned type can use the
+        // same byte table if every result fits without truncation.
+        if source.params != [byte] || !matches!(source.result, Ty::Unsigned(_)) || source.suspends
+            || source.contract.is_some() || function.inputs != [super::demand::Input::All]
+            || function.indirect_result()
+        {
+            return Ok(());
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.table_budget.unwrap_or(0);
+        let status = match &mut self.table_budget {
+            None => "disabled",
+            Some(0) => "budget",
+            Some(budget) => match super::byte_table::analyze(f, literals, budget) {
+                Ok(table) => {
+                    function.byte_table = Some(table);
+                    "applied"
+                }
+                Err(reason) => reason,
+            },
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.table_budget.unwrap_or(0);
+            let bytes = if function.byte_table.is_some() { 256 } else { 0 };
+            report.row(contracts::BYTE_TABLE, index, "summary", "inputs=256", format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t{bytes}\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn publish_condition(

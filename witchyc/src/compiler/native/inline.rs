@@ -59,6 +59,13 @@ struct Candidate {
     indirect_result: bool,
 }
 
+impl Candidate {
+    fn static_dispatch(&self) -> bool {
+        !self.body.global_values.is_empty()
+            && self.body.dfg.num_insts() > self.limit + EXPOSURE_ALLOWANCE
+    }
+}
+
 impl Default for Candidates {
     fn default() -> Self {
         let mode = std::env::var("WITCHY_NATIVE_INLINING").ok();
@@ -125,7 +132,24 @@ impl Candidates {
         // argument. Retain a bounded set of such leaves solely for the
         // residual cost check. A stack argument cannot bypass that check.
         let size = body.dfg.num_insts();
-        if size > limit + allowance {
+        if size > limit + allowance && !body.global_values.is_empty() {
+            // A leaf dispatching to static data may grow with the number
+            // of symbols in the module. Retain it once, solely to select
+            // a constant result. Never inline the full dispatch.
+            if !self.selective || !symbols_only || indirect_result
+                || size > (*special_leaf_budget).min(512)
+                || body.dfg.num_values() > 768 || body.global_values.len() > 48
+                || !body.dfg.ext_funcs.is_empty() || body.signature.params.len() != 1
+                || body.signature.params[0].value_type != ir::types::I64
+                || !(1..=4).contains(&body.signature.returns.len())
+                || !body.signature.returns.iter().all(|v| v.value_type == ir::types::I64)
+                || !body.layout.entry_block().and_then(|b| body.layout.last_inst(b))
+                    .is_some_and(|i| body.dfg.insts[i].opcode() == ir::Opcode::Brif)
+            {
+                return;
+            }
+            *special_leaf_budget -= size;
+        } else if size > limit + allowance {
             if !self.selective || size > (*special_leaf_budget).min(128)
                 || !body.dfg.ext_funcs.is_empty() || !body.global_values.is_empty()
                 || !body.sized_stack_slots.is_empty() || indirect_result
@@ -146,16 +170,14 @@ impl Candidates {
             *special_leaf_budget -= size;
         }
         if symbols_only {
-            self.bodies.insert(
-                id,
-                Candidate {
-                    body: body.clone(),
-                    generated: false,
-                    frame,
-                    limit,
-                    indirect_result,
-                },
-            );
+            let mut candidate = Candidate {
+                body: body.clone(), generated: false, frame, limit, indirect_result,
+            };
+            if candidate.static_dispatch() {
+                literals::promote(&mut candidate.body, None);
+                remove_unobserved_stack_stores(&mut candidate.body, false);
+            }
+            self.bodies.insert(id, candidate);
             self.registered(id);
         }
     }
@@ -206,7 +228,7 @@ impl Candidates {
     }
 
     pub(super) fn inline(&self, context: &mut Context, frame: u32, function: FuncId,
-        prepared: &BTreeMap<FuncId, ir::Function>, stats: &mut super::optimize::Stats) -> Result<()> {
+        prepared: &BTreeMap<FuncId, Cow<'_, ir::Function>>, stats: &mut super::optimize::Stats) -> Result<()> {
         if !self.bodies.is_empty() && !context.func.dfg.ext_funcs.is_empty() {
             let mut exposed_stack = false;
             context
@@ -233,7 +255,7 @@ impl Candidates {
 
 struct Caller<'a> {
     stats: &'a mut super::optimize::Stats,
-    prepared: &'a BTreeMap<FuncId, ir::Function>,
+    prepared: &'a BTreeMap<FuncId, Cow<'a, ir::Function>>,
     candidates: &'a Candidates,
     exposed_stack: &'a mut bool,
     function: FuncId,
@@ -262,7 +284,7 @@ impl Inline for Caller<'_> {
         if callee == self.function {
             return InlineCommand::KeepCall;
         }
-        let Some(Candidate {
+        let Some(candidate @ Candidate {
             body,
             generated,
             frame,
@@ -275,7 +297,7 @@ impl Inline for Caller<'_> {
         // The generated reader has a single private cursor. Other calls
         // can introduce new symbols only when a known argument selects
         // static data in a prepared leaf.
-        let prepared = self.prepared.get(&callee);
+        let prepared = self.prepared.get(&callee).map(|f| f.as_ref());
         let known_literal = prepared.filter(|_| {
             arguments.len() == 1 && literals::constant(&caller.dfg, arguments[0])
         });
@@ -287,13 +309,14 @@ impl Inline for Caller<'_> {
                 }
             };
         }
-        if !generated && known_literal.is_none() && !literals::same_names(caller, body) {
+        if !generated && known_literal.is_none()
+            && (candidate.static_dispatch() || !literals::same_names(caller, body)) {
             literal!("argument");
             return InlineCommand::KeepCall;
         }
         let body = known_literal.unwrap_or(body);
         let cost = body.dfg.num_insts();
-        if cost > self.instructions || *frame > self.frame {
+        if (!candidate.static_dispatch() && cost > self.instructions) || *frame > self.frame {
             literal!("budget");
             return InlineCommand::KeepCall;
         }
@@ -315,7 +338,9 @@ impl Inline for Caller<'_> {
         // The caller still pays for every instruction before folding.
         let allow_extra = exposes_stack || (self.candidates.selective && known_literal.is_some());
         let chosen = if cost > *limit && (!allow_extra || cost > *limit + EXPOSURE_ALLOWANCE) {
-            let Some(copy) = self.stats.special.specialize(caller, site, arguments, body, *limit) else {
+            let Some(copy) = self.stats.special.specialize(
+                caller, site, arguments, body, (*limit).min(self.instructions), candidate.static_dispatch(),
+            ) else {
                 literal!("size");
                 return InlineCommand::KeepCall;
             };
@@ -323,6 +348,7 @@ impl Inline for Caller<'_> {
         } else {
             Cow::Borrowed(body)
         };
+        let cost = chosen.dfg.num_insts();
         if known_literal.is_some() {
             literal!("inline");
             self.stats.inlined += 1;

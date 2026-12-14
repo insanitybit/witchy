@@ -107,8 +107,9 @@ lines, bytes, and low-byte-first words. On macOS, a declared `Console<Read>`
 requires `--input-stdin` (also `--input`) or `--input=PATH`. A named path
 must be a regular file reached without symlinks. The program reads through
 a read-only stdin descriptor
-(or a terminal reopened for reading) and supports both `next_byte` and
-`next_run`. Other inherited input descriptors are closed before entry. A declared `Clock`
+(or a terminal reopened for reading). `next_byte`, `next_run` and
+`next_bytes` share a single cursor. Other inherited input descriptors
+are closed before entry. A declared `Clock`
 requires `--clock` and exposes wall-clock milliseconds since the Unix epoch
 through `now_ms`. A declared `Rand` requires `--rand` and supplies
 `next_u64` using macOS system randomness. Clock timers participate in native network polling.
@@ -1711,6 +1712,47 @@ rotating order after warm-up. The before/after row includes both native
 lowering changes and the proved denominator recurrence.
 
 #### General lowering and bulk byte paths
+
+The compiler follows worker calls, including task entries and destructors,
+to determine which console streams workers can reach. A stream confined to
+the launching thread can skip the runtime stream mutex. Input and output
+are decided separately. Foreign calls or unresolved worker calls keep both
+streams synchronized. Grant checks, output rendering and flush rules still
+apply. The [buffered console adapter](wasm-bufio.md) lets callers work on
+larger chunks.
+
+If every input operation is a byte read and workers cannot read, the native
+inliner can put the fast path in the caller. All readers share one 8 KiB
+buffer in the executable. A refill checks the grant and accepts a short
+read immediately. A zero-length read yields the usual 256 sentinel.
+Mixed readers keep the runtime cursor so a block read can drain bytes
+fetched by an earlier byte read.
+
+After verification, a private function from one byte to an unsigned
+integer with enough branching can become a table lookup. The compiler
+evaluates all 256 inputs under a fixed work limit. Every path taken must
+produce a result in the range 0 through 255 using only
+supported operations and in-bounds reads of known literals. An unresolved
+load, effect, possible failure or exhausted budget keeps the call. Lookup
+still evaluates the caller's argument once.
+
+A known argument can select a constant result from a larger leaf that
+dispatches to static data. This also handles text literal lookups when
+unrelated strings enlarge the dispatch. The compiler follows at most 16
+blocks and admits only pure tests, addresses and constants. It copies
+the selected values, remaps their symbols and charges the original
+logical frame. This requires both `literals` and `specialize`.
+
+For descending loops, a cursor with a stable initial limit stays below or
+equal to that limit if every back edge subtracts a positive constant and
+the loop guard excludes underflow. This combines with a strict comparison
+against the cursor to bound a second index. A repeated guard can also use
+equal loads along a single path with no intervening call, write or fence.
+
+Use `WITCHY_NATIVE_OPT_REPORT` to inspect the stream and byte-table
+decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts
+`stdio` (shared streams), `byteinput` (runtime cursor), `bytetable`
+(ordinary calls) and `descending` (omit the countdown proof).
 
 Unsigned division by a constant nonzero divisor uses an exact scaled reciprocal
 or a shift. Remainder shares the division quotient when both use the same SSA

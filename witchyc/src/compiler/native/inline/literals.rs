@@ -2,7 +2,7 @@
 //! a constant. CLIF's symbol indices are private to each function.
 use super::{Candidates, ExternalName, FuncId, ir, stack::field_address};
 use ir::{InstructionData as Data, Opcode as Op, types::I64};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 pub(super) fn same_names(caller: &ir::Function, body: &ir::Function) -> bool {
     body.global_values.values().all(|gv| {
@@ -27,7 +27,7 @@ impl Candidates {
         &self,
         f: &mut ir::Function,
         stats: &mut super::super::optimize::Stats,
-    ) -> BTreeMap<FuncId, ir::Function> {
+    ) -> BTreeMap<FuncId, Cow<'_, ir::Function>> {
         let mut prepared = BTreeMap::new();
         stats.visits += f.dfg.ext_funcs.len();
         for call in f.dfg.ext_funcs.values() {
@@ -43,15 +43,18 @@ impl Candidates {
                 continue;
             };
             let leaf = &candidate.body;
-            if !leaf.dfg.ext_funcs.is_empty()
-                || leaf.signature.params.len() != 1
-                || leaf.global_values.is_empty()
-                || leaf.global_values.len() > 8
-                || same_names(f, leaf)
+            if candidate.static_dispatch() {
+                // Already promoted once at admission. Specialization
+                // charges the dispatch visits against its own budget.
+                prepared.insert(id, Cow::Borrowed(leaf));
+            } else if leaf.dfg.ext_funcs.is_empty()
+                && leaf.signature.params.len() == 1
+                && !leaf.global_values.is_empty()
+                && leaf.global_values.len() <= 8
+                && !same_names(f, leaf)
             {
-                continue;
+                prepared.insert(id, Cow::Owned(leaf.clone()));
             }
-            prepared.insert(id, leaf.clone());
             if prepared.len() >= 4 {
                 break;
             }
@@ -68,8 +71,10 @@ impl Candidates {
                 if !log.is_empty() { log.push(','); }
                 write!(log, "fn{}=prepare", id.as_u32()).unwrap();
             }
-            stats.visits += body.dfg.num_insts();
-            stats.loads += promote(body, stats.literal_sites.as_mut());
+            if let Cow::Owned(leaf) = body {
+                stats.visits += leaf.dfg.num_insts();
+                stats.loads += promote(leaf, stats.literal_sites.as_mut());
+            }
             // Leave symbols indexed in the callee. Cranelift translates
             // them through its user-name table when it copies the body.
         }
@@ -79,7 +84,7 @@ impl Candidates {
 
 // Only an ordinary, unaliased word initialized once in the entry block.
 // Reject other uses of its address including passing it as a block argument.
-fn promote(f: &mut ir::Function, sites: Option<&mut String>) -> usize {
+pub(super) fn promote(f: &mut ir::Function, sites: Option<&mut String>) -> usize {
     promote_fields(f, 8, false, false, false, sites)
 }
 

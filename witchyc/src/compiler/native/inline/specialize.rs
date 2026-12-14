@@ -1,5 +1,5 @@
-//! Specialize only an oversized direct helper whose first test becomes
-//! constant and whose reachable remainder fits the ordinary inline limit.
+//! Specialize oversized direct helpers with known tests and cheap residuals.
+//! For static dispatch leaves copy only the selected constant return.
 //! The original call operands are evaluated before the copied instructions.
 use super::{Candidates, ir};
 use ir::{InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64};
@@ -134,6 +134,7 @@ impl Work {
         args: &[Value],
         body: &ir::Function,
         limit: usize,
+        static_dispatch: bool,
     ) -> Option<ir::Function> {
         let cost = body.dfg.num_insts();
         if self.clones >= self.limit || self.visits + cost > self.budget || args.len() > 16 {
@@ -152,14 +153,27 @@ impl Work {
         self.visits += cost;
         self.attempts += 1;
         let start = self.measure.then(std::time::Instant::now);
-        let choice = self.choose(caller, args, body, limit);
-        self.record(site, choice.as_ref().err().copied().unwrap_or("applied"));
-        let result = choice.ok().map(|(term, target, remaining)| {
-            let mut copy = body.clone();
-            copy.dfg.insts[term] = Data::Jump {
-                opcode: Op::Jump,
-                destination: target,
-            };
+        let choice = if static_dispatch {
+            self.select(caller, args, body, limit).map(|copy| {
+                let cost = copy.dfg.num_insts();
+                (copy, cost)
+            })
+        } else {
+            self.choose(caller, args, body, limit).map(|(term, target, remaining)| {
+                let mut copy = body.clone();
+                copy.dfg.insts[term] = Data::Jump {
+                    opcode: Op::Jump,
+                    destination: target,
+                };
+                (copy, remaining)
+            })
+        };
+        self.record(site, choice.as_ref().err().copied().unwrap_or(if static_dispatch {
+            "static-result"
+        } else {
+            "applied"
+        }));
+        let result = choice.ok().map(|(copy, remaining)| {
             self.clones += 1;
             self.growth += remaining;
             copy
@@ -200,6 +214,37 @@ impl Work {
                 break inst;
             }
         };
+        let target = self.target(caller, args, body, term)?;
+        let mut todo = vec![target.block(&d.value_lists)];
+        let mut visited = prefix;
+        while let Some(b) = todo.pop() {
+            if !visited.insert(b) {
+                continue;
+            }
+            remaining += body.layout.block_insts(b).count();
+            if remaining > limit {
+                return Err("residual-cost");
+            }
+            let exits = d.insts[body.layout.last_inst(b).ok_or("no-terminator")?]
+                .branch_destination(&d.jump_tables, &d.exception_tables);
+            if exits.len() > 2 {
+                return Err("fanout");
+            }
+            todo.extend(exits.iter().map(|e| e.block(&d.value_lists)));
+        }
+        (remaining <= limit && remaining * 2 <= body.dfg.num_insts())
+            .then_some((term, target, remaining)).ok_or("insufficient-shrinkage")
+    }
+
+    fn target(
+        &self,
+        caller: &ir::Function,
+        args: &[Value],
+        body: &ir::Function,
+        term: ir::Inst,
+    ) -> Result<ir::BlockCall, &'static str> {
+        let d = &body.dfg;
+        let entry = body.layout.entry_block().ok_or("missing-entry")?;
         let Data::Brif { arg, blocks, .. } = d.insts[term] else {
             return Err("no-condition");
         };
@@ -244,25 +289,113 @@ impl Work {
             }
             super::super::scalar::compare(cond, 64, value(x).ok_or("unknown-left")?, value(y).ok_or("unknown-right")?).ok_or("width")?
         };
-        let target = blocks[usize::from(!yes)];
-        let mut todo = vec![target.block(&d.value_lists)];
-        let mut visited = prefix;
-        while let Some(b) = todo.pop() {
-            if !visited.insert(b) {
+        Ok(blocks[usize::from(!yes)])
+    }
+
+    // Only discard pure, total operands of a resolved dispatch. In
+    // particular a load, trap or call on the selected path rejects it.
+    // Do not copy the original slot, dead arms or unrelated symbols.
+    fn select(
+        &self,
+        caller: &ir::Function,
+        args: &[Value],
+        body: &ir::Function,
+        limit: usize,
+    ) -> Result<ir::Function, &'static str> {
+        use cranelift_codegen::cursor::{Cursor, FuncCursor};
+        use ir::{ExternalName, GlobalValueData, InstBuilder};
+        let d = &body.dfg;
+        let mut block = body.layout.entry_block().ok_or("missing-entry")?;
+        let mut seen = BTreeSet::new();
+        let ret = 'path: loop {
+            if seen.len() == 16 || !seen.insert(block) {
+                return Err("dispatch-depth-or-cycle");
+            }
+            for i in body.layout.block_insts(block) {
+                let edge = match d.insts[i] {
+                    // Promotion can leave a slot base plus a constant offset.
+                    op if matches!(op.opcode(), Op::Iconst | Op::StackAddr | Op::Iadd |
+                        Op::SymbolValue | Op::Uextend | Op::Icmp) => continue,
+                    Data::Jump { destination, .. } => destination,
+                    Data::Brif { .. } => self.target(caller, args, body, i)?,
+                    Data::MultiAry { opcode: Op::Return, .. } => break 'path i,
+                    _ => return Err("dispatch-operation"),
+                };
+                block = edge.block(&d.value_lists);
+                if !d.block_params(block).is_empty() {
+                    return Err("dispatch-parameters");
+                }
+                continue 'path;
+            }
+            return Err("no-terminator");
+        };
+        if d.inst_args(ret).len() + 1 > limit {
+            return Err("residual-cost");
+        }
+        let mut copy = ir::Function::with_name_signature(body.name.clone(), body.signature.clone());
+        let entry = copy.dfg.make_block();
+        copy.layout.append_block(entry);
+        copy.dfg.append_block_param(entry, I64);
+        let mut pos = FuncCursor::new(&mut copy).at_bottom(entry);
+        let mut values = Vec::new();
+        for &v in d.inst_args(ret) {
+            if let Some(n) = literal(d, v) {
+                values.push(pos.ins().iconst(I64, n));
                 continue;
             }
-            remaining += body.layout.block_insts(b).count();
-            if remaining > limit {
-                return Err("residual-cost");
-            }
-            let exits = d.insts[body.layout.last_inst(b).ok_or("no-terminator")?]
-                .branch_destination(&d.jump_tables, &d.exception_tables);
-            if exits.len() > 2 {
-                return Err("fanout");
-            }
-            todo.extend(exits.iter().map(|e| e.block(&d.value_lists)));
+            let ValueDef::Result(i, 0) = d.value_def(d.resolve_aliases(v)) else {
+                return Err("nonconstant-result");
+            };
+            let Data::UnaryGlobalValue { opcode: Op::SymbolValue, global_value } = d.insts[i] else {
+                return Err("nonconstant-result");
+            };
+            let mut symbol = body.global_values[global_value].clone();
+            let GlobalValueData::Symbol { name: ExternalName::User(r), tls: false, .. } = &mut symbol else {
+                return Err("unsupported-symbol");
+            };
+            *r = pos.func.declare_imported_user_function(body.params.user_named_funcs()[*r].clone());
+            let gv = pos.func.create_global_value(symbol);
+            values.push(pos.ins().symbol_value(I64, gv));
         }
-        (remaining <= limit && remaining * 2 <= body.dfg.num_insts())
-            .then_some((term, target, remaining)).ok_or("insufficient-shrinkage")
+        pos.ins().return_(&values);
+        Ok(copy)
     }
+}
+
+#[test]
+fn static_dispatch_keeps_effects_and_charges_the_selected_return() {
+    use cranelift_codegen::cursor::{Cursor, FuncCursor};
+    use ir::{AbiParam, InstBuilder, TrapCode};
+
+    let mut leaf = ir::Function::new();
+    leaf.signature.params.push(AbiParam::new(I64));
+    leaf.signature.returns.push(AbiParam::new(I64));
+    let [entry, hit, miss] = [(); 3].map(|_| {
+        let b = leaf.dfg.make_block();
+        leaf.layout.append_block(b);
+        b
+    });
+    let key = leaf.dfg.append_block_param(entry, I64);
+    let mut p = FuncCursor::new(&mut leaf).at_bottom(entry);
+    let one = p.ins().iconst(I64, 1);
+    let test = p.ins().icmp(IntCC::Equal, key, one);
+    p.ins().brif(test, hit, &[], miss, &[]);
+    p.goto_bottom(hit);
+    p.ins().return_(&[one]);
+    p.goto_bottom(miss);
+    p.ins().trapnz(one, TrapCode::unwrap_user(1));
+    p.ins().return_(&[one]);
+
+    let mut f = ir::Function::new();
+    let start = f.dfg.make_block();
+    f.layout.append_block(start);
+    let dynamic = f.dfg.append_block_param(start, I64);
+    let mut p = FuncCursor::new(&mut f).at_bottom(start);
+    let good = p.ins().iconst(I64, 1);
+    let bad = p.ins().iconst(I64, 0);
+    let work = Work::default();
+    assert_eq!(work.select(&f, &[good], &leaf, 2).unwrap().dfg.num_insts(), 2);
+    assert_eq!(work.select(&f, &[good], &leaf, 1).unwrap_err(), "residual-cost");
+    assert_eq!(work.select(&f, &[bad], &leaf, 2).unwrap_err(), "dispatch-operation");
+    assert_eq!(work.select(&f, &[dynamic], &leaf, 2).unwrap_err(), "unknown-left");
 }

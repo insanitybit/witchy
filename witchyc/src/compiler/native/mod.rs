@@ -5,6 +5,7 @@ mod induction;
 mod effects;
 mod demand;
 mod ranges;
+mod byte_table;
 mod input;
 mod optimize;
 mod frames;
@@ -233,6 +234,7 @@ struct Function {
     widen: Option<body::scan::fold::Widen>,
     stream: Option<body::scan::stream::Summary>,
     byte_op: Option<Box<body::scan::maps::Recipe>>,
+    byte_table: Option<Box<byte_table::Table>>,
     guard_summary: Option<body::unswitch::GuardSummary>,
     captured_predicate: Option<(cranelift_codegen::ir::condcodes::IntCC, u32)>,
     byte_choice: Option<u8>,
@@ -537,6 +539,7 @@ fn object(
                 },
                 stream: None,
                 byte_op: None,
+                byte_table: None,
                 guard_summary: None,
                 captured_predicate: if optimizer.rangescan && optimizer.predicates { body::scan::captured(function) } else { None },
                 byte_choice: None,
@@ -667,8 +670,15 @@ fn object(
         calls.stream = stream;
         if i != plan.main as usize {
             let before = optimizer.special_leaf_budget;
+            // Static dispatch needs both literal forwarding and specialization.
+            let mut disabled = 0;
+            let large_leaf = if optimizer.literals || context.func.global_values.is_empty() {
+                &mut optimizer.special_leaf_budget
+            } else {
+                &mut disabled
+            };
             candidates.consider(function.id, &context.func, frame, function.indirect_result(), lane_count,
-                &mut optimizer.special_leaf_budget);
+                large_leaf);
             if calls.special.measure && before != optimizer.special_leaf_budget {
                 calls.special.decisions = format!("leaf-reserve={}", before - optimizer.special_leaf_budget);
             }
@@ -705,6 +715,7 @@ fn object(
         optimizer.quotients(&mut context.func, i)?;
         optimizer.frames(&mut context.func, i)?;
         let function_id = function.id;
+        optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.

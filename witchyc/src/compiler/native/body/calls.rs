@@ -31,6 +31,24 @@ impl Body<'_, '_> {
             .instance
             .ok_or_else(|| error("unresolved function instance"))?;
         let callee = &self.functions[instance as usize];
+        // Tabulation proves totality of the callee only. Preserve the
+        // argument's effects, including traps, exactly once at this site.
+        if let Some(table) = &callee.byte_table
+            && let [arg] = call.args.as_slice()
+            && destination.is_none()
+        {
+            use cranelift_codegen::ir::{MemFlagsData, types::{I8, I64}};
+            let argument = self.one(arg)?;
+            let byte = self.fb.ins().ireduce(I8, argument);
+            let index = self.fb.ins().uextend(I64, byte);
+            let data = table.data(self.module)?;
+            let global = self.module.declare_data_in_func(data, self.fb.func);
+            let base = self.fb.ins().symbol_value(I64, global);
+            let address = self.fb.ins().iadd(base, index);
+            let flags = MemFlagsData::new().with_readonly(true);
+            let value = self.fb.ins().load(I8, flags, address, 0);
+            return Ok(vec![self.fb.ins().uextend(I64, value)]);
+        }
         let reference = self.module.declare_func_in_func(callee.id, self.fb.func);
         let result_lanes = callee.output_lanes;
         let result_ty = callee.result;

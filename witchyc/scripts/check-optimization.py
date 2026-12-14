@@ -579,6 +579,108 @@ def byte_program(text, *, streams, **options):
     return trace.stderr.split(b"; main after Cranelift's mid-end\n")[1], rows
 
 
+def check_byte_tables():
+    # The argument has a side effect. The cold failure on 255 must prevent
+    # tabulation even when no byte in an actual input triggers that failure.
+    text = """fn classify(v: U8) -> U8:
+    if v < 20:
+        return 42
+    if v <= 63:
+        return 5
+    if v == 70:
+        return 0
+    if v > 175:
+        return 91
+    if v == 128:
+        return 2
+    if v >= 161:
+        return 89
+    return v
+
+fn main(input: Console<Read>, output: Console<Write>):
+    for i in 0..256:
+        output.print_byte(classify(U8.truncate(input.next_byte())))
+    output.print_int(input.next_byte())
+"""
+    data = Path(tmp).resolve() / "all"
+    data.write_bytes(bytes(range(256)) + b"!")
+    expected = bytes(42 if v < 20 else 5 if v <= 63 else 0 if v == 70 else 91 if v > 175
+                     else 2 if v == 128 else 89 if v >= 161 else v for v in range(256))
+    for option, status in [({}, "applied"), (dict(WITCHY_NATIVE_OPT_DISABLE="bytetable"), "disabled"),
+                           (dict(WITCHY_NATIVE_OPT_BUDGET="64"), "budget"), (None, "unsupported")]:
+        if option is None:
+            text = text.replace("    if v < 20:", "    if v == 255:\n        unreachable\n    if v < 20:")
+            data.write_bytes(bytes(range(255)) + b"\0!")
+            expected = expected[:-1] + expected[:1]
+        code, rows = byte_program(text, streams="input=buffered,output=local", **(option or {}))
+        assert [r["status"] for r in rows if r["pass"] == "bytetable"] == [status]
+        assert (b"load.i8 readonly" in code) == (status == "applied")
+        assert run(exe, "--output", "--input=" + str(data)).stdout == expected + b"33\n"
+
+    # Two disjoint input ranges feed the same literal offset. Other bytes
+    # exercise the original return, including bytes above the ASCII range.
+    literal = """fn translate(v: U8) -> U8:
+    let alphabet: Text = "abcdefghij"
+    let n = U8.to_u64(v)
+    let mut index: U64 = 10
+    if n >= 48 && n < 58:
+        index = n - 48
+    else if n >= 65 && n < 75:
+        index = n - 65
+    if index == 10:
+        return v
+    match alphabet.byte_at(index):
+        Ok(code):
+            return code
+        Err(problem):
+            return v
+
+fn main(input: Console<Read>, output: Console<Write>):
+    for i in 0..256:
+        output.print_byte(translate(U8.truncate(input.next_byte())))
+"""
+    data.write_bytes(bytes(range(256)))
+    mapping = bytes.maketrans(b"0123456789ABCDEFGHIJ", b"abcdefghij" * 2)
+    _, rows = byte_program(literal, streams="input=buffered,output=local")
+    assert [r["status"] for r in rows if r["pass"] == "bytetable"] == ["applied"]
+    assert run(exe, "--output", "--input=" + str(data)).stdout == data.read_bytes().translate(mapping)
+
+    # Unrelated symbols enlarge the dispatch leaf. Select just the
+    # constant return, remapping its symbol into the classifier.
+    extras = "".join(f'    let item{i}: Text = "example-{i}"\n    output.write(item{i}.as_str())\n'
+                     for i in range(14))
+    expected = data.read_bytes().translate(mapping) + b"".join(f"example-{i}".encode() for i in range(14))
+    for disabled in ("", "specialize", "literals"):
+        _, rows = byte_program("import console\n" + literal + extras, streams="input=buffered,output=local",
+                               WITCHY_NATIVE_OPT_DISABLE=disabled)
+        table, = [r for r in rows if r["pass"] == "bytetable"]
+        assert (table["status"] == "applied") == (not disabled), table
+        assert any("=static-result" in r["decisions"] for r in rows
+                   if r["pass"] == "specialize" and r["instance"] == table["instance"]) == (not disabled)
+        assert run(exe, "--output", "--input=" + str(data)).stdout == expected
+
+    # A wider result is eligible only when the table represents it exactly.
+    rank = """fn rank(b: U8) -> U64:
+    if b == 0 || b == 1:
+        return 0
+    if b == 30 || b == 250:
+        return 1
+    if b == 90:
+        return 255
+    return 2
+
+fn main(input: Console<Read>, output: Console<Write>):
+    for i in 0..256:
+        output.print_int(rank(U8.truncate(input.next_byte())))
+"""
+    for last, status in [(255, "applied"), (256, "unsupported")]:
+        _, rows = byte_program(rank.replace("return 255", f"return {last}"), streams="input=buffered,output=local")
+        assert [r["status"] for r in rows if r["pass"] == "bytetable"] == [status]
+        values = {0: 0, 1: 0, 30: 1, 250: 1, 90: last}
+        expected = "".join(f"{values.get(i, 2)}\n" for i in range(256)).encode()
+        assert run(exe, "--output", "--input=" + str(data)).stdout == expected
+
+
 def check_byte_input():
     text = """fn take(input: &Console<Read>, out: &Console<Write>) -> Bool:
     let next = input.next_byte()
@@ -8673,7 +8775,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_stream_sharing, check_byte_input, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

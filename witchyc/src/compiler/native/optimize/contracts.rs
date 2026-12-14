@@ -21,6 +21,16 @@ pub(super) const STDIO: Contract = Contract {
     consumers: "lower,inline",
 };
 
+pub(super) const BYTE_TABLE: Contract = Contract {
+    name: "bytetable",
+    requires: "private byte argument,finalized body",
+    reads: "control,operands,immutable literals",
+    writes: "byte conversion summary",
+    invalidates: "none",
+    charges: "instructions,literal lookups,evaluated instructions and arguments",
+    consumers: "caller lowering",
+};
+
 pub(super) const CALLS: Contract = Contract {
     name: "calls",
     requires: "admitted plan",
