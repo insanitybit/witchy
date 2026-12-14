@@ -21,6 +21,8 @@ fn main(console: Console<Write>, dir: Dir, allocator: Allocator):
         return
     if let Err(error) = binary.finish():
         return
+    check_block(&dir)
+    check_crossing(&dir, &allocator)
     let mut output: [U8; 6] = [0; 6]
     check_bytes(&console, &dir, "text", output.slice_mut())
     check_bytes(&console, &dir, "text", output.slice_mut().part(0, 5))
@@ -59,3 +61,44 @@ fn check_text(console: &Console<Write>, dir: &Dir<Read>, name: Text, limit: U64,
             console.line("invalid text")
         Err(_):
             console.line("unexpected error")
+
+// Reading one block must not consume a byte of the next block.
+fn check_block(dir: &Dir<Read>):
+    let Ok(file): File<Read> = dir.open("text") else Err(error):
+        unreachable
+    let mut bytes: [U8; 3] = [42; 3]
+    if file.read_block(bytes.slice_mut().part(0, 0)) != 0:
+        unreachable
+    if file.read_block(bytes.slice_mut()) != 3 || bytes[0] != 72 || bytes[1] != 101 || bytes[2] != 108:
+        unreachable
+    if file.read_block(bytes.slice_mut()) != 2 || bytes[0] != 108 || bytes[1] != 111 || bytes[2] != 108:
+        unreachable
+    if file.read_block(bytes.slice_mut()) != 0:
+        unreachable
+    file.close()
+
+// The first buffer ends in the middle of a multibyte scalar. Check
+// the length limit before decoding, and validate the complete string.
+fn check_crossing(dir: &Dir, allocator: &Allocator):
+    let Ok(file): File<Write> = dir.create("crossing") else Err(code):
+        unreachable
+    for i in 0..255:
+        if let Err(code) = file.write_byte(97):
+            unreachable
+    if let Err(code) = file.write("é"):
+        unreachable
+    if let Err(code) = file.finish():
+        unreachable
+    for limit in 255..259:
+        let Ok(opened): File<Read> = dir.open("crossing") else Err(code):
+            unreachable
+        match opened.read_text_bounded(allocator, limit):
+            Ok(text):
+                if limit < 257 || text.byte_len() != 257 || text.as_bytes()[256] != 169:
+                    unreachable
+                text.close()
+            Err(TooLarge):
+                if limit > 256:
+                    unreachable
+            Err(_):
+                unreachable

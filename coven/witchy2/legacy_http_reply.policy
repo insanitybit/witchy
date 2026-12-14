@@ -4,7 +4,7 @@
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:79a4b162a05bfb091520eae8b36710e5cd8053d3c8eb05349980b279f58c229ef4e7d53aadc9f440f45b7b7f75cadbb9
 <standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:f36ac913e94eaf29790564f620f02468da1a497f05eaf815692667dad42776f8f5b10d4073f85b0ac50095efe3706213
-<standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:032c8d1985df9e774e8aab103e8cd0ec6385c14fff300815c97f5bed4ae66b25fe05dbbbb6a8e340ef2c88c8c9e92140
+<standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:c7f127972ecefa265fa9c76e1641dd2de7d6355f4af6bc1db829dfa6cb3355aae1e6d6c35a1a71398c1244aa2febd19e
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:cb9cf0f280d9518dcecee80b97c2aa8d44f327edb39bba3d295581fff26f6e8dc4259bea5ee7965b9d95f3e77555c96a
 <standard>/wasm-console.wy: Console<Write> ; no unchecked ; digest sha384:7418dc835d36ec74f4477eeb427e2225b96c91a182fe810d63fe4f45e824d001918a3b8daa8ea7aa88c452c90b40b6d3
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:c52a3cf317ca62e74aa31ac3690e161d610c96b61a5f7a1cf185e6ef5c5b9200705ea31b577416d3bf693344c6d13dd2
@@ -20,5 +20,5 @@
 <standard>/wasm-http.wy: Allocator ; no unchecked ; digest sha384:1ed85a9e5a1a8edd9ff8c549dd5d40dfb3f7ed37d966ae2e4b05a6ab8ae632b83f88367878e994ece4d9e74257785ab0
 response_fields.wy: Allocator ; no unchecked ; digest sha384:82f8165c6d6802a41cf9882292912200aabdf63c73038f152b8320ac25a4e627d937d27b58a4327f3aecce93067ca14c
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
-<standard>/wasm-fs.wy: File<Read> ; no unchecked ; digest sha384:4b0f353238571fa8d3fe35e4bec5468933e0693edd9888b5c73b2fb43dfddd552aa2a1674b345e4e2cfd4f42bfd87f05
+<standard>/wasm-fs.wy: File<Read> ; no unchecked ; digest sha384:d9b1ffda0166a0931e0c8c5ce51ca0dbd453364236e1eecd744c3845b47e08058594eb893555aafad60b67618679b6e2
 legacy_http_reply.wy: Allocator, Args, Console<Write>, File<Read> ; no unchecked ; digest sha384:130b029d6dceccb500b3c95a477daeb552e0b2e267ed827bb55b600dc020f35c8a68a1e317f4f6c4682617eca60a7275

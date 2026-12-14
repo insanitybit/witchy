@@ -53,6 +53,8 @@ function as declared, with the first sentence of its comment. `self: &String` is
 | Function | Signature | What it does |
 | --- | --- | --- |
 | `find_byte_from` | `(bytes: &[U8], byte: U8, from: U64) -> U64` | First occurrence at or after from, or the length on a miss. |
+| `find_last_byte` | `(bytes: &[U8], byte: U8) -> U64` | Last occurrence of a byte, or the slice length on a miss. |
+| `count_byte` | `(bytes: &[U8], byte: U8) -> U64` | Count the occurrences of a byte in a slice, including embedded zeros. |
 | `find_either_from` | `(bytes: &[U8], a: U8, b: U8, from: U64) -> U64` | Find either delimiter, returning the length if neither occurs. |
 | `find_three_from` | `(bytes: &[U8], a: U8, b: U8, c: U8, from: U64) -> U64` | Scan for one of three bytes, such as comma, CR or LF in a simple delimited row. |
 | `find_bytes` | `(bytes: &[U8], pattern: &[U8], from: U64) -> Result<U64, U64>` | First byte offset at or after from, or Err(1) when no match exists. |

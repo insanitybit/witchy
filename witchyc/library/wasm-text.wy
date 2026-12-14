@@ -27,6 +27,77 @@ pub fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
         at += 1
     return at
 
+// Last occurrence of a byte, or the slice length on a miss.
+// Skip full blocks in reverse, then locate the last match in one block.
+pub fn find_last_byte(bytes: &[U8], byte: U8) -> U64:
+    let mut end = bytes.len()
+    static if target.backend == .Native:
+        if end >= 64:
+            if bytes[end - 1] == byte:
+                return end - 1
+            let target_byte = U8x16.splat(byte)
+            while end >= 64:
+                let block = bytes.part(end - 64, end)
+                let a = U8x16.load(block, 0).cmp_eq(target_byte)
+                let b = U8x16.load(block, 16).cmp_eq(target_byte)
+                let c = U8x16.load(block, 32).cmp_eq(target_byte)
+                let d = U8x16.load(block, 48).cmp_eq(target_byte)
+                if a.bit_or(b).bit_or(c.bit_or(d)).any():
+                    break
+                end -= 64
+            while end >= 16:
+                if U8x16.load(bytes, end - 16).cmp_eq(target_byte).any():
+                    break
+                end -= 16
+    while end > 0:
+        end -= 1
+        if bytes[end] == byte:
+            return end
+    return bytes.len()
+
+// Widen alternating lanes before each addition. The four partial
+// sums fit in 16 bits (at most 4 * 255). The final sum fits in 12.
+fn sum_byte_lanes(v: U8x16) -> U64:
+    // Keep alternate bytes, then alternate 16-bit words.
+    let bytes = 71777214294589695
+    let halves = 281470681808895
+    let pairs = (v.low & bytes) + ((v.low >> 8) & bytes) + (v.high & bytes) + ((v.high >> 8) & bytes)
+    let sums = (pairs & halves) + ((pairs >> 16) & halves)
+    return (sums & 4294967295) + (sums >> 32)
+
+// Count the occurrences of a byte in a slice, including embedded zeros.
+pub fn count_byte(bytes: &[U8], byte: U8) -> U64:
+    let mut at: U64 = 0
+    let mut count: U64 = 0
+    static if target.backend == .Native:
+        let target_byte = U8x16.splat(byte)
+        while bytes.len() - at >= 128:
+            // True lanes contain 255. Subtracting them adds one modulo
+            // 256. At most 63 blocks of four vectors add 252 per lane.
+            let mut blocks = (bytes.len() - at) / 64
+            if blocks > 63:
+                blocks = 63
+            let mut lanes = U8x16.splat(0)
+            for i in 0..blocks:
+                let block = bytes.part(at, at + 64)
+                let a = U8x16.load(block, 0).cmp_eq(target_byte)
+                let b = U8x16.load(block, 16).cmp_eq(target_byte)
+                let c = U8x16.load(block, 32).cmp_eq(target_byte)
+                let d = U8x16.load(block, 48).cmp_eq(target_byte)
+                let sum = a.wrapping_add(b).wrapping_add(c.wrapping_add(d))
+                lanes = lanes.wrapping_sub(sum)
+                at += 64
+            count += sum_byte_lanes(lanes)
+        while bytes.len() - at >= 16:
+            let mask = U8x16.load(bytes, at).eq_mask(target_byte)
+            count += U64.count_ones(mask)
+            at += 16
+    while at < bytes.len():
+        if bytes[at] == byte:
+            count += 1
+        at += 1
+    return count
+
 // Find either delimiter, returning the length if neither occurs.
 pub fn find_either_from(bytes: &[U8], a: U8, b: U8, from: U64) -> U64:
     return find_three_from(bytes, a, b, b, from)

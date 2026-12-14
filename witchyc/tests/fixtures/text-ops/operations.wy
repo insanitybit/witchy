@@ -3,6 +3,7 @@
 import "../../../library/wasm-console.wy"
 import "../../../library/wasm-text.wy"
 import "../../../library/wasm-string.wy"
+import "../../../library/wasm-vec.wy"
 
 fn text(allocator: &Allocator, value: Text) -> Result<String, U64>:
     let mut made = String.new(allocator)?
@@ -77,7 +78,11 @@ fn check_search() -> Result<(), U64>:
             return Err(22)
         if find_byte_from(data.slice(), 13, 18446744073709551615) != 96:
             return Err(23)
+        if find_last_byte(data.slice(), 13) != offset || count_byte(data.slice(), 13) != 1:
+            return Err(26)
         data[offset] = 65
+    if find_last_byte(data.slice(), 13) != 96 || count_byte(data.slice(), 13) != 0:
+        return Err(27)
     let mut needle: [U8; 22] = [65; 22]
     needle[20] = 0
     if let Ok(_) = find_bytes(data.slice(), needle.slice(), 0):
@@ -91,6 +96,17 @@ fn check_search() -> Result<(), U64>:
 fn run(console: &Console<Write>, allocator: &Allocator) -> Result<(), U64>:
     check_ascii(allocator)?
     check_search()?
+    using mut data: Vec<U8> = Vec.filled(allocator, 8291, U8.truncate(255))?:
+        let bytes = data.as_mut_slice()
+        // Consecutive full batches must not wrap the byte counters.
+        for offset in 0..65:
+            let part = bytes.part(offset, 8291)
+            if count_byte(part, 255) != part.len() || find_last_byte(part, 255) != part.len() - 1:
+                return Err(28)
+        bytes[4031] = 0
+        bytes[4032] = 0
+        if count_byte(bytes, 0) != 2 || find_last_byte(bytes, 0) != 4032:
+            return Err(29)
     let mut words = text(allocator, "key=värde 42")?
     yes(console, "equals", words.equals_text("key=värde 42"))
     yes(console, "equals shorter", words.equals_text("key=värde 4"))

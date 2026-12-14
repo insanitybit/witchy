@@ -93,8 +93,9 @@ impl Dir<Read>:
                     return
             index += 1
 
-    // Return the complete byte count or TooLarge. A single native request
-    // holds at most 65535 bytes. No partial data is reported as a snapshot.
+    // Read a whole file into the supplied buffer. On native the size
+    // limit is the buffer length. Only a successful result reports a
+    // complete snapshot. Ignore the buffer contents on error.
     pub fn read_small(dir: &Dir<Read>, path: &str, output: &mut [U8]) -> Result<U64, FsError>:
         dir.send(path)
         let result = dir.raw_read_small(output)
@@ -258,16 +259,25 @@ impl File<Read>:
             return Err(())
         return Ok(U8.truncate(next))
 
-    // Read through EOF into caller storage. If the file is larger than the buffer,
-    // return TooLarge after consuming one extra byte. The caller still owns the file.
-    pub fn read_to_end_into(file: &File<Read>, output: &mut [U8]) -> Result<U64, FsError>:
+    // Fill one caller-sized block, retrying short reads until full or
+    // at EOF. An empty slice never reads. The next byte after a full
+    // block remains available. Use read_some for incremental progress.
+    pub fn read_block(file: &File<Read>, output: &mut [U8]) -> U64:
         let capacity = output.len()
         let mut count: U64 = 0
         while count < capacity:
             let added = file.read_some(output.part(count, capacity))
             if added == 0:
-                return Ok(count)
+                break
             count += added
+        return count
+
+    // Read through EOF into caller storage. If the file is larger than the buffer,
+    // return TooLarge after consuming one extra byte. The caller still owns the file.
+    pub fn read_to_end_into(file: &File<Read>, output: &mut [U8]) -> Result<U64, FsError>:
+        let count = file.read_block(output)
+        if count < output.len():
+            return Ok(count)
         return check_end(file, count)
 
     // Read at most limit bytes as UTF-8. Close the file on every returned result.
@@ -291,24 +301,41 @@ fn check_end(file: &File<Read>, count: U64) -> Result<U64, FsError>:
     return Ok(count)
 
 fn read_text_with_chunk(file: File<Read>, allocator: &Allocator, limit: U64, chunk_size: U64) -> Result<String, FsError>:
-    let mut capacity: U64 = 64
-    if limit < capacity:
-        capacity = limit
-    let Ok(made): Vec<U8> = Vec.with_capacity(allocator, capacity) else Err(code):
+    // Read a short file straight into the vector that becomes the
+    // string. Cap the initial allocation even for a large byte limit.
+    let mut first: U64 = 256
+    if limit < first:
+        first = limit
+    let Ok(made): Vec<U8> = Vec.filled(allocator, first, 0) else Err(code):
         file.close()
         return Err(OutOfMemory)
     let mut bytes = made
-    let Ok(chunk_made): Vec<U8> = Vec.filled(allocator, chunk_size, 0) else Err(code):
-        bytes.close()
-        file.close()
-        return Err(OutOfMemory)
-    let mut chunk = chunk_made
-    let collected = collect_text(&file, allocator, &mut bytes, chunk.as_mut_slice(), limit)
-    chunk.close()
+    let count = file.read_block(bytes.as_mut_slice())
+    if count < first:
+        bytes.truncate_mut(count)
+    else if count == limit:
+        if let Err(error) = check_end(&file, count):
+            bytes.close()
+            file.close()
+            return Err(error)
+    else:
+        // Aim for a full chunk after the next read so a power-of-two
+        // chunk size does not force an extra vector growth.
+        let mut refill = chunk_size
+        if count < refill:
+            refill -= count
+        let Ok(chunk_made): Vec<U8> = Vec.filled(allocator, refill, 0) else Err(code):
+            bytes.close()
+            file.close()
+            return Err(OutOfMemory)
+        let mut chunk = chunk_made
+        let collected = collect_text(&file, allocator, &mut bytes, chunk.as_mut_slice(), limit)
+        chunk.close()
+        if let Err(error) = collected:
+            bytes.close()
+            file.close()
+            return Err(error)
     file.close()
-    if let Err(error) = collected:
-        bytes.close()
-        return Err(error)
     match String.from_utf8(bytes):
         Ok(text):
             return Ok(text)

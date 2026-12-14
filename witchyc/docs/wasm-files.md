@@ -91,6 +91,15 @@ against the filesystem budget before returning the handle. On a snapshot handle,
 Byte and bulk reads advance the same cursor. This lets a server frame a response
 and copy its body through a bounded buffer while the published path changes.
 
+Use `file.read_block(output)` to fill a fixed-size block. It returns the
+number of bytes read, repeating short reads until the block is full or
+the file ends. A full block leaves the next byte unread. An empty buffer
+consumes nothing. Use `read_some` when you can process a partial read
+immediately. On native targets, `dir.read_small(path, output)` opens,
+reads and closes a whole regular file in one request. The supplied
+buffer determines how large a file can fit. Use its contents only on
+success.
+
 Use `file.read_to_end_into(output)` when the whole input must fit in a caller
 buffer. It borrows the file. Use `file.read_text_bounded(allocator, limit)`
 for owned UTF-8 text with a caller-specified byte limit. It consumes and closes
@@ -100,12 +109,12 @@ that byte and leaves a caller buffer holding the prefix. The byte limit is
 independent of the host's filesystem grant and, for bounded text, the heap
 needed for the text and temporary storage.
 
-On native targets, a broker or operating-system read failure stops the run
+On native targets, an operating-system read failure stops the run
 with exit status 2. It cannot be returned to a file reader as EOF.
 
 | `Dir<Read>` | `Dir<Write>` | `File<Read>` | `File<Write>` |
 |---|---|---|---|
-| `open`, `dir`, `read_text`, `exists`, `is_dir`, `list` | `create`, `append`, `create_new`, `dir`, `make_dir`, `remove`, `rename`, `write_text` | `read_some`, `next_byte`, `snapshot_remaining`, `read_to_end_into`, `read_text`, `read_text_bounded`, `close` | `write_bytes`, `write_byte`, `write`, `write_string`, `finish`, `abandon` |
+| `open`, `dir`, `read_text`, `exists`, `is_dir`, `list` | `create`, `append`, `create_new`, `dir`, `make_dir`, `remove`, `rename`, `write_text` | `read_some`, `read_block`, `next_byte`, `snapshot_remaining`, `read_to_end_into`, `read_text`, `read_text_bounded`, `close` | `write_bytes`, `write_byte`, `write`, `write_string`, `finish`, `abandon` |
 
 `create_new` finishes by hard-linking the written sibling into place, which fails
 if anything is at the name by then, so of two writers racing for one name exactly
