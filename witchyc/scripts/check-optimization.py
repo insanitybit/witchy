@@ -566,6 +566,111 @@ fn main(console: Console<Write>):
     body(columns, "score", **isolated)
 
 
+def byte_program(text, *, streams, **options):
+    source = Path(tmp) / "program.wy"
+    source.write_text(text)
+    report = source.with_suffix(".tsv")
+    report.unlink(missing_ok=True)
+    trace = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_OPT_REPORT=str(report), WITCHY_NATIVE_CLIF="main", **options)
+    with report.open() as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    assert [r["decisions"] for r in rows if r["pass"] == "stdio"] == [streams]
+    return trace.stderr.split(b"; main after Cranelift's mid-end\n")[1], rows
+
+
+def check_byte_input():
+    text = """fn take(input: &Console<Read>, out: &Console<Write>) -> Bool:
+    let next = input.next_byte()
+    if next == 256:
+        return false
+    out.print_byte(U8.truncate(next))
+    return true
+
+fn main(input: Console<Read>, output: Console<Write>):
+    while take(&input, &output):
+        let next = input.next_byte()
+        if next == 256:
+            break
+        output.print_byte(U8.truncate(next))
+    if input.next_byte() != 256:
+        unreachable
+"""
+    data = Path(tmp).resolve() / "bytes"
+    payload = bytes(range(256)) * 65 + b"\0\xff\x80"
+    for option, route in [({}, "buffered,output=local"),
+                          (dict(WITCHY_NATIVE_OPT_DISABLE="relays"), "buffered,output=local"),
+                          (dict(WITCHY_NATIVE_OPT_DISABLE="byteinput"), "local,output=local"),
+                          (dict(WITCHY_NATIVE_INLINING="off"), "local,output=local"),
+                          (dict(WITCHY_NATIVE_OPT="off"), "shared,output=shared"),
+                          (dict(WITCHY_NATIVE_CHECKED="1"), "shared,output=shared")]:
+        code, _ = byte_program(text, streams="input=" + route, **option)
+        assert (b"load.i8 " in code) == route.startswith("buffered")
+        if route.startswith("buffered"):
+            # A byte cannot be the EOF sentinel on the incoming load edge.
+            assert (b"iconst.i64 256" in code) == bool(option)
+        data.write_bytes(payload)
+        assert run(exe, "--output", "--input=" + str(data)).stdout == payload
+        if not option:
+            run(exe, "--output", reject=b"requires --input")
+            run(exe, "--input-stdin", reject=b"requires --output")
+            data.write_bytes(b"\x00\n\t\xff")
+            actual = run(exe, "--output", "--stream-output", "--plain-output", "--input=" + str(data))
+            assert actual.stdout == b"| \\x00\n| \t\\xff"
+
+
+def check_stream_sharing():
+    # A helper reached from a worker consumes the main thread's read-ahead.
+    worker = """import console
+import thread
+
+fn read_one(input: &Console<Read>, output: &Console<Write>) -> U64:
+    let next = input.next_byte()
+    output.print_int(next)
+    return input.next_byte()
+
+fn receive(input: Console<Read>, output: Console<Write>) -> U64:
+    return read_one(&input, &output)
+
+fn main(input: Console<Read>, output: Console<Write>, allocator: Allocator):
+    output.print_int(input.next_byte())
+    let out: Console<Write> = output.share()
+    let job: Thread<U64> = Thread.spawn(&allocator, once fn() -> U64: receive(input, out))
+    output.print_int(job.join())
+"""
+    data = Path(tmp).resolve() / "input"
+    data.write_bytes(b"xyz")
+    byte_program(worker, streams="input=shared,output=shared")
+    assert run(exe, "--allocator", "--output", "--input=" + str(data)).stdout == b"120\n121\n122\n"
+    # Mixing large, small and partial reads must never split the cursor.
+    mixed = """import console
+import vec
+import console_bytes
+
+fn main(output: Console<Write>, input: Console<Read>, allocator: Allocator):
+    output.print_byte(U8.truncate(input.next_byte()))
+    let Ok(data): Vec<U8> = Vec.filled(&allocator, 8192, 170) else Err(code):
+        return
+    let mut payload = data
+    if let Err(_) = input.read_exact(payload.as_mut_slice()):
+        unreachable
+    output.write_bytes(payload.as_slice())
+    let last = input.next_run()
+    if last >> 56 != 1 || U8.truncate(last) != 10:
+        unreachable
+    output.print_byte(10)
+    if let Err(ShortConsoleInput(n)) = input.read_exact(payload.as_mut_slice()):
+        output.write_bytes(payload.as_slice().part(0, n))
+        if payload.as_slice()[100] == 101 && input.next_byte() == 256:
+            output.line("done")
+    payload.close()
+"""
+    byte_program(mixed, streams="input=local,output=local")
+    payload = bytes(range(256)) * 32 + b"z\n" + bytes(range(43))
+    data.write_bytes(payload)
+    assert run(exe, "--allocator", "--output", "--input=" + str(data)).stdout == payload + b"done\n"
+
+
 def check_choices():
     choices = Path(tmp) / "choices.wy"
     choices.write_text("""import console
@@ -8532,7 +8637,10 @@ def check_literal():
     summaries = [r for r in rows if r["pass"] == "arithmetic"]
     assert summaries and all(r["stage"] == "summary" and r["visits"] == "0"
                              and r["decisions"] == "remaining=65536" for r in summaries)
-    rows = [r for r in rows if r["pass"] != "arithmetic"]
+    streams, = [r for r in rows if r["pass"] == "stdio"]
+    assert streams["stage"] == "plan" and streams["visits"] == "0"
+    assert streams["decisions"] == "input=absent,output=shared"
+    rows = [r for r in rows if r["pass"] not in ("arithmetic", "stdio")]
     assert all(not row["decisions"] for row in rows)
     # Scheduling and frame checks only report candidate instances.
     for name, stage in (("writers", "schedule"), ("frames", "post-simplify")):
@@ -8565,7 +8673,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_stream_sharing, check_byte_input, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

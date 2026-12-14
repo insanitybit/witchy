@@ -7,7 +7,20 @@ fn error(message:&'static str)->Diagnostic{Diagnostic::new("W0401",0..0,message)
 pub(super) struct Definition {pub name:String,pub checked_nodes:usize,pub checks:u32}
 #[derive(Clone, Debug)]
 pub(super) struct Instance {pub definition:FunctionId,pub arguments:Vec<Ty>,pub function:Function}
+/// May a worker access the process-wide stream? Include task entries and
+/// cleanup calls in the same traversal used to validate worker calls.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SharedStreams {
+    pub input: bool,
+    pub output: bool,
+}
+impl SharedStreams {
+    const BOTH: Self = Self { input: true, output: true };
+}
 pub(super) struct Plan {pub definitions:Vec<Definition>,pub instances:Vec<Instance>,pub types:Types,pub main:u32,pub constant_limits:Vec<Ty>,
+    pub shared_streams: SharedStreams,
+    /// Every emitted input operation is a single byte read.
+    pub byte_input_only: bool,
     /// Per method of an impl of a trait with type parameters (`Limit.clamp#1`): the impl's header.
     pub headers:std::collections::BTreeMap<String,String>,
     /// Bodies nothing reaches: not emitted, but held to the limits their types decide (concrete.rs).
@@ -70,6 +83,9 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
 }
 struct Pending {definition:FunctionId,arguments:Vec<Ty>,body:Option<Function>,active:bool}
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
+    foreign: bool,
+    byte_input: bool,
+    other_input: bool,
     /// What `nosuspend` type parameters ask of each instance (effects.rs).
     quiet:super::effects::Quiet}
 impl Builder {
@@ -106,22 +122,34 @@ impl Builder {
     // A trusted C declaration says nothing about concurrent access to
     // foreign state. Check specialized callees too, including destructors
     // and task entry points. Programs without workers pay no traversal.
-    fn check_worker_calls(&mut self) -> Result<()> {
+    fn check_worker_calls(&mut self) -> Result<SharedStreams> {
         use super::logical_visit::Visit;
-        if self.workers.is_empty() { return Ok(()); }
+        // Foreign code can introduce threads outside this call graph.
+        let mut streams = if self.foreign { SharedStreams::BOTH } else { SharedStreams::default() };
+        if self.workers.is_empty() { return Ok(streams); }
         struct Calls<'a> {
             pending: &'a mut Vec<u32>,
+            streams: &'a mut SharedStreams,
             foreign: bool,
             box_word: bool,
         }
         impl Visit for Calls<'_> {
             fn operation(&mut self, e: &Expr) {
                 use super::operations::BoxOp;
-                self.foreign |= matches!(e.kind, Value::Foreign(..));
+                match &e.kind {
+                    Value::Foreign(..) => self.foreign = true,
+                    Value::Read(..) | Value::Host(super::host::HostOp::InputBulk, ..) => self.streams.input = true,
+                    Value::Print(..) => self.streams.output = true,
+                    _ => {}
+                }
                 self.box_word |= matches!(e.kind, Value::BoxOp(BoxOp::IntoWord | BoxOp::FromWord, ..));
             }
             fn call(&mut self, call: &InstanceCall, _: bool) {
-                if let Some(id) = call.instance { self.pending.push(id); }
+                if let Some(id) = call.instance {
+                    self.pending.push(id);
+                } else {
+                    *self.streams = SharedStreams::BOTH;
+                }
                 for arg in &call.args { self.expr(arg); }
             }
         }
@@ -129,7 +157,7 @@ impl Builder {
         while let Some(id) = self.workers.pop() {
             if std::mem::replace(&mut seen[id as usize], true) { continue; }
             let function = self.pending[id as usize].body.as_ref().ok_or_else(|| error("missing worker body"))?;
-            let mut calls = Calls { pending: &mut self.workers, foreign: false, box_word: false };
+            let mut calls = Calls { pending: &mut self.workers, streams: &mut streams, foreign: false, box_word: false };
             calls.block(&function.body);
             // A word could otherwise hide a pointer to the caller's local
             // state. Only the library can use its private ownership protocol.
@@ -142,7 +170,7 @@ impl Builder {
                     "a worker cannot call a trusted extern function without a thread-safety contract"));
             }
         }
-        Ok(())
+        Ok(streams)
     }
 
     fn register(&mut self,definition:FunctionId,arguments:Vec<Ty>)->Result<u32>{
@@ -239,8 +267,15 @@ impl Builder {
             Value::Widen(v)=>Value::Widen(Box::new(self.expr(*v,owner,args)?)),
             Value::ProofUtf8(v) => Value::ProofUtf8(Box::new(self.expr(*v, owner, args)?)),Value::Not(v)=>Value::Not(Box::new(self.expr(*v,owner,args)?)),
             Value::Binary(site, op,a,b)=>Value::Binary(site, op,Box::new(self.expr(*a,owner,args)?),Box::new(self.expr(*b,owner,args)?)),
-            Value::Read(p,r)=>Value::Read(self.place(p,owner,args)?,r),
-            Value::Host(op,p,vs)=>Value::Host(op,p.map(|p|self.place(p,owner,args)).transpose()?,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
+            Value::Read(p,run)=>{
+                self.byte_input |= !run;
+                self.other_input |= run;
+                Value::Read(self.place(p,owner,args)?,run)
+            },
+            Value::Host(op,p,vs)=>{
+                self.other_input |= op == super::host::HostOp::InputBulk;
+                Value::Host(op,p.map(|p|self.place(p,owner,args)).transpose()?,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?)
+            },
             Value::Print(p,v,w)=>Value::Print(self.place(p,owner,args)?,Box::new(self.expr(*v,owner,args)?),w),
             Value::Exchange(a,b)=>Value::Exchange(self.place(a,owner,args)?,self.place(b,owner,args)?),
             // The entry call is planned like any call: its instance is the task's first function.
@@ -265,7 +300,11 @@ impl Builder {
                 }
                 Value::Worker(op,vs)
             },
-            Value::ThreadJoin(v)=>Value::ThreadJoin(Box::new(self.expr(*v,owner,args)?)),Value::Foreign(symbol,vs)=>Value::Foreign(symbol,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?),
+            Value::ThreadJoin(v)=>Value::ThreadJoin(Box::new(self.expr(*v,owner,args)?)),
+            Value::Foreign(symbol,vs)=>{
+                self.foreign = true;
+                Value::Foreign(symbol,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?)
+            },
             Value::Pause(v)=>Value::Pause(Box::new(self.expr(*v,owner,args)?)),
             Value::Call(mut call)=>{
                 call.result=self.types.substitute(call.result,owner,args)?;
@@ -414,7 +453,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{workers:vec![],functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    let mut b=Builder{workers:vec![],foreign:false,byte_input:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those
@@ -425,8 +464,9 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let promised=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()&&f.nopanic.is_some()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     for d in promised{let i=b.register(d,vec![])?;b.expand(i)?;}
     let reached=b.pending.len();b.limit=usize::MAX;
+    let byte_input_only = b.byte_input && !b.other_input;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
-    b.check_worker_calls()?;
+    let shared_streams = b.check_worker_calls()?;
     b.types.validate_reference_storage()?;
     b.types.validate_brand_values(b.pending.iter().filter_map(|instance| instance.body.as_ref()).flat_map(|function| {
         function.locals.iter().map(|local| local.ty).chain(std::iter::once(function.result))
@@ -439,5 +479,5 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
         let required=format!("{}.",found.trait_name);
         for name in &trait_methods { if let Some(method)=name.strip_prefix(&required) { headers.insert(found.method(method),found.header.clone()); } }
     }
-    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers})
+    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers,shared_streams,byte_input_only})
 }

@@ -53,6 +53,7 @@ pub(super) struct Candidates {
 
 struct Candidate {
     body: ir::Function,
+    generated: bool,
     frame: u32,
     limit: usize,
     indirect_result: bool,
@@ -72,6 +73,15 @@ impl Default for Candidates {
 }
 
 impl Candidates {
+    /// The generated input reader owns one private data symbol. The
+    /// inliner remaps that symbol and the refill import at each site.
+    pub(super) fn input_reader(&mut self, id: FuncId, body: &ir::Function) {
+        self.bodies.insert(id, Candidate {
+            body: body.clone(), generated: true, frame: 0, limit: 32, indirect_result: false,
+        });
+        self.registered(id);
+    }
+
     pub(super) fn consider(
         &mut self,
         id: FuncId,
@@ -140,6 +150,7 @@ impl Candidates {
                 id,
                 Candidate {
                     body: body.clone(),
+                    generated: false,
                     frame,
                     limit,
                     indirect_result,
@@ -253,6 +264,7 @@ impl Inline for Caller<'_> {
         }
         let Some(Candidate {
             body,
+            generated,
             frame,
             limit,
             indirect_result,
@@ -260,8 +272,9 @@ impl Inline for Caller<'_> {
         else {
             return InlineCommand::KeepCall;
         };
-        // Allow a call to introduce new symbols only when a known
-        // argument selects static data in a prepared leaf.
+        // The generated reader has a single private cursor. Other calls
+        // can introduce new symbols only when a known argument selects
+        // static data in a prepared leaf.
         let prepared = self.prepared.get(&callee);
         let known_literal = prepared.filter(|_| {
             arguments.len() == 1 && literals::constant(&caller.dfg, arguments[0])
@@ -274,7 +287,7 @@ impl Inline for Caller<'_> {
                 }
             };
         }
-        if known_literal.is_none() && !literals::same_names(caller, body) {
+        if !generated && known_literal.is_none() && !literals::same_names(caller, body) {
             literal!("argument");
             return InlineCommand::KeepCall;
         }

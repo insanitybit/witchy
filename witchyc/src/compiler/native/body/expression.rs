@@ -213,7 +213,7 @@ impl Body<'_, '_> {
                 let mode = self.fb.ins().iconst(I64, mode);
                 let print = self.module.declare_func_in_func(self.print, self.fb.func);
                 self.reads.clear();
-                // The runtime locks only the selected output stream.
+                // Shared output is serialized by the runtime, independently of the table lock.
                 self.fb.ins().call(print, &[token, number, mode, count]);
                 return Ok(vec![]);
             }
@@ -312,6 +312,7 @@ impl Body<'_, '_> {
             }
             Logical::Host(crate::compiler::host::HostOp::InputBulk, Some(receiver), operands)
                 if super::super::BROKERED && receiver.ty == Ty::Input => {
+                debug_assert!(!matches!(self.abi.input, super::super::input::Input::Buffered(_)));
                 let location = self.locate(receiver)?;
                 let grant = self.read_location(location)?[0];
                 let (address, count) = self.slice(&operands[0])?;
@@ -319,10 +320,23 @@ impl Body<'_, '_> {
             }
             Logical::EntryInput if super::super::BROKERED => self.entry_grant(8)?,
             Logical::Read(receiver, run) if super::super::BROKERED => {
+                use super::super::input::Input;
                 let location = self.locate(receiver)?;
                 let grant = self.read_location(location)?[0];
+                if let Input::Buffered(reader) = self.abi.input {
+                    debug_assert!(!run);
+                    let reference = self.module.declare_func_in_func(reader, self.fb.func);
+                    self.reads.clear();
+                    let call = self.fb.ins().call(reference, &[grant]);
+                    return Ok(vec![self.fb.inst_results(call)[0]]);
+                }
                 let run = self.constant(u64::from(*run));
-                self.runtime_value(super::storage::Runtime::ReadInput, &[grant, run])?
+                let read = if matches!(self.abi.input, Input::Local) {
+                    super::storage::Runtime::ReadInputLocal
+                } else {
+                    super::storage::Runtime::ReadInput
+                };
+                self.runtime_value(read, &[grant, run])?
             }
             Logical::EntryInput | Logical::Read(..) => {
                 return Err(error("Console<Read> requires the Wasm target"));

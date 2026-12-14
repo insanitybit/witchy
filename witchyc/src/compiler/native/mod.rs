@@ -5,6 +5,7 @@ mod induction;
 mod effects;
 mod demand;
 mod ranges;
+mod input;
 mod optimize;
 mod frames;
 mod guards;
@@ -239,6 +240,7 @@ struct Function {
     predicate: Option<cranelift_codegen::ir::condcodes::IntCC>,
     inputs: Vec<demand::Input>,
     allocator_marker: bool,
+    input: input::Input,
     id: FuncId,
     signature: Signature,
     output_lanes: u32,
@@ -444,15 +446,26 @@ fn object(
         module.define_data(slots, &data).map_err(error)?;
     }
 
+    let mut optimizer = optimize::Pipeline::new(&plan)?;
+    let local_input = optimizer.local_streams && !plan.shared_streams.input;
+    let local_output = optimizer.local_streams && !plan.shared_streams.output;
+    let mut candidates = inline::Candidates::default();
+    let input = if !local_input {
+        input::Input::Shared
+    } else if plan.byte_input_only && optimizer.buffer_input && candidates.enabled() && grants & 8 != 0 {
+        input::Input::Buffered(input::reader(&mut module, &mut candidates)?)
+    } else {
+        input::Input::Local
+    };
+    optimizer.report_streams(plan.main as usize, grants, input, local_output)?;
     let mut print = module.make_signature();
     print.params.resize(4, AbiParam::new(I64));
     let print = module
-        .declare_function("witchy_print", Linkage::Import, &print)
+        .declare_function(if local_output { "witchy_print_local" } else { "witchy_print" }, Linkage::Import, &print)
         .map_err(error)?;
     let layout = layout::Layout::new(&plan.types);
     let allocator_marker = grants & 2 != 0 && !checked()
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
-    let mut optimizer = optimize::Pipeline::new(&plan)?;
     let mut demanded = optimizer.demand(&plan, allocator_marker, &layout)?;
     let mut functions = plan
         .instances
@@ -530,6 +543,7 @@ fn object(
                 boolean_table: None,
                 predicate: if optimizer.predicates { body::scan::predicate(function) } else { None },
                 allocator_marker,
+                input,
                 inputs: std::mem::take(&mut demanded.inputs[i]),
                 id,
                 signature,
@@ -559,7 +573,6 @@ fn object(
     times.lower_ns = phase.elapsed().as_nanos();
 
     let mut builder = FunctionBuilderContext::new();
-    let mut candidates = inline::Candidates::default();
     let mut literals = std::collections::BTreeMap::new();
     let mut context = module.make_context();
     let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();

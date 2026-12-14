@@ -20,6 +20,7 @@ pub(super) enum Runtime {
     CopySlice,
     Net,
     ReadInput,
+    ReadInputLocal,
     ReadInputBulk,
     ReadSmall,
     DirectoryPath,
@@ -117,7 +118,7 @@ impl Runtime {
         !matches!(
             self,
             Self::TaskStep | Self::TaskPause | Self::ThreadSpawn | Self::ThreadJoin
-                | Self::ReadInput | Self::ReadInputBulk
+                | Self::ReadInput | Self::ReadInputLocal | Self::ReadInputBulk
                 | Self::WorkerEnter | Self::WorkerLeave
                 | Self::WorkerPool | Self::WorkerSubmit | Self::WorkerStat
                 | Self::WorkerClose | Self::WorkerCancelled | Self::WorkerCancel
@@ -228,6 +229,7 @@ impl Runtime {
             Self::ClockTimer => base("witchy_clock_timer", 2, true),
             Self::ClockTimerEnd => base("witchy_clock_timer_end", 2, false),
             Self::ReadInput => base("witchy_read", 2, true),
+            Self::ReadInputLocal => base("witchy_read_local", 2, true),
             Self::ReadSmall => base("witchy_directory_read_small", 3, true),
             Self::DirectoryPath => base("witchy_directory_path", 3, false),
             Self::ReadInputBulk => base("witchy_read_input_bulk", 3, true),

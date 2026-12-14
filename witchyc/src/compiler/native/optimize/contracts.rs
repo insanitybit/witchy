@@ -11,6 +11,16 @@ pub(super) struct Contract {
     pub consumers: &'static str,
 }
 
+pub(super) const STDIO: Contract = Contract {
+    name: "stdio",
+    requires: "admitted plan,worker call closure",
+    reads: "stream uses,foreign calls,grants",
+    writes: "runtime entry points,private input cursor",
+    invalidates: "none",
+    charges: "one reader per module,ordinary inline budget",
+    consumers: "lower,inline",
+};
+
 pub(super) const CALLS: Contract = Contract {
     name: "calls",
     requires: "admitted plan",

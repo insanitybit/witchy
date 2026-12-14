@@ -97,6 +97,8 @@ impl Report {
 }
 
 pub(super) struct Pipeline {
+    pub(super) local_streams: bool,
+    pub(super) buffer_input: bool,
     pub(super) descending_budget: usize,
     interleaved: bool,
     effects: Option<super::effects::Queries>,
@@ -229,6 +231,8 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut sparse = literals;
+        let mut local_streams = literals;
+        let mut buffer_input = literals;
         let mut descending = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
@@ -322,6 +326,8 @@ impl Pipeline {
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
                 "stream" => stream = false,
+                "stdio" => local_streams = false,
+                "byteinput" => buffer_input = false,
                 "descending" => descending = false,
                 "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
@@ -447,6 +453,8 @@ impl Pipeline {
         }
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
+            local_streams: local_streams && ceiling != 0,
+            buffer_input: buffer_input && ceiling >= 32,
             descending_budget: if descending { cap(1 << 16) } else { 0 },
             checked_values,
             joined,
@@ -851,6 +859,27 @@ impl Pipeline {
             && self.condition_budget != 0 && f.dfg.ext_funcs.len() <= 48
             && self.pending_condition(source, function)
             && Candidates::calls(f).any(|id| self.published_conditions.contains(&id))
+    }
+
+    pub(super) fn report_streams(
+        &mut self, index: usize, grants: u64, input: super::input::Input, local_output: bool,
+    ) -> super::Result<()> {
+        use super::input::Input;
+        let Some(report) = &mut self.report else { return Ok(()) };
+        if grants & 9 == 0 { return Ok(()) }
+        let input = match input {
+            _ if grants & 8 == 0 => "absent",
+            Input::Shared => "shared",
+            Input::Local => "local",
+            Input::Buffered(_) => "buffered",
+        };
+        let output = if grants & 1 == 0 { "absent" } else if local_output { "local" } else { "shared" };
+        let status = if !self.local_streams { "disabled" }
+            else if matches!(input, "local" | "buffered") || output == "local" { "applied" }
+            else { "shared" };
+        let details = format!("input={input},output={output}");
+        report.row(contracts::STDIO, index, "plan", &details, format_args!(
+            "{index}\t{status}\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0")).map_err(error)
     }
 
     pub(super) fn publish_condition(
