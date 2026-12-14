@@ -117,7 +117,7 @@ impl Context<'_> {
             self.obligations.push(Obligation {
                 kind: Kind::Lemma("  intros\n  witchy_inline_omega\n"),
                 goal: Prop::Compare("<", index, length),
-                hypotheses: premises,
+                hypotheses: self.hypotheses.isolated(premises),
                 seeds: vec![],
                 what: "an index supplied by a verified call",
                 near: self.near,

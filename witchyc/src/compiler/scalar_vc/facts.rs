@@ -78,7 +78,7 @@ impl Context<'_> {
         let mut seeds = Vec::new();
         for index in &self.guards { self.hypotheses[*index].variables(&mut seeds); }
         let note = self.diagnosis.as_ref().map(Diagnosis::note).unwrap_or_default();
-        self.obligations.push(Obligation { hypotheses: self.hypotheses.clone(), goal, kind, seeds, what: self.what, near: self.near, clause: None, site: None, note });
+        self.obligations.push(Obligation { hypotheses: self.hypotheses.snapshot(), goal, kind, seeds, what: self.what, near: self.near, clause: None, site: None, note });
         self.what = BODY;
         Ok(())
     }

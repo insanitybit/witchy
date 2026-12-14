@@ -59,29 +59,29 @@ impl Context<'_> {
     }
     /// One sequent as a closed statement: the facts that share a name with the goal, directly or
     /// through other facts, then the goal. Leaving a fact out can only make the statement harder to prove.
-    pub(super) fn sequent(&mut self, obligation: &Obligation) -> Result<(String, Option<String>)> {
+    pub(super) fn sequent(&mut self, obligation: &Obligation, premises: &[&Prop]) -> Result<(String, Option<String>)> {
         // A repeated hypothesis needs only that premise. Reflexive comparisons
         // and True need none. Emit a stronger statement for Lean to check.
         let hypotheses = match (&obligation.kind, &obligation.goal) {
             (Kind::Body, Prop::Bool(true)) => &[][..],
             (Kind::Body, Prop::Compare("=" | "≤" | "≥", left, right)) if left == right => &[],
-            (Kind::Body, goal) => match obligation.hypotheses.iter().position(|fact| fact == goal) {
-                Some(index) => &obligation.hypotheses[index..=index],
-                None => &obligation.hypotheses,
+            (Kind::Body, goal) => match premises.iter().position(|&fact| fact == goal) {
+                Some(index) => &premises[index..=index],
+                None => premises,
             },
-            _ => &obligation.hypotheses,
+            _ => premises,
         };
         let mut names = BTreeSet::new();
         let mut found = Vec::new();
         obligation.goal.variables(&mut found);
         names.extend(found.drain(..));
-        if hypotheses.len() == obligation.hypotheses.len() {
+        if hypotheses.len() == premises.len() {
             names.extend(obligation.seeds.iter().copied());
         }
         let mut facts_by_variable = BTreeMap::<u32, Vec<usize>>::new();
         let mut selected = vec![false; hypotheses.len()];
         let mut variables = Vec::with_capacity(selected.len());
-        for (index, fact) in hypotheses.iter().enumerate() {
+        for (index, &fact) in hypotheses.iter().enumerate() {
             let mut used = Vec::new();
             fact.variables(&mut used);
             selected[index] = used.is_empty();
@@ -112,7 +112,7 @@ impl Context<'_> {
         let mut discriminants = BTreeMap::new();
         zero_discriminants(&obligation.goal, &mut discriminants);
         let mut emitted = std::collections::HashSet::new();
-        for (index, fact) in hypotheses.iter().enumerate() {
+        for (index, &fact) in hypotheses.iter().enumerate() {
             if selected[index] && emitted.insert(fact) {
                 zero_discriminants(fact, &mut discriminants);
                 self.prop(&mut out, fact)?;

@@ -34,6 +34,7 @@ use super::{contract::{Math, Prop, RESULT}, logical_body::*, logical_place::{Pla
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod premises;
 mod view;
 mod member;
 
@@ -52,7 +53,7 @@ const NODES: usize = 65_536;
 /// `Lemma`: a fact of a quotient or remainder by a variable (`a / b <= a`, `a % b < b`,
 /// `a % b <= a`), proved by the core lemma named in its prover, then a fact.
 enum Kind { Body, Call { site: u32, callee: String }, Product, Quotient, Lemma(&'static str), SignedProduct { a: Math, b: Math, x: u64, y: u64 } }
-struct Obligation { hypotheses: Vec<Prop>, goal: Prop, kind: Kind,
+struct Obligation { hypotheses: premises::Snapshot, goal: Prop, kind: Kind,
     /// What run-time check or claim this is, for a refusal that names the part that failed.
     what: &'static str,
     /// The local whose new value it arose in, when it arose in an assignment.
@@ -446,7 +447,7 @@ struct Context<'a> {
     lent_under: BTreeMap<u32, Vec<Vec<u32>>>,
     /// The names that stand for an I64: integers in a statement, where every other name is a natural number.
     signed: BTreeSet<u32>,
-    hypotheses: Vec<Prop>,
+    hypotheses: premises::Path,
     /// Which hypotheses are conditions for being at this point: indexes into `hypotheses`.
     guards: Vec<usize>,
     member_goals: Vec<Goal>,
@@ -528,7 +529,7 @@ fn function(
     if let Some(contract) = contract {
         for clause in &contract.ensures { clause.value.rewrite(&mut |m| { parts |= matches!(m, Math::Field { root: RESULT, .. }); Ok(m.clone()) })?; }
     }
-    let mut context = Context { split_diagnostics, diagnosis: split_diagnostics.then(Diagnosis::default), what: BODY, near: None, functions, types, function, proving: contract.is_some(), bounded_results: BTreeSet::new(), covered: BTreeSet::new(), checked_traps: BTreeSet::new(), parts, loops: Vec::new(), state: BTreeMap::new(), entry: BTreeMap::new(), pending: BTreeMap::new(), lent: BTreeSet::new(), lent_under: BTreeMap::new(), signed: BTreeSet::new(), hypotheses: Vec::new(), guards: Vec::new(),
+    let mut context = Context { split_diagnostics, diagnosis: split_diagnostics.then(Diagnosis::default), what: BODY, near: None, functions, types, function, proving: contract.is_some(), bounded_results: BTreeSet::new(), covered: BTreeSet::new(), checked_traps: BTreeSet::new(), parts, loops: Vec::new(), state: BTreeMap::new(), entry: BTreeMap::new(), pending: BTreeMap::new(), lent: BTreeSet::new(), lent_under: BTreeMap::new(), signed: BTreeSet::new(), hypotheses: premises::Path::default(), guards: Vec::new(),
         watched: Vec::new(), declared: Vec::new(), tags: elements::Tags::default(), element_guard: false, excused: false, element_refusal: None, dirty: BTreeSet::new(), stamps: 0,
         member_goals: Vec::new(), obligations: Vec::new(), next: function.locals.len() as u32, nodes: contract.map_or(0, |c| c.nodes), bytes: super::MAX_SOURCE_BYTES,
         tokens: function.locals.iter().any(|local| types.holds_token(local.ty)),
@@ -584,8 +585,11 @@ fn function(
     }
     let mut goals = std::mem::take(&mut context.member_goals);
     let mut body = Vec::new();
+    let premises = std::mem::take(&mut context.hypotheses);
+    let mut scratch = Vec::new();
     for obligation in &obligations {
-        let (statement, case_split) = context.sequent(obligation)?;
+        premises.restore(obligation.hypotheses, &mut scratch);
+        let (statement, case_split) = context.sequent(obligation, &scratch)?;
         match &obligation.kind {
             Kind::Body => {
                 let what = match obligation.near {
