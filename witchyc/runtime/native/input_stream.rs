@@ -70,8 +70,8 @@ struct Buffer {
     end: usize,
 }
 
-// Only accessed through the two guest read entry points. Both hold
-// the stdin lock for the entire operation, including read-ahead.
+// All entry points share this cursor. Either the issuing thread is the
+// only possible reader, or every operation holds the stdin lock.
 static INPUT: super::global::State<Buffer> = super::global::State::new(Buffer { bytes: [0; 8192], at: 0, end: 0 });
 
 /// One `read(2)` of stdin into `out`: the count, 0 at the end. An error traps.
@@ -87,19 +87,11 @@ fn read_stdin(out: &mut [u8]) -> usize {
     }
 }
 
-/// What stdin has for `out`: the buffered bytes first, else what one read gives (a byte
-/// read fills the buffer; a bulk read goes straight to `out`). 0 at the end.
-fn read_some(out: &mut [u8], single: bool) -> usize {
-    if out.is_empty() {
-        return 0;
-    }
+/// Drain any read-ahead first. Otherwise read directly into the borrowed slice.
+fn read_some(out: &mut [u8]) -> usize {
     INPUT.with(|buffer| {
         if buffer.at == buffer.end {
-            if !single {
-                return read_stdin(out);
-            }
-            buffer.at = 0;
-            buffer.end = read_stdin(&mut buffer.bytes);
+            return read_stdin(out);
         }
         let count = out.len().min(buffer.end - buffer.at);
         out[..count].copy_from_slice(&buffer.bytes[buffer.at..buffer.at + count]);
@@ -108,9 +100,26 @@ fn read_some(out: &mut [u8], single: bool) -> usize {
     })
 }
 
-fn next_byte() -> Option<u8> {
-    let mut byte = [0];
-    (read_some(&mut byte, true) != 0).then_some(byte[0])
+impl Buffer {
+    #[cold]
+    #[inline(never)]
+    fn refill(&mut self) {
+        self.at = 0;
+        self.end = read_stdin(&mut self.bytes);
+    }
+
+    #[inline(always)]
+    fn next_byte(&mut self) -> Option<u8> {
+        if self.at == self.end {
+            self.refill();
+            if self.end == 0 {
+                return None;
+            }
+        }
+        let byte = self.bytes[self.at];
+        self.at += 1;
+        Some(byte)
+    }
 }
 
 /// `Console<Read>.next_bytes`: read into the caller's slice what stdin has now, up to its
@@ -129,7 +138,7 @@ unsafe extern "C" fn witchy_read_input_bulk(grant: u64, address: u64, length: us
     }
     // SAFETY: this is the caller's exclusive slice. No pointer escapes.
     let output = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, length) };
-    super::threads::input(|| read_some(output, false) as u64)
+    super::threads::input(|| read_some(output) as u64)
 }
 
 #[unsafe(no_mangle)]
@@ -137,17 +146,34 @@ extern "C" fn witchy_read(grant: u64, run: u64) -> u64 {
     if grant != 8 {
         trap();
     }
-    super::threads::input(|| read_run(run))
+    super::threads::input(|| INPUT.with(|buffer| read_run(buffer, run)))
 }
 
-fn read_run(run: u64) -> u64 {
-    if run == 0 {
-        return next_byte().map_or(256, u64::from);
+/// SAFETY: native lowering selects this entry only when no worker can
+/// access stdin, even via a helper, scheduled task or bulk read. A guest
+/// task cannot switch during a read. The grant check still applies.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_read_local(grant: u64, run: u64) -> u64 {
+    if grant != 8 {
+        trap();
     }
+    INPUT.with(|buffer| read_run(buffer, run))
+}
+
+#[inline(always)]
+fn read_run(buffer: &mut Buffer, run: u64) -> u64 {
+    if run == 0 {
+        return buffer.next_byte().map_or(256, u64::from);
+    }
+    read_multiple(buffer)
+}
+
+#[inline(never)]
+fn read_multiple(buffer: &mut Buffer) -> u64 {
     let mut word = 0;
     let mut count = 0;
     for position in 0..7 {
-        let Some(byte) = next_byte() else { break };
+        let Some(byte) = buffer.next_byte() else { break };
         word |= u64::from(byte) << (8 * position);
         count += 1;
         if byte == b'\n' || byte >= 128 {

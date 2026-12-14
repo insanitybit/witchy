@@ -52,7 +52,8 @@ pub struct State<T> {
 }
 
 // SAFETY: as for `Global`, a single lock protects all uses of each
-// value after workers start. The input buffer uses the stdin lock. A
+// value after workers start. The input buffer uses the stdin lock
+// unless the compiler proves it stays on the launching thread. A
 // socket queue's single user sets and clears its busy flag under the
 // runtime lock. No other user can enter `with` during a reservation.
 unsafe impl<T> Sync for State<T> {}

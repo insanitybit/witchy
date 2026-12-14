@@ -27,6 +27,8 @@ fn render(bytes: &[u8], line_start: &mut bool, mut write: impl FnMut(&[u8]) -> b
 
 #[cfg(not(test))]
 unsafe extern "C" {
+    fn fputc(byte: core::ffi::c_int, stream: *mut core::ffi::c_void) -> core::ffi::c_int;
+    fn putc_unlocked(byte: core::ffi::c_int, stream: *mut core::ffi::c_void) -> core::ffi::c_int;
     fn fwrite(bytes: *const u8, size: usize, count: usize, stream: *mut core::ffi::c_void)
     -> usize;
     safe fn exit(status: core::ffi::c_int) -> !;
@@ -132,6 +134,36 @@ unsafe extern "C" fn witchy_print(console: u64, value: u64, mode: u64, count: us
     let stderr = console == super::stderr_grant::GRANT;
     // SAFETY: the loan is live through the synchronous, serialized write.
     super::threads::output(stderr, || unsafe { print_locked(console, value, mode, count, stderr) });
+}
+
+/// SAFETY: the emitter proves that no worker reaches a print operation.
+/// The same grant, byte-slice lifetime and rendering rules apply.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_print_local(console: u64, value: u64, mode: u64, count: usize) {
+    // Use stdio's byte path so the stream keeps its buffering, newline
+    // and error behavior. Plain output still needs rendering.
+    if console == 1 && mode == 0 && value <= 255 && !unsafe { PLAIN } {
+        let stream = unsafe { STREAM };
+        if stream.is_null() {
+            exit(2)
+        }
+        let byte = value as core::ffi::c_int;
+        // SAFETY: the launcher installed this stream before guest entry.
+        // After the first spawn even a worker with no console could exit
+        // and flush stdio, so keep libc's lock in that case.
+        let result = if super::threads::threaded() {
+            unsafe { fputc(byte, stream) }
+        } else {
+            unsafe { putc_unlocked(byte, stream) }
+        };
+        if result < 0 {
+            exit(2)
+        }
+        return;
+    }
+    let stderr = console == super::stderr_grant::GRANT;
+    unsafe { print_locked(console, value, mode, count, stderr) }
 }
 
 #[cfg(not(test))]
