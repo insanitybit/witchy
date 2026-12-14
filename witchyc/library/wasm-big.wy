@@ -78,14 +78,15 @@ impl BigNat:
             return Ok(())
         value.room(allocator, used + 1)?
         let output = (*value).limbs.as_mut_slice()
+        let active = output.part(0, used)
         let mut carry: U64 = 0
-        for i in 0..used:
-            let product = U64.widening_mul(output[i], U32.to_u64(factor))
+        // carry < factor, so the high word plus the carry bit fits.
+        for i in 0..active.len():
+            let product = U64.widening_mul(active[i], U32.to_u64(factor))
             let low = U64.wrapping_add(product.low, carry)
-            carry = product.high
-            if low < product.low:
-                carry += 1
-            output[i] = low
+            let overflow: U64 = if low < product.low: 1 else: 0
+            carry = U64.wrapping_add(product.high, overflow)
+            active[i] = low
         if carry != 0:
             output[used] = carry
             (*value).used = used + 1
@@ -101,23 +102,40 @@ impl BigNat:
         if count > longest:
             longest = count
         value.room(allocator, longest + 1)?
-        let input = (*source).limbs.as_slice()
+        let input = (*source).limbs.as_slice().part(0, count)
         let output = (*value).limbs.as_mut_slice()
+        let active = output.part(0, count)
         let mut carry: U64 = 0
-        // Multiply and add one 32-bit half at a time. Each partial sum
-        // fits in U64, even with the largest incoming carry. For a
-        // 32-bit mask m the maximum is m*m + m + m = 2^64 - 1.
-        let scale = U32.to_u64(factor)
-        let mask: U64 = 4294967295
-        for i in 0..count:
-            let limb = input[i]
-            let addend: U64 = if i < used: output[i] else: 0
-            let lower = U64.wrapping_mul(limb & mask, scale)
-            let upper = U64.wrapping_mul(limb >> 32, scale)
-            let lo = U64.wrapping_add(U64.wrapping_add(lower, addend & mask), carry)
-            let hi = U64.wrapping_add(U64.wrapping_add(upper, addend >> 32), lo >> 32)
-            output[i] = (hi << 32) | (lo & mask)
-            carry = hi >> 32
+        // Spare limbs may still contain digits of an older, longer value.
+        // Initialize just the extension before using a uniform add loop.
+        let mut fill = used
+        while fill < count:
+            active[fill] = 0
+            fill += 1
+        if factor == 1:
+            // Only an all-ones sum can propagate the incoming carry bit.
+            for i in 0..active.len():
+                let left = active[i]
+                let right = input[i]
+                let partial = U64.wrapping_add(left, right)
+                active[i] = U64.wrapping_add(partial, carry)
+                let needed: U64 = if partial < left: 1 else: 0
+                carry = if partial == 18446744073709551615: carry else: needed
+        else:
+            // With B = 2^64 the largest sum is
+            // (B - 1) * scale + (B - 1) + scale = B * (scale + 1) - 1.
+            // The high word, including both carry bits, is at most scale.
+            let scale = U32.to_u64(factor)
+            for i in 0..active.len():
+                let product = U64.widening_mul(input[i], scale)
+                let addend = active[i]
+                let partial = U64.wrapping_add(product.low, addend)
+                let first: U64 = if partial < addend: 1 else: 0
+                let high = U64.wrapping_add(product.high, first)
+                let result = U64.wrapping_add(partial, carry)
+                let second: U64 = if result < carry: 1 else: 0
+                carry = U64.wrapping_add(high, second)
+                active[i] = result
         // Beyond the source only a pending carry can change the value.
         let mut i = count
         while i < used && carry != 0:
@@ -133,36 +151,35 @@ impl BigNat:
 
     // Return false and leave value unchanged if the difference would be negative.
     pub fn subtract(value: &mut BigNat, other: &BigNat) -> Bool:
-        match value.compare(other):
-            Less:
-                return false
-            _:
-                let used = (*value).used
-                let count = (*other).used
-                let input = (*other).limbs.as_slice()
-                let output = (*value).limbs.as_mut_slice()
-                let mut borrow: U64 = 0
-                for i in 0..count:
-                    let left = output[i]
-                    let right = input[i]
-                    let diff = U64.wrapping_sub(U64.wrapping_sub(left, right), borrow)
-                    output[i] = diff
-                    // At the top bit, 0 minus 1 always borrows and 1
-                    // minus 0 never does. For equal bits, diff's top bit
-                    // is the borrow into that bit, which propagates out.
-                    let inverted = left ^ 18446744073709551615
-                    borrow = ((inverted & right) | ((inverted | right) & diff)) >> 63
-                let mut i = count
-                while borrow != 0:
-                    let left = output[i]
-                    output[i] = U64.wrapping_sub(left, 1)
-                    borrow = if left == 0: 1 else: 0
-                    i += 1
-                let mut remaining = used
-                while remaining > 0 && output[remaining - 1] == 0:
-                    remaining -= 1
-                (*value).used = remaining
-                return true
+        if let Less = value.compare(other):
+            return false
+        let used = (*value).used
+        let count = (*other).used
+        let input = (*other).limbs.as_slice().part(0, count)
+        let output = (*value).limbs.as_mut_slice()
+        let active = output.part(0, count)
+        let mut borrow: U64 = 0
+        for i in 0..active.len():
+            let left = active[i]
+            let right = input[i]
+            let low = U64.wrapping_sub(left, right)
+            let diff = U64.wrapping_sub(low, borrow)
+            active[i] = diff
+            // Equal limbs propagate the previous borrow. Otherwise
+            // the larger limb alone determines the next borrow.
+            let needed: U64 = if left < right: 1 else: 0
+            borrow = if left == right: borrow else: needed
+        let mut i = count
+        while borrow != 0:
+            let left = output[i]
+            output[i] = U64.wrapping_sub(left, 1)
+            borrow = if left == 0: 1 else: 0
+            i += 1
+        let mut remaining = used
+        while remaining > 0 && output[remaining - 1] == 0:
+            remaining -= 1
+        (*value).used = remaining
+        return true
 
 impl Discard for BigNat:
     fn discard(value: BigNat):
