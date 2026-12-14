@@ -61,6 +61,8 @@ struct Candidate {
     generated: bool,
     frame: u32,
     limit: usize,
+    // A verified wrapper is worthwhile only with room for its leaves.
+    min_budget: (usize, u32),
     indirect_result: bool,
 }
 
@@ -89,9 +91,48 @@ impl Candidates {
     /// inliner remaps that symbol and the refill import at each site.
     pub(super) fn input_reader(&mut self, id: FuncId, body: &ir::Function) {
         self.bodies.insert(id, Candidate {
-            body: body.clone(), generated: true, frame: 0, limit: 32, indirect_result: false,
+            body: body.clone(), generated: true, frame: 0, limit: 32, min_budget: (0, 0), indirect_result: false,
         });
         self.registered(id);
+    }
+
+    // A proved no-panic abstraction can be little more than a loop
+    // over scalar or vector leaves. The ordinary wrapper threshold sees
+    // the calls, but misses that the guards have already been discharged.
+    // Inspect only small bodies, and cost *each call site* before copying.
+    // No permission to drop a test or to move a load follows from this.
+    fn verified_cost(&self, body: &ir::Function, mut bytes: u32) -> Option<(usize, u32)> {
+        let mut size = body.dfg.num_insts();
+        if size <= SMALL_WRAPPER || size > SMALL_LEAF || !body.global_values.is_empty()
+            || !body.sized_stack_slots.is_empty() || body.dfg.num_values() > 128
+        {
+            return None;
+        }
+        let mut called = false;
+        for block in body.layout.blocks() {
+            for inst in body.layout.block_insts(block) {
+                let data = &body.dfg.insts[inst];
+                if let ir::InstructionData::Call { func_ref, .. } = data {
+                    let ExternalName::User(r) = body.dfg.ext_funcs[*func_ref].name else { return None };
+                    let n = &body.params.user_named_funcs()[r];
+                    if n.namespace != 0 { return None; }
+                    let leaf = self.bodies.get(&FuncId::from_u32(n.index))?;
+                    if leaf.generated || leaf.indirect_result || !leaf.body.sized_stack_slots.is_empty()
+                        || !leaf.body.dfg.ext_funcs.is_empty() || !leaf.body.global_values.is_empty()
+                        || leaf.body.dfg.num_insts() > leaf.limit
+                    {
+                        return None;
+                    }
+                    called = true;
+                    size += leaf.body.dfg.num_insts();
+                    bytes = bytes.checked_add(leaf.frame)?;
+                    if size > CALLER_BUDGET / 4 || bytes > MAX_FRAME_BYTES / 4 { return None; }
+                } else if data.opcode().is_call() || data.opcode().can_trap() {
+                    return None;
+                }
+            }
+        }
+        called.then_some((size, bytes))
     }
 
     pub(super) fn consider(
@@ -101,6 +142,7 @@ impl Candidates {
         frame: u32,
         indirect_result: bool,
         lane_count: bool,
+        verified: bool,
         special_leaf_budget: &mut usize,
     ) {
         if !self.enabled {
@@ -108,6 +150,7 @@ impl Candidates {
         }
         // Calls can be remapped by the CLIF inliner. A body that calls is copied with its
         // calls, and those are considered in turn: keep such wrappers smaller than leaves.
+        let mut min_budget = (0, 0);
         let limit = if body.dfg.ext_funcs.is_empty() {
             // Counting lanes replaces three mask operations with seven
             // cheaper operations. Keep the same leaf eligibility for one
@@ -115,6 +158,11 @@ impl Candidates {
             SMALL_LEAF + if lane_count { 4 } else { 0 }
         } else if self.selective && split_vector(body) {
             VECTOR_WRAPPER
+        } else if self.selective && verified && !indirect_result
+            && let Some(size) = self.verified_cost(body, frame)
+        {
+            min_budget = size;
+            SMALL_LEAF
         } else {
             SMALL_WRAPPER
         };
@@ -176,7 +224,7 @@ impl Candidates {
         }
         if symbols_only {
             let mut candidate = Candidate {
-                body: body.clone(), generated: false, frame, limit, indirect_result,
+                body: body.clone(), generated: false, frame, limit, min_budget, indirect_result,
             };
             if candidate.static_dispatch() {
                 literals::promote(&mut candidate.body, None);
@@ -319,6 +367,7 @@ impl Inline for Caller<'_> {
             generated,
             frame,
             limit,
+            min_budget,
             indirect_result,
         }) = self.candidates.bodies.get(&callee)
         else {
@@ -346,7 +395,9 @@ impl Inline for Caller<'_> {
         }
         let body = known_literal.unwrap_or(body);
         let cost = body.dfg.num_insts();
-        if (!candidate.static_dispatch() && cost > self.instructions) || *frame > self.frame {
+        if (!candidate.static_dispatch() && cost > self.instructions) || *frame > self.frame
+            || min_budget.0 > self.instructions || min_budget.1 > self.frame
+        {
             literal!("budget");
             return InlineCommand::KeepCall;
         }
@@ -467,10 +518,36 @@ mod tests {
     fn candidates(bodies: &[(u32, &[u32])]) -> Candidates {
         let mut candidates = Candidates { bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
         for &(id, calls) in bodies {
-            candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false, false, &mut 0);
+            candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false, false, false, &mut 0);
             assert!(candidates.bodies.contains_key(&FuncId::from_u32(id)), "{id} is small enough to be a candidate");
         }
         candidates
+    }
+
+    #[test]
+    fn proof_coverage_can_expose_only_a_small_complete_group_of_leaves() {
+        let leaves = [(1, &[][..])];
+        let mut c = candidates(&leaves);
+        let id = FuncId::from_u32(2);
+        let wrapper = body(2, &[1; 10]);
+        let cost = wrapper.dfg.num_insts() + 10 * body(1, &[]).dfg.num_insts();
+        assert_eq!(c.verified_cost(&wrapper, 8), Some((cost, 8)));
+        c.consider(id, &wrapper, 0, false, false, false, &mut 0);
+        assert_eq!(c.bodies[&id].limit, SMALL_WRAPPER);
+        c.consider(id, &wrapper, 0, false, false, true, &mut 0);
+        assert_eq!(c.bodies[&id].limit, SMALL_LEAF);
+        assert_eq!(c.bodies[&id].min_budget, (cost, 0));
+        // No recursion, unknown calls, or expansion past the total budget.
+        assert_eq!(c.verified_cost(&body(3, &[2; 10]), 0), None);
+        assert_eq!(c.verified_cost(&body(4, &[5; 10]), 0), None);
+        assert_eq!(c.verified_cost(&wrapper, MAX_FRAME_BYTES / 4 + 1), None);
+        let mut larger = body(6, &[]);
+        let block = larger.layout.entry_block().unwrap();
+        let last = larger.layout.last_inst(block).unwrap();
+        let mut pos = cranelift_codegen::cursor::FuncCursor::new(&mut larger).at_inst(last);
+        for i in 0..16 { pos.ins().iconst(I64, i); }
+        c.consider(FuncId::from_u32(6), &larger, 0, false, false, true, &mut 0);
+        assert_eq!(c.verified_cost(&body(7, &[6; 10]), 0), None);
     }
 
     #[test]
@@ -519,7 +596,7 @@ mod tests {
         }
         pos.ins().return_(&[value]);
         let mut candidates = candidates(&[]);
-        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, &mut 0);
+        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, false, &mut 0);
 
         let mut caller = ir::Function::new();
         caller.signature.returns.push(AbiParam::new(I64));
@@ -551,7 +628,7 @@ mod tests {
         let (mut leaf, block, word) = reads_the_heap(1);
         cranelift_codegen::cursor::FuncCursor::new(&mut leaf).at_bottom(block).ins().return_(&[word]);
         let mut candidates = Candidates { bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
-        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, &mut 0);
+        candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, false, &mut 0);
 
         // The caller reads the heap itself and calls the leaf twice.
         let (mut caller, block, word) = reads_the_heap(0);

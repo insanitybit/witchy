@@ -709,6 +709,8 @@ fn object(
                 &mut disabled
             };
             candidates.consider(function.id, &context.func, frame, function.indirect_result(), lane_count,
+                instance.function.nopanic.is_some() && function.proved_arithmetic
+                    && function.proved_array_bounds && function.proved_slice_bounds,
                 large_leaf);
             if calls.special.measure && before != optimizer.special_leaf_budget {
                 calls.special.decisions = format!("leaf-reserve={}", before - optimizer.special_leaf_budget);

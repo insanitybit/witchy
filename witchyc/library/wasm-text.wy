@@ -55,9 +55,33 @@ pub fn find_last_byte(bytes: &[U8], byte: U8) -> U64:
             return end
     return bytes.len()
 
+// Count matches per lane over whole blocks. Each proved view has
+// exactly 64 bytes. The caller limits a batch to 63 blocks so its
+// four increments per lane per block fit in one byte.
+nopanic fn byte_counts(bytes: &[U8], target_byte: U8x16) -> U8x16:
+    ensures true
+    proof:
+        auto
+    let mut at: U64 = 0
+    let mut lanes = U8x16.splat(0)
+    while bytes.len() - at >= 64:
+        invariant at <= bytes.len()
+        let block = bytes.part_proved(at, at + 64)
+        let a = U8x16.load_proved(block, 0).cmp_eq(target_byte)
+        let b = U8x16.load_proved(block, 16).cmp_eq(target_byte)
+        let c = U8x16.load_proved(block, 32).cmp_eq(target_byte)
+        let d = U8x16.load_proved(block, 48).cmp_eq(target_byte)
+        let sum = a.wrapping_add(b).wrapping_add(c.wrapping_add(d))
+        lanes = lanes.wrapping_sub(sum)
+        at += 64
+    return lanes
+
 // Widen alternating lanes before each addition. The four partial
 // sums fit in 16 bits (at most 4 * 255). The final sum fits in 12.
-fn sum_byte_lanes(v: U8x16) -> U64:
+nopanic fn sum_byte_lanes(v: U8x16) -> U64:
+    ensures true
+    proof:
+        auto
     // Keep alternate bytes, then alternate 16-bit words.
     let bytes = 71777214294589695
     let halves = 281470681808895
@@ -77,16 +101,9 @@ pub fn count_byte(bytes: &[U8], byte: U8) -> U64:
             let mut blocks = (bytes.len() - at) / 64
             if blocks > 63:
                 blocks = 63
-            let mut lanes = U8x16.splat(0)
-            for i in 0..blocks:
-                let block = bytes.part(at, at + 64)
-                let a = U8x16.load(block, 0).cmp_eq(target_byte)
-                let b = U8x16.load(block, 16).cmp_eq(target_byte)
-                let c = U8x16.load(block, 32).cmp_eq(target_byte)
-                let d = U8x16.load(block, 48).cmp_eq(target_byte)
-                let sum = a.wrapping_add(b).wrapping_add(c.wrapping_add(d))
-                lanes = lanes.wrapping_sub(sum)
-                at += 64
+            let end = at + blocks * 64
+            let lanes = byte_counts(bytes.part(at, end), target_byte)
+            at = end
             count += sum_byte_lanes(lanes)
         while bytes.len() - at >= 16:
             let mask = U8x16.load(bytes, at).eq_mask(target_byte)

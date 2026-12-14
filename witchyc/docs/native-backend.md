@@ -70,8 +70,35 @@ tag and whole-word
 space for its largest flattened payload. Within that space the selected variant
 has its ordinary memory layout, including when borrowed across a call. Native
 uses the checker's bounds facts for counted walks and guarded slice reads. It
-also uses admitted proofs for individual array indexes and slice reads.
-A dynamic access in the same function retains its own check.
+also uses admitted proofs for individual array indexes, slice reads,
+element borrows and writes. A dynamic access in the same function
+retains its own check.
+
+A checked result bound can justify a single index in a caller without a
+contract. For example, `Ascii.byte` returns the field constrained by
+`Ascii`'s sealed invariant. If the caller has checked that a table has
+at least 128 entries, it can use that byte to index the table. The
+verifier proves the getter's scalar result and a separate obligation at
+the specific access. This works across a call boundary. A different
+table, a replaced index or an unknown result arm retains its check.
+
+Loan data also reaches Cranelift after inlining. Shared slices of plain
+elements can overlap, including through a shared record. Their reads use
+the same region. Unique parameter storage and distinct local stack slots
+can have independent regions. A pointer and its slice length are separate
+arguments, and only the pointer carries provenance. Unknown addresses or
+possible changes of allocation ownership disable classification for the
+function. Large frames keep the original barriers on stack stores. Region
+metadata supplies no extra alignment or permission to speculate loads.
+`WITCHY_NATIVE_ALIAS=0` during compilation disables these regions.
+
+The classifier considers at most 16,384 tagged accesses and 65,536
+region and block pairs per function. It distinguishes up to 16 stack
+slots. When considering a small `nopanic` wrapper with complete arithmetic,
+array and slice coverage, the inliner counts each direct leaf call's
+instructions and logical frame. The group must fit within one quarter of
+the ordinary budgets and within the caller's remaining space. The normal
+limits on actual inlining still apply.
 
 Private calls share one physical signature per specialization. The compiler
 omits unused parameters and can carry only the live fields of a plain
