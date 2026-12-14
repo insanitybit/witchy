@@ -1809,6 +1809,17 @@ In a single block, final disjoint stores into one exclusive plain-data
 loan can be grouped by offset. A possible trap, load or other effect
 ends the group.
 
+On ARM64 a loop that repeatedly reverses intervals of a private fixed
+array may keep up to sixteen unsigned elements in one vector register.
+The array must be fully initialized and its address cannot escape.
+For elements wider than a byte the compiler checks all upper bytes on
+entry. Any nonzero bit selects the original scalar loop. Only exchanges
+can modify the array, so the check holds across iterations. Empty ranges
+do no index checks. For nonempty exchanges the two endpoints are checked
+in source order before the shuffle. All values are written back at their
+original widths. This transformation shares the fixed-array and map
+budgets. Disable either `fixedloops` or `maps` to isolate it.
+
 Independent floating-point recurrences can execute a common prefix on
 two pairs of binary64 values. Only total operations on scalar values
 qualify. Every real outer iteration executes its original setup and

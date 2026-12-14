@@ -13,22 +13,6 @@ struct Mirror<'a> {
     recipes: [Recipe; 2],
 }
 
-fn decrement(stmt: &Stmt, id: u32, canonical: bool) -> bool {
-    let Stmt::StorePlace(_, p, op, expr) = stmt else {
-        return false;
-    };
-    if p.pointer || !p.projections.is_empty() || p.ty != Ty::U64 || p.root != id {
-        return false;
-    }
-    match (op, &expr.kind) {
-        (Some(Binary::Sub), Logical::U64(1)) => true,
-        (None, Logical::Binary(_, Binary::Sub, a, b)) if canonical => {
-            root(a) == Some(id) && matches!(b.kind, Logical::U64(1))
-        }
-        _ => false,
-    }
-}
-
 // Require a single source slice and only the current lane of that slice.
 // The map recognizer bounds expression visits and accepts total operations.
 fn read<'a>(functions: &[Function], expr: &'a Expr, index: u32) -> Option<(&'a Expr, Recipe)> {

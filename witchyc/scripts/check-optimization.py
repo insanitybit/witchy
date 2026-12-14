@@ -681,6 +681,122 @@ fn main(input: Console<Read>, output: Console<Write>):
         assert run(exe, "--output", "--input=" + str(data)).stdout == expected
 
 
+def check_permutations():
+    # Vary the interval, keep the cursors live on exit and read back every
+    # cell, including a partial final vector and values that cannot narrow.
+    text = """import console
+
+fn update(out: &Console<Write>, start: U64, stop: U64, value: U64, times: U64):
+    let mut seed: [U64; 9] = [0; 9]
+    for i in 0..9:
+        seed[i] = i * 13
+    seed[8] = value
+    let mut a = start
+    let mut b = stop
+    let mut k: U64 = 0
+    let mut data = seed
+    while k < times:
+        a = start
+        b = stop
+        while b > a:
+            let x = data[a]
+            data[a] = data[b]
+            data[b] = x
+            a = a + 1
+            b = b - 1
+        k += 1
+    out.print_int(a)
+    out.print_int(b)
+    for i in 0..9:
+        out.print_int(data[i])
+
+fn permute(out: &Console<Write>, n: U64):
+    let mut seed: [U64; 8] = [0; 8]
+    for i in 0..8:
+        seed[i] = (i + 5) % 8
+    let mut data = seed
+    let mut step: U64 = 0
+    while step < n:
+        let mut lo: U64 = 0
+        let mut hi = data[2]
+        while lo < hi:
+            let v = data[lo]
+            data[lo] = data[hi]
+            data[hi] = v
+            lo += 1
+            hi -= 1
+        step += 1
+    for i in 0..8:
+        out.print_int(data[i])
+
+fn change(out: &Console<Write>, n: U64):
+    let mut data: [U64; 4] = [255; 4]
+    let mut k: U64 = 0
+    while k < n:
+        let mut lo: U64 = 0
+        let mut hi: U64 = 3
+        while lo < hi:
+            let v = data[lo]
+            data[lo] = data[hi]
+            data[hi] = v + 1
+            lo += 1
+            hi -= 1
+        k += 1
+    out.print_int(data[3])
+
+fn main(out: Console<Write>, input: Console<Read>):
+    let end = input.next_byte()
+    if end != 256:
+        update(&out, 1, end, 3, 1)
+    for i in 0..9:
+        for j in 0..9:
+            update(&out, i, j, 255, 3)
+            update(&out, i, j, 256, 1)
+    update(&out, 9, 10, 7, 0)
+    update(&out, 15, 11, 7, 1)
+    permute(&out, 7)
+    change(&out, 1)
+"""
+    want = []
+    def update(start, stop, value, times):
+        data = [i * 13 for i in range(8)] + [value]
+        a, b = start, stop
+        for _ in range(times):
+            a, b = start, stop
+            while a < b:
+                data[a], data[b] = data[b], data[a]
+                a, b = a + 1, b - 1
+        want.extend([a, b, *data])
+
+    for i in range(9):
+        for j in range(9):
+            update(i, j, 255, 3)
+            update(i, j, 256, 1)
+    update(9, 10, 7, 0)
+    update(15, 11, 7, 1)
+    data = [(i + 5) % 8 for i in range(8)]
+    for _ in range(7):
+        stop = data[2] + 1
+        data[:stop] = reversed(data[:stop])
+    want.extend([*data, 256])
+    expected = "".join(f"{v}\n" for v in want).encode()
+    path = Path(tmp).resolve() / "end"
+    errors = []
+    for disabled in ("", "fixedloops"):
+        _, rows = byte_program(text, streams="input=buffered,output=local", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        methods = {r["instance_key"].split("@")[0] for r in rows
+                   if r["pass"] == "scan" and "=permutation" in r["decisions"]}
+        assert methods == ({"update", "permute"} if arm_counts and not disabled else set()), methods
+        path.write_bytes(b"")
+        cmd = [exe, "--input=" + str(path), "--output"]
+        assert run(*cmd).stdout == expected
+        path.write_bytes(b"\x09")
+        bad = subprocess.run(cmd, capture_output=True, timeout=10)
+        assert bad.returncode != 0 and not bad.stdout
+        errors.append(bad.returncode)
+    assert errors[0] == errors[1]
+
+
 def check_packed_tables():
     # Identity and constant defaults. Exercise all byte values, both types
     # of right cursor, and the same-element center of an odd-length reversal.
@@ -9368,7 +9484,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_packed_tables, check_input_runs, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

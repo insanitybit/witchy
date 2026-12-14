@@ -5,6 +5,7 @@ pub(in crate::compiler::native) mod condition;
 pub(in crate::compiler::native) mod fold;
 pub(in crate::compiler::native) mod index;
 pub(in crate::compiler::native) mod stream;
+mod permutation;
 use super::{
     Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result, Stmt, Ty,
 };
@@ -68,6 +69,22 @@ fn root(e: &Expr) -> Option<u32> {
 }
 
 use super::unroll::{ascending, increment as unit_step};
+
+fn decrement(stmt: &Stmt, id: u32, canonical: bool) -> bool {
+    let Stmt::StorePlace(_, p, op, expr) = stmt else {
+        return false;
+    };
+    if p.pointer || !p.projections.is_empty() || p.ty != Ty::U64 || p.root != id {
+        return false;
+    }
+    match (op, &expr.kind) {
+        (Some(Binary::Sub), Logical::U64(1)) => true,
+        (None, Logical::Binary(_, Binary::Sub, a, b)) if canonical => {
+            root(a) == Some(id) && matches!(b.kind, Logical::U64(1))
+        }
+        _ => false,
+    }
+}
 
 pub(super) fn body(stmts: &[Stmt]) -> &[Stmt] {
     match stmts {

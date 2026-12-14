@@ -70,6 +70,7 @@ struct Body<'a, 'b> {
     literals: &'b mut BTreeMap<std::sync::Arc<str>, DataId>,
     functions: &'b [Function],
     abi: &'b Function,
+    addressed: &'b BTreeSet<u32>,
     print: FuncId,
     layout: &'b Layout<'b>,
     locals: Vec<Local>,
@@ -132,6 +133,7 @@ pub(super) fn lower(
         literals,
         functions,
         abi,
+        addressed: &function.addressed,
         print,
         layout,
         locals: Vec::with_capacity(function.locals.len()),
@@ -586,7 +588,7 @@ impl Body<'_, '_> {
     }
 
     fn block(&mut self, statements: &[Stmt], loop_blocks: Option<(Block, Block)>) -> Result<bool> {
-        for statement in statements {
+        for (pos, statement) in statements.iter().enumerate() {
             match statement {
                 Stmt::Set(local, value) => {
                     if self.entry_grants.is_some() && matches!(value.kind, Logical::EntryAllocator)
@@ -696,9 +698,11 @@ impl Body<'_, '_> {
                     }
                     self.switch_to(join);
                 }
-                Stmt::While(condition, statements, _) => {
-                    if !self.unswitch(condition, statements)? {
-                        self.lower_loop(condition, statements)?;
+                Stmt::While(condition, body, _) => {
+                    if !self.permutation(&statements[..pos], condition, body)?
+                        && !self.unswitch(condition, body)?
+                    {
+                        self.lower_loop(condition, body)?;
                     }
                 }
                 Stmt::Break | Stmt::Continue => {
