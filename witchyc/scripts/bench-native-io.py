@@ -39,12 +39,31 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+LOCKS = (Path("/tmp/witchy-benchmark-slot.lock"),
+         Path.home() / "Library/Caches/witchy-host-benchmark.lock")
+HANDOFF = "WITCHY_NATIVE_IO_BENCH_FD"
+
+
 def host_locks(stack, flags):
-    for path in (Path("/tmp/witchy-benchmark-slot.lock"),
-                 Path.home() / "Library/Caches/witchy-host-benchmark.lock"):
-        if path.parent.exists():
-            lock = stack.enter_context(path.open("a"))
-            fcntl.flock(lock, fcntl.LOCK_EX | flags)
+    received = []
+    if flags and HANDOFF in os.environ:
+        with socket.socket(fileno=int(os.environ.pop(HANDOFF))) as link:
+            try:
+                link.sendall(b"R")
+                _, received, _, _ = socket.recv_fds(link, 1, len(LOCKS))
+            except ConnectionError:
+                pass  # Reservation took longer than the handoff window.
+    paths = [p for p in LOCKS if p.parent.exists()]
+    locks = [stack.enter_context(open(fd, "a")) for fd in received]
+    if not locks:
+        locks = [stack.enter_context(p.open("a")) for p in paths]
+    if len(paths) != len(locks):
+        raise RuntimeError("benchmark lock set changed")
+    for path, lock in zip(paths, locks):
+        if not os.path.samefile(path, lock.fileno()):
+            raise RuntimeError("benchmark lock file replaced")
+        fcntl.flock(lock, fcntl.LOCK_EX | flags)
+    return [lock.fileno() for lock in locks]
 
 
 def reserve():
@@ -53,13 +72,21 @@ def reserve():
         return
     if os.environ.get("MBX_SCHED_DISABLE"):
         sys.exit("Run from outside the smaller MBX reservation")
-    # Other benchmarks may take the host lock before asking MBX for
-    # cores. Never hold a reservation while waiting for either lock.
+    # Pass the locked file descriptions to the reserved child so queued
+    # jobs cannot continually overtake it. If MBX is busy, release both
+    # locks after one second. A job holding MBX may itself need the host.
+    # The reserved child only ever tries nonblocking lock acquisition.
     while True:
         with contextlib.ExitStack() as stack:
-            host_locks(stack, 0)
-        result = sp.run(["mbx", "reserve", "--cpus", cpus, "--", sys.executable, *sys.argv])
-        if result.returncode != 75:
+            locks = host_locks(stack, 0)
+            parent, child = socket.socketpair()
+            stack.enter_context(parent)
+            with child:
+                result = sp.Popen(["mbx", "reserve", "--cpus", cpus, "--", sys.executable, *sys.argv],
+                                  pass_fds=(child.fileno(),), env={**os.environ, HANDOFF: str(child.fileno())})
+            if select.select([parent], [], [], 1)[0] and parent.recv(1) == b"R":
+                socket.send_fds(parent, [b"L"], locks)
+        if result.wait() != 75:
             sys.exit(result.returncode)
 
 
