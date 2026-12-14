@@ -979,8 +979,7 @@ def run_seeds(seeds, args, rules):
             paths.append(os.path.join(d, f"{seed}.wy"))
             with open(paths[-1], "w") as f:
                 f.write(text)
-        emitted = core_compare.emit_batch(paths, args.witchyc)
-        rows = [core_compare.compare(path, args.witchyc, args.checker, emitted[path]) for path in paths]
+        rows = core_compare.compare_batch(paths, args.witchyc, args.checker)
     return [run_seed(seed, args, rules, text, program) for seed, text, program in zip(seeds, texts, rows)]
 
 

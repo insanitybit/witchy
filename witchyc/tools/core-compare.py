@@ -93,32 +93,72 @@ def checker_digest(checker):
     return _checker_digests[checker]
 
 
-def check_core(core, checker):
-    """The checker's run on `core`, from `CACHE` when it has run on the same core before."""
-    entry = None
-    if CACHE:
-        key = hashlib.sha256(b"witchy.borrowck-verdict.v1\0" + checker_digest(checker).encode()
-                             + b"\0" + core.encode()).hexdigest()
-        entry = os.path.join(CACHE, key[:2], key)
+def split_verdicts(output, paths):
+    """Main.lean labels each file in order. Accept only complete, unambiguous frames."""
+    groups = []
+    for line in output.splitlines(keepends=True):
+        if line.startswith("== "):
+            if len(groups) >= len(paths) or line != f"== {paths[len(groups)]}\n":
+                return None
+            groups.append([])
+        elif groups and line.endswith("\n") and VERDICT.match(line):
+            groups[-1].append(line)
+        else:
+            return None
+    if len(groups) == len(paths) and all(groups):
+        return ["".join(group) for group in groups]
+
+
+def check_files(paths, checker):
+    """Only a clean multi-file run has a status for every file. Retry separately otherwise."""
+    if len(paths) > 1:
         try:
-            with open(entry) as f:
-                kept = json.load(f)
-            return subprocess.CompletedProcess([checker], kept["returncode"], kept["stdout"], kept["stderr"])
-        except (OSError, ValueError, KeyError):
+            batch = subprocess.run([checker, *paths], capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
             pass
-    with tempfile.NamedTemporaryFile("w", suffix=".core", delete=False) as f:
-        f.write(core)
-        core_path = f.name
-    try:
-        checked = subprocess.run([checker, core_path], capture_output=True, text=True, timeout=300)
-    finally:
-        os.unlink(core_path)
-    if entry and checked.returncode == 0:
-        os.makedirs(os.path.dirname(entry), mode=0o700, exist_ok=True)
-        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(entry), delete=False) as f:
-            json.dump({"returncode": checked.returncode, "stdout": checked.stdout, "stderr": checked.stderr}, f)
-        os.replace(f.name, entry)
-    return checked
+        else:
+            if batch.returncode == 0 and not batch.stderr:
+                parts = split_verdicts(batch.stdout, paths)
+                if parts is not None:
+                    return [subprocess.CompletedProcess([checker, path], 0, part, "")
+                            for path, part in zip(paths, parts)]
+    return [subprocess.run([checker, path], capture_output=True, text=True, timeout=300) for path in paths]
+
+
+def check_cores(cores, checker):
+    """One verdict per input, even when only part of a batch needs checking."""
+    results, missing = {}, {}
+    for i, core in cores.items():
+        entry = None
+        if CACHE:
+            key = hashlib.sha256(b"witchy.borrowck-verdict.v1\0" + checker_digest(checker).encode()
+                                 + b"\0" + core.encode()).hexdigest()
+            entry = os.path.join(CACHE, key[:2], key)
+            try:
+                with open(entry) as f:
+                    kept = json.load(f)
+                results[i] = subprocess.CompletedProcess([checker], kept["returncode"], kept["stdout"], kept["stderr"])
+                continue
+            except (OSError, ValueError, KeyError):
+                pass
+        missing[i] = entry
+    if not missing:
+        return results
+
+    with tempfile.TemporaryDirectory(prefix="witchy-borrowck-") as directory:
+        paths = []
+        for i in missing:
+            paths.append(os.path.join(directory, f"{i}.core"))
+            with open(paths[-1], "w") as f:
+                f.write(cores[i])
+        for (i, entry), checked in zip(missing.items(), check_files(paths, checker), strict=True):
+            results[i] = checked
+            if entry and checked.returncode == 0:
+                os.makedirs(os.path.dirname(entry), mode=0o700, exist_ok=True)
+                with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(entry), delete=False) as f:
+                    json.dump({"returncode": checked.returncode, "stdout": checked.stdout, "stderr": checked.stderr}, f)
+                os.replace(f.name, entry)
+    return results
 
 
 def emit_batch(paths, witchyc):
@@ -154,14 +194,39 @@ def emit(path, witchyc):
 
 
 def compare(path, witchyc, checker, emitted=None):
-    """Each function of one program: (name, category, detail). `emitted`: `emit`'s result
-    when the caller already has it."""
+    """A standalone program, e.g. one trial of the minimiser."""
+    return compare_outputs([emit(path, witchyc) if emitted is None else emitted], checker)[0]
+
+
+def compare_batch(paths, witchyc, checker):
+    emitted = emit_batch(paths, witchyc)
+    return compare_outputs([emitted[p] if emitted[p] is not None else emit(p, witchyc) for p in paths], checker)
+
+
+def compare_programs(files, witchyc, checker, jobs):
+    # Adjacent fixtures often import the same large library. Spread them
+    # across batches and put the reports back in discovery order.
+    count = (len(files) + BATCH - 1) // BATCH
+    ordered = [None] * len(files)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        batches = [pool.submit(compare_batch, files[i::count], witchyc, checker) for i in range(count)]
+        for i, batch in enumerate(batches):
+            ordered[i::count] = batch.result()
+    return ordered
+
+
+def compare_outputs(outputs, checker):
+    programs = [reported_functions(out) for out in outputs]
+    checked = check_cores({i: outputs[i].stdout for i, (_, cores) in enumerate(programs) if cores}, checker)
+    return [compare_verdicts(rows, cores, checked[i]) if cores else rows
+            for i, (rows, cores) in enumerate(programs)]
+
+
+def reported_functions(emitted):
     if emitted is None:
-        emitted = emit(path, witchyc)
-    if emitted is None:
-        return [("-", "outside: emit-core timed out", "")]
+        return [("-", "outside: emit-core timed out", "")], {}
     if emitted.returncode != 0:
-        return [("-", "outside: program not read", emitted.stderr.strip().splitlines()[0] if emitted.stderr.strip() else "")]
+        return [("-", "outside: program not read", emitted.stderr.strip().splitlines()[0] if emitted.stderr.strip() else "")], {}
     rows = []
     cores = {}
     for line in emitted.stdout.splitlines():
@@ -175,9 +240,10 @@ def compare(path, witchyc, checker, emitted=None):
             rows.append((name, "outside: " + what.replace("-", " "), why or ""))
         else:
             cores[what] = (name, compiler, message or "")
-    if not cores:
-        return rows
-    checked = check_core(emitted.stdout, checker)
+    return rows, cores
+
+
+def compare_verdicts(rows, cores, checked):
     verdicts = {}
     for line in checked.stdout.splitlines():
         m = VERDICT.match(line)
@@ -240,15 +306,8 @@ def main():
     CACHE = args.cache
     allowed = read_allowlist(args.allow)
     files = programs(args.paths)
-    results = {}
-    def batch(paths):
-        emitted = emit_batch(paths, args.witchyc)
-        return [compare(p, args.witchyc, args.checker, emitted[p]) for p in paths]
-    batches = [files[i:i + BATCH] for i in range(0, len(files), BATCH)]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for paths, rows in zip(batches, pool.map(batch, batches)):
-            for path, program in zip(paths, rows):
-                results[shown(path)] = program
+    ordered = compare_programs(files, args.witchyc, args.checker, args.jobs)
+    results = {shown(path): program for path, program in zip(files, ordered)}
     counts = collections.Counter()
     failures = []
     seen = set()
