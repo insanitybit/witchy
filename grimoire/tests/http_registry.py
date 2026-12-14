@@ -60,9 +60,10 @@ class HttpRegistry(unittest.TestCase):
 
             @contextlib.contextmanager
             def service(port):
+                errors = self.enterContext(tempfile.TemporaryFile(mode="w+"))
                 proc = subprocess.Popen([coven, "serve", "--store", root / "store", "--port", str(port)],
                                         cwd=root / "service", env=environment("service"),
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                                        stdout=subprocess.PIPE, stderr=errors, text=True)
                 try:
                     self.assertTrue(select.select([proc.stdout], [], [], 15)[0], "registry startup timed out")
                     ready = proc.stdout.readline().strip()
@@ -72,7 +73,10 @@ class HttpRegistry(unittest.TestCase):
                     if proc.poll() is None:
                         proc.send_signal(signal.SIGINT)
                     try:
-                        self.assertEqual(proc.wait(timeout=10), 0)
+                        status = proc.wait(timeout=10)
+                        if status:
+                            errors.seek(0)
+                            self.fail(f"registry exited with status {status}\n{errors.read(4096)}")
                     finally:
                         if proc.poll() is None:
                             proc.kill()
@@ -85,15 +89,18 @@ class HttpRegistry(unittest.TestCase):
                 key.chmod(0o600)
                 return command(role, coven, "key", "--key", "key").split()[1]
 
-            key_roles = ("operator", "author")
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                pins = dict(zip(key_roles, pool.map(make_key, key_roles)))
             library = root / "author/library"
             app = root / "reader/app"
             shutil.copytree(ROOT / "examples/local-run/config-reader", library)
             shutil.copytree(ROOT / "examples/local-run/app", app)
             (app / "main.packages").unlink()
-            with service(0) as url:
+            with contextlib.ExitStack() as stack:
+                # Each key belongs to a separate home. Starting the empty registry
+                # needs neither key, but the first snapshot must wait for both.
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    keys = {role: pool.submit(make_key, role) for role in ("operator", "author")}
+                    url = stack.enter_context(service(0))
+                    pins = {role: key.result() for role, key in keys.items()}
                 address = int(url.rpartition(":")[2])
                 command("operator", coven, "snapshot", "--registry", root / "store", "--key", "key", "--first", "--id", "test")
                 registry = f'\n[registry]\nurl = "{url}"\noperator = "{pins["operator"]}"\nid = "test"\n'
