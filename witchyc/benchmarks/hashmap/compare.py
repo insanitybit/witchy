@@ -48,6 +48,15 @@ def paired_ratios(times):
     return {"median": statistics.median(ratios), "interval_95": interval}
 
 
+def timed(command, expected):
+    start = time.perf_counter_ns()
+    result = subprocess.run(command, check=True, capture_output=True)
+    elapsed = (time.perf_counter_ns() - start) / 1e6
+    if result.stdout.decode().strip() != expected:
+        raise ValueError(f"{command[0]}: unexpected output {result.stdout!r}")
+    return elapsed, result.stderr
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", required=True)
@@ -61,8 +70,20 @@ def main():
         parser.error("positive run count and a host for wasm required")
     compilers = {"baseline": args.baseline, "candidate": args.candidate}
     tools = {role: sha256(shutil.which(path) or path) for role, path in compilers.items()}
-    if args.target == "wasm":
-        tools["host"] = sha256(shutil.which(args.host) or args.host)
+    with tempfile.TemporaryDirectory() as scratch:
+        controls = {}
+        if args.target == "wasm":
+            tools["host"] = sha256(shutil.which(args.host) or args.host)
+        else:
+            for side, compiler in compilers.items():
+                output = Path(scratch) / side
+                subprocess.run([compiler, "build", HERE.parent / "startup/allocator.wy", "-o", output,
+                                "--profile=release", f"--target={args.target}"], check=True)
+                controls[side] = [output, "--allocator", "--output"]
+        compare(args, compilers, tools, controls, parser)
+
+
+def compare(args, compilers, tools, controls, parser):
     for name in args.cases or CASES:
         if name not in CASES:
             parser.error(f"unknown case {name}")
@@ -70,6 +91,7 @@ def main():
         with tempfile.TemporaryDirectory() as directory:
             commands = {}
             times = {}
+            startup = {side: [] for side in controls}
             phases = {}
             artifacts = {}
             for side, compiler in compilers.items():
@@ -88,23 +110,25 @@ def main():
                 phases[side] = {"startup": [], "run": []}
             for trial in range(args.runs + 1):
                 for side in (reversed(commands) if trial % 2 else commands):
-                    start = time.perf_counter_ns()
-                    result = subprocess.run(commands[side], check=True, capture_output=True)
-                    data = result.stdout
-                    elapsed = (time.perf_counter_ns() - start) / 1e6
-                    if data.decode().strip() != expected:
-                        raise ValueError(f"{name} {side}: unexpected output {data!r}")
+                    if controls and trial % 2:
+                        control, _ = timed(controls[side], "42")
+                    elapsed, stderr = timed(commands[side], expected)
+                    if controls and trial % 2 == 0:
+                        control, _ = timed(controls[side], "42")
                     if trial:
                         times[side].append(elapsed)
-                        if args.target == "wasm":
-                            timing = re.search(rb"time startup ([0-9.]+) ms run ([0-9.]+) ms", result.stderr)
+                        if controls:
+                            startup[side].append(control)
+                        else:
+                            timing = re.search(rb"time startup ([0-9.]+) ms run ([0-9.]+) ms", stderr)
                             if timing is None:
-                                raise ValueError(f"{side}: missing host timing {result.stderr!r}")
+                                raise ValueError(f"{side}: missing host timing {stderr!r}")
                             phases[side]["startup"].append(float(timing[1]))
                             phases[side]["run"].append(float(timing[2]))
             print(json.dumps(dict(case=name, target=args.target, samples_ms=times, paired_ratio=paired_ratios(times),
                                   tool_sha256=tools, source_sha256=sha256(source), artifacts=artifacts,
                                   wasm_phases_ms=phases if args.target == "wasm" else None,
+                                  startup_control_ms=startup or None,
                                   median_ms={k: statistics.median(v) for k, v in times.items()})), flush=True)
 
 

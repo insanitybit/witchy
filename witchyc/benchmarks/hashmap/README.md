@@ -14,7 +14,10 @@ The harness checks output on every run, discards one warmup per binary and
 alternates which binary runs first within a pair. Its paired ratio divides
 candidate elapsed time by baseline elapsed time. End-to-end elapsed time
 includes process launch, Wasm startup where applicable, execution and teardown.
-The Wasm host also reports startup and execution separately.
+The Wasm host also reports startup and execution separately. Native
+`startup_control_ms` records a fresh launch of a small executable with
+the same allocator and output grants for each side of each pair. The
+paired ratio uses the full workload times.
 
 | Workload | Operations and distribution |
 | --- | --- |

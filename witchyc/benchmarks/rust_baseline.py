@@ -1,13 +1,14 @@
-"""Persist local Benchmarks Game Rust builds and timings."""
+"""Cache Rust executables. The language runner times them alongside every other implementation."""
 import fcntl
 import hashlib
 import json
+import os
 import pathlib
 import platform
 import shutil
-import statistics
 import subprocess
 import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 CASES = {
@@ -27,22 +28,32 @@ FLAGS = ["-C", "opt-level=3", "-C", "target-cpu=native", "-C", "codegen-units=1"
 
 
 class RustBaseline:
-    def __init__(self, cache, runs):
+    def __init__(self, cache, backend):
         self.cache = pathlib.Path(cache).expanduser().resolve()
-        self.runs = runs
-        self.compiler = subprocess.check_output(["rustc", "-vV"], text=True)
-        self.mbx = HERE.parent.parent / "state/mbx/bin/mbx"
+        self.mbx = shutil.which("mbx")
+        if not self.mbx:
+            raise ValueError("Rust builds require mbx on PATH")
+        self.rustc = os.environ.get("RUSTC", "rustc")
+        version = subprocess.run([self.mbx, "exec", self.rustc, "-vV"], capture_output=True, text=True)
+        if version.returncode:
+            raise ValueError(f"Cannot run {self.rustc} through MBX. {version.stderr.strip()}")
+        self.compiler = version.stdout
+        self.target = next(line.split()[1] for line in self.compiler.splitlines() if line.startswith("host:"))
+        self.flags = FLAGS + (["-Zcodegen-backend=cranelift"] if backend == "cranelift" else [])
 
-    def measure(self, name, expected, run, stdin=None):
-        program, size = CASES[name]
-        source = HERE / "rust" / f"{program}.rs"
+    def build(self, name):
+        if name == "startup":
+            program, size = "startup", None
+            source = HERE / "startup/main.rs"
+        else:
+            program, size = CASES[name]
+            source = HERE / "rust" / f"{program}.rs"
         identity = {
             "source": hashlib.sha256(source.read_bytes()).hexdigest(),
             "compiler": self.compiler,
             "host": platform.platform(),
             "machine": platform.node(),
-            "flags": FLAGS,
-            "size": size,
+            "flags": self.flags,
         }
         if program in CARGO_PROGRAMS:
             identity["cargo"] = hashlib.sha256(
@@ -51,50 +62,38 @@ class RustBaseline:
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         directory = self.cache / key
         directory.mkdir(parents=True, exist_ok=True)
+        artifact = directory / program
+        record = directory / "build.json"
         with (directory / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return self.measure_locked(name, source, program, size, identity, directory, expected, run, stdin)
+            if not artifact.is_file() or not record.is_file():
+                with tempfile.TemporaryDirectory(dir=directory) as scratch:
+                    binary = pathlib.Path(scratch) / program
+                    start = time.perf_counter()
+                    self.compile(program, source, binary)
+                    elapsed = (time.perf_counter() - start) * 1000
+                    binary.replace(artifact)
+                    record.write_text(json.dumps({"compile_ms": elapsed, **identity}, indent=2) + "\n")
+            build = json.loads(record.read_text())
+        return [artifact, *([str(size)] if size is not None else [])], build["compile_ms"]
 
-    def measure_locked(self, name, source, program, size, identity, directory, expected, run, stdin):
-        artifact = directory / program
-        build_record = directory / "build.json"
-        output_digest = hashlib.sha256(expected).hexdigest()
-        input_digest = hashlib.sha256(stdin or b"").hexdigest()
-        digests = f"{input_digest}-{output_digest}" if stdin is not None else output_digest
-        record = directory / f"runs-{self.runs}-{digests}.json"
-        if not artifact.is_file() or not build_record.is_file():
-            with tempfile.TemporaryDirectory(dir=directory) as scratch:
-                binary = pathlib.Path(scratch) / program
-                if program in CARGO_PROGRAMS:
-                    target = self.cache / "cargo-target"
-                    elapsed, built = run([
-                        self.mbx, "exec", "cargo", "rustc", "--release", "--locked", "--offline",
-                        "--manifest-path", HERE / "rust/Cargo.toml", "--target-dir", target,
-                        "--bin", program, "--", *FLAGS,
-                    ])
-                    if built.returncode == 0:
-                        shutil.copy2(target / "release" / program, binary)
-                else:
-                    elapsed, built = run([self.mbx, "exec", "rustc", *FLAGS, source, "-o", binary])
-                if built.returncode:
-                    raise ValueError(built.stderr.decode(errors="replace"))
-                binary.replace(artifact)
-                build_record.write_text(json.dumps({"compile_ms": elapsed * 1000, **identity}, indent=2) + "\n")
-        build = json.loads(build_record.read_text())
-        if record.is_file():
-            result = json.loads(record.read_text())
+    def compile(self, program, source, binary):
+        if program in CARGO_PROGRAMS:
+            # Pass the backend to target dependencies too. Build scripts run on the host.
+            profile = hashlib.sha256(json.dumps([self.compiler, self.flags]).encode()).hexdigest()
+            target = self.cache / "cargo-target" / profile
+            built = subprocess.run([
+                self.mbx, "exec", "cargo", "build", "--release", "--locked", "--offline",
+                "--manifest-path", HERE / "rust/Cargo.toml", "--target-dir", target,
+                "--target", self.target, "--bin", program,
+            ], capture_output=True, env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(self.flags)))
+            if built.returncode == 0:
+                shutil.copy2(target / self.target / "release" / program, binary)
         else:
-            samples = []
-            for index in range(self.runs + 1):
-                elapsed, done = run([artifact, *([str(size)] if size is not None else [])], stdin)
-                done.check_returncode()
-                if done.stdout != expected:
-                    raise ValueError(f"{name}: Rust output differs from Go")
-                if index:
-                    samples.append(elapsed * 1000)
-            result = {"runtime_ms": statistics.median(samples), "samples_ms": samples,
-                      "output_sha256": output_digest}
-            record.write_text(json.dumps(result, indent=2) + "\n")
-        if result["output_sha256"] != output_digest:
-            raise ValueError(f"{name}: cached Rust output differs from Go")
-        return build["compile_ms"], result["runtime_ms"]
+            built = subprocess.run([self.mbx, "exec", self.rustc, *self.flags, source, "-o", binary],
+                                   capture_output=True)
+        if built.returncode:
+            message = built.stderr.decode(errors="replace")
+            if "-Zcodegen-backend=cranelift" in self.flags:
+                message += "\nRust/Cranelift requires a nightly rustc with rustc-codegen-cranelift-preview."
+            raise ValueError(message)

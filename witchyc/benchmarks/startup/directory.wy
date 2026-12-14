@@ -1,0 +1,2 @@
+fn main(console: Console<Write>, dir: Dir<Read>, allocator: Allocator):
+    console.print_int(42)

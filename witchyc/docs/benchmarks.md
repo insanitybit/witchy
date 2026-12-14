@@ -1,10 +1,46 @@
 # Benchmarks
 
-On macOS ARM64, compare native Witchy executables with equivalent Go programs:
+## Native comparisons
+
+On macOS ARM64, from `witchyc` with the proof environment set, run
 
 ```sh
-python3 benchmarks/run.py --compiler PATH --target macos-arm64
+mbx reserve --cpus "$(sysctl -n hw.logicalcpu)" -- \
+  python3 benchmarks/run.py --compiler "$WITCHYC" --target macos-arm64 \
+    --runs 9 --json /tmp/witchy-native.json
 ```
+
+The default compares Witchy and Go. Add `--rust-backend cranelift` for
+[Rust with Cranelift](../benchmarks/rust/README.md). The runner warms
+each program once, then rotates and reverses the order of launches. Every
+workload must match Go's stdout byte for byte. The JSON includes every
+measured launch, the control samples, the output digest and tool identities.
+The `warmup` field keeps the first sample of each comparison separate.
+An executable may already be warm from an earlier workload or cache hit.
+
+**Report launch through exit alongside the startup control.** Each round
+also runs a small program for each language that prints 42. The Witchy
+control uses the same grants and sandbox as the workload. It measures
+loading, runtime and sandbox setup, a small write and shutdown together.
+Input controls take the same file grant and leave the data unread.
+The ratios use medians of full elapsed times. A small difference near
+the control time cannot establish a difference in algorithm speed.
+Increase the amount of work in one launch when possible. For example,
+`--fasta-size 20000 k-nucleotide reverse-complement regex-redux`
+uses a larger common input generated outside the timed region.
+The Go reverse-complement reference also complements the middle base of
+odd-length records. Check the first four line boundaries with
+`(cd benchmarks/go/reverse-complement && go test main.go main_test.go)`.
+
+The [map](../benchmarks/hashmap/README.md) and
+[paired compiler](../scripts/native-bench-pair.py) comparisons also
+record controls. The latter collects CPU counters on separate launches.
+The TOML and foldhash harnesses report both raw times and per-operation
+estimates from repeated work paired with a copy-only or zero-iteration
+control. The HTTP benchmark separates post-readiness rates from server
+lifetime and reports a control with the same listener grants. It defaults
+to 15 load connections and 15 idle connections on native, leaving one
+stream for the fairness or shutdown request. Never deduct a fixed sandbox cost.
 
 Add `--parallel` to select the five [threaded native programs](../benchmarks/witchy/parallel/).
 Omit it for the sequential suite. To select a subset, use the workload names
@@ -26,8 +62,7 @@ counts in output order and closes the input after the scope. Timings include
 worker startup, admission, joins, cleanup and output. These programs permit
 inline fallback when workers are unavailable.
 
-The harness checks exact stdout before measuring launch-through-exit time.
-It covers string construction and scanning, array and numerical loops, tree
+The harness covers string construction and scanning, array and numerical loops, tree
 allocation, sorting and map probes. The paired sources are under
 [`benchmarks/witchy`](../benchmarks/witchy/) and
 [`benchmarks/go`](../benchmarks/go/).
@@ -36,11 +71,54 @@ For native compile latency, run
 [`scripts/bench-native-go.py`](../scripts/bench-native-go.py) with the same
 workload on both compilers. Record tool versions, build state, proof cache
 state, sample count and per-phase times. Keep cold and warm builds separate.
+The scalar program is itself the small control. Each sample separates the
+build through publication, the first launch of that output (`launch_run_ms`)
+and its immediate second launch (`relaunch_ms`). Add `--session` to measure
+the same edits in a warm Witchy build session. That time includes computing
+the source digest and waiting for the compiler's publication reply.
 
 For a Wasm comparison, pass `--host PATH` to `benchmarks/run.py`. The harness
 uses the host's `--time` report for Wasmtime startup and guest execution as
 well as launch-through-exit time. Use the trusted proof configuration for both
 Witchy targets.
+
+Run `python3 -B benchmarks/test_run.py` to check sample order, grant
+selection, output validation and Rust artifact reuse without timing a program.
+
+## Development and sequential measurements (2026-12-14)
+
+On an Apple M5 Pro with 15 logical CPUs, macOS 27.2, MBX and warm release
+artifacts, local main `99b19fd3` and the candidate alternated after warmup.
+The times below are medians. The compiler suite includes the new tests.
+The existing Grimoire two-second target and five-second limit still apply.
+
+| Command or edit | Pairs | Before | After |
+| --- | ---: | ---: | ---: |
+| One exact Rust unit test | 12 | 311 ms | 209 ms |
+| Edit the test and run it with `--incremental` | 10 | 3.43 s | 3.13 s |
+| Edit a lexer diagnostic and run `t/build --incremental` | 10 | 2.38 s | 2.19 s |
+| `t/test rust --lib` | 12 | 761 ms | 520 ms |
+| `t/test rust` | 8 | 7.12 s | 4.71 s |
+| `t/test python` | 8 | 3.79 s | 3.38 s |
+| `t/test` | 7 | 10.93 s | 8.29 s |
+| Native scalar edit in a build session | 20 | 50.4 ms | 35.2 ms |
+| `generic-proof-stack.wy` edit in a build session | 20 | 56.4 ms | 41.0 ms |
+
+The full command ranged from 10.73 to 11.68 seconds before and 8.08 to
+8.79 seconds after. The Grimoire worker alone still took about 3.2 seconds.
+Each edit publishes a fresh executable. A one-shot link still uses the
+system driver. With `bench-native-go.py --session --samples 9`, clean
+proof-free publication took 55.9 ms for Witchy and 1,655 ms for Go 1.27.4
+with an empty build cache. Warm edits took 55.6 ms with the ordinary
+Witchy command, 42.7 ms in a session and 146.3 ms with Go.
+
+On `pidigits` at 1,000 digits, launch to exit fell from 43.87 to 22.48 ms
+over 14 pairs. The corresponding controls took 12.30 and 11.86 ms.
+Rust with Cranelift and GMP took 11.08 ms with a 7.63 ms control.
+The shared BigNat change also reduced Wasm guest time from 36.62 to
+15.41 ms over 12 pairs. At FASTA size 1,000 the native reverse-complement
+program and control both took about 11 ms, so use larger inputs to study
+the cost of the work.
 
 ## Loan-check baseline (2026-12-10)
 

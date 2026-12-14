@@ -15,22 +15,33 @@ Source snapshots from the Benchmarks Game, under the [3-Clause BSD license](LICE
 | regex-redux | [Rust #1](https://benchmarksgame-team.pages.debian.net/benchmarksgame/program/regexredux-rust-1.html) | FASTA 1000 |
 | reverse-complement | [Rust #2](https://benchmarksgame-team.pages.debian.net/benchmarksgame/program/revcomp-rust-2.html) | FASTA 1000 |
 
-Run from the compiler directory:
+Run from the compiler directory with MBX on PATH and the usual Witchy proof
+environment. To use Cranelift, select a nightly toolchain with the
+`rustc-codegen-cranelift-preview` component. For example, with the
+nightly used for the local comparison,
 
 ```sh
-python3 benchmarks/run.py --compiler "$WITCHYC" --target macos-arm64 \
-  --rust-cache ~/Library/Caches/witchy-rust-baselines
+export RUSTUP_TOOLCHAIN=nightly-2026-11-28
+export RUSTC="$(rustup which rustc)"
+export PATH="$(dirname "$RUSTC"):$PATH"
+mbx reserve --cpus "$(sysctl -n hw.logicalcpu)" -- \
+  python3 benchmarks/run.py --compiler "$WITCHYC" --target macos-arm64 \
+    --rust-backend cranelift --rust-cache ~/Library/Caches/witchy-rust-baselines \
+    --json /tmp/witchy-comparison.json
 ```
 
-The cache stores the executable, compiler identity and flags, build duration,
-runtime samples, and verified output digest. Changing the sample count
-reuses the executable. Use a different cache directory for a fresh baseline.
+Use `--rust-backend llvm` for LLVM. Supplying only the cache path also
+selects LLVM. Both modes build the target dependencies with the selected
+backend. Cargo build scripts still run on the host. The optional cache
+stores executables, compiler identity, flags and original build durations.
+Every invocation measures current workload and control times, including on
+a cache hit. Without a cache path the builds live in a temporary directory.
 
 These are local input sizes. The upstream submissions and Witchy ports may use
 different algorithms and thread counts. The runner checks stdout byte for byte
-before reporting a comparison. FASTA input generation is outside the timed runs.
+on every launch. FASTA input generation is outside the timed runs.
 
 Before the first offline build of the Cargo-based submissions, fetch the locked
-dependencies with `../state/mbx/bin/mbx exec cargo fetch --locked --manifest-path benchmarks/rust/Cargo.toml`.
+dependencies with `mbx exec cargo fetch --locked --manifest-path benchmarks/rust/Cargo.toml`.
 Pidigits uses system GMP through Rug. On Apple Silicon with Homebrew GMP,
 set `CPATH=/opt/homebrew/include` and `LIBRARY_PATH=/opt/homebrew/lib`.

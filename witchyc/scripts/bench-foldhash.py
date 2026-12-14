@@ -34,16 +34,26 @@ fn main(console: Console<Write>):
                 subprocess.run([args.witchyc, "build", source, "-o", binary,
                                 f"--target={target}", "--profile=release"], check=True)
                 binaries.append(binary)
-            samples = []
-            for sample in range(5):
+            samples, launches, controls = [], [], []
+            expected = {0: b"0\n"}
+            for sample in range(-1, 5):
                 durations = {}
                 for i in ((0, 1) if sample % 2 == 0 else (1, 0)):
                     start = time.perf_counter_ns()
                     result = subprocess.check_output([binaries[i], "--output"])
                     durations[i] = time.perf_counter_ns() - start
-                    assert (int(result) == 0) == (i == 0)
+                    if (int(result) == 0) != (i == 0) or result != expected.setdefault(i, result):
+                        raise ValueError(f"unexpected hash total {result!r}")
+                if sample < 0:
+                    continue  # Keep the first launch of both new binaries out of the pairs.
+                launches.append(durations[1] / 1e6)
+                controls.append(durations[0] / 1e6)
                 samples.append((durations[1] - durations[0]) / 1_000_000)
-            print(f"{size} bytes: {statistics.median(samples):.1f} ns/hash")
+            estimate = statistics.median(samples)
+            per_hash = f"{estimate:.1f} ns/hash" if estimate > 0 else "ns/hash unresolved"
+            print(f"{size} bytes, {per_hash}, "
+                  f"{statistics.median(launches):.2f} ms launch to exit for 1M hashes, "
+                  f"{statistics.median(controls):.2f} ms zero-iteration control")
 
 if __name__ == "__main__":
     main()

@@ -1,0 +1,2 @@
+fn main(console: Console<Write>, listener: Listener, allocator: Allocator, clock: Clock):
+    console.print_int(42)
