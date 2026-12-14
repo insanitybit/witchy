@@ -11,6 +11,11 @@ if [ "${1:-}" = "--incremental" ]; then
     # instead of 11 s. Its dependencies, Cranelift included, stay optimized, so
     # the compiler runs about as fast. Time the compiler with t/build.
     export MBX_INCREMENTAL=true
+    if [ "$(uname -s)" = Darwin ]; then
+        # The Apple toolchain otherwise runs strip after each link. Keep the
+        # symbols in these local edit binaries and skip that extra rewrite.
+        set -- --config 'profile.release.package.witchy-two.strip="none"' "$@"
+    fi
     set -- --target-dir "$PWD/witchyc/target/compiler-edit" \
         --config 'profile.release.package.witchy-two.incremental=true' \
         --config 'profile.release.package.witchy-two.opt-level=0' "$@"
