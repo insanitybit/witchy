@@ -69,6 +69,7 @@ def measure(work, compiler, go, source, n, include_session=False):
             commands.append(("witchy_session", None, env, ["--output"]))
         if sample % 2:
             commands.reverse()
+        witchy_copies = 0
         for name, command, build_env, flags in commands:
             output = work / name
             output.unlink(missing_ok=True)
@@ -86,6 +87,11 @@ def measure(work, compiler, go, source, n, include_session=False):
             rows.append(dict(mode=mode, sample=sample, edit=edit, tool=name, build_ms=build_ms,
                              launch_run_ms=launch_run_ms, relaunch_ms=relaunch_ms, output=observed.decode().strip(),
                              phases=phases))
+            # The first of the two identical executables for this edit can
+            # launch much more slowly. Record which one actually ran first.
+            if session is not None and name != "go":
+                witchy_copies += 1
+                rows[-1]["witchy_copy"] = witchy_copies
         if session is not None and (work / "witchy_session").read_bytes() != (work / "witchy").read_bytes():
             raise ValueError("session and single build produced different executables")
 
@@ -110,6 +116,10 @@ def measure(work, compiler, go, source, n, include_session=False):
     return rows
 
 
+def distribution(values):
+    return dict(median=statistics.median(values), min=min(values), max=max(values))
+
+
 def summarize(rows):
     report = {}
     for mode in ("clean", "warm_edit"):
@@ -121,7 +131,14 @@ def summarize(rows):
             summary = {}
             for name in ("build_ms", "launch_run_ms", "relaunch_ms"):
                 values = [row[name] for row in selected]
-                summary[name] = dict(median=statistics.median(values), min=min(values), max=max(values))
+                summary[name] = distribution(values)
+            by_copy = {}
+            for index, position in enumerate(("first", "second"), 1):
+                launches = [row["launch_run_ms"] for row in selected if row.get("witchy_copy") == index]
+                if launches:
+                    by_copy[position] = dict(samples=len(launches), **distribution(launches))
+            if by_copy:
+                summary["launch_run_ms_by_copy"] = by_copy
             summary["phase_medians"] = {
                 key: statistics.median(row["phases"][key] for row in selected)
                 for key, value in selected[0]["phases"].items() if isinstance(value, int)

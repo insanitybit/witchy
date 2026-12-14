@@ -1,6 +1,7 @@
 """Fast checks for native comparisons. Run with python3 benchmarks/test_run.py."""
 import hashlib
 import io
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -158,6 +159,30 @@ class RustBuilds(unittest.TestCase):
             self.assertIn("-Zcodegen-backend=cranelift", clif.flags)
             self.assertNotIn("-Zcodegen-backend=cranelift", llvm.flags)
             self.assertFalse(list(Path(directory).rglob("runs*.json")))
+
+
+class NativeBuildTiming(unittest.TestCase):
+    def test_identical_builds_are_compared_by_launch_order(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/bench-native-go.py"
+        summarize = runpy.run_path(str(script))["summarize"]
+        rows = []
+        for sample in range(3):
+            for tool in ("witchy", "witchy_session", "go"):
+                row = dict(mode="warm_edit", tool=tool, build_ms=6, relaunch_ms=2,
+                           launch_run_ms=4, phases={})
+                if tool != "go":
+                    first = (tool == "witchy") == (sample % 2 == 0)
+                    row.update(witchy_copy=1 if first else 2, launch_run_ms=50 if first else 5)
+                rows.append(row)
+        report = summarize(rows)["warm_edit"]
+        self.assertNotIn("launch_run_ms_by_copy", report["go"])
+        for tool, count in (("witchy", 2), ("witchy_session", 1)):
+            positions = report[tool]["launch_run_ms_by_copy"]
+            self.assertEqual(positions["first"]["samples"], count)
+            self.assertEqual(positions["second"]["samples"], 3 - count)
+            self.assertEqual(positions["first"]["median"], 50)
+            self.assertEqual(positions["second"]["median"], 5)
+            self.assertEqual(report[tool]["relaunch_ms"]["median"], 2)
 
 
 if __name__ == "__main__":

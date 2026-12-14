@@ -93,6 +93,12 @@ retain the full elapsed times, including sandbox startup. Add `--session` to mea
 the same edits in a warm Witchy build session. That time includes computing
 the source digest and waiting for the compiler's publication reply.
 
+The two Witchy builds of each edit produce identical bytes and alternate
+which copy runs first. The second can start much faster. Compare the same
+position in `launch_run_ms_by_copy` for both tools. Use an even sample count
+for equal group sizes. Each sample's `witchy_copy` gives its position within
+that edit. The immediate relaunch of each file is still timed separately.
+
 For a Wasm comparison, pass `--host PATH` to `benchmarks/run.py`. The harness
 uses the host's `--time` report for Wasmtime startup and guest execution as
 well as launch-through-exit time. Use the trusted proof configuration for both
