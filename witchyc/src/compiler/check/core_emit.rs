@@ -19,6 +19,7 @@ thread_local! {
 
 #[derive(Default)]
 struct Recorded {
+    declarations: Option<(Types, BTreeMap<String, Signature>)>,
     bodies: BTreeMap<String, Vec<a::Statement>>,
     outcomes: BTreeMap<String, std::result::Result<(), Diagnostic>>,
     /// The values of the matches a refutable `let` or a `?` became (`early_exit::guarded`).
@@ -27,8 +28,15 @@ struct Recorded {
 
 /// Whether `emit-core` is collecting the checker's bodies and verdicts.
 pub(super) fn recording() -> bool { RECORD.with(|r| r.borrow().is_some()) }
-pub(super) fn record_body(name: &str, body: &[a::Statement]) {
-    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.bodies.insert(name.to_string(), body.to_vec()); });
+// Keep the first pass's declarations, before body checks refine them or
+// infer proof requirements. These are the types of the expanded source.
+pub(super) fn record_declarations(layouts: &Types, signatures: &BTreeMap<String, Signature>) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
+        r.declarations.get_or_insert_with(|| (layouts.clone(), signatures.clone()));
+    });
+}
+pub(super) fn record_body(name: &str, body: Vec<a::Statement>) {
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.bodies.insert(name.to_string(), body); });
 }
 pub(super) fn record_outcome(name: &str, outcome: &Result<()>) {
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
@@ -70,10 +78,8 @@ pub(crate) fn emit(source: &str, modules: &[usize], standard: &[bool]) -> String
     }
     let expanded = match prepare(&syntax) { Ok(p) => p, Err(e) => { let _ = writeln!(text, ";; program refused before checking: {} {}", e.code, one_line(&e.message)); return text; } };
     let user = |module: u32| syntax.packages.get(module as usize).is_none_or(|p| !p.1) && !standard.get(module as usize).copied().unwrap_or(false);
-    let mut emitter = match declarations(&expanded, &mut None, crate::parser::Target::Wasm) {
-        Ok(CheckedDeclarations { layouts, signatures, .. }) => Some(Emitter::new(&expanded, layouts, signatures, recorded.guards.clone())),
-        Err(_) => None,
-    };
+    let mut emitter = recorded.declarations.map(|(layouts, signatures)|
+        Emitter::new(&expanded, layouts, signatures, recorded.guards));
     let mut lines = Vec::new();
     for declaration in &expanded.declarations {
         let a::Declaration::Function(f) = declaration else { continue };

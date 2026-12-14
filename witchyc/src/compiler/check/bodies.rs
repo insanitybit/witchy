@@ -57,6 +57,7 @@ fn check_bodies(
     target: crate::parser::Target,
 ) -> Result<Program> {
     let CheckedDeclarations { mut layouts, mut signatures, main, secret_slots } = declarations(program, at, target)?;
+    if super::core_emit::recording() { super::core_emit::record_declarations(&layouts, &signatures); }
     let main = match main { Some(main) => main, None => return Err(error(missing_main(program))) };
     let reach = Reach::of(program);
     // A type or trait named where only one can be: declared in the naming file, or offered by a
@@ -613,9 +614,10 @@ fn check_bodies(
             source_body = crate::compiler::using::mutable_patterns(source_body);
             source_body = crate::compiler::using::parameters(source_body, &taken, &f.result)?;
             checker.note_disposers(&source_body);
-            // `witchyc emit-core`: the body as the checker reads it (core_emit.rs).
-            if super::core_emit::recording() { super::core_emit::record_body(&f.name, &source_body); }
             let checked = checker.block(&source_body);
+            // Keep the exact body the checker read, even on refusal. It is
+            // no longer borrowed, so emit-core can take it without a copy.
+            if super::core_emit::recording() { super::core_emit::record_body(&f.name, source_body); }
             // Fail closed: a caller that asked for a hint and went on without one must not decide
             // what the program means, or which refusal is shown, once the work has run out.
             if checker.hint_work > HINT_WORK { return Err(Diagnostic::new("W0401", f.span.clone(), HINT_WORK_MESSAGE)); }

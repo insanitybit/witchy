@@ -986,15 +986,18 @@ def run_seeds(seeds, args, rules):
 
 def run_seed(seed, args, rules, text=None, rows=None):
     text = generate(seed) if text is None else text
-    with tempfile.TemporaryDirectory(prefix="gen-loans-") as d:
-        if rows is None:
+    # Batched seeds already have a verdict. Only standalone comparisons
+    # and individual minimisations need another workspace.
+    if rows is None:
+        with tempfile.TemporaryDirectory(prefix="gen-loans-") as d:
             rows = compare_text(text, args.witchyc, args.checker, d)
-        found = []
-        for name, category, detail in rows:
-            if category in core_compare.DISAGREE:
-                rule = allowed_by(rules, category, detail, seed, name)
-                case = {"seed": seed, "function": name, "category": category, "detail": detail, "rule": rule}
-                if args.minimise and (rule is None or args.minimise_all):
+    found = []
+    for name, category, detail in rows:
+        if category in core_compare.DISAGREE:
+            rule = allowed_by(rules, category, detail, seed, name)
+            case = {"seed": seed, "function": name, "category": category, "detail": detail, "rule": rule}
+            if args.minimise and (rule is None or args.minimise_all):
+                with tempfile.TemporaryDirectory(prefix="gen-loans-") as d:
                     small = minimise(text, name, category, detail, args.witchyc, args.checker, d)
                     case["minimal"] = small
                     rows2 = compare_text(small, args.witchyc, args.checker, d)
@@ -1002,8 +1005,8 @@ def run_seed(seed, args, rules, text=None, rows=None):
                     if args.execute and category == "compiler-accepts-model-refuses":
                         case["run"] = execute(small, args.witchyc, args.host, d)
                         case["run-full"] = execute(text, args.witchyc, args.host, d)
-                found.append(case)
-        return seed, text, rows, found
+            found.append(case)
+    return seed, text, rows, found
 
 
 def main():
