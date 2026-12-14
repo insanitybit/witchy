@@ -123,11 +123,11 @@ pub(super) const SHIFTS: Contract = Contract {
 
 pub(super) const PAIRS: Contract = Contract {
     name: "pairs",
-    requires: "private carriers",
-    reads: "lane dependencies,types",
-    writes: "packed values",
-    invalidates: "definitions,uses",
-    charges: "tree visits",
+    requires: "private carriers or scalar recurrence",
+    reads: "lane dependencies,types,loop inputs,exits",
+    writes: "packed values,guarded loop prefix",
+    invalidates: "definitions,uses,flow",
+    charges: "tree visits,growth",
     consumers: "scalar,codegen",
 };
 
@@ -174,11 +174,31 @@ pub(super) const SCAN: Contract = Contract {
 pub(super) const UNROLL: Contract = Contract {
     name: "unroll",
     requires: "typed loop",
-    reads: "trip,exits,local pressure",
+    reads: "trip,exits,local pressure,constant control values,array indices",
     writes: "loop copies",
     invalidates: "loop facts,definitions,memory",
     charges: "loop visits,growth",
     consumers: "induction,scalar",
+};
+
+pub(super) const CARRIES: Contract = Contract {
+    name: "carries",
+    requires: "simplified scalar operations",
+    reads: "wrapping arithmetic,unsigned comparisons,operand order",
+    writes: "double-width arithmetic",
+    invalidates: "definitions,uses",
+    charges: "instructions,word pairs",
+    consumers: "Cranelift",
+};
+
+pub(super) const WORD_LOOPS: Contract = Contract {
+    name: "wordloops",
+    requires: "simplified control flow",
+    reads: "unsigned bounds,induction,word operations",
+    writes: "loop prefix",
+    invalidates: "flow,definitions,uses,memory",
+    charges: "instructions,growth",
+    consumers: "Cranelift",
 };
 
 pub(super) const EFFECTS: Contract = Contract {

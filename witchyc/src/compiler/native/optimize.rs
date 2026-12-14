@@ -118,6 +118,8 @@ pub(super) struct Pipeline {
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
+    fixed_budget: usize,
+    double: bool,
     special_clones: usize,
     special_budget: usize,
     pub(super) special_leaf_budget: usize,
@@ -166,6 +168,8 @@ pub(super) struct Pipeline {
     quotient: bool,
     frame_budget: Option<usize>,
     quotient_budget: usize,
+    carry_budget: Option<usize>,
+    word_budget: Option<usize>,
     aggregate_budget: usize,
     calls: bool,
     local_budget: usize,
@@ -175,6 +179,7 @@ pub(super) struct Pipeline {
     aggregates: bool,
     nested: bool,
     pairs: bool,
+    recurrences: bool,
     snapshots: bool,
     captures: bool,
     specialize: bool,
@@ -245,6 +250,8 @@ impl Pipeline {
         let mut peel = literals;
         let mut arithmetic = literals;
         let mut canonical = literals;
+        let mut fixed = literals;
+        let mut double = literals;
         let mut reductions = literals;
         let broad_reuse = match setting("WITCHY_NATIVE_REUSE")?.as_str() {
             "" | "auto" => false,
@@ -282,6 +289,8 @@ impl Pipeline {
         let mut stream_conditions = true;
         let mut frames = literals;
         let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
+        let mut carries = quotient;
+        let mut word_loops = quotient;
         let mut shifts = literals;
         let mut divisors = literals;
         let mut predicates = scan;
@@ -304,6 +313,7 @@ impl Pipeline {
             _ => return Err(error("expected WITCHY_NATIVE_PROMOTION=auto or broad")),
         };
         let mut pairs = scan;
+        let mut recurrences = scan;
         let mut snapshots = scan;
         let mut aggregates = literals;
         let mut nested = literals;
@@ -327,6 +337,7 @@ impl Pipeline {
                 "captures" => captures = false,
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
+                "recurrences" => recurrences = false,
                 "stream" => stream = false,
                 "stdio" => local_streams = false,
                 "byteinput" => buffer_input = false,
@@ -344,6 +355,8 @@ impl Pipeline {
                 "scan" => scan = false,
                 "frames" => frames = false,
                 "quotient" => quotient = false,
+                "carries" => carries = false,
+                "wordloops" => word_loops = false,
                 "shifts" => shifts = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
@@ -357,6 +370,8 @@ impl Pipeline {
                 "induction" => induction = false,
                 "arithmetic" => arithmetic = false,
                 "canonical" => canonical = false,
+                "fixedloops" => fixed = false,
+                "double" => double = false,
                 "reductions" => reductions = false,
                 "peel" => peel = false,
                 "entryguards" => entryguards = false,
@@ -485,6 +500,8 @@ impl Pipeline {
             unroll,
             expansion: cap(8192),
             loop_visits: cap(16384),
+            double,
+            fixed_budget: if fixed && canonical && unroll.is_none() { cap(1 << 16) } else { 0 },
             special_clones: cap(128),
             special_leaf_budget: if specialize && relations { cap(4096) } else { 0 },
             special_budget: if specialize { cap(65536) } else { 0 },
@@ -498,6 +515,7 @@ impl Pipeline {
             local_fields,
             fragment_budget: cap(1 << 16),
             capture_budget: if captures { cap(1 << 18) } else { 0 },
+            recurrences: pairs && recurrences,
             pair_budget: if pairs { cap(65536) } else { 0 },
             scan,
             widen: widen && scan && fold,
@@ -518,6 +536,8 @@ impl Pipeline {
             quotient,
             frame_budget: frames.then(|| cap(1 << 18)),
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
+            carry_budget: carries.then_some(cap(1 << 18)),
+            word_budget: (word_loops && unroll.is_none()).then_some(cap(1 << 17)),
             conditions: scan && predicates && conditions,
             condition_budget: cap(4096),
             late_conditions,
@@ -1124,6 +1144,42 @@ impl Pipeline {
         Ok(())
     }
 
+    pub(super) fn carries(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut decisions = self.report.as_ref().map(|_| String::new());
+        let before = self.carry_budget.unwrap_or(0);
+        let (status, count) = match &mut self.carry_budget {
+            None => ("disabled", 0),
+            Some(budget) => super::carry::combine(f, budget, decisions.as_mut()),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.carry_budget.unwrap_or(0);
+            report.row(contracts::CARRIES, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn word_loops(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut decisions = self.report.as_ref().map(|_| String::new());
+        let before = self.word_budget.unwrap_or(0);
+        let available = self.expansion;
+        let (status, count) = match &mut self.word_budget {
+            None => ("disabled", 0),
+            Some(budget) => super::word_loops::run(f, budget, &mut self.expansion, decisions.as_mut()),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.word_budget.unwrap_or(0);
+            let growth = available - self.expansion;
+            report.row(contracts::WORD_LOOPS, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t{count}\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn frames(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
         if f.sized_stack_slots.is_empty() { return Ok(()); }
         let start = self.report.as_ref().map(|_| Instant::now());
@@ -1299,7 +1355,12 @@ impl Pipeline {
     }
 
     pub(super) fn pairs(&self) -> super::body::pairs::Pairs {
-        super::body::pairs::Pairs { snapshots: self.snapshots && self.pairs, limit: self.pair_budget.min(256), ..Default::default() }
+        super::body::pairs::Pairs {
+            snapshots: self.snapshots && self.pairs,
+            recurrences: self.recurrences,
+            limit: self.pair_budget.min(256),
+            ..Default::default()
+        }
     }
 
     pub(super) fn finish_divisions(&mut self, index: usize, counts: super::body::divisors::Counts) -> Result<(), Diagnostic> {
@@ -1317,6 +1378,7 @@ impl Pipeline {
 
     pub(super) fn finish_pairs(&mut self, index: usize, state: super::body::pairs::Pairs) -> Result<(), Diagnostic> {
         self.pair_budget -= state.visits;
+        self.expansion -= state.growth;
         if let Some(report) = &mut self.report {
             let status = if state.packed > 0 { "applied" }
                 else if !self.pairs { "disabled" }
@@ -1328,8 +1390,8 @@ impl Pipeline {
                 if !detail.is_empty() { detail.push(','); }
                 detail.push_str(&state.sites);
             }
-            report.row(contracts::PAIRS, index, "lower", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
-                state.visits, state.elapsed, state.packed, state.declined)).map_err(error)?;
+            report.row(contracts::PAIRS, index, "lower", &detail, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t{}\t0\t0\t0\t{}",
+                state.visits, state.growth, state.elapsed, state.packed, state.declined)).map_err(error)?;
         }
         Ok(())
     }
@@ -1357,6 +1419,8 @@ impl Pipeline {
             factor: self.unroll,
             available: self.expansion.min(256),
             visit_limit: self.loop_visits.min(128),
+            double: self.double,
+            fixed_budget: self.fixed_budget.min(4096),
             ..Default::default()
         }
     }
@@ -1368,6 +1432,7 @@ impl Pipeline {
     ) -> Result<(), Diagnostic> {
         self.expansion -= state.growth;
         self.loop_visits -= state.visits;
+        self.fixed_budget -= state.fixed_visits;
         if let Some(report) = &mut self.report {
             let status = if !self.shifts { "disabled" }
                 else if state.shifts_removed != 0 { "applied" }
@@ -1453,7 +1518,7 @@ impl Pipeline {
                 "no-counted-loop"
             };
             report.row(contracts::UNROLL, index, "lower", &state.decisions, format_args!("{index}\t{status}\t{}\t0\t0\t0\t{}\t{}\t0\t0\t0\t{}\t{}\t{}",
-                state.visits - state.scan_visits - state.considered, state.growth - state.fold_growth - scan_growth - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
+                state.visits + state.fixed_visits - state.scan_visits - state.considered, state.growth - state.fold_growth - scan_growth - state.unswitch_growth - state.split_growth, state.ns.saturating_sub(state.split_ns), state.full, state.partial, state.declined
             ))
             .map_err(error)?;
         }

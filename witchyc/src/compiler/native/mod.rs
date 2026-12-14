@@ -12,6 +12,8 @@ mod frames;
 mod guards;
 mod edges;
 mod scalar;
+mod carry;
+mod word_loops;
 mod body;
 pub(super) mod build;
 mod inline;
@@ -713,6 +715,8 @@ fn object(
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
         optimizer.quotients(&mut context.func, i)?;
+        optimizer.carries(&mut context.func, i)?;
+        optimizer.word_loops(&mut context.func, i)?;
         optimizer.frames(&mut context.func, i)?;
         let function_id = function.id;
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;

@@ -1,0 +1,292 @@
+//! Form a full-width prefix after inlining, range elimination and carry
+//! formation. The source loop still handles short inputs and the tail.
+//! Copies execute sequentially, even when reads and writes overlap.
+use cranelift_codegen::{
+    cursor::{Cursor, FuncCursor},
+    ir::{
+        Block, BlockArg, Function, Inst, InstBuilder, InstructionData as Data, Opcode as Op, Value,
+        ValueDef, condcodes::IntCC, types::I64,
+    },
+};
+
+const WIDTH: usize = 4;
+const MAX_ARGS: usize = 12;
+const MAX_BODY: usize = 36;
+
+struct Plan {
+    entry: Inst,
+    test: Block,
+    initial: Vec<Value>,
+    index: usize,
+    end: Value,
+    body: Vec<Inst>,
+    back: Vec<Value>,
+}
+
+fn constant(f: &Function, v: Value, want: i64) -> bool {
+    let d = &f.dfg;
+    matches!(d.value_def(d.resolve_aliases(v)), ValueDef::Result(i, 0)
+        if matches!(d.insts[i], Data::UnaryImm { opcode: Op::Iconst, imm } if imm.bits() == want))
+}
+
+fn plan(f: &Function, test: Block) -> Option<Plan> {
+    let d = &f.dfg;
+    let params = d.block_params(test);
+    if !(2..=MAX_ARGS).contains(&params.len()) {
+        return None;
+    }
+    let first = f.layout.first_inst(test)?;
+    let Data::IntCompare {
+        opcode: Op::Icmp,
+        cond: IntCC::UnsignedLessThan,
+        args: [i, n],
+    } = d.insts[first]
+    else {
+        return None;
+    };
+    let (i, n) = (d.resolve_aliases(i), d.resolve_aliases(n));
+    if d.value_type(i) != I64 {
+        return None;
+    }
+    let index = params.iter().position(|&v| v == i)?;
+    let mut condition = d.first_result(first);
+    let mut last = f.layout.next_inst(first)?;
+    if let Data::Unary {
+        opcode: Op::Uextend,
+        arg,
+    } = d.insts[last]
+    {
+        if d.resolve_aliases(arg) != condition {
+            return None;
+        }
+        condition = d.first_result(last);
+        last = f.layout.next_inst(last)?;
+    }
+    let Data::Brif {
+        arg,
+        blocks: [yes, no],
+        ..
+    } = d.insts[last]
+    else {
+        return None;
+    };
+    let lane = yes.block(&d.value_lists);
+    if d.resolve_aliases(arg) != condition
+        || lane == test
+        || lane == no.block(&d.value_lists)
+        || !d.block_params(lane).is_empty()
+    {
+        return None;
+    }
+
+    // Enter only from a direct jump with zero as the initial index. A
+    // separate entry into the original header still uses the old loop.
+    let from = f.layout.prev_block(test)?;
+    if from == lane {
+        return None;
+    }
+    let entry = f.layout.last_inst(from)?;
+    let Data::Jump { destination, .. } = d.insts[entry] else {
+        return None;
+    };
+    if destination.block(&d.value_lists) != test {
+        return None;
+    }
+    let tail = f.layout.last_inst(lane)?;
+    let Data::Jump {
+        destination: repeat,
+        ..
+    } = d.insts[tail]
+    else {
+        return None;
+    };
+    if repeat.block(&d.value_lists) != test {
+        return None;
+    }
+    let initial = destination
+        .args(&d.value_lists)
+        .map(|a| Some(d.resolve_aliases(a.as_value()?)))
+        .collect::<Option<Vec<_>>>()?;
+    let back = repeat
+        .args(&d.value_lists)
+        .map(|a| Some(d.resolve_aliases(a.as_value()?)))
+        .collect::<Option<Vec<_>>>()?;
+    if !constant(f, initial[index], 0) {
+        return None;
+    }
+    let end = match params.iter().position(|&v| v == n) {
+        Some(k) if back[k] == n => initial[k],
+        Some(_) => return None,
+        None => n,
+    };
+    let ValueDef::Result(step, 0) = d.value_def(back[index]) else {
+        return None;
+    };
+    let Data::Binary {
+        opcode: Op::Iadd,
+        args: [x, one],
+    } = d.insts[step]
+    else {
+        return None;
+    };
+    if f.layout.inst_block(step) != Some(lane) || d.resolve_aliases(x) != i || !constant(f, one, 1)
+    {
+        return None;
+    }
+    // Header instructions are skipped between copies. Only the parameters
+    // may flow from there to the body or the next iteration.
+    let header_result = |v| {
+        matches!(d.value_def(d.resolve_aliases(v)), ValueDef::Result(inst, _)
+        if f.layout.inst_block(inst) == Some(test))
+    };
+    if back.iter().copied().any(header_result) {
+        return None;
+    }
+    let mut body = Vec::new();
+    let (mut loads, mut stores, mut arithmetic) = (0, 0, false);
+    for inst in f.layout.block_insts(lane).take_while(|&inst| inst != tail) {
+        if body.len() == MAX_BODY || d.inst_args(inst).iter().copied().any(header_result) {
+            return None;
+        }
+        match d.insts[inst].opcode() {
+            Op::Load if d.value_type(d.first_result(inst)) == I64 => loads += 1,
+            Op::Store if d.value_type(d.inst_args(inst)[0]) == I64 => stores += 1,
+            Op::Umulhi | Op::Isplit | Op::Select => arithmetic = true,
+            Op::Iconst
+            | Op::Iadd
+            | Op::Isub
+            | Op::Imul
+            | Op::Ishl
+            | Op::Ushr
+            | Op::Band
+            | Op::Bor
+            | Op::Bxor
+            | Op::Icmp
+            | Op::Uextend
+            | Op::Iconcat
+            | Op::Splat
+            | Op::Insertlane
+            | Op::Extractlane => {}
+            _ => return None,
+        }
+        body.push(inst);
+    }
+    if !(1..=2).contains(&loads) || stores != 1 || !arithmetic {
+        return None;
+    }
+    Some(Plan {
+        entry,
+        test,
+        initial,
+        index,
+        end,
+        body,
+        back,
+    })
+}
+
+fn expand(f: &mut Function, p: Plan) {
+    let fast = f.dfg.make_block();
+    f.layout.insert_block(fast, p.test);
+    let params = f.dfg.block_params(p.test).to_vec();
+    // Keep bases and other unchanged arguments outside the loop. Only
+    // the induction variable and evolving state need new parameters.
+    let mut args = p.initial.clone();
+    let mut evolving = Vec::new();
+    for (k, &param) in params.iter().enumerate() {
+        if p.back[k] != param {
+            evolving.push(k);
+            let ty = f.dfg.value_type(param);
+            args[k] = f.dfg.append_block_param(fast, ty);
+        }
+    }
+    // floor(n / WIDTH) * WIDTH never exceeds n. Each copy consumes a
+    // whole group before testing the next index, so even n=MAX cannot wrap.
+    let carried = |values: &[Value]| {
+        evolving
+            .iter()
+            .map(|&k| values[k].into())
+            .collect::<Vec<BlockArg>>()
+    };
+    let start = carried(&p.initial);
+    let initial: Vec<BlockArg> = p.initial.into_iter().map(Into::into).collect();
+    let mut pos = FuncCursor::new(f).at_inst(p.entry);
+    let mask = pos.ins().iconst(I64, -(WIDTH as i64));
+    let stop = pos.ins().band(p.end, mask);
+    pos.ins().brif(stop, fast, &start, p.test, &initial);
+    f.layout.remove_inst(p.entry);
+    let mut map = Vec::with_capacity(params.len() + p.body.len() * 2);
+    for _ in 0..WIDTH {
+        map.clear();
+        map.extend(params.iter().copied().zip(args.iter().copied()));
+        let resolve = |v, map: &[(Value, Value)]| {
+            map.iter()
+                .rev()
+                .find(|pair| pair.0 == v)
+                .map_or(v, |pair| pair.1)
+        };
+        for &inst in &p.body {
+            let copy = f.dfg.clone_inst(inst);
+            f.set_srcloc(copy, f.srcloc(inst));
+            for arg in 0..f.dfg.inst_args(copy).len() {
+                let old = f.dfg.resolve_aliases(f.dfg.inst_args(copy)[arg]);
+                f.dfg.inst_args_mut(copy)[arg] = resolve(old, &map);
+            }
+            f.layout.append_inst(copy, fast);
+            map.extend(
+                f.dfg
+                    .inst_results(inst)
+                    .iter()
+                    .copied()
+                    .zip(f.dfg.inst_results(copy).iter().copied()),
+            );
+        }
+        for (v, &back) in args.iter_mut().zip(&p.back) {
+            *v = resolve(back, &map);
+        }
+    }
+    let mut pos = FuncCursor::new(f).at_bottom(fast);
+    let more = pos.ins().icmp(IntCC::UnsignedLessThan, args[p.index], stop);
+    let back = carried(&args);
+    let next: Vec<BlockArg> = args.into_iter().map(Into::into).collect();
+    pos.ins().brif(more, fast, &back, p.test, &next);
+}
+
+pub(super) fn run(
+    f: &mut Function,
+    budget: &mut usize,
+    expansion: &mut usize,
+    mut sites: Option<&mut String>,
+) -> (&'static str, usize) {
+    let size = f.dfg.num_insts();
+    if !(10..=2048).contains(&size) || f.dfg.num_blocks() < 4 {
+        return ("size", 0);
+    }
+    if size > *budget {
+        return ("budget", 0);
+    }
+    *budget -= size;
+    let mut room = (*expansion).min(384);
+    let mut count = 0;
+    let mut block = f.layout.entry_block();
+    while let Some(b) = block {
+        block = f.layout.next_block(b);
+        let Some(p) = plan(f, b) else { continue };
+        let growth = p.body.len() * WIDTH + 5;
+        if growth > room {
+            continue;
+        }
+        if let Some(out) = sites.as_deref_mut() {
+            use std::fmt::Write as _;
+            if !out.is_empty() {
+                out.push(',');
+            }
+            write!(out, "{b}x{WIDTH}").unwrap();
+        }
+        room -= growth;
+        *expansion -= growth;
+        expand(f, p);
+        count += 1;
+    }
+    (if count > 0 { "applied" } else { "no-match" }, count)
+}

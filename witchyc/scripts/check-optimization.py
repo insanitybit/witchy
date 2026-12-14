@@ -8708,6 +8708,252 @@ fn main(console: Console<Write>):
     assert fast.count("icmp") + 1 == slow.count("icmp"), (fast, slow)
 
 
+def check_fixed_and_wide():
+    import struct
+
+    source = Path(tmp) / "numeric.wy"
+    source.write_text("""import console
+import float
+
+type Item:
+    x: F64
+    change: F64
+
+fn update(items: &mut [Item; 6]):
+    for i in 0..6:
+        let mut j = i + 1
+        while j < 6:
+            let amount = items[i].x + items[j].x
+            items[i].change += amount
+            items[j].change -= amount
+            j += 1
+    for i in 0..6:
+        items[i].x += items[i].change
+
+fn visit(values: &mut [U64; 6]) -> U64:
+    let mut cursor: U64 = 2
+    while cursor < 6:
+        values[cursor] += cursor
+        cursor += 1
+    return cursor
+
+fn shorten(values: &mut [U64; 6]):
+    let mut stop: U64 = 5
+    let mut i: U64 = 0
+    while i < stop:
+        values[i] += 10
+        stop -= 1
+        i += 1
+
+fn jump(values: &mut [U64; 6]):
+    let mut i: U64 = 1
+    while i < 6:
+        values[i] += 100
+        i += 2
+
+fn increase(out: &Console<Write>, a: U64, b: U64, top: U64):
+    let low = U64.wrapping_add(a, b)
+    let flag: U64 = if b > low: 1 else: 0
+    let high = U64.wrapping_add(flag, top)
+    out.print_int(low)
+    out.print_int(high)
+
+fn decrease(out: &Console<Write>, a: U64, b: U64, top: U64):
+    let low = U64.wrapping_sub(a, b)
+    let flag: U64 = if a < b: 1 else: 0
+    let high = U64.wrapping_sub(top, flag)
+    out.print_int(low)
+    out.print_int(high)
+
+fn unrelated(out: &Console<Write>, a: U64, b: U64, c: U64):
+    let low = U64.wrapping_add(a, b)
+    let flag: U64 = if low < c: 1 else: 0
+    out.print_int(U64.wrapping_add(a, flag))
+    let other: U64 = if low < a: 1 else: 0
+    out.print_int(U64.wrapping_add(low, other))
+
+fn borrow(out: &Console<Write>, x: U64, y: U64, old: U64):
+    let diff = U64.wrapping_sub(x, y)
+    let needed: U64 = if x < y: 1 else: 0
+    out.print_int(diff)
+    out.print_int(if x == y: old else: needed)
+
+fn mix(data: &mut [U64], seed: U64):
+    let mut carry = seed
+    for i in 0..data.len():
+        let x = data[i]
+        let sum = U64.wrapping_add(x, carry)
+        let overflow: U64 = if sum < x: 1 else: 0
+        carry = U64.wrapping_add(x, overflow)
+        data[i] = sum
+
+fn different(data: &mut [U64], seed: U64):
+    let mut i: U64 = 1
+    while i < data.len():
+        data[i] = if data[i] > seed: i else: seed
+        i += 1
+
+fn orbit(out: &Console<Write>, n: U64, end: F64):
+    for x in 0..n:
+        let speed = F64.from_u64(x) / 4.0
+        let mut value = 0.0
+        let mut total = 0.0
+        let mut i: U64 = 0
+        while i < 23 && value < end:
+            value = value + speed
+            total = total + value
+            i += 1
+        out.print_int(x)
+        out.print_int(i)
+        out.print_int(F64.bits(total))
+
+fn change(out: &Console<Write>, n: U64, sign: F64):
+    let mut factor = sign
+    for x in 0..n:
+        let mut count = 0.0
+        let mut product = 1.0
+        let mut i: U64 = 0
+        while i < 17 && 19.0 >= count:
+            count = count + 1.0
+            product = product * factor
+            i += 1
+        if x == 5:
+            break
+        out.print_int(F64.bits(product))
+        factor = -factor
+
+fn noisy(out: &Console<Write>, n: U64):
+    for x in 0..n:
+        let mut a = F64.from_u64(x)
+        let mut b = 1.0
+        let mut i: U64 = 0
+        while i < 16 && a <= 2.0:
+            a = a + b
+            b = b * 2.0
+            out.print_int(i)
+            i += 1
+
+fn twice(out: &Console<Write>, x: F64):
+    out.print_int(F64.bits(x * 2.0))
+    out.print_int(F64.bits(2.0 * x))
+
+fn main(out: Console<Write>):
+    let mut data: [Item; 6] = [Item(1.0, 0.0); 6]
+    update(&mut data)
+    for i in 0..6:
+        out.print_f64(data[i].x, 1)
+    let mut words: [U64; 6] = [0; 6]
+    out.print_int(visit(&mut words))
+    shorten(&mut words)
+    jump(&mut words)
+    for i in 0..6:
+        out.print_int(words[i])
+    increase(&out, 18446744073709551615, 2, 18446744073709551615)
+    increase(&out, 5, 2, 9)
+    decrease(&out, 0, 1, 0)
+    decrease(&out, 5, 5, 9)
+    unrelated(&out, 1, 2, 4)
+
+    borrow(&out, 10, 3, 1)
+    borrow(&out, 4, 4, 1)
+    borrow(&out, 2, 5, 0)
+    let mut values: [U64; 11] = [18446744073709551615; 11]
+    for n in 0..12:
+        let part = values.slice_mut().part(0, n)
+        mix(part, n)
+        for i in 0..part.len():
+            out.print_int(part[i])
+    different(values.slice_mut(), 4)
+    out.print_int(values[7])
+    orbit(&out, 0, 7.0)
+    orbit(&out, 9, 3.0)
+    orbit(&out, 3, 0.0 / 0.0)
+    change(&out, 10, 0.0)
+    change(&out, 4, 2.0)
+    noisy(&out, 4)
+    twice(&out, -0.0)
+    twice(&out, F64.from_bits(1))
+    twice(&out, F64.from_bits(9218868437227405311))
+    twice(&out, F64.from_bits(9218868437227405312))
+    twice(&out, F64.from_bits(9218868437227405313))
+""")
+    expected = (b"11.0\n7.0\n3.0\n-1.0\n-5.0\n-9.0\n6\n10\n110\n12\n103\n4\n105\n"
+                b"1\n0\n7\n9\n18446744073709551615\n18446744073709551615\n0\n9\n2\n3\n"
+                b"7\n0\n0\n1\n18446744073709551613\n1\n")
+    mask = (1 << 64) - 1
+    words = [mask] * 11
+    for n in range(12):
+        carry = n
+        for i in range(n):
+            value = words[i] + carry
+            carry = (words[i] + (value >> 64)) & mask
+            words[i] = value & mask
+            expected += f"{words[i]}\n".encode()
+    expected += f"{7 if words[7] > 4 else 4}\n".encode()
+    # The first lane can hit the iteration limit before another starts.
+    # In change, the outer suffix flips the sign of a captured operand.
+    def bits(value):
+        return struct.unpack("Q", struct.pack("d", value))[0]
+
+    lanes = []
+    for end, n in ((3.0, 9), (float("nan"), 3)):
+        for x in range(n):
+            value = total = 0.0
+            i = 0
+            while i < 23 and value < end:
+                value += x / 4.0
+                total += value
+                i += 1
+            lanes.extend((x, i, bits(total)))
+    for factor, n in ((0.0, 5), (2.0, 4)):
+        for _ in range(n):
+            lanes.append(bits(factor ** 17))
+            factor = -factor
+    lanes.extend((0, 1, 0, 1, 0))
+    for word in (1 << 63, 2, 9218868437227405312, 9218868437227405312, 9221120237041090560):
+        lanes.extend((word, word))
+    expected += "".join(f"{v}\n" for v in lanes).encode()
+    for mode in ("default", "disabled", "budget"):
+        report = source.with_suffix("." + mode + ".tsv")
+        opts = dict(WITCHY_NATIVE_INLINING="off", WITCHY_NATIVE_ARGUMENTS="off",
+                    WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_REPORT=str(report))
+        if mode == "disabled":
+            opts["WITCHY_NATIVE_OPT_DISABLE"] = "fixedloops,carries,wordloops,recurrences,double"
+        if mode == "budget":
+            opts["WITCHY_NATIVE_OPT_BUDGET"] = "1"
+        result = run(compiler, "build", source, "-o", exe, "--target=native",
+                     "--profile=release", **opts)
+        actual = run(exe, "--output").stdout
+        assert actual == expected, (mode, actual)
+        with report.open() as stream:
+            rows = {(r["pass"], r["instance_key"].split("@")[0]): r
+                    for r in csv.DictReader(stream, delimiter="\t")}
+        active = mode == "default"
+        for name, count in (("update", 2), ("visit", 1), ("shorten", 0), ("jump", 0)):
+            row = rows["unroll", name]
+            assert row["decisions"].count("fixed-array") == count * active, row
+        assert ("grouped-stores=" in rows["regions", "update"]["decisions"]) == active
+        for name in ("mix", "different"):
+            row = rows["wordloops", name]
+            assert int(row["partial"]) == int(active and name == "mix"), row
+        for name in ("increase", "decrease", "borrow", "mix", "unrelated"):
+            row = rows["carries", name]
+            assert int(row["forwarded"]) == int(active and name in ("increase", "decrease", "mix")), row
+        code = result.stderr.decode()
+        for name in ("orbit", "change", "noisy"):
+            row = rows["pairs", name]
+            assert ("f64x2:recurrence" in row["decisions"]) == (active and name != "noisy"), row
+        twice = code.split("; : twice as lowered\n")[1].split("}")[0]
+        assert ("fmul" in twice) == (mode == "disabled"), twice
+        assert ("fadd" in twice) == (mode != "disabled"), twice
+        update = code.split("; update after Cranelift's mid-end\n")[1].split("}")[0]
+        assert ("brif" not in update) == active, update
+        if active:
+            for name, op in (("increase", "iadd"), ("decrease", "isub")):
+                body = code.split(f"; {name} after Cranelift's mid-end\n")[1].split("}")[0]
+                assert "isplit" in body and op in body, body
+
+
 def check_literal():
     literal = Path(tmp) / "literal.wy"
     sample = fixtures.parents[1] / "benchmarks/witchy/parts/literal-read.wy"
@@ -8750,7 +8996,7 @@ def check_literal():
         assert candidates and all(r["stage"] == stage and r["visits"] == "0" for r in candidates)
         rows = [r for r in rows if r["pass"] != name]
     passes = {"calls", "aggregates", "pairs", "scan", "unroll", "literals",
-              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "shifts", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "selects", "columns", "linear"}
+              "specialize", "captures", "edges", "scalar", "guards", "regions", "divisors", "shifts", "effects", "induction", "unswitch", "reductions", "fold", "placement", "quotient", "carries", "wordloops", "selects", "columns", "linear"}
     for instance in {row["instance"] for row in rows}:
         assert {row["pass"] for row in rows if row["instance"] == instance} == passes
     assert fast.count("call fn") < slow.count("call fn"), (fast, slow)
@@ -8775,7 +9021,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

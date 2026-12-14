@@ -3,6 +3,7 @@
 //! The fast loop precedes the unchanged scalar loop, which covers the tail.
 use super::{Binary, Block, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, Result, Stmt, Ty, Value};
 
+mod fixed;
 mod split;
 
 #[derive(Clone, Copy)]
@@ -13,6 +14,7 @@ pub(in crate::compiler::native) enum Tail {
 
 #[derive(Default)]
 pub(in crate::compiler::native) struct State {
+    pub double: bool,
     pub scan: bool,
     pub folds: usize,
     pub fold_growth: usize,
@@ -70,6 +72,9 @@ pub(in crate::compiler::native) struct State {
     pub scan_budget: usize,
     pub scan_ns: u128,
     pub factor: Option<usize>,
+    pub fixed_budget: usize,
+    pub fixed_visits: usize,
+    pub fixed_offsets: bool,
     pub available: usize,
     pub visit_limit: usize,
     pub measure: bool,
@@ -176,7 +181,7 @@ pub(super) fn increment(stmt: &Stmt, canonical: bool) -> Option<u32> {
     }
 }
 
-fn variable(expr: &Expr) -> Option<u32> {
+pub(super) fn variable(expr: &Expr) -> Option<u32> {
     match &expr.kind {
         Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() && p.ty == Ty::U64 => {
             Some(p.root)
@@ -848,6 +853,11 @@ impl Body<'_, '_> {
             return Ok(false);
         };
         let end = variable(b);
+        if self.loops.fixed_visits < self.loops.fixed_budget
+            && self.fixed_loop(index, b, stmts)?
+        {
+            return Ok(true);
+        }
         if stmts.len() > 16
             || b.ty != Ty::U64
             || (end.is_none() && !matches!(b.kind, Logical::U64(_)))

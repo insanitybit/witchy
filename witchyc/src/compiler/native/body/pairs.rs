@@ -12,12 +12,14 @@ use cranelift_frontend::Variable;
 
 #[derive(Default)]
 pub(in crate::compiler::native) struct Pairs {
+    pub recurrences: bool,
     pub snapshots: bool,
     pub copied: usize,
     pub sites: String,
     pub limit: usize,
     pub visits: usize,
     pub packed: usize,
+    pub growth: usize,
     pub declined: usize,
     pub elapsed: u128,
 }

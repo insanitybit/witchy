@@ -178,6 +178,46 @@ impl Field {
     }
 }
 
+// Publishing disjoint updates together lets the backend finish using the
+// fields of one record before computing the next. Only the final batch of
+// ordinary, in-bounds stores through one exclusive loan is eligible. A
+// load, possible failure, control transfer or any other effect ends it.
+fn order_outputs(f: &mut Function, flow: &Flow, roots: &[(Value, Root)]) -> Option<usize> {
+    let block = f.layout.entry_block()?;
+    let ret = f.layout.last_inst(block)?;
+    if f.dfg.insts[ret].opcode() != Op::Return {
+        return None;
+    }
+    let mut writes = Vec::new();
+    for i in f.layout.block_insts(block).rev().skip(1) {
+        let op = f.dfg.insts[i].opcode();
+        if let Data::Store { opcode: Op::Store, args: [v, ptr], flags, offset } = f.dfg.insts[i] {
+            let at = place(f, flow, roots, ptr, true)?;
+            let field = Field::new(at, offset.into(), f.dfg.value_type(v), flags)?;
+            if !field.within_loan(f, roots) || writes.len() >= 48 {
+                return None;
+            }
+            writes.push((field, i));
+        } else if op.can_load() || op.can_store() || op.can_trap() || op.is_call()
+            || op.is_terminator() || op.other_side_effects()
+        {
+            break;
+        }
+    }
+    if writes.len() < 8 || writes.windows(2).all(|p| p[0].0.start >= p[1].0.start) {
+        return None;
+    }
+    writes.sort_unstable_by_key(|(field, _)| field.start);
+    if writes.windows(2).any(|p| p[0].0.root != p[1].0.root || p[0].0.end > p[1].0.start) {
+        return None;
+    }
+    for &(_, store) in &writes {
+        f.layout.remove_inst(store);
+        f.layout.insert_inst(store, ret);
+    }
+    Some(writes.len())
+}
+
 // Removing a dead load requires the same totality proof as crossing
 // it during store elimination. Never include atomics or unknown flags.
 pub(super) fn plain_read(f: &Function, flow: &Flow, roots: &[(Value, Root)], i: Inst) -> bool {
@@ -198,9 +238,9 @@ struct Cell {
     pending: Option<Inst>,
 }
 
-#[derive(Default)]
 struct BlockMemory {
     cells: Vec<Cell>,
+    limit: usize,
 }
 
 impl BlockMemory {
@@ -222,7 +262,7 @@ impl BlockMemory {
                 cell.pending = None;
             }
         }
-        if self.cells.len() < 8 {
+        if self.cells.len() < self.limit {
             self.cells.push(Cell {
                 field,
                 value,
@@ -251,7 +291,7 @@ impl BlockMemory {
         if !overwrites {
             self.observe();
         }
-        if self.cells.len() < 8 {
+        if self.cells.len() < self.limit {
             self.cells.push(Cell {
                 field,
                 value,
@@ -1008,7 +1048,13 @@ impl Regions {
         let mut transfers = Transfers::default();
         let mut joins = Vec::new();
         let mut previous = None;
-        let mut memory = BlockMemory::default();
+        // Straight-line array updates can touch several complete records.
+        // No state can escape to a join or multiply the cost of transfers.
+        let wide = fields && n >= 96 && f.layout.blocks().nth(1).is_none();
+        let mut memory = BlockMemory {
+            cells: Vec::new(),
+            limit: if wide { 48 } else { 8 },
+        };
         // In reverse postorder a unique jump successor follows its
         // predecessor even when inlining placed them far apart.
         let mut order = flow.domtree.cfg_postorder().iter().rev().copied();
@@ -1352,6 +1398,13 @@ impl Regions {
         for inst in dead {
             record!("{inst}=remove-store");
             f.layout.remove_inst(inst);
+        }
+        if wide && stats.stores >= 8 && self.remaining >= n {
+            self.remaining -= n;
+            stats.visits += n;
+            if let Some(count) = order_outputs(f, flow, roots) {
+                record!("grouped-stores={count}");
+            }
         }
         if stats.reused + stats.stores != 0 {
             "applied"

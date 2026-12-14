@@ -6,7 +6,31 @@ use cranelift_codegen::ir::{
     types::F64,
 };
 
+pub(super) fn literal(e: &Expr) -> Option<u64> {
+    if let Logical::Float(Float::FromBits, args) = &e.kind
+        && let Logical::U64(n) = args[0].kind
+    {
+        return Some(n);
+    }
+    None
+}
+
 impl Body<'_, '_> {
+    // Both operands are already evaluated. Doubling by addition has the
+    // same binary64 rounding as multiplication by two, including subnormal
+    // inputs and signed zero. This applies independently to packed lanes.
+    pub(super) fn float_product(&mut self, args: &[Expr], a: Value, b: Value) -> Value {
+        if self.loops.double {
+            if literal(&args[0]) == Some(2.0f64.to_bits()) {
+                return self.fb.ins().fadd(b, b);
+            }
+            if literal(&args[1]) == Some(2.0f64.to_bits()) {
+                return self.fb.ins().fadd(a, a);
+            }
+        }
+        self.fb.ins().fmul(a, b)
+    }
+
     pub(super) fn narrow(&mut self, value: Value, ty: Ty) -> Value {
         if let Ty::Unsigned(scalar) = ty
             && scalar.narrow_index().is_some()
@@ -78,7 +102,7 @@ impl Body<'_, '_> {
                 let comparison = match op {
                     Float::Add => return Ok(self.fb.ins().fadd(a, b)),
                     Float::Sub => return Ok(self.fb.ins().fsub(a, b)),
-                    Float::Mul => return Ok(self.fb.ins().fmul(a, b)),
+                    Float::Mul => return Ok(self.float_product(operands, a, b)),
                     Float::Div => return Ok(self.fb.ins().fdiv(a, b)),
                     Float::Eq => FloatCC::Equal,
                     Float::Ne => FloatCC::NotEqual,

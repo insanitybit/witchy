@@ -15,7 +15,9 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
   the package version alone, as the released crate does, instead of the
   enclosing Git commit. In `src/opts/vector.isle`, forward scalar values
   from splats and lane inserts when the extracted lane is known. This
-  eliminates packing and unpacking inlined two-word products.
+  eliminates packing and unpacking inlined two-word products. In
+  `src/isa/aarch64/lower.isle`, use the zero register for the upper half of
+  a zero-extended right operand of a 128-bit add or subtract.
 - `cranelift-assembler-x64` 0.138.1: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
 

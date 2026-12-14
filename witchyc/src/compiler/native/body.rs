@@ -9,6 +9,7 @@ mod expression;
 mod memory;
 mod numbers;
 mod packed;
+mod recurrences;
 pub(super) mod pairs;
 mod shared;
 pub(super) mod scan;
@@ -531,6 +532,9 @@ impl Body<'_, '_> {
     }
 
     fn lower_loop(&mut self, condition: &Expr, statements: &[Stmt]) -> Result<()> {
+        if self.recurrence_batch(condition, statements)? {
+            return Ok(());
+        }
         let (folds, streams) = (self.loops.folds, self.loops.streams);
         self.scan_prefix(condition, statements)?;
         if self.unroll(condition, statements)? || self.shared_loop(condition, statements)? {

@@ -138,6 +138,17 @@
       (add_vec x y (vector_size ty)))
 
 ;; `i128`
+;; A zero-extended addend contributes only the carry to the upper
+;; word. Use XZR there instead of materializing a zero in a GPR.
+(attr rule iadd_i128_uextend (tag i128))
+(rule iadd_i128_uextend 10 (lower (iadd $I128 x (uextend $I128 y)))
+      (let ((pair ValueRegs x)
+            (lo Reg (value_regs_get pair 0))
+            (hi Reg (value_regs_get pair 1)))
+        (with_flags
+          (add_with_flags_paired $I64 lo (put_in_reg_zext64 y))
+          (adc_paired $I64 hi (zero_reg)))))
+
 (attr rule iadd_i128 (tag i128))
 (rule iadd_i128 -3 (lower (iadd $I128 x y))
       (let
@@ -881,6 +892,15 @@
       (sub_vec x y (vector_size ty)))
 
 ;; `i128`
+(attr rule isub_i128_uextend (tag i128))
+(rule isub_i128_uextend 8 (lower (isub $I128 x (uextend $I128 y)))
+      (let ((pair ValueRegs x)
+            (lo Reg (value_regs_get pair 0))
+            (hi Reg (value_regs_get pair 1)))
+        (with_flags
+          (sub_with_flags_paired $I64 lo (put_in_reg_zext64 y))
+          (sbc_paired $I64 hi (zero_reg)))))
+
 (attr rule isub_i128 (tag i128))
 (rule isub_i128 -1 (lower (isub $I128 x y))
       (sub_i128 x y))

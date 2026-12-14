@@ -55,6 +55,12 @@ impl Body<'_, '_> {
 
     pub(super) fn offset(&mut self, address: Value, index: Value, stride: u32) -> Value {
         if stride == 0 { return address; }
+        // Make disjoint elements visible to the loan-based field pass
+        // before Cranelift folds the scale into a displacement.
+        if self.loops.fixed_offsets && let Some(i) = self.literal_word(index) {
+            let delta = i.wrapping_mul(u64::from(stride));
+            return if delta == 0 { address } else { self.fb.ins().iadd_imm_s(address, delta as i64) };
+        }
         // SSA operands already account for rebinding and effects in the index.
         let block = self.fb.current_block().expect("offset in a native block");
         let key = (block, address, index, stride);
