@@ -14,7 +14,10 @@ pub(super) struct Snapshot(usize);
 pub(super) struct Path {
     live: Vec<Prop>,
     prefix: Vec<Snapshot>,
-    frozen: Vec<(Snapshot, Prop)>,
+    frozen: Vec<(Snapshot, Prop, bool)>,
+    // Guard positions, as used for selecting supporting premises.
+    // The scalar walk trims these at the next guard or obligation.
+    guards: Vec<bool>,
 }
 
 impl std::ops::Deref for Path {
@@ -37,6 +40,12 @@ impl Path {
         self.live.push(fact);
     }
 
+    pub(super) fn guard(&mut self, condition: Prop) {
+        self.guards.resize(self.live.len(), false);
+        self.guards.push(true);
+        self.push(condition);
+    }
+
     pub(super) fn extend(&mut self, facts: Vec<Prop>) {
         self.live.extend(facts);
     }
@@ -57,9 +66,11 @@ impl Path {
     }
 
     pub(super) fn snapshot(&mut self) -> Snapshot {
+        self.guards.truncate(self.live.len());
         let mut tip = self.prefix.last().copied().unwrap_or_default();
         for fact in &self.live[self.prefix.len()..] {
-            self.frozen.push((tip, fact.clone()));
+            let guard = self.guards.get(self.prefix.len()).copied().unwrap_or(false);
+            self.frozen.push((tip, fact.clone(), guard));
             tip = Snapshot(self.frozen.len());
             self.prefix.push(tip);
         }
@@ -70,17 +81,17 @@ impl Path {
     pub(super) fn isolated(&mut self, facts: Vec<Prop>) -> Snapshot {
         let mut tip = Snapshot::default();
         for fact in facts {
-            self.frozen.push((tip, fact));
+            self.frozen.push((tip, fact, false));
             tip = Snapshot(self.frozen.len());
         }
         tip
     }
 
-    pub(super) fn restore<'a>(&'a self, mut tip: Snapshot, scratch: &mut Vec<&'a Prop>) {
+    pub(super) fn restore<'a>(&'a self, mut tip: Snapshot, scratch: &mut Vec<(&'a Prop, bool)>) {
         scratch.clear();
         while tip.0 != 0 {
-            let (parent, fact) = &self.frozen[tip.0 - 1];
-            scratch.push(fact);
+            let (parent, fact, guard) = &self.frozen[tip.0 - 1];
+            scratch.push((fact, *guard));
             tip = *parent;
         }
         scratch.reverse();
@@ -126,9 +137,69 @@ mod tests {
         ] {
             path.restore(snapshot, &mut scratch);
             assert_eq!(
-                scratch.iter().copied().cloned().collect::<Vec<_>>(),
+                scratch
+                    .iter()
+                    .map(|&(fact, _)| fact.clone())
+                    .collect::<Vec<_>>(),
                 values.into_iter().map(prop).collect::<Vec<_>>()
             );
+        }
+    }
+
+    #[test]
+    fn branch_edits_restore_the_same_facts_as_independent_vectors() {
+        let mut path = Path::default();
+        let mut model = Vec::new();
+        let mut saved = Vec::new();
+        let mut guards = Vec::new();
+        let mut seed = 7u32;
+        for i in 0..1024 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let at = (seed as usize >> 8) % (model.len() + 1);
+            match seed >> 29 {
+                0 => {
+                    path.truncate(at);
+                    model.truncate(at);
+                }
+                1 => {
+                    path.pop();
+                    model.pop();
+                }
+                2 => {
+                    let tail = path.split_off(at);
+                    let expected = model.split_off(at);
+                    assert_eq!(tail, expected);
+                    path.push(prop(i));
+                    model.push(prop(i));
+                    path.extend(tail);
+                    model.extend(expected);
+                }
+                3 => saved.push((path.isolated(vec![prop(i)]), vec![prop(i)], vec![])),
+                4 | 5 => {
+                    guards.retain(|&index| index < model.len());
+                    guards.push(model.len());
+                    model.push(prop(i));
+                    path.guard(prop(i));
+                }
+                _ => {
+                    path.push(prop(i));
+                    model.push(prop(i));
+                }
+            }
+            if seed & 3 != 0 {
+                guards.retain(|&index| index < model.len());
+                saved.push((path.snapshot(), model.clone(), guards.clone()));
+            }
+        }
+        let mut scratch = Vec::new();
+        for (tip, facts, guards) in saved.iter().rev() {
+            path.restore(*tip, &mut scratch);
+            assert!(scratch.iter().map(|&(fact, _)| fact).eq(facts));
+            let restored = scratch
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &(_, guard))| guard.then_some(index));
+            assert!(restored.eq(guards.iter().copied()));
         }
     }
 
@@ -136,7 +207,7 @@ mod tests {
     fn a_long_chain_stores_just_one_copy_per_new_fact() {
         let mut path = Path::default();
         for i in 0..4096 {
-            path.push(prop(i));
+            path.guard(prop(i));
             path.snapshot();
             path.snapshot();
         }
@@ -145,6 +216,6 @@ mod tests {
         let mut scratch = Vec::new();
         path.restore(tip, &mut scratch);
         assert_eq!(scratch.len(), 4096);
-        assert_eq!(*scratch[4095], prop(4095));
+        assert_eq!(scratch[4095], (&prop(4095), true));
     }
 }

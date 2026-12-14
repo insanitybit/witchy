@@ -126,6 +126,34 @@ fn main():
     }
 
     #[test]
+    fn an_optional_index_proof_budget_leaves_later_checks_in_place() {
+        use crate::compiler::scalar_vc::{CheckSite, SLICE_PROVED};
+        let reads: String = (0..40).map(|n| format!("    let item{n} = data[i]\n")).collect();
+        let source = format!("fn first() -> U64:
+    ensures result < 1
+    proof:
+        auto
+    return 0
+fn many(data: &[U64]) -> U64:
+    if data.len() < 1:
+        return 0
+    let i = first()
+{reads}    return item39
+fn main():
+    return
+");
+        let syntax = crate::compiler::parse(&source).unwrap();
+        let logical = super::super::check::program(&syntax).unwrap();
+        let id = logical.functions.iter().find(|f| f.name == "many").unwrap().definition.0;
+        let evidence = prepare_with_sites(&logical).unwrap();
+        let sites = &evidence.proved_sites[&id];
+        assert_eq!(sites.len(), 32);
+        assert!(sites.contains(&CheckSite::Slice(0)));
+        assert!(!evidence.proved_arithmetic.contains(&(id | SLICE_PROVED)));
+        assert!(!sites.contains(&CheckSite::Slice(39)));
+    }
+
+    #[test]
     fn sealed_projections_and_result_arms_carry_only_their_own_bounds() {
         use crate::compiler::scalar_vc::CheckSite;
         let source = "sealed type Slot:

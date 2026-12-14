@@ -66,9 +66,7 @@ struct Obligation { hypotheses: premises::Snapshot, goal: Prop, kind: Kind,
     /// Where the statement it arose in was written, when that is known (an `unreachable`, an
     /// owner assignment, a `memory.vacant`): a refusal points there. Not part of the goal.
     site: Option<(usize, usize)>,
-    /// Names in the conditions on the way here. Facts about them are kept even when the goal does not
-    /// name them: they may show this point is never reached.
-    seeds: Vec<u32> }
+}
 #[derive(PartialEq)]
 enum Flow { Falls, Ends }
 
@@ -448,8 +446,6 @@ struct Context<'a> {
     /// The names that stand for an I64: integers in a statement, where every other name is a natural number.
     signed: BTreeSet<u32>,
     hypotheses: premises::Path,
-    /// Which hypotheses are conditions for being at this point: indexes into `hypotheses`.
-    guards: Vec<usize>,
     member_goals: Vec<Goal>,
     obligations: Vec<Obligation>,
     /// Invariants over the elements of what this function receives (elements.rs).
@@ -529,7 +525,7 @@ fn function(
     if let Some(contract) = contract {
         for clause in &contract.ensures { clause.value.rewrite(&mut |m| { parts |= matches!(m, Math::Field { root: RESULT, .. }); Ok(m.clone()) })?; }
     }
-    let mut context = Context { split_diagnostics, diagnosis: split_diagnostics.then(Diagnosis::default), what: BODY, near: None, functions, types, function, proving: contract.is_some(), bounded_results: BTreeSet::new(), covered: BTreeSet::new(), checked_traps: BTreeSet::new(), parts, loops: Vec::new(), state: BTreeMap::new(), entry: BTreeMap::new(), pending: BTreeMap::new(), lent: BTreeSet::new(), lent_under: BTreeMap::new(), signed: BTreeSet::new(), hypotheses: premises::Path::default(), guards: Vec::new(),
+    let mut context = Context { split_diagnostics, diagnosis: split_diagnostics.then(Diagnosis::default), what: BODY, near: None, functions, types, function, proving: contract.is_some(), bounded_results: BTreeSet::new(), covered: BTreeSet::new(), checked_traps: BTreeSet::new(), parts, loops: Vec::new(), state: BTreeMap::new(), entry: BTreeMap::new(), pending: BTreeMap::new(), lent: BTreeSet::new(), lent_under: BTreeMap::new(), signed: BTreeSet::new(), hypotheses: premises::Path::default(),
         watched: Vec::new(), declared: Vec::new(), tags: elements::Tags::default(), element_guard: false, excused: false, element_refusal: None, dirty: BTreeSet::new(), stamps: 0,
         member_goals: Vec::new(), obligations: Vec::new(), next: function.locals.len() as u32, nodes: contract.map_or(0, |c| c.nodes), bytes: super::MAX_SOURCE_BYTES,
         tokens: function.locals.iter().any(|local| types.holds_token(local.ty)),

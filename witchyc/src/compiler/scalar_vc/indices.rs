@@ -5,6 +5,12 @@
 //! unrelated hypotheses never make the optional proof harder.
 use super::*;
 
+// These are selection budgets only. Past them the ordinary runtime
+// check remains. Bound the filter even across many disjoint branches.
+pub(super) const MAX_RESULTS: usize = 256;
+const MAX_OBLIGATIONS: usize = 32;
+const MAX_PREMISES: usize = 256;
+
 /// The successful edge of a comparison, represented as left < (or ≤) right.
 /// Negate the relation itself. Never take either conjunct of a negated AND.
 pub(super) fn ordered(fact: &Prop) -> Option<(&Math, &Math, bool)> {
@@ -71,8 +77,8 @@ impl Context<'_> {
         if !self.bounded_results.contains(&id)
             || self.signed.contains(&id)
             || self.nodes >= NODES
-            || self.obligations.len() >= 32
-            || self.hypotheses.len() > 256
+            || self.obligations.len() >= MAX_OBLIGATIONS
+            || self.hypotheses.len() > MAX_PREMISES
         {
             return;
         }
@@ -118,7 +124,6 @@ impl Context<'_> {
                 kind: Kind::Lemma("  intros\n  witchy_inline_omega\n"),
                 goal: Prop::Compare("<", index, length),
                 hypotheses: self.hypotheses.isolated(premises),
-                seeds: vec![],
                 what: "an index supplied by a verified call",
                 near: self.near,
                 clause: None,

@@ -206,6 +206,7 @@ impl Context<'_> {
             // A clause that names something not followed here says nothing.
             if !known { continue; }
             if !self.proving && self.function.contract.is_none()
+                && self.bounded_results.len() < indices::MAX_RESULTS
                 && !callee.required && scalar_contract(callee).is_some()
                 && let Some((low @ Math::Binding(id), _, _)) = indices::ordered(&fact)
                 && (result.as_ref() == Some(low)

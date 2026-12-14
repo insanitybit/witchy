@@ -68,17 +68,12 @@ impl Context<'_> {
     }
     /// A condition for being here: a branch taken, a loop entered or left, a variant matched.
     pub(super) fn guard(&mut self, condition: Prop) {
-        self.guards.retain(|index| *index < self.hypotheses.len());
-        self.guards.push(self.hypotheses.len());
-        self.hypotheses.push(condition);
+        self.hypotheses.guard(condition);
     }
     pub(super) fn obligation(&mut self, goal: Prop, kind: Kind) -> Result<()> {
         self.count()?;
-        self.guards.retain(|index| *index < self.hypotheses.len());
-        let mut seeds = Vec::new();
-        for index in &self.guards { self.hypotheses[*index].variables(&mut seeds); }
         let note = self.diagnosis.as_ref().map(Diagnosis::note).unwrap_or_default();
-        self.obligations.push(Obligation { hypotheses: self.hypotheses.snapshot(), goal, kind, seeds, what: self.what, near: self.near, clause: None, site: None, note });
+        self.obligations.push(Obligation { hypotheses: self.hypotheses.snapshot(), goal, kind, what: self.what, near: self.near, clause: None, site: None, note });
         self.what = BODY;
         Ok(())
     }
