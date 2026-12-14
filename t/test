@@ -158,10 +158,12 @@ if [ "$suite" != python ]; then
         if [ -z "${RUST_TEST_THREADS+x}" ]; then
             cpus=$(getconf _NPROCESSORS_ONLN)
             if [ "$cpus" -gt 1 ]; then
-                # Many host tests wait on pipes and deadlines. On larger
-                # machines keep the compiler pool full while they wait.
+                # Many host tests wait on pipes and deadlines. Each
+                # deadline suite has seven tests. On a large machine
+                # let them wait together while the compiler pool runs.
                 if [ "$cpus" -ge 12 ]; then
                     host_threads=3
+                    if [ "$cpus" -ge 14 ]; then host_threads=7; fi
                     compiler_threads=$cpus
                 else
                     host_threads=$((cpus / 2))
