@@ -64,12 +64,16 @@ def native_runs(go, witchy, count, stdin):
                 times[side].append(elapsed * 1000)
     return tuple(map(statistics.median, times))
 
+PARALLEL = {"mandel", "trees", "k-nucleotide", "regex-redux", "reverse-complement"}
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler", required=True)
     parser.add_argument("--host")
     parser.add_argument("--target", choices=("wasm", "macos-arm64"), default="wasm")
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--parallel", action="store_true",
+                        help="run the five threaded native variants, or a named subset")
     parser.add_argument("--rust-cache", help="compare with cached Benchmarks Game Rust baselines (native only)")
     parser.add_argument("names", nargs="*", metavar="WORKLOAD")
     options = parser.parse_args()
@@ -84,11 +88,18 @@ def main():
             parser.error("--rust-cache requires the macos-arm64 target")
         from rust_baseline import RustBaseline
         rust = RustBaseline(options.rust_cache, options.runs)
-    names = options.names or list(WORKLOADS)
+    if options.parallel and not native:
+        parser.error("--parallel requires --target macos-arm64")
+    names = options.names or [key for key, name in WORKLOADS.items()
+                              if not options.parallel or name in PARALLEL]
     for workload in names:
         if workload not in WORKLOADS:
             parser.error(f"unknown Benchmarks Game workload: {workload}")
+        if options.parallel and WORKLOADS[workload] not in PARALLEL:
+            parser.error(f"no parallel variant for {workload}")
     print("Benchmarks Game workloads at local input sizes.")
+    if options.parallel:
+        print("Witchy uses native threads. Worker startup and joins are timed.")
     temporary = tempfile.TemporaryDirectory(prefix="witchy-bench-")
     work = os.path.realpath(temporary.name)
     if native:
@@ -118,10 +129,12 @@ def main():
         source_name = "parts/spectral-paired.wy" if native and name == "spectral" else name + ".wy"
         source = (os.path.join(HERE, "..", "tests", "fixtures", "benchmarks", name + ".wy")
                   if name in {"k-nucleotide", "reverse-complement"} else os.path.join(HERE, "witchy", source_name))
+        if options.parallel:
+            source = os.path.join(HERE, "witchy", "parallel", name + ".wy")
         artifact = os.path.join(work, name + ("-native" if native else ".wasm"))
         if native:
             compile_cmd = [options.compiler, "build", source, "-o", artifact, "--target=macos-arm64"]
-            witchy = [artifact, "--output", *(["--allocator"] if "--allocator" in flags else [])]
+            witchy = [artifact, "--output", *(["--allocator"] if options.parallel or "--allocator" in flags else [])]
         else:
             compile_cmd = [options.compiler, "wasm-checked", source, "-o", artifact, *build]
             witchy = [options.host, artifact, "--output", "--deadline-ms=120000", *flags, "--time"]

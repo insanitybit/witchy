@@ -6,6 +6,24 @@ On macOS ARM64, compare native Witchy executables with equivalent Go programs:
 python3 benchmarks/run.py --compiler PATH --target macos-arm64
 ```
 
+Add `--parallel` to select the five [threaded native programs](../benchmarks/witchy/parallel/).
+Omit it for the sequential suite. To select a subset, use the workload names
+`mandelbrot`, `binary-trees`, `k-nucleotide`, `reverse-complement` and `regex-redux`.
+For example, from witchyc with the usual proof configuration, run
+
+```sh
+mbx reserve --cpus "$(sysctl -n hw.logicalcpu)" -- python3 benchmarks/run.py --compiler PATH --target macos-arm64 --parallel --runs 3 mandelbrot binary-trees
+```
+
+Mandelbrot assigns twenty horizontal bands to workers. Trees assigns one
+depth per worker. Reverse complement moves whole records to workers in
+batches of up to eight and writes the results in input order. It also
+uses buffered slice output, so its timing includes an I/O change.
+The five long nucleotide queries and nine regex counts each use a private
+input copy per worker. The main thread handles frequency tables or regex
+substitutions. Timings include copies, thread startup, joins and output.
+Thread creation can fall back to synchronous execution.
+
 The harness checks exact stdout before measuring launch-through-exit time.
 It covers string construction and scanning, array and numerical loops, tree
 allocation, sorting and map probes. The paired sources are under
