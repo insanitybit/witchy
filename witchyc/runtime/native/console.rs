@@ -106,7 +106,7 @@ unsafe extern "C" fn witchy_launch_console(
     true
 }
 
-fn decimal(mut value: u64, buffer: &mut [u8; 21]) -> &[u8] {
+pub(super) fn decimal(mut value: u64, buffer: &mut [u8; 21]) -> &[u8] {
     let mut digits = 1;
     if let Some((newline, positions)) = buffer.split_last_mut() {
         *newline = b'\n';

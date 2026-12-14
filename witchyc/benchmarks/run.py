@@ -2,7 +2,8 @@
 """Witchy against Go and optionally Rust on matched programs (docs/benchmarks.md).
 
 Builds each `go/NAME/main.go` and `witchy/NAME.wy`, checks that both print the same bytes, and
-times each launch through exit. Native results include a small-program control for each tool.
+times each launch through exit. Native ratios exclude the measured Witchy sandbox interval.
+Raw samples and small-program controls remain in the JSON.
 For Wasm, the host times startup and guest execution separately.
 
     python3 benchmarks/run.py --compiler PATH --host PATH [--runs N] [NAME ...]
@@ -13,6 +14,8 @@ development build, WITCHY_WASM_READY_BINDING and WITCHY_PROOF_CACHE) already set
 """
 import argparse, hashlib, json, os, re, shutil, statistics, subprocess, sys, tempfile, time
 from pathlib import Path
+
+from native_timing import launch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -65,11 +68,12 @@ def startup_commands(compiler, work, rust, flags, piped):
     return controls
 
 
-def native_runs(commands, controls, count):
+def native_runs(commands, controls, count, *, include_sandbox=False):
     """Warm each executable once, then rotate and reverse order to share drift."""
     samples = {side: [] for side in commands}
     startup = {side: [] for side in commands}
-    warmup = {"launch_to_exit_ms": {}, "startup_control_ms": {}}
+    comparison = {side: [] for side in commands}
+    sandbox, control_sandbox = [], []
     expected = None
     for trial in range(-1, count):
         sides = list(commands)
@@ -82,35 +86,36 @@ def native_runs(commands, controls, count):
         for programs, timings in groups:
             for side in sides:
                 command, stdin = programs[side]
-                elapsed, done = run(command, stdin)
-                if done.returncode:
-                    error = done.stderr.decode(errors="replace")[-500:]
-                    raise ValueError(f"{command[0]} exited {done.returncode}. {error}")
+                measured = launch(command, stdin, measure_sandbox=side == "witchy" and not include_sandbox)
                 if expected is None:
-                    expected = done.stdout  # Go warmup
+                    expected = measured.stdout  # Go warmup
                 control = programs is controls
-                if done.stdout != (b"42\n" if control else expected):
+                if measured.stdout != (b"42\n" if control else expected):
                     raise ValueError(f"{side} {'startup control' if control else 'workload'} output differs")
-                if trial >= 0:
-                    timings[side].append(elapsed * 1000)
-                else:
-                    key = "startup_control_ms" if control else "launch_to_exit_ms"
-                    warmup[key][side] = elapsed * 1000
-    return {"launch_to_exit_ms": samples, "startup_control_ms": startup,
-            "warmup": warmup, "output_sha256": hashlib.sha256(expected).hexdigest()}
+                timings[side].append(measured.launch_ms)
+                if not control:
+                    comparison[side].append(measured.comparison_ms)
+                if measured.sandbox_ns is not None:
+                    (control_sandbox if control else sandbox).append(measured.sandbox_ns)
+
+    result = {"launch_to_exit_ms": samples, "startup_control_ms": startup, "comparison_ms": comparison}
+    warmup = {key: {side: values.pop(0) for side, values in group.items()} for key, group in result.items()}
+    if not include_sandbox:
+        for key, values in (("witchy_sandbox_ns", sandbox), ("witchy_control_sandbox_ns", control_sandbox)):
+            warmup[key] = values.pop(0)
+            result[key] = values
+    return {**result, "warmup": warmup, "output_sha256": hashlib.sha256(expected).hexdigest()}
 
 
 def print_native(name, result):
-    for label, key in [(name, "launch_to_exit_ms"), ("  startup control", "startup_control_ms")]:
-        values = {side: statistics.median(times) for side, times in result[key].items()}
-        row = f"{label:20} {values['go']:9.2f} {values['witchy']:9.2f}"
-        if "rust" in values:
-            row += f" {values['rust']:9.2f}"
-        if key == "launch_to_exit_ms":
-            row += f" {values['witchy'] / values['go']:7.2f}"
-            if "rust" in values:
-                row += f" {values['witchy'] / values['rust']:7.2f}"
-        print(row, flush=True)
+    values = {side: statistics.median(times) for side, times in result["comparison_ms"].items()}
+    row = f"{name:20} {values['go']:9.2f} {values['witchy']:9.2f}"
+    if "rust" in values:
+        row += f" {values['rust']:9.2f}"
+    row += f" {values['witchy'] / values['go']:7.2f}"
+    if "rust" in values:
+        row += f" {values['witchy'] / values['rust']:7.2f}"
+    print(row, flush=True)
 
 
 PARALLEL = {"mandel", "trees", "k-nucleotide", "regex-redux", "reverse-complement"}
@@ -126,7 +131,9 @@ def main():
     parser.add_argument("--rust-cache", help="compare with Rust and reuse builds in this directory")
     parser.add_argument("--rust-backend", choices=("llvm", "cranelift"),
                         help="compare with Rust using this backend (default with --rust-cache: llvm)")
-    parser.add_argument("--json", type=Path, help="write native launch and control samples")
+    parser.add_argument("--include-sandbox", action="store_true",
+                        help="compare full native launches, including with older Witchy compilers")
+    parser.add_argument("--json", type=Path, help="write native comparison, launch, sandbox and control samples")
     parser.add_argument("--fasta-size", type=int, default=1000, help="FASTA size for input-driven workloads")
     parser.add_argument("names", nargs="*", metavar="WORKLOAD")
     options = parser.parse_args()
@@ -139,6 +146,8 @@ def main():
         parser.error("--fasta-size must be positive")
     if not native and (options.rust_cache or options.rust_backend or options.json):
         parser.error("--rust-cache, --rust-backend and --json require --target macos-arm64")
+    if options.include_sandbox and not native:
+        parser.error("--include-sandbox requires --target macos-arm64")
     if options.parallel and not native:
         parser.error("--parallel requires --target macos-arm64")
     names = options.names or [key for key, name in WORKLOADS.items()
@@ -165,8 +174,13 @@ def main():
                 parser.error(str(exc))
             backend = {"llvm": "LLVM", "cranelift": "Cranelift"}[options.rust_backend]
             print(f"Rust/{backend} with {rust.compiler.splitlines()[0]}")
-        print(f"Launch to exit in ms, median of {options.runs} after one warmup. Ratios include sandbox startup.")
-        print("Each control prints 42. It includes process startup, output and exit. Witchy keeps the workload grants.")
+        print(f"Launch to exit in ms, median of {options.runs} after one warmup.")
+        if options.include_sandbox:
+            print("Full launch times and ratios include sandbox setup.")
+        else:
+            print("Witchy times and ratios exclude each launch's measured sandbox setup.")
+        if options.json:
+            print("The JSON retains the full times and separate startup controls.")
         print(f"{'program':20} {'Go':>9} {'Witchy':>9}" +
               (f" {'Rust':>9} {'W/Go':>7} {'W/Rust':>7}" if rust else f" {'W/Go':>7}"))
     else:
@@ -215,7 +229,7 @@ def main():
                     rust_command, compile_ms = rust.build(name)
                     commands["rust"] = (rust_command, stdin)
                 controls = startup_commands(options.compiler, work, rust, witchy[1:], stdin is not None)
-                result = native_runs(commands, controls, options.runs)
+                result = native_runs(commands, controls, options.runs, include_sandbox=options.include_sandbox)
                 result["workload"] = workload
                 result["witchy_control"] = os.path.basename(controls["witchy"][0][0])
                 if rust:
@@ -252,6 +266,7 @@ def main():
                   "go_version": subprocess.check_output(["go", "version"], text=True).strip(),
                   "target": options.target, "parallel": options.parallel, "runs": options.runs,
                   "fasta_size": options.fasta_size, "rust_backend": options.rust_backend,
+                  "comparison": "launch_to_exit" if options.include_sandbox else "launch_minus_sandbox",
                   "results": records}
         if rust:
             report.update(rustc=rust.compiler, rust_flags=rust.flags)

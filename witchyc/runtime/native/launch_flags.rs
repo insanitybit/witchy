@@ -258,6 +258,7 @@ struct NativeLaunch {
     listener: *const c_char,
     /// Write `READY\n` to standard output once the listener is bound.
     ready_stdout: bool,
+    measure_sandbox: bool,
     paths: PathFlags,
     words: u32,
     arg_bytes: u32,
@@ -281,6 +282,7 @@ impl NativeLaunch {
         Self {
             listener: null,
             ready_stdout: false,
+            measure_sandbox: false,
             paths: PathFlags {
                 read_dir: null,
                 write_dir: null,
@@ -350,6 +352,10 @@ impl NativeLaunch {
             return handled;
         }
         let (grant, bound, diagnostic) = match flag {
+            47 if required & OUTPUT != 0 && !self.measure_sandbox => {
+                self.measure_sandbox = true;
+                return 1;
+            }
             45 if required & 262144 != 0 && !self.exec_env_seen => {
                 if !super::exec_environment::witchy_exec_env_names(after(text, 11)) {
                     say(c"invalid --exec-env=NAME,NAME grant\n", err);
@@ -587,7 +593,7 @@ impl NativeLaunch {
                 grants,
                 self.ready_stdout,
                 self.listener,
-                0,
+                self.measure_sandbox,
                 paths.read_dir,
                 paths.write_dir,
                 self.dir_fd,

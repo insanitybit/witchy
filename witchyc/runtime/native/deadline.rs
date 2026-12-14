@@ -2,17 +2,20 @@
 
 use core::ffi::c_int;
 
+pub(super) fn monotonic_ms() -> Option<u64> {
+    monotonic_ns().map(|ns| ns / 1_000_000)
+}
 
 #[cfg(target_os = "macos")]
-pub(super) fn monotonic_ms() -> Option<u64> {
+pub(super) fn monotonic_ns() -> Option<u64> {
     unsafe extern "C" {
         safe fn clock_gettime_nsec_np(clock: c_int) -> u64;
     }
-    Some(clock_gettime_nsec_np(8) / 1_000_000)
+    Some(clock_gettime_nsec_np(8))
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn monotonic_ms() -> Option<u64> {
+pub(super) fn monotonic_ns() -> Option<u64> {
     use super::clock_random::Timespec;
     unsafe extern "C" {
         fn clock_gettime(clock: c_int, out: *mut Timespec) -> c_int;
@@ -30,8 +33,8 @@ pub(super) fn monotonic_ms() -> Option<u64> {
     }
     Some(
         (time.seconds as u64)
-            .saturating_mul(1000)
-            .saturating_add(time.nanos as u64 / 1_000_000),
+            .saturating_mul(1_000_000_000)
+            .saturating_add(time.nanos as u64),
     )
 }
 

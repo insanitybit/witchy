@@ -56,7 +56,7 @@ else:
     assert!(hello.status.success(), "{hello:?}");
     assert_eq!(hello.stdout, b"42\n");
     // A development flag is not this executable's: refused, not ignored.
-    for flag in ["--output", "--allocator", "--dir=/", "--deadline-ms=5", "positional", "--"] {
+    for flag in ["--output", "--allocator", "--measure-sandbox", "--dir=/", "--deadline-ms=5", "positional", "--"] {
         refused(&run(&fixture, "hello", &[flag]), "launch refused");
     }
     // A build without a manifest keeps the development launch.
@@ -64,6 +64,14 @@ else:
     assert!(dev.status.success(), "{dev:?}");
     assert_eq!(run(&fixture, "dev", &[]).status.code(), Some(2));
     assert_eq!(run(&fixture, "dev", &["--output"]).stdout, b"42\n");
+    refused(&run(&fixture, "dev", &["--measure-sandbox"]), "requires --output");
+    refused(&run(&fixture, "dev", &["--output", "--measure-sandbox", "--measure-sandbox"]), "usage:");
+    let timed = run(&fixture, "dev", &["--output", "--measure-sandbox"]);
+    assert!(timed.status.success(), "{timed:?}");
+    let ns = std::str::from_utf8(&timed.stdout).unwrap()
+        .strip_prefix("42\nwitchy sandbox ns ").unwrap()
+        .strip_suffix('\n').unwrap();
+    assert!(ns.parse::<u64>().unwrap() > 0);
     #[cfg(witchy_native_aws_lc)]
     {
         let libraries = Command::new("/usr/bin/otool")

@@ -8,10 +8,13 @@ import shutil
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import tempfile
-import time
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from native_timing import launch
+
 # Both sparse/mixed and dense lookups include misses. The words case exercises
 # repeated borrowed Span lookups and owned String insertion. All timings include teardown.
 CASES = {
@@ -35,7 +38,10 @@ def sha256(path):
 
 def paired_ratios(times):
     """Pair adjacent runs and bound the median ratio with an exact sign interval."""
-    ratios = sorted(c / b for b, c in zip(times["baseline"], times["candidate"], strict=True))
+    before, after = times["baseline"], times["candidate"]
+    if len(before) != len(after):
+        raise ValueError("baseline and candidate require the same number of samples")
+    ratios = sorted(c / b for b, c in zip(before, after))
     n = len(ratios)
     # A finite two-sided 95% interval requires at least six pairs.
     interval = None
@@ -48,13 +54,11 @@ def paired_ratios(times):
     return {"median": statistics.median(ratios), "interval_95": interval}
 
 
-def timed(command, expected):
-    start = time.perf_counter_ns()
-    result = subprocess.run(command, check=True, capture_output=True)
-    elapsed = (time.perf_counter_ns() - start) / 1e6
-    if result.stdout.decode().strip() != expected:
-        raise ValueError(f"{command[0]}: unexpected output {result.stdout!r}")
-    return elapsed, result.stderr
+def timed(command, expected, measure_sandbox=False):
+    sample = launch(command, measure_sandbox=measure_sandbox)
+    if sample.stdout.decode().strip() != expected:
+        raise ValueError(f"{command[0]}: unexpected output {sample.stdout!r}")
+    return sample
 
 
 def main():
@@ -64,10 +68,14 @@ def main():
     parser.add_argument("--host", help="required for wasm")
     parser.add_argument("--target", required=True, choices=["macos-arm64", "linux-arm64", "wasm"])
     parser.add_argument("--runs", type=int, default=9)
+    parser.add_argument("--include-sandbox", action="store_true",
+                        help="compare full native launches for both compilers, including older releases")
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
     if args.runs < 1 or (args.target == "wasm" and not args.host):
         parser.error("positive run count and a host for wasm required")
+    if args.include_sandbox and args.target == "wasm":
+        parser.error("--include-sandbox requires a native target")
     compilers = {"baseline": args.baseline, "candidate": args.candidate}
     tools = {role: sha256(shutil.which(path) or path) for role, path in compilers.items()}
     with tempfile.TemporaryDirectory() as scratch:
@@ -91,6 +99,9 @@ def compare(args, compilers, tools, controls, parser):
         with tempfile.TemporaryDirectory() as directory:
             commands = {}
             times = {}
+            launches = {side: [] for side in controls}
+            sandbox = {side: [] for side in controls}
+            measure_sandbox = bool(controls) and not args.include_sandbox
             startup = {side: [] for side in controls}
             phases = {}
             artifacts = {}
@@ -111,24 +122,30 @@ def compare(args, compilers, tools, controls, parser):
             for trial in range(args.runs + 1):
                 for side in (reversed(commands) if trial % 2 else commands):
                     if controls and trial % 2:
-                        control, _ = timed(controls[side], "42")
-                    elapsed, stderr = timed(commands[side], expected)
+                        control = timed(controls[side], "42")
+                    sample = timed(commands[side], expected, measure_sandbox)
                     if controls and trial % 2 == 0:
-                        control, _ = timed(controls[side], "42")
+                        control = timed(controls[side], "42")
                     if trial:
-                        times[side].append(elapsed)
+                        times[side].append(sample.comparison_ms)
                         if controls:
-                            startup[side].append(control)
+                            startup[side].append(control.launch_ms)
+                            launches[side].append(sample.launch_ms)
+                            if measure_sandbox:
+                                sandbox[side].append(sample.sandbox_ns)
                         else:
-                            timing = re.search(rb"time startup ([0-9.]+) ms run ([0-9.]+) ms", stderr)
+                            timing = re.search(rb"time startup ([0-9.]+) ms run ([0-9.]+) ms", sample.stderr)
                             if timing is None:
-                                raise ValueError(f"{side}: missing host timing {stderr!r}")
+                                raise ValueError(f"{side}: missing host timing {sample.stderr!r}")
                             phases[side]["startup"].append(float(timing[1]))
                             phases[side]["run"].append(float(timing[2]))
             print(json.dumps(dict(case=name, target=args.target, samples_ms=times, paired_ratio=paired_ratios(times),
                                   tool_sha256=tools, source_sha256=sha256(source), artifacts=artifacts,
                                   wasm_phases_ms=phases if args.target == "wasm" else None,
                                   startup_control_ms=startup or None,
+                                  comparison="launch_minus_sandbox" if measure_sandbox else "launch_to_exit",
+                                  launch_to_exit_ms=launches or None,
+                                  sandbox_ns=sandbox if measure_sandbox else None,
                                   median_ms={k: statistics.median(v) for k, v in times.items()})), flush=True)
 
 

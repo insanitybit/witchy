@@ -149,7 +149,7 @@ fn configure_linux_crypto() {
 fn witchy_run_guest(
     grants: u64,
     _channel: core::ffi::c_int,
-    _deadline_ms: u64,
+    measure_sandbox: bool,
     stdout: sys::Stream,
     _stderr: sys::Stream,
 ) -> core::ffi::c_int {
@@ -181,10 +181,16 @@ fn witchy_run_guest(
         }
         witchy_sandbox_allow_signing();
     }
+    // Time only confinement. Grant binding precedes it and guest work follows it.
+    let start = if measure_sandbox { deadline::monotonic_ns() } else { None };
     // SAFETY: the call takes numbers only, and checks the channel itself.
     let confined =
         unsafe { witchy_confine(output, allocator, grants & 8 != 0, _channel) };
     if !confined {
+        return 2;
+    }
+    let sandbox_ns = start.and_then(|t| deadline::monotonic_ns()?.checked_sub(t));
+    if measure_sandbox && sandbox_ns.is_none() {
         return 2;
     }
     if allocator {
@@ -196,6 +202,16 @@ fn witchy_run_guest(
     let status = unsafe { witchy_entry_status(grants) } as core::ffi::c_int;
     let status = if output && stdout.flush() < 0 { 2 } else { status };
     heap::report_allocations();
+    // Only the explicit benchmark option requests this trailer. Stderr may
+    // be closed, so use the granted stdout after all program bytes.
+    if let Some(ns) = sandbox_ns {
+        let mut buffer = [0; 21];
+        let digits = console::decimal(ns, &mut buffer);
+        let label = b"witchy sandbox ns ";
+        if sys::write(1, label) != label.len() as isize || sys::write(1, digits) != digits.len() as isize {
+            return 2;
+        }
+    }
     status
 }
 
@@ -230,7 +246,7 @@ unsafe fn witchy_launch_native(
     grants: u64,
     ready_stdout: bool,
     listener: *const core::ffi::c_char,
-    deadline_ms: u64,
+    measure_sandbox: bool,
     read_dir: *const core::ffi::c_char,
     write_dir: *const core::ffi::c_char,
     root_fd: core::ffi::c_int,
@@ -285,5 +301,5 @@ unsafe fn witchy_launch_native(
             return 2;
         }
     }
-    witchy_run_guest(grants, channel, deadline_ms, stdout, stderr)
+    witchy_run_guest(grants, channel, measure_sandbox, stdout, stderr)
 }

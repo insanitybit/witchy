@@ -6,6 +6,7 @@ pub(super) fn classify(arg: &[u8]) -> u32 {
         b"--stream-output" => 2,
         b"--plain-output" => 3,
         b"--unmetered" => 7,
+        b"--measure-sandbox" => 47,
         b"--allocator" => 8,
         b"--no-links" => 9,
         b"--data-only" => 22,
@@ -45,6 +46,8 @@ fn classifies_options_without_accepting_prefix_lookalikes() {
     for (arg, expected) in [
         (b"--output".as_slice(), 1),
         (b"--allocator", 8),
+        (b"--measure-sandbox", 47),
+        (b"--measure-sandbox=off", 0),
         (b"--grant=App.value=42", 13),
         (b"--args=2:32", 29),
         (b"--net=127.0.0.1:80", 42),

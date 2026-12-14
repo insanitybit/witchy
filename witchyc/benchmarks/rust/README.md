@@ -40,6 +40,8 @@ a cache hit. Without a cache path the builds live in a temporary directory.
 These are local input sizes. The upstream submissions and Witchy ports may use
 different algorithms and thread counts. The runner checks stdout byte for byte
 on every launch. FASTA input generation is outside the timed runs.
+The [native comparison](../../docs/benchmarks.md) excludes the measured
+Witchy sandbox setup interval and keeps all other launch costs by default.
 
 Before the first offline build of the Cargo-based submissions, fetch the locked
 dependencies with `mbx exec cargo fetch --locked --manifest-path benchmarks/rust/Cargo.toml`.

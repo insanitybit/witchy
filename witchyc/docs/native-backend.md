@@ -492,9 +492,21 @@ python3 scripts/bench-native-go.py "$witchyc" --samples 9 > "$work/native-go.jso
 mbx test --profile suite --locked --offline --target-dir "$COMPILER_TARGET"
 ```
 
-The application runner builds the nine existing Witchy and Go benchmark
-sources, checks their stdout byte for byte, and reports launch-through-exit
-medians. The scalar build benchmark measures from process invocation to executable publication and
+The [application runner](benchmarks.md) checks stdout byte for byte and
+reports median elapsed times excluding each Witchy launch's sandbox setup.
+Its `--include-sandbox` option restores full launch-through-exit timing.
+
+The native executable accepts `--measure-sandbox` once on programs with
+output authority. It requires the usual output grant and runs the same
+confinement checks. The launcher times `witchy_confine` with a monotonic
+clock after binding grants and before entering the program. This includes
+stream checks, policy installation and descriptor cleanup. After flushing
+program output it appends `witchy sandbox ns <N>\n` to stdout, where N
+is a decimal nanosecond count. The harness removes only that final record
+before comparing the bytes, including for binary output. Normal launches
+omit the timer and record.
+
+The scalar build benchmark measures from process invocation to executable publication and
 times launch through exit separately. Clean samples remove both output files,
 use a fresh Go build cache per sample, and retain warmed OS caches. Warm edits
 start with one primed Go build cache and use a distinct edit to the called leaf

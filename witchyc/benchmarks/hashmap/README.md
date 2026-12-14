@@ -7,17 +7,20 @@ Use the same Wasmtime host, proof binding and proof cache for both compilers.
 
 ```sh
 python3 compare.py --baseline "$BASELINE" --candidate "$CANDIDATE" --target wasm --host "$HOST" --runs 31
-python3 compare.py --baseline "$BASELINE" --candidate "$CANDIDATE" --target macos-arm64 --runs 31
+python3 compare.py --baseline "$BASELINE" --candidate "$CANDIDATE" --target macos-arm64 --runs 31 --include-sandbox
 ```
 
 The harness checks output on every run, discards one warmup per binary and
 alternates which binary runs first within a pair. Its paired ratio divides
-candidate elapsed time by baseline elapsed time. End-to-end elapsed time
-includes process launch, Wasm startup where applicable, execution and teardown.
-The Wasm host also reports startup and execution separately. Native
-`startup_control_ms` records a fresh launch of a small executable with
-the same allocator and output grants for each side of each pair. The
-paired ratio uses the full workload times.
+candidate time by baseline time. On native targets the default subtracts
+each launch's own sandbox interval from its elapsed time before pairing.
+The JSON records these samples in `samples_ms`, full launches in
+`launch_to_exit_ms` and the intervals in `sandbox_ns`. The historical
+baseline above predates the timer, so `--include-sandbox` compares full
+elapsed times for both executables. `startup_control_ms` records a full
+launch of a small executable with the same allocator and output grants
+for each side of each pair. Wasm comparisons include the full host launch.
+The Wasm host also reports startup and execution separately.
 
 | Workload | Operations and distribution |
 | --- | --- |

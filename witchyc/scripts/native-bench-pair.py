@@ -3,16 +3,17 @@
 
     scripts/native-bench-pair.py --baseline BIN --candidate BIN --binding READY
         [--baseline-env NAME=VALUE ...] [--candidate-env NAME=VALUE ...]
-        [--proof-cache DIR] [--pairs 30] [--slot FILE] [--json FILE]
+        [--proof-cache DIR] [--pairs 30] [--slot FILE] [--json FILE] [--include-sandbox]
 
 Builds words, str, map and vecloop (benchmarks/witchy) and the TOML parser (benchmarks/toml/bench.wy,
 on devsm.toml and zed-lock.toml) for macOS ARM64 with each compiler, then runs them in pairs:
 baseline then candidate, or the reverse on every other pair, so drift in the machine falls on
 both. Every run must exit 0 and print what the first baseline run printed; a run that does not
 stops the measurement. Keep one warmup launch for each program and control in the JSON,
-separate from the pairs. Time launch through exit directly. Collect retired instructions and
-cycles on a separate run with `/usr/bin/time -l`. The two small controls include sandbox
-startup under the same grants as the regular programs and the directory-backed TOML parser.
+separate from the pairs. Exclude each launch's measured confinement interval from the
+displayed times. Use --include-sandbox for full times with older compilers. Collect
+whole-process instructions and cycles separately with `/usr/bin/time -l`. The small
+controls use the same grants as the regular programs and the directory-backed TOML parser.
 
 For each program the table gives the baseline mean, the mean of the paired differences
 (candidate - baseline) as a percentage of it, and that difference's 95% interval (Student's t
@@ -49,6 +50,7 @@ p.add_argument('--candidate-env', nargs='*', default=[])
 p.add_argument('--binding', type=Path, required=True)
 p.add_argument('--proof-cache', type=Path)
 p.add_argument('--pairs', type=int, default=30)
+p.add_argument('--include-sandbox', action='store_true', help='compare full launches on both sides')
 p.add_argument('--slot', type=Path)
 p.add_argument('--json', type=Path)
 p.add_argument('--toml-counts', default='devsm=20000,zed-lock=200', help='parses of each TOML input in one run')
@@ -56,6 +58,9 @@ a = p.parse_args()
 if a.pairs < 1:
     p.error('--pairs must be positive')
 repo = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(repo / 'benchmarks'))
+import native_timing
+
 base = {k: v for k, v in os.environ.items() if not k.startswith(('WITCHY_', 'LEAN_', 'LAKE_'))}
 base['WITCHY_WASM_READY_BINDING'] = str(a.binding.resolve())
 if a.proof_cache:
@@ -69,21 +74,22 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 def launch(command):
-    start = time.perf_counter_ns()
-    direct = subprocess.run(command, capture_output=True, env=base, check=True)
-    return (time.perf_counter_ns() - start) / 1e6, direct.stdout
+    try:
+        return native_timing.launch(command, measure_sandbox=not a.include_sandbox, env=base)
+    except ValueError as error:
+        sys.exit(str(error))
 
 def measure(command):
     # The time utility rounds wall time to hundredths of a second.
-    elapsed_ms, output = launch(command)
+    sample = launch(command)
     ran = subprocess.run(['/usr/bin/time', '-l', *command], capture_output=True, env=base)
     report = ran.stderr.decode(errors='replace')
     found = [re.search(rf'(\d+)\s+{what}', report) for what in ('instructions retired', 'cycles elapsed')]
     if ran.returncode != 0 or not all(found):
         sys.exit(f'{command}: exit {ran.returncode}\n{report}')
-    if output != ran.stdout:
+    if sample.stdout != ran.stdout:
         sys.exit(f'{command}: output changed between wall and counter samples')
-    return int(found[0].group(1)), int(found[1].group(1)), elapsed_ms, ran.stdout
+    return int(found[0].group(1)), int(found[1].group(1)), sample
 
 slot = a.slot or Path('/tmp/witchy-benchmark-slot.lock')
 with open(slot, 'a+') as lock, tempfile.TemporaryDirectory(prefix='witchy-bench-') as work:
@@ -118,6 +124,7 @@ with open(slot, 'a+') as lock, tempfile.TemporaryDirectory(prefix='witchy-bench-
     header = {'checkout': commit + ('+changes' if dirty else ''), 'target': 'macos-arm64', 'pairs': a.pairs,
               'slot': str(slot), 'waited_for_slot_s': round(waited, 1), 'load_before': os.getloadavg()[0],
               **{side: {'compiler': str(compiler), 'sha256': digest(compiler), 'env': extra} for side, (compiler, extra) in SIDES.items()},
+              'comparison': 'launch_to_exit' if a.include_sandbox else 'launch_minus_sandbox',
               'toml_counts': a.toml_counts}
     print(json.dumps(header), flush=True)
     print('| program | baseline ms | candidate ms | baseline instructions | change | 95% interval | baseline cycles | change | 95% interval |')
@@ -132,7 +139,8 @@ with open(slot, 'a+') as lock, tempfile.TemporaryDirectory(prefix='witchy-bench-
             expected[name] = b'42\n'
         for side in SIDES:
             command = [built[side, source], '--output', '--allocator', *arguments]
-            warmup[name][side], printed = launch(command)
+            warmup[name][side] = launch(command)
+            printed = warmup[name][side].stdout
             if not printed or printed != expected.setdefault(name, printed):
                 sys.exit(f'{name}: unexpected {side} warmup output {printed[:200]!r}')
     for pair in range(a.pairs):
@@ -141,17 +149,23 @@ with open(slot, 'a+') as lock, tempfile.TemporaryDirectory(prefix='witchy-bench-
             source, arguments = programs[name]
             for side in (reversed(SIDES) if pair % 2 else SIDES):
                 command = [built[side, source], '--output', '--allocator', *arguments]
-                instructions, cycles, elapsed, printed = measure(command)
+                instructions, cycles, sample = measure(command)
+                printed = sample.stdout
                 if printed != expected[name]:
                     sys.exit(f'{name}: the {side} run printed {printed[:200]!r}, expected {expected[name][:200]!r}')
-                observations[name][side].append((instructions, cycles, elapsed))
+                observations[name][side].append((instructions, cycles, sample))
 
     for name, (source, arguments) in programs.items():
         samples = observations[name]
-        wall = {side: [sample[2] for sample in samples[side]] for side in SIDES}
+        wall = {side: [s.launch_ms for _, _, s in samples[side]] for side in SIDES}
+        times = {side: [s.comparison_ms for _, _, s in samples[side]] for side in SIDES}
         row = {'output_sha256': hashlib.sha256(expected[name]).hexdigest()[:16],
-               'launch_to_exit_ms': wall, 'warmup_ms': warmup[name]}
-        cells = [f'{statistics.mean(wall[side]):.2f}' for side in SIDES]
+               'launch_to_exit_ms': wall, 'comparison_ms': times,
+               'warmup_ms': {side: warmup[name][side].launch_ms for side in SIDES}}
+        if not a.include_sandbox:
+            row['sandbox_ns'] = {side: [s.sandbox_ns for _, _, s in samples[side]] for side in SIDES}
+            row['warmup_sandbox_ns'] = {side: warmup[name][side].sandbox_ns for side in SIDES}
+        cells = [f'{statistics.mean(times[side]):.2f}' for side in SIDES]
         for column, what in enumerate(('instructions', 'cycles')):
             before = [s[column] for s in samples['baseline']]
             differences = [c[column] - b[column] for b, c in zip(samples['baseline'], samples['candidate'])]

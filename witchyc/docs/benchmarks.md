@@ -18,13 +18,26 @@ measured launch, the control samples, the output digest and tool identities.
 The `warmup` field keeps the first sample of each comparison separate.
 An executable may already be warm from an earlier workload or cache hit.
 
-**Report launch through exit alongside the startup control.** Each round
-also runs a small program for each language that prints 42. The Witchy
-control uses the same grants and sandbox as the workload. It measures
-loading, runtime and sandbox setup, a small write and shutdown together.
-Input controls take the same file grant and leave the data unread.
-The ratios use medians of full elapsed times. A small difference near
-the control time cannot establish a difference in algorithm speed.
+**Native times and ratios exclude Witchy sandbox startup by default.**
+The launcher still installs the sandbox. For each Witchy launch, the runner
+subtracts the monotonic time spent in `witchy_confine` from that same
+launch's wall time before taking the median. The comparison still includes
+process loading, grant binding, worker startup, I/O, cleanup and exit.
+Go and Rust use their full elapsed times.
+
+The JSON records the scoring rule in `comparison`. The `comparison_ms`
+samples drive the table and ratios. `launch_to_exit_ms` retains raw times
+and `witchy_sandbox_ns` records the matching confinement intervals in
+nanoseconds. Use `--include-sandbox` for full elapsed times or when
+testing a compiler that predates the timing option. The default rejects
+missing or invalid measurements.
+
+Each round also runs a small program for each language that prints 42.
+The Witchy control uses the workload's grants. Input controls leave the
+data unread. `startup_control_ms` records full control launches and
+`witchy_control_sandbox_ns` records their sandbox times when measured.
+Controls help identify runs dominated by process startup. They include
+output and shutdown and are never subtracted from the language comparison.
 Increase the amount of work in one launch when possible. For example,
 `--fasta-size 20000 k-nucleotide reverse-complement regex-redux`
 uses a larger common input generated outside the timed region.
@@ -33,11 +46,13 @@ odd-length records. Check the first four line boundaries with
 `(cd benchmarks/go/reverse-complement && go test main.go main_test.go)`.
 
 The [map](../benchmarks/hashmap/README.md) and
-[paired compiler](../scripts/native-bench-pair.py) comparisons also
-record controls. The latter collects CPU counters on separate launches.
-The TOML and foldhash harnesses report both raw times and per-operation
-estimates from repeated work paired with a copy-only or zero-iteration
-control. The HTTP benchmark separates post-readiness rates from server
+[paired compiler](../scripts/native-bench-pair.py) comparisons apply the
+same rule to both native compilers. The latter collects whole-process CPU
+counters on separate launches. The TOML and foldhash harnesses remove each
+Witchy launch's sandbox time before taking the difference between repeated
+work and its copy-only or zero-iteration control. They also report raw
+elapsed times. All four accept `--include-sandbox` for older compilers.
+The HTTP benchmark separates post-readiness rates from server
 lifetime and reports a control with the same listener grants. It defaults
 to 15 load connections and 15 idle connections on native, leaving one
 stream for the fairness or shutdown request. Never deduct a fixed sandbox cost.
@@ -73,7 +88,8 @@ workload on both compilers. Record tool versions, build state, proof cache
 state, sample count and per-phase times. Keep cold and warm builds separate.
 The scalar program is itself the small control. Each sample separates the
 build through publication, the first launch of that output (`launch_run_ms`)
-and its immediate second launch (`relaunch_ms`). Add `--session` to measure
+and its immediate second launch (`relaunch_ms`). These two launch diagnostics
+retain the full elapsed times, including sandbox startup. Add `--session` to measure
 the same edits in a warm Witchy build session. That time includes computing
 the source digest and waiting for the compiler's publication reply.
 
@@ -83,7 +99,8 @@ well as launch-through-exit time. Use the trusted proof configuration for both
 Witchy targets.
 
 Run `python3 -B benchmarks/test_run.py` to check sample order, grant
-selection, output validation and Rust artifact reuse without timing a program.
+selection, per-launch sandbox subtraction, output validation and Rust
+artifact reuse without timing a program.
 
 ## Development and sequential measurements (2026-12-14)
 
