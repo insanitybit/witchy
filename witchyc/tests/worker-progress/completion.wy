@@ -1,0 +1,33 @@
+// The first worker cannot finish until the test sees both 41 and 73.
+// A team waiting for the first submission instead of any result stalls.
+import parallel
+import console
+
+fn read(input: Console<Read>, out: Console<Write>) -> U64:
+    out.print_int(41)
+    match input.read_byte():
+        Ok(byte):
+            return U8.to_u64(byte)
+        Err(end):
+            return 0
+
+fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
+    let Ok(batch): Parallel<U64> = Parallel.new(&allocator, 2, 2, 4096) else Err(why):
+        unreachable
+    brand team(batch) as opened:
+        using mut jobs = opened:
+            if jobs.stats().workers != 2:
+                unreachable
+            let out: Console<Write> = console.share()
+            let Ok(first) = jobs.start(once fn() -> U64: read(input, out)) else Err(refused):
+                unreachable
+            let Ok(second) = jobs.start(once fn() -> U64: 73) else Err(refused):
+                unreachable
+            let Some(n) = jobs.join_next() else None:
+                unreachable
+            console.print_int(n)
+            if let Some(stale) = jobs.join(second):
+                unreachable
+            let Some(b) = jobs.join(first) else None:
+                unreachable
+            console.print_int(b)

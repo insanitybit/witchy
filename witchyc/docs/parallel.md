@@ -80,6 +80,13 @@ and closes the pool. This applies on normal fallthrough, `return`, `?`,
   returns `Some(result)`. A copied ticket cannot collect twice. After
   collection a stale join returns `None`, even after slot reuse.
   `group.cancel(ticket)` requests cooperative stop for a live job.
+* `group.join_next()` returns `None` on an empty team. Otherwise it waits
+  for any one job and returns `Some(result)`. Include an identifier in the
+  result if you need to associate it with an input. Ready slots are scanned
+  in rotation. A result collected this way invalidates its ticket. The
+  team retains all its slice loans until scope exit. Use this operation
+  to replenish a bounded set of jobs as soon as one finishes, even when
+  an earlier submission takes longer. See the [completion tests](../tests/fixtures/thread/completions.wy).
 * `group.split(data, at, left, right)` takes a unique slice, checks the
   boundary and uses `split_at_mut`. The callbacks can run concurrently.
   They return an ordered pair. Either half can be empty. An invalid split
@@ -198,6 +205,7 @@ No dedicated thread detaches. See [a strict launch](../tests/fixtures/thread/str
 
 ## Bounds and publication
 
+A blocking team reserves one 64-bit wait entry per slot during creation.
 A pool takes 0–32 workers, 1–1024 slots and 1–67,108,864 bytes.
 Zero width gives a serial team or an offload queue that refuses work.
 Wasm has the same behavior. Native creation can also fall back this way

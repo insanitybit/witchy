@@ -6,6 +6,7 @@ trusted proof configuration as other native builds. Use --stress N for
 repeated execution of the already built programs.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -47,11 +48,17 @@ def build(compiler, source, target, native, env):
     return True
 
 
-def check_fixture(args, source, folder, env):
+def build_fixture(args, source, folder, env):
+    outputs = []
     for native in ((True,) if args.native_only else (False, True)):
-        target = folder / ("app" if native else "app.wasm")
-        if not build(args.compiler, source, target, native, env):
-            continue
+        target = folder / (source.name + (".native" if native else ".wasm"))
+        if build(args.compiler, source, target, native, env):
+            outputs.append((native, target))
+    return outputs
+
+
+def check_fixture(args, source, outputs, env):
+    for native, target in outputs:
         expectation = source.with_suffix(".native.expected")
         if not native or not expectation.exists():
             expectation = source.with_suffix(".expected")
@@ -175,8 +182,13 @@ def main():
     check_effects(args.compiler, env)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp).resolve()
-        for source in sorted(FIXTURES.glob("*.wy")):
-            check_fixture(args, source, folder, env)
+        # Only overlap independent compiles. Preserve fixture order, fresh
+        # processes and an idle compiler during the progress checks.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            builds = [(source, pool.submit(build_fixture, args, source, folder, env))
+                      for source in sorted(FIXTURES.glob("*.wy"))]
+        for source, outputs in builds:
+            check_fixture(args, source, outputs.result(), env)
         for source in sorted(PROGRESS.glob("*.wy")):
             exe = folder / "progress"
             build(args.compiler, source, exe, True, env)

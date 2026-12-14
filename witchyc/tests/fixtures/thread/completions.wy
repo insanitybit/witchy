@@ -1,0 +1,54 @@
+// Completion order can vary. An admitted value must be delivered once,
+// even if every job ran inline and every ticket slot is reused.
+import parallel
+
+fn work(input: &[U8], k: U64) -> U64:
+    let mut total = k
+    for i in 0..input.len():
+        total += U8.to_u64(input[i])
+    return total
+
+fn exercise(a: &Allocator, width: U64, capacity: U64, limit: U64):
+    let input: [U8; 17] = [3; 17]
+    let bytes = input.slice()
+    let Ok(batch): Parallel<U64> = Parallel.new(a, width, capacity, limit) else Err(code):
+        unreachable
+    brand team(batch) as opened:
+        using mut jobs = opened:
+            if let Some(extra) = jobs.join_next():
+                unreachable
+            let Ok(key) = jobs.start(once fn() -> U64: 29) else Err(reason):
+                unreachable
+            let Some(first) = jobs.join_next() else None:
+                unreachable
+            if first != 29:
+                unreachable
+            for round in 0..3:
+                for k in 0..capacity:
+                    let Ok(ticket) = jobs.spawn(bytes, once fn(data: &[U8]) -> U64: work(data, k)) else Err(reason):
+                        unreachable
+                if let Some(stale) = jobs.join(key):
+                    unreachable
+                let mut sum: U64 = 0
+                while jobs.len() != 0:
+                    let Some(n) = jobs.join_next() else None:
+                        unreachable
+                    sum += n
+                if sum != capacity * 51 + capacity * (capacity - 1) / 2:
+                    unreachable
+                if jobs.stats().outstanding != 0:
+                    unreachable
+            let Ok(last) = jobs.start(once fn() -> U64: 33) else Err(reason):
+                unreachable
+            let Some(value) = jobs.join(last) else None:
+                unreachable
+            if value != 33:
+                unreachable
+            if let Some(extra) = jobs.join_next():
+                unreachable
+
+fn main(out: Console<Write>, allocator: Allocator):
+    exercise(&allocator, 0, 1, 1024)
+    exercise(&allocator, 4, 19, 16384)
+    exercise(&allocator, 1, 5, 1)
+    out.print_int(42)

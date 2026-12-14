@@ -151,29 +151,38 @@ impl<R: 'static + Any + Discard> Queue<R>:
 // execution. A refused pool or Wasm likewise yields a working serial team.
 pub sealed type Parallel<R>:
     queue: Queue<R>
+    events: Vec<U64>
 
 impl<R: 'static + Any + Discard> Parallel<R>:
     pub fn new(allocator: &Allocator, workers: U64, capacity: U64, bytes: U64) -> Result<Parallel<R>, PoolError>:
         if memory.in_task():
             return Err(InsideTask)
         let queue: Queue<R> = Queue.make(allocator, workers, capacity, bytes)?
-        return Ok(Parallel(queue))
+        // Reserve the poll set before accepting work. Collection cannot
+        // fail for lack of memory after a job has taken a loan.
+        let Ok(events): Vec<U64> = Vec.filled(allocator, capacity, 0) else Err(code):
+            queue.end()
+            return Err(NoMemory)
+        return Ok(Parallel(queue, events))
 
 impl<R: 'static + Any + Discard> Discard for Parallel<R>:
     fn discard(self: Parallel<R>):
-        let Parallel(queue) = self
+        let Parallel(queue, events) = self
+        events.close()
         queue.end()
 
 pub sealed type Team<G, R>:
     queue: Queue<R>
+    events: Vec<U64>
+    cursor: U64
 
 pub sealed type Ticket<G>:
     slot: U64
     generation: U64
 
 pub fn team<G: Fresh, R: 'static + Any + Discard>(batch: Parallel<R>) -> Team<G, R>:
-    let Parallel(queue) = batch
-    return Team(queue)
+    let Parallel(queue, events) = batch
+    return Team(queue, events, 0)
 
 impl<G: Brand, R: 'static + Any + Discard> Team<G, R>:
     pub fn stats(self: &Team<G, R>) -> WorkerStats:
@@ -248,6 +257,32 @@ impl<G: Brand, R: 'static + Any + Discard> Team<G, R>:
         if (*self).queue.valid(ticket.slot, ticket.generation):
             (*self).queue.cancel(ticket.slot)
 
+    // Collect one finished job, waiting only if all live jobs are
+    // pending. The ordinary ticket becomes stale just as with join.
+    pub fn join_next(self: &mut Team<G, R>) -> Option<R>:
+        if (*self).queue.live == 0:
+            return None
+        let size = (*self).queue.slots.len()
+        // Rotate the first slot so repeated submissions in a low slot
+        // cannot starve an already finished job in a higher one.
+        while true:
+            let mut i = (*self).cursor
+            let mut count: U64 = 0
+            for n in 0..size:
+                if (*self).queue.occupied(i):
+                    let key = (*self).queue.waiting(i)
+                    if key == 0 || (*self).queue.live == 1:
+                        (*self).cursor = (i + 1) % size
+                        return Some((*self).queue.collect(i))
+                    let entries = (*self).events.as_mut_slice()
+                    entries[count] = key
+                    count += 1
+                i = (i + 1) % size
+            // A completion between the scan and poll stays readable
+            // until collection. Recheck after a timeout or a wake.
+            let woke = memory.poll((*self).events.as_mut_slice().part(0, count))
+        unreachable
+
     // A ticket may be copied, but a result can be claimed only once.
     pub fn join(self: &mut Team<G, R>, ticket: Ticket<G>) -> Option<R>:
         if !(*self).queue.valid(ticket.slot, ticket.generation):
@@ -286,7 +321,8 @@ fn each<T: 'static, F: 'static + fn(&mut [T], U64) -> ()>(part: &mut [T], offset
 
 impl<G: Brand, R: 'static + Any + Discard> Discard for Team<G, R>:
     fn discard(self: Team<G, R>):
-        let Team(stored) = self
+        let Team(stored, events, cursor) = self
+        events.close()
         let mut queue = stored
         queue.cancel_all()
         for i in 0..queue.slots.len():
