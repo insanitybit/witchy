@@ -38,6 +38,11 @@ Run `t/test rust` or `t/test python` to select a suite. Pass Cargo test
 arguments after `t/test rust` for focused compiler tests. The default
 Grimoire suite reuses compiled Wasm modules across eligible tests in a
 resident test host, which the first run builds through MBX.
+To run a single Grimoire case, use
+`t/test python -j 1 -k SnapshotPolicy.test_floors_are_kept_per_operator_key`.
+The `-k` filter matches a substring or a wildcard in a full unittest name.
+Repeat it to include more cases. An empty selection is an error. With
+`-j 1`, MBX reserves one CPU for the selected tests.
 Grimoire picks up the binaries from this checkout. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN`
 to select a different executable.
 

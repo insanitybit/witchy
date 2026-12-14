@@ -82,12 +82,24 @@ def start_locked_project(fixture):
         os._exit(status)
 
 
+def report(cases, count, runs, start):
+    failed = [(case, output) for case, status, output, *_ in runs if status]
+    for (path, test), output in failed:
+        print(f"FAIL {Path(path).name} {test}\n{output}")
+    print(f"{count} tests, {len(failed)} failing groups of {len(cases)} in {time.perf_counter() - start:.1f} s")
+    return 1 if failed else 0
+
+
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 8, 16), help="cases at once (default: one per CPU, at most 16)")
+    cli.add_argument("-k", dest="patterns", metavar="PATTERN", action="append",
+                     help="match a unittest name by substring or wildcard (repeat to select more tests)")
     cli.add_argument("--http-witness", action="store_true", help="run the signed registry restart and clean build")
     cli.add_argument("--process-boundaries", action="store_true", help="run the focused process lifecycle checks")
     args = cli.parse_args()
+    if args.http_witness and args.patterns:
+        cli.error("-k selects suite cases and cannot filter the standalone HTTP witness")
     try:
         configure_toolchain()
     except ValueError as error:
@@ -99,8 +111,11 @@ def main():
         cli.error("jobs must be positive")
     sys.path.insert(0, str(HERE))
     cases = []
+    loader = unittest.TestLoader()
+    if args.patterns:
+        loader.testNamePatterns = [p if "*" in p else f"*{p}*" for p in args.patterns]
     for name in MODULES:
-        suite = unittest.defaultTestLoader.loadTestsFromName(name)
+        suite = loader.loadTestsFromName(name)
         cases += [(HERE / f"{name}.py", test.id().split(".", 1)[1]) for group in suite for test in group]
     boundaries = {"test_no_engine_outlives_the_launcher",
                   "test_a_client_gets_the_file_and_the_package_reaches_nothing_beside_it",
@@ -110,11 +125,14 @@ def main():
                   "test_a_file_grant_alias_is_refused_with_only_a_store_through_the_launcher",
                   "test_a_store_no_parameter_takes_is_refused_through_the_launcher"}
     cases = [case for case in cases if (case[1].partition(".")[2] in boundaries) == args.process_boundaries]
+    if not cases:
+        cli.error("no matching tests in the selected suite")
     count = len(cases)
     direct_modules = {"test_run_grants", "test_snapshot_policy", "test_graph", "test_trust_policy", "test_lock_format", "test_operator_record", "test_release_format", "test_release_review", "test_tuf_registry"}
     groups = {}
     for path, test in cases:
-        direct = path.stem in direct_modules
+        # A class group would silently run methods excluded by -k.
+        direct = not args.patterns and path.stem in direct_modules
         groups[path, test.split(".")[0] if direct else test] = None
     cases = list(groups)
     # Coven's module cache for the tests, kept across runs (content-keyed), apart from the user's.
@@ -122,6 +140,20 @@ def main():
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.environ.setdefault("XDG_CACHE_HOME", str(cache))
     start = time.perf_counter()
+    path, first_test = cases[0]
+    group = first_test.partition(".")[0]
+    if (args.patterns and (jobs == 1 or count == 1) and path.stem in direct_modules
+            and all(p == path and name.partition(".")[0] == group for p, name in cases)):
+        # The full suite already groups each direct class in a private process.
+        # The supervised worker can do that itself for a serial selection.
+        # With more workers, keep running the selected methods concurrently.
+        import io
+        selected = loader.loadTestsFromNames([f"{path.stem}.{name}" for _, name in cases])
+        output = io.StringIO()
+        result = unittest.TextTestRunner(stream=output).run(selected)
+        failed = not result.wasSuccessful() or result.testsRun != count
+        case = path, first_test if count == 1 else group
+        return report([case], count, [(case, failed, output.getvalue())], start)
     from registry_run import inline_tools
     # These cross the real process and runtime boundaries. Give them an early
     # start on the first run, before per-case scheduling history exists.
@@ -138,13 +170,17 @@ def main():
     cases.sort(key=first_run_order)
     # WITCHY_WASMTIME_RESIDENT: a resident engine (`--features resident`) for the in-process
     # commands' engine runs, through Coven's test support; without it, every run is an executable.
-    resident = None if args.process_boundaries else os.environ.get("WITCHY_WASMTIME_RESIDENT")
+    direct_only = all(path.stem in direct_modules for path, _ in cases)
+    resident = None if args.process_boundaries or direct_only else os.environ.get("WITCHY_WASMTIME_RESIDENT")
     support = inline_tools()
     with contextlib.ExitStack() as stack, tempfile.TemporaryDirectory() as fixture, ThreadPoolExecutor(jobs) as pool:
         extra = stack.enter_context(support.resident_host(resident, os.environ.get("WITCHY_WASMTIME_HOST", "witchy-wasmtime-host"))) if resident and hasattr(support, "resident_host") else {}
-        env = dict(os.environ, **extra)
+        # On macOS the usual temporary directory starts with the /var
+        # symlink. Give workers the same directory by its physical path so
+        # every fixture's path checks don't have to follow that link again.
+        env = dict(os.environ, **extra, TMPDIR=os.path.realpath(tempfile.gettempdir()))
         maker = None
-        if not args.process_boundaries:
+        if any(path.stem == "registry_run" for path, _ in cases):
             # The shared locked project is made in a process of its own while the forking process
             # starts and the first cases run; a case that uses it waits for it (`locked_project`).
             maker = start_locked_project(Path(fixture))
@@ -153,13 +189,19 @@ def main():
             # Each case in a process of its own, forked from one that has imported the tests,
             # longest first by the last run's times (kept beside the module cache).
             history = cache / "grimoire-durations.json"
-            # The forking process also loads, once, what every case would otherwise compile again.
-            runs = list(support.run_cases(support.longest_first(cases, history), jobs, dict(env, GRIMOIRE_TEST_PRELOAD="1"),
-                                          preload=[ROOT / "grimoire", shutil.which(os.environ.get("COVEN", "coven"))]))
+            # Keep the verified helpers available even for a single case that invokes
+            # the CLI repeatedly. Start a compiler only when cases can share it
+            # or while the registry fixture is being prepared.
+            env["GRIMOIRE_TEST_PRELOAD"] = "1"
+            preload = []
+            if not direct_only and (len(cases) > 1 or maker is not None):
+                preload = [ROOT / "grimoire", shutil.which(os.environ.get("COVEN", "coven"))]
+            runs = list(support.run_cases(support.longest_first(cases, history), jobs, env, preload=preload))
             support.record_durations(runs, history)
         else:
             def run(case):
-                ran = subprocess.run([sys.executable, case[0], case[1]], env=env, capture_output=True, text=True)
+                ran = subprocess.run([sys.executable, "-m", "unittest", f"{case[0].stem}.{case[1]}"],
+                                     cwd=HERE, stdin=subprocess.DEVNULL, env=env, capture_output=True, text=True)
                 return case, ran.returncode, ran.stderr
             runs = list(pool.map(run, cases))
         if maker is not None:
@@ -167,11 +209,7 @@ def main():
             if status:
                 runs.append(((Path(__file__), "make_locked_project"), os.waitstatus_to_exitcode(status) or 1,
                              "the shared locked project was not made (its error is above)"))
-    failed = [(case, output) for case, status, output, *_ in runs if status]
-    for (path, test), output in failed:
-        print(f"FAIL {Path(path).name} {test}\n{output}")
-    print(f"{count} tests, {len(failed)} failing groups of {len(cases)} in {time.perf_counter() - start:.1f} s")
-    return 1 if failed else 0
+    return report(cases, count, runs, start)
 
 
 if __name__ == "__main__":
