@@ -8,7 +8,6 @@ package main
 
 import (
    "bytes"
-   "fmt"
    "io"
    "log"
    "os"
@@ -97,6 +96,10 @@ func reverse(strand []byte) {
       strand[end] = comptbl[c]
       i += 1
       end -= 1
+   }
+   // An odd number of bases can leave one unpaired base in the middle.
+   if i == end {
+      strand[i] = comptbl[strand[i]]
    }
 }
 
@@ -190,7 +193,7 @@ func main() {
             chunker_chan <- ci
             break
          }
-         log.Fatalf(fmt.Sprintf("Unexpected error: %s\n"), err.Error())
+         log.Fatalf("Unexpected error: %v", err)
       }
    }
    // wait for both chunker and printer
