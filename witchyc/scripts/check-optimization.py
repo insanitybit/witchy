@@ -8736,15 +8736,21 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     data = Path(tmp).resolve() / "runs"
     # All prefix lengths in a vector, several growth points and a refill.
     groups = [bytes((128 + n,)) * (32 + n) + b"\r" for n in range(16)]
-    inputs = [b"", b"\xffZ", b"\r" * 20, b"a" * 17, b"".join(groups) * 20 + b"\xff\x93",
+    inputs = [b"", b"\xffZ", b"\r" * 8193, b"a" * 17, b"".join(groups) * 20 + b"\xff\x93",
+              b"abcde\r" * 1400 + b"z\r\xffK", b"a\r" * 68 + b"\r" * 31 + b"\xff",
               b"a" * 8191 + b"\r" + b"b" * 8192 + b"\xff"]
     changed = text.replace("let mut active", "let mut seen: U64 = 0\n    let mut active")
     changed = changed.replace("if let Err(back)", "seen += 1\n                    if let Err(back)")
     changed = changed.replace("output.close()", "output.close()\n    console.print_int(seen)")
+    # The append arm is still eligible. Dropping this delimiter now has
+    # another effect, so the original branch must execute on every hit.
+    counted = changed.replace("                    seen += 1\n", "")
+    counted = counted.replace("            Err(code):",
+                              "                else:\n                    seen += 1\n            Err(code):")
     for source, option in ((text, {}), (text, dict(WITCHY_NATIVE_OPT_DISABLE="inputruns")),
-                           (changed, {})):
+                           (changed, {}), (counted, {})):
         code, rows = byte_program(source, streams="input=buffered,output=local", **option)
-        expect = source == text and not option
+        expect = source != changed and not option
         assert any(r["pass"] == "inputruns" and r["status"] == "applied" for r in rows) == expect
         assert (b"load.i8x16" in code) == expect
         for payload in inputs:
@@ -8753,6 +8759,8 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
             out = before.replace(b"\r", b"")
             if source == changed:
                 out += f"{len(out)}\n".encode()
+            if source == counted:
+                out += f"{before.count(13)}\n".encode()
             out += f"{rest[0] if rest else 256}\n".encode()
             assert run(exe, "--output", "--allocator", "--input=" + str(data)).stdout == out
 

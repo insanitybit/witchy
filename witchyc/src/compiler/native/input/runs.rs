@@ -1,7 +1,7 @@
-//! Follow an ordinary path through one iteration of a buffered byte loop.
-//! Copy a group only if every byte follows that path, every append stays
-//! inside its checked extent, and all other loop-carried state is unchanged.
-//! The original scalar path owns delimiters, short reads, growth and errors.
+//! Trace the ordinary append path of a buffered byte loop and, optionally,
+//! a byte whose only effect is advancing the cursor. Keep both cursors in
+//! registers while the input and destination extents suffice. The original
+//! loop owns other delimiters, growth, refills and errors.
 use super::{AT, BYTES, END, SIZE};
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
@@ -9,14 +9,14 @@ use cranelift_codegen::{
         self, Block, Function, Inst, InstBuilder, InstructionData as Data, Opcode as Op, StackSlot,
         Value, ValueDef,
         condcodes::IntCC,
-        types::{I8, I8X16, I16, I64},
+        types::{I8, I8X16, I64},
     },
 };
 use cranelift_module::DataId;
 use std::collections::{BTreeMap, BTreeSet};
 
 const WIDTH: i64 = 16;
-const GROWTH: usize = 128;
+const GROWTH: usize = 160;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Field(StackSlot, i32);
@@ -45,6 +45,7 @@ struct Plan {
     borrowed_grant: Option<Value>,
     stable: Vec<(Value, i64)>,
     delimiters: Vec<u8>,
+    ignore: Option<u8>,
     base: Field,
     len: Field,
     cap: Field,
@@ -73,6 +74,7 @@ struct Walk<'a> {
     terms: BTreeMap<Value, Term>,
     stable: Vec<(Value, i64)>,
     keys: Vec<u8>,
+    byte: Option<u8>,
     room: Option<(Field, Field)>,
     fields: Vec<Field>,
     output: Option<Field>,
@@ -101,8 +103,9 @@ impl Walk<'_> {
         Some(Field(ss, at))
     }
 
-    // Evaluate with an arbitrary byte distinct from the collected keys.
-    // Refuse every operation outside this total scalar subset.
+    // With no concrete byte, follow the path distinct from every key.
+    // A concrete byte replays just its own decisions. Both walks refuse
+    // every operation outside this total scalar subset.
     fn eval(&mut self, i: Inst) -> Option<Term> {
         use Term::*;
         let d = &self.f.dfg;
@@ -171,8 +174,10 @@ impl Walk<'_> {
                 (IntCC::Equal | IntCC::NotEqual, Byte, Constant(c))
                     if self.keys.len() < 4 && self.fields.is_empty() =>
                 {
-                    self.keys.push(u8::try_from(c).ok()?);
-                    Some(Constant(i64::from(cond == IntCC::NotEqual)))
+                    let key = u8::try_from(c).ok()?;
+                    self.keys.push(key);
+                    let equal = self.byte == Some(key);
+                    Some(Constant(i64::from(equal == (cond == IntCC::Equal))))
                 }
                 (IntCC::Equal, Constant(x), Constant(y)) => Some(Constant(i64::from(x == y))),
                 (IntCC::NotEqual, Constant(x), Constant(y)) => Some(Constant(i64::from(x != y))),
@@ -343,7 +348,7 @@ fn identify(f: &Function, reader: Block, state: DataId) -> Option<Plan> {
     let guard = f.layout.last_inst(reader)?;
     let Data::Brif {
         arg,
-        blocks: [mut edge, _],
+        blocks: [edge, _],
         ..
     } = d.insts[guard]
     else {
@@ -440,52 +445,62 @@ fn identify(f: &Function, reader: Block, state: DataId) -> Option<Plan> {
     {
         return None;
     }
-    let mut w = Walk {
-        f,
-        terms: BTreeMap::from([(buffer, Term::Base), (at, Term::Cursor)]),
-        stable: Vec::new(),
-        keys: Vec::new(),
-        room: None,
-        fields: Vec::new(),
-        output: None,
-        stored: false,
-        consumed: false,
-        loaded: false,
-    };
-    for &p in d.block_params(header) {
-        if d.value_type(p) != I64 {
-            return None;
-        }
-        w.terms.insert(p, Term::State(p));
-    }
-    if edge.args(&d.value_lists).count() != 1 || edge.args(&d.value_lists).next()?.as_value()? != at
-    {
-        return None;
-    }
-    let mut seen = BTreeSet::from([reader]);
-    let mut steps = 96;
-    loop {
-        let next = edge.block(&d.value_lists);
-        if !seen.insert(next) || seen.len() > 32 || d.block_params(next).len() > 12 {
-            return None;
-        }
-        for (&p, a) in d.block_params(next).iter().zip(edge.args(&d.value_lists)) {
-            let term = w.get(a.as_value()?)?;
-            if next == header {
-                match term {
-                    Term::State(v) if v == p => {}
-                    Term::Constant(c) => w.stable.push((p, c)),
-                    _ => return None,
-                }
-            } else {
-                w.terms.insert(p, term);
+    let trace = |byte| -> Option<Walk<'_>> {
+        let mut edge = edge;
+        let mut w = Walk {
+            f,
+            terms: BTreeMap::from([(buffer, Term::Base), (at, Term::Cursor)]),
+            stable: Vec::new(),
+            keys: Vec::new(),
+            byte,
+            room: None,
+            fields: Vec::new(),
+            output: None,
+            stored: false,
+            consumed: false,
+            loaded: false,
+        };
+        for &p in d.block_params(header) {
+            if d.value_type(p) != I64 {
+                return None;
             }
+            w.terms.insert(p, Term::State(p));
         }
-        if next == header {
-            break;
+        if edge.args(&d.value_lists).count() != 1
+            || edge.args(&d.value_lists).next()?.as_value()? != at
+        {
+            return None;
         }
-        edge = w.edge(next, &mut steps)?;
-    }
+        let mut seen = BTreeSet::from([reader]);
+        let mut steps = 96;
+        loop {
+            let next = edge.block(&d.value_lists);
+            if !seen.insert(next) || seen.len() > 32 || d.block_params(next).len() > 12 {
+                return None;
+            }
+            for (&p, a) in d.block_params(next).iter().zip(edge.args(&d.value_lists)) {
+                let term = w.get(a.as_value()?)?;
+                if next == header {
+                    match term {
+                        Term::State(v) if v == p => {}
+                        Term::Constant(c) => w.stable.push((p, c)),
+                        _ => return None,
+                    }
+                } else {
+                    w.terms.insert(p, term);
+                }
+            }
+            if next == header {
+                break;
+            }
+            edge = w.edge(next, &mut steps)?;
+        }
+
+        w.stable.sort_unstable();
+        w.stable.dedup();
+        Some(w)
+    };
+    let w = trace(None)?;
     let base = w.output?;
     let (len, cap) = w.room?;
     if !w.stored
@@ -499,8 +514,17 @@ fn identify(f: &Function, reader: Block, state: DataId) -> Option<Plan> {
     {
         return None;
     }
-    w.stable.sort_unstable();
-    w.stable.dedup();
+    // A separate walk with a known delimiter may prove that its entire
+    // effect is advancing the input cursor. No extra state guard, load
+    // from the descriptor, or append is allowed on that path.
+    let ignore = w.keys.iter().copied().find(|&k| {
+        trace(Some(k)).is_some_and(|other| {
+            other.consumed
+                && other.output.is_none()
+                && other.fields.is_empty()
+                && other.stable.iter().all(|fact| w.stable.contains(fact))
+        })
+    });
     if w.stable.len() > 4 {
         return None;
     }
@@ -512,6 +536,7 @@ fn identify(f: &Function, reader: Block, state: DataId) -> Option<Plan> {
         borrowed_grant,
         stable: w.stable,
         delimiters: w.keys,
+        ignore,
         base,
         len,
         cap,
@@ -529,26 +554,31 @@ fn emit(f: &mut Function, p: Plan) {
         address,
         scan,
         full,
-        prefix,
-        partial,
+        lane,
+        append,
+        advance,
+        next,
         finish,
-        resume,
-    ] = [(); 10].map(|_| {
+    ] = [(); 11].map(|_| {
         let b = f.dfg.make_block();
         f.layout.append_block(b);
         b
     });
     let at = f.dfg.append_block_param(gate, I64);
     let offset = f.dfg.append_block_param(scan, I64);
-    let count = f.dfg.append_block_param(finish, I64);
-    let copied = f.dfg.append_block_param(resume, I64);
+    let kept = f.dfg.append_block_param(scan, I64);
+    let pos = f.dfg.append_block_param(lane, I64);
+    let wrote = f.dfg.append_block_param(lane, I64);
+    let length = f.dfg.append_block_param(advance, I64);
+    let filled = f.dfg.append_block_param(next, I64);
     let d = &mut f.dfg;
     let Data::Brif { blocks, .. } = &mut d.insts[p.guard] else {
         unreachable!()
     };
     let scalar = blocks[0].block(&d.value_lists);
     blocks[0].set_block(gate, &mut d.value_lists);
-    let next: Vec<ir::BlockArg> = d.block_params(p.header).iter().map(|&v| v.into()).collect();
+    let header_args: Vec<ir::BlockArg> =
+        d.block_params(p.header).iter().map(|&v| v.into()).collect();
     let size = i64::from(f.sized_stack_slots[p.base.0].size);
     let mem = ir::MemFlagsData::new();
     let mut c = FuncCursor::new(f).at_bottom(gate);
@@ -556,6 +586,15 @@ fn emit(f: &mut Function, p: Plan) {
     let mut ok = c
         .ins()
         .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, left, WIDTH);
+    // A borrowed grant must also be stable when we only skip bytes.
+    if let Some(ptr) = p.borrowed_grant {
+        let end = c.ins().iadd_imm_s(ptr, 8);
+        let past = c.ins().iadd_imm_s(p.buffer, BYTES as i64 + SIZE as i64);
+        let below = c.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, p.buffer);
+        let above = c.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, ptr, past);
+        let disjoint = c.ins().bor(below, above);
+        ok = c.ins().band(ok, disjoint);
+    }
     for (v, expected) in p.stable {
         let same = c.ins().icmp_imm_s(IntCC::Equal, v, expected);
         ok = c.ins().band(ok, same);
@@ -575,8 +614,28 @@ fn emit(f: &mut Function, p: Plan) {
             None => ne,
         });
     }
-    c.ins()
-        .brif(regular.unwrap(), room, &[], scalar, &[at.into()]);
+    if let Some(k) = p.ignore {
+        // Consecutive separators need no valid output descriptor.
+        let check_group = c.func.dfg.make_block();
+        let skip = c.func.dfg.make_block();
+        c.func.layout.append_block(check_group);
+        c.func.layout.append_block(skip);
+        c.ins().brif(regular.unwrap(), room, &[], check_group, &[]);
+        c.goto_bottom(check_group);
+        let group = c.ins().load(I8X16, mem, src, BYTES);
+        let value = c.ins().iconst(I8, i64::from(k));
+        let key = c.ins().splat(I8X16, value);
+        let equal = c.ins().icmp(IntCC::Equal, group, key);
+        let all = c.ins().vall_true(equal);
+        c.ins().brif(all, skip, &[], scalar, &[at.into()]);
+        c.goto_bottom(skip);
+        let consumed = c.ins().iadd_imm_s(at, WIDTH);
+        c.ins().store(mem, consumed, p.buffer, AT);
+        c.ins().jump(p.header, &header_args);
+    } else {
+        c.ins()
+            .brif(regular.unwrap(), room, &[], scalar, &[at.into()]);
+    }
     let mut c = FuncCursor::new(f).at_bottom(room);
     let stack = c.ins().stack_addr(I64, p.base.0, 0);
     let len = c.ins().load(I64, mem, stack, p.len.1);
@@ -603,14 +662,7 @@ fn emit(f: &mut Function, p: Plan) {
     }
     if let Some(ptr) = p.borrowed_grant {
         let past = c.ins().iadd_imm_s(ptr, 8);
-        for (start, stop) in [
-            (dst, end),
-            (stack, c.ins().iadd_imm_s(stack, size)),
-            (
-                p.buffer,
-                c.ins().iadd_imm_s(p.buffer, BYTES as i64 + SIZE as i64),
-            ),
-        ] {
+        for (start, stop) in [(dst, end), (stack, c.ins().iadd_imm_s(stack, size))] {
             let below = c.ins().icmp(IntCC::UnsignedLessThanOrEqual, past, start);
             let above = c.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, ptr, stop);
             let outside = c.ins().bor(above, below);
@@ -618,15 +670,21 @@ fn emit(f: &mut Function, p: Plan) {
         }
     }
     let zero = c.ins().iconst(I64, 0);
-    c.ins()
-        .brif(disjoint, scan, &[zero.into()], scalar, &[at.into()]);
+    c.ins().brif(
+        disjoint,
+        scan,
+        &[zero.into(), zero.into()],
+        scalar,
+        &[at.into()],
+    );
 
     let mut c = FuncCursor::new(f).at_bottom(scan);
     let from = c.ins().iadd(src, offset);
-    let to = c.ins().iadd(dst, offset);
+    let to = c.ins().iadd(dst, kept);
+    let step = c.ins().iadd_imm_s(offset, WIDTH);
     let bytes = c.ins().load(I8X16, mem, from, BYTES);
     let mut hit = None;
-    for k in p.delimiters {
+    for &k in &p.delimiters {
         let v = c.ins().iconst(I8, i64::from(k));
         let key = c.ins().splat(I8X16, v);
         let eq = c.ins().icmp(IntCC::Equal, bytes, key);
@@ -637,50 +695,80 @@ fn emit(f: &mut Function, p: Plan) {
     }
     let hit = hit.unwrap();
     let special = c.ins().vany_true(hit);
-    c.ins().brif(special, prefix, &[], full, &[]);
+    c.ins()
+        .brif(special, lane, &[offset.into(), kept.into()], full, &[]);
     let mut c = FuncCursor::new(f).at_bottom(full);
     c.ins().store(mem, bytes, to, 0);
-    let step = c.ins().iadd_imm_s(offset, WIDTH);
+    let all = c.ins().iadd_imm_s(kept, WIDTH);
+    c.ins().jump(next, &[all.into()]);
+
+    // A mixed group runs once with private cursors. Never pay the
+    // descriptor and alias checks again for each successive delimiter.
+    let mut c = FuncCursor::new(f).at_bottom(lane);
+    let ptr = c.ins().iadd(src, pos);
+    let byte = c.ins().uload8(I64, mem, ptr, BYTES);
+    let mut stop = None;
+    for &k in &p.delimiters {
+        if Some(k) == p.ignore {
+            continue;
+        }
+        let eq = c.ins().icmp_imm_s(IntCC::Equal, byte, i64::from(k));
+        stop = Some(match stop {
+            Some(x) => c.ins().bor(x, eq),
+            None => eq,
+        });
+    }
+    if let Some(stop) = stop {
+        let check = c.func.dfg.make_block();
+        let resume = c.func.dfg.make_block();
+        c.func.layout.append_block(check);
+        c.func.layout.append_block(resume);
+        c.ins().brif(stop, resume, &[], check, &[]);
+        // Leave this exceptional byte unconsumed for the original path.
+        c.goto_bottom(resume);
+        let consumed = c.ins().iadd(at, pos);
+        let written = c.ins().iadd(len, wrote);
+        c.ins().store(mem, consumed, p.buffer, AT);
+        c.ins().store(mem, written, stack, p.len.1);
+        c.ins().jump(scalar, &[consumed.into()]);
+        c.goto_bottom(check);
+    }
+    if let Some(k) = p.ignore {
+        let discard = c.ins().icmp_imm_s(IntCC::Equal, byte, i64::from(k));
+        c.ins().brif(discard, advance, &[wrote.into()], append, &[]);
+    } else {
+        c.ins().jump(append, &[]);
+    }
+    let mut c = FuncCursor::new(f).at_bottom(append);
+    let destination = c.ins().iadd(dst, wrote);
+    c.ins().istore8(mem, byte, destination, 0);
+    let one_more = c.ins().iadd_imm_s(wrote, 1);
+    c.ins().jump(advance, &[one_more.into()]);
+    let mut c = FuncCursor::new(f).at_bottom(advance);
+    let later = c.ins().iadd_imm_s(pos, 1);
+    let pending = c.ins().icmp(IntCC::UnsignedLessThan, later, step);
+    c.ins().brif(
+        pending,
+        lane,
+        &[later.into(), length.into()],
+        next,
+        &[length.into()],
+    );
+    let mut c = FuncCursor::new(f).at_bottom(next);
     let remaining = c.ins().isub(span, step);
     let more = c
         .ins()
         .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, remaining, WIDTH);
     c.ins()
-        .brif(more, scan, &[step.into()], finish, &[step.into()]);
+        .brif(more, scan, &[step.into(), filled.into()], finish, &[]);
 
-    // Two possibly overlapping word stores cover exactly the first n
-    // bytes for 8 <= n < 16. Never write the delimiter or spare space.
-    let mut c = FuncCursor::new(f).at_bottom(prefix);
-    let bits = c.ins().vhigh_bits(I16, hit);
-    let mask = c.ins().uextend(I64, bits);
-    let n = c.ins().ctz(mask);
-    let word = c.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, n, 8);
-    c.ins().brif(word, partial, &[], resume, &[offset.into()]);
-    let mut c = FuncCursor::new(f).at_bottom(partial);
-    let last = c.ins().iadd(from, n);
-    let dest = c.ins().iadd(to, n);
-    let head = c.ins().load(I64, mem, from, BYTES);
-    let tail = c.ins().load(I64, mem, last, BYTES - 8);
-    c.ins().store(mem, head, to, 0);
-    c.ins().store(mem, tail, dest, -8);
-    let used = c.ins().iadd(offset, n);
-    c.ins().jump(resume, &[used.into()]);
-
-    // A hit leaves at least one ready byte. Resume the existing scalar
-    // read directly, even when the prefix was empty. At a capacity or
-    // refill boundary re-enter through the complete loop test.
-    for (block, n, ready) in [(resume, copied, true), (finish, count, false)] {
-        let mut c = FuncCursor::new(f).at_bottom(block);
-        let consumed = c.ins().iadd(at, n);
-        let written = c.ins().iadd(len, n);
-        c.ins().store(mem, consumed, p.buffer, AT);
-        c.ins().store(mem, written, stack, p.len.1);
-        if ready {
-            c.ins().jump(scalar, &[consumed.into()]);
-        } else {
-            c.ins().jump(p.header, &next);
-        }
-    }
+    // At either extent boundary re-enter through the full loop test.
+    let mut c = FuncCursor::new(f).at_bottom(finish);
+    let consumed = c.ins().iadd(at, step);
+    let written = c.ins().iadd(len, filled);
+    c.ins().store(mem, consumed, p.buffer, AT);
+    c.ins().store(mem, written, stack, p.len.1);
+    c.ins().jump(p.header, &header_args);
 }
 
 pub(in crate::compiler::native) fn copy_runs(
@@ -708,7 +796,7 @@ pub(in crate::compiler::native) fn copy_runs(
             continue;
         }
         // Bound the predecessor walk as well as symbolic evaluation.
-        let cost = 128 + 2 * n;
+        let cost = 512 + 2 * n;
         if attempts == 4 || *budget < cost {
             break;
         }
