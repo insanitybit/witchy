@@ -1,3 +1,15 @@
+;; Read scalar values directly after inlining a function that packs them
+;; into a vector. Only forward existing values so long chains of inserts
+;; do not create new extracts during simplification.
+(rule (simplify (extractlane _ (splat _ x) _))
+      (subsume x))
+(rule (simplify (extractlane _ (insertlane _ _ x lane) lane))
+      (subsume x))
+(rule (simplify (extractlane _ (insertlane _ (splat _ x) _ (u8_from_uimm8 i))
+                             (u8_from_uimm8 j)))
+      (if-let true (u8_ne i j))
+      (subsume x))
+
 ;; For various ops lift a splat outside of the op to try to open up
 ;; optimization opportunities with scalars.
 

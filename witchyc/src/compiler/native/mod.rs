@@ -747,4 +747,4 @@ mod signer_binding;
 mod env_names;
 
 #[cfg(test)]
-mod loop_tests;
+mod cranelift_tests;

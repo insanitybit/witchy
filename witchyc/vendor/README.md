@@ -13,9 +13,12 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
   `ISLE_SOURCE_DIR` is set, in `build.rs`, `src/lib.rs`, `src/opts/generated_code.rs`
   and each `src/isa/*/lower/isle/generated_code.rs`. `build.rs` also records
   the package version alone, as the released crate does, instead of the
-  enclosing Git commit.
+  enclosing Git commit. In `src/opts/vector.isle`, forward scalar values
+  from splats and lane inserts when the extracted lane is known. This
+  eliminates packing and unpacking inlined two-word products.
 - `cranelift-assembler-x64` 0.138.1: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
 
 The upstream optimizer handles loop exits during dominator traversal.
-Keep `../src/compiler/native/loop_tests.rs` passing when upgrading.
+Keep the loop and lane regressions in
+`../src/compiler/native/cranelift_tests.rs` passing when upgrading.

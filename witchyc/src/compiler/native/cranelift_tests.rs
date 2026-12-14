@@ -1,0 +1,110 @@
+//! Regression coverage for the vendored Cranelift mid-end.
+use cranelift_codegen::cursor::{Cursor, FuncCursor};
+use cranelift_codegen::ir::{
+    AbiParam, Function, InstBuilder, MemFlagsData, Opcode,
+    types::{F64, I64},
+};
+use cranelift_codegen::{Context, settings, settings::Configurable};
+
+fn optimize(f: Function) -> Function {
+    let mut flags = settings::builder();
+    flags.set("opt_level", "speed").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(flags))
+        .unwrap();
+    let mut context = Context::for_function(f);
+    context.optimize(&*isa, &mut Default::default()).unwrap();
+    cranelift_codegen::verify_function(&context.func, isa.flags()).unwrap();
+    context.func
+}
+
+#[test]
+fn visiting_loop_exits_first_preserves_nested_hoist_points() {
+    let mut f = Function::new();
+    f.signature.params.resize(2, AbiParam::new(I64));
+    let [entry, outer, prepare, inner, body, advance, done] = std::array::from_fn(|_| {
+        let block = f.dfg.make_block();
+        f.layout.append_block(block);
+        block
+    });
+    let ptr = f.dfg.append_block_param(entry, I64);
+    let n = f.dfg.append_block_param(entry, I64);
+    let i = f.dfg.append_block_param(outer, I64);
+    let j = f.dfg.append_block_param(inner, I64);
+
+    // The dominator walk visits done before prepare and advance before body.
+    // Both computations are used only in body, but depend on different loops.
+    let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+    let scale = pos.ins().fcvt_from_uint(F64, n);
+    pos.ins().jump(outer, &[n.into()]);
+    pos.goto_bottom(outer);
+    pos.ins().brif(i, prepare, &[], done, &[]);
+    pos.goto_bottom(prepare);
+    let value = pos.ins().fcvt_from_uint(F64, i);
+    let ratio = pos.ins().fdiv(value, scale);
+    pos.ins().jump(inner, &[n.into()]);
+    pos.goto_bottom(inner);
+    pos.ins().brif(j, body, &[], advance, &[]);
+    pos.goto_bottom(body);
+    pos.ins().store(MemFlagsData::new(), ratio, ptr, 0);
+    let next = pos.ins().iadd_imm_s(j, -1);
+    pos.ins().jump(inner, &[next.into()]);
+    pos.goto_bottom(advance);
+    let next = pos.ins().iadd_imm_s(i, -1);
+    pos.ins().jump(outer, &[next.into()]);
+    pos.goto_bottom(done);
+    pos.ins().return_(&[]);
+
+    let f = &optimize(f);
+    let locations = |opcode| {
+        f.layout
+            .blocks()
+            .flat_map(|block| {
+                f.layout
+                    .block_insts(block)
+                    .filter(move |&inst| f.dfg.insts[inst].opcode() == opcode)
+                    .map(move |_| block)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(locations(Opcode::Fdiv), [prepare]);
+    assert_eq!(locations(Opcode::FcvtFromUint), [entry, prepare]);
+}
+
+// A private two-word result, such as the halves of a widening multiply,
+// can be packed and immediately unpacked when its producer is inlined.
+#[test]
+fn extract_from_splat_and_insert_reads_the_correct_scalar() {
+    use cranelift_codegen::ir::types::{F64X2, I8X16, I64X2};
+    for (vector, changed, other) in [(I64X2, 1, 0), (F64X2, 0, 1), (I8X16, 15, 7)] {
+        let scalar = vector.lane_type();
+        let mut f = Function::new();
+        f.signature.params.resize(2, AbiParam::new(scalar));
+        f.signature.params.push(AbiParam::new(vector));
+        f.signature.returns.resize(4, AbiParam::new(scalar));
+        let entry = f.dfg.make_block();
+        f.layout.append_block(entry);
+        let a = f.dfg.append_block_param(entry, scalar);
+        let b = f.dfg.append_block_param(entry, scalar);
+        let v = f.dfg.append_block_param(entry, vector);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let base = pos.ins().splat(vector, a);
+        let pair = pos.ins().insertlane(base, b, changed);
+        let x = pos.ins().extractlane(base, changed);
+        let y = pos.ins().extractlane(pair, changed);
+        let z = pos.ins().extractlane(pair, other);
+        let patched = pos.ins().insertlane(v, b, changed);
+        let w = pos.ins().extractlane(patched, changed);
+        pos.ins().return_(&[x, y, z, w]);
+
+        let f = optimize(f);
+        let ret = f.layout.last_inst(entry).unwrap();
+        let args = f
+            .dfg
+            .inst_args(ret)
+            .iter()
+            .map(|&arg| f.dfg.resolve_aliases(arg));
+        assert!(args.eq([a, b, a, b]), "{}", f.display());
+    }
+}
