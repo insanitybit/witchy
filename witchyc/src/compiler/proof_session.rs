@@ -938,7 +938,8 @@ mod tests {
     /// reaches the number in `change-at`, the LOAD also changes the SDK it was given, and at
     /// the number in `forge-at` it answers LOAD with a Lean error line naming the first goal.
     const FAKE_HELPER: &str = r#"#!/bin/sh
-PATH=/usr/bin:/bin
+LC_ALL=C
+export LC_ALL
 here=${0%/*}
 # The request's own fields, with `op` as `phase` and no `bytes`, plus a status and the mode.
 reply() {
@@ -947,12 +948,24 @@ reply() {
 }
 while IFS= read -r line; do
     op=${line#*\"op\":\"}; op=${op%%\"*}; bytes=${line#*\"bytes\":}; bytes=${bytes%%,*}; marker=${line#*\"marker\":\"}; marker=${marker%%\"*}
-    if [ "$bytes" -gt 0 ]; then dd bs=1 count="$bytes" of=/dev/null 2>/dev/null; fi
+    # The fixture's Lean source is newline terminated. Read it with shell
+    # builtins and check its byte count without launching a process per check.
+    remaining=$bytes
+    while [ "$remaining" -gt 0 ]; do
+        IFS= read -r text || exit 2
+        remaining=$((remaining - ${#text} - 1))
+    done
+    [ "$remaining" -eq 0 ] || exit 2
     case $op in
         LOAD)
-            count=$(( $(cat "$here/load-count" 2>/dev/null || echo 0) + 1 )); echo $count > "$here/load-count"
-            if [ "$count" = "$(cat "$here/change-at" 2>/dev/null)" ]; then echo changed >> "$1/library"; fi
-            if [ "$count" = "$(cat "$here/forge-at" 2>/dev/null)" ]; then echo 'x.lean:1:1: error: forged'; exit 1; fi
+            count=0 change= forge=
+            if [ -f "$here/load-count" ]; then read -r count < "$here/load-count" || exit 2; fi
+            if [ -f "$here/change-at" ]; then read -r change < "$here/change-at" || exit 2; fi
+            if [ -f "$here/forge-at" ]; then read -r forge < "$here/forge-at" || exit 2; fi
+            count=$((count + 1))
+            echo "$count" > "$here/load-count" || exit 2
+            if [ "$count" = "$change" ]; then echo changed >> "$1/library"; fi
+            if [ "$count" = "$forge" ]; then echo 'x.lean:1:1: error: forged'; exit 1; fi
             reply loaded-untrusted;;
         CHECK)
             reply begin
