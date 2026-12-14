@@ -18,8 +18,8 @@ pub(super) fn quiet(on: bool) { QUIET.set(on); }
 /// helper (the helper treats a failed check as terminal), and each probe that fails ends another.
 const SPARE_HELPERS: usize = 2;
 #[derive(Default)]
-struct Pool { kept: Vec<Native>, refused: bool }
-/// While one is open on this thread, production helpers are started `SPARE_HELPERS` at a time
+struct Pool { kept: Vec<Native>, refused: bool, initial_limit: Option<usize> }
+/// While one is open on this thread, up to `SPARE_HELPERS` production helpers are started
 /// once a request has been refused (the explanation's probes follow), and a probe session takes
 /// a kept one instead of launching its own. Every launch keeps its bracket: a full SDK snapshot
 /// matching the expected identity just before it and another after its LOAD, before anything
@@ -27,6 +27,17 @@ struct Pool { kept: Vec<Native>, refused: bool }
 /// Closing the scope stops every helper still kept.
 pub(super) struct Spares { owner: bool }
 impl Spares {
+    /// Limit speculative launches on the first refusal. Further probes
+    /// still launch a verified group whenever the pool is empty.
+    pub(super) fn expect_probes(count: usize) {
+        SPARES.with_borrow_mut(|pool| if let Some(pool) = pool {
+            pool.initial_limit = Some(count.min(SPARE_HELPERS));
+        });
+    }
+    fn count() -> usize {
+        SPARES.with_borrow(|pool| pool.as_ref().filter(|p| !p.refused)
+            .and_then(|p| p.initial_limit).unwrap_or(SPARE_HELPERS))
+    }
     pub(super) fn open() -> Self {
         Self { owner: SPARES.with_borrow_mut(|pool| pool.is_none().then(|| *pool = Some(Pool::default())).is_some()) }
     }
@@ -198,13 +209,13 @@ impl Native {
         if keep { super::compiler_diagnostic!("native diagnostic raw evidence: {}", native.path.display()); }
         Ok(native)
     }
-    /// `SPARE_HELPERS` more helpers launched like `like`, as far as they start. Their own
+    /// Up to `SPARE_HELPERS` additional helpers launched like `like`, as far as they start. Their own
     /// failures are not a request's: they neither refuse it nor replace its evidence.
     fn spares(like: &Native) -> Vec<Native> {
         let mut spares = Vec::new();
         if super::compiler_session::cancelled() { return spares; }
         let _quiet = Quiet::on();
-        for _ in 0..SPARE_HELPERS {
+        for _ in 0..Spares::count() {
             match Native::launch(like.sdk.clone(), like.root.clone(), like.root_setting.clone(), like.helper.clone(), &like.context, like.v2, like.keep) {
                 Ok(spare) => spares.push(spare),
                 Err(_) => break,
@@ -1049,6 +1060,19 @@ done
         let (result, snapshots) = toolchain.check("FAIL:3");
         assert!(result.is_err());
         assert_eq!((snapshots, kept(), toolchain.loads()), (2, 0, 2 + SPARE_HELPERS));
+    }
+
+    #[test]
+    fn the_launch_hint_limits_only_the_initial_group() {
+        for count in [0, 1, SPARE_HELPERS, usize::MAX] {
+            let _scope = Spares::open();
+            assert_eq!(Spares::count(), SPARE_HELPERS);
+            Spares::expect_probes(count);
+            assert_eq!(Spares::count(), count.min(SPARE_HELPERS));
+            SPARES.with_borrow_mut(|pool| pool.as_mut().unwrap().refused = true);
+            assert!(spares_refused());
+            assert_eq!(Spares::count(), SPARE_HELPERS);
+        }
     }
 
     #[test]

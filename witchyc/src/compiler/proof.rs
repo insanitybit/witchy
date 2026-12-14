@@ -575,11 +575,27 @@ fn point(program: &a::Program, source: &str, name: &str, parts: &[Part]) -> Opti
         (_, Some(at)) => advice::refused(part.kind, at.clone(), format!("{} is not proved{}", part.what, others(at))),
     })
 }
+fn has_only_body_checks(function: &a::Function) -> bool {
+    function.ensures.iter().all(|post| matches!(
+        &post.kind, a::PostconditionKind::Predicate(a::Expr { kind: a::Expression::Bool(true), .. })
+    ))
+}
+/// For one obligation we often know how many follow-up batches `explain`
+/// will need. A lemma has its own message. A call's preconditions or a
+/// body's safety checks are probed together.
+fn explanation_probes(program: &a::Program, goals: &[Goal]) -> Option<usize> {
+    let [goal] = goals else { return None };
+    match &goal.source {
+        None => Some(0),
+        Some(site) if site.kind == "call_precondition" && site.callee.is_some() => Some(1),
+        Some(site) if site.kind == "function_body"
+            && advice::function(program, &site.function).is_some_and(has_only_body_checks) => Some(1),
+        _ => None,
+    }
+}
 fn isolate(program: &a::Program, source: &str, name: &str, sdk: Option<&standalone::Sdk>) -> Option<Isolated> {
     let function = advice::function(program, name)?;
-    let body_only = function.ensures.iter().all(|post| matches!(
-        &post.kind, a::PostconditionKind::Predicate(a::Expr { kind: a::Expression::Bool(true), .. })
-    ));
+    let body_only = has_only_body_checks(function);
     // Literal true adds no claim for the diagnostic probe to isolate: each part of the body
     // alone, each run-time check and each invariant at each `return`.
     if body_only && let Some(parts) = body_parts(program, source, name, sdk, None) && !parts.is_empty() {
@@ -1075,6 +1091,9 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         if staged_ring_selected { session.select_body(staged_ring.as_deref())?; }
         let context = checker_context(&compiler_id, &imports_id, &audit_id);
         let (mut sdk, mut helper) = (String::new(), String::new());
+        if let Some(count) = explanation_probes(program, &original) {
+            super::proof_session::Spares::expect_probes(count);
+        }
         let mut queued_until = 0;
         for (request, (module, marker, count)) in requests.iter().enumerate() {
             // A helper serves a bounded number of requests; a healthy exhausted one is replaced.
@@ -1217,6 +1236,19 @@ fn audit_dependencies_scoped(output: &str, goal_count: usize, namespace: &str) -
 mod tests {
     use super::*;
     fn prepare(source: &str) -> Result<Vec<Goal>> { goals(&crate::compiler::parse(source).unwrap()) }
+    #[test]
+    fn a_single_lemma_or_safety_check_needs_fewer_explanation_helpers() {
+        let hint = |source: &str| {
+            let program = crate::compiler::parse(&format!("{source}fn main():\n    return\n")).unwrap();
+            let logical = super::super::check::program(&program).unwrap();
+            let mut obligations = goals(&program).unwrap();
+            obligations.extend(super::super::source_vc::prepare_with_sites(&logical).unwrap().goals);
+            explanation_probes(&program, &obligations)
+        };
+        assert_eq!(hint("lemma same(x: U8):\n    ensures x == 0\n    proof:\n        auto\n"), Some(0));
+        assert_eq!(hint("fn f(x: U64) -> U64:\n    ensures true\n    proof:\n        auto\n    return x + 1\n"), Some(1));
+        assert_eq!(hint("fn f(x: U64) -> U64:\n    ensures result < x\n    proof:\n        auto\n    return x\n"), None);
+    }
     #[test]
     fn resolves_all_widths_and_total_ghost_arithmetic() {
         let prepared = prepare("lemma narrow(x: U8):\n    ensures x + 1 > x\n    proof:\n        auto\nlemma wide(x: U64):\n    ensures x - x == 0\n    proof:\n        auto\nfn main():\n    return\n").unwrap();

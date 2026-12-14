@@ -35,11 +35,13 @@ identity: one just before the launch, one after its LOAD and before anything the
 helper replied is used (its output, an error, or refusal evidence). The second is
 taken after the helper's first request, so it also covers what the helper read
 while answering it. Only a verified helper's output is ever read back as a refusal.
-A refused check ends its helper, and the explanation of a refused build probes with
-more helpers: those start two at a time beside the refused one or the first probe's,
-each still between two snapshots, and one snapshot serves every helper launched or
-loaded on its side of it. A green build takes two snapshots; a refused build with its
-explanation usually three (it took four to fourteen).
+A refused check ends its helper. The compiler can start up to two spare helpers
+for the explanation. A single lemma needs no spare, and a single call precondition
+or a body with no claims beyond safety checks normally needs one. If more probes
+are needed, an empty pool starts another verified group. Every launch still falls
+between two snapshots. A snapshot can serve all helpers launched or loaded on its
+side of it. A green build takes two snapshots. A refused build with explanation
+probes usually takes three.
 
 The operator must prepare and retain a private, distinct-inode read-only SDK copy,
 close writer descriptors, and promise not to write, chmod, replace or clean it
