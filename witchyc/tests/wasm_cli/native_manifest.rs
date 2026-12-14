@@ -734,18 +734,21 @@ fn assert_exec_write_grants_are_disjoint(overlap: &Path, probe: &Path) {
 fn native_exec_request_decoder_survives_hostile_requests() {
     let fixture = Fixture::new();
     let driver = fixture.0.join("exec-fuzz");
-    #[cfg(not(witchy_native_sanitized))]
-    let mut compiler = Command::new(option_env!("RUSTC").unwrap_or("rustc"));
-    #[cfg(witchy_native_sanitized)]
-    let mut compiler = Command::new(env!("WITCHY_NATIVE_SANITIZER_RUSTC"));
-    #[cfg(witchy_native_sanitized)]
-    compiler.args(["-Zsanitizer=address", "-C", concat!("linker=", env!("WITCHY_NATIVE_SANITIZER_CLANG")),
-        "-C", "link-arg=--ld-path=/usr/bin/ld"]);
-    let built = compiler
-        .args(["--edition=2024", "-Copt-level=2", "-C", concat!("link-arg=", env!("OUT_DIR"), "/", env!("WITCHY_NATIVE_ARCHIVE_FILE")),
-            "tests/fixtures/native-sandbox/exec-fuzz.rs", "-o"])
-        .arg(&driver).output().unwrap();
-    assert!(built.status.success(), "{built:?}");
+    let source = "tests/fixtures/native-sandbox/exec-fuzz.rs";
+    fixture.rust_probe(&driver, source, &[], || {
+        #[cfg(not(witchy_native_sanitized))]
+        let mut compiler = Command::new(option_env!("RUSTC").unwrap_or("rustc"));
+        #[cfg(witchy_native_sanitized)]
+        let mut compiler = Command::new(env!("WITCHY_NATIVE_SANITIZER_RUSTC"));
+        #[cfg(witchy_native_sanitized)]
+        compiler.args(["-Zsanitizer=address", "-C", concat!("linker=", env!("WITCHY_NATIVE_SANITIZER_CLANG")),
+            "-C", "link-arg=--ld-path=/usr/bin/ld"]);
+        let built = compiler
+            .args(["--edition=2024", "-Copt-level=2", "-C", concat!("link-arg=", env!("OUT_DIR"), "/", env!("WITCHY_NATIVE_ARCHIVE_FILE")),
+                source, "-o"])
+            .arg(&driver).output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+    });
     let ran = Command::new(&driver).current_dir(&fixture.0).output().unwrap();
     assert!(ran.status.success(), "{ran:?}");
     let text = String::from_utf8_lossy(&ran.stdout);

@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 impl Fixture {
@@ -16,9 +16,61 @@ impl Fixture {
             option = format!("--manifest={path}");
             args.push(&option);
         }
-        let dest = self.0.join(name);
-        assert!(!dest.exists());
         let entry = self.runtime_entry(&args, source, grants);
+        self.materialize(&self.0.join(name), entry, || {
+            let built = self.run(&args);
+            assert!(built.status.success(), "{built:?}");
+        });
+    }
+
+    /// Only for self-contained, single-source drivers of the runtime ABI.
+    /// The optional crypto build links additional external libraries.
+    pub(super) fn rust_probe(
+        &self,
+        dest: &Path,
+        source: &str,
+        flags: &[&str],
+        build: impl FnOnce(),
+    ) {
+        if fresh() || cfg!(witchy_native_aws_lc) {
+            return build();
+        }
+        static TOOLCHAIN: LazyLock<Sha256> = LazyLock::new(|| {
+            let version = std::process::Command::new(option_env!("RUSTC").unwrap_or("rustc"))
+                .arg("-vV")
+                .output()
+                .unwrap();
+            assert!(version.status.success(), "{version:?}");
+            let mut key = Sha256::new()
+                .chain_update(b"runtime probe")
+                .chain_update(version.stdout);
+            // The harness contains the compile and link recipes. The archive
+            // is a separate linker input, independent of the Witchy compiler.
+            for path in [
+                std::env::current_exe().unwrap(),
+                PathBuf::from(concat!(
+                    env!("OUT_DIR"),
+                    "/",
+                    env!("WITCHY_NATIVE_ARCHIVE_FILE")
+                )),
+            ] {
+                let mut file = fs::File::open(path).unwrap();
+                key.update(file.metadata().unwrap().len().to_le_bytes());
+                io::copy(&mut file, &mut key).unwrap();
+            }
+            key
+        });
+        let mut input = Sha256::new().chain_update(b"rust");
+        for flag in flags {
+            field(&mut input, flag.as_bytes());
+        }
+        field(&mut input, source.as_bytes());
+        field(&mut input, &fs::read(source).unwrap());
+        self.materialize(dest, Some(Entry::new(input, &TOOLCHAIN)), build);
+    }
+
+    fn materialize(&self, dest: &Path, entry: Option<Entry>, build: impl FnOnce()) {
+        assert!(!dest.exists());
         if let Some(entry) = &entry
             && let Ok(data) = fs::read(&entry.path)
             && let Some((digest, image)) = data.split_at_checked(32)
@@ -34,8 +86,7 @@ impl Fixture {
             file.write_all(image).unwrap();
             return;
         }
-        let built = self.run(&args);
-        assert!(built.status.success(), "{built:?}");
+        build();
         if let Some(entry) = entry {
             let image = fs::read(dest).unwrap();
             let temp = entry.path.with_extension(self.0.file_name().unwrap());
@@ -53,7 +104,7 @@ impl Fixture {
     }
 
     fn runtime_entry(&self, args: &[&str], source: &str, grants: Option<&str>) -> Option<Entry> {
-        if cfg!(witchy_native_sanitized) || std::env::var_os("WITCHY_TEST_FRESH").is_some() {
+        if fresh() {
             return None;
         }
         let program = fs::read_to_string(self.0.join(source)).unwrap();
@@ -65,7 +116,41 @@ impl Fixture {
         if program.contains("import") || program.contains(fixture) || manifest.contains(fixture) {
             return None;
         }
-        static CACHE: LazyLock<(PathBuf, Sha256)> = LazyLock::new(|| {
+        static COMPILER: LazyLock<Sha256> = LazyLock::new(|| {
+            // The compiler embeds its native runtime archive.
+            let mut compiler = Sha256::new();
+            io::copy(&mut fs::File::open(compiler_path()).unwrap(), &mut compiler).unwrap();
+            compiler
+        });
+        let mut input = Sha256::new();
+        for text in args
+            .iter()
+            .copied()
+            .chain([program.as_str(), manifest.as_str()])
+        {
+            field(&mut input, text.as_bytes());
+        }
+        Some(Entry::new(input, &COMPILER))
+    }
+}
+
+fn field(hash: &mut Sha256, data: &[u8]) {
+    hash.update(data.len().to_le_bytes());
+    hash.update(data);
+}
+
+fn fresh() -> bool {
+    cfg!(witchy_native_sanitized) || std::env::var_os("WITCHY_TEST_FRESH").is_some()
+}
+
+struct Entry {
+    path: PathBuf,
+    prefix: Sha256,
+}
+
+impl Entry {
+    fn new(input: Sha256, toolchain: &Sha256) -> Self {
+        static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
             let root = compiler_path().parent().unwrap().join("runtime-fixtures");
             match fs::DirBuilder::new().mode(0o700).create(&root) {
                 Ok(()) => (),
@@ -76,37 +161,16 @@ impl Fixture {
                 }
                 Err(e) => panic!("create {}: {e}", root.display()),
             }
-            // The compiler embeds its native runtime archive.
-            let mut compiler = Sha256::new();
-            io::copy(&mut fs::File::open(compiler_path()).unwrap(), &mut compiler).unwrap();
-            (root, compiler)
+            root
         });
-        let mut input = Sha256::new();
-        for field in args
-            .iter()
-            .copied()
-            .chain([program.as_str(), manifest.as_str()])
-        {
-            input.update(field.len().to_le_bytes());
-            input.update(field);
-        }
-        // One entry per input, replaced on a compiler edit. The checksum
-        // binds the bytes to both this input and the current compiler.
+        // One entry per input, replaced on a toolchain edit.
         let key = input.finalize();
-        let path = CACHE.0.join(format!("{key:x}.bin"));
-        Some(Entry {
-            path,
-            prefix: CACHE.1.clone().chain_update(key),
-        })
+        Self {
+            path: ROOT.join(format!("{key:x}.bin")),
+            prefix: toolchain.clone().chain_update(key),
+        }
     }
-}
 
-struct Entry {
-    path: PathBuf,
-    prefix: Sha256,
-}
-
-impl Entry {
     fn digest(&self, image: &[u8]) -> [u8; 32] {
         self.prefix.clone().chain_update(image).finalize().into()
     }

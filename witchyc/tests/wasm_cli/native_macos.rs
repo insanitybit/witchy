@@ -96,7 +96,8 @@ fn macos_native_startup_confines_kernel_resources_and_inherited_descriptors() {
         ("1", &["--cfg=console"][..], &b"output\n"[..]),
     ] {
         let probe = fixture.0.join(grants);
-        link_runtime_probe("tests/fixtures/native-sandbox/seatbelt-probe.rs", &probe, flags);
+        let source = "tests/fixtures/native-sandbox/seatbelt-probe.rs";
+        fixture.rust_probe(&probe, source, flags, || link_runtime_probe(source, &probe, flags));
 
         let run = Command::new(&probe)
             .current_dir(&fixture.0)
