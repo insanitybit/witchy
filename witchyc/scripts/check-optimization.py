@@ -681,6 +681,113 @@ fn main(input: Console<Read>, output: Console<Write>):
         assert run(exe, "--output", "--input=" + str(data)).stdout == expected
 
 
+def check_packed_tables():
+    # Identity and constant defaults. Exercise all byte values, both types
+    # of right cursor, and the same-element center of an odd-length reversal.
+    text = """import console
+
+fn recode(x: U8) -> U8:
+    if x == 0:
+        return 37
+    if x == 14:
+        return 253
+    if x == 47:
+        return 19
+    if x == 140:
+        return 255
+    if x == 255:
+        return 0
+    return x
+
+fn bucket(x: U8) -> U8:
+    if x == 32:
+        return 1
+    if x == 33:
+        return 5
+    if x == 64:
+        return 99
+    if x == 128:
+        return 0
+    if x == 240:
+        return 127
+    return 11
+
+fn apply(view: &mut [U8], first: U64):
+    let mut i = first
+    while i < view.len():
+        let x = bucket(view[i])
+        view[i] = x
+        i += 1
+
+fn ends(view: &mut [U8], first: U64, end: U64) -> U64:
+    let mut lo = first
+    let mut hi = end
+    while lo < hi:
+        hi -= 1
+        let a = recode(view[lo])
+        let b = bucket(view[hi])
+        view[lo] = b
+        view[hi] = a
+        lo += 1
+    return lo + hi
+
+fn reverse(view: &mut [U8], last: U64):
+    let mut lo: U64 = 0
+    let mut hi = last
+    while lo < hi:
+        let a = view[lo]
+        let b = view[hi]
+        view[lo] = b
+        view[hi] = a
+        lo = lo + 1
+        hi = hi - 1
+
+fn main(out: Console<Write>, input: Console<Read>):
+    let mut cells: [U8; 256] = [0; 256]
+    let bound = input.next_byte()
+    if bound != 256:
+        out.print_int(ends(cells.slice_mut(), 0, bound + 2))
+    for n in 0..251:
+        for i in 0..256:
+            cells[i] = U8.truncate(i * 193 + n * 13)
+        out.print_int(ends(cells.slice_mut(), n % 5, n + n % 5))
+        reverse(cells.slice_mut(), n)
+        out.write_bytes(cells.slice())
+        apply(cells.slice_mut(), n)
+        out.write_bytes(cells.slice())
+"""
+    recode = {0: 37, 14: 253, 47: 19, 140: 255, 255: 0}
+    bucket = {32: 1, 33: 5, 64: 99, 128: 0, 240: 127}
+    expected = bytearray()
+    for n in range(251):
+        cells = bytearray((i * 193 + n * 13) % 256 for i in range(256))
+        lo, hi = n % 5, n + n % 5
+        while lo < hi:
+            hi -= 1
+            cells[lo], cells[hi] = bucket.get(cells[hi], 11), recode.get(cells[lo], cells[lo])
+            lo += 1
+        expected += f"{lo + hi}\n".encode()
+        cells[:n + 1] = reversed(cells[:n + 1])
+        expected += cells
+        cells[n:] = [bucket.get(x, 11) for x in cells[n:]]
+        expected += cells
+    path = Path(tmp).resolve() / "end"
+    errors = []
+    for disabled in ("", "maps"):
+        _, rows = byte_program(text, streams="input=buffered,output=local", WITCHY_NATIVE_OPT_DISABLE=disabled)
+        methods = {r["instance_key"].split("@")[0] for r in rows
+                   if r["pass"] == "scan" and r["status"] == "applied"}
+        assert methods == ({"apply", "reverse", "ends"} if arm_counts and not disabled else set()), methods
+        path.write_bytes(b"")
+        cmd = [exe, "--input=" + str(path), "--output"]
+        assert run(*cmd).stdout == expected
+        path.write_bytes(b"\xff")
+        bad = subprocess.run(cmd, capture_output=True, timeout=10)
+        assert bad.returncode != 0 and not bad.stdout
+        errors.append(bad.returncode)
+    assert errors[0] == errors[1]
+
+
 def check_byte_input():
     text = """fn take(input: &Console<Read>, out: &Console<Write>) -> Bool:
     let next = input.next_byte()
@@ -9261,7 +9368,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_input_runs, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_packed_tables, check_input_runs, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

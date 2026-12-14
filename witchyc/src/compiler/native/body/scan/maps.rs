@@ -8,6 +8,8 @@ use crate::compiler::{
     native::Function,
 };
 
+mod mirror;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operand {
     Formal(u8),
@@ -29,6 +31,7 @@ const MAX_STEPS: usize = 4;
 enum Step {
     Binary(Bits),
     Mask(IntCC),
+    Table(u32),
     // Index of an earlier mask. Both arms are total byte expressions.
     Select(u8),
 }
@@ -356,7 +359,13 @@ impl<'a> Sources<'a> {
         match op {
             Operation::Direct(bits) => recipe.push(Step::Binary(bits), [actuals[0], actuals[1]]),
             Operation::Call(id) => {
-                let callee = functions.get(id)?.byte_op.as_deref()?;
+                let function = functions.get(id)?;
+                if function.byte_op.is_none() && args.len == 1
+                    && function.byte_table.as_ref().is_some_and(|t| t.vectorizable())
+                {
+                    return recipe.push(Step::Table(id as u32), [actuals[0]; 2]);
+                }
+                let callee = function.byte_op.as_deref()?;
                 let mut results = [actuals[0]; MAX_STEPS];
                 let remap = |arg, results: &[Operand; MAX_STEPS]| match arg {
                     Operand::Formal(i) => actuals[usize::from(i)],
@@ -568,7 +577,7 @@ impl Body<'_, '_> {
             self.loops.scan_short += 1;
             return Ok(false);
         }
-        let extra = 8 * usize::from(k.extra.is_some()) + k.op.map_or(0, |op| op.len.saturating_sub(1) * 16)
+        let extra = 8 * usize::from(k.extra.is_some()) + k.op.map_or(0, |op| op.cost().saturating_sub(24))
             + k.bindings.iter().flatten().count() * 2;
         if self.loops.growth + extra + 80 + 32 * usize::from(k.other.is_some()) > self.loops.available {
             self.loops.map_limits += 1;
@@ -773,7 +782,8 @@ fn scalar_keys(b: &mut Body<'_, '_>, keys: [Option<&Expr>; 2]) -> Result<[Option
 
 impl Recipe {
     pub(super) fn cost(&self) -> usize {
-        8 + 16 * self.len
+        let tables = self.steps[..self.len].iter().filter(|(op, _)| matches!(op, Step::Table(_))).count();
+        8 + 16 * (self.len + tables)
     }
 
     pub(super) fn prepare(self, b: &mut Body<'_, '_>, keys: [Option<Value>; 2]) -> Prepared {
@@ -795,6 +805,7 @@ impl Recipe {
                 _ => literal(b, arg),
             });
             if let [Some(x), Some(y)] = values
+                && !matches!(op, Step::Table(_))
                 && !matches!(op, Step::Select(mask) if scalar[usize::from(mask)].is_none())
             {
                 let byte = match op {
@@ -853,6 +864,8 @@ impl Prepared {
             if results[step].is_some() { continue; }
             let [bytes, key] = [0, 1].map(|i| resolve(inputs[i], &results, constants[step][i]));
             results[step] = Some(match op {
+                Step::Table(id) => b.functions[id as usize].byte_table.as_ref()
+                    .expect("selected byte table").translate(&mut b.fb, bytes),
                 Step::Mask(cc) => b.fb.ins().icmp(cc, bytes, key),
                 Step::Select(mask) => b.fb.ins().bitselect(results[usize::from(mask)].unwrap(), bytes, key),
                 Step::Binary(Bits::WrapAdd) => b.fb.ins().iadd(bytes, key),

@@ -7,11 +7,18 @@ use cranelift_codegen::ir::{
     types::{I8, I64},
 };
 use cranelift_module::{DataDescription, DataId, Module};
-use std::{cell::Cell, collections::BTreeMap, sync::Arc};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::BTreeMap,
+    sync::Arc,
+};
+
+mod packed;
 
 pub(super) struct Table {
     bytes: [u8; 256],
     id: Cell<Option<DataId>>,
+    packed: OnceCell<Option<packed::Pages>>,
 }
 
 impl Table {
@@ -252,5 +259,6 @@ pub(super) fn analyze(
     Ok(Box::new(Table {
         bytes,
         id: Cell::new(None),
+        packed: OnceCell::new(),
     }))
 }

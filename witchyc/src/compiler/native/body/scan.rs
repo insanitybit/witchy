@@ -361,6 +361,13 @@ impl Body<'_, '_> {
             self.loops.rangescan,
             self.loops.canonical,
         ) else {
+            if self.loops.maps && self.mirror_prefix(test, stmts)? {
+                self.loops.growth += 80;
+                self.loops.scans += 1;
+                self.loops.mapped += 1;
+                self.record_scan(test, "mirror");
+                return Ok(());
+            }
             if self.loops.maps && self.map_prefix(test, stmts)? {
                 self.loops.growth += 80;
                 self.loops.scans += 1;

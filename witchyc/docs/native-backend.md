@@ -1765,6 +1765,21 @@ supported operations and in-bounds reads of known literals. An unresolved
 load, effect, possible failure or exhausted budget keeps the call. Lookup
 still evaluates the caller's argument once.
 
+On ARM64, a byte map can use the same verified table in vector registers.
+Start with the input or a constant. If all differences fit in at most
+four 16-byte pages, each page supplies its own XOR correction using a
+byte shuffle. Out-of-page indices contribute zero. The compiler checks
+all 256 results before selecting the representation. Other tables and
+baseline x86-64 use the scalar lookup.
+
+An in-place traversal can exchange two 16-byte chunks while applying
+independent total byte maps at each end. The compiler checks the slice
+extent and the distance between the cursors before the first wide
+access. Both loads precede either store. Inclusive and exclusive right
+cursors have separate entry tests. Invalid bounds, overlapping chunks,
+and the remaining center run the original scalar code. This uses the
+existing `maps` switch and charges the map expansion budget.
+
 A known argument can select a constant result from a larger leaf that
 dispatches to static data. This also handles text literal lookups when
 unrelated strings enlarge the dispatch. The compiler follows at most 16
