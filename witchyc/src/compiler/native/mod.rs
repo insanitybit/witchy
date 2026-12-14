@@ -739,7 +739,7 @@ fn object(
                 &mut optimizer.descending_budget, &mut optimizer.choice_budget);
         }
         if alias_enabled {
-            let outcome = alias::annotate_with(&mut context.func, &lowered.roots, flow.as_ref().unwrap());
+            let outcome = alias::annotate_with(&mut context.func, &lowered.roots, &lowered.views, flow.as_ref().unwrap());
             if std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some() {
                 eprintln!("alias regions\t{}\t{outcome:?}", instance.function.name);
             }

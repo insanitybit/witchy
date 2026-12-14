@@ -1,0 +1,22 @@
+import console
+
+type View<'a>:
+    bias: U64
+    numbers: &'a [U64]
+    again: &'a [U64]
+
+fn combine(source: &View, dst: &mut [U64]) -> U64:
+    let input = (*source).numbers
+    if input.len() == 0 || dst.len() == 0:
+        return 23
+    let first = input[0]
+    dst[0] = first + (*source).bias
+    return first ^ input[0]
+
+fn main(out: Console<Write>):
+    let a: [U64; 3] = [11, 12, 13]
+    let mut b: [U64; 1] = [0]
+    let v = View(6, a.slice(), a.slice())
+    out.print_int(combine(&v, b.slice_mut()))
+    out.print_int(b[0])
+    out.print_int(v.again[0])

@@ -12,11 +12,17 @@
 //!
 //! The regions here come from the loan rule. A `&mut` parameter's storage is reached through
 //! no other parameter while the call runs, and a `&` parameter's storage is not written while
-//! it is lent. Only parameters whose type is a record (or a fixed array) of plain data and
-//! direct allocations of plain data are trusted. A direct allocation issues no key, link or weak
+//! it is lent. Besides views of plain values, admit records with plain fields or
+//! direct allocations of plain data at fixed offsets, including nested records.
+//! A direct allocation issues no key, link or weak
 //! reference (`body/storage.rs`), so its owner field is the only way to it. Everything such a
 //! parameter reaches is then one hop away: the record itself and the allocations its owner
-//! fields point to.
+//! fields point to. Also admit the data pointer of a slice of plain elements
+//! and first-hop shared references and slices held in shared records.
+//! An exclusive slice borrows its whole accessible range, including subviews.
+//! Shared slices may overlap each other, shared records, their allocations,
+//! and literals. They use one read-only group. No slice establishes a minimum
+//! size or licenses moving a load before a guard.
 //!
 //! Each access is classified by where its address comes from, looking through block
 //! parameters that only ever receive one value, and through the lane of a tagged join (a
@@ -25,13 +31,13 @@
 //! classified from what an access would do on a path where it does not run.
 //!
 //! * `param + c` for a trusted parameter: that parameter's record.
-//! * `load(param + owner_offset) + i`: an element of the allocation owned by the field.
+//! * `load(param + owner_offset) + i`: an element reached through a known pointer field.
 //! * `stack_addr`: the function's own frame, left with no region (no parameter reaches it).
 //!
 //! Each `&mut` parameter's record and payloads are regions of its own. All `&`
-//! parameters share one set, since two of them may be the same storage (`f(v.at(0), &v)` gives
-//! one location as `Record(Shared)` and `Payload(Shared)`): that is harmless only because no store
-//! to a shared region is admitted. A buffer belongs to the parameter whose owner field named it,
+//! parameters share one group, since two of them may be the same storage
+//! (`f(v.at(0), &v)` reaches one location through a view and a payload).
+//! A buffer belongs to the parameter whose owner field named it,
 //! so a buffer must not change owner between two fences: a store that may write an owner field
 //! (as `memory.exchange` of two owners does, with plain loads and stores) is refused. A buffer
 //! may change owner inside a call (freeing, allocating, growing and moving are all runtime
@@ -59,7 +65,8 @@ pub(super) fn enabled() -> bool {
     std::env::var_os("WITCHY_NATIVE_ALIAS").is_none_or(|value| value != "0")
 }
 
-/// A parameter whose storage the loan rule describes: the byte offsets of its direct allocation fields.
+/// The byte offsets in `owners` name direct allocations and, for a shared
+/// parameter only, shared loans. No shared pointer grants exclusive access.
 #[derive(Clone, Debug)]
 pub(super) struct Root {
     pub bytes: u32,
@@ -163,15 +170,23 @@ impl Flow {
 
 #[cfg(test)]
 pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> Outcome {
-    annotate_with(function, roots, &Flow::new(function))
+    annotate_with(function, roots, &[], &Flow::new(function))
 }
 
-pub(super) fn annotate_with(function: &mut ir::Function, roots: &[(Value, Root)], flow: &Flow) -> Outcome {
+pub(super) fn annotate_with(
+    function: &mut ir::Function,
+    roots: &[(Value, Root)],
+    views: &[(Value, Root)],
+    flow: &Flow,
+) -> Outcome {
     let Flow { cfg, domtree, same, .. } = flow;
-    let roots: BTreeMap<Value, (u32, &Root)> = roots.iter().enumerate().map(|(i, (value, root))| (*value, (i as u32, root))).collect();
+    let roots: BTreeMap<Value, (u32, &Root)> = roots.iter().chain(views).enumerate().map(|(i, (value, root))| (*value, (i as u32, root))).collect();
     let group = |index: u32, root: &Root| if root.mutable { Group::Unique(index) } else { Group::Shared };
     let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg, domtree, same, roots: &roots, tested: Default::default() };
 
+    // A shared slice may be a view into read-only data, including one
+    // reached through a record. Use the shared group on both paths.
+    let borrowed_data = roots.values().any(|(_, root)| !root.mutable);
     let mut tagged = Vec::new();
     for block in function.layout.blocks() {
         for inst in function.layout.block_insts(block) {
@@ -196,6 +211,7 @@ pub(super) fn annotate_with(function: &mut ir::Function, roots: &[(Value, Root)]
             let constant = place.constant + offset;
             let region = match analysis.base(place.base, place.at) {
                 Base::Frame => continue,
+                Base::Literal if !store && borrowed_data => Region::Record(Group::Shared),
                 Base::Literal if !store => continue,
                 Base::Literal => return Err(format!("{inst}: a store to data")),
                 Base::Param(value) => match roots.get(&value) {
@@ -209,6 +225,7 @@ pub(super) fn annotate_with(function: &mut ir::Function, roots: &[(Value, Root)]
                     Some(&(index, root)) => Region::Record(group(index, root)),
                     None => return Err(format!("{inst}: a parameter the loan rule does not describe")),
                 },
+                Base::Allocation(Group::Shared) => Region::Record(Group::Shared),
                 Base::Allocation(group) => Region::Payload(group),
                 Base::Unknown(what) => return Err(format!("{inst}: {what}")),
             };

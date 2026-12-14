@@ -943,3 +943,93 @@ fn reverse_order_diamonds_wake_only_after_their_inputs_agree() {
         }
     }
 }
+
+// A slice contributes only its pointer. The length and dynamic subscript
+// are runtime integers, never independent loan roots.
+fn slice_root(mutable: bool) -> Root {
+    Root { mutable, bytes: 0, owners: Default::default() }
+}
+
+#[test]
+fn slice_loan_separates_a_dynamic_store_only_from_a_different_borrow() {
+    for separate in [true, false] {
+        let (mut f, block) = function(5);
+        let p = f.dfg.block_params(block).to_vec();
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let at = element(&mut pos, p[0], 1);
+        let first = pos.ins().load(I64, MemFlagsData::new(), at, 0);
+        let stride = pos.ins().iconst(I64, 8);
+        let delta = pos.ins().imul(p[4], stride);
+        let write = pos.ins().iadd(if separate { p[2] } else { p[0] }, delta);
+        pos.ins().store(MemFlagsData::new(), first, write, 0);
+        let second = pos.ins().load(I64, MemFlagsData::new(), at, 0);
+        let sum = pos.ins().iadd(first, second);
+        pos.ins().return_(&[sum]);
+        assert_eq!(loads(&optimize(f.clone())).0, 2);
+        let slices = [(p[0], slice_root(!separate)), (p[2], slice_root(true))];
+        let flow = Flow::new(&f);
+        assert_eq!(annotate_with(&mut f, &[], &slices, &flow), Ok(3));
+        let expected = if separate { 1 } else { 2 };
+        assert_eq!(loads(&optimize(f)), (expected, expected));
+    }
+}
+
+#[test]
+fn shared_views_can_overlap_one_another_and_an_owners_buffer() {
+    let (mut f, block) = function(5);
+    let p = f.dfg.block_params(block).to_vec();
+    let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+    let owner = buffer(&mut pos, p[4]);
+    let x = buffer(&mut pos, owner);
+    let y = buffer(&mut pos, p[0]);
+    let z = buffer(&mut pos, p[2]);
+    let xy = pos.ins().iadd(x, y);
+    let sum = pos.ins().iadd(xy, z);
+    pos.ins().return_(&[sum]);
+    let slices = [(p[0], slice_root(false)), (p[2], slice_root(false))];
+    let flow = Flow::new(&f);
+    assert_eq!(annotate_with(&mut f, &[(p[4], root(false))], &slices, &flow), Ok(4));
+    assert_eq!(f.dfg.alias_regions.len(), 1);
+}
+
+#[test]
+fn a_store_to_a_shared_slice_or_a_length_abandons_all_tags() {
+    for dst in [0, 1] {
+        let (mut f, block) = function(2);
+        let p = f.dfg.block_params(block).to_vec();
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let first = buffer(&mut pos, p[0]);
+        pos.ins().store(MemFlagsData::new(), first, p[dst], 0);
+        pos.ins().return_(&[first]);
+        let flow = Flow::new(&f);
+        assert!(annotate_with(&mut f, &[], &[(p[0], slice_root(false))], &flow).is_err());
+        assert_eq!(loads(&f), (1, 0));
+        assert_eq!(f.dfg.alias_regions.len(), 0);
+    }
+}
+
+#[test]
+fn a_shared_record_describes_the_data_lane_but_never_the_adjacent_length() {
+    for offset in [8, 16] {
+        let (mut f, block) = function(2);
+        let p = f.dfg.block_params(block).to_vec();
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let pointer = pos.ins().load(I64, MemFlagsData::new(), p[0], offset);
+        let x = buffer(&mut pos, pointer);
+        pos.ins().store(MemFlagsData::new(), x, p[1], 0);
+        let y = buffer(&mut pos, pointer);
+        let sum = pos.ins().iadd(x, y);
+        pos.ins().return_(&[sum]);
+        let source = Root { mutable: false, bytes: 24, owners: [8].into() };
+        let flow = Flow::new(&f);
+        let result = annotate_with(&mut f, &[(p[0], source)], &[(p[1], slice_root(true))], &flow);
+        if offset == 8 {
+            assert_eq!(result, Ok(4));
+            assert_eq!(loads(&optimize(f)), (2, 2));
+        } else {
+            assert!(result.is_err());
+            assert_eq!(loads(&f), (3, 0));
+            assert_eq!(f.dfg.alias_regions.len(), 0);
+        }
+    }
+}

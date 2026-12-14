@@ -99,6 +99,9 @@ pub(super) struct Lowered {
     pub foreign: bool,
     /// Parameters the loan rule describes, for `alias.rs`.
     pub roots: Vec<(Value, super::alias::Root)>,
+    /// Data views partition storage without justifying a speculative
+    /// read or a fixed-field effect summary.
+    pub views: Vec<(Value, super::alias::Root)>,
 }
 
 pub(super) fn lower(
@@ -210,6 +213,7 @@ pub(super) fn lower(
         body.locals.push(storage);
     }
     let mut roots = Vec::new();
+    let mut views = Vec::new();
     for (i, ty) in function.params.iter().enumerate() {
         match abi.inputs[i] {
             super::demand::Input::Omit => continue,
@@ -244,6 +248,17 @@ pub(super) fn lower(
             .collect::<Vec<_>>();
         if let ([value], Some(root)) = (values.as_slice(), alias_root(layout, *ty)?) {
             roots.push((*value, root));
+        } else if let Ty::Borrow { mutable, pointee } = *ty {
+            // The second word of a slice is a count, never a storage
+            // root. Empty slices can alias but cannot access any byte.
+            let pointer = match (values.as_slice(), pointee.ty()) {
+                ([p, _], Ty::Slice(slice)) if layout.is_plain_data(layout.types.slice_element(slice)) => Some(*p),
+                ([p], value) if layout.is_plain_data(value) => Some(*p),
+                _ => None,
+            };
+            if let Some(value) = pointer {
+                views.push((value, super::alias::Root { mutable, bytes: 0, owners: BTreeSet::new() }));
+            }
         }
         body.set(i as u32, &values)?;
     }
@@ -268,34 +283,59 @@ pub(super) fn lower(
     }
     body.fb.seal_all_blocks();
     body.fb.finalize(config);
-    Ok(Lowered { divisions: body.divisions.counts, frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, foreign: body.foreign, roots })
+    Ok(Lowered { divisions: body.divisions.counts, frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, foreign: body.foreign, roots, views })
 }
 
-/// A parameter `alias.rs` may trust: a borrow of a record or fixed array whose fields are plain
-/// data or direct allocations of plain data, with the byte offsets of those buffers' owner fields.
+/// A record or array whose storage the loan rule separates. For a shared
+/// record, shared views stored in it join the same read group as the record.
 fn alias_root(layout: &Layout, ty: Ty) -> Result<Option<super::alias::Root>> {
     let Ty::Borrow { mutable, pointee: crate::compiler::logical_body::Pointee::Aggregate(id) } = ty else {
         return Ok(None);
     };
     let record = Ty::Aggregate(id);
     let mut owners = std::collections::BTreeSet::new();
-    let count = layout.aggregate(record)?.fields.len() as u32;
-    for ordinal in 0..count {
+    if !pointer_offsets(layout, record, !mutable, 0, &mut owners, 0)? { return Ok(None); }
+    let bytes = if layout.aggregate(record)?.fields.is_empty() { 0 } else { layout.storage(record)?.size };
+    Ok(Some(super::alias::Root { mutable, owners, bytes }))
+}
+
+/// A fixed nested record is still inline. Walking it takes no extra
+/// pointer hop. Record only statically located, first-hop pointers.
+/// Never infer an owner from bits in a sum, a loan, or a buffer element.
+fn pointer_offsets(
+    layout: &Layout, record: Ty, shared: bool, base: i64, owners: &mut BTreeSet<i64>, depth: u8,
+) -> Result<bool> {
+    if depth >= 8 { return Ok(false); }
+    for ordinal in 0..layout.aggregate(record)?.fields.len() as u32 {
         let field = layout.field(record, ordinal)?;
+        let offset = base + i64::from(field.byte_offset);
         match field.ty {
             Ty::Allocation(buffer) => {
-                let Some(described) = layout.types.element_layouts().get(buffer as usize) else { return Ok(None) };
-                if !described.direct || !layout.is_plain_data(described.element) {
-                    return Ok(None);
+                let Some(data) = layout.types.element_layouts().get(buffer as usize) else { return Ok(false) };
+                if !data.direct || !layout.is_plain_data(data.element) { return Ok(false); }
+                owners.insert(offset);
+            }
+            Ty::Borrow { mutable: false, pointee } if shared => {
+                // A loan carried by an exclusive record would still be
+                // shared with other readers. Never assign it to that
+                // record's exclusive payload group. A slice's length
+                // is a number, so only the first lane is collected.
+                match pointee.ty() {
+                    Ty::Slice(id) if layout.is_plain_data(layout.types.slice_element(id)) => {}
+                    ty @ Ty::Aggregate(_) if !layout.types.changes_through_shared(ty) => {}
+                    ty if layout.is_plain_data(ty) => {}
+                    _ => return Ok(false),
                 }
-                owners.insert(i64::from(field.byte_offset));
+                owners.insert(offset);
             }
             other if layout.is_plain_data(other) => {}
-            _ => return Ok(None),
+            nested @ Ty::Aggregate(_) if matches!(layout.aggregate(nested)?.kind, crate::compiler::semantic_types::Kind::Record(_)) => {
+                if !pointer_offsets(layout, nested, shared, offset, owners, depth + 1)? { return Ok(false); }
+            }
+            _ => return Ok(false),
         }
     }
-    let bytes = if count == 0 { 0 } else { layout.storage(record)?.size };
-    Ok(Some(super::alias::Root { mutable, owners, bytes }))
+    Ok(true)
 }
 
 impl Body<'_, '_> {
