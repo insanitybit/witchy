@@ -90,9 +90,19 @@ def report(cases, count, runs, start):
     return 1 if failed else 0
 
 
+def default_jobs():
+    """The launcher can request fewer CPUs on a busy host or for a small selection."""
+    jobs = min(os.cpu_count() or 8, 16)
+    with contextlib.suppress(ValueError):
+        reserved = int(os.environ.get("MBX_RESERVED_CPUS", "0"))
+        if reserved > 0:
+            jobs = min(jobs, reserved)
+    return jobs
+
+
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 8, 16), help="cases at once (default: one per CPU, at most 16)")
+    cli.add_argument("-j", "--jobs", type=int, help="cases at once (default: one per available CPU, at most 16)")
     cli.add_argument("-k", dest="patterns", metavar="PATTERN", action="append",
                      help="match a unittest name by substring or wildcard (repeat to select more tests)")
     cli.add_argument("--http-witness", action="store_true", help="run the signed registry restart and clean build")
@@ -106,7 +116,7 @@ def main():
         cli.error(str(error))
     if args.http_witness:
         return subprocess.call([sys.executable, HERE / "http_registry.py", "-v"])
-    jobs = args.jobs
+    jobs = default_jobs() if args.jobs is None else args.jobs
     if jobs < 1:
         cli.error("jobs must be positive")
     sys.path.insert(0, str(HERE))
@@ -142,11 +152,13 @@ def main():
     start = time.perf_counter()
     path, first_test = cases[0]
     group = first_test.partition(".")[0]
-    if (args.patterns and (jobs == 1 or count == 1) and path.stem in direct_modules
+    # A few methods in a class that already runs together cost less
+    # than starting the worker pool. Respect explicit parallel selections.
+    together = jobs == 1 or count == 1 or (args.jobs is None and count <= 3)
+    if (args.patterns and together and path.stem in direct_modules
             and all(p == path and name.partition(".")[0] == group for p, name in cases)):
         # The full suite already groups each direct class in a private process.
         # The supervised worker can do that itself for a serial selection.
-        # With more workers, keep running the selected methods concurrently.
         import io
         selected = loader.loadTestsFromNames([f"{path.stem}.{name}" for _, name in cases])
         output = io.StringIO()

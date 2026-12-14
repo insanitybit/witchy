@@ -50,10 +50,17 @@ After changing the system linker or SDK, clear `runtime-fixtures` to
 refresh those programs on the next run.
 
 To run a single Grimoire case, use
-`t/test python -j 1 -k SnapshotPolicy.test_floors_are_kept_per_operator_key`.
+`t/test python -k SnapshotPolicy.test_floors_are_kept_per_operator_key`.
 The `-k` filter matches a substring or a wildcard in a full unittest name.
-Repeat it to include more cases. An empty selection is an error. With
-`-j 1`, MBX reserves one CPU for the selected tests.
+Repeat it to include more cases. An empty selection is an error.
+
+For literal filters the launcher estimates how many workers to reserve
+with MBX. Python still discovers every matching test. A few methods from
+the same class can run together if the full suite already groups that
+class. On large machines the default leaves some CPUs free when another
+MBX process is running. Use `-j` to choose the worker count explicitly.
+For example, `t/test python -j 1 -k Graph` reserves one CPU.
+
 Grimoire picks up the binaries from this checkout. Set `WITCHYC`, `WITCHY_WASMTIME_HOST`, or `COVEN`
 to select a different executable.
 

@@ -36,18 +36,38 @@ if [ "$suite" = rust ] && unit_selection "$@"; then
     exec t/compiler-cargo test "$@"
 fi
 
-# One test should not queue for every CPU. Count possible matches while
-# finding the proof tools. This only sets a worker limit. Unittest still
-# discovers the tests, including inherited and generated methods.
-method_count_pid=
-if [ "$suite" = python ] && [ "$#" -eq 2 ] && [ "$1" = -k ]; then
-    case "$2" in
-        *'*'*) ;;
-        test_?*|*.test_?*)
-            (test "$(LC_ALL=C grep -hF -e "${2##*.}" grimoire/tests/*.py | wc -l)" -eq 1) &
-            method_count_pid=$!
-            ;;
-    esac
+# Give small selections an MBX reservation near their actual size.
+# Count ordinary test definitions for literal -k filters only. Unittest
+# still discovers every case, including generated and inherited methods.
+# Send the count through the exit status while locating proof tools.
+# Zero means unknown or broad, so the ordinary default applies.
+estimate_pid=
+if [ "$suite" = python ] && [ "${1:-}" = -k ]; then
+    perl -e '
+        my @filters;
+        while (@ARGV) {
+            exit unless shift eq "-k" && @ARGV;
+            my $pattern = shift;
+            exit if index($pattern, "*") >= 0;
+            push @filters, $pattern;
+        }
+        my $count = 0;
+        for my $path (glob "grimoire/tests/*.py") {
+            my ($module) = $path =~ m{/([^/]+)\.py$};
+            open my $file, "<", $path or exit;
+            local $/;
+            my $source = <$file>;
+            my $class = "";
+            while ($source =~ /^(?:class (\w+)|    def (test_\w+))/mg) {
+                if (defined $1) { $class = $1; next; }
+                my $name = "$module.$class.$2";
+                ++$count if grep { index($name, $_) >= 0 } @filters;
+                exit if $count >= 16;
+            }
+        }
+        exit $count;
+    ' -- "$@" &
+    estimate_pid=$!
 fi
 
 proof_tools=$(t/dev-cache-dir proof-checker)
@@ -214,7 +234,12 @@ if [ "$suite" != rust ]; then
             continue
         fi
         case "$option" in
-            --process-boundaries|--http-witness) resident=0 ;;
+            --process-boundaries)
+                # Six cases can use at most six workers by default.
+                resident=0
+                if [ -z "$jobs" ]; then jobs=6; fi
+                ;;
+            --http-witness) resident=0 ;;
             -j|--jobs) next_jobs=1 ;;
             -j?*) jobs=${option#-j} ;;
             --jobs=*) jobs=${option#--jobs=} ;;
@@ -258,16 +283,26 @@ if [ "$suite" != rust ]; then
     if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}" ]; then
         export WITCHY_WASM_READY_BINDING="${WITCHY_WASM_READY_BINDING:-$WITCHY_WASM_TEST_READY_BINDING}"
     fi
-    if [ -n "$method_count_pid" ] && wait "$method_count_pid"; then
-        jobs=1
-        set -- --jobs 1 "$@"
+    if [ -n "$estimate_pid" ]; then
+        estimate=0
+        wait "$estimate_pid" || estimate=$?
+        case "$estimate" in
+            [1-9]|1[0-5]) jobs=$estimate ;;
+        esac
     fi
-    # A focused run with one worker need not wait for the entire machine.
+    # Limit the reservation for focused runs, including explicit selections.
     # Leave option validation and error messages to the suite's parser.
     if [ "$jobs" = 1 ]; then
         cpus=1
     else
         cpus=$(getconf _NPROCESSORS_ONLN)
+        # A request for every CPU can wait minutes behind even a small
+        # reservation. Other MBX activity is only a hint. MBX still
+        # grants the actual capacity and the runner honors that limit.
+        if [ -z "$jobs" ] && [ "$cpus" -gt 11 ] && pgrep -x mbx >/dev/null 2>&1; then
+            cpus=$((cpus * 3 / 4))
+            if [ "$cpus" -lt 10 ]; then cpus=10; fi
+        fi
         if [ "$cpus" -gt 16 ]; then cpus=16; fi
         case "$jobs" in
             [2-9]|1[0-5]) if [ "$jobs" -lt "$cpus" ]; then cpus=$jobs; fi ;;
