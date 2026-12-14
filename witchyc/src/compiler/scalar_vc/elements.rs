@@ -649,7 +649,7 @@ impl Context<'_> {
                 let (buffer, _) = storage(self.functions, call.definition.0)?;
                 of(box_place(call.args.first()?)?, &buffer)
             }
-            Value::SliceIndex(slice, _, _) | Value::SliceAt(slice, _, Reach::Trap | Reach::Walk) => match &slice.kind {
+            Value::SliceIndex(slice, _, _) | Value::SliceAt(slice, _, Reach::Trap(_) | Reach::Walk) => match &slice.kind {
                 Value::ReadPlace(place) | Value::Move { place, .. } if place.projections.is_empty() && !place.pointer => self.tags.slices.get(&place.root).copied(),
                 Value::Call(call) => {
                     let (buffer, _) = view_storage(self.functions, call.definition.0)?;

@@ -156,7 +156,11 @@ result, such as a node number, can leave. Re-admitting that number with
 
 Brands are erased after checking. A brand says which opening issued a
 value. Loans govern access to backing storage, and the library governs
-bounds, occupancy, and any reuse of slots.
+bounds, occupancy, and any reuse of slots. A library can use the
+[sealed extent invariant](design-brands.md#one-extent-per-opening)
+to prove static bounds for a fixed-size table. A graph node's offset
+is below `extent(G)` and the distance table has exactly that many rows.
+This supports `nopanic` reads and writes for nodes of that opening.
 
 [Introduction to brands](../book/brands.md) ·
 [Brand rules and graph API](design-brands.md) ·

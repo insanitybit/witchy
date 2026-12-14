@@ -1,0 +1,33 @@
+import console
+import string
+
+nopanic fn strict(table: &[U64], code: Ascii) -> U64:
+    ensures true
+    proof:
+        auto
+    if table.len() < 128:
+        return 1000
+    return table[U8.to_u64(code.byte())]
+
+fn lookup(table: &[U64], code: Ascii) -> U64:
+    if table.len() < 128:
+        return 1000
+    return table[U8.to_u64(code.byte())]
+
+fn main(out: Console<Write>):
+    let mut table: [U64; 128] = [0; 128]
+    for i in 0..128:
+        table[i] = i
+    let mut total: U64 = 0
+    for i in 0..256:
+        match Ascii.of(U8.truncate(i)):
+            Ok(code):
+                if strict(table.slice(), code) != i:
+                    out.line("wrong byte")
+                    return
+                total += lookup(table.slice(), code)
+            Err(n):
+                if i < 128 || n != 2:
+                    out.line("invalid")
+                    return
+    out.print_int(total)

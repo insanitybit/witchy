@@ -275,7 +275,7 @@ impl Scan<'_> {
                 self.expression(a);
                 self.expression(b);
             }
-            Value::SliceReadLe64(a, b, id) => {
+            Value::SliceReadLe64(a, b, id) | Value::SliceAt(a, b, crate::compiler::logical_body::Reach::Trap(id)) => {
                 self.slice_site(b, *id);
                 self.expression(a);
                 self.expression(b);

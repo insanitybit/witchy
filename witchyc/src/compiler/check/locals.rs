@@ -39,7 +39,8 @@ impl Checker<'_> {
             return Err(error("sealed type: only its defining file may construct it, write its fields or take its owner"));
         }
         // An invariant holds everywhere only if every place that could break it is proved to keep it.
-        if self.layouts.invariants(ty).is_some() && self.record_proof.is_none() && !self.memory_proof {
+        if let Some((_, clauses)) = self.layouts.invariants(ty)
+            && (crate::compiler::extent::marked(clauses) || (self.record_proof.is_none() && !self.memory_proof)) {
             return Err(self.proof_required("a type with an invariant is built, changed or taken apart only in a function whose proof covers it"));
         }
         Ok(())
@@ -51,6 +52,7 @@ impl Checker<'_> {
     pub(super) fn scalar_invariant(&self, ty: Ty) -> bool {
         if !self.scalar_proof { return false; }
         let Some((module, invariants)) = self.layouts.invariants(ty) else { return false };
+        if self.module != module && crate::compiler::extent::marked(invariants) { return false; }
         let memory = heap_invariant(invariants);
         self.may_reach(module, self.layouts.nominal(ty)) && !memory
     }

@@ -11,6 +11,17 @@ impl Checker<'_> {
         id
     }
 
+    /// Select only the direct argument of the resolved variant at the
+    /// return root. A user function named like a variant, any nested
+    /// constructor or a second expression with the same span is ineligible.
+    fn result_payload(&mut self, expr: &a::Expr, ty: Ty, arm: u8, payload: &a::Expr) {
+        if ty == self.result && self.returned_constructor == Some((expr as *const a::Expr as usize, ty))
+            && let Some((selected, _, item)) = self.layouts.invariant_payload(ty)
+            && selected == arm {
+            self.returned_constructor = Some((payload as *const a::Expr as usize, item));
+        }
+    }
+
     pub(super) fn call_expression(&mut self, expr: &a::Expr, callee: &a::Expr, args: &[a::Expr], expected: Option<Ty>) -> Result<Expr> {
         let (t, kind) = match &callee.kind {
             a::Expression::Name(name) if name == "#static_utf8_literal" => {
@@ -95,6 +106,7 @@ impl Checker<'_> {
                 let [payload] = args else { return Err(error("Result constructor requires one payload")); };
                 let arm = u8::from(name == "Err");
                 let mark = self.carried.len();
+                self.result_payload(expr, ty, arm, payload);
                 let payload = self.expect(payload, arms[arm as usize])?;
                 if let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
                 (ty, Value::Sum { arm, payload: Box::new(payload) })
@@ -114,6 +126,7 @@ impl Checker<'_> {
                     }
                 };
                 let mark = self.carried.len();
+                if args.len() == 1 { self.result_payload(expr, ty, arm, payload); }
                 let payload = self.expect(payload, payload_ty)?;
                 if args.len() == 1 && let Some(built) = self.built.as_mut() { built.push((expr.span.clone(), vec![self.carried[mark..].to_vec()])); }
                 // A sum with several lifetime parameters: the payload's loans are at the
@@ -143,8 +156,8 @@ impl Checker<'_> {
                     }
                 };
                 // Built only as the value returned, of the result's type: the contract shows its invariant.
-                let ok_payload = self.returned_payload_at.as_ref() == Some(&expr.span) && self.layouts.result_sum(self.result).is_some_and(|sum| sum.arms.first() == Some(&ty));
-                self.unsealed_covered(ty, self.returning && ((expr.span == self.returned_at && ty == self.result) || ok_payload))?;
+                let covered = self.returned_constructor == Some((expr as *const a::Expr as usize, ty));
+                self.unsealed_covered(ty, covered)?;
                 let fields = self.layouts.get(ty).unwrap().fields.clone();
                 if fields.len() != args.len() {
                     return Err(error(format!("record constructor arity mismatch: `{}` has {} field{}, and {} {} given",
@@ -276,7 +289,7 @@ impl Checker<'_> {
                     ("cell", [index]) => {
                         let index = self.expect(index, Ty::U64)?;
                         let pointee = Pointee::from_ty(self.layouts.slice_element(id)).ok_or_else(|| error(REFERENCE_ELEMENT))?;
-                        (Ty::Borrow { mutable, pointee }, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Trap))
+                        (Ty::Borrow { mutable, pointee }, Value::SliceAt(Box::new(slice), Box::new(index), crate::compiler::logical_body::Reach::Trap(self.check_site())))
                     }
                     ("part", [from, to]) => {
                         let from = self.expect(from, Ty::U64)?;

@@ -28,6 +28,7 @@ mod operations;
 mod logical_body;
 mod logical_place;
 mod semantic_types;
+mod extent;
 #[cfg(witchy_native_host)]
 mod native;
 mod instances;

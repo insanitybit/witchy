@@ -27,6 +27,7 @@ mod stores;
 mod flow;
 mod render;
 mod scan;
+mod indices;
 mod tokens;
 
 use super::{contract::{Math, Prop, RESULT}, logical_body::*, logical_place::{Place, Projection}, proof::{Goal, SourceIdentity}, semantic_types::Types};
@@ -422,6 +423,7 @@ struct Context<'a> {
     proving: bool,
     /// The unsigned `+ - *` nodes (and compound assignments) whose range this proof shows, by address.
     covered: BTreeSet<usize>,
+    bounded_results: BTreeSet<u32>,
     checked_traps: BTreeSet<usize>,
     /// An `ensures` reads a field of the result.
     parts: bool,
@@ -526,7 +528,7 @@ fn function(
     if let Some(contract) = contract {
         for clause in &contract.ensures { clause.value.rewrite(&mut |m| { parts |= matches!(m, Math::Field { root: RESULT, .. }); Ok(m.clone()) })?; }
     }
-    let mut context = Context { split_diagnostics, diagnosis: split_diagnostics.then(Diagnosis::default), what: BODY, near: None, functions, types, function, proving: contract.is_some(), covered: BTreeSet::new(), checked_traps: BTreeSet::new(), parts, loops: Vec::new(), state: BTreeMap::new(), entry: BTreeMap::new(), pending: BTreeMap::new(), lent: BTreeSet::new(), lent_under: BTreeMap::new(), signed: BTreeSet::new(), hypotheses: Vec::new(), guards: Vec::new(),
+    let mut context = Context { split_diagnostics, diagnosis: split_diagnostics.then(Diagnosis::default), what: BODY, near: None, functions, types, function, proving: contract.is_some(), bounded_results: BTreeSet::new(), covered: BTreeSet::new(), checked_traps: BTreeSet::new(), parts, loops: Vec::new(), state: BTreeMap::new(), entry: BTreeMap::new(), pending: BTreeMap::new(), lent: BTreeSet::new(), lent_under: BTreeMap::new(), signed: BTreeSet::new(), hypotheses: Vec::new(), guards: Vec::new(),
         watched: Vec::new(), declared: Vec::new(), tags: elements::Tags::default(), element_guard: false, excused: false, element_refusal: None, dirty: BTreeSet::new(), stamps: 0,
         member_goals: Vec::new(), obligations: Vec::new(), next: function.locals.len() as u32, nodes: contract.map_or(0, |c| c.nodes), bytes: super::MAX_SOURCE_BYTES,
         tokens: function.locals.iter().any(|local| types.holds_token(local.ty)),
@@ -697,7 +699,12 @@ fn function(
             CheckSite::Array(_) => coverage.indexes,
             CheckSite::Slice(_) => coverage.slices,
         };
-        (proved && ok && !complete).then_some(id)
+        // An uncontracted caller can receive a separately verified index
+        // sequent. Never grant it whole-definition or arithmetic coverage.
+        let eligible = if proved { !complete } else {
+            matches!(id, CheckSite::Array(_) | CheckSite::Slice(_))
+        };
+        (ok && eligible).then_some(id)
     }).collect();
     Ok((goals, proved && coverage.arithmetic, proved && coverage.indexes, proved && coverage.slices, unreachable, proved_sites))
 }

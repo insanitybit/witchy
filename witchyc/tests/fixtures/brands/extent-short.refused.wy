@@ -1,0 +1,19 @@
+import vec
+
+sealed type Domain<G>:
+    n: U64
+    invariant n == extent(G)
+
+sealed type Table<G>:
+    items: Vec<U64>
+    invariant items.len() == extent(G)
+
+fn bad<G: Brand>(d: &Domain<G>) -> Result<Table<G>, U64>:
+    ensures true
+    proof:
+        auto
+    let empty: Vec<U64> = Vec.new()
+    return Ok(Table(empty))
+
+fn main():
+    return

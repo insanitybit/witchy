@@ -22,20 +22,24 @@ pub sealed type Graph:
 // A node of the opening whose brand is `G`.
 pub sealed type Node<G>:
     offset: U64
+    invariant offset < extent(G)
 
 // An opening of a graph: it lends the graph, which stays as it is while the opening is used.
 pub sealed type Nodes<'a, G>:
     graph: &'a Graph
+    size: U64
+    invariant size == extent(G)
 
 // The nodes the edges from one node lead to, one at a time (an `Iterator`, which a `for` steps).
 pub sealed type Neighbors<'a, G>:
-    graph: &'a Graph
+    nodes: Nodes<'a, G>
     from: U64
     at: U64
 
 // One U64 for each node of the opening whose brand is `G`.
 pub sealed type Distances<G>:
     values: Vec<U64>
+    invariant values.len() == extent(G)
 
 impl Graph:
     // A graph of `count` nodes and no edges.
@@ -71,25 +75,26 @@ impl Graph:
 
     // The nodes of this graph, numbered for this opening alone: `brand graph.nodes() as nodes:`.
     pub fn nodes<D: Fresh>(self: &Graph) -> Nodes<D>:
-        return Nodes(self)
+        ensures true
+        proof:
+            auto
+        return Nodes(self, (*self).count)
 
 impl<'a, G: Brand> Nodes<'a, G>:
     // How many nodes the graph has.
     pub fn count(self: &Nodes<G>) -> U64:
-        let graph = (*self).graph
-        return (*graph).count
+        return (*self).size
 
-    // The first node, when the graph has any.
+    // The first node, when there is one.
     pub fn first(self: &Nodes<G>) -> Option<Node<G>>:
-        let graph = (*self).graph
-        if (*graph).count == 0:
-            return None
-        return Some(Node(0))
+        return self.node(0)
 
-    // The node numbered `offset`, when there is one: how a number from outside becomes a row.
+    // All sources of node numbers, including stored edge targets, enter here.
     pub fn node(self: &Nodes<G>, offset: U64) -> Option<Node<G>>:
-        let graph = (*self).graph
-        if offset >= (*graph).count:
+        ensures true
+        proof:
+            auto
+        if offset >= (*self).size:
             return None
         return Some(Node(offset))
 
@@ -100,33 +105,45 @@ impl<'a, G: Brand> Nodes<'a, G>:
     // The nodes an edge leads to from `from`, in the order the edges were made:
     // `for next in nodes.neighbors(home):`.
     pub fn neighbors(self: &Nodes<'a, G>, from: Node<G>) -> Neighbors<'a, G>:
-        return Neighbors((*self).graph, from.offset, 0)
+        return Neighbors(*self, from.offset, 0)
 
     // A table of one value per node, each `fill`.
     pub fn distances(self: &Nodes<G>, allocator: &Allocator, fill: U64) -> Result<Distances<G>, U64>:
-        let graph = (*self).graph
-        let Ok(made): Vec<U64> = Vec.filled(allocator, (*graph).count, fill) else Err(code):
+        ensures true
+        proof:
+            auto
+        let allocated: Result<Vec<U64>, U64> = Vec.filled(allocator, (*self).size, fill)
+        let Ok(made): Vec<U64> = allocated else Err(code):
             return Err(code)
         return Ok(Distances(made))
 
 impl<'a, G: Brand> Iterator for Neighbors<'a, G>:
     type Item = Node<G>
     pub fn next(self: &mut Neighbors<'a, G>) -> Option<Node<G>>:
-        let graph = (*self).graph
+        let nodes = (*self).nodes
+        let graph = nodes.graph
         while (*self).at < (*graph).sources.len():
             let at = (*self).at
             (*self).at = at + 1
             if (*graph).sources[at] == (*self).from:
-                return Some(Node((*graph).targets[at]))
+                return nodes.node((*graph).targets[at])
         return None
 
 impl<G: Brand> Distances<G>:
     // The value of a node of this opening. The table has one per node, so this is always there.
-    pub fn get(self: &Distances<G>, node: Node<G>) -> U64:
-        return (*self).values[node.offset]
+    pub nopanic fn get(self: &Distances<G>, node: Node<G>) -> U64:
+        ensures true
+        proof:
+            auto
+        let entries = (*self).values.as_slice()
+        return entries[node.offset]
 
-    pub fn set(self: &mut Distances<G>, node: Node<G>, value: U64):
-        (*self).values[node.offset] = value
+    pub nopanic fn set(self: &mut Distances<G>, node: Node<G>, value: U64):
+        ensures true
+        proof:
+            auto
+        let entries = (*self).values.as_mut_slice()
+        entries[node.offset] = value
 
     pub fn close(self: Distances<G>):
         let Distances(values) = self

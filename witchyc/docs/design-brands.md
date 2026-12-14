@@ -50,14 +50,66 @@ that shares a loan of the graph while in use.
   that integer through another view's `node(i)` checks its bounds again.
   Equal counts do not imply equal node order.
 
-Sealing restricts construction to the library. The library checks bounds,
-maintains consistent edge vectors and constructs one table entry per node.
-Table reads retain their runtime index checks. The shared graph loan
-prevents mutation while the view is still used.
+Sealing restricts construction to the library. The shared graph loan
+prevents mutation while the view is in use. The library admits numeric
+indices at `nodes.node(i)`, including targets read by the neighbor
+iterator. The opening carries a copy of the count. Proofs tie every
+node and table to that count and let `Distances.get` and `Distances.set`
+use ordinary indexing in `nopanic` functions.
 
 [Graph implementation](../library/wasm-graph.wy) ·
 [Mutation while open refused](../tests/fixtures/brands/connect-while-open.refused.wy) ·
 [Complete Dijkstra example](../tests/fixtures/brands/dijkstra.wy)
+
+## One extent per opening
+
+A sealed type can use a single numeric invariant to relate a field to
+the size chosen by an opening. Consider three types in the same module.
+
+```witchy
+sealed type Domain<G>:
+    n: U64
+    invariant n == extent(G)
+
+sealed type Row<G>:
+    at: U64
+    invariant at < extent(G)
+
+sealed type Table<G>:
+    items: Vec<U64>
+    invariant items.len() == extent(G)
+
+fn rows<D: Fresh>(n: U64) -> Domain<D>:
+    ensures true
+    proof:
+        auto
+    return Domain(n)
+```
+
+`extent(G)` is available only in these invariant forms. It introduces
+no runtime value. The two bare fields have type `U64`. For a container,
+`len()` must expose a stable U64 field that a numeric proof can read.
+A fresh constructor chooses the size once by directly returning the
+sealed record with the equality on a bare field. Zero is a valid size.
+
+In a function with `G: Brand`, an incoming equality for that same type
+parameter supplies the size. On entry to a lookup, `row.at < extent(G)`
+and `table.items.len() == extent(G)` together imply
+`row.at < table.items.len()`. The proof uses the slice length promised
+by the vector accessors, including `as_mut_slice()`. It covers the
+exact read or write. Other accesses keep their checks unless they have
+evidence of their own.
+
+An issuer proves the bound before returning a row, including inside a
+successful `Result` or an optional value. Every returned or changed
+record must satisfy its relation to the size on **entry**. Changing the
+witness itself cannot change the size. Without an incoming equality a
+strict bound alone gives no usable size. Two distinct type parameters
+supply different witnesses, even if their runtime numbers agree.
+
+[Complete table and accessors](../tests/fixtures/brands/extent-table.wy) ·
+[Short table refused](../tests/fixtures/brands/extent-short.refused.wy) ·
+[Size change refused](../tests/fixtures/brands/extent-change.refused.wy)
 
 ## Storage, reuse and ownership
 
@@ -87,5 +139,4 @@ cleanup before freeing their storage.
 Unique edit permits and GhostCell-style lending are proposals. They would
 need rules that keep both the permit and the cell lent for the resulting
 unique reference's lifetime. Per-execution brand identity is also outside
-the implemented model. Proving graph membership and table bounds could
-justify eliminating a runtime index check in a future library proof.
+the implemented model.

@@ -425,8 +425,9 @@ impl Pointee {
 pub enum Reach {
     /// `s.at(i)`: a `Result<&T, U64>`, `Err(i)` past the end.
     Result,
-    /// `s.cell(i)`: the `&T` itself; past the end traps.
-    Trap,
+    /// `s.cell(i)`: the reference itself. A proof of this access
+    /// discharges its trap without affecting any other access.
+    Trap(u32),
     /// The element of a `for` over a shared slice (iteration.rs, `Way::Slice`): the slice was
     /// bound once to a local nothing can change, its length read once, and `i` counts below it,
     /// so `i` is in range by construction and there is nothing to test. Made only there.

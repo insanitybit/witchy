@@ -1,0 +1,79 @@
+// The spelling of the type parameter can change across the boundary.
+// Keep both accessors nopanic even when every call is out of line.
+import console
+import vec
+
+sealed type Domain<G>:
+    n: U64
+    invariant n == extent(G)
+
+sealed type Row<G>:
+    at: U64
+    invariant at < extent(G)
+
+sealed type Table<G>:
+    items: Vec<U64>
+    invariant items.len() == extent(G)
+
+fn rows<D: Fresh>(n: U64) -> Domain<D>:
+    ensures true
+    proof:
+        auto
+    return Domain(n)
+
+impl<G: Brand> Domain<G>:
+    fn row(self: &Domain<G>, at: U64) -> Result<Row<G>, U64>:
+        ensures true
+        proof:
+            auto
+        if at >= (*self).n:
+            return Err(at)
+        return Ok(Row(at))
+
+    fn table(self: &Domain<G>, allocator: &Allocator) -> Result<Table<G>, U64>:
+        ensures true
+        proof:
+            auto
+        let made: Result<Vec<U64>, U64> = Vec.filled(allocator, (*self).n, 77)
+        let Ok(entries): Vec<U64> = made else Err(code):
+            return Err(code)
+        return Ok(Table(entries))
+
+impl<G: Brand> Table<G>:
+    nopanic fn get(self: &Table<G>, row: Row<G>) -> U64:
+        ensures true
+        proof:
+            auto
+        let entries = (*self).items.as_slice()
+        return entries[row.at]
+
+    nopanic fn put(self: &mut Table<G>, row: Row<G>, value: U64):
+        ensures true
+        proof:
+            auto
+        let entries = (*self).items.as_mut_slice()
+        entries[row.at] = value
+
+    fn close(self: Table<G>):
+        let Table(entries) = self
+        entries.close()
+
+fn main(console: Console<Write>, allocator: Allocator):
+    brand rows(3) as d:
+        match d.table(&allocator):
+            Ok(made):
+                let mut t = made
+                match d.row(2):
+                    Ok(row):
+                        t.put(row, 42)
+                        console.print_int(t.get(row))
+                    Err(at):
+                        console.print_int(at)
+                match d.row(3):
+                    Ok(past):
+                        console.print_int(t.get(past))
+                    Err(at):
+                        console.print_int(at)
+                t.close()
+            Err(code):
+                console.print_int(code)

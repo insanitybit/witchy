@@ -1,0 +1,21 @@
+import console
+import simd
+
+nopanic fn end_mask(data: &[U8], at: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if at > data.len() || data.len() - at < 32:
+        return 0
+    let full = data.part(at, at + 32)
+    let second = full.part_proved(16, 32)
+    let v = U8x16.load_proved(second, 0)
+    return v.bitmask()
+
+fn main(console: Console<Write>):
+    let mut data: [U8; 33] = [0; 33]
+    data[32] = 255
+    console.print_int(end_mask(data.slice(), 0))
+    console.print_int(end_mask(data.slice(), 1))
+    console.print_int(end_mask(data.slice(), 2))
+    console.print_int(end_mask(data.slice(), 18446744073709551615))

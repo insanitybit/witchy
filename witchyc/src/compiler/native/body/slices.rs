@@ -26,8 +26,8 @@ impl Body<'_, '_> {
         index: &Expr,
         reach: Reach,
     ) -> Result<Vec<Value>> {
-        if reach == Reach::Walk {
-            // The loop test establishes bounds for this access.
+        if reach == Reach::Walk || matches!(reach, Reach::Trap(id) if self.slice_proved(id)) {
+            // The loop test or this site's proof establishes bounds.
             let address = self.slice_word(slice, 0)?;
             let index = self.one(index)?;
             let stride = self.element_stride(slice.ty)?;

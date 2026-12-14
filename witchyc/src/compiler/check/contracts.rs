@@ -53,9 +53,9 @@ impl Checker<'_> {
         if let [only] = names && *only == "#len" && path.is_empty() && matches!(ty, Ty::Slice(_)) && local != crate::compiler::contract::RESULT {
             return Some((vec![crate::compiler::scalar_vc::SLICE_LENGTH], Ty::Unsigned(crate::compiler::scalar::Scalar::U64)));
         }
-        // A returned `&[T]`'s length, keyed as a slice local's is (`result.len()` in an `ensures`).
+        // The length of a returned shared or mutable slice, keyed as a slice local's is.
         if let [only] = names && *only == "#len" && path.is_empty() && local == crate::compiler::contract::RESULT
-            && matches!(ty, Ty::Borrow { mutable: false, pointee } if matches!(pointee.ty(), Ty::Slice(_))) {
+            && matches!(ty, Ty::Borrow { pointee, .. } if matches!(pointee.ty(), Ty::Slice(_))) {
             return Some((vec![crate::compiler::scalar_vc::SLICE_LENGTH], Ty::Unsigned(crate::compiler::scalar::Scalar::U64)));
         }
         for name in names {

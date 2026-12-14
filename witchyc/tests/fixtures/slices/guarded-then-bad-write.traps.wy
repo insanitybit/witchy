@@ -1,0 +1,12 @@
+// The second site cannot use the proof of the first one.
+fn mixed(s: &mut [U64], at: U64, other: U64):
+    ensures true
+    proof:
+        auto
+    if at < s.len():
+        s[at] = 5
+        s[other] = 9
+
+fn main():
+    let mut data: [U64; 3] = [1, 2, 3]
+    mixed(data.slice_mut(), 2, 3)

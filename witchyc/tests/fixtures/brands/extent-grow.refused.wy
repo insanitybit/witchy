@@ -1,0 +1,18 @@
+import vec
+
+sealed type Table<G>:
+    items: Vec<U64>
+    invariant items.len() == extent(G)
+
+fn grow<G: Brand>(t: &mut Table<G>, allocator: &Allocator) -> Result<(), U64>:
+    ensures true
+    proof:
+        auto
+    match (*t).items.push_mut(allocator, 1):
+        Ok:
+            return Ok(())
+        Err(back):
+            return Err(back)
+
+fn main(allocator: Allocator):
+    return

@@ -1,0 +1,15 @@
+import console
+import simd
+
+nopanic fn short(data: &[U8]) -> U64:
+    ensures true
+    proof:
+        auto
+    if data.len() < 16:
+        return 0
+    let mut window = data.part_proved(0, 16)
+    window = data.part_proved(1, 16)
+    return U8x16.load_proved(window, 0).bitmask()
+
+fn main(console: Console<Write>):
+    return

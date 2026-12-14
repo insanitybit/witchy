@@ -31,6 +31,17 @@ whether they live in a fixed array, a Vec or a String.
 | `text.as_bytes()` | a String's UTF-8 bytes as `&[U8]` (library/wasm-string.wy) |
 | `memory.slice_unchecked(&buffer, from, to)` | cells `from..to`; proved: `from ≤ to ≤ capacity` and each cell holds a value |
 
+A numeric proof can keep the length of a local view once it establishes
+`from <= to <= s.len()` for the evaluated endpoints. A 32-byte part can
+therefore be split again and passed to `U8x16.load_proved`. The same
+length is available after borrowing one element of a slice. Reassigning
+the slice replaces that length. Text views can be empty for offsets
+inside a scalar, so the numeric rule applies only to element slices.
+
+[Stored SIMD window](../tests/fixtures/simd/stored-window.wy) ·
+[Reassignment refusal](../tests/fixtures/simd/stale-window.refused.wy) ·
+[Text boundary refusal](../tests/fixtures/slices/inside-scalar.refused.wy)
+
 A slice may be a parameter, a result (`-> &[U64]`, borrowing from a reference parameter, as
 any returned reference does) and a local; `fn f<T>(items: &[T])` infers `T` from the slice.
 A record may hold a `&[T]` field: it is then a view, keeping what the slice borrows lent,

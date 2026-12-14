@@ -111,7 +111,7 @@ impl Effects {
                 self.expr(index);
             }
             Value::SliceAt(slice, index, reach) => {
-                if *reach == super::logical_body::Reach::Trap { self.always |= INDEX; }
+                if let super::logical_body::Reach::Trap(id) = reach { self.conditional.push(CheckSite::Slice(*id)); }
                 self.expr(slice);
                 self.expr(index);
             }

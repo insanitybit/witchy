@@ -146,6 +146,12 @@ impl Context<'_> {
                 self.effects(e)?;
                 writes.push(((root, join(path, &[SLICE_LENGTH])), Math::Literal(*length as u64)));
             }
+            Value::SliceWithin(slice, from, to, _) | Value::SlicePart(slice, from, to, Some(_)) => {
+                let required = matches!(e.kind, Value::SliceWithin(..));
+                if let Some(span) = self.slice_within(slice, from, to, required)? {
+                    writes.push(((root, join(path, &[SLICE_LENGTH])), self.bind(span)));
+                }
+            }
             // The bytes of borrowed text (`text.as_bytes()`): the same bytes, so the same length.
             Value::Widen(inner) if matches!(e.ty, Ty::Borrow { mutable: false, pointee: crate::compiler::logical_body::Pointee::Slice(_) })
                 && matches!(inner.ty, Ty::Borrow { mutable: false, pointee: crate::compiler::logical_body::Pointee::Slice(_) }) => {

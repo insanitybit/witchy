@@ -139,7 +139,9 @@ pub(super) fn opaque_view(layouts: &Types, ty: Ty) -> bool {
     }
     true
 }
-pub(super) fn invariant_clauses(f: &a::Function, params: &[Ty], result: Ty, layouts: &Types) -> (Vec<a::Expr>, Vec<a::Postcondition>) {
+pub(super) fn invariant_clauses(scope: &crate::compiler::extent::Scope<'_>, params: &[Ty], result: Ty) -> super::Result<(Vec<a::Expr>, Vec<a::Postcondition>)> {
+    let (f, layouts) = (scope.f, scope.types);
+    let entries = scope.witnesses(params)?;
     let (mut assumed, mut shown) = (Vec::new(), Vec::new());
     let of = |ty: Ty| -> Option<(Vec<String>, Vec<a::Expr>)> {
         let (module, invariants) = layouts.invariants(ty)?;
@@ -151,7 +153,8 @@ pub(super) fn invariant_clauses(f: &a::Function, params: &[Ty], result: Ty, layo
         Some((fields, invariants.iter().filter(|invariant| !matches!(invariant.kind, a::Expression::Forall { .. })).cloned().collect()))
     };
     // Each bare field name of the invariant, read from `holder`.
-    let at = |holder: &str, fields: &[String], invariant: &a::Expr| {
+    let at = |ty: Ty, holder: &str, fields: &[String], invariant: &a::Expr, post: bool| -> super::Result<a::Expr> {
+        if let Some(clause) = scope.expand(&entries, ty, holder, invariant, post)? { return Ok(clause); }
         let mut e = invariant.clone();
         e.visit_mut(&mut |e| {
             if let a::Expression::Name(n) = &e.kind && fields.contains(n) {
@@ -161,7 +164,7 @@ pub(super) fn invariant_clauses(f: &a::Function, params: &[Ty], result: Ty, layo
             }
             false
         });
-        e
+        Ok(e)
     };
     for ((name, _), ty) in f.parameters.iter().zip(params) {
         let (pointee, mutable) = match ty { Ty::Borrow { pointee, mutable } => (pointee.ty(), *mutable), other => (*other, false) };
@@ -170,8 +173,8 @@ pub(super) fn invariant_clauses(f: &a::Function, params: &[Ty], result: Ty, layo
         let mutable = mutable || (matches!(ty, Ty::Borrow { .. }) && layouts.changes_through_shared(pointee));
         let Some((fields, invariants)) = of(pointee) else { continue };
         for invariant in &invariants {
-            assumed.push(at(name, &fields, invariant));
-            if mutable { shown.push(a::Postcondition { kind: a::PostconditionKind::Predicate(at(name, &fields, invariant)), span: invariant.span.clone() }); }
+            assumed.push(at(pointee, name, &fields, invariant, false)?);
+            if mutable { shown.push(a::Postcondition { kind: a::PostconditionKind::Predicate(at(pointee, name, &fields, invariant, true)?), span: invariant.span.clone() }); }
         }
     }
     // A value with an invariant over a container's elements is built with that container empty:
@@ -187,16 +190,21 @@ pub(super) fn invariant_clauses(f: &a::Function, params: &[Ty], result: Ty, layo
     };
     if let Some((fields, mut invariants)) = of(result) {
         invariants.extend(empty(result));
-        for invariant in &invariants { shown.push(a::Postcondition { kind: a::PostconditionKind::Predicate(at("result", &fields, invariant)), span: invariant.span.clone() }); }
+        for invariant in &invariants { shown.push(a::Postcondition { kind: a::PostconditionKind::Predicate(at(result, "result", &fields, invariant, true)?), span: invariant.span.clone() }); }
     }
-    // `Result<T, E>`: what the `Ok` variant holds, named by a binder no program can write.
-    if let Some(sum) = layouts.result_sum(result) && let Some(&made) = sum.arms.first() && let Some((fields, mut invariants)) = of(made) {
+    // A record returned directly in a covered arm, named by a binder no
+    // program can write. The clause holds only for that arm's payload.
+    if let Some((_, variant, made)) = layouts.invariant_payload(result) && let Some((fields, mut invariants)) = of(made) {
         invariants.extend(empty(made));
-        let clauses = invariants.iter().map(|invariant| a::Postcondition { kind: a::PostconditionKind::Predicate(at("made#", &fields, invariant)), span: invariant.span.clone() }).collect();
+        let mut clauses = Vec::new();
+        for invariant in &invariants {
+            let clause = at(made, "made#", &fields, invariant, true)?;
+            clauses.push(a::Postcondition { kind: a::PostconditionKind::Predicate(clause), span: invariant.span.clone() });
+        }
         let result_name = a::Expr { kind: a::Expression::Name("result".into()), span: f.span.clone() };
-        shown.push(a::Postcondition { kind: a::PostconditionKind::Match { value: result_name, arms: vec![a::PostconditionArm { variant: "Ok".into(), binding: Some("made#".into()), clauses }] }, span: f.span.clone() });
+        shown.push(a::Postcondition { kind: a::PostconditionKind::Match { value: result_name, arms: vec![a::PostconditionArm { variant: variant.into(), binding: Some("made#".into()), clauses }] }, span: f.span.clone() });
     }
-    (assumed, shown)
+    Ok((assumed, shown))
 }
 
 /// One `forall i in (0, v.len()): P` invariant of a parameter's type, for the resolver: how many
@@ -349,4 +357,76 @@ pub(super) fn invariant_escape(f: &a::Function, params: &[Ty], layouts: &Types, 
         if other { return Some(name.clone()); }
     }
     None
+}
+
+/// A direct read of a sealed number can export its invariant without a
+/// second copy of the same bound in the accessor. Work on the typed
+/// return, once, before brand erasure. This adds proof obligations, never
+/// coverage: the usual verifier must establish both the projection and
+/// the bound, and then any caller's use of the bound.
+///
+/// Limit inference to records already produced by a scalar contract. In
+/// particular, a proof-free program declaring an unused type and accessor
+/// stays proof-free. No hidden precondition or call-site check is created.
+pub(super) fn prove_projections(layouts: &Types, functions: &mut [super::Function]) {
+    use crate::compiler::{
+        contract::{Clause, Contract, Math, Prop},
+        logical_body::{Function, Stmt, Value},
+        logical_place::Projection,
+    };
+    fn project(layouts: &Types, f: &Function) -> Option<(Ty, Contract)> {
+        if f.required || f.contract.is_some() || !matches!(f.result, Ty::Unsigned(_)) { return None; }
+        let [param] = f.params.as_slice() else { return None };
+        let receiver = match *param {
+            Ty::Borrow { mutable: false, pointee } => pointee.ty(),
+            ty @ Ty::Aggregate(_) => ty,
+            _ => return None,
+        };
+        let (module, [invariant]) = layouts.invariants(receiver)? else { return None };
+        if module != f.module || layouts.sealed_in(receiver) != Some(module)
+            || !layouts.properties(receiver).copy || layouts.lends(receiver)
+            || layouts.changes_through_shared(receiver) { return None; }
+        let [Stmt::Return(value, _, _)] = f.body.as_slice() else { return None };
+        let Value::ReadPlace(place) = &value.kind else { return None };
+        let [Projection::Field { ordinal }] = place.projections.as_slice() else { return None };
+        let fields = &layouts.get(receiver)?.fields;
+        let field = fields.get(*ordinal as usize)?;
+        if place.root != 0 || field.ty != f.result || value.ty != field.ty { return None; }
+        let a::Expression::Binary(op, left, right) = &invariant.kind else { return None };
+        let a::Expression::Name(name) = &left.kind else { return None };
+        if name != &field.name { return None; }
+        let op = match *op { "<" => "<", "<=" => "≤", _ => return None };
+        // Observe both fields of this particular value on entry. A
+        // different argument of the same type has a different root.
+        let entry = |ordinal, ty| Math::Field { root: 0, path: vec![ordinal], ty, before: true };
+        let part = entry(*ordinal, field.ty);
+        let upper = match &right.kind {
+            a::Expression::Integer(n) => Math::Literal(*n),
+            a::Expression::Name(n) => {
+                let (i, other) = fields.iter().enumerate().find(|(_, f)| &f.name == n)?;
+                if !matches!(other.ty, Ty::Unsigned(_)) { return None; }
+                entry(i as u32, other.ty)
+            }
+            _ => return None,
+        };
+        let clause = |op, a, b| Clause {
+            value: Prop::Compare(op, a, b), span: invariant.span.clone(), arm: None,
+        };
+        Some((receiver, Contract {
+            assumed: vec![clause(op, part.clone(), upper.clone())],
+            ensures: vec![clause("=", Math::Result, part), clause(op, Math::Result, upper)],
+            requires: vec![], effects: vec![], elements: vec![], nodes: 9, record: None, memory: None,
+        }))
+    }
+
+    let mut producers = None;
+    for i in 0..functions.len() {
+        let Some((ty, contract)) = project(layouts, &functions[i]) else { continue };
+        let types = producers.get_or_insert_with(|| {
+            functions.iter().filter(|f| !f.required && f.contract.as_ref().is_some_and(|c| c.record.is_none() && c.memory.is_none()))
+                .map(|f| layouts.invariant_payload(f.result).map_or(f.result, |(_, _, ty)| ty))
+                .collect::<HashSet<_>>()
+        });
+        if types.contains(&ty) { functions[i].contract = Some(contract); }
+    }
 }

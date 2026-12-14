@@ -438,7 +438,7 @@ fn kernel<'a>(
     else {
         return None;
     };
-    let Logical::SliceAt(dst, at, Reach::Trap) = &addr.kind else {
+    let Logical::SliceAt(dst, at, Reach::Trap(_)) = &addr.kind else {
         return None;
     };
     let byte = Ty::Unsigned(Scalar::U8);

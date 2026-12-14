@@ -570,6 +570,8 @@ impl Checker<'_> {
         // In a proof over numbers, a parameter that holds `&` references is read whole, by its
         // name, to give to a call: the proof knows nothing of it or of what it refers to.
         if self.contracted && self.layouts.views(t)
+            && !(self.returning && self.scalar_proof && self.result == t && matches!(&kind, Value::Aggregate(_))
+                && self.layouts.invariants(t).is_some_and(|(_, cs)| crate::compiler::extent::scalar_only(cs)))
             && !(self.scalar_proof && matches!(&kind, Value::ReadPlace(place) if place.projections.is_empty() && !place.pointer
                 && place.ty == t && place.root_ty == t && self.view_parameters.contains(&place.root))) {
             return Err(error("a function with a contract cannot use a record that holds a reference yet"));

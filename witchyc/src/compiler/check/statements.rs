@@ -619,7 +619,8 @@ impl Checker<'_> {
                     let value = match value {
                         Some(value) => { self.split = None; self.parted = None; self.returned_at = value.span.clone();
                             self.built = self.own.nest.is_some().then(Vec::new);
-                            self.returned_payload_at = match &value.kind { a::Expression::Call(callee, args) if matches!(&callee.kind, a::Expression::Name(n) if n == "Ok") && args.len() == 1 => Some(args[0].span.clone()), _ => None }; self.returning = true;
+                            self.returned_constructor = Some((value as *const a::Expr as usize, self.result));
+                            self.returning = true;
                             let first_opaque_return = self.inferred_opaque_result.is_none()
                                 && matches!(&self.written_result, a::Type::Named(name, _) if name == "#OpaqueResult");
                             let checked = if first_opaque_return {
@@ -628,6 +629,7 @@ impl Checker<'_> {
                                 self.expect(value, self.result)
                             };
                             self.returning = false;
+                            self.returned_constructor = None;
                             let checked = checked?;
                             if first_opaque_return {
                                 self.inferred_opaque_result = Some(checked.ty);

@@ -59,6 +59,12 @@ Each opening introduces a distinct type identity, even when you open the same gr
 | Is this index within the storage? | A checked access or evidence for an unchecked access |
 | Is this still the same occupant after reuse? | A storage rule such as generation checks or forbidding reuse |
 
+In the graph example, the opening records how many nodes it has. The
+library proves that each node number is below this size and that the
+distance table has exactly this size. That is why you can call
+`distance.get(node)` and `distance.set(node, cost)` without repeating
+the check that admitted the node. See [one extent per opening](../docs/design-brands.md#one-extent-per-opening).
+
 Two arenas can be alive at the same time while having different brands. An index handle can carry a brand without borrowing anything. Resolving the handle borrows the arena, and that loan prevents closing the arena while the resulting reference is still in use.
 
 For a quick exercise, read the [cross-opening refusal](../tests/fixtures/brands/same-graph-twice.refused.wy) and identify the arguments that disagree. Then read the [escape refusal](../tests/fixtures/brands/escape.refused.wy) and identify what carries the brand past the opening.

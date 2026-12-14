@@ -205,6 +205,16 @@ impl Context<'_> {
             })?;
             // A clause that names something not followed here says nothing.
             if !known { continue; }
+            if !self.proving && self.function.contract.is_none()
+                && !callee.required && scalar_contract(callee).is_some()
+                && let Some((low @ Math::Binding(id), _, _)) = indices::ordered(&fact)
+                && (result.as_ref() == Some(low)
+                    || outcome.values.iter().any(|((which, _), v)| which == arm && v == low))
+            {
+                // A variant's actual premise is available only after a
+                // match selected that arm. The filter itself grants nothing.
+                self.bounded_results.insert(*id);
+            }
             match arm { Some(arm) if sum => outcome.facts.push((*arm, fact)), _ => self.hypotheses.push(fact) }
         }
         if !(self.watched.is_empty() && self.declared.is_empty()) {

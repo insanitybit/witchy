@@ -1,0 +1,14 @@
+import console
+
+// The first byte of a multibyte scalar is not a whole scalar.
+fn size(s: &str) -> U64:
+    ensures result == 1
+    proof:
+        auto
+    if s.len() == 0:
+        return 1
+    let view = s.part_proved(0, 1)
+    return view.len()
+
+fn main(console: Console<Write>):
+    console.print_int(size("é"))

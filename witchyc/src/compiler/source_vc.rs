@@ -55,6 +55,230 @@ fn main():
         assert!(!evidence.proved_arithmetic.contains(&(id | super::super::scalar_vc::SLICE_PROVED)));
     }
     #[test]
+    fn verified_indices_in_plain_callers_are_per_site_and_per_path() {
+        use crate::compiler::scalar_vc::{CheckSite, INDEX_PROVED, SLICE_PROVED};
+        let source = "fn small(number: U64) -> U64:
+    ensures result < 8
+    proof:
+        auto
+    if number >= 8:
+        return 0
+    return number
+fn mixed(a: &[U64], b: &[U64], input: U64) -> U64:
+    let mut at = small(input)
+    if a.len() < 8:
+        return 0
+    if a[at] == 10:
+        return b[at]
+    at = input
+    return a[at]
+fn shorter(a: &[U64], input: U64) -> U64:
+    if a.len() < 7:
+        return 0
+    return a[small(input)]
+fn wrong_side(a: &[U64], input: U64) -> U64:
+    if a.len() < 8:
+        return a[small(input)]
+    return 0
+fn many(a: &[U64], input: U64) -> U64:
+    if input == 0 || a.len() < 8:
+        return 0
+    return a[small(input)]
+fn either(a: &[U64], input: U64) -> U64:
+    if input == 0 || a.len() >= 8:
+        return a[small(input)]
+    return 0
+fn missed(a: &[U64], input: U64) -> U64:
+    if input == 0 && a.len() < 8:
+        return 0
+    return a[small(input)]
+fn array(input: U64) -> U64:
+    let a: [U64; 8] = [1; 8]
+    return a[small(input)]
+fn write(a: &mut [U64], input: U64):
+    if 8 <= a.len():
+        a[small(input)] = input
+        a[input] = 9
+fn main():
+    return
+";
+        let tree = crate::compiler::parse(source).unwrap();
+        let logical = super::super::check::program(&tree).unwrap();
+        let evidence = prepare_with_sites(&logical).unwrap();
+        for (name, expected) in [
+            ("mixed", Some(CheckSite::Slice(0))),
+            ("shorter", None), ("wrong_side", None),
+            ("many", Some(CheckSite::Slice(0))),
+            ("either", None), ("missed", None),
+            ("array", Some(CheckSite::Array(0))),
+            ("write", Some(CheckSite::Slice(0))),
+        ] {
+            let id = logical.functions.iter().find(|f| f.name == name).unwrap().definition.0;
+            let sites = evidence.proved_sites.get(&id).cloned().unwrap_or_default();
+            assert_eq!(sites, expected.into_iter().collect(), "{name}");
+            for mask in [0, INDEX_PROVED, SLICE_PROVED] {
+                assert!(!evidence.proved_arithmetic.contains(&(id | mask)), "{name}");
+            }
+            if expected.is_some() {
+                assert!(evidence.goals.iter().any(|g| g.source_name == name && g.statement.contains(" < ")), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn sealed_projections_and_result_arms_carry_only_their_own_bounds() {
+        use crate::compiler::scalar_vc::CheckSite;
+        let source = "sealed type Slot:
+    index: U64
+    unchecked: U64
+    invariant index <= 6
+fn make(x: U64) -> Slot:
+    ensures true
+    proof:
+        auto
+    return Slot(3, x)
+fn read(a: &Slot) -> U64:
+    return (*a).index
+fn other(a: &Slot) -> U64:
+    return (*a).unchecked
+fn change(a: Slot) -> U64:
+    return a.index + 1
+fn lookup(t: &[U64], a: Slot) -> U64:
+    if t.len() <= 6:
+        return 0
+    if t[read(&a)] == 1:
+        return t[other(&a)]
+    return t[change(a)]
+fn pick(x: U64) -> Result<U64, U64>:
+    ensures match result:
+        Ok(i):
+            i < 7
+    proof:
+        auto
+    if x >= 7:
+        return Err(x)
+    return Ok(x)
+fn use_pick(t: &[U64], x: U64) -> U64:
+    if t.len() < 7:
+        return 0
+    match pick(x):
+        Ok(i):
+            return t[i]
+        Err(e):
+            return t[e]
+fn main():
+    return
+";
+        let syntax = crate::compiler::parse(source).unwrap();
+        let program = super::super::check::program(&syntax).unwrap();
+        let function = |name| program.functions.iter().find(|f| f.name == name).unwrap();
+        assert!(function("read").contract.is_some());
+        assert!(function("other").contract.is_none());
+        assert!(function("change").contract.is_none());
+        let evidence = prepare_with_sites(&program).unwrap();
+        for name in ["lookup", "use_pick"] {
+            let expected = [CheckSite::Slice(0)].into_iter().collect();
+            assert_eq!(evidence.proved_sites.get(&function(name).definition.0), Some(&expected), "{name}");
+        }
+        assert!(evidence.goals.iter().any(|g| g.source_name == "read" && g.statement.contains("6")));
+    }
+
+    #[test]
+    fn a_projected_dynamic_limit_follows_the_same_value_only() {
+        use crate::compiler::scalar_vc::CheckSite;
+        let source = "sealed type Cursor:
+    at: U64
+    stop: U64
+    invariant at < stop
+fn make(n: U64) -> Option<Cursor>:
+    ensures true
+    proof:
+        auto
+    if n == 0:
+        return None
+    return Some(Cursor(0, n))
+fn position(c: &Cursor) -> U64:
+    return (*c).at
+fn end(c: &Cursor) -> U64:
+    return (*c).stop
+fn lookup(t: &[U64], original: Cursor, other: Cursor) -> U64:
+    let mut c = original
+    if t.len() < end(&c):
+        return 0
+    if t[position(&c)] == 3:
+        return t[position(&other)]
+    c = other
+    return t[position(&c)]
+fn main():
+    return
+";
+        let syntax = crate::compiler::parse(source).unwrap();
+        let program = super::super::check::program(&syntax).unwrap();
+        let evidence = prepare_with_sites(&program).unwrap();
+        let f = program.functions.iter().find(|f| f.name == "lookup").unwrap();
+        assert_eq!(evidence.proved_sites.get(&f.definition.0), Some(&[CheckSite::Slice(0)].into_iter().collect()));
+    }
+
+    #[test]
+    fn a_returned_variant_only_covers_the_immediate_constructor() {
+        let source = "sealed type Digit:
+    n: U64
+    invariant n < 10
+fn relay(d: Digit) -> Digit:
+    return d
+fn bad() -> Option<Digit>:
+    ensures true
+    proof:
+        auto
+    return Some(relay(Digit(42)))
+fn main():
+    return
+";
+        let syntax = crate::compiler::parse(source).unwrap();
+        let err = super::super::check::program(&syntax).err().expect("a nested constructor");
+        assert!(err.message.contains("invariant"), "{err:?}");
+    }
+
+    #[test]
+    fn unused_projections_do_not_introduce_a_proof_dependency() {
+        let source = "sealed type Slot:
+    index: U64
+    invariant index < 8
+fn read(a: Slot) -> U64:
+    return a.index
+fn main():
+    return
+";
+        assert!(prepared(source).unwrap().is_empty());
+    }
+
+    #[test]
+    fn guarded_borrows_are_distinct_from_unchecked_writes_and_reads() {
+        use crate::compiler::scalar_vc::{CheckSite, SLICE_PROVED};
+        let source = "fn mixed(a: &mut [U64], i: U64, j: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if i >= a.len():
+        return 0
+    a[i] = 7
+    a[j] = 8
+    return a[i]
+fn main():
+    return
+";
+        let tree = crate::compiler::parse(source).unwrap();
+        let logical = super::super::check::program(&tree).unwrap();
+        let evidence = prepare_with_sites(&logical).unwrap();
+        let id = logical.functions.iter().find(|f| f.name == "mixed").unwrap().definition.0;
+        // Each assignment has an additional ordinal for the store.
+        // The writes are 0 and 2. The final read is 4.
+        let expected = [CheckSite::Slice(0), CheckSite::Slice(4)].into_iter().collect();
+        assert_eq!(evidence.proved_sites.get(&id), Some(&expected));
+        assert!(!evidence.proved_arithmetic.contains(&(id | SLICE_PROVED)));
+    }
+
+    #[test]
     fn uncontracted_unused_bodies_still_require_memory_proofs() {
         let source = "fn read(buffer: &Allocation<U64>) -> U64:\n    return memory.get_unchecked(buffer, 0)\nfn main():\n    return\n";
         let error = prepared(source).err().unwrap();

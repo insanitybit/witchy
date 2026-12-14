@@ -1,0 +1,20 @@
+// The two element borrows keep the slice length. The second write
+// uses the original input guard after the first loan ends.
+import console
+
+nopanic fn replace_at(s: &mut [U64], at: U64, x: U64) -> U64:
+    ensures true
+    proof:
+        auto
+    if at >= s.len():
+        return 0
+    let old = s[at]
+    s[at] = x
+    let cell = s.cell(at)
+    *cell = old
+    return s[at]
+
+fn main(out: Console<Write>):
+    let mut a: [U64; 3] = [1, 2, 7]
+    out.print_int(replace_at(a.slice_mut(), 2, 5))
+    out.print_int(replace_at(a.slice_mut(), 3, 5))

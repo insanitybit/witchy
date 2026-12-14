@@ -147,8 +147,10 @@ impl Emitter<'_> {
             Value::SliceAt(slice, index, stride, reach) => {
                 let start = self.capture(out, slice);
                 let index = self.capture(out, index);
-                if *reach == crate::compiler::logical_body::Reach::Walk {
-                    // Below the length by construction (`Reach::Walk`): the address alone.
+                use crate::compiler::logical_body::Reach;
+                if *reach == Reach::Walk || matches!(reach, Reach::Trap(id) if self.proved_slices
+                    || self.proved_sites.is_some_and(|sites| sites.contains(&CheckSite::Slice(*id)))) {
+                    // Below the length by construction or proof: the address alone.
                     get(out, start); get(out, index); out.push(0xa7);
                     Self::i32_const(out, *stride); out.extend([0x6c, 0x6a]);
                 } else if *reach == crate::compiler::logical_body::Reach::Result {

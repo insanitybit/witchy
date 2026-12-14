@@ -382,6 +382,7 @@ impl Types {
         for d in &program.declarations {
             if let a::Declaration::Record { name, generics, conditions, sealed, module, span, .. } = d {
                 *at = place(span);
+                super::extent::declaration(conditions, generics)?;
                 if !conditions.is_empty() && !sealed { return Err(named("only a sealed type can state an invariant: anyone could break it otherwise", name)); }
                 if reserved(name) || types.names.insert(name.clone(), types.definitions.len()).is_some() {
                     return Err(error("duplicate or reserved record name"));
@@ -1565,7 +1566,10 @@ impl Types {
         for (index, a) in self.aggregates.iter().enumerate().skip(aggregates) {
             // A reference given as a type argument (`Vec<&T>`) is not read by the invariants,
             // which were proved for every type argument: only a reference the type itself holds is.
-            if a.origin.as_ref().is_some_and(|(id, _)| !self.definitions[*id].invariants.is_empty() && self.template_holds_reference(*id))
+            if a.origin.as_ref().is_some_and(|(id, _)| !self.definitions[*id].invariants.is_empty()
+                && self.template_holds_reference(*id)
+                && !(super::extent::scalar_only(&self.definitions[*id].invariants)
+                    && !self.lends_unique(Ty::Aggregate(index as u32))))
                 && self.lends(Ty::Aggregate(index as u32)) {
                 return Err(error("a type that holds a reference states no invariant: no proof reads it yet"));
             }
@@ -1630,6 +1634,11 @@ impl Types {
         Ok(())
     }
     /// The file that owns a sealed record type.
+    pub fn record_argument(&self, ty: Ty, parameter: &str) -> Option<Ty> {
+        let (id, arguments) = self.get(ty)?.origin.as_ref()?;
+        let index = self.definitions[*id].parameters.iter().position(|n| n == parameter)?;
+        arguments.get(index).copied()
+    }
     pub fn sealed_in(&self,t:Ty)->Option<u32> { self.get(t)?.origin.as_ref().and_then(|(id,_)|self.definitions[*id].sealed) }
     /// The declaring file and stated invariants of a sealed record type that has any.
     pub fn invariants(&self,t:Ty)->Option<(u32,&[a::Expr])> { let (id,_)=self.get(t)?.origin.as_ref()?;let d=&self.definitions[*id];
@@ -2237,6 +2246,22 @@ impl Types {
     pub fn sum(&self,t:Ty)->Option<&Sum> { if let Ty::Sum(i)=t { self.sums.get(i as usize) } else { None } }
     /// `Result<A, B>` only: the two-arm sum the proof models know.
     pub fn result_sum(&self,t:Ty)->Option<ResultSum> { self.sum(t).filter(|s| s.origin.is_none() && !s.anonymous).map(|s| ResultSum { arms: [s.arms[0], s.arms[1]] }) }
+
+    /// The arm whose immediate record payload a scalar contract covers.
+    /// Use the resolved tag, including when a user-defined optional type
+    /// has its empty arm first. Anonymous sums can be retagged.
+    pub fn invariant_payload(&self, ty: Ty) -> Option<(u8, &str, Ty)> {
+        let sum = self.sum(ty)?;
+        if sum.anonymous { return None; }
+        let arm = if sum.origin.is_none() { 0 } else {
+            match sum.arms.as_slice() {
+                [Ty::Unit, Ty::Aggregate(_)] => 1,
+                [Ty::Aggregate(_), Ty::Unit] => 0,
+                _ => return None,
+            }
+        };
+        Some((arm as u8, &sum.names[arm], sum.arms[arm]))
+    }
     /// A permission token for cells of `element`: cells of a direct allocation, as
     /// `Allocation<T>`'s are (docs/pointer-memory.md, "Permission tokens").
     /// The element layout of a `Cell<T>`'s value, for `memory.cell_get` and `memory.cell_set`.

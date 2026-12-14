@@ -464,9 +464,10 @@ struct Checker<'a> {
     /// Where the value a `return` gives is written: a call there whose result's lifetimes differ
     /// by variant is forwarded variant by variant.
     returned_at: std::ops::Range<usize>,
-    /// The value inside `return Ok(value)`: a type with an invariant may be built there when the
-    /// result is `Result<T, E>` (the synthesised `ensures` covers the `Ok` arm).
-    returned_payload_at: Option<std::ops::Range<usize>>,
+    /// Identity of the exact source node a synthesized result invariant
+    /// covers. Used only during the walk of a return expression. A direct
+    /// sum constructor may select its immediate payload instead.
+    returned_constructor: Option<(usize, Ty)>,
     /// This function's own lifetimes (`Signature::reading`): what each `return` is held to.
     own: std::rc::Rc<Reading>,
     /// This function's own `keeps` clause.

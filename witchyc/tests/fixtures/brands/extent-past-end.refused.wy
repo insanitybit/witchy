@@ -1,0 +1,16 @@
+sealed type Domain<G>:
+    n: U64
+    invariant n == extent(G)
+
+sealed type Row<G>:
+    at: U64
+    invariant at < extent(G)
+
+fn bad<G: Brand>(d: &Domain<G>) -> Row<G>:
+    ensures true
+    proof:
+        auto
+    return Row((*d).n)
+
+fn main():
+    return

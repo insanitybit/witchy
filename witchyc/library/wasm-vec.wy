@@ -786,6 +786,7 @@ impl<T: Any> Vec<T>:
     // element, never take it out, so the type's invariant still holds after.
     pub fn as_mut_slice(value: &mut Vec<T>) -> &mut [T]:
         ensures value.length == old(value.length)
+        ensures result.len() == value.length
         proof:
             auto
         return memory.slice_mut_unchecked(&mut (*value).data, 0, (*value).length)

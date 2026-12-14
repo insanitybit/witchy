@@ -1,0 +1,12 @@
+sealed type Domain<G>:
+    n: U64
+    invariant n == extent(G)
+
+fn shrink<G: Brand>(d: &mut Domain<G>):
+    ensures true
+    proof:
+        auto
+    (*d).n = 0
+
+fn main():
+    return

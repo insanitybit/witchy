@@ -392,7 +392,7 @@ fn check_bodies(
                 parted: None,
                 built: None,
                 returned_at: 0..0,
-                returned_payload_at: None,
+                returned_constructor: None,
                 own: sig.reading.clone(),
                 own_keeps: sig.keeps.clone(),
                 scope_kept: Vec::new(),
@@ -515,7 +515,14 @@ fn check_bodies(
                     Some(crate::compiler::record_contract::resolve(f,&typed,checker.layouts,sig.result,sig.definition))
                 }else{None};
                 // A type's invariant, for a proof over numbers (docs/proposal-scalar-invariants.md).
-                let (assumed,shown)=invariant_clauses(f,&sig.params,sig.result,checker.layouts);
+                let scope = crate::compiler::extent::Scope {
+                    f, definition: sig.definition, types: checker.layouts,
+                    length_is_u64: &|ty| {
+                        let Some(owner) = checker.layouts.nominal(ty) else { return false };
+                        checker.signatures.get(&crate::compiler::methods::name(owner, "len")).is_some_and(|s| s.result == Ty::U64)
+                    },
+                };
+                let (assumed,shown)=invariant_clauses(&scope,&sig.params,sig.result)?;
                 // Copies of the whole function (body and all) only where they differ from it: most
                 // functions have no invariant clauses (a copy per contract was a profile's hot spot).
                 let augmented=(!shown.is_empty()).then(||{let mut augmented=f.clone();augmented.ensures.extend(shown);augmented});
@@ -622,6 +629,13 @@ fn check_bodies(
             // what the program means, or which refusal is shown, once the work has run out.
             if checker.hint_work > HINT_WORK { return Err(Diagnostic::new("W0401", f.span.clone(), HINT_WORK_MESSAGE)); }
             let (mut body, returns) = checked?;
+            if checker.scalar_proof && crate::compiler::extent::introduces(f, sig.definition, checker.layouts, sig.result)
+                && !matches!(body.as_slice(),
+                [Stmt::Return(Expr { kind: Value::Aggregate(_), ty, .. }, ..)] if *ty == sig.result)
+            {
+                return Err(Diagnostic::new("W0401", f.span.clone(),
+                    "a fresh extent is bound by directly returning one sealed record"));
+            }
             checker.layouts.made_at(&checker.at)?;
             if (sig.result != Ty::Unit || !sig.opaque_bounds.is_empty()) && !returns {
                 return Err(error(format!("function can fall through without a return: the end of `{}` can be reached, and it returns a value", f.name.split('@').next().unwrap_or(&f.name))));
@@ -773,6 +787,7 @@ fn check_bodies(
         checked.sort_by_key(|(function, _)| function.definition.0);
         (functions, effects) = checked.into_iter().unzip();
     }
+    super::invariants::prove_projections(&layouts, &mut functions);
     for (&id,span) in &program.proof_views {
         crate::compiler::scalar_vc::view_projection(&functions,id).map_err(|mut e|{e.span=span.clone();e})?;
     }

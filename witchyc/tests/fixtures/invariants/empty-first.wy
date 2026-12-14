@@ -1,0 +1,25 @@
+import console
+
+sealed type Digit:
+    value: U64
+    invariant value < 10
+
+type Parsed:
+    Bad
+    Valid(Digit)
+
+fn parse(n: U64) -> Parsed:
+    ensures true
+    proof:
+        auto
+    if n >= 10:
+        return Bad
+    return Valid(Digit(n))
+
+fn main(out: Console<Write>):
+    for n in 8..11:
+        match parse(n):
+            Valid(d):
+                out.print_int(d.value)
+            Bad:
+                out.line("bad")

@@ -139,24 +139,35 @@ impl Context<'_> {
     /// below the length, the goal that it is, so the run-time check may go (`proved_index`). An
     /// index the facts do not bound is left to its check: no goal is added that might not prove.
     pub(super) fn index(&mut self, value: &Expr, length: u32) -> Result<()> {
-        if !(self.proving && tracked(value.ty)) { return self.effects(value); }
+        if !tracked(value.ty) { return self.effects(value); }
         let at = self.number(value)?;
+        if !self.proving {
+            self.result_index(at, Math::Literal(length as u64), value as *const Expr as usize | INDEX_NODE);
+            return Ok(());
+        }
         if self.upper(&at).is_some_and(|most| most < length as u64) {
             self.body("an array index that may be past the end", Prop::Compare("<", at, Math::Literal(length as u64)))?;
             self.covered.insert(value as *const Expr as usize | INDEX_NODE);
         }
         Ok(())
     }
-    /// The key of a slice local's length: a slice read from a local (or a field of one) that is
-    /// not lent with `&mut`, whose length cannot change until the local is assigned.
+    /// The length of a slice local or a field of a record. Reborrowing
+    /// elements preserves a local length. An exclusive loan of an
+    /// enclosing record may replace the whole field.
     pub(super) fn slice_length(&self, slice: &Expr) -> Option<Key> {
         let (Value::ReadPlace(place) | Value::Move { place, .. }) = &slice.kind else { return None };
-        if self.lent.contains(&place.root) { return None; }
-        Some((place.root, join(&fields(place)?, &[SLICE_LENGTH])))
+        // A kept reborrow of a local slice can change only its elements.
+        // Reassigning that local forgets its old length (facts::forget).
+        let path = fields(place)?;
+        if self.lent.contains(&place.root) && !self.slice_local(place.root, &path) { return None; }
+        Some((place.root, join(&path, &[SLICE_LENGTH])))
     }
     /// `s.part_proved(from, to)`: the goals that `from <= to` and `to <= s.len()`. Where the slice
     /// is not one whose length is followed, nothing is asked and the part keeps its range test.
-    fn slice_within(&mut self, slice: &Expr, from: &Expr, to: &Expr, required: bool) -> Result<()> {
+    /// Keep the actual evaluated endpoints for a stored view. Returning
+    /// the expression lets the store bind it once without revisiting either
+    /// endpoint (which could include calls or changes of binding).
+    pub(super) fn slice_within(&mut self, slice: &Expr, from: &Expr, to: &Expr, required: bool) -> Result<Option<Math>> {
         self.effects(slice)?;
         // Ordinary part() must not introduce a new obligation for an
         // arbitrary expression. Consider simple endpoints with known facts.
@@ -170,11 +181,13 @@ impl Context<'_> {
             Value::Binary(_, Binary::Add, base, amount) if simple(base) && matches!(amount.kind, Value::U64(_)));
         if !self.proving || (!required && !(endpoint(from) && endpoint(to))) {
             self.effects(from)?;
-            return self.effects(to);
+            self.effects(to)?;
+            return Ok(None);
         }
+        // The receiver is evaluated before the bounds.
+        let length = self.slice_length(slice).map(|key| self.leaf(key, Ty::Unsigned(crate::compiler::scalar::Scalar::U64)));
         let (first, last) = (self.number(from)?, self.number(to)?);
-        let Some(key) = self.slice_length(slice) else { return Ok(()) };
-        let length = self.leaf(key, Ty::Unsigned(crate::compiler::scalar::Scalar::U64));
+        let Some(length) = length else { return Ok(None) };
         if !required {
             let ordered = |a: &Math, b: &Math| a == b || matches!(a, Math::Literal(0)) ||
                 self.hypotheses.iter().any(|fact| match fact {
@@ -193,12 +206,17 @@ impl Context<'_> {
             let (base, start) = fixed_offset(&first);
             let (other, end) = fixed_offset(&last);
             let window = base == other && start < end && self.extent_guard(&first, end - start, &length);
-            if !window && !(ordered(&first, &last) && ordered(&last, &length)) { return Ok(()); }
+            if !window && !(ordered(&first, &last) && ordered(&last, &length)) { return Ok(None); }
         }
-        self.body("a part of a slice that may start after it ends", Prop::Compare("≤", first, last.clone()))?;
-        self.body("a part of a slice that may end past the slice", Prop::Compare("≤", last, length))?;
+        self.body("a part of a slice that may start after it ends", Prop::Compare("≤", first.clone(), last.clone()))?;
+        self.body("a part of a slice that may end past the slice", Prop::Compare("≤", last.clone(), length))?;
         self.covered.insert(from as *const Expr as usize | SLICE_NODE);
-        Ok(())
+        // Text returns an empty view at a non-scalar boundary even
+        // when both byte offsets satisfy the numeric range obligations.
+        if !matches!(slice.ty, Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Slice(id), .. } if !self.types.is_str(id)) {
+            return Ok(None);
+        }
+        Ok(Some(Math::Sub(Box::new(last), Box::new(first))))
     }
     // Look for a guard on the same base and slice. This only nominates
     // a goal. Lean still has to prove the exact extent at this operation.
@@ -247,10 +265,26 @@ impl Context<'_> {
     /// the check may go (`SLICE_PROVED`). Otherwise nothing is asked, and the read keeps its check:
     /// an obligation that could not be shown would refuse the whole function.
     fn slice_index(&mut self, slice: &Expr, at: &Expr) -> Result<()> {
-        if !(self.proving && tracked(at.ty)) { return self.effects(at); }
+        if !tracked(at.ty) { return self.effects(at); }
+        // The program evaluates the slice first. Freeze the length before
+        // the subscript's calls, even if the subscript changes the place.
+        // For an uncontracted caller avoid creating state just for a read
+        // unless its index could introduce a new result bound here.
+        let length = self.slice_length(slice).and_then(|key| {
+            if self.proving || matches!(at.kind, Value::Call(_) | Value::Widen(_)) {
+                Some(self.leaf(key, Ty::U64))
+            } else if self.unfollowed(&key) {
+                None
+            } else {
+                self.state.get(&key).cloned()
+            }
+        });
         let index = self.number(at)?;
-        let Some(key) = self.slice_length(slice) else { return Ok(()) };
-        let length = self.leaf(key, Ty::Unsigned(crate::compiler::scalar::Scalar::U64));
+        let Some(length) = length else { return Ok(()) };
+        if !self.proving {
+            self.result_index(index, length, at as *const Expr as usize | SLICE_NODE);
+            return Ok(());
+        }
         let below = |p: &Prop| match p {
             Prop::Compare("<", a, b) => *a == index && *b == length,
             Prop::Compare(">", a, b) => *a == length && *b == index,
@@ -293,12 +327,12 @@ impl Context<'_> {
         // What is at most the length: the length itself and anything a fact puts at or below it.
         let mut caps = lengths.clone();
         for fact in &facts {
-            match fact {
-                Prop::Compare("≤" | "<", x, y) | Prop::Compare("≥" | ">", y, x) if lengths.contains(y) => caps.extend(equal(x)),
-                _ => {}
+            if let Some((x, y, _)) = indices::ordered(fact) && lengths.contains(y) {
+                caps.extend(equal(x));
             }
         }
-        facts.iter().any(|fact| matches!(fact, Prop::Compare("<", x, y) | Prop::Compare(">", y, x) if lows.contains(x) && caps.contains(y)))
+        facts.iter().any(|fact| indices::ordered(fact)
+            .is_some_and(|(x, y, strict)| strict && lows.contains(x) && caps.contains(y)))
     }
     /// A binary search's midpoint, `lo + (hi - lo) / 2` or `(lo + hi) / 2` (written, or the
     /// value a name was given), where facts say `lo < hi` and `hi <= length` (or `hi < length`):
@@ -440,6 +474,10 @@ impl Context<'_> {
             Value::Aggregate(fields) | Value::Signed(_, fields) | Value::Float(_, fields) | Value::Bits(_, _, fields) | Value::BoxOp(_, _, fields) => for field in fields { self.effects(field)?; },
             Value::Sum { payload, .. } => self.effects(payload)?,
             Value::Index(a, b, length, _) => { self.effects(a)?; self.index(b, *length)?; }
+            Value::SliceAt(slice, at, crate::compiler::logical_body::Reach::Trap(_)) => {
+                self.effects(slice)?;
+                self.slice_index(slice, at)?;
+            }
             Value::Binary(_, _, a, b) | Value::SliceAt(a, b, _) => { self.effects(a)?; self.effects(b)?; }
             // The write goes through a unique slice, whose making already lent what it changes
             // (`SliceOf` below; a `&mut [T]` parameter's elements are never facts here), as a host
@@ -453,9 +491,9 @@ impl Context<'_> {
             // or in a callee, change its elements (review: a write through `slice_mut` was unseen).
             Value::SliceOf(place, _) => { self.place(place)?; if matches!(e.ty, Ty::Borrow { mutable: true, .. }) { self.lend_under(place.root, prefix(place)); } }
             Value::SliceLen(inner) => self.effects(inner)?,
-            Value::SlicePart(a, b, c, Some(_)) => self.slice_within(a, b, c, false)?,
+            Value::SlicePart(a, b, c, Some(_)) => { self.slice_within(a, b, c, false)?; }
             Value::SlicePart(a, b, c, None) => { self.effects(a)?; self.effects(b)?; self.effects(c)?; }
-            Value::SliceWithin(slice, from, to, _) => self.slice_within(slice, from, to, true)?,
+            Value::SliceWithin(slice, from, to, _) => { self.slice_within(slice, from, to, true)?; }
             Value::Call(call) => { self.call(call)?; }
             Value::Print(place, value, _) => { self.place(place)?; self.effects(value)?; }
             Value::Read(place, _) => self.place(place)?,
