@@ -8708,6 +8708,196 @@ fn main(console: Console<Write>):
     assert fast.count("icmp") + 1 == slow.count("icmp"), (fast, slow)
 
 
+def check_input_runs():
+    # Dropping and stopping at different bytes exercises both scalar
+    # continuations. Read one more byte to observe the exact final cursor.
+    text = """import console
+import vec
+
+fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
+    let Ok(made): Vec<U8> = Vec.with_capacity(&allocator, 17) else Err(code):
+        return
+    let mut output = made
+    let mut active = true
+    while active:
+        match input.read_byte():
+            Ok(byte):
+                if byte == 255:
+                    active = false
+                else if byte != 13:
+                    if let Err(back) = output.push_mut(&allocator, byte):
+                        unreachable
+            Err(code):
+                active = false
+    console.write_bytes(output.as_slice())
+    output.close()
+    console.print_int(input.next_byte())
+"""
+    data = Path(tmp).resolve() / "runs"
+    # All prefix lengths in a vector, several growth points and a refill.
+    groups = [bytes((128 + n,)) * (32 + n) + b"\r" for n in range(16)]
+    inputs = [b"", b"\xffZ", b"\r" * 20, b"a" * 17, b"".join(groups) * 20 + b"\xff\x93",
+              b"a" * 8191 + b"\r" + b"b" * 8192 + b"\xff"]
+    changed = text.replace("let mut active", "let mut seen: U64 = 0\n    let mut active")
+    changed = changed.replace("if let Err(back)", "seen += 1\n                    if let Err(back)")
+    changed = changed.replace("output.close()", "output.close()\n    console.print_int(seen)")
+    for source, option in ((text, {}), (text, dict(WITCHY_NATIVE_OPT_DISABLE="inputruns")),
+                           (changed, {})):
+        code, rows = byte_program(source, streams="input=buffered,output=local", **option)
+        expect = source == text and not option
+        assert any(r["pass"] == "inputruns" and r["status"] == "applied" for r in rows) == expect
+        assert (b"load.i8x16" in code) == expect
+        for payload in inputs:
+            data.write_bytes(payload)
+            before, _, rest = payload.partition(b"\xff")
+            out = before.replace(b"\r", b"")
+            if source == changed:
+                out += f"{len(out)}\n".encode()
+            out += f"{rest[0] if rest else 256}\n".encode()
+            assert run(exe, "--output", "--allocator", "--input=" + str(data)).stdout == out
+
+    # A helper borrows the input and a second helper performs the append.
+    helper = """import console
+import vec
+
+fn add(output: &mut Vec<U8>, alloc: &Allocator, b: U8):
+    if let Err(back) = output.push_mut(alloc, b):
+        unreachable
+
+fn copy(input: &Console<Read>, output: &Console<Write>, alloc: &Allocator):
+    let mut cells: Vec<U8> = Vec.new()
+    let mut reading = true
+    while reading:
+        match input.read_byte():
+            Ok(byte):
+                if byte != 1:
+                    add(&mut cells, alloc, byte)
+            Err(done):
+                reading = false
+    output.write_bytes(cells.as_slice())
+    cells.close()
+
+fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
+    copy(&input, &out, &allocator)
+"""
+    _, rows = byte_program(helper, streams="input=buffered,output=local")
+    assert any(r["pass"] == "inputruns" and r["instance_key"].startswith("copy@")
+               and r["status"] == "applied" for r in rows)
+    payload = bytes(range(256)) * 34
+    data.write_bytes(payload)
+    assert run(exe, "--output", "--allocator", "--input=" + str(data)).stdout == payload.replace(b"\x01", b"")
+
+
+def check_dispatch_index():
+    # Shared immutable source, early return, a step that can go past the
+    # last element, another source in the same loop, and an unindexed caller.
+    text = """import console
+
+fn skip(source: &[U8], start: U64) -> U64:
+    let mut i = start
+    let mut total: U64 = 0
+    while i < source.len():
+        let b = source[i]
+        if b == 255:
+            total += i + 2
+            i += 2
+        else if b == 121:
+            return total + i * 3
+        else if b == 128:
+            total += i + 4
+            i += 1
+        else:
+            i += 1
+    return total + i
+
+fn repeat(source: &[U8], other: &[U8]) -> U64:
+    let mut i: U64 = 0
+    let mut result: U64 = 0
+    while i < source.len():
+        let n = skip(source, i)
+        result += n + skip(other, i)
+        i += 1
+    return result
+
+fn altered(xs: &[U8]) -> U64:
+    let mut index: U64 = 0
+    let mut seen: U64 = 0
+    while index < xs.len():
+        let b = xs[index]
+        if b == 2:
+            index += 2
+        else if b == 121:
+            return index + seen
+        else:
+            seen += 1
+            index += 1
+    return seen
+
+fn user(data: &[U8]) -> U64:
+    let mut at: U64 = 0
+    let mut result: U64 = 0
+    while at < data.len():
+        let n = altered(data)
+        result += n
+        at += 1
+    return result
+
+fn main(console: Console<Write>):
+    let mut input: [U8; 137] = [17; 137]
+    input[2] = 255
+    input[3] = 121
+    input[4] = 128
+    input[29] = 121
+    input[31] = 255
+    input[62] = 128
+    input[64] = 121
+    input[118] = 255
+    input[136] = 128
+    let mut other: [U8; 137] = [0; 137]
+    other[1] = 121
+    other[39] = 128
+    other[63] = 255
+    for end in 0..138:
+        let data = input.slice().part(0, end)
+        console.print_int(repeat(data, other.slice()))
+        console.print_int(user(data))
+        console.print_int(skip(data, 1))
+"""
+    data, other = [17] * 137, [0] * 137
+    for i, byte in ((2, 255), (3, 121), (4, 128), (29, 121), (31, 255),
+                    (62, 128), (64, 121), (118, 255), (136, 128)):
+        data[i] = byte
+    other[1], other[39], other[63] = 121, 128, 255
+
+    def skip(xs, i):
+        total = 0
+        while i < len(xs):
+            if xs[i] == 255:
+                total += i + 2
+                i += 2
+            elif xs[i] == 121:
+                return total + i * 3
+            else:
+                if xs[i] == 128:
+                    total += i + 4
+                i += 1
+        return total + i
+
+    expected = []
+    for n in range(len(data) + 1):
+        xs = data[:n]
+        # The extra increment in altered's ordinary arm must inhibit skipping.
+        expected.extend((sum(skip(xs, i) + skip(other, i) for i in range(n)),
+                         n * (6 if n > 3 else n), skip(xs, 1)))
+    for option in ({}, dict(WITCHY_NATIVE_OPT_DISABLE="indexes"),
+                   dict(WITCHY_NATIVE_ARGUMENTS="off"), dict(WITCHY_NATIVE_OPT_BUDGET="1")):
+        _, rows = byte_program(text, streams="input=absent,output=local", **option)
+        hits = {r["instance_key"].split("@")[0]: r["decisions"].split("=")[-1]
+                for r in rows if r["pass"] == "scan" and "index-" in r["decisions"]}
+        assert hits == ({} if option else {"repeat": "index-build", "skip": "index-skip"}), hits
+        assert list(map(int, run(exe, "--output").stdout.splitlines())) == expected
+
+
 def check_fixed_and_wide():
     import struct
 
@@ -9021,7 +9211,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_input_runs, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

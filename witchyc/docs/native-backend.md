@@ -1728,6 +1728,23 @@ read immediately. A zero-length read yields the usual 256 sentinel.
 Mixed readers keep the runtime cursor so a block read can drain bytes
 fetched by an earlier byte read.
 
+After inlining, a loop that appends unchanged bytes until a delimiter
+can copy several bytes per iteration. The compiler checks the original
+grant, the bytes already read, destination capacity, address overlap
+and any state that controls the ordinary path. Each complete group uses
+16 bytes. A shorter prefix before a delimiter can use two overlapping
+word copies that cover exactly the prefix. The scalar path still handles
+the delimiter, growth, short tails, refills and errors. An additional
+observable update on the ordinary path prevents this transformation.
+
+If a loop repeatedly calls a private function that dispatches on two to
+four literal bytes in an immutable shared byte slice, the caller can pass
+a bit mask of matching positions. The callee skips positions where its
+only work is a checked in-bounds read and a unit cursor step. At a match
+it runs the original branch, including early returns. Slices longer than
+64 bytes and calls without an index use the scalar path. The parameter
+is private and never added to a task adapter.
+
 After verification, a private function from one byte to an unsigned
 integer with enough branching can become a table lookup. The compiler
 evaluates all 256 inputs under a fixed work limit. Every path taken must
@@ -1751,8 +1768,41 @@ equal loads along a single path with no intervening call, write or fence.
 
 Use `WITCHY_NATIVE_OPT_REPORT` to inspect the stream and byte-table
 decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts
-`stdio` (shared streams), `byteinput` (runtime cursor), `bytetable`
-(ordinary calls) and `descending` (omit the countdown proof).
+`stdio` (shared streams), `byteinput` (runtime cursor), `inputruns`
+(scalar appends), `indexes` (scalar dispatch), `bytetable` (ordinary
+calls) and `descending` (omit the countdown proof).
+
+#### Bounded arithmetic loops
+
+Small loops over fixed arrays can be expanded when the compiler can
+evaluate their induction variables and bounds in advance. This includes
+triangular nests. The whole expansion must fit before lowering starts.
+Constant offsets then expose individual fields to store forwarding.
+In a single block, final disjoint stores into one exclusive plain-data
+loan can be grouped by offset. A possible trap, load or other effect
+ends the group.
+
+Independent floating-point recurrences can execute a common prefix on
+two pairs of binary64 values. Only total operations on scalar values
+qualify. Every real outer iteration executes its original setup and
+compares the actual inputs with the predicted bits before reusing
+results. When a lane stops, the individual scalar loops resume at the
+first unexecuted iteration. The order of each lane's operations and the
+order of the outer loop's effects stay intact. Multiplication by a
+literal positive two can use addition of the same value to itself.
+
+The native optimizer also recognizes a wrapping low word together with
+its exact carry or borrow into the high word. It forms a two-word
+operation for Cranelift. A straight-line word loop with a stable extent
+can execute groups of four followed by the original scalar tail. The
+copies preserve the order of loads, stores and carry propagation.
+
+Use `WITCHY_NATIVE_OPT_DISABLE` with `fixedloops`, `recurrences`, `double`,
+`carries` or `wordloops` to isolate these changes. The report includes
+fixed-array decisions under `unroll`, grouped stores under `regions`
+and recurrences under `pairs`.
+
+#### Scalar operations and private calls
 
 Unsigned division by a constant nonzero divisor uses an exact scaled reciprocal
 or a shift. Remainder shares the division quotient when both use the same SSA

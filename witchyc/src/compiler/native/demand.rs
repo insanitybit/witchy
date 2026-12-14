@@ -262,6 +262,9 @@ pub(super) struct SignatureTrace {
 
 pub(super) struct Private {
     pub inputs: Vec<Vec<Input>>,
+    // Only ordinary private calls may acquire an extra byte index. None
+    // means demand was disabled or a foreign operation prevents reuse.
+    pub adapters: Option<BTreeSet<usize>>,
     pub short_slices: Vec<u64>,
     pub results: Vec<Option<u64>>,
 }
@@ -302,6 +305,7 @@ struct Demand {
     changed: Vec<usize>,
     propagating: bool,
     marker: bool,
+    foreign: bool,
     tasks: BTreeSet<usize>,
     records: Vec<bool>,
     offsets: Vec<usize>,
@@ -395,6 +399,7 @@ pub(super) fn inputs(
         forwards: vec![vec![]; n],
         changed: vec![],
         propagating: false,
+        foreign: false,
         tasks: BTreeSet::new(),
         marker,
         offsets,
@@ -405,6 +410,7 @@ pub(super) fn inputs(
         main: plan.main as usize,
         caller: 0,
     };
+    let mut adapters = None;
     if std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off") {
         d.live.fill(Input::All);
     } else {
@@ -510,7 +516,8 @@ pub(super) fn inputs(
                 });
             }
         }
-        for target in std::mem::take(&mut d.tasks) {
+        let tasks = std::mem::take(&mut d.tasks);
+        for &target in &tasks {
             // Task adapters keep their original parameter plan even if
             // ordinary calls to the same function request fewer fields.
             for param in d.offsets[target]..d.offsets[target + 1] {
@@ -521,6 +528,7 @@ pub(super) fn inputs(
                 d.retain(target);
             }
         }
+        if !d.foreign { adapters = Some(tasks); }
         while let Some(id) = d.work.pop() {
             for j in 0..d.users[id].len() {
                 d.mark(d.users[id][j], d.live[id]);
@@ -596,6 +604,7 @@ pub(super) fn inputs(
         Vec::new()
     };
     Ok(Private {
+        adapters,
         short_slices,
         results,
         inputs: d
@@ -983,6 +992,7 @@ impl Visit for Demand {
     }
 
     fn operation(&mut self, e: &Expr) {
+        self.foreign |= matches!(e.kind, Value::Foreign(..));
         // Both operations visit the immediate producer before its arguments.
         if self.result_fuel == 0 {
             return;

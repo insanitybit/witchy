@@ -21,6 +21,16 @@ pub(super) const STDIO: Contract = Contract {
     consumers: "lower,inline",
 };
 
+pub(super) const INPUT_RUNS: Contract = Contract {
+    name: "inputruns",
+    requires: "private byte input,inlining",
+    reads: "buffer state,neutral path,append extent",
+    writes: "vector prefix,cursor,append length",
+    invalidates: "control flow,definitions,memory",
+    charges: "paths,body size,growth",
+    consumers: "induction,scalar",
+};
+
 pub(super) const BYTE_TABLE: Contract = Contract {
     name: "bytetable",
     requires: "private byte argument,finalized body",
@@ -164,11 +174,11 @@ pub(super) const FOLD: Contract = Contract {
 pub(super) const SCAN: Contract = Contract {
     name: "scan",
     requires: "typed loop",
-    reads: "extent,predicates,accesses",
-    writes: "vector prefix,tail",
+    reads: "extent,predicates,accesses,shared parameters,adapter inventory",
+    writes: "vector prefix,tail,private position mask",
     invalidates: "loop facts,definitions,memory",
-    charges: "loop visits,growth",
-    consumers: "induction,scalar",
+    charges: "private signature planning,loop visits,growth",
+    consumers: "private calls,induction,scalar",
 };
 
 pub(super) const UNROLL: Contract = Contract {

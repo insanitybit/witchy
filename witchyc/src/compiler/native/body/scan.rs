@@ -3,6 +3,7 @@
 //! The ordinary scalar loop still executes the tail and all failing paths.
 pub(in crate::compiler::native) mod condition;
 pub(in crate::compiler::native) mod fold;
+pub(in crate::compiler::native) mod index;
 pub(in crate::compiler::native) mod stream;
 use super::{
     Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result, Stmt, Ty,

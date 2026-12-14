@@ -97,6 +97,9 @@ impl Body<'_, '_> {
                 Input::All => {}
             }
         }
+        if callee.index.as_ref().is_some_and(|s| s.extra_parameter()) {
+            args.push(self.index_argument(call));
+        }
         // Each nested argument has already applied its own write barrier.
         if !self.has_plain_arguments(call) {
             self.reads.clear();

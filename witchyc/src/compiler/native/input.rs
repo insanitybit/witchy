@@ -8,23 +8,27 @@ use cranelift_codegen::ir::{
     types::{I8, I64},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{DataDescription, FuncId, Linkage, Module};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
+
+mod runs;
+pub(super) use runs::copy_runs;
+
+const SIZE: usize = 8192;
+const AT: i32 = 0;
+const END: i32 = 8;
+const BYTES: i32 = 16;
 
 #[derive(Clone, Copy)]
 pub(super) enum Input {
     Shared,
     Local,
-    Buffered(FuncId),
+    Buffered(FuncId, DataId),
 }
 
-pub(super) fn reader(module: &mut ObjectModule, candidates: &mut Candidates) -> Result<FuncId> {
+pub(super) fn reader(module: &mut ObjectModule, candidates: &mut Candidates) -> Result<Input> {
     // Match the byte reader's read-ahead exactly. A refill performs only
     // one successful read, even when a pipe supplies a short prefix.
-    const SIZE: usize = 8192;
-    const AT: i32 = 0;
-    const END: i32 = 8;
-    const BYTES: i32 = 16;
     let state = module.declare_anonymous_data(true, false).map_err(error)?;
     let mut data = DataDescription::new();
     data.set_align(8);
@@ -92,5 +96,5 @@ pub(super) fn reader(module: &mut ObjectModule, candidates: &mut Candidates) -> 
     b.finalize(module.target_config());
     candidates.input_reader(id, &ctx.func);
     module.define_function(id, &mut ctx).map_err(error)?;
-    Ok(id)
+    Ok(Input::Buffered(id, state))
 }

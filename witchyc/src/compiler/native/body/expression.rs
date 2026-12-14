@@ -312,7 +312,7 @@ impl Body<'_, '_> {
             }
             Logical::Host(crate::compiler::host::HostOp::InputBulk, Some(receiver), operands)
                 if super::super::BROKERED && receiver.ty == Ty::Input => {
-                debug_assert!(!matches!(self.abi.input, super::super::input::Input::Buffered(_)));
+                debug_assert!(!matches!(self.abi.input, super::super::input::Input::Buffered(..)));
                 let location = self.locate(receiver)?;
                 let grant = self.read_location(location)?[0];
                 let (address, count) = self.slice(&operands[0])?;
@@ -323,7 +323,7 @@ impl Body<'_, '_> {
                 use super::super::input::Input;
                 let location = self.locate(receiver)?;
                 let grant = self.read_location(location)?[0];
-                if let Input::Buffered(reader) = self.abi.input {
+                if let Input::Buffered(reader, _) = self.abi.input {
                     debug_assert!(!run);
                     let reference = self.module.declare_func_in_func(reader, self.fb.func);
                     self.reads.clear();

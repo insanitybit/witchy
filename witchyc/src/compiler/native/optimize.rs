@@ -98,6 +98,7 @@ impl Report {
 
 pub(super) struct Pipeline {
     pub(super) local_streams: bool,
+    pub(super) runs_budget: usize,
     pub(super) buffer_input: bool,
     pub(super) descending_budget: usize,
     table_budget: Option<usize>,
@@ -141,6 +142,7 @@ pub(super) struct Pipeline {
     original_scan: bool,
     maps: bool,
     zipmaps: bool,
+    pub(super) index_budget: usize,
     pub(super) mapcall_budget: usize,
     pub(super) late_maps: bool,
     pub(super) fold: bool,
@@ -238,6 +240,7 @@ impl Pipeline {
         }
         let mut sparse = literals;
         let mut local_streams = literals;
+        let mut input_runs = literals;
         let mut buffer_input = literals;
         let mut descending = literals;
         let mut bytetable = literals;
@@ -282,6 +285,7 @@ impl Pipeline {
         let mut lanes = cfg!(target_arch = "aarch64") && scan;
         let mut maps = scan;
         let mut zipmaps = scan;
+        let mut indexes = scan;
         let mut mapcalls = zipmaps;
         let mut late_maps = true;
         let mut rangescan = scan;
@@ -340,6 +344,7 @@ impl Pipeline {
                 "recurrences" => recurrences = false,
                 "stream" => stream = false,
                 "stdio" => local_streams = false,
+                "inputruns" => input_runs = false,
                 "byteinput" => buffer_input = false,
                 "descending" => descending = false,
                 "bytetable" => bytetable = false,
@@ -352,6 +357,7 @@ impl Pipeline {
                 "zipmaps" => zipmaps = false,
                 "maps" => maps = false,
                 "fold" => fold = false,
+                "indexes" => indexes = false,
                 "scan" => scan = false,
                 "frames" => frames = false,
                 "quotient" => quotient = false,
@@ -472,6 +478,7 @@ impl Pipeline {
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
             local_streams: local_streams && ceiling != 0,
+            runs_budget: if input_runs && scan { cap(32768) } else { 0 },
             buffer_input: buffer_input && ceiling >= 32,
             descending_budget: if descending { cap(1 << 16) } else { 0 },
             table_budget: bytetable.then_some(cap(1 << 17)),
@@ -522,6 +529,7 @@ impl Pipeline {
             widen_budget: cap(4096),
             lanes: lanes && scan,
             original_scan,
+            index_budget: if indexes && scan { cap(1 << 16) } else { 0 },
             maps: maps && scan,
             zipmaps,
             late_maps: late_maps && late_conditions,
@@ -885,6 +893,27 @@ impl Pipeline {
             && Candidates::calls(f).any(|id| self.published_conditions.contains(&id))
     }
 
+    pub(super) fn input_runs(
+        &mut self,
+        state: cranelift_module::DataId,
+        i: usize,
+        f: &mut cranelift_codegen::ir::Function,
+    ) -> super::Result<()> {
+        if f.global_values.is_empty() || self.runs_budget == 0 { return Ok(()); }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.runs_budget;
+        let room = self.expansion;
+        let (status, count) = super::input::copy_runs(f, state, &mut self.runs_budget, &mut self.expansion);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.runs_budget;
+            let growth = room - self.expansion;
+            report.row(contracts::INPUT_RUNS, i, "post-inline", "", format_args!(
+                "{i}\t{status}\t{visits}\t{count}\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn report_streams(
         &mut self, index: usize, grants: u64, input: super::input::Input, local_output: bool,
     ) -> super::Result<()> {
@@ -895,7 +924,7 @@ impl Pipeline {
             _ if grants & 8 == 0 => "absent",
             Input::Shared => "shared",
             Input::Local => "local",
-            Input::Buffered(_) => "buffered",
+            Input::Buffered(..) => "buffered",
         };
         let output = if grants & 1 == 0 { "absent" } else if local_output { "local" } else { "shared" };
         let status = if !self.local_streams { "disabled" }

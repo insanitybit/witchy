@@ -75,6 +75,8 @@ struct Body<'a, 'b> {
     locals: Vec<Local>,
     words: Vec<Variable>,
     return_slot: Option<Value>,
+    index_mask: Option<Value>,
+    prepared_index: Option<(scan::index::Request, Value)>,
     entry_grants: Option<Value>,
     frame_bytes: u32,
     check_allocations: bool,
@@ -135,6 +137,8 @@ pub(super) fn lower(
         locals: Vec::with_capacity(function.locals.len()),
         words: Vec::new(),
         return_slot,
+        index_mask: None,
+        prepared_index: None,
         entry_grants: None,
         frame_bytes: 0,
         check_allocations: super::checked() || std::env::var_os("WITCHY_NATIVE_OBSERVED").is_some(),
@@ -238,6 +242,9 @@ pub(super) fn lower(
             roots.push((*value, root));
         }
         body.set(i as u32, &values)?;
+    }
+    if abi.index.as_ref().is_some_and(|s| s.extra_parameter()) {
+        body.index_mask = args.next();
     }
     // The synthetic logical EntryConsole assignment is emitted below using this value.
     if entry_function {
@@ -556,6 +563,10 @@ impl Body<'_, '_> {
     }
 
     fn scalar_loop(&mut self, condition: &Expr, statements: &[Stmt]) -> Result<()> {
+        let previous = self.prepared_index;
+        if let Some(index) = self.prepare_index(condition, statements) {
+            self.prepared_index = Some(index);
+        }
         let (head, run, exit) = (
             self.fb.create_block(),
             self.fb.create_block(),
@@ -565,9 +576,11 @@ impl Body<'_, '_> {
         self.switch_to(head);
         self.branch(condition, run, exit)?;
         self.switch_to(run);
+        self.skip_plain_bytes(condition, statements, exit);
         if self.block(statements, Some((head, exit)))? {
             self.fb.ins().jump(head, &[]);
         }
+        self.prepared_index = previous;
         self.switch_to(exit);
         Ok(())
     }

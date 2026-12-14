@@ -236,6 +236,7 @@ struct Function {
     widen: Option<body::scan::fold::Widen>,
     stream: Option<body::scan::stream::Summary>,
     byte_op: Option<Box<body::scan::maps::Recipe>>,
+    index: Option<Box<body::scan::index::Index>>,
     byte_table: Option<Box<byte_table::Table>>,
     guard_summary: Option<body::unswitch::GuardSummary>,
     captured_predicate: Option<(cranelift_codegen::ir::condcodes::IntCC, u32)>,
@@ -457,7 +458,7 @@ fn object(
     let input = if !local_input {
         input::Input::Shared
     } else if plan.byte_input_only && optimizer.buffer_input && candidates.enabled() && grants & 8 != 0 {
-        input::Input::Buffered(input::reader(&mut module, &mut candidates)?)
+        input::reader(&mut module, &mut candidates)?
     } else {
         input::Input::Local
     };
@@ -471,12 +472,14 @@ fn object(
     let allocator_marker = grants & 2 != 0 && !checked()
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
     let mut demanded = optimizer.demand(&plan, allocator_marker, &layout)?;
+    let mut indexes = body::scan::index::plan(&plan, &demanded, &layout, optimizer.index_budget);
     let mut functions = plan
         .instances
         .iter()
         .enumerate()
         .map(|(i, instance)| {
             let function = &instance.function;
+            let index = indexes.remove(&i);
             let mut signature = module.make_signature();
             let mut inputs = 0;
             for ty in &function.params {
@@ -516,6 +519,9 @@ fn object(
                         signature.params.extend((0..layout.lanes(*ty)?).map(|_| AbiParam::new(I64)));
                     }
                 }
+                if index.as_ref().is_some_and(|s| s.extra_parameter()) {
+                    signature.params.push(AbiParam::new(I64));
+                }
                 (private_symbol(i, &function.name), Linkage::Local)
             };
             if i != plan.main as usize {
@@ -529,6 +535,7 @@ fn object(
                 .declare_function(&name, linkage, &signature)
                 .map_err(error)?;
             Ok(Function {
+                index,
                 arithmetic: if function.result == super::logical_body::Ty::U64 && function.params.len() <= 4 {
                     optimizer.summarize_arithmetic(&plan, i)?
                 } else {
@@ -689,6 +696,9 @@ fn object(
 
         let phase = Instant::now();
         optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
+        if let input::Input::Buffered(_, state) = input {
+            optimizer.input_runs(state, i, &mut context.func)?;
+        }
         let alias_enabled = alias::enabled();
         let mut flow = (alias_enabled || infer_ranges).then(|| optimizer.flow(&context.func));
         let (merged, mut placement) = optimizer.induction(&mut context.func, flow.as_ref(), i, false)?;
