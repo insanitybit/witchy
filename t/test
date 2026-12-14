@@ -3,7 +3,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 export CARGO_TARGET_DIR="$PWD/witchyc/target"
-dev_cache=$(t/dev-cache-dir)
+proof_tools=$(t/dev-cache-dir proof-checker)
+dev_cache=${proof_tools%/proof-checkers/*}
 lean_root="$dev_cache/lean-4.36.0-darwin_aarch64"
 if [ -x "$lean_root/bin/lean" ]; then
     export WITCHY_WASM_TEST_LEAN_ROOT="${WITCHY_WASM_TEST_LEAN_ROOT:-$lean_root}"
@@ -54,14 +55,13 @@ borrowck_inputs() {
         sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-64
 }
 
-proof_tools=$(t/dev-cache-dir proof-checker)
 if [ -f "$proof_tools/ready-binding.txt" ]; then
     export WITCHY_WASM_TEST_READY_BINDING="${WITCHY_WASM_TEST_READY_BINDING:-$proof_tools/ready-binding.txt}"
 fi
 if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}${WITCHY_WASM_READY_BINDING:-}" ] &&
    [ -z "${WITCHY_PROOF_CACHE:-}" ]; then
     # Shared by every worktree. An entry's key names the checker that accepted it.
-    (umask 077; mkdir -p "$dev_cache/proof-cache")
+    [ -d "$dev_cache/proof-cache" ] || (umask 077; mkdir -p "$dev_cache/proof-cache")
     export WITCHY_PROOF_CACHE="$dev_cache/proof-cache"
 fi
 
@@ -93,7 +93,9 @@ if [ "$suite" != python ]; then
            [ ! -x "$host_target/release/witchy-wasmtime-host" ]; then
             host_target=$CARGO_TARGET_DIR
         fi
-        if [ "$host_target" != "$CARGO_TARGET_DIR" ] && [ -z "${RUST_TEST_THREADS+x}" ]; then
+        # Cargo releases the target lock before running tests. Even in a shared
+        # target the suites can run together once their builds finish.
+        if [ -z "${RUST_TEST_THREADS+x}" ]; then
             cpus=$(getconf _NPROCESSORS_ONLN)
             if [ "$cpus" -gt 1 ]; then
                 # The host suite finishes earlier than the compiler suite.

@@ -16,20 +16,29 @@ else
     base=$HOME/.cache
 fi
 dir="$base/witchy-dev.noindex"
-(umask 077; mkdir -p "$dir")
+[ -d "$dir" ] || (umask 077; mkdir -p "$dir")
 
 case "$#:${1:-}" in
     0:) printf '%s\n' "$dir" ;;
     1:proof-checker)
         # The files build-proof-session-helper.py pins. The builder still checks
         # every input before it reuses a checker; this only selects the directory.
-        key=$(cd witchyc && for file in scripts/build-proof-session-helper.py \
-                tools/proof-session-body/Resident.lean tools/proof-session/native.rs \
-                src/compiler/proof_prelude.lean.in src/compiler/proof_audit.lean.in; do
-                printf '%s %s\n' "$file" "$(shasum -a 256 < "$file" | cut -d' ' -f1)"
-            done | shasum -a 256 | cut -c1-16)
-        (umask 077; mkdir -p "$dir/proof-checkers/$key")
-        printf '%s\n' "$dir/proof-checkers/$key"
+        # Use the same SHA implementation as shasum in one process per lookup.
+        # Keep the exact "path digest\n" records so existing bindings still match.
+        key=$(cd witchyc && perl -MDigest::SHA -e '
+            my $key = Digest::SHA->new(256);
+            for my $file (@ARGV) {
+                open my $input, "<:raw", $file or die "$file: $!\n";
+                my $digest = Digest::SHA->new(256)->addfile($input)->hexdigest;
+                $key->add("$file $digest\n");
+            }
+            print substr($key->hexdigest, 0, 16);
+        ' scripts/build-proof-session-helper.py \
+            tools/proof-session-body/Resident.lean tools/proof-session/native.rs \
+            src/compiler/proof_prelude.lean.in src/compiler/proof_audit.lean.in)
+        checker="$dir/proof-checkers/$key"
+        [ -d "$checker" ] || (umask 077; mkdir -p "$checker")
+        printf '%s\n' "$checker"
         ;;
     *) echo "Usage: t/dev-cache-dir [proof-checker]" >&2; exit 2 ;;
 esac

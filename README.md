@@ -32,6 +32,8 @@ The tool versions are pinned in `mise.toml`. Bootstrap installs them to mise's
 cache and provisions Python 3.15.2 through uv. The build uses MBX and puts both
 release binaries in this worktree's `witchyc/target/release`. The test command
 runs both Rust crates' suites through MBX, then runs Grimoire through uv.
+The suites share the available CPUs while testing. Set `RUST_TEST_THREADS`
+to run the two Rust suites in sequence with that many test threads each.
 Run `t/test rust` or `t/test python` to select a suite. Pass Cargo test
 arguments after `t/test rust` for focused compiler tests. The default
 Grimoire suite reuses compiled Wasm modules across eligible tests in a
@@ -67,7 +69,8 @@ WITCHYC="$PWD/witchyc/target/compiler-edit/release/witchyc" t/test python
 On Apple Silicon, `t/bootstrap --proofs` installs the pinned Lean SDK and builds
 the reusable checker. Repeating bootstrap reuses the installed checker when
 its sources, SDK, and toolchain match. With the checker configured, `t/test` reuses
-proofs in this worktree's `target/test-proofs/cache`. Rust integration tests
+proofs across worktrees in `$(t/dev-cache-dir)/proof-cache` unless you set
+`WITCHY_PROOF_CACHE`. Rust integration tests
 select the checker individually so tests that exercise missing-checker behavior
 still run in isolation. Grimoire uses the checker for its compiler subprocesses.
 
