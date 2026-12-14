@@ -501,10 +501,11 @@ def _zygote():
     clients = set()
     for path in config["preload"]:
         module = fresh_coven(path)
-        if hasattr(module, "_compiler_digest") and shutil.which(os.environ.get("WITCHYC", "witchyc")):
+        if hasattr(module, "compiler_client") and shutil.which(os.environ.get("WITCHYC", "witchyc")):
             compiler = module.tool("WITCHYC", "witchyc")
             client = module.compiler_client()
-            if sys.platform == "darwin":
+            # Both launchers own a client. Only Coven also caches compiler digests.
+            if sys.platform == "darwin" and hasattr(module, "_compiler_digest"):
                 module._compiler_digest(compiler, client.executable_identity(os.stat(compiler)))
             # Let cooperating forked cases inherit this private compiler. Each
             # request still owns its files, grants, policy and diagnostics.
