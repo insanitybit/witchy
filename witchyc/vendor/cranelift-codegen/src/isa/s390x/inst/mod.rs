@@ -1,7 +1,7 @@
 //! This module defines s390x-specific machine instruction types.
 
 use crate::binemit::{Addend, CodeOffset, Reloc};
-use crate::ir::{ExternalName, MemFlagsData, Type, types};
+use crate::ir::{AtomicRmwOp, ExternalName, MemFlagsData, Type, types};
 use crate::isa::s390x::abi::S390xMachineDeps;
 use crate::isa::{CallConv, FunctionAlignment};
 use crate::machinst::*;
@@ -52,10 +52,11 @@ pub struct ReturnCallInfo<T> {
 }
 
 #[test]
+#[cfg(target_pointer_width = "64")]
 fn inst_size_test() {
     // This test will help with unintentionally growing the size
     // of the Inst enum.
-    assert_eq!(32, core::mem::size_of::<Inst>());
+    assert_eq!(48, core::mem::size_of::<Inst>());
 }
 
 /// A register pair. Enum so it can be destructured in ISLE.
@@ -131,8 +132,10 @@ impl Inst {
             | Inst::CmpTrapRSImm16 { .. }
             | Inst::CmpTrapRUImm16 { .. }
             | Inst::AtomicRmw { .. }
+            | Inst::AtomicRmw128Loop { .. }
             | Inst::AtomicCas32 { .. }
             | Inst::AtomicCas64 { .. }
+            | Inst::AtomicCas128 { .. }
             | Inst::Fence
             | Inst::Load32 { .. }
             | Inst::Load32ZExt8 { .. }
@@ -584,6 +587,22 @@ fn s390x_get_operands(inst: &mut Inst, collector: &mut DenyReuseVisitor<impl Ope
             collector.reg_use(rn);
             memarg_operands(mem, collector);
         }
+        Inst::AtomicRmw128Loop {
+            rd,
+            rn,
+            scratch1,
+            scratch2,
+            mem,
+            ..
+        } => {
+            collector.reg_early_def(rd);
+            collector.reg_use(rn);
+            collector.reg_fixed_early_def(&mut scratch1.hi, gpr(2));
+            collector.reg_fixed_early_def(&mut scratch1.lo, gpr(3));
+            collector.reg_fixed_early_def(&mut scratch2.hi, gpr(4));
+            collector.reg_fixed_early_def(&mut scratch2.lo, gpr(5));
+            memarg_operands(mem, collector);
+        }
         Inst::AtomicCas32 {
             rd, ri, rn, mem, ..
         }
@@ -593,6 +612,15 @@ fn s390x_get_operands(inst: &mut Inst, collector: &mut DenyReuseVisitor<impl Ope
             collector.reg_reuse_def(rd, 1);
             collector.reg_use(ri);
             collector.reg_use(rn);
+            memarg_operands(mem, collector);
+        }
+        Inst::AtomicCas128 { rd, ri, rn, mem } => {
+            collector.reg_fixed_def(&mut rd.hi, gpr(2)); // `rd.hi` == `ri.hi`
+            collector.reg_fixed_def(&mut rd.lo, gpr(3)); // `rd.lo` == `ri.lo`
+            collector.reg_fixed_use(&mut ri.hi, gpr(2));
+            collector.reg_fixed_use(&mut ri.lo, gpr(3));
+            collector.reg_fixed_use(&mut rn.hi, gpr(4));
+            collector.reg_fixed_use(&mut rn.lo, gpr(5));
             memarg_operands(mem, collector);
         }
         Inst::Fence => {}
@@ -1848,6 +1876,49 @@ impl Inst {
                 let mem = mem.pretty_print_default();
                 format!("{mem_str}{op} {rd}, {rn}, {mem}")
             }
+            &Inst::AtomicRmw128Loop {
+                op,
+                rd,
+                rn,
+                scratch1,
+                scratch2,
+                ref mem,
+            } => {
+                let op = match op {
+                    AtomicRmwOp::Add => "add",
+                    AtomicRmwOp::Sub => "sub",
+                    AtomicRmwOp::And => "and",
+                    AtomicRmwOp::Nand => "nand",
+                    AtomicRmwOp::Or => "or",
+                    AtomicRmwOp::Xor => "xor",
+                    AtomicRmwOp::Smax => "smax",
+                    AtomicRmwOp::Smin => "smin",
+                    AtomicRmwOp::Umax => "umax",
+                    AtomicRmwOp::Umin => "umin",
+                    AtomicRmwOp::Xchg => "xchg",
+                };
+
+                let rd = pretty_print_reg(rd.to_reg());
+                let rn = pretty_print_reg(rn);
+                let scratch1 = pretty_print_regpair(scratch1.to_regpair());
+                let scratch2 = pretty_print_regpair(scratch2.to_regpair());
+                let mem = mem.clone();
+                let (mem_str, mem) = mem_finalize_for_show(
+                    &mem,
+                    state,
+                    MemInstType {
+                        have_d12: false,
+                        have_d20: true,
+                        have_pcrel: false,
+                        have_unaligned_pcrel: false,
+                        have_index: false,
+                    },
+                );
+                let mem = mem.pretty_print_default();
+                format!(
+                    "{mem_str}atomic_rmw_128_loop_{op} {rd}, {rn}, {mem}, scratch1={scratch1}, scratch2={scratch2}"
+                )
+            }
             &Inst::AtomicCas32 {
                 rd,
                 ri,
@@ -1888,6 +1959,30 @@ impl Inst {
                 let mem = mem.pretty_print_default();
 
                 format!("{}{} {}, {}, {}", mem_str, op.unwrap(), rd, rn, mem)
+            }
+            &Inst::AtomicCas128 {
+                rd,
+                ri,
+                rn,
+                ref mem,
+            } => {
+                let rd = pretty_print_regpair_mod(rd, ri);
+                let rn = pretty_print_regpair(rn);
+                let mem = mem.clone();
+                let (mem_str, mem) = mem_finalize_for_show(
+                    &mem,
+                    state,
+                    MemInstType {
+                        have_d12: false,
+                        have_d20: true,
+                        have_pcrel: false,
+                        have_unaligned_pcrel: false,
+                        have_index: false,
+                    },
+                );
+                let mem = mem.pretty_print_default();
+
+                format!("{mem_str}cdsg {rd}, {rn}, {mem}")
             }
             &Inst::Fence => "bcr 14, 0".to_string(),
             &Inst::Load32 { rd, ref mem }
@@ -3694,15 +3789,30 @@ impl MachInstLabelUse for LabelUse {
             LabelUse::BranchRIL => {
                 buffer[2..6].clone_from_slice(&u32::to_be_bytes(pc_rel_shifted as u32));
             }
+            // For the following two cases, the range checks above only
+            // consider the label distance, not the addend already in the
+            // buffer, so check that the final value actually fits rather than
+            // silently wrapping.
             LabelUse::PCRel32 => {
-                let insn_word = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
-                let insn_word = insn_word.wrapping_add(pc_rel as u32);
-                buffer[0..4].clone_from_slice(&u32::to_be_bytes(insn_word));
+                let addend = i32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
+                let value = i32::try_from(pc_rel + i64::from(addend)).unwrap_or_else(|_| {
+                    panic!(
+                        "{self:?} displacement out of range: use_offset={use_offset:#x} \
+                         label_offset={label_offset:#x} addend={addend:#x}"
+                    )
+                });
+                buffer[0..4].clone_from_slice(&i32::to_be_bytes(value));
             }
             LabelUse::PCRel32Dbl => {
-                let insn_word = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
-                let insn_word = insn_word.wrapping_add((pc_rel_shifted + 1) as u32);
-                buffer[0..4].clone_from_slice(&u32::to_be_bytes(insn_word));
+                let addend = i32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
+                let value =
+                    i32::try_from(pc_rel_shifted + 1 + i64::from(addend)).unwrap_or_else(|_| {
+                        panic!(
+                            "{self:?} displacement out of range: use_offset={use_offset:#x} \
+                             label_offset={label_offset:#x} addend={addend:#x}"
+                        )
+                    });
+                buffer[0..4].clone_from_slice(&i32::to_be_bytes(value));
             }
         }
     }

@@ -493,6 +493,11 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
     }
 
     #[inline]
+    fn use_apx(&mut self) -> bool {
+        self.backend.x64_flags.has_apx()
+    }
+
+    #[inline]
     fn has_lzcnt(&mut self) -> bool {
         self.backend.x64_flags.has_lzcnt()
     }
@@ -1501,6 +1506,24 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
             .collect();
         self.lower_ctx
             .use_constant(VCodeConstantData::Generated(mask))
+    }
+
+    #[inline]
+    fn shuffle_lhs_only(&mut self, mask: &VecMask) -> Option<VecMask> {
+        if mask.iter().all(|&b| b < 16) {
+            Some(mask.clone())
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn shuffle_rhs_only(&mut self, mask: &VecMask) -> Option<VecMask> {
+        if mask.iter().all(|&b| (16..32).contains(&b)) {
+            Some(mask.clone())
+        } else {
+            None
+        }
     }
 
     #[inline]

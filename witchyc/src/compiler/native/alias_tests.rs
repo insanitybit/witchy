@@ -222,13 +222,13 @@ fn tagged(shape: Shape) -> (ir::Function, Value) {
     let mut early = None;
     let mut address = lane;
     match shape {
-        Shape::ComputedBeforeTest => address = pos.ins().iadd_imm(lane, 0),
+        Shape::ComputedBeforeTest => address = pos.ins().iadd_imm_s(lane, 0),
         Shape::ReadBeforeTest => early = Some(pos.ins().load(I64, MemFlagsData::new(), lane, 0)),
         _ => {}
     }
     match shape {
         Shape::WrongTag => {
-            let is_err = pos.ins().icmp_imm(ir::condcodes::IntCC::Equal, tag, 1);
+            let is_err = pos.ins().icmp_imm_s(ir::condcodes::IntCC::Equal, tag, 1);
             pos.ins().brif(is_err, read, &[], done, &[]);
         }
         Shape::TestedOnOnePath | Shape::PassedOnFromBothArms => {
@@ -470,7 +470,7 @@ fn a_pointer_carried_around_a_loop_with_a_counter_is_its_parameter() {
     let value = pos.ins().load(I64, MemFlagsData::new(), p, 8);
     pos.ins().brif(value, body, &[p.into()], exit, &[]);
     pos.goto_bottom(body);
-    let next = pos.ins().iadd_imm(i, 1);
+    let next = pos.ins().iadd_imm_s(i, 1);
     pos.ins().jump(head, &[next.into(), p2.into()]);
     pos.goto_bottom(exit);
     pos.ins().return_(&[value]);
@@ -502,7 +502,7 @@ fn a_back_edge_that_retags_a_carried_lane_is_another_arm() {
     let zero = pos.ins().iconst(I64, 0);
     pos.ins().jump(join, &[zero.into(), b.into()]);
     pos.goto_bottom(join);
-    let is_one = pos.ins().icmp_imm(ir::condcodes::IntCC::Equal, tag, 1);
+    let is_one = pos.ins().icmp_imm_s(ir::condcodes::IntCC::Equal, tag, 1);
     pos.ins().brif(is_one, then, &[], other, &[]);
     pos.goto_bottom(other);
     let one = pos.ins().iconst(I64, 1);
@@ -578,7 +578,7 @@ fn a_lane_whose_value_is_another_joins_lane_is_no_address() {
     let zero = pos.ins().iconst(I64, 0);
     pos.ins().jump(j2, &[zero.into(), zero.into()]);
     pos.goto_bottom(j2);
-    let x = pos.ins().iadd_imm(t2, 7);
+    let x = pos.ins().iadd_imm_s(t2, 7);
     pos.ins().jump(j, &[p.into(), x.into()]);
     pos.goto_bottom(j);
     let one = pos.ins().iconst(I64, 1);

@@ -11,8 +11,8 @@ use crate::{
     MachTextSectionBuilder, TextSectionBuilder,
     dominator_tree::DominatorTree,
     ir,
-    isa::{self, IsaFlagsHashKey, OwnedTargetIsa, TargetIsa},
-    machinst::{self, CompiledCodeStencil, MachInst, SigSet, VCode},
+    isa::{IsaFlagsHashKey, OwnedTargetIsa, TargetIsa},
+    machinst::{self, CompiledCode, CompiledCodeStencil, MachInst, SigSet, VCode},
     result::CodegenResult,
     settings::{self as shared_settings, Flags},
 };
@@ -198,20 +198,21 @@ where
             log::debug!("disassembly:\n{disasm}");
         }
 
-        Ok(CompiledCodeStencil {
+        Ok(CompiledCodeStencil(CompiledCode {
             buffer,
             vcode: emit_result.disasm,
             value_labels_ranges,
             bb_starts: emit_result.bb_offsets,
             bb_edges: emit_result.bb_edges,
-        })
+        }))
     }
 
+    #[cfg(feature = "unwind")]
     fn emit_unwind_info(
         &self,
-        _result: &crate::CompiledCode,
+        _result: &CompiledCode,
         _kind: super::unwind::UnwindInfoKind,
-    ) -> CodegenResult<Option<isa::unwind::UnwindInfo>> {
+    ) -> CodegenResult<Option<super::unwind::UnwindInfo>> {
         // TODO: actually support unwind info?
         Ok(None)
     }

@@ -113,7 +113,7 @@
 (extern constructor output_vec output_vec)
 
 ;; Get a temporary register for writing.
-(spec (temp_writable_reg ty) (provide (= (:bits ty) (widthof result))))
+(spec (temp_writable_reg ty) (provide (= (:bits ty) (widthof result)) (= (:lanes ty) (lanesof result))))
 (decl temp_writable_reg (Type) WritableReg)
 (extern constructor temp_writable_reg temp_writable_reg)
 
@@ -276,7 +276,10 @@
            (value_list_slice (value_slice_unwrap head1 (value_slice_unwrap head2 tail))))
 
 ;; Turn a `Writable<Reg>` into a `Reg` via `Writable::to_reg`.
-(spec (writable_reg_to_reg reg) (provide (= result reg)))
+;; `Reg` is modeled with 64 bits, but a temporary may be allocated with a wider
+;; type, for example a 128-bit vector register for a scalar floating-point
+;; value. Only the low bits are modeled in that case.
+(spec (writable_reg_to_reg reg) (provide (= result (conv_to (widthof result) reg))))
 (decl pure writable_reg_to_reg (WritableReg) Reg)
 (extern constructor writable_reg_to_reg writable_reg_to_reg)
 
@@ -340,7 +343,7 @@
 (spec (has_type ty arg)
       (provide
             (= result arg)
-            (= (:bits ty) (widthof arg))))
+            (= (:bits ty) (widthof arg)) (= (:lanes ty) (lanesof arg))))
 (decl has_type (Type Inst) Inst)
 (extractor (has_type ty inst)
            (and (result_type ty)
@@ -1454,12 +1457,22 @@
 (decl abi_unwrap_ret_area_ptr () Reg)
 (extern constructor abi_unwrap_ret_area_ptr abi_unwrap_ret_area_ptr)
 
-;; StackSlot addr
+;; StackSlot addr. The offset must be small enough to address directly; see
+;; `abi_stackslot_large_offset`.
 (decl abi_stackslot_addr (WritableReg StackSlot Offset32) MInst)
 (extern constructor abi_stackslot_addr abi_stackslot_addr)
 
-;; StackSlot raw offset into slot region
-(decl abi_stackslot_offset_into_slot_region (StackSlot Offset32 Offset32) i32)
+;; Matches an offset into a StackSlot that is too large to address directly
+;; with `abi_stackslot_addr`, returning it as an `i64`. Such an offset must
+;; instead be added to the StackSlot's address separately. (`stack_addr` is
+;; ordinary pointer arithmetic, so its offset may point anywhere, including
+;; outside of the StackSlot or the frame.)
+(decl pure partial abi_stackslot_large_offset (StackSlot Offset32) i64)
+(extern constructor abi_stackslot_large_offset abi_stackslot_large_offset)
+
+;; StackSlot raw offset into slot region, if it is small enough to address
+;; directly; otherwise, the address must be computed in a register.
+(decl pure partial abi_stackslot_offset_into_slot_region (StackSlot Offset32 Offset32) i32)
 (extern constructor abi_stackslot_offset_into_slot_region abi_stackslot_offset_into_slot_region)
 
 ;; DynamicStackSlot addr

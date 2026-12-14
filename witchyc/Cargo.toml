@@ -47,17 +47,17 @@ overflow-checks = true
 libc = "0.2"
 
 [target.'cfg(all(target_arch = "aarch64", any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))'.dependencies]
-cranelift-codegen = { version = "=0.136.3", default-features = false, features = ["std", "arm64"] }
-cranelift-frontend = "=0.136.3"
-cranelift-module = "=0.136.3"
-cranelift-object = { version = "=0.136.3", default-features = false }
+cranelift-codegen = { version = "=0.138.1", default-features = false, features = ["std", "arm64"] }
+cranelift-frontend = "=0.138.1"
+cranelift-module = "=0.138.1"
+cranelift-object = { version = "=0.138.1", default-features = false }
 target-lexicon = "=0.13.6"
 
 [target.'cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))'.dependencies]
-cranelift-codegen = { version = "=0.136.3", default-features = false, features = ["std", "x86"] }
-cranelift-frontend = "=0.136.3"
-cranelift-module = "=0.136.3"
-cranelift-object = { version = "=0.136.3", default-features = false }
+cranelift-codegen = { version = "=0.138.1", default-features = false, features = ["std", "x86"] }
+cranelift-frontend = "=0.138.1"
+cranelift-module = "=0.138.1"
+cranelift-object = { version = "=0.138.1", default-features = false }
 target-lexicon = "=0.13.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -68,7 +68,7 @@ sha2 = "=0.10.9"
 
 # Cranelift's build scripts name their output directory in compiled code, so
 # MBX keyed them to each checkout. See vendor/README.md for the OUT_DIR
-# changes and the loop tracking fix in cranelift-codegen.
+# changes in both crates.
 [patch.crates-io]
 cranelift-codegen = { path = "vendor/cranelift-codegen" }
 cranelift-assembler-x64 = { path = "vendor/cranelift-assembler-x64" }

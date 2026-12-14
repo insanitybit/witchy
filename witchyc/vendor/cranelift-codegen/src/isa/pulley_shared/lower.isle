@@ -137,7 +137,16 @@
 
 ;;;; Rules for `get_return_address` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(rule (lower (get_return_address _)) (pulley_xmov_lr))
+;; Note that `lr` can't be read directly here as it's only guaranteed to hold
+;; the return address in the prologue. Instead load the return address from the
+;; frame record, which `push_frame` places just above the saved `fp`, and whose
+;; presence is guaranteed by `preserve_frame_pointers`.
+(rule (lower (has_type $I64 (get_return_address _)))
+      (if (preserve_frame_pointers))
+      (pulley_xload (Amode.RegOffset (pulley_xmov_fp) 8) $I64 (mem_flags_trusted_data)))
+(rule (lower (has_type $I32 (get_return_address _)))
+      (if (preserve_frame_pointers))
+      (pulley_xload (Amode.RegOffset (pulley_xmov_fp) 4) $I32 (mem_flags_trusted_data)))
 
 ;;;; Rules for `return` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -1362,6 +1371,17 @@
 
 (rule (lower (stack_addr _ stack_slot offset))
       (lower_stack_addr stack_slot offset))
+
+;; An offset too large to fold into the stack slot's address computation is
+;; added separately.
+(rule 1 (lower (stack_addr $I32 stack_slot offset))
+      (if-let large_offset (abi_stackslot_large_offset stack_slot offset))
+      (pulley_xadd32 (lower_stack_addr stack_slot (i32_to_offset32 0))
+                     (imm large_offset)))
+(rule 1 (lower (stack_addr $I64 stack_slot offset))
+      (if-let large_offset (abi_stackslot_large_offset stack_slot offset))
+      (pulley_xadd64 (lower_stack_addr stack_slot (i32_to_offset32 0))
+                     (imm large_offset)))
 
 (decl lower_stack_addr (StackSlot Offset32) XReg)
 (rule (lower_stack_addr stack_slot offset)

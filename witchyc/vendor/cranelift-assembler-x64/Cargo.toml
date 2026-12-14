@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.96.0"
+rust-version = "1.97.0"
 name = "cranelift-assembler-x64"
-version = "0.136.7"
+version = "0.138.1"
 build = "build.rs"
 autolib = false
 autobins = false
@@ -79,7 +79,7 @@ features = [
 default-features = false
 
 [build-dependencies.cranelift-assembler-x64-meta]
-version = "0.136.7"
+version = "0.138.1"
 
 [target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies.xed-sys]
 version = "0.6"

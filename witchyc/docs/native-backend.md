@@ -1,7 +1,7 @@
 # Native builds
 
-`witchyc build FILE -o EXECUTABLE --target=macos-arm64` uses stock Cranelift
-0.136.3 to emit ARM64 Mach-O and the Apple toolchain to link it. Install the
+`witchyc build FILE -o EXECUTABLE --target=macos-arm64` uses Cranelift
+0.138.1 to emit ARM64 Mach-O and the Apple toolchain to link it. Install the
 macOS Command Line Tools or Xcode on the build machine. The linked executable
 runs with macOS system libraries. On Linux with glibc, `--target=linux-arm64`
 and `--target=linux-x86-64` emit ELF with the corresponding Cranelift backend

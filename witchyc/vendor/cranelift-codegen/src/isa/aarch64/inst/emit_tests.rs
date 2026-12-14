@@ -5738,158 +5738,160 @@ fn test_aarch64_binemit() {
     ));
 
     insns.push((
-        Inst::Extend {
-            rd: writable_xreg(3),
-            rn: xreg(5),
-            signed: false,
-            from_bits: 1,
-            to_bits: 32,
-        },
-        "A3000012",
-        "and w3, w5, #1",
-    ));
-    insns.push((
-        Inst::Extend {
-            rd: writable_xreg(3),
-            rn: xreg(5),
-            signed: false,
-            from_bits: 1,
-            to_bits: 64,
-        },
-        "A3000012",
-        "and w3, w5, #1",
-    ));
-    insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size32,
+            bfm_op: BfmOp::SBfm,
             rd: writable_xreg(10),
             rn: xreg(21),
-            signed: true,
-            from_bits: 1,
-            to_bits: 32,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 0 },
         },
         "AA020013",
         "sbfx w10, w21, #0, #1",
     ));
     insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size64,
+            bfm_op: BfmOp::SBfm,
             rd: writable_xreg(1),
             rn: xreg(2),
-            signed: true,
-            from_bits: 1,
-            to_bits: 64,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 0 },
         },
         "41004093",
         "sbfx x1, x2, #0, #1",
     ));
     insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size32,
+            bfm_op: BfmOp::UBfm,
             rd: writable_xreg(1),
             rn: xreg(2),
-            signed: false,
-            from_bits: 8,
-            to_bits: 32,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 7 },
         },
         "411C0053",
         "uxtb w1, w2",
     ));
     insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size32,
+            bfm_op: BfmOp::SBfm,
             rd: writable_xreg(1),
             rn: xreg(2),
-            signed: true,
-            from_bits: 8,
-            to_bits: 32,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 7 },
         },
         "411C0013",
         "sxtb w1, w2",
     ));
     insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size32,
+            bfm_op: BfmOp::UBfm,
             rd: writable_xreg(1),
             rn: xreg(2),
-            signed: false,
-            from_bits: 16,
-            to_bits: 32,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 15 },
         },
         "413C0053",
         "uxth w1, w2",
     ));
     insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size32,
+            bfm_op: BfmOp::SBfm,
             rd: writable_xreg(1),
             rn: xreg(2),
-            signed: true,
-            from_bits: 16,
-            to_bits: 32,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 15 },
         },
         "413C0013",
         "sxth w1, w2",
     ));
     insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size64,
+            bfm_op: BfmOp::SBfm,
             rd: writable_xreg(1),
             rn: xreg(2),
-            signed: false,
-            from_bits: 8,
-            to_bits: 64,
-        },
-        "411C0053",
-        "uxtb w1, w2",
-    ));
-    insns.push((
-        Inst::Extend {
-            rd: writable_xreg(1),
-            rn: xreg(2),
-            signed: true,
-            from_bits: 8,
-            to_bits: 64,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 7 },
         },
         "411C4093",
         "sxtb x1, w2",
     ));
     insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size64,
+            bfm_op: BfmOp::SBfm,
             rd: writable_xreg(1),
             rn: xreg(2),
-            signed: false,
-            from_bits: 16,
-            to_bits: 64,
-        },
-        "413C0053",
-        "uxth w1, w2",
-    ));
-    insns.push((
-        Inst::Extend {
-            rd: writable_xreg(1),
-            rn: xreg(2),
-            signed: true,
-            from_bits: 16,
-            to_bits: 64,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 15 },
         },
         "413C4093",
         "sxth x1, w2",
     ));
     insns.push((
-        Inst::Extend {
+        Inst::BitfieldMove {
+            size: OperandSize::Size64,
+            bfm_op: BfmOp::SBfm,
             rd: writable_xreg(1),
             rn: xreg(2),
-            signed: false,
-            from_bits: 32,
-            to_bits: 64,
-        },
-        "E103022A",
-        "mov w1, w2",
-    ));
-    insns.push((
-        Inst::Extend {
-            rd: writable_xreg(1),
-            rn: xreg(2),
-            signed: true,
-            from_bits: 32,
-            to_bits: 64,
+            immr: UImm6 { imm: 0 },
+            imms: UImm6 { imm: 31 },
         },
         "417C4093",
         "sxtw x1, w2",
+    ));
+    insns.push((
+        Inst::BitfieldMove {
+            size: OperandSize::Size32,
+            bfm_op: BfmOp::UBfm,
+            rd: writable_xreg(1),
+            rn: xreg(2),
+            immr: UImm6 { imm: 20 },
+            imms: UImm6 { imm: 15 },
+        },
+        "413C1453",
+        "ubfm w1, w2, #20, #15",
+    ));
+    insns.push((
+        Inst::BitfieldMove {
+            size: OperandSize::Size32,
+            bfm_op: BfmOp::SBfm,
+            rd: writable_xreg(1),
+            rn: xreg(2),
+            immr: UImm6 { imm: 20 },
+            imms: UImm6 { imm: 15 },
+        },
+        "413C1413",
+        "sbfm w1, w2, #20, #15",
+    ));
+    insns.push((
+        Inst::BitfieldMove {
+            size: OperandSize::Size64,
+            bfm_op: BfmOp::UBfm,
+            rd: writable_xreg(1),
+            rn: xreg(2),
+            immr: UImm6 { imm: 20 },
+            imms: UImm6 { imm: 31 },
+        },
+        "417C54D3",
+        "ubfm x1, x2, #20, #31",
+    ));
+    insns.push((
+        Inst::BitfieldMove {
+            size: OperandSize::Size64,
+            bfm_op: BfmOp::SBfm,
+            rd: writable_xreg(1),
+            rn: xreg(2),
+            immr: UImm6 { imm: 20 },
+            imms: UImm6 { imm: 31 },
+        },
+        "417C5493",
+        "sbfm x1, x2, #20, #31",
     ));
 
     insns.push((
@@ -6245,6 +6247,17 @@ fn test_aarch64_binemit() {
         },
         "CFC3611E",
         "fsqrt d15, d30",
+    ));
+
+    insns.push((
+        Inst::FpuRR {
+            fpu_op: FPUOp1::Cvt16To32,
+            size: ScalarSize::Size16,
+            rd: writable_vreg(15),
+            rn: vreg(30),
+        },
+        "CF43E21E",
+        "fcvt s15, h30",
     ));
 
     insns.push((
@@ -7303,6 +7316,71 @@ fn test_aarch64_binemit() {
     ));
 
     insns.push((
+        Inst::AtomicRMW128Loop {
+            op: AtomicRMWLoopOp::Add,
+            flags: MemFlagsData::trusted(),
+            addr: xreg(25),
+            operand_lo: xreg(26),
+            operand_hi: xreg(27),
+            oldval_lo: writable_xreg(13),
+            oldval_hi: writable_xreg(14),
+            scratch1: writable_xreg(15),
+            scratch2: writable_xreg(16),
+            scratch3: writable_xreg(17),
+        },
+        "3BDF7FC87C031AABF502169A3CD738C898FFFFB5",
+        "atomic_rmw_128_loop_add addr=x25 operand_lo=x26 operand_hi=x27 oldval_lo=x13 oldval_hi=x14 scratch1=x15 scratch2=x16 scratch3=x17",
+    ));
+    insns.push((
+        Inst::AtomicRMW128Loop {
+            op: AtomicRMWLoopOp::Xchg,
+            flags: MemFlagsData::trusted(),
+            addr: xreg(25),
+            operand_lo: xreg(26),
+            operand_hi: xreg(27),
+            oldval_lo: writable_xreg(13),
+            oldval_hi: writable_xreg(14),
+            scratch1: writable_xreg(15),
+            scratch2: writable_xreg(16),
+            scratch3: writable_xreg(17),
+        },
+        "3BDF7FC83ADB38C8D8FFFFB5",
+        "atomic_rmw_128_loop_xchg addr=x25 operand_lo=x26 operand_hi=x27 oldval_lo=x13 oldval_hi=x14 scratch1=x15 scratch2=x16 scratch3=x17",
+    ));
+    insns.push((
+        Inst::AtomicRMW128Loop {
+            op: AtomicRMWLoopOp::Umin,
+            flags: MemFlagsData::trusted(),
+            addr: xreg(25),
+            operand_lo: xreg(26),
+            operand_hi: xreg(27),
+            oldval_lo: writable_xreg(13),
+            oldval_hi: writable_xreg(14),
+            scratch1: writable_xreg(15),
+            scratch2: writable_xreg(16),
+            scratch3: writable_xreg(17),
+        },
+        "3BDF7FC87F031AEBFF0216FAD522979A5C239B9A3CD738C858FFFFB5",
+        "atomic_rmw_128_loop_umin addr=x25 operand_lo=x26 operand_hi=x27 oldval_lo=x13 oldval_hi=x14 scratch1=x15 scratch2=x16 scratch3=x17",
+    ));
+    insns.push((
+        Inst::AtomicRMW128Loop {
+            op: AtomicRMWLoopOp::Nand,
+            flags: MemFlagsData::trusted(),
+            addr: xreg(25),
+            operand_lo: xreg(26),
+            operand_hi: xreg(27),
+            oldval_lo: writable_xreg(13),
+            oldval_hi: writable_xreg(14),
+            scratch1: writable_xreg(15),
+            scratch2: writable_xreg(16),
+            scratch3: writable_xreg(17),
+        },
+        "3BDF7FC87C031A8AF502168AFC033CAAF50335AA3CD738C858FFFFB5",
+        "atomic_rmw_128_loop_nand addr=x25 operand_lo=x26 operand_hi=x27 oldval_lo=x13 oldval_hi=x14 scratch1=x15 scratch2=x16 scratch3=x17",
+    ));
+
+    insns.push((
         Inst::AtomicRMW {
             ty: I8,
             op: AtomicRMWOp::Add,
@@ -7821,7 +7899,7 @@ fn test_aarch64_binemit() {
             oldval: writable_xreg(27),
             scratch: writable_xreg(24),
         },
-        "3BFF5F887F031AEB610000543CFF188898FFFFB5",
+        "3BFF5F887F031A6B610000543CFF188898FFFFB5",
         "atomic_cas_loop_32 addr=x25, expect=x26, replacement=x28, oldval=x27, scratch=x24",
     ));
 
@@ -7837,6 +7915,22 @@ fn test_aarch64_binemit() {
         },
         "3BFF5FC87F031AEB610000543CFF18C898FFFFB5",
         "atomic_cas_loop_64 addr=x25, expect=x26, replacement=x28, oldval=x27, scratch=x24",
+    ));
+
+    insns.push((
+        Inst::AtomicCAS128Loop {
+            flags: MemFlagsData::trusted(),
+            addr: xreg(25),
+            expected_lo: xreg(26),
+            expected_hi: xreg(24),
+            replacement_lo: xreg(28),
+            replacement_hi: xreg(23),
+            oldval_lo: writable_xreg(27),
+            oldval_hi: writable_xreg(22),
+            scratch: writable_xreg(21),
+        },
+        "3BD77FC87F031AEBC1000054BF0217EB810000543CDB38C858FFFFB5030000143BD738C8F8FEFFB5",
+        "atomic_cas_128_loop addr=x25, expected_lo=x26, expected_hi=x24, replacement_lo=x28, replacement_hi=x23, oldval_lo=x27, oldval_hi=x22, scratch=x21",
     ));
 
     insns.push((
@@ -7884,6 +7978,18 @@ fn test_aarch64_binemit() {
     ));
 
     insns.push((
+        Inst::LoadAcquire128 {
+            rt1: writable_xreg(28),
+            rt2: writable_xreg(27),
+            rn: xreg(7),
+            scratch: writable_xreg(26),
+            flags: MemFlagsData::trusted(),
+        },
+        "FCEC7FC8FC6C3AC8DAFFFFB5",
+        "load_acquire_128 x28, x27, [x7], scratch=x26",
+    ));
+
+    insns.push((
         Inst::StoreRelease {
             access_ty: I8,
             rt: xreg(7),
@@ -7925,6 +8031,18 @@ fn test_aarch64_binemit() {
         },
         "FCFC9FC8",
         "stlr x28, [x7]",
+    ));
+
+    insns.push((
+        Inst::StoreRelease128 {
+            rt1: xreg(28),
+            rt2: xreg(27),
+            rn: xreg(7),
+            scratch: writable_xreg(26),
+            flags: MemFlagsData::trusted(),
+        },
+        "FF687FC8FCEC3AC8DAFFFFB5",
+        "store_release_128 x28, x27, [x7], scratch=x26",
     ));
 
     insns.push((Inst::Fence {}, "BF3B03D5", "dmb ish"));

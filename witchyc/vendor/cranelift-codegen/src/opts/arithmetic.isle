@@ -2,21 +2,21 @@
 ;; eg: `iadd`, `isub`, `ineg`, `imul`, `fadd`, `fsub`, `fmul`
 
 ;; For commutative instructions, we depend on cprop.isle pushing immediates to
-;; the right, and thus only simplify patterns like `x+0`, not `0+x`.
+;; the right, and thus only simplify patterns like `x+0`, not `0+x`
 
-;; x+0 == x.
+;; x+0 == x
 (rule iadd_x_plus_zero (simplify (iadd ty
                       x
-                      (iconst_u ty 0)))
+                      (all_zero ty)))
       (subsume x))
-;; x-0 == x.
+;; x-0 == x
 (rule (simplify (isub ty
                       x
-                      (iconst_u ty 0)))
+                      (all_zero ty)))
       (subsume x))
-;; 0-x == (ineg x).
+;; 0-x == (ineg x)
 (rule (simplify (isub ty
-                      (iconst_u ty 0)
+                      (all_zero ty)
                       x))
       (ineg ty x))
 
@@ -31,37 +31,37 @@
 (rule (simplify (isub ty x (ineg ty y)))
       (iadd ty x y))
 
-;; ineg(ineg(x)) == x.
+;; ineg(ineg(x)) == x
 (rule (simplify (ineg ty (ineg ty x))) (subsume x))
 
-;; ineg(x) * ineg(y) == x*y.
+;; ineg(x) * ineg(y) == x*y
 (rule (simplify (imul ty (ineg ty x) (ineg ty y)))
       (subsume (imul ty x y)))
 
-;; iabs(ineg(x)) == iabs(x).
+;; iabs(ineg(x)) == iabs(x)
 (rule (simplify (iabs ty (ineg ty x)))
       (iabs ty x))
 
-;; iabs(iabs(x)) == iabs(x).
+;; iabs(iabs(x)) == iabs(x)
 (rule (simplify (iabs ty inner @ (iabs ty x)))
       (subsume inner))
 
-;; x-x == 0.
-(rule (simplify (isub ty x x)) (subsume (iconst_u ty 0)))
+;; x-x == 0
+(rule (simplify (isub ty x x)) (subsume (all_zero ty)))
 
-;; x*1 == x.
+;; x*1 == x
 (rule (simplify (imul ty
                       x
                       (iconst_u ty 1)))
       (subsume x))
 
-;; x*0 == 0.
+;; x*0 == 0
 (rule (simplify (imul ty
                       _
-                      zero @ (iconst_u ty 0)))
+                      zero @ (all_zero ty)))
       (subsume zero))
 
-;; x*-1 == ineg(x).
+;; x*-1 == ineg(x)
 (rule (simplify (imul ty x (iconst_s ty -1)))
       (ineg ty x))
 
@@ -75,15 +75,15 @@
 (rule (simplify (bnot ty (iadd ty x (iconst_s ty -1))))
       (ineg ty x))
 
-;; x / 1 == x.
+;; x / 1 == x
 (rule (simplify_skeleton (sdiv x (iconst_s ty 1))) x)
 (rule (simplify_skeleton (udiv x (iconst_u ty 1))) x)
 
-;; Unsigned `x / d == x >> ilog2(d)` when d is a power of two.
+;; Unsigned `x / d == x >> ilog2(d)` when d is a power of two
 (rule (simplify_skeleton (udiv x (iconst_u ty (u64_extract_power_of_two d))))
       (ushr ty x (iconst_u ty (u64_ilog2 d))))
 
-;; Signed `x / d` when d is a power of two is a bit more involved...
+;; Signed `x / d` when d is a power of two is a bit more involved
 (rule (simplify_skeleton (sdiv x (iconst_u ty (u64_extract_power_of_two d))))
       (if-let true (u64_gt d 1))
       ;; This rule musn't fire for the most negative number - which looks like
@@ -98,7 +98,7 @@
         t4))
 
 ;; And signed `x / d` when d is a negative power of two is the same, but with a
-;; negation.
+;; negation
 (rule (simplify_skeleton (sdiv x (iconst_s ty d)))
       (if-let true (i64_is_negative_power_of_two d))
       (if-let true (i64_ne d -1))
@@ -110,7 +110,7 @@
             (t5 Value (ineg ty t4)))
         t5))
 
-;; General cases for `udiv` with constant divisors.
+;; General cases for `udiv` with constant divisors
 (rule (simplify_skeleton (udiv x (iconst_u $I32 (u64_extract_non_zero (u32_from_u64 d)))))
       (if-let false (u32_is_power_of_two d))
       (apply_div_const_magic_u32 (Opcode.Udiv) x d))
@@ -118,7 +118,14 @@
       (if-let false (u64_is_power_of_two d))
       (apply_div_const_magic_u64 (Opcode.Udiv) x d))
 
-;; General cases for `sdiv` with constant divisors.
+;; Narrow `udiv`s with constant divisors are performed in 32 bits so that they
+;; can use the same magic-number sequence and, importantly, so that the
+;; potentially-trapping skeleton instruction is removed.
+(rule (simplify_skeleton (udiv x (iconst_u (ty_int (fits_in_16 ty)) (u64_extract_non_zero (u32_from_u64 d)))))
+      (if-let false (u32_is_power_of_two d))
+      (ireduce ty (apply_div_const_magic_u32 (Opcode.Udiv) (uextend $I32 x) d)))
+
+;; General cases for `sdiv` with constant divisors
 (rule (simplify_skeleton (sdiv x (iconst_s $I32 (i64_extract_non_zero (i32_from_i64 d)))))
       (if-let false (i64_is_any_sign_power_of_two d))
       (apply_div_const_magic_s32 (Opcode.Sdiv) x d))
@@ -126,22 +133,27 @@
       (if-let false (i64_is_any_sign_power_of_two d))
       (apply_div_const_magic_s64 (Opcode.Sdiv) x d))
 
-;; x % 1 == 0
-(rule (simplify_skeleton (urem x (iconst_u ty 1))) (iconst_u ty 0))
-(rule (simplify_skeleton (srem x (iconst_u ty 1))) (iconst_u ty 0))
-(rule (simplify_skeleton (srem x (iconst_s ty -1))) (iconst_u ty 0))
+;; Same as above for narrow `sdiv`s.
+(rule (simplify_skeleton (sdiv x (iconst_s (ty_int (fits_in_16 ty)) (i64_extract_non_zero (i32_from_i64 d)))))
+      (if-let false (i64_is_any_sign_power_of_two (i32_into_i64 d)))
+      (ireduce ty (apply_div_const_magic_s32 (Opcode.Sdiv) (sextend $I32 x) d)))
 
-;; Unsigned `x % d == x & ((1 << ilog2(d)) - 1)` when `d` is a power of two.
+;; x % 1 == 0
+(rule (simplify_skeleton (urem x (iconst_u ty 1))) (all_zero ty))
+(rule (simplify_skeleton (srem x (iconst_u ty 1))) (all_zero ty))
+(rule (simplify_skeleton (srem x (iconst_s ty -1))) (all_zero ty))
+
+;; Unsigned `x % d == x & ((1 << ilog2(d)) - 1)` when `d` is a power of two
 (rule (simplify_skeleton (urem x (iconst_u ty (u64_extract_power_of_two d))))
       (if-let true (u64_gt d 1))
       (let ((mask Value (iconst_u ty (u64_sub (u64_shl 1 (u64_ilog2 d)) 1))))
         (band ty x mask)))
 
 ;; Signed `x % d` when `d` is a (possibly negative) power of two is a little
-;; more complicated.
+;; more complicated
 (rule (simplify_skeleton (srem x d_val @ (iconst_s ty d)))
       ;; Interestingly, this same sequence works for both positive and negative
-      ;; powers of two.
+      ;; powers of two
       (if-let true (i64_is_any_sign_power_of_two d))
       (if-let true (i64_ne d 1))
       (if-let true (i64_ne d -1))
@@ -153,7 +165,7 @@
             (t5 Value (isub ty x t4)))
         t5))
 
-;; General cases for `urem` with constant divisors.
+;; General cases for `urem` with constant divisors
 (rule (simplify_skeleton (urem x (iconst_u $I32 (u64_extract_non_zero (u32_from_u64 d)))))
       (if-let false (u32_is_power_of_two d))
       (apply_div_const_magic_u32 (Opcode.Urem) x d))
@@ -161,7 +173,7 @@
       (if-let false (u64_is_power_of_two d))
       (apply_div_const_magic_u64 (Opcode.Urem) x d))
 
-;; General cases for `srem` with constant divisors.
+;; General cases for `srem` with constant divisors
 (rule (simplify_skeleton (srem x (iconst_s $I32 (i64_extract_non_zero (i32_from_i64 d)))))
       (if-let false (i64_is_any_sign_power_of_two d))
       (apply_div_const_magic_s32 (Opcode.Srem) x d))
@@ -169,28 +181,28 @@
       (if-let false (i64_is_any_sign_power_of_two d))
       (apply_div_const_magic_s64 (Opcode.Srem) x d))
 
-;; x*2 == x+x.
+;; x*2 == x+x
 (rule (simplify (imul ty x (iconst_u _ 2)))
       (iadd ty x x))
 
-;; x*c == x<<log2(c) when c is a power of two.
+;; x*c == x<<log2(c) when c is a power of two
 ;;
 ;; Note that the type of `iconst` must be the same as the type of `imul`,
 ;; so these rules can only fire in situations where it's safe to construct an
-;; `iconst` of that type.
+;; `iconst` of that type
 (rule (simplify (imul ty x (iconst _ (imm64_power_of_two c))))
       (ishl ty x (iconst ty (imm64 c))))
 
-;; fneg(fneg(x)) == x.
+;; fneg(fneg(x)) == x
 (rule (simplify (fneg ty (fneg ty x))) (subsume x))
 
 ;; If both of the multiplied arguments to an `fma` are negated then remove
-;; both of them since they cancel out.
+;; both of them since they cancel out
 (rule (simplify (fma ty (fneg ty x) (fneg ty y) z))
       (fma ty x y z))
 
 ;; If both of the multiplied arguments to an `fmul` are negated then remove
-;; both of them since they cancel out.
+;; both of them since they cancel out
 (rule fmul_fneg_fneg (simplify (fmul ty (fneg ty x) (fneg ty y)))
       (fmul ty x y))
 
@@ -214,7 +226,7 @@
 ;; type so remove any unnecessary `uextend` or `sextend` to give backends
 ;; the chance to convert from the smallest integral type to the float. This
 ;; can help lowerings on x64 for example which has a less efficient u64-to-float
-;; conversion than other bit widths.
+;; conversion than other bit widths
 (rule (simplify (fcvt_from_uint ty (uextend _ val)))
       (fcvt_from_uint ty val))
 (rule (simplify (fcvt_from_sint ty (sextend _ val)))
@@ -291,7 +303,7 @@
   (eq ty y (iconst ty1 (imm64 (u64_div z x)))))
 
 ;; (x + y) + (-y) ==> x
-;; and equivalent operand-order variants.
+;; and equivalent operand-order variants
 (rule (simplify (iadd ty (iadd ty x y) (ineg ty y))) x)
 (rule (simplify (iadd ty (ineg ty y) (iadd ty x y))) x)
 (rule (simplify (iadd ty (iadd ty y x) (ineg ty y))) x)
@@ -330,8 +342,8 @@
 (rule (simplify (iadd ty (ishl ty (band ty x y) (iconst_u ty 1)) (bxor ty y x))) (iadd ty x y))
 
 ;; (~x) + x == -1
-(rule (simplify (iadd ty (bnot ty x) x)) (iconst_s ty -1))
-(rule (simplify (iadd ty x (bnot ty x))) (iconst_s ty -1))
+(rule (simplify (iadd ty (bnot (ty_int ty) x) x)) (iconst_s ty -1))
+(rule (simplify (iadd ty x (bnot (ty_int ty) x))) (iconst_s ty -1))
 
 ;; ((x + y) - (x + z)) --> (y - z)
 (rule (simplify (isub ty (iadd ty x y) (iadd ty x z))) (isub ty y z))
@@ -340,7 +352,7 @@
 (rule (simplify (isub ty (iadd ty y x) (iadd ty z x))) (isub ty y z))
 
 ;; (x - y) + (y - x) --> 0
-(rule (simplify (iadd ty (isub ty x y) (isub ty y x))) (subsume (iconst_u ty 0)))
+(rule (simplify (iadd ty (isub ty x y) (isub ty y x))) (subsume (all_zero ty)))
 
 ;; ((x - z) - (y - z)) --> (x - y)
 (rule (simplify (isub ty (isub ty x z) (isub ty y z))) (isub ty x y))
@@ -392,33 +404,33 @@
 
 ;; Helper to create a "true" value for a comparison. For scalar integers this is
 ;; a value of 1 but for vectors this is -1 since each lane is filled with all
-;; 1s. We use `(iconst_u ty 0)` for falses for both integers and vector. This is
+;; 1s. We use `(all_zero ty)` for falses for both integers and vectors. This is
 ;; because of the Cranelift semantics:
-;; When comparing scalars, the result is 1 if the condition holds, or 0 otherwise.
-;; When comparing vectors, the result is -1 (all-ones) if the condition holds, or 0 otherwise.
+;; When comparing scalars, the result is 1 if the condition holds, or 0 otherwise
+;; When comparing vectors, the result is -1 (all-ones) if the condition holds, or 0 otherwise
 (decl cmp_true (Type) Value)
 (rule 0 (cmp_true (ty_int ty)) (iconst_u ty 1))
 (rule 1 (cmp_true (ty_vec128 ty)) (iconst_s ty -1))
 
 ;; (x + y) == (y + x) --> true
-(rule (simplify (eq ty (iadd cty x y) (iadd cty y x))) (cmp_true ty))
-(rule (simplify (eq ty (iadd cty y x) (iadd cty x y))) (cmp_true ty))
-(rule (simplify (eq ty (iadd cty x y) (iadd cty x y))) (cmp_true ty))
-(rule (simplify (eq ty (iadd cty y x) (iadd cty y x))) (cmp_true ty))
+(rule (simplify (has_type ty (eq _ (iadd cty x y) (iadd cty y x)))) (cmp_true ty))
+(rule (simplify (has_type ty (eq _ (iadd cty y x) (iadd cty x y)))) (cmp_true ty))
+(rule (simplify (has_type ty (eq _ (iadd cty x y) (iadd cty x y)))) (cmp_true ty))
+(rule (simplify (has_type ty (eq _ (iadd cty y x) (iadd cty y x)))) (cmp_true ty))
 
 ;; (x - y) != x --> y != 0
-(rule (simplify (ne cty (isub ty x y) x)) (ne cty y (iconst_u ty 0)))
-(rule (simplify (ne cty x (isub ty x y))) (ne cty y (iconst_u ty 0)))
+(rule (simplify (ne cty (isub ty x y) x)) (ne cty y (all_zero ty)))
+(rule (simplify (ne cty x (isub ty x y))) (ne cty y (all_zero ty)))
 
 ;; (x - y) == x --> y == 0
-(rule (simplify (eq cty (isub ty x y) x)) (eq cty y (iconst_u ty 0)))
-(rule (simplify (eq cty x (isub ty x y))) (eq cty y (iconst_u ty 0)))
+(rule (simplify (eq cty (isub ty x y) x)) (eq cty y (all_zero ty)))
+(rule (simplify (eq cty x (isub ty x y))) (eq cty y (all_zero ty)))
 
 ;; (x + y) == y --> x == 0
-(rule (simplify (eq cty (iadd ty x y) y)) (eq cty x (iconst_u ty 0)))
-(rule (simplify (eq cty (iadd ty y x) y)) (eq cty x (iconst_u ty 0)))
-(rule (simplify (eq cty y (iadd ty x y))) (eq cty x (iconst_u ty 0)))
-(rule (simplify (eq cty y (iadd ty y x))) (eq cty x (iconst_u ty 0)))
+(rule (simplify (eq cty (iadd ty x y) y)) (eq cty x (all_zero ty)))
+(rule (simplify (eq cty (iadd ty y x) y)) (eq cty x (all_zero ty)))
+(rule (simplify (eq cty y (iadd ty x y))) (eq cty x (all_zero ty)))
+(rule (simplify (eq cty y (iadd ty y x))) (eq cty x (all_zero ty)))
 
 ;; -x == -y --> x == y
 (rule (simplify (eq ty (ineg ty x) (ineg ty y))) (eq ty x y))
@@ -428,24 +440,24 @@
 (rule (simplify (ineg ty (imul ty x (ineg ty y)))) (imul ty x y))
 
 ;; max(x, y) >= x
-(rule (simplify (sge ty (smax ty x y) x)) (cmp_true ty))
-(rule (simplify (sge ty (smax ty y x) x)) (cmp_true ty))
-(rule (simplify (sle ty x (smax ty x y))) (cmp_true ty))
-(rule (simplify (sle ty x (smax ty y x))) (cmp_true ty))
-(rule (simplify (uge ty (umax ty x y) x)) (cmp_true ty))
-(rule (simplify (uge ty (umax ty y x) x)) (cmp_true ty))
-(rule (simplify (ule ty x (umax ty x y))) (cmp_true ty))
-(rule (simplify (ule ty x (umax ty y x))) (cmp_true ty))
+(rule (simplify (has_type bty (sge ty (smax ty x y) x))) (cmp_true bty))
+(rule (simplify (has_type bty (sge ty (smax ty y x) x))) (cmp_true bty))
+(rule (simplify (has_type bty (sle ty x (smax ty x y)))) (cmp_true bty))
+(rule (simplify (has_type bty (sle ty x (smax ty y x)))) (cmp_true bty))
+(rule (simplify (has_type bty (uge ty (umax ty x y) x))) (cmp_true bty))
+(rule (simplify (has_type bty (uge ty (umax ty y x) x))) (cmp_true bty))
+(rule (simplify (has_type bty (ule ty x (umax ty x y)))) (cmp_true bty))
+(rule (simplify (has_type bty (ule ty x (umax ty y x)))) (cmp_true bty))
 
 ;; x >= min(x, y)
-(rule (simplify (sge ty x (smin ty x y))) (cmp_true ty))
-(rule (simplify (sge ty x (smin ty y x))) (cmp_true ty))
-(rule (simplify (sle ty (smin ty x y) x)) (cmp_true ty))
-(rule (simplify (sle ty (smin ty y x) x)) (cmp_true ty))
-(rule (simplify (uge ty x (umin ty x y))) (cmp_true ty))
-(rule (simplify (uge ty x (umin ty y x))) (cmp_true ty))
-(rule (simplify (ule ty (umin ty x y) x)) (cmp_true ty))
-(rule (simplify (ule ty (umin ty y x) x)) (cmp_true ty))
+(rule (simplify (has_type bty (sge ty x (smin ty x y)))) (cmp_true bty))
+(rule (simplify (has_type bty (sge ty x (smin ty y x)))) (cmp_true bty))
+(rule (simplify (has_type bty (sle ty (smin ty x y) x))) (cmp_true bty))
+(rule (simplify (has_type bty (sle ty (smin ty y x) x))) (cmp_true bty))
+(rule (simplify (has_type bty (uge ty x (umin ty x y)))) (cmp_true bty))
+(rule (simplify (has_type bty (uge ty x (umin ty y x)))) (cmp_true bty))
+(rule (simplify (has_type bty (ule ty (umin ty x y) x))) (cmp_true bty))
+(rule (simplify (has_type bty (ule ty (umin ty y x) x))) (cmp_true bty))
 
 ;; min/max(x,x) --> x
 (rule (simplify (umin ty x x)) x)
@@ -574,32 +586,35 @@
 (rule (simplify (umax ty (umin ty x y) (umax ty y x))) (umax ty x y))
 
 ;; x > max(x, y) --> 0
-(rule (simplify (sgt ty x (smax ty x y))) (iconst_u ty 0))
-(rule (simplify (sgt ty x (smax ty y x))) (iconst_u ty 0))
-(rule (simplify (slt ty (smax ty x y) x)) (iconst_u ty 0))
-(rule (simplify (slt ty (smax ty y x) x)) (iconst_u ty 0))
-(rule (simplify (ugt ty x (umax ty x y))) (iconst_u ty 0))
-(rule (simplify (ugt ty x (umax ty y x))) (iconst_u ty 0))
-(rule (simplify (ult ty (umax ty x y) x)) (iconst_u ty 0))
-(rule (simplify (ult ty (umax ty y x) x)) (iconst_u ty 0))
+;;
+;; Note: result type `rty` is an i8 for scalars, which may not be the
+;; same as the controlling type ty.
+(rule (simplify (has_type rty (sgt ty x (smax ty x y)))) (all_zero rty))
+(rule (simplify (has_type rty (sgt ty x (smax ty y x)))) (all_zero rty))
+(rule (simplify (has_type rty (slt ty (smax ty x y) x))) (all_zero rty))
+(rule (simplify (has_type rty (slt ty (smax ty y x) x))) (all_zero rty))
+(rule (simplify (has_type rty (ugt ty x (umax ty x y)))) (all_zero rty))
+(rule (simplify (has_type rty (ugt ty x (umax ty y x)))) (all_zero rty))
+(rule (simplify (has_type rty (ult ty (umax ty x y) x))) (all_zero rty))
+(rule (simplify (has_type rty (ult ty (umax ty y x) x))) (all_zero rty))
 
 ;; (-X) * C = X * (-C)
 (rule imul_ineg_const (simplify (imul (fits_in_64 ty) (ineg ty x) (iconst ty y))) (imul ty x (iconst ty (imm64_neg ty y))))
 
 ;; -(~x) --> x + 1
-(rule (simplify (ineg ty (bnot ty x))) (iadd ty x (iconst_u ty 1)))
+(rule (simplify (ineg (ty_int ty) (bnot ty x))) (iadd ty x (iconst_u ty 1)))
 
-;; ~(-x) --> x - 1.
-(rule (simplify (bnot ty (ineg ty x))) (isub ty x (iconst_u ty 1)))
+;; ~(-x) --> x - 1
+(rule (simplify (bnot (ty_int ty) (ineg ty x))) (isub ty x (iconst_u ty 1)))
 
 ;; -1 - x --> ~x
 (rule (simplify (isub ty (iconst_s ty -1) x)) (bnot ty x))
 
-;; Negate integer constants at compile time.
+;; -iconst(C) --> iconst(-C)
 (rule (simplify (ineg (fits_in_64 ty) (iconst ty x)))
       (iconst ty (imm64_neg ty x)))
 
-;; -(X * C) = X * (-C)
+;; -(x * C) --> x * (-C)
 (rule (simplify (ineg (fits_in_64 ty) (imul ty x (iconst ty c))))
       (imul ty x (iconst ty (imm64_neg ty c))))
 
@@ -620,3 +635,99 @@
 (rule (simplify (imul ty (umax ty (ineg ty x) x) (umax ty x (ineg ty x)))) (imul ty x x))
 (rule (simplify (imul ty (umax ty x (ineg ty x)) (umax ty (ineg ty x) x))) (imul ty x x))
 (rule (simplify (imul ty (umax ty x (ineg ty x)) (umax ty x (ineg ty x)))) (imul ty x x))
+
+;; x /u (1 << y) --> x >>u y
+(rule (simplify_skeleton (udiv x (ishl ty (iconst_u ty 1) y)))
+      (ushr ty x y))
+
+;; x %u (1 << k) --> x & ((1 << k) - 1)
+(rule (simplify_skeleton (urem x divisor @ (ishl ty (iconst_u ty 1) k)))
+      (band ty x (isub ty divisor (iconst_u ty 1))))
+
+;; (x - (y & M)) + y --> (y & ~M) + x
+(rule (simplify (iadd (fits_in_64 ty)
+                      (isub ty x (band ty y (iconst ty z)))
+                      y))
+      (iadd ty (band ty y (iconst ty (imm64_not ty z))) x))
+(rule (simplify (iadd (fits_in_64 ty)
+                      x
+                      (isub ty y (band ty x (iconst ty z)))))
+      (iadd ty (band ty x (iconst ty (imm64_not ty z))) y))
+(rule (simplify (isub (fits_in_64 ty)
+                      (iadd ty x y)
+                      (band ty x (iconst ty z))))
+      (iadd ty (band ty x (iconst ty (imm64_not ty z))) y))
+(rule (simplify (isub (fits_in_64 ty)
+                      (iadd ty x y)
+                      (band ty y (iconst ty z))))
+      (iadd ty (band ty y (iconst ty (imm64_not ty z))) x))
+
+;; ((1 << k) + 1) * y --> (y << k) + y
+(rule (simplify (imul ty
+                      (iadd ty (ishl ty (iconst_u ty 1) x) (iconst_u ty 1))
+                      y))
+      (iadd ty (ishl ty y x) y))
+(rule (simplify (imul ty
+                      x
+                      (iadd ty (ishl ty (iconst_u ty 1) y) (iconst_u ty 1))))
+      (iadd ty (ishl ty x y) x))
+
+;; x - (x & M) --> x & ~M
+(rule (simplify (isub (fits_in_64 ty) x (band ty x (iconst ty y))))
+      (band ty x (iconst ty (imm64_not ty y))))
+
+;; (x + C1) - (y + C2) --> (x - y) + (C1 - C2)
+(rule (simplify (isub (fits_in_64 ty)
+                      (iadd ty x (iconst ty y))
+                      (iadd ty z (iconst ty p))))
+      (iadd ty (isub ty x z) (iconst ty (imm64_sub ty y p))))
+(rule (simplify (isub (fits_in_64 ty)
+                      (isub ty (iconst ty x) y)
+                      (isub ty (iconst ty z) p)))
+      (iadd ty (isub ty p y) (iconst ty (imm64_sub ty x z))))
+(rule (simplify (isub (fits_in_64 ty)
+                      (isub ty x (iconst ty y))
+                      (isub ty z (iconst ty p))))
+      (iadd ty (isub ty x z) (iconst ty (imm64_sub ty p y))))
+
+;; (x + C1) + (C2 - y) --> (x - y) + (C1 + C2)
+(rule (simplify (iadd (fits_in_64 ty)
+                      (iadd ty x (iconst ty y))
+                      (isub ty (iconst ty z) p)))
+      (iadd ty (isub ty x p) (iconst ty (imm64_add ty y z))))
+(rule (simplify (iadd (fits_in_64 ty)
+                      (isub ty (iconst ty x) y)
+                      (iadd ty z (iconst ty p))))
+      (iadd ty (isub ty z y) (iconst ty (imm64_add ty p x))))
+
+;; -(x & y) + x --> x & ~y
+(rule (simplify (iadd ty (ineg ty (band ty x y)) x)) (band ty x (bnot ty y)))
+(rule (simplify (iadd ty (ineg ty (band ty x y)) y)) (band ty y (bnot ty x)))
+(rule (simplify (iadd ty x (ineg ty (band ty x y)))) (band ty x (bnot ty y)))
+(rule (simplify (iadd ty x (ineg ty (band ty y x)))) (band ty x (bnot ty y)))
+
+;; (~x & y) + (~y & x) --> y ^ x
+(rule (simplify (iadd ty (band ty (bnot ty x) y) (band ty (bnot ty y) x))) (bxor ty y x))
+(rule (simplify (iadd ty (band ty (bnot ty x) y) (band ty x (bnot ty y)))) (bxor ty y x))
+(rule (simplify (iadd ty (band ty x (bnot ty y)) (band ty (bnot ty x) y))) (bxor ty x y))
+(rule (simplify (iadd ty (band ty x (bnot ty y)) (band ty y (bnot ty x)))) (bxor ty x y))
+
+;; max(~x, ~y) --> ~min(x, y)
+(rule (simplify (smax ty (bnot ty x) (bnot ty y))) (bnot ty (smin ty x y)))
+(rule (simplify (umax ty (bnot ty x) (bnot ty y))) (bnot ty (umin ty x y)))
+
+;; min(~x, ~y) --> ~max(x, y)
+(rule (simplify (smin ty (bnot ty x) (bnot ty y))) (bnot ty (smax ty x y)))
+(rule (simplify (umin ty (bnot ty x) (bnot ty y))) (bnot ty (umax ty x y)))
+
+;; (-x) - (~x) --> 1
+(rule (simplify (isub (ty_int_vec128 ty) (ineg ty x) (bnot ty x))) (iconst_u ty 1))
+
+;; ~x + C --> (C - 1) - x
+(rule (simplify (iadd (fits_in_64 ty) (bnot ty x) (iconst ty y))) (isub ty (iconst ty (imm64_sub ty y (imm64 1))) x))
+
+;; (x | C) - C --> x & ~C
+(rule (simplify (isub (fits_in_64 ty) (bor ty x (iconst ty y)) (iconst ty y))) (band ty x (iconst ty (imm64_not ty y))))
+
+;; (x << 1) * C --> x * (2 * C)
+(rule (simplify (imul (fits_in_64 ty) (ishl ty x (iconst_u ty 1)) (iconst ty y))) (imul ty x (iconst ty (imm64_mul ty y (imm64 2)))))

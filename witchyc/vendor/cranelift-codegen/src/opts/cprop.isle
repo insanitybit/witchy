@@ -133,10 +133,11 @@
       (subsume (iconst_s wide k)))
 
 (rule (simplify
-       (icmp result_ty
-            cc
-            (iconst ty k1)
-            (iconst ty k2)))
+       (has_type result_ty
+         (icmp ty
+              cc
+              (iconst ty k1)
+              (iconst ty k2))))
       (subsume (iconst result_ty (imm64_icmp ty cc k1 k2))))
 
 
@@ -226,7 +227,7 @@
 
 (rule (simplify (select ty (iconst_u _ (u64_when_non_zero)) x _))
       (subsume x))
-(rule (simplify (select ty (iconst_u _ 0) _ y))
+(rule (simplify (select ty (all_zero _) _ y))
       (subsume y))
 
 (rule (simplify

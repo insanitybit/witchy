@@ -5,7 +5,7 @@
 //! alone. It forwards a load from an earlier identical load or store when no store to that
 //! region comes between, and at a loop's header when no store in the loop is to that
 //! region. Its contract is the frontend's: one memory location is only ever accessed under
-//! one region. In 0.136.3 a store with no region is a barrier to every region (`classify`),
+//! one region. In 0.138.1 a store with no region is a barrier to every region (`classify`),
 //! but a load with no region is in a region of its own and is forwarded across stores tagged
 //! with any region. For that reason a function gets regions on all of its heap accesses or on
 //! none. Its own frame's accesses stay untagged, so a store to the frame ends all forwarding.
@@ -38,7 +38,7 @@
 //! calls), since a call fences every region. A store to a `&` parameter's region, or any access
 //! classified otherwise, also leaves the whole function without regions.
 //!
-//! Cranelift 0.136.3 uses the regions for redundant-load elimination and also for dead-store
+//! Cranelift 0.138.1 uses the regions for redundant-load elimination and also for dead-store
 //! elimination (a tagged store is dead when no load of its region comes before the next store to
 //! the same address), so the regions must be disjoint between fences for both. A record written at
 //! a variable offset (a fixed array) relies on the index being in bounds: checked by
