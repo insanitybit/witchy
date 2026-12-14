@@ -1,4 +1,4 @@
-//! Regression coverage for the vendored Cranelift mid-end.
+//! Regression coverage for the vendored Cranelift optimizer and lowering.
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::{
     AbiParam, Function, InstBuilder, MemFlagsData, Opcode,
@@ -106,5 +106,37 @@ fn extract_from_splat_and_insert_reads_the_correct_scalar() {
             .iter()
             .map(|&arg| f.dfg.resolve_aliases(arg));
         assert!(args.eq([a, b, a, b]), "{}", f.display());
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn broadcast_keeps_the_selected_lane_in_vector_registers() {
+    use cranelift_codegen::ir::types::{I8X16, I16X8, I32X4, I64X2};
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(settings::builder()))
+        .unwrap();
+    for (vector, lane) in [(I8X16, 15), (I16X8, 7), (I32X4, 3), (I64X2, 1)] {
+        let mut f = Function::new();
+        f.signature.params.push(AbiParam::new(vector));
+        f.signature.returns.push(AbiParam::new(vector));
+        let entry = f.dfg.make_block();
+        f.layout.append_block(entry);
+        let input = f.dfg.append_block_param(entry, vector);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let scalar = pos.ins().extractlane(input, lane);
+        let result = pos.ins().splat(vector, scalar);
+        pos.ins().return_(&[result]);
+        let mut context = Context::for_function(f);
+        context.set_disasm(true);
+        let code = context.compile(&*isa, &mut Default::default()).unwrap();
+        let asm = code.vcode.as_ref().unwrap();
+        let select = format!("[{lane}]");
+        assert!(
+            asm.lines()
+                .any(|line| line.contains("dup ") && line.contains(&select)),
+            "{asm}"
+        );
     }
 }

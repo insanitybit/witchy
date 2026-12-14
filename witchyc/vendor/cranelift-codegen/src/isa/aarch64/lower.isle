@@ -2407,6 +2407,12 @@
 
 ;;;; Rules for `splat` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+;; Broadcast a lane in place. The source and destination have the same
+;; lane shape, so even the last lane in the source is a valid selector.
+(rule 2 (lower (splat (ty_vec128 ty)
+                      (extractlane _ v @ (value_type ty) (u8_from_uimm8 lane))))
+      (vec_dup_from_fpu v (vector_size ty) lane))
+
 (rule -1 (lower (splat ty x @ (value_type in_ty)))
       (if (ty_int_ref_scalar_64 in_ty))
       (vec_dup x (vector_size ty)))

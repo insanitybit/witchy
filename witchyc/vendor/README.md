@@ -17,7 +17,9 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
   from splats and lane inserts when the extracted lane is known. This
   eliminates packing and unpacking inlined two-word products. In
   `src/isa/aarch64/lower.isle`, use the zero register for the upper half of
-  a zero-extended right operand of a 128-bit add or subtract.
+  a zero-extended right operand of a 128-bit add or subtract. Broadcast
+  a lane directly from a vector register when the source and destination
+  have the same 128-bit shape.
 - `cranelift-assembler-x64` 0.138.1: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
 
