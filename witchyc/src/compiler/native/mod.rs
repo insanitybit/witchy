@@ -672,7 +672,10 @@ fn object(
             flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
         }
         // Removing a conditional trap preserves the CFG and block arguments.
-        if infer_ranges { ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap(), &range_mode); }
+        if infer_ranges {
+            ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap(), &range_mode,
+                &mut optimizer.descending_budget);
+        }
         if alias_enabled {
             let outcome = alias::annotate_with(&mut context.func, &lowered.roots, flow.as_ref().unwrap());
             if std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some() {

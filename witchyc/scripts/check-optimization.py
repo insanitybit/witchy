@@ -243,11 +243,13 @@ fn main(console: Console<Write>):
         for disabled in ("selects", "sparse"):
             single = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE=disabled, **options)
             assert "brif" not in single and "udiv" not in single, single
-        # With both shortcuts disabled, later waves must rediscover
-        # each newly constant join using the current predecessors.
-        waves = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects", **options)
+        # Edge threading can now resolve extended comparison results
+        # directly. Isolate it from later waves of scalar simplification.
+        direct = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects,revisit", **options)
+        assert "brif" not in direct and "udiv" not in direct, direct
+        waves = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects,relays", **options)
         assert "brif" not in waves and "udiv" not in waves, waves
-        previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects,revisit", **options)
+        previous = body(cascade, "route", WITCHY_NATIVE_OPT_DISABLE="sparse,selects,relays,revisit", **options)
         assert "brif" in previous, previous
 
     # Identity folding can unify a join without changing a successor.

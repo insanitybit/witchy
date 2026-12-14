@@ -1,11 +1,11 @@
-//! Thread constant incoming tags through a pure dispatch. Keep the original
+//! Thread incoming values with a known outcome through a pure dispatch. Keep the original
 //! join for true inputs and move the false inputs to the other arm, carrying
 //! the same arguments. An arm must dominate every use we remap.
 use cranelift_codegen::{
     dominator_tree::DominatorTree,
     entity::EntityRef,
     flowgraph::ControlFlowGraph,
-    ir::{self, InstructionData as Data, Opcode as Op, ValueDef, condcodes::IntCC},
+    ir::{self, InstructionData as Data, Opcode as Op, ValueDef, condcodes::{CondCode, IntCC}},
 };
 use std::collections::BTreeMap;
 
@@ -67,10 +67,22 @@ fn thread(
         first = f.layout.next_inst(first)?;
     }
     let condition = d.resolve_aliases(arg);
-    let (tag, literal, equal) = if first == term {
-        (condition, 0, false)
+    // A source Boolean often reaches brif as a zero-extended comparison.
+    // Neither name may escape the dispatch if we bypass it.
+    let mut compared = condition;
+    let (tag, literal, relation) = if first == term {
+        (condition, 0, IntCC::NotEqual)
     } else {
-        if f.layout.next_inst(first) != Some(term) || d.inst_results(first) != [condition] {
+        let next = f.layout.next_inst(first)?;
+        if next != term && extended && f.layout.next_inst(next) == Some(term)
+            && let Data::Unary { opcode: Op::Uextend, arg } = d.insts[next]
+            && d.inst_results(next) == [condition]
+        {
+            compared = d.resolve_aliases(arg);
+        } else if next != term {
+            return None;
+        }
+        if d.inst_results(first) != [compared] {
             return None;
         }
         let Data::IntCompare {
@@ -81,15 +93,13 @@ fn thread(
         else {
             return None;
         };
-        let eq = match cond {
-            IntCC::Equal => true,
-            IntCC::NotEqual => false,
-            _ => return None,
-        };
+        if !extended && !matches!(cond, IntCC::Equal | IntCC::NotEqual) {
+            return None;
+        }
         if let Some(n) = constant(f, y) {
-            (d.resolve_aliases(x), n, eq)
+            (d.resolve_aliases(x), n, cond)
         } else {
-            (d.resolve_aliases(y), constant(f, x)?, eq)
+            (d.resolve_aliases(y), constant(f, x)?, cond.swap_args())
         }
     };
     if d.value_type(tag) != ir::types::I64 {
@@ -126,12 +136,18 @@ fn thread(
     }
     let mut redirect = Vec::new();
     let mut kept = false;
+    let mut fuel = 32;
     for pred in cfg.pred_iter(join) {
         let Data::Jump { destination, .. } = d.insts[pred.inst] else {
             return None;
         };
         let v = destination.args(&d.value_lists).nth(position)?.as_value()?;
-        if (constant(f, v)? == literal) == equal {
+        let decision = match constant(f, v) {
+            Some(n) => super::scalar::compare(relation, 64, n, literal)?,
+            None if extended => super::scalar::edge_outcome(f, v, relation, literal, &mut fuel)?,
+            _ => return None,
+        };
+        if decision {
             kept = true;
         } else {
             redirect.push(pred.inst);
@@ -163,7 +179,7 @@ fn thread(
                 if block == b {
                     continue;
                 }
-                if (first != term && source == condition)
+                if (first != term && (source == condition || source == compared))
                     || prefix.contains(&Some(source))
                 {
                     return None;

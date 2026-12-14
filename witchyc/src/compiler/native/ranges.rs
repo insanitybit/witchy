@@ -1,10 +1,10 @@
 //! Eliminate redundant native checks after inlining. Every fact is an affine
 //! expression known to be nonnegative in mathematical integers. Values are
 //! unsigned 64-bit SSA names, never source names or reloaded memory. At joins
-//! only facts from the immediate dominator survive. A loop parameter is
-//! a new unknown independent of the values on its incoming edges.
+//! only facts from the immediate dominator survive. An invariant on a
+//! loop parameter needs a separate proof covering every incoming edge.
 use cranelift_codegen::ir::{
-    Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64,
+    Block, Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -300,13 +300,99 @@ impl Facts {
     }
 }
 
+// An unsigned cursor starting at a stable limit and decreasing without
+// wrap on every latch remains at most that limit. This also bounds any
+// other index proven strictly below the cursor. Check the actual SSA
+// arguments, using only the header comparison, never a check we may
+// remove or a fact learned on the initial entry to the loop.
+fn descending_bound(
+    f: &Function,
+    flow: &super::alias::Flow,
+    header: Block,
+    incoming: &BTreeMap<Block, usize>,
+    budget: &mut usize,
+) -> Option<(Value, Value)> {
+    let dfg = &f.dfg;
+    let count = incoming[&header];
+    if count > 8 || Some(header) == f.layout.entry_block() {
+        return None;
+    }
+    let branch = &dfg.insts[f.layout.last_inst(header)?];
+    let Data::Brif { arg, .. } = *branch else { return None };
+    let raw = Facts::default();
+    let guarded = |(arm, call): (usize, &cranelift_codegen::ir::BlockCall)| {
+        let body = call.block(&dfg.value_lists);
+        if incoming.get(&body) != Some(&1) || body == header || Some(body) == f.layout.entry_block() {
+            return None;
+        }
+        // With only one positive term, all remaining unsigned terms
+        // can only raise the minimum required value of the cursor.
+        let guard = raw.condition(f, arg, arm == 0)?;
+        let mut positive = guard.terms.iter().filter(|(_, c)| *c > 0);
+        let &(cursor, 1) = positive.next()? else { return None };
+        if guard.offset >= 0 || positive.next().is_some() {
+            return None;
+        }
+        let ValueDef::Param(owner, slot) = dfg.value_def(cursor) else { return None };
+        if owner != header || slot >= 16 || !flow.domtree.block_dominates(header, body) {
+            return None;
+        }
+        let mut limit = None;
+        let mut latch = false;
+        let mut checked = 0;
+        for edge in flow.cfg.pred_iter(header) {
+            let data = &dfg.insts[edge.inst];
+            if !matches!(data.opcode(), Op::Jump | Op::Brif) {
+                return None;
+            }
+            for target in data.branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
+                if target.block(&dfg.value_lists) != header {
+                    continue;
+                }
+                checked += 1;
+                let value = dfg.resolve_aliases(target.args(&dfg.value_lists).nth(slot)?.as_value()?);
+                let owner = match dfg.value_def(value) {
+                    ValueDef::Param(block, _) => block,
+                    ValueDef::Result(inst, _) => f.layout.inst_block(inst)?,
+                    _ => return None,
+                };
+                if owner != header && flow.domtree.block_dominates(owner, header) {
+                    if limit.replace(value).is_some_and(|old| old != value) {
+                        return None;
+                    }
+                    continue;
+                }
+                let ValueDef::Result(inst, 0) = dfg.value_def(value) else { return None };
+                if !matches!(dfg.insts[inst].opcode(), Op::Isub | Op::UsubOverflow)
+                    || !flow.domtree.block_dominates(body, edge.block)
+                {
+                    return None;
+                }
+                let args = dfg.inst_args(inst);
+                let stride = raw.form(f, args[1]);
+                if dfg.resolve_aliases(args[0]) != cursor || !stride.terms.is_empty()
+                    || !(1..=-guard.offset).contains(&stride.offset)
+                {
+                    return None;
+                }
+                latch = true;
+            }
+        }
+        (latch && checked == count).then_some((limit?, cursor))
+    };
+    *budget = budget.checked_sub(2 * count)?;
+    branch.branch_destination(&dfg.jump_tables, &dfg.exception_tables).iter().enumerate().find_map(guarded)
+}
+
 #[cfg(test)]
 fn eliminate(f: &mut Function) {
     let flow = super::alias::Flow::new(f);
-    eliminate_with(f, &flow, "");
+    eliminate_with(f, &flow, "", &mut 65536);
 }
 
-pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow, mode: &str) {
+pub(super) fn eliminate_with(
+    f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
+) {
     let dfg = &f.dfg;
     if !f.layout.blocks().any(|b| {
         f.layout
@@ -405,6 +491,16 @@ pub(super) fn eliminate_with(f: &mut Function, flow: &super::alias::Flow, mode: 
                     facts.forms.insert(param, facts.form(f, value));
                 }
             }
+        }
+        if *descending_budget > 0 && joins.contains_key(&b) && facts.bounds.len() < 24
+            && !matches!(mode, "no-induction" | "no-guards")
+            && let Some((limit, cursor)) = descending_bound(f, flow, b, &incoming, descending_budget)
+            && let Some(bound) = facts.form(f, limit).minus(&facts.form(f, cursor))
+        {
+            if explain {
+                eprintln!("{} {b} descending cursor {cursor} <= {limit}", f.name);
+            }
+            facts.bounds.push(bound);
         }
         for i in f.layout.block_insts(b) {
             let data = &dfg.insts[i];
@@ -660,6 +756,60 @@ mod tests {
             pos.ins().return_(&[]);
             eliminate(&mut f);
             assert_eq!(f.layout.inst_block(trap).is_none(), safe);
+        }
+    }
+
+    #[test]
+    fn descending_bound_requires_guarded_latches_and_one_stable_seed() {
+        // Check both the low index and the decremented high index. An
+        // unchecked wrap, a bypass or a different seed invalidates both.
+        for (guard, stride, other_seed, bypass, safe) in [
+            (UnsignedLessThan, 1, false, false, true),
+            (UnsignedGreaterThanOrEqual, 1, false, false, true),
+            (UnsignedLessThanOrEqual, 1, false, false, false),
+            (UnsignedLessThan, 2, false, false, false),
+            (UnsignedLessThan, 1, true, false, false),
+            (UnsignedLessThan, 1, false, true, false),
+            (UnsignedLessThan, 0, false, false, false),
+        ] {
+            let mut f = Function::new();
+            let [entry, head, body, latch, exit] = [(); 5].map(|_| f.dfg.make_block());
+            for b in [entry, head, body, latch, exit] {
+                f.layout.append_block(b);
+            }
+            let len = f.dfg.append_block_param(entry, I64);
+            let low = f.dfg.append_block_param(entry, I64);
+            let step = f.dfg.append_block_param(entry, I64);
+            let high = f.dfg.append_block_param(head, I64);
+            let mut pos = FuncCursor::new(&mut f);
+            pos.goto_bottom(entry);
+            let seed = if other_seed { step } else { len };
+            pos.ins().brif(step, head, &[len.into()], head, &[seed.into()]);
+            pos.goto_bottom(head);
+            let test = pos.ins().icmp(guard, low, high);
+            let other = if bypass { latch } else { exit };
+            let (yes, no) = if guard == UnsignedGreaterThanOrEqual { (other, body) } else { (body, other) };
+            pos.ins().brif(test, yes, &[], no, &[]);
+            pos.goto_bottom(body);
+            let past = pos.ins().icmp(UnsignedGreaterThanOrEqual, low, len);
+            let first = pos.ins().trapnz(past, TrapCode::unwrap_user(1));
+            pos.ins().jump(latch, &[]);
+            pos.goto_bottom(latch);
+            let delta = if stride == 0 { step } else { pos.ins().iconst(I64, stride) };
+            let next = pos.ins().isub(high, delta);
+            let past = pos.ins().icmp(UnsignedGreaterThanOrEqual, next, len);
+            let second = pos.ins().trapnz(past, TrapCode::unwrap_user(1));
+            pos.ins().jump(head, &[next.into()]);
+            pos.goto_bottom(exit);
+            pos.ins().return_(&[]);
+            let flow = super::super::alias::Flow::new(&f);
+            eliminate_with(&mut f, &flow, "", &mut 0);
+            assert!(f.layout.inst_block(first).is_some() && f.layout.inst_block(second).is_some());
+            eliminate(&mut f);
+            for trap in [first, second] {
+                assert_eq!(f.layout.inst_block(trap).is_none(), safe,
+                    "{guard:?} {stride} other={other_seed} bypass={bypass} {trap}");
+            }
         }
     }
 

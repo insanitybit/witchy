@@ -905,6 +905,16 @@ fn bounded_compare(f: &Function, k: Key, fuel: &mut usize, joins: Joins<'_>) -> 
     })
 }
 
+// Decide a comparison for one incoming edge without assuming anything
+// about the other predecessors, or moving the producer across the join.
+pub(super) fn edge_outcome(
+    f: &Function, input: Value, cc: ir::condcodes::IntCC, literal: i64, fuel: &mut usize,
+) -> Option<bool> {
+    let range = bounds(f, input, 3, fuel, None)?;
+    let n = literal as u64;
+    compare_ranges(cc, ir::types::I64, range, Bounds::bits(n, n)).map(|v| v != 0)
+}
+
 fn compare_ranges(cc: ir::condcodes::IntCC, ty: Type, a: Bounds, b: Bounds) -> Option<i64> {
     use ir::condcodes::IntCC::*;
     if matches!(cc, Equal | NotEqual) {

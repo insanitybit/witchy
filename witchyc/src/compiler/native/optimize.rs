@@ -97,6 +97,7 @@ impl Report {
 }
 
 pub(super) struct Pipeline {
+    pub(super) descending_budget: usize,
     interleaved: bool,
     effects: Option<super::effects::Queries>,
     placement: bool,
@@ -228,6 +229,7 @@ impl Pipeline {
             unroll = Some(1);
         }
         let mut sparse = literals;
+        let mut descending = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
         let mut projections = literals;
@@ -320,6 +322,7 @@ impl Pipeline {
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
                 "stream" => stream = false,
+                "descending" => descending = false,
                 "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
                 "widen" => widen = false,
@@ -444,6 +447,7 @@ impl Pipeline {
         }
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
+            descending_budget: if descending { cap(1 << 16) } else { 0 },
             checked_values,
             joined,
             bitfacts,
