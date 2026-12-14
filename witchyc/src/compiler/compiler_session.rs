@@ -783,7 +783,7 @@ pub fn qualification_worker(root: &Path) -> io::Result<()> {
                 session.renew().map_err(proof_error)?;
             }
             let result = super::native::build::build_native_in(input.as_ref(), output.as_ref(), None,
-                checker.as_mut(), false, None, None);
+                checker.as_mut(), None, None, None);
             if result.is_err() && let Some(session) = &mut checker
                 && !session.poisoned() && session.validate_publication().is_err()
             {

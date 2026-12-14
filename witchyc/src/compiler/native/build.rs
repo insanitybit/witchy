@@ -31,7 +31,7 @@ pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bo
         let _ = releases.set(digests);
         Ok(())
     };
-    let result = build_native_snapshot(input, output, None, session.as_mut(), true, manifest, expected_manifest, &current, frozen_packages);
+    let result = build_native_snapshot(input, output, None, session.as_mut(), true, manifest, expected_manifest, &current, frozen_packages, None);
     if result.is_err() && let Some(checker) = &mut session { checker.refuse(); }
     let times = result?;
     if measure { println!("{}", times.json()); }
@@ -39,10 +39,10 @@ pub(in crate::compiler) fn build_native(input: &Path, output: &Path, measure: bo
 }
 
 pub(in crate::compiler) fn build_native_in(input: &Path, output: &Path, expected: Option<&str>,
-    session: Option<&mut proof_session::Session>, finish: bool,
+    session: Option<&mut proof_session::Session>, links: Option<&super::LinkSession>,
     manifest: Option<&Path>, expected_manifest: Option<&str>,
 ) -> Result<super::Times, String> {
-    build_native_snapshot(input, output, expected, session, finish, manifest, expected_manifest, &|_| Ok(()), false)
+    build_native_snapshot(input, output, expected, session, false, manifest, expected_manifest, &|_| Ok(()), false, links)
 }
 
 /// The resident compiler's manifest-bound native build: `current` checks the request's input
@@ -50,14 +50,14 @@ pub(in crate::compiler) fn build_native_in(input: &Path, output: &Path, expected
 pub(in crate::compiler) fn build_native_checked(input: &Path, output: &Path, session: Option<&mut proof_session::Session>,
     manifest: &Path, expected_manifest: &str, current: &dyn Fn(&BuildInput) -> Result<(), String>,
 ) -> Result<super::Times, String> {
-    build_native_snapshot(input, output, None, session, true, Some(manifest), Some(expected_manifest), current, false)
+    build_native_snapshot(input, output, None, session, true, Some(manifest), Some(expected_manifest), current, false, None)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     mut session: Option<&mut proof_session::Session>, finish: bool,
     manifest: Option<&Path>, expected_manifest: Option<&str>, current: &dyn Fn(&BuildInput) -> Result<(), String>,
-    frozen_packages: bool,
+    frozen_packages: bool, links: Option<&super::LinkSession>,
 ) -> Result<super::Times, String> {
     let start = std::time::Instant::now();
     let read_input = if frozen_packages { BuildInput::read_frozen } else { BuildInput::read };
@@ -89,7 +89,7 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?;
     times.read_ns = read.as_nanos();
     let c = super::super::files::c_directories(&snapshot.parts)?;
-    let image = super::link(output, &object, &c, &mut times)?;
+    let image = super::link(output, &object, &c, &mut times, links)?;
     let start = std::time::Instant::now();
     if let Some(checker) = &mut session {
         checker.validate_publication().map_err(|e| display(&e))?;
@@ -143,7 +143,7 @@ pub(in crate::compiler) fn build_test_image(
         )
         .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         let c = super::super::files::c_directories(&snapshot.parts)?;
-        let image = output.map(|output| super::link(output, &object, &c, &mut times)).transpose()?;
+        let image = output.map(|output| super::link(output, &object, &c, &mut times, None)).transpose()?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|error| display(&error))?;
             checker.finish().map_err(|error| display(&error))?;

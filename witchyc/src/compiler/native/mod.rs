@@ -26,7 +26,7 @@ mod tls_grant;
 #[path = "../../../runtime/native/stderr_grant.rs"]
 mod stderr_grant;
 
-pub(super) use link::link;
+pub(super) use link::{LinkSession, link};
 
 use super::{
     Gate, analyze_gated, grant_document::LaunchPlan, instances, proof_measure, proof_session,

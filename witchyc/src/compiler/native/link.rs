@@ -40,6 +40,87 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 const RUNTIME_ARCHIVE: &str = env!("WITCHY_NATIVE_ARCHIVE_FILE");
 const ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", env!("WITCHY_NATIVE_ARCHIVE_FILE")));
 
+/// One build-session pins Clang's choice of linker and SDK for plain links.
+/// Every request still links its own object in a new private directory.
+#[derive(Default)]
+pub(in crate::compiler) struct LinkSession {
+    #[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
+    plain: std::cell::OnceCell<Option<Vec<String>>>,
+}
+
+#[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
+impl LinkSession {
+    fn run(&self, driver: &mut Command, dir: &Path) -> io::Result<std::process::Output> {
+        match self.plain.get() {
+            Some(Some(args)) => Command::new(&args[0]).args(&args[1..]).current_dir(dir).output(),
+            Some(None) => driver.output(),
+            None => {
+                // Capture the actual first link. A separate dry run would make
+                // even a one-request session pay a second driver startup.
+                let linked = driver.arg("-v").output()?;
+                if linked.status.success() {
+                    let _ = self.plain.set(plain_link(&linked.stderr));
+                }
+                Ok(linked)
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
+fn plain_link(trace: &[u8]) -> Option<Vec<String>> {
+    // Accept only the single, unambiguous Apple driver trace with the
+    // installed ld. Extra diagnostics, quoting or a new format leave all
+    // subsequent requests on the system driver. Never invoke a shell.
+    let mut lines = std::str::from_utf8(trace).ok()?.lines();
+    lines.next()?.strip_prefix("Apple clang version ")?;
+    lines.next()?.strip_prefix("Target: arm64-apple-")?;
+    lines.next()?.strip_prefix("Thread model: ")?;
+    let bin = lines.next()?.strip_prefix("InstalledDir: ")?;
+    let (ld, tail) = lines.next()?.strip_prefix(" \"")?.split_once("\" ")?;
+    if lines.next().is_some() || !Path::new(bin).is_absolute() || ld != format!("{bin}/ld")
+        || !ld.ends_with("/usr/bin/ld") || ld.contains(['"', '\\'])
+    {
+        return None;
+    }
+    let args: Vec<_> = tail.split(' ').collect();
+    if args.iter().any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_graphic())
+        || s.contains(['"', '\'', '\\', '@']))
+        || args.iter().filter(|&&s| s == "-o").count() != 1
+        || !args.windows(2).any(|a| a == ["-o", "image"])
+        || !args.windows(2).any(|a| a == ["-arch", "arm64"])
+        || !args.windows(2).any(|a| a == [RUNTIME_ARCHIVE, "program.o"])
+        || !args.contains(&"-dead_strip")
+    {
+        return None;
+    }
+    Some(std::iter::once(ld).chain(args).map(str::to_owned).collect())
+}
+
+#[cfg(all(test, target_os = "macos", not(witchy_native_sanitized)))]
+#[test]
+fn plain_links_require_one_unambiguous_driver_command() {
+    let trace = concat!(
+        "Apple clang version 21.0.0\nTarget: arm64-apple-darwin\nThread model: posix\n",
+        "InstalledDir: /tools/usr/bin\n",
+        " \"/tools/usr/bin/ld\" -arch arm64 -syslibroot /SDK -o image -dead_strip ",
+        "libwitchy_runtime.a program.o -lSystem\n",
+    );
+    assert_eq!(plain_link(trace.as_bytes()).unwrap(), [
+        "/tools/usr/bin/ld", "-arch", "arm64", "-syslibroot", "/SDK", "-o", "image",
+        "-dead_strip", "libwitchy_runtime.a", "program.o", "-lSystem",
+    ]);
+    for bad in [
+        trace.replace("/bin/ld", "/bin/tool"), trace.replace("arm64", "x86_64"),
+        trace.replace("ld\"", "ld\" -o elsewhere"), trace.replace("image", "elsewhere"),
+        trace.replace("-lSystem", "@options"), trace.replace("/SDK", "\"/my SDK\""),
+        trace.replace("program.o", "foreign.o"), trace.replace(" -dead_strip", ""),
+        format!("{trace} \"/tools/usr/bin/ld\" -o image\n"),
+    ] {
+        assert_eq!(plain_link(bad.as_bytes()), None, "{bad}");
+    }
+}
+
 /// All linker writes are private, on the output filesystem, until final publication.
 pub(in crate::compiler) struct Image(PathBuf);
 
@@ -81,6 +162,7 @@ pub(in crate::compiler) fn link(
     object: &NativeObject,
     c_directories: &[PathBuf],
     times: &mut Times,
+    links: Option<&LinkSession>,
 ) -> Result<Image, String> {
     let phase = Instant::now();
     let parent = output
@@ -171,13 +253,19 @@ pub(in crate::compiler) fn link(
         linker.arg("aws_lc_fips.a").arg("-lpthread");
     }
     #[cfg(all(target_os = "macos", not(witchy_native_sanitized)))]
-    if let Some((_, args)) = qualification {
-        linker = Command::new(&args[0]);
-        linker.current_dir(&image.0).args(&args[1..]);
-    }
-    let linked = linker
-        .output()
-        .map_err(|e| format!("start native linker: {e}"))?;
+    let linked = if let Some((_, args)) = qualification {
+        Command::new(&args[0]).current_dir(&image.0).args(&args[1..]).output()
+    } else if let Some(links) = links && !object.foreign && !object.requires_aws_lc {
+        links.run(&mut linker, &image.0)
+    } else {
+        linker.output()
+    };
+    #[cfg(any(not(target_os = "macos"), witchy_native_sanitized))]
+    let linked = {
+        let _ = links;
+        linker.output()
+    };
+    let linked = linked.map_err(|e| format!("start native linker: {e}"))?;
     times.link_ns = phase.elapsed().as_nanos();
     if !linked.status.success() {
         return Err(format!(

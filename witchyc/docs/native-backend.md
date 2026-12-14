@@ -354,6 +354,20 @@ It retains the configured proof checker across builds and responds with
 `witchy.native-build.v1` measurement records. Each accepted request still
 runs native code generation and linking.
 
+For a plain macOS link, the first successful link in a build session asks
+the system Clang driver to show its invocation of `ld`. If the trace names
+one unambiguous linker in the selected toolchain, subsequent plain links
+use that executable and argument list directly. This keeps the driver's
+SDK, deployment target and libraries for the session. Restart the session
+after changing the toolchain. Unrecognized traces, foreign C, provider
+and sanitizer links use the driver. There is no session cache of objects
+or executables. Each link uses a new private directory and the usual
+snapshot checks before publication.
+
+Use `scripts/bench-native-go.py "$WITCHYC" --session` to include the warm
+session in the scalar edit comparison. The benchmark checks the output of
+each edit and compares both Witchy executables byte for byte.
+
 A macOS session smoke check with the fresh Lean checker built two revisions
 of a function with a verified return-value contract. Each build reported
 one Lean invocation, and the executables printed `41` and `42`. A third
