@@ -77,6 +77,7 @@ struct Body<'a, 'b> {
     words: Vec<Variable>,
     return_slot: Option<Value>,
     index_mask: Option<Value>,
+    path_mask: Option<Value>,
     prepared_index: Option<(scan::index::Request, Value)>,
     entry_grants: Option<Value>,
     frame_bytes: u32,
@@ -140,6 +141,7 @@ pub(super) fn lower(
         words: Vec::new(),
         return_slot,
         index_mask: None,
+        path_mask: None,
         prepared_index: None,
         entry_grants: None,
         frame_bytes: 0,
@@ -245,8 +247,9 @@ pub(super) fn lower(
         }
         body.set(i as u32, &values)?;
     }
-    if abi.index.as_ref().is_some_and(|s| s.extra_parameter()) {
-        body.index_mask = args.next();
+    if let Some(index) = &abi.index {
+        if index.uses_index() { body.index_mask = args.next(); }
+        if index.uses_paths() { body.path_mask = args.next(); }
     }
     // The synthetic logical EntryConsole assignment is emitted below using this value.
     if entry_function {

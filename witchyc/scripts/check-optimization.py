@@ -9061,6 +9061,180 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
             assert run(exe, "--output", "--allocator", "--input=" + str(data)).stdout == want
 
 
+def check_byte_paths():
+    # Exercise every byte pair, including hash collisions. A caller uses
+    # a known literal, a different literal and a value passed via a relay.
+    text = """import console
+
+fn member(keys: &[U8], c: U8) -> Bool:
+    let mut k: U64 = 0
+    while k < keys.len():
+        if keys[k] == c:
+            return true
+        k += 1
+    return false
+
+fn one(xs: &[U8], i: U64, keys: &[U8]) -> U64:
+    if i == xs.len():
+        return 81
+    if member(keys, xs[i]):
+        return i + 50
+    return 8
+
+fn rate(keys: &str, xs: &[U8]) -> U64:
+    let mut i: U64 = 0
+    let mut s: U64 = 0
+    while i <= xs.len():
+        let n = one(xs, i, keys.as_bytes())
+        s += n + one(xs, i, "Q".as_bytes())
+        i += 1
+    return s
+
+fn pair(keys: &[U8], xs: &[U8], i: U64) -> Result<U64, U64>:
+    if i == xs.len():
+        return Err(5)
+    if xs[i] == keys[0] || xs[i] == keys[2]:
+        if i + 1 < xs.len() && xs[i + 1] == keys[1]:
+            return Ok(11 + i)
+        if i + 1 == xs.len():
+            return Err(6)
+    return Err(7)
+
+fn value(xs: &[U8], keys: &str) -> U64:
+    let mut i: U64 = 0
+    let mut s: U64 = 0
+    while i <= xs.len():
+        match pair(keys.as_bytes(), xs, i):
+            Ok(n):
+                s += n
+            Err(code):
+                s += code
+        i += 1
+    return s
+
+fn relay(xs: &[U8], mask: &str) -> U64:
+    return value(xs, mask)
+
+fn token(at: U64, cells: &[U8], name: &[U8]) -> Bool:
+    let mut i = at
+    let mut n: U64 = 0
+    while n < name.len():
+        if i == cells.len() || cells[i] != name[n]:
+            return false
+        i += 1
+        n += 1
+    return true
+
+fn visit(cells: &[U8], name: &str) -> U64:
+    let mut at: U64 = 0
+    let mut n: U64 = 0
+    while at <= cells.len():
+        if token(at, cells, name.as_bytes()):
+            n += at + 1
+        at += 1
+    return n
+
+fn main(out: Console<Write>):
+    let mut data: [U8; 2] = [0; 2]
+    for i in 0..65536:
+        data[0] = U8.truncate(i)
+        data[1] = U8.truncate(i >> 8)
+        let xs = data.slice()
+        out.print_byte(U8.truncate(value(xs, "AzQ")))
+        out.print_byte(U8.truncate(value(xs, "Qa!")))
+        out.print_byte(U8.truncate(relay(xs, "zzz")))
+        out.print_byte(U8.truncate(rate("AZa", xs)))
+    out.print_int(value(data.slice().part(0, 0), "jkm"))
+    out.print_int(rate("", data.slice()))
+    let mut row: [U8; 5] = [65; 5]
+    row[1] = 66
+    row[2] = 67
+    row[3] = 68
+    for n in 0..6:
+        let bytes = row.slice().part(0, n)
+        out.print_int(visit(bytes, "ABCD"))
+        out.print_int(visit(bytes, "BCDA"))
+"""
+    def pair(a, b, key):
+        first = 11 if a in key[::2] and b == key[1] else 7
+        return first + (6 if b in key[::2] else 7) + 5
+
+    def rate(a, b, key):
+        return (50 if a in key else 8) + (51 if b in key else 8) + 81
+
+    expected = bytearray()
+    for n in range(65536):
+        a, b = n & 255, n >> 8
+        for key in (b"AzQ", b"Qa!", b"zzz"):
+            expected.append(pair(a, b, key))
+        expected.append((rate(a, b, b"AZa") + rate(a, b, b"Q")) & 255)
+    expected += b"5\n194\n"
+    for n in range(6):
+        expected += f"{int(n >= 4)}\n{2 if n == 5 else 0}\n".encode()
+
+    def selected(rows):
+        return {r["instance_key"].split("@")[0]: r["decisions"].split("=")[-1]
+                for r in rows if r["pass"] == "scan" and "byte-path" in r["decisions"]}
+
+    full = {"rate": "byte-path", "value": "byte-path2", "visit": "byte-path4"}
+    for options, want in (({}, full),
+                          (dict(WITCHY_NATIVE_OPT_BUDGET="32768"), full | {"visit": "byte-path2"}),
+                          (dict(WITCHY_NATIVE_OPT_DISABLE="bytepaths"), {}),
+                          (dict(WITCHY_NATIVE_ARGUMENTS="off"), {})):
+        _, rows = byte_program(text, streams="input=absent,output=local", **options)
+        assert selected(rows) == want, selected(rows)
+        assert run(exe, "--output").stdout == expected
+
+    # A shorter literal can fail on the default path. A cursor past the
+    # last byte must also reach the ordinary checked access.
+    failing = """import console
+
+fn choose(numbers: &[U8], markers: &[U8], pos: U64) -> U64:
+    if numbers[pos] == markers[0]:
+        return 2
+    if numbers[pos] == markers[1]:
+        return 3
+    return 4
+
+fn run(numbers: &[U8], pattern: &str, limit: U64) -> U64:
+    let mut pos: U64 = 0
+    let mut total: U64 = 0
+    while pos < limit:
+        let v = choose(numbers, pattern.as_bytes(), pos)
+        total += v
+        pos += 1
+    return total
+
+fn main(out: Console<Write>, input: Console<Read>):
+    let data: [U8; 3] = [65; 3]
+    let mode = input.next_byte()
+    if mode == 0:
+        out.print_int(run(data.slice(), "AB", 3))
+    else if mode == 1:
+        out.print_int(run(data.slice(), "B", 3))
+    else if mode == 2:
+        out.print_int(run(data.slice(), "CD", 4))
+    else:
+        out.print_int(run(data.slice(), "", 1))
+"""
+    data = Path(tmp).resolve() / "mode"
+    outcomes = []
+    for disabled in ("", "bytepaths"):
+        _, rows = byte_program(failing, streams="input=buffered,output=local",
+                               WITCHY_NATIVE_OPT_DISABLE=disabled)
+        assert selected(rows) == ({} if disabled else {"run": "byte-path"})
+        for mode in range(4):
+            data.write_bytes(bytes([mode]))
+            proc = subprocess.run([exe, "--output", "--input=" + str(data)],
+                                  capture_output=True, env=env, timeout=10)
+            if mode:
+                assert proc.returncode and not proc.stdout, (mode, proc.stderr)
+            else:
+                assert proc.returncode == 0 and proc.stdout == b"6\n"
+            outcomes.append(proc.returncode)
+    assert outcomes[:4] == outcomes[4:]
+
+
 def check_dispatch_index():
     # Shared immutable source, early return, a step that can go past the
     # last element, another source in the same loop, and an unindexed caller.
@@ -9484,7 +9658,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

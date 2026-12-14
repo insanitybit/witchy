@@ -97,12 +97,18 @@ impl Body<'_, '_> {
                 Input::All => {}
             }
         }
-        if callee.index.as_ref().is_some_and(|s| s.extra_parameter()) {
-            args.push(self.index_argument(call));
+        if let Some(index) = &callee.index {
+            if index.uses_index() { args.push(self.index_argument(call)); }
+            if let Some(mask) = index.path_argument(call) { args.push(self.constant(mask)); }
         }
         // Each nested argument has already applied its own write barrier.
         if !self.has_plain_arguments(call) {
             self.reads.clear();
+        }
+        if destination.is_none() && temporary.is_none() && callee.result_fields.is_none()
+            && let Some(values) = self.guarded_path(call, reference, &args)
+        {
+            return Ok(values);
         }
         let inst = self.fb.ins().call(reference, &args);
         if let Some(bits) = callee.result_fields {

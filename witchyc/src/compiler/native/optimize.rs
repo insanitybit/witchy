@@ -143,6 +143,7 @@ pub(super) struct Pipeline {
     maps: bool,
     zipmaps: bool,
     pub(super) index_budget: usize,
+    pub(super) byte_path_budget: usize,
     pub(super) mapcall_budget: usize,
     pub(super) late_maps: bool,
     pub(super) fold: bool,
@@ -286,6 +287,7 @@ impl Pipeline {
         let mut maps = scan;
         let mut zipmaps = scan;
         let mut indexes = scan;
+        let mut byte_paths = scan;
         let mut mapcalls = zipmaps;
         let mut late_maps = true;
         let mut rangescan = scan;
@@ -358,6 +360,7 @@ impl Pipeline {
                 "maps" => maps = false,
                 "fold" => fold = false,
                 "indexes" => indexes = false,
+                "bytepaths" => byte_paths = false,
                 "scan" => scan = false,
                 "frames" => frames = false,
                 "quotient" => quotient = false,
@@ -530,6 +533,7 @@ impl Pipeline {
             lanes: lanes && scan,
             original_scan,
             index_budget: if indexes && scan { cap(1 << 16) } else { 0 },
+            byte_path_budget: if byte_paths && scan { cap(1 << 17) } else { 0 },
             maps: maps && scan,
             zipmaps,
             late_maps: late_maps && late_conditions,
@@ -1292,14 +1296,14 @@ impl Pipeline {
             }
         }
         let Some(report) = &mut self.report else {
-            return inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.returns, self.result_budget, self.scan && (self.fold || self.rangescan), None);
+            return inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.returns, self.result_budget, self.scan && (self.fold || self.rangescan), self.byte_path_budget.min(128), None);
         };
         let mut trace = Vec::new();
-        let decisions = inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.returns, self.result_budget, self.scan && (self.fold || self.rangescan), Some(&mut trace))?;
+        let decisions = inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.returns, self.result_budget, self.scan && (self.fold || self.rangescan), self.byte_path_budget.min(128), Some(&mut trace))?;
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, 0, None)?)
         } else {
             None
         };

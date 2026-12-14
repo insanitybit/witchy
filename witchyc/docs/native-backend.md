@@ -1757,6 +1757,29 @@ it runs the original branch, including early returns. Slices longer than
 64 bytes and calls without an index use the scalar path. The parameter
 is private and never added to a task adapter.
 
+A repeated call can also classify a byte window using a literal passed
+to the enclosing function. After verification, the compiler follows the
+helper's path for bytes unequal to the constants it tests. It records
+each prefix that might change the result. For a wider window it must
+also follow every recorded prefix and prove the same result whenever
+the next byte misses. The evaluator admits only bounded work on local
+scalars, shared bytes and known control flow. A possible trap or effect
+on the path being replaced rules it out.
+
+The caller passes one private mask word. A one-, two- or four-byte
+read at the cursor can select a proved result only if the whole window
+is in bounds and its mask bit is set. The compiler clears the bit for
+every exceptional prefix, so a hash collision keeps the ordinary call.
+Dynamic arguments, short tails and unsupported literals also keep that
+call. Arguments still run once in their original order. The extra word
+requires no runtime allocation and never crosses a task boundary.
+
+The compiler considers at most 128 literal arguments of up to 64 bytes.
+It tracks at most 16 exceptional prefixes per width with a total module
+budget of 131,072 work units. The first 32,768 units are reserved for
+the shorter windows. The scan report identifies the selected width as
+`byte-path`, `byte-path2` or `byte-path4`.
+
 After verification, a private function from one byte to an unsigned
 integer with enough branching can become a table lookup. The compiler
 evaluates all 256 inputs under a fixed work limit. Every path taken must
@@ -1796,8 +1819,9 @@ equal loads along a single path with no intervening call, write or fence.
 Use `WITCHY_NATIVE_OPT_REPORT` to inspect the stream and byte-table
 decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts
 `stdio` (shared streams), `byteinput` (runtime cursor), `inputruns`
-(scalar appends), `indexes` (scalar dispatch), `bytetable` (ordinary
-calls) and `descending` (omit the countdown proof).
+(scalar appends), `indexes` (scalar dispatch), `bytepaths` (ordinary
+helper calls), `bytetable` (ordinary byte classification) and
+`descending` (omit the countdown proof).
 
 #### Bounded arithmetic loops
 

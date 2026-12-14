@@ -260,7 +260,11 @@ pub(super) struct SignatureTrace {
     pub results_left: usize,
 }
 
+type LiteralSite = (usize, usize, std::sync::Arc<str>);
+
 pub(super) struct Private {
+    // Only small immutable inputs for bounded private-call evaluation.
+    pub literals: Vec<LiteralSite>,
     pub inputs: Vec<Vec<Input>>,
     // Only ordinary private calls may acquire an extra byte index. None
     // means demand was disabled or a foreign operation prevents reuse.
@@ -275,6 +279,8 @@ enum ResultEdge {
 }
 
 struct Demand {
+    literal_limit: usize,
+    literals: Vec<LiteralSite>,
     results: Vec<u64>,
     return_edges: BTreeMap<usize, Vec<ResultEdge>>,
     // A zero mask is meaningful only for a producer with a recorded caller.
@@ -326,6 +332,7 @@ pub(super) fn inputs(
     returns: bool,
     result_fuel: usize,
     track_short: bool,
+    literal_limit: usize,
     mut trace: Option<&mut Vec<SignatureTrace>>,
 ) -> super::Result<Private> {
     let mut records = vec![];
@@ -372,6 +379,8 @@ pub(super) fn inputs(
     }
     let n = *offsets.last().unwrap();
     let mut d = Demand {
+        literal_limit,
+        literals: Vec::new(),
         results: vec![0; plan.instances.len()],
         return_edges: BTreeMap::new(),
         tracked: BTreeSet::new(),
@@ -604,6 +613,7 @@ pub(super) fn inputs(
         Vec::new()
     };
     Ok(Private {
+        literals: d.literals,
         adapters,
         short_slices,
         results,
@@ -1166,6 +1176,12 @@ impl Visit for Demand {
             self.results[target] = u64::MAX;
         }
         for (i, arg) in c.args.iter().enumerate() {
+            if self.literals.len() < self.literal_limit
+                && let Value::StaticStr(text) = &arg.kind
+                && !text.is_empty() && text.len() <= 64
+            {
+                self.literals.push((target, i, text.clone()));
+            }
             let dest = self.offsets[target] + i;
             self.connect(dest, arg);
             let project = self.result_fuel != 0 && self.records[dest];

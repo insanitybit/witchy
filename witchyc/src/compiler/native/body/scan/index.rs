@@ -16,6 +16,8 @@ use crate::compiler::{
     scalar::Scalar,
 };
 use std::collections::BTreeMap;
+mod evaluate;
+mod paths;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Dispatch {
@@ -37,10 +39,11 @@ pub(in crate::compiler::native::body) struct Request {
 pub(in crate::compiler::native) struct Index {
     prepare: Option<Request>,
     consume: Option<Dispatch>,
+    paths: Option<paths::Masks>,
 }
 
 impl Index {
-    pub(in crate::compiler::native) fn extra_parameter(&self) -> bool {
+    pub(in crate::compiler::native) fn uses_index(&self) -> bool {
         self.consume.is_some()
     }
 }
@@ -111,7 +114,11 @@ fn loan(plan: &Plan, f: &Function, id: u32) -> bool {
 }
 
 fn source(call: &InstanceCall, dispatch: Dispatch) -> Option<u32> {
-    let arg = call.args.get(dispatch.bytes as usize)?;
+    argument(call, dispatch.bytes as usize)
+}
+
+fn argument(call: &InstanceCall, index: usize) -> Option<u32> {
+    let arg = call.args.get(index)?;
     // A borrowed string to shared bytes is the same address and extent.
     match &arg.kind {
         Logical::Widen(v) => root(v),
@@ -139,6 +146,7 @@ pub(in crate::compiler::native) fn plan(
     private: &Private,
     layout: &Layout<'_>,
     mut budget: usize,
+    path_budget: usize,
 ) -> BTreeMap<usize, Box<Index>> {
     let mut result: BTreeMap<usize, Box<Index>> = BTreeMap::new();
     let Some(adapters) = &private.adapters else {
@@ -209,6 +217,7 @@ pub(in crate::compiler::native) fn plan(
             break;
         }
     }
+    paths::plan(plan, private, layout, &mut result, path_budget);
     result
 }
 
