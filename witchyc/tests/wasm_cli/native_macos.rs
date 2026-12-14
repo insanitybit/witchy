@@ -32,8 +32,7 @@ fn macos_native_net_requires_one_explicit_numeric_grant() {
         let other_closed = other.raw_close()
     let closed = narrowed.raw_close()
 "#).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "client", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "client", None);
     let client = fixture.0.join("client");
     for grants in [vec![], vec!["--net=invalid/name:1"], vec!["--net=127.0.0.1:1", "--net=127.0.0.1:2"]] {
         let run = Command::new(&client).arg("--output").args(grants).output().unwrap();
@@ -138,8 +137,7 @@ fn macos_native_input_reads_only_when_granted() {
         fixture.0.join("main.wy"),
         "fn main(input: Console<Read>, out: Console<Write>):\n    out.print_int(input.next_byte())\n    out.print_int(input.next_run() >> 56)\n    out.print_int(input.next_run())\n",
     ).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "reader", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "reader", None);
     let reader = fixture.0.join("reader");
     let input = fixture.0.join("input");
     fs::write(&input, b"ab\n").unwrap();
@@ -205,8 +203,7 @@ fn macos_native_file_reads_from_explicit_grant() {
     fs::create_dir(fixture.0.join("dir")).unwrap();
     std::os::unix::fs::symlink("../input", fixture.0.join("dir/link")).unwrap();
     std::os::unix::fs::symlink("dir", fixture.0.join("dir-link")).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "reader", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "reader", None);
     let reader = fixture.0.join("reader");
     let options = ["--output"];
     let allowed = Command::new(&reader)
@@ -267,8 +264,7 @@ fn main(out: Console<Write>):
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "wide", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "wide", None);
     let run = Command::new(fixture.0.join("wide")).arg("--output").output().unwrap();
     assert!(run.status.success(), "{run:?}");
     assert_eq!(run.stdout, b"7\n42\n");
@@ -303,8 +299,7 @@ fn macos_native_listener_accepts_on_explicit_endpoint() {
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "server", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "server", None);
     let server = fixture.0.join("server");
     let denied = Command::new(&server).output().unwrap();
     assert_eq!(denied.status.code(), Some(2), "{denied:?}");
@@ -353,8 +348,7 @@ fn macos_native_try_accept_reports_would_block_without_a_peer() {
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "server", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "server", None);
     let run = Command::new(fixture.0.join("server"))
         .args(["--output", "--clock"])
         .arg("--listen=127.0.0.1:0")
@@ -396,8 +390,7 @@ fn macos_native_listener_accepts_again_after_stream_reset() {
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "server", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "server", None);
     let probe = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = probe.local_addr().unwrap();
     drop(probe);
@@ -475,8 +468,7 @@ fn macos_native_group_wait_distinguishes_two_live_sockets() {
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "server", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "server", None);
     let probe = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = probe.local_addr().unwrap();
     drop(probe);
@@ -570,8 +562,7 @@ fn macos_native_directory_opens_only_rooted_regular_files() {
 "#,
     );
     fs::write(fixture.0.join("main.wy"), source).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "reader", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "reader", None);
     let reader = fixture.0.join("reader");
     let denied = Command::new(&reader).arg("--output").output().unwrap();
     assert_eq!(denied.status.code(), Some(2), "{denied:?}");
@@ -612,8 +603,7 @@ fn macos_native_write_file_commits_only_on_close() {
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "writer", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "writer", None);
     let target = fixture.0.join("target");
     fs::write(&target, b"old").unwrap();
     fs::write(fixture.0.join("abandon"), b"N").unwrap();
@@ -658,8 +648,7 @@ fn macos_native_write_file_streams_past_the_old_snapshot_size() {
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "writer", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "writer", None);
     let run = Command::new(fixture.0.join("writer"))
         .current_dir(&fixture.0)
         .args(["--output", "--write-file=large"])
@@ -746,8 +735,7 @@ fn macos_native_write_directory_creates_only_under_granted_root() {
     }
     source.push_str("    let child_closed = child.raw_close()\n");
     fs::write(fixture.0.join("main.wy"), source).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "mkdir", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "mkdir", None);
     let removable = fixture.0.join("root/nested/to-remove");
     fs::write(&removable, b"remove").unwrap();
     let app = fixture.0.join("mkdir");
@@ -811,8 +799,7 @@ fn main(dir: Dir, out: Console<Write>):
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "mix", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "mix", None);
     use std::os::unix::fs::MetadataExt;
     let identity = fs::metadata(fixture.0.join("root")).unwrap();
     let denied = Command::new(fixture.0.join("mix"))
@@ -851,8 +838,7 @@ fn main(policy: Policy, out: Console<Write>):
 "#,
     )
     .unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "policy", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "policy", None);
     let executable = fixture.0.join("policy");
     let run = |grants: &[&str]| Command::new(&executable).arg("--output").args(grants).output().unwrap();
     let allowed = run(&["--grant=Policy.count=42", "--grant=Policy.enabled=true"]);
@@ -904,8 +890,7 @@ fn macos_native_data_directory_stages_writes_and_refuses_protected_names() {
     }
     source.push_str("    let done = dir.raw_close()\n");
     fs::write(fixture.0.join("main.wy"), source).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "writer", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "writer", None);
     let staging = root.join(".witchy-staging");
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().mode(0o700).create(&staging).unwrap();
@@ -980,8 +965,7 @@ fn macos_native_plain_output_marks_lines_and_escapes_bytes() {
     out.print_byte(U8.truncate(10))
     out.print_int(42)
 "#).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "output", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "output", None);
     let executable = fixture.0.join("output");
     let denied = Command::new(&executable).args(["--output", "--plain-output"]).output().unwrap();
     assert_eq!(denied.status.code(), Some(2));
@@ -1014,8 +998,7 @@ fn macos_native_public_digests_match_shared_vectors() {
         out.print_byte(wide[index])
     out.print_int(provider.raw_sha384(abc.slice(), small.slice_mut()))
 "#).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "digests", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "digests", None);
     #[cfg(witchy_native_aws_lc)]
     {
         let libraries = Command::new("/usr/bin/otool")
@@ -1061,8 +1044,7 @@ fn macos_native_p384_agrees_and_rejects_off_curve_points() {
     assert!(!source.contains("out.line"));
     let fixture = Fixture::new();
     fs::write(fixture.0.join("main.wy"), source).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "agreement", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "agreement", None);
 
     let executable = fixture.0.join("agreement");
     let without_rand = Command::new(&executable).arg("--output").output().unwrap();
@@ -1083,8 +1065,7 @@ fn macos_native_signer_binds_each_checked_parameter() {
     out.print_int(targets.raw_public_key(short.slice_mut()))
     out.print_int(root.raw_public_key(short.slice_mut()))
 "#).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "signers", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "signers", None);
     fs::write(fixture.0.join("targets-seed"), [1; 32]).unwrap();
     fs::write(fixture.0.join("root-seed"), [2; 32]).unwrap();
     let launch = |bindings: &[&str], root_seed: &str| {
@@ -1126,8 +1107,7 @@ fn macos_native_environment_secrets_are_exclusive_of_env_grants() {
     for index in 0..32:
         out.print_byte(U8.truncate(key.raw_digest_byte(index)))
 "#).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "secrets", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "secrets", None);
     let launch = |flags: &[&str]| Command::new(fixture.0.join("secrets"))
         .env_clear()
         .env("TOKEN", "A").env("KEY", "demo")
@@ -1172,8 +1152,7 @@ fn macos_native_secret_store_preserves_lookup_rights() {
     let missing = store.raw_get()
     out.print_int(missing.raw_status())
 "#).unwrap();
-    let built = fixture.run(&["build", "main.wy", "-o", "secrets", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("main.wy", "secrets", None);
     let run = Command::new(fixture.0.join("secrets"))
         .env_clear()
         .env("a", "visible")

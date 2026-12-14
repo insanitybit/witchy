@@ -11,10 +11,22 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn write_program(fixture: &Fixture, name: &str, source: &str, manifest: &str) -> (String, String) {
+    let input = format!("{name}.wy");
+    let grants = format!("{name}.grants.toml");
+    fs::write(fixture.0.join(&input), source).unwrap();
+    fs::write(fixture.0.join(&grants), manifest).unwrap();
+    (input, grants)
+}
+
 fn build(fixture: &Fixture, name: &str, source: &str, manifest: &str) -> Output {
-    fs::write(fixture.0.join(format!("{name}.wy")), source).unwrap();
-    fs::write(fixture.0.join(format!("{name}.grants.toml")), manifest).unwrap();
-    fixture.run(&["build", &format!("{name}.wy"), "-o", name, "--target=macos-arm64", &format!("--manifest={name}.grants.toml")])
+    let (input, grants) = write_program(fixture, name, source, manifest);
+    fixture.run(&["build", &input, "-o", name, "--target=macos-arm64", &format!("--manifest={grants}")])
+}
+
+fn runtime_program(fixture: &Fixture, name: &str, source: &str, manifest: &str) {
+    let (input, grants) = write_program(fixture, name, source, manifest);
+    fixture.runtime_program(&input, name, Some(&grants));
 }
 
 fn run(fixture: &Fixture, name: &str, args: &[&str]) -> Output {
@@ -50,8 +62,7 @@ else:
     fn main(other: Console<Write>):
         other.print_int(43)
 "#;
-    let built = build(&fixture, "hello", source, "[launch]\nversion = 1\n");
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "hello", source, "[launch]\nversion = 1\n");
     let hello = run(&fixture, "hello", &[]);
     assert!(hello.status.success(), "{hello:?}");
     assert_eq!(hello.stdout, b"42\n");
@@ -60,8 +71,7 @@ else:
         refused(&run(&fixture, "hello", &[flag]), "launch refused");
     }
     // A build without a manifest keeps the development launch.
-    let dev = fixture.run(&["build", "hello.wy", "-o", "dev", "--target=macos-arm64"]);
-    assert!(dev.status.success(), "{dev:?}");
+    fixture.runtime_program("hello.wy", "dev", None);
     assert_eq!(run(&fixture, "dev", &[]).status.code(), Some(2));
     assert_eq!(run(&fixture, "dev", &["--output"]).stdout, b"42\n");
     refused(&run(&fixture, "dev", &["--measure-sandbox"]), "requires --output");
@@ -92,8 +102,7 @@ fn manifest_directory_argument_is_read_only_and_link_free() {
     fs::write(fixture.0.join("notes/a.txt"), b"A").unwrap();
     fs::write(fixture.0.join("notes/sub/a.txt"), b"S").unwrap();
     symlink("notes", fixture.0.join("alias")).unwrap();
-    let built = build(&fixture, "notes-tool", &reader("Dir<Read>"), &format!("{PROJECT} }}\n"));
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "notes-tool", &reader("Dir<Read>"), &format!("{PROJECT} }}\n"));
     let absolute = fixture.0.canonicalize().unwrap().join("notes");
     for args in [vec!["--project", "./notes"], vec!["--project=notes"], vec!["--project", absolute.to_str().unwrap()], vec!["--project", "notes/sub/.."]] {
         let ok = run(&fixture, "notes-tool", &args);
@@ -127,8 +136,7 @@ fn manifest_within_keeps_an_argument_under_its_root() {
     for file in ["allowed/a.txt", "allowed/notes/a.txt", "allowed/notes/deep/a.txt", "outside/a.txt"] { fs::write(fixture.0.join(file), b"A").unwrap(); }
     symlink("../outside", fixture.0.join("allowed/escape")).unwrap();
     let manifest = format!("{PROJECT}, within = {{ from = \"cwd\", path = \"allowed\" }} }}\n");
-    let built = build(&fixture, "within", &reader("Dir<Read>"), &manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "within", &reader("Dir<Read>"), &manifest);
     let root = fixture.0.canonicalize().unwrap();
     for args in [vec!["--project", "allowed/notes"], vec!["--project", "allowed"], vec!["--project", root.join("allowed/notes/deep").to_str().unwrap()]] {
         let ok = run(&fixture, "within", &args);
@@ -140,16 +148,14 @@ fn manifest_within_keeps_an_argument_under_its_root() {
     refused(&run(&fixture, "within", &["--project", "."]), "outside the directory");
     // A path relative to a startup directory already below the root is below it.
     let absolute = format!("{PROJECT}, within = {{ from = \"literal\", value = \"{}\" }} }}\n", root.join("allowed").display());
-    let built = build(&fixture, "within-absolute", &reader("Dir<Read>"), &absolute);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "within-absolute", &reader("Dir<Read>"), &absolute);
     let nested = Command::new(fixture.0.join("within-absolute")).current_dir(fixture.0.join("allowed/notes")).args(["--project", "deep"]).output().unwrap();
     assert!(nested.status.success(), "{nested:?}");
     assert_eq!(nested.stdout, b"7\n0\n65\n");
 
     // A mount below the root is another device: macOS mounts its Preboot volume there.
     let devices = format!("{PROJECT}, within = {{ from = \"literal\", value = \"/System/Volumes\" }} }}\n");
-    let built = build(&fixture, "devices", "fn main(project: Dir<Read>, out: Console<Write>):\n    out.print_int(7)\n", &devices);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "devices", "fn main(project: Dir<Read>, out: Console<Write>):\n    out.print_int(7)\n", &devices);
     assert_eq!(run(&fixture, "devices", &["--project", "/System/Volumes"]).stdout, MARK);
     refused(&run(&fixture, "devices", &["--project", "/System/Volumes/Preboot"]), "another device");
 
@@ -157,8 +163,7 @@ fn manifest_within_keeps_an_argument_under_its_root() {
     fs::hard_link(fixture.0.join("outside/a.txt"), fixture.0.join("allowed/linked.txt")).unwrap();
     fs::write(fixture.0.join("allowed/plain.txt"), b"P").unwrap();
     let files = "[launch]\nversion = 1\n[flags]\nconfig = { type = \"path\" }\n[files]\nconfig = { path = { from = \"arg\", name = \"config\" }, within = { from = \"cwd\", path = \"allowed\" } }\n";
-    let built = build(&fixture, "config", "fn main(config: File<Read>, out: Console<Write>):\n    out.print_int(7)\n    out.print_int(config.raw_read_byte())\n", files);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "config", "fn main(config: File<Read>, out: Console<Write>):\n    out.print_int(7)\n    out.print_int(config.raw_read_byte())\n", files);
     assert_eq!(run(&fixture, "config", &["--config", "allowed/plain.txt"]).stdout, b"7\n80\n");
     refused(&run(&fixture, "config", &["--config", "allowed/linked.txt"]), "more than one link");
     refused(&run(&fixture, "config", &["--config", "outside/a.txt"]), "outside the directory");
@@ -176,42 +181,35 @@ fn manifest_sources_resolve_through_one_typed_resolver() {
     for byte in b".secret" { source.push_str(&format!("    project.raw_path_byte(U8.truncate({byte}))\n")); }
     source.push_str("    out.print_int(project.raw_probe())\n");
     let cwd = "[launch]\nversion = 1\n[dirs]\nproject = { root = { from = \"cwd\", path = \"data\" }, rights = [\"Read\"], policy = \"data-only\" }\n";
-    let built = build(&fixture, "cwd", &source, cwd);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "cwd", &source, cwd);
     assert_eq!(run(&fixture, "cwd", &[]).stdout, b"7\n0\n68\n0\n");
     let plain = cwd.replace(", policy = \"data-only\"", "");
-    let built = build(&fixture, "cwd-plain", &source, &plain);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "cwd-plain", &source, &plain);
     assert_eq!(run(&fixture, "cwd-plain", &[]).stdout, b"7\n0\n68\n1\n");
 
     // home comes from the account database, whatever $HOME says.
     let home = "[launch]\nversion = 1\n[dirs]\nproject = { root = { from = \"home\" }, rights = [\"Read\"] }\n";
-    let built = build(&fixture, "home", "fn main(project: Dir<Read>, out: Console<Write>):\n    out.print_int(7)\n", home);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "home", "fn main(project: Dir<Read>, out: Console<Write>):\n    out.print_int(7)\n", home);
     let launched = Command::new(fixture.0.join("home")).env("HOME", "/nonexistent").output().unwrap();
     assert_eq!(launched.stdout, MARK, "{launched:?}");
     let missing = home.replace("from = \"home\" }", "from = \"home\", path = \"witchy-absent-for-manifest-test\" }");
-    let built = build(&fixture, "home-missing", "fn main(project: Dir<Read>, out: Console<Write>):\n    out.print_int(7)\n", &missing);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "home-missing", "fn main(project: Dir<Read>, out: Console<Write>):\n    out.print_int(7)\n", &missing);
     refused(&run(&fixture, "home-missing", &[]), "does not exist");
 
     // An inherited descriptor, checked against the grant's kind, and the launcher's stdin.
     let input = "fn main(input: Console<Read>, out: Console<Write>):\n    out.print_int(7)\n    out.print_int(input.next_byte())\n";
-    let built = build(&fixture, "fd", input, "[launch]\nversion = 1\n[input]\ninput = { from = \"fd\", number = 3 }\n");
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "fd", input, "[launch]\nversion = 1\n[input]\ninput = { from = \"fd\", number = 3 }\n");
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).output().unwrap();
     assert_eq!(shell("exec ./fd 3<input.txt").stdout, b"7\n73\n");
     refused(&shell("exec ./fd 3<data"), "not a read-only file");
     refused(&shell("exec ./fd 3<>input.txt"), "not a read-only file");
     refused(&shell("exec ./fd 3<&-"), "not an open descriptor");
-    let built = build(&fixture, "stdin", input, "[launch]\nversion = 1\n[input]\ninput = { stdin = true }\n");
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "stdin", input, "[launch]\nversion = 1\n[input]\ninput = { stdin = true }\n");
     assert_eq!(shell("exec ./stdin <input.txt").stdout, b"7\n73\n");
 
     // Env reads only its named variables; Args only the words after `--`.
     let env = "fn main(environment: Env, words: Args, out: Console<Write>):\n    out.print_int(7)\n    out.print_int(words.raw_count())\n";
-    let built = build(&fixture, "env", env, "[launch]\nversion = 1\n[env]\nenvironment = [\"LANG\"]\n[args]\nwords = { count = 2, max-bytes = 16 }\n");
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "env", env, "[launch]\nversion = 1\n[env]\nenvironment = [\"LANG\"]\n[args]\nwords = { count = 2, max-bytes = 16 }\n");
     assert_eq!(run(&fixture, "env", &["--", "a", "--output"]).stdout, b"7\n2\n");
     refused(&run(&fixture, "env", &["--", "a", "b", "c"]), "words after `--` are at most 2");
     refused(&run(&fixture, "env", &["a"]), "not a declared");
@@ -264,8 +262,7 @@ fn manifest_signer_takes_its_seed_from_a_declared_descriptor() {
     let fixture = Fixture::new();
     let source = "fn main(out: Console<Write>, targets: Signer):\n    out.print_int(7)\n    let mut short: [U8; 1] = [0]\n    out.print_int(targets.raw_public_key(short.slice_mut()))\n";
     let manifest = "[launch]\nversion = 1\n[flags]\nkey-fd = { type = \"fd\", secret = true }\n[secrets]\ntargets = { use = \"sign/witchy-2/targets\", from = { from = \"arg\", name = \"key-fd\" } }\n";
-    let built = build(&fixture, "signer", source, manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "signer", source, manifest);
     fs::write(fixture.0.join("seed"), [1; 32]).unwrap();
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).output().unwrap();
     assert_eq!(shell("exec ./signer --key-fd 3 3<seed").stdout, b"7\n2\n");
@@ -285,8 +282,7 @@ fn manifest_environment_secrets_keep_their_own_names() {
     let fixture = Fixture::new();
     let source = "fn main(out: Console<Write>, one: Secret<Seal>, two: Secret<Seal>):\n    out.print_int(7)\n";
     let manifest = "[launch]\nversion = 1\n[secrets]\none = { use = \"seal\", from = \"env:TOKEN_A\" }\ntwo = { use = \"seal\", from = \"env:TOKEN_B\" }\n";
-    let built = build(&fixture, "pair", source, manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "pair", source, manifest);
     let ran = Command::new(fixture.0.join("pair")).current_dir(&fixture.0).env("TOKEN_A", "a").env("TOKEN_B", "b").output().unwrap();
     assert!(ran.status.success() && ran.stdout == b"7\n", "{ran:?}");
     // One name for two slots is still refused before guest code runs.
@@ -306,8 +302,7 @@ fn manifest_secret_sources_are_no_file_or_input_grant() {
     let fixture = Fixture::new();
     let source = "fn main(out: Console<Write>, token: Secret<Reveal>, config: File<Read>, input: Console<Read>):\n    out.print_int(7)\n    out.print_int(token.raw_byte(0))\n    out.print_int(config.raw_read_byte())\n    out.print_int(input.next_byte())\n";
     let manifest = "[launch]\nversion = 1\n[flags]\nconfig = { type = \"path\" }\ntoken-fd = { type = \"fd\", secret = true }\n[secrets]\ntoken = { use = \"reveal-bytes\", from = { from = \"arg\", name = \"token-fd\" } }\n[files]\nconfig = { from = \"arg\", name = \"config\" }\n[input]\ninput = { stdin = true }\n";
-    let built = build(&fixture, "tool", source, manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "tool", source, manifest);
     fs::write(fixture.0.join("key"), b"K").unwrap();
     fs::write(fixture.0.join("config"), b"C").unwrap();
     fs::write(fixture.0.join("input"), b"I").unwrap();
@@ -318,8 +313,7 @@ fn manifest_secret_sources_are_no_file_or_input_grant() {
     refused(&shell("exec ./tool --config key-link --token-fd 3 3<key <input"), "no secret's source");
     refused(&shell("exec ./tool --config config --token-fd 3 3<key <key-link"), "a secret's source");
     // The development launch applies the same rule.
-    let dev = fixture.run(&["build", "tool.wy", "-o", "dev", "--target=macos-arm64"]);
-    assert!(dev.status.success(), "{dev:?}");
+    fixture.runtime_program("tool.wy", "dev", None);
     let flags = "--output --input-stdin --secret-slot=token:reveal-bytes:fd:3";
     assert_eq!(shell(&format!("exec ./dev {flags} --file=config 3<key <input")).stdout, b"7\n75\n67\n73\n");
     refused(&shell(&format!("exec ./dev {flags} --file=key-link 3<key <input")), "File<Read>");
@@ -374,8 +368,7 @@ fn manifest_descriptor_sources_are_only_inherited_ones() {
     for byte in b"pwned" { source.push_str(&format!("    out.raw_path_byte(U8.truncate({byte}))\n")); }
     source.push_str("    console.print_int(out.raw_make_dir())\n");
     let manifest = format!("[launch]\nversion = 1\n[flags]\nout-fd = {{ type = \"fd\" }}\n[dirs]\ncfg = {{ root = \"{}\", rights = [\"Read\"] }}\nout = {{ root = {{ from = \"arg\", name = \"out-fd\" }}, rights = [\"Write\"] }}\n", root.join("cfg").display());
-    let built = build(&fixture, "alias", &source, &manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "alias", &source, &manifest);
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).output().unwrap();
     for number in ["3", "4", "5"] {
         // Closed by the shell itself: on macOS a pipe another test thread is creating can be
@@ -399,8 +392,7 @@ fn manifest_descriptor_numbers_are_copied_once_and_never_shared() {
     let fixture = Fixture::new();
     let source = "fn main(out: Console<Write>, targets: Signer, input: Console<Read>):\n    out.print_int(7)\n    let mut short: [U8; 1] = [0]\n    out.print_int(targets.raw_public_key(short.slice_mut()))\n    out.print_int(input.next_byte())\n";
     let manifest = "[launch]\nversion = 1\n[flags]\nkey-fd = { type = \"fd\", secret = true }\nin-fd = { type = \"fd\" }\n[secrets]\ntargets = { use = \"sign/witchy-2/targets\", from = { from = \"arg\", name = \"key-fd\" } }\n[input]\ninput = { from = \"arg\", name = \"in-fd\" }\n";
-    let built = build(&fixture, "tool", source, manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "tool", source, manifest);
     fs::write(fixture.0.join("seed"), [1; 32]).unwrap();
     fs::write(fixture.0.join("input"), b"I").unwrap();
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).output().unwrap();
@@ -447,8 +439,7 @@ fn native_directory_operations_refuse_files_with_more_than_one_link() {
     source.push_str("    out.print_int(dir.raw_rename())\n");
     source.push_str("fn main(dir: Dir, out: Console<Write>):\n    out.print_int(7)\n    reads(&dir, &out)\n    writes(&dir, &out)\n");
     fs::write(fixture.0.join("dir.wy"), &source).unwrap();
-    let built = fixture.run(&["build", "dir.wy", "-o", "dir", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("dir.wy", "dir", None);
     // Status 2 is InvalidPath: read plain 0, then linked refused for read, replace, append,
     // as a rename source and as a rename target.
     let expected = b"7\n0\n2\n2\n2\n2\n2\n";
@@ -456,8 +447,7 @@ fn native_directory_operations_refuse_files_with_more_than_one_link() {
     assert_eq!(dev.stdout, expected, "{dev:?}");
     assert_eq!(fs::read(fixture.0.join("outside")).unwrap(), b"Z");
     let manifest = "[launch]\nversion = 1\n[dirs]\ndir = { root = { from = \"cwd\", path = \"root\" }, rights = [\"Read\", \"Write\"] }\n";
-    let built = build(&fixture, "dir-manifest", &source, manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "dir-manifest", &source, manifest);
     assert_eq!(run(&fixture, "dir-manifest", &[]).stdout, expected);
     assert_eq!(fs::read(fixture.0.join("outside")).unwrap(), b"Z");
     assert!(fixture.0.join("root/linked").exists() && !fixture.0.join("root/moved").exists());
@@ -468,11 +458,10 @@ fn native_file_grants_refuse_files_with_more_than_one_link() {
     let fixture = hard_link_fixture();
     let file = "fn main(config: File<Read>, out: Console<Write>):\n    out.print_int(7)\n    out.print_int(config.raw_read_byte())\n";
     fs::write(fixture.0.join("file.wy"), file).unwrap();
-    assert!(fixture.run(&["build", "file.wy", "-o", "file", "--target=macos-arm64"]).status.success());
+    fixture.runtime_program("file.wy", "file", None);
     assert_eq!(Command::new(fixture.0.join("file")).current_dir(&fixture.0).args(["--output", "--file=root/plain"]).output().unwrap().stdout, b"7\n80\n");
     refused(&Command::new(fixture.0.join("file")).current_dir(&fixture.0).args(["--output", "--file=root/linked"]).output().unwrap(), "one link");
-    let built = build(&fixture, "file-manifest", file, "[launch]\nversion = 1\n[files]\nconfig = { from = \"cwd\", path = \"root/linked\" }\n");
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "file-manifest", file, "[launch]\nversion = 1\n[files]\nconfig = { from = \"cwd\", path = \"root/linked\" }\n");
     refused(&run(&fixture, "file-manifest", &[]), "one link");
 }
 
@@ -481,7 +470,7 @@ fn native_console_input_refuses_files_with_more_than_one_link() {
     let fixture = hard_link_fixture();
     let input = "fn main(input: Console<Read>, out: Console<Write>):\n    out.print_int(7)\n    out.print_int(input.next_byte())\n";
     fs::write(fixture.0.join("input.wy"), input).unwrap();
-    assert!(fixture.run(&["build", "input.wy", "-o", "input", "--target=macos-arm64"]).status.success());
+    fixture.runtime_program("input.wy", "input", None);
     refused(&Command::new(fixture.0.join("input")).current_dir(&fixture.0).args(["--output", "--input=root/linked"]).output().unwrap(), "--input");
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).output().unwrap();
     refused(&shell("exec ./input --output --input-stdin <root/linked"), "more than one link");
@@ -624,8 +613,7 @@ fn native_exec_command_env_and_cwd() {
         source.push_str(invoke);
         source.push_str(output);
         fs::write(root.join("env-dev.wy"), source).unwrap();
-        let dev = fixture.run(&["build", "env-dev.wy", "-o", "env-dev", "--target=macos-arm64"]);
-        assert!(dev.status.success(), "{dev:?}");
+        fixture.runtime_program("env-dev.wy", "env-dev", None);
         let grant = format!("--exec={}:showenv", bin.display());
         for names in ["LD_PRELOAD", "LANG,DYLD_INSERT_LIBRARIES", "PATH", "BASH_ENV", "GIT_DIR", "HOME"] {
             let ran = Command::new(root.join("env-dev")).current_dir(&root).args(["--output", &grant, &format!("--exec-env={names}")]).output().unwrap();
@@ -668,8 +656,7 @@ fn assert_exec_name_selection() {
         ("lister", &[], false, None), ("notes", &[], false, None), ("greet", &[], true, None)]);
     let expected = "7\nhello, world; rm -rf / (1)\n0\nhello,  (0)\n0\n101\n102\n104\n104\n0\nhello,  (0)\n0\n";
     fs::write(fixture.0.join("exec.wy"), &source).unwrap();
-    let built = fixture.run(&["build", "exec.wy", "-o", "exec-dev", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("exec.wy", "exec-dev", None);
     let grant = format!("--exec={}:greet,lister,notes", bin.display());
     let dev = Command::new(fixture.0.join("exec-dev")).args(["--output", &grant]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&dev.stdout), expected, "{dev:?}");
@@ -677,13 +664,12 @@ fn assert_exec_name_selection() {
     // A narrowed Exec cannot run another granted name.
     let narrow = exec_program(&[("greet", &[], true, None)]).replace("    only0.raw_name_byte(U8.truncate(103))\n    only0.raw_name_byte(U8.truncate(114))\n    only0.raw_name_byte(U8.truncate(101))\n    only0.raw_name_byte(U8.truncate(101))\n    only0.raw_name_byte(U8.truncate(116))\n", "    only0.raw_name_byte(U8.truncate(115))\n    only0.raw_name_byte(U8.truncate(104))\n");
     fs::write(fixture.0.join("narrow.wy"), &narrow).unwrap();
-    assert!(fixture.run(&["build", "narrow.wy", "-o", "narrow", "--target=macos-arm64"]).status.success());
+    fixture.runtime_program("narrow.wy", "narrow", None);
     let narrowed = Command::new(fixture.0.join("narrow")).args(["--output", &format!("--exec={}:greet,sh", bin.display())]).output().unwrap();
     assert_eq!(narrowed.stdout, b"7\n0\n101\n", "{narrowed:?}");
     // The same program, manifest-bound: the programs and directory are the plan's.
     let manifest = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"greet\", \"lister\", \"notes\"] }}\n", bin.canonicalize().unwrap().display());
-    let built = build(&fixture, "exec", &source, &manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "exec", &source, &manifest);
     let manifested = run(&fixture, "exec", &[]);
     assert_eq!(String::from_utf8_lossy(&manifested.stdout), expected, "{manifested:?}");
     refused(&run(&fixture, "exec", &[&grant]), "not a declared argument");
@@ -705,8 +691,7 @@ fn assert_exec_deadlines() {
     write_exec_fixture(&bin.join("loud"), "#!/bin/sh\necho 0123456789\n");
     let source = exec_program(&[("probe", &[], false, None), ("slow", &[], false, Some(900)), ("loud", &[], false, None)]);
     fs::write(fixture.0.join("probe.wy"), source).unwrap();
-    let built = fixture.run(&["build", "probe.wy", "-o", "probe", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("probe.wy", "probe", None);
     let started = std::time::Instant::now();
     let ran = Command::new("/bin/sh").current_dir(&fixture.0).env("SECRET", "s3cret")
         .args(["-c", &format!("exec ./probe --output --exec={}:probe,slow,loud 3<probe.wy 4<probe.wy </dev/zero", bin.display())])
@@ -733,7 +718,7 @@ fn assert_exec_write_grants_are_disjoint(overlap: &Path, probe: &Path) {
     assert_eq!(apart.stdout, MARK, "{apart:?}");
     let written = "fn main(exec: Exec, result: File<Write>, console: Console<Write>):\n    console.print_int(7)\n    result.raw_abandon()\n";
     fs::write(fixture.0.join("written.wy"), written).unwrap();
-    assert!(fixture.run(&["build", "written.wy", "-o", "written", "--target=macos-arm64"]).status.success());
+    fixture.runtime_program("written.wy", "written", None);
     for target in [bin.join("probe"), bin.join("new"), base.join("program")] {
         refused(&Command::new(fixture.0.join("written")).args(["--output", &exec_grant, &format!("--write-file={}", target.display())]).output().unwrap(), "overlaps a writable");
     }
@@ -811,8 +796,7 @@ fn manifest_optional_arguments_and_no_limits() {
     fs::write(fixture.0.join("default/a.txt"), b"D").unwrap();
     fs::write(fixture.0.join("given/a.txt"), b"G").unwrap();
     let manifest = "[launch]\nversion = 1\n[flags]\nproject = { type = \"path\", required = false, default = { from = \"cwd\", path = \"default\" } }\n[dirs]\nproject = { root = { from = \"arg\", name = \"project\" }, rights = [\"Read\"] }\n";
-    let built = build(&fixture, "tool", &reader("Dir<Read>"), manifest);
-    assert!(built.status.success(), "{built:?}");
+    runtime_program(&fixture, "tool", &reader("Dir<Read>"), manifest);
     assert_eq!(run(&fixture, "tool", &[]).stdout, b"7\n0\n68\n");
     assert_eq!(run(&fixture, "tool", &["--project", "given"]).stdout, b"7\n0\n71\n");
     let plan = String::from_utf8(fixture.run(&["native-plan", "tool.wy", "tool.grants.toml"]).stdout).unwrap();
@@ -843,7 +827,7 @@ fn secrets_beside_directories_and_declared_secret_objects() {
     open(&mut source, "plain", 0);
     open(&mut source, "key", 1);
     fs::write(fixture.0.join("dir.wy"), &source).unwrap();
-    assert!(fixture.run(&["build", "dir.wy", "-o", "dir", "--target=macos-arm64"]).status.success());
+    fixture.runtime_program("dir.wy", "dir", None);
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).output().unwrap();
     let flags = "--output --secret-slot=token:reveal-bytes:fd:3 --dir=data";
     // The plain file opens; the key's own file, by any name, ends the run.
@@ -912,8 +896,7 @@ fn secrets_beside_writable_directories_by_descriptor() {
     path(&mut source, "data", "sub/key", "    ");
     source.push_str("    let appended = data.raw_open_append()\n    let c = appended.raw_write_byte(U8.truncate(67))\n    out.print_int(appended.raw_close())\n");
     fs::write(fixture.0.join("ops.wy"), &source).unwrap();
-    let built = fixture.run(&["build", "ops.wy", "-o", "ops", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("ops.wy", "ops", None);
     let shell = |script: &str| Command::new("/bin/sh").current_dir(&fixture.0).args(["-c", script]).stdin(std::process::Stdio::null()).output().unwrap();
     let flags = "--output --stream-output --input-stdin --secret-slot=token:reveal-bytes:fd:3 --dir=data --write-dir=data";
     // A writable root holding the key, directly or below a directory: refused at launch.
@@ -947,8 +930,7 @@ fn secrets_beside_writable_directories_by_descriptor() {
     path(&mut race, "view", "decoy", "        ");
     race.push_str("        let read = view.raw_open_file()\n        if read.raw_status() == 0:\n            out.print_int(read.raw_read_byte())\n        let shut = read.raw_close()\n        i = i + 1\n");
     fs::write(fixture.0.join("race.wy"), &race).unwrap();
-    let built = fixture.run(&["build", "race.wy", "-o", "race", "--target=macos-arm64"]);
-    assert!(built.status.success(), "{built:?}");
+    fixture.runtime_program("race.wy", "race", None);
     let mut key = fs::File::open(fixture.0.join("keys/key")).unwrap();
     let identity = key.metadata().unwrap();
     let root = fixture.0.clone();
@@ -1004,7 +986,7 @@ fn exec_review_findings_stay_closed() {
     // A writable root above an unreadable ancestor of the exec directory: refused.
     let overlap = "fn main(exec: Exec, dir: Dir<Write>, console: Console<Write>):\n    console.print_int(7)\n";
     fs::write(fixture.0.join("overlap.wy"), overlap).unwrap();
-    assert!(fixture.run(&["build", "overlap.wy", "-o", "overlap", "--target=macos-arm64"]).status.success());
+    fixture.runtime_program("overlap.wy", "overlap", None);
     let overlap = fixture.0.join("overlap");
     let grant = format!("--exec={}:prog", bin.display());
     refused(&Command::new(&overlap).args(["--output", &grant, &format!("--dir={}", root.display()), "--dir-rights=write"]).output().unwrap(), "overlaps a writable");
@@ -1023,7 +1005,7 @@ fn secrets_are_refused_beside_exec() {
     let built = build(&fixture, "tool", source, manifest);
     assert!(!built.status.success() && String::from_utf8_lossy(&built.stderr).contains("cannot be combined with Exec"), "{built:?}");
     fs::write(fixture.0.join("dev.wy"), source).unwrap();
-    assert!(fixture.run(&["build", "dev.wy", "-o", "dev", "--target=macos-arm64"]).status.success());
+    fixture.runtime_program("dev.wy", "dev", None);
     refused(&Command::new(fixture.0.join("dev")).env("TOKEN", "t").args(["--output", "--secret-slot=token:seal:env:TOKEN", "--exec=/usr/bin:true"]).output().unwrap(), "cannot be combined with Exec");
 }
 

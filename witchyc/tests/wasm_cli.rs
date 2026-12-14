@@ -783,6 +783,10 @@ fn native_float_bits_and_pointer_owner_results_match_existing_fixtures() {
 mod native_linux;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[path = "wasm_cli/runtime.rs"]
+mod runtime;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 #[path = "wasm_cli/native_macos.rs"]
 mod native_macos;
 

@@ -38,6 +38,15 @@ Run `t/test rust` or `t/test python` to select a suite. Pass Cargo test
 arguments after `t/test rust` for focused compiler tests. The default
 Grimoire suite reuses compiled Wasm modules across eligible tests in a
 resident test host, which the first run builds through MBX.
+
+On Apple Silicon, native runtime tests reuse standalone programs under
+`witchyc/target/release/runtime-fixtures`. Each test still launches its own
+private executable. The tests check the compiler bytes, arguments, source, grants
+and image before reuse. Build, proof and sanitizer tests keep their own
+builds. Use `WITCHY_TEST_FRESH=1 t/test` to bypass reuse for one run.
+After changing the system linker or SDK, clear `runtime-fixtures` to
+refresh those programs on the next run.
+
 To run a single Grimoire case, use
 `t/test python -j 1 -k SnapshotPolicy.test_floors_are_kept_per_operator_key`.
 The `-k` filter matches a substring or a wildcard in a full unittest name.
