@@ -34,7 +34,11 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
   to know whether any lane is nonzero. In `src/egraph/elaborate.rs`,
   elaborate the continuing child of a two-child loop header before the
   exit. The exit can then use an expression hoisted for the loop body.
-  Keep the normal dominator scope and loop membership rules.
+  Give scalar integer and floating-point literals marked for local
+  rematerialization the outermost available loop scope. Consumers can
+  then move as far as their varying operands permit. The existing
+  rematerialization logic places a local copy at each use. Keep the
+  normal dominator scope and loop membership rules for other values.
 - `cranelift-assembler-x64` 0.138.1: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
 

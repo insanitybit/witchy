@@ -33,10 +33,14 @@ fn nested_loop_exits_preserve_each_hoist_point() {
     let i = f.dfg.append_block_param(outer, I64);
     let j = f.dfg.append_block_param(inner, I64);
 
-    // Each header dominates both a continuing child and an exit.
-    // Both computations are used only in body, but depend on different loops.
+    // All divisions are used only in body. A rematerialized constant
+    // must let each move exactly as far as its varying operand permits.
     let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
     let scale = pos.ins().fcvt_from_uint(F64, n);
+    let divisor = pos
+        .ins()
+        .f64const(cranelift_codegen::ir::immediates::Ieee64::with_float(7.0));
+    let shared = pos.ins().fdiv(scale, divisor);
     pos.ins().jump(outer, &[n.into()]);
     pos.goto_bottom(outer);
     pos.ins().brif(i, prepare, &[], done, &[]);
@@ -47,7 +51,13 @@ fn nested_loop_exits_preserve_each_hoist_point() {
     pos.goto_bottom(inner);
     pos.ins().brif(j, body, &[], advance, &[]);
     pos.goto_bottom(body);
+    let inner_value = pos.ins().fcvt_from_uint(F64, j);
+    let changing = pos.ins().fdiv(inner_value, divisor);
     pos.ins().store(MemFlagsData::new(), ratio, ptr, 0);
+    pos.ins().store(MemFlagsData::new(), shared, ptr, 8);
+    pos.ins().store(MemFlagsData::new(), changing, ptr, 16);
+    let scaled = pos.ins().imul_imm_s(n, 113);
+    pos.ins().store(MemFlagsData::new(), scaled, ptr, 24);
     let next = pos.ins().iadd_imm_s(j, -1);
     pos.ins().jump(inner, &[next.into()]);
     pos.goto_bottom(advance);
@@ -68,8 +78,14 @@ fn nested_loop_exits_preserve_each_hoist_point() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(locations(Opcode::Fdiv), [prepare]);
-    assert_eq!(locations(Opcode::FcvtFromUint), [entry, prepare]);
+    assert_eq!(
+        locations(Opcode::Fdiv),
+        [entry, prepare, body],
+        "{}",
+        f.display()
+    );
+    assert_eq!(locations(Opcode::FcvtFromUint), [entry, prepare, body]);
+    assert_eq!(locations(Opcode::Imul), [entry]);
 }
 
 #[test]

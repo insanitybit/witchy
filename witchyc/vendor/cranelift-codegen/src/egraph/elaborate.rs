@@ -7,7 +7,7 @@ use crate::ctxhash::NullCtx;
 use crate::dominator_tree::DominatorTree;
 use crate::hash_map::Entry as HashEntry;
 use crate::inst_predicates::is_pure_for_egraph;
-use crate::ir::{Block, Function, Inst, Value, ValueDef};
+use crate::ir::{Block, Function, Inst, Opcode, Value, ValueDef};
 use crate::loop_analysis::{Loop, LoopAnalysis};
 use crate::scoped_hash_map::ScopedHashMap;
 use crate::trace;
@@ -650,7 +650,25 @@ impl<'a> Elaborator<'a> {
                             hoist_level
                         })
                         .max()
-                        .unwrap_or(active_loop_depth.saturating_sub(1));
+                        .unwrap_or_else(|| {
+                            // A scalar literal copied at each use must not
+                            // pin an invariant consumer to an inner loop.
+                            // Give it the outermost scope. maybe_remat_arg
+                            // still places a copy next to each consumer.
+                            let literal = active_loop_depth > 1
+                                && matches!(
+                                    self.func.dfg.insts[inst].opcode(),
+                                    Opcode::Iconst | Opcode::F32const | Opcode::F64const
+                                )
+                                && self
+                                    .remat_values
+                                    .contains(&self.func.dfg.first_result(inst));
+                            if literal {
+                                0
+                            } else {
+                                active_loop_depth.saturating_sub(1)
+                            }
+                        });
                     trace!(
                         " -> loop hoist level: {:?}; cur loop depth: {:?}, loop_stack: {:?}",
                         loop_hoist_level, active_loop_depth, self.loop_stack,
