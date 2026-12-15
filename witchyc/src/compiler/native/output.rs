@@ -4,6 +4,7 @@
 use super::{Result, error, inline::Candidates};
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
+    entity::EntityRef,
     ir::{
         self, ExternalName, Function, InstBuilder, InstructionData as Data, MemFlagsData,
         Opcode as Op, ValueDef,
@@ -30,17 +31,48 @@ pub(super) fn lower(
 ) -> Result<usize> {
     let d = &f.dfg;
     let size = d.num_insts();
+    let blocks = d.num_blocks();
     if *room < GROWTH
         || size > 2048
-        || size > *budget
+        || blocks > 1024
+        || size + blocks > *budget
         || d.ext_funcs.len() > 128
         || !Candidates::calls(f).any(|id| id == print)
     {
         return Ok(0);
     }
-    *budget -= size;
+    *budget -= size + blocks;
+    // A guarded append costs several blocks. Reserve that growth for
+    // writes that may repeat. For each destination remember the last
+    // layout position branching to it. Only a backwards or self edge
+    // can cover a block during the second walk. This is a cost hint,
+    // never evidence that a path executes or a grant is valid.
+    let mut small = [0u16; 32];
+    let mut large;
+    let through = if blocks <= small.len() {
+        &mut small[..blocks]
+    } else {
+        large = vec![0u16; blocks];
+        &mut large[..]
+    };
+    for (pos, b) in f.layout.blocks().enumerate() {
+        let Some(term) = f.layout.last_inst(b) else {
+            continue;
+        };
+        let branch = &d.insts[term];
+        if matches!(branch.opcode(), Op::Jump | Op::Brif) {
+            for dest in branch.branch_destination(&d.jump_tables, &d.exception_tables) {
+                through[dest.block(&d.value_lists).index()] = (pos + 1) as u16;
+            }
+        }
+    }
     let mut sites = Vec::new();
-    'blocks: for b in f.layout.blocks() {
+    let mut end = 0;
+    'blocks: for (pos, b) in f.layout.blocks().enumerate() {
+        end = end.max(through[b.index()]);
+        if pos >= usize::from(end) {
+            continue;
+        }
         for site in f.layout.block_insts(b) {
             let Data::Call {
                 opcode: Op::Call,

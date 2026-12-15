@@ -971,6 +971,16 @@ fn main(out: Console<Write>, err: Stderr):
         assert code.count(b"call ") == 3
         result = run(exe)
         assert result.stdout == expected and result.stderr == b"@\n"
+    once = """import console
+
+fn main(out: Console<Write>):
+    out.print_byte(65)
+    out.print_byte(10)
+"""
+    _, rows = byte_program(once, streams="input=absent,output=local")
+    writes = [r["status"] for r in rows if r["pass"] == "byteoutput"]
+    assert writes and set(writes) == {"no-loop-byte"}, writes
+    assert run(exe, "--output").stdout == b"A\n"
     idle = """import parallel
 
 fn main(out: Console<Write>, heap: Allocator):

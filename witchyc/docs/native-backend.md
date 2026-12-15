@@ -1879,8 +1879,11 @@ can append directly to the runtime's existing 16 KiB output buffer.
 The launcher enables that path only for buffered, nonterminal stdout
 with an exit handler. The generated code checks the grant, byte range
 and remaining space. A failed check executes the original call, as do
-streaming output and stderr. The compiler lowers at most four sites per
-function after the other passes have seen the original output effects.
+streaming output and stderr. To limit code growth it only expands writes
+inside the layout interval of a backwards jump or conditional branch.
+This includes a branch back to its own block. The compiler lowers at
+most four sites per function after the other passes have seen the
+original output effects.
 Use `byteoutput` to disable this lowering.
 
 Use `WITCHY_NATIVE_OPT_REPORT` to inspect the stream and byte-table

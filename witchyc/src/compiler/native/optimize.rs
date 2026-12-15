@@ -954,7 +954,7 @@ impl Pipeline {
             && before != self.output_budget {
             let visits = before - self.output_budget;
             let growth = room - self.expansion;
-            let status = if count > 0 { "applied" } else { "no-byte" };
+            let status = if count > 0 { "applied" } else { "no-loop-byte" };
             report.row(contracts::BYTE_OUTPUT, i, "pre-codegen", "", format_args!(
                 "{i}\t{status}\t{visits}\t{count}\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;

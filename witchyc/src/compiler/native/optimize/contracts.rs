@@ -34,10 +34,10 @@ pub(super) const FIELD_CYCLE: Contract = Contract {
 pub(super) const BYTE_OUTPUT: Contract = Contract {
     name: "byteoutput",
     requires: "no workers or foreign code,stdout grant",
-    reads: "runtime call,buffer bounds",
+    reads: "backward branches,runtime call,buffer bounds",
     writes: "guarded byte,length",
     invalidates: "flow,uses,memory",
-    charges: "body size,growth",
+    charges: "blocks,body size,growth",
     consumers: "Cranelift",
 };
 
