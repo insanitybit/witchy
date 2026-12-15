@@ -307,6 +307,8 @@ impl Native {
             let length = io(fs::metadata(self.path.join("stdout")))?.len() as usize;
             if length < self.offset || length.saturating_sub(base) > 65536 { return Err(error("native diagnostic output bound")); }
             let bytes = bounded_output(&self.path.join("stdout"), base + 65536)?;
+            #[cfg(test)]
+            let bytes = tests::snapshot(op, &mut self.child, bytes, base);
             if bytes.len() < self.offset || bytes.len().saturating_sub(base) > 65536 { return Err(error("native diagnostic output bound")); }
             if complete {
                 if self.offset != bytes.len() { return Err(error("native diagnostic trailing data")); }
@@ -327,8 +329,14 @@ impl Native {
                 }
                 return Err(error("native diagnostic protocol or proof refusal"));
             }
-            if !complete && io(self.child.try_wait())?.is_some() {
+            if !complete && (self.leader_reaped || io(self.child.try_wait())?.is_some()) {
+                // STOP alone expects the helper to exit. Its final reply can
+                // land between the file snapshot and try_wait. Read once more
+                // after reap under the same limits and protocol checks. A
+                // missing reply still fails, and close_checked checks status.
+                let final_read = op == "STOP" && !self.leader_reaped;
                 self.leader_reaped = true;
+                if final_read { continue; }
                 return Err(error("native diagnostic child exited"));
             }
             // CHECK and STOP are on the edit-to-output path. Keep the
@@ -982,7 +990,12 @@ while IFS= read -r line; do
             reply begin
             case $marker in *FAIL*) reply error; exit 1;; esac
             reply ok;;
-        STOP) reply closed; if [ -f "$here/bad-stop" ]; then exit 1; fi; exit 0;;
+        STOP)
+            if [ -f "$here/missing-stop" ]; then exit 0; fi
+            reply closed
+            if [ -f "$here/bad-stop" ]; then exit 1; fi
+            if [ -f "$here/extra-stop" ]; then reply closed; fi
+            exit 0;;
         *) exit 2;;
     esac
 done
@@ -1021,22 +1034,74 @@ done
     impl Drop for Toolchain { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.dir); } }
     fn kept() -> usize { SPARES.with_borrow(|pool| pool.as_ref().map_or(0, |pool| pool.kept.len())) }
 
+    thread_local! {
+        static STALE_STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    // Force a snapshot from just before the helper's terminal reply,
+    // followed by a poll after it exited. Affect only this test thread.
+    pub(super) fn snapshot(op: &str, child: &mut Child, mut bytes: Vec<u8>, base: usize) -> Vec<u8> {
+        if op == "STOP" && STALE_STOP.take() {
+            bytes.truncate(base);
+            let start = Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                assert!(start.elapsed() < Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn stop_can_arrive_between_the_last_read_and_exit_poll() {
+        let toolchain = Toolchain::new("last-reply");
+        let binding = &toolchain.binding;
+        let context = bound_context("context", Some(&binding.sdk));
+        let mut native = Native::launch(binding.sdk.clone(), binding.root.clone(),
+            binding.root.clone(), binding.helper.clone(), &context, true, false).unwrap();
+        STALE_STOP.set(true);
+        native.close_checked().unwrap();
+        assert!(native.stopped && native.leader_reaped);
+        assert!(!STALE_STOP.get());
+    }
+
     #[test]
     fn staged_terminal_check_refuses_a_failed_exit_after_closed_reply() {
-        let toolchain = Toolchain::new("bad-stop");
-        fs::write(toolchain.dir.join("bad-stop"), "").unwrap();
+        staged_stop_failure("bad-stop", "bad-stop", "late child exit");
+    }
+
+    #[test]
+    fn reading_stop_after_exit_still_checks_status_and_exact_reply() {
+        for (name, reason) in [
+            ("bad-stop", "late child exit"),
+            ("missing-stop", "child exited"),
+            ("extra-stop", "trailing data"),
+        ] {
+            STALE_STOP.set(true);
+            staged_stop_failure(&format!("after-exit-{name}"), name, reason);
+            assert!(!STALE_STOP.get());
+        }
+    }
+
+    fn staged_stop_failure(name: &str, marker: &str, reason: &str) {
+        let toolchain = Toolchain::new(name);
+        fs::write(toolchain.dir.join(marker), "").unwrap();
         let binding = &toolchain.binding;
         let context = bound_context("context", Some(&binding.sdk));
         let mut session = Session::for_binding(binding.clone()).unwrap();
         session.native = Some(Native::launch(binding.sdk.clone(), binding.root.clone(),
             binding.root.clone(), binding.helper.clone(), &context, true, false).unwrap());
         session.staged = true;
+        let evidence = session.native.as_ref().unwrap().path.clone();
         session.request("test", &"a".repeat(64));
         let mut measurements = Measurements::default();
         let error = session.run_post_check("theorem t : True := trivial\n", "PASS:1",
             "context", &mut measurements, Some(|| Ok(()))).unwrap_err();
-        assert!(error.message.contains("late child exit"), "{error:?}");
-        assert!(session.poisoned() && take_last_failure().is_some());
+        assert!(error.message.contains(reason), "{error:?}");
+        assert!(session.poisoned());
+        assert_eq!(take_last_failure().as_ref(), Some(&evidence));
+        assert!(evidence.join("stdout").is_file());
+        fs::remove_dir_all(evidence).unwrap();
     }
 
     #[test]
