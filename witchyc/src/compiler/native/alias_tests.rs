@@ -12,7 +12,7 @@ fn root(mutable: bool) -> Root {
     Root { bytes: 16, mutable, owners: [0].into() }
 }
 
-/// A function of `params` pointer parameters.
+/// A function of `params` word parameters.
 fn function(params: usize) -> (ir::Function, ir::Block) {
     let mut signature = Signature::new(CallConv::SystemV);
     signature.params.resize(params, AbiParam::new(I64));
@@ -968,10 +968,64 @@ fn slice_loan_separates_a_dynamic_store_only_from_a_different_borrow() {
         assert_eq!(loads(&optimize(f.clone())).0, 2);
         let slices = [(p[0], slice_root(!separate)), (p[2], slice_root(true))];
         let flow = Flow::new(&f);
-        assert_eq!(annotate_with(&mut f, &[], &slices, &flow), Ok(3));
+        assert_eq!(annotate_with(&mut f, &[], &slices, NumericInputs::default(), &flow), Ok(3));
         let expected = if separate { 1 } else { 2 };
         assert_eq!(loads(&optimize(f)), (expected, expected));
     }
+}
+
+#[test]
+fn numeric_arguments_are_offsets_in_both_orders_but_only_a_loan_separates_storage() {
+    for separate in [false, true] {
+        let (mut f, block) = function(6);
+        let p = f.dfg.block_params(block).to_vec();
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let at = pos.ins().iadd(p[0], p[4]);
+        let first = buffer(&mut pos, at);
+        let write = pos.ins().iadd(p[5], if separate { p[2] } else { p[0] });
+        pos.ins().store(MemFlagsData::new(), first, write, 0);
+        let second = buffer(&mut pos, at);
+        let sum = pos.ins().iadd(first, second);
+        pos.ins().return_(&[sum]);
+        let flow = Flow::new(&f);
+        let views = [(p[0], slice_root(!separate)), (p[2], slice_root(true))];
+        // Without both facts the write could have a different origin.
+        let mut numbers = NumericInputs::default();
+        numbers.insert(p[4]);
+        assert!(annotate_with(&mut f, &[], &views, numbers, &flow).is_err());
+        assert_eq!(loads(&f), (2, 0));
+        numbers.insert(p[5]);
+        assert_eq!(annotate_with(&mut f, &[], &views, numbers, &flow), Ok(3));
+        let n = if separate { 1 } else { 2 };
+        assert_eq!(loads(&optimize(f)), (n, n));
+    }
+}
+
+#[test]
+fn numeric_inputs_never_authorize_a_dereference_or_a_dynamic_owner_write() {
+    for mutates_owner in [false, true] {
+        let (mut f, block) = function(3);
+        let p = f.dfg.block_params(block).to_vec();
+        let mut pos = FuncCursor::new(&mut f).at_bottom(block);
+        let first = buffer(&mut pos, p[0]);
+        let address = if mutates_owner { pos.ins().iadd(p[0], p[1]) } else { p[1] };
+        pos.ins().store(MemFlagsData::new(), first, address, 0);
+        pos.ins().return_(&[first]);
+        let flow = Flow::new(&f);
+        let mut numbers = NumericInputs::default();
+        numbers.insert(p[1]);
+        assert!(annotate_with(&mut f, &[(p[0], root(true))], &[], numbers, &flow).is_err());
+        assert_eq!(loads(&f), (1, 0));
+        assert_eq!(f.dfg.alias_regions.len(), 0);
+    }
+    // Values beyond the mask must not wrap and mark earlier pointers.
+    let (f, block) = function(65);
+    let p = f.dfg.block_params(block);
+    let mut numbers = NumericInputs::default();
+    numbers.insert(p[63]);
+    numbers.insert(p[64]);
+    assert!(numbers.contains(p[63]));
+    assert!(!numbers.contains(p[0]) && !numbers.contains(p[64]));
 }
 
 #[test]
@@ -988,7 +1042,7 @@ fn shared_views_can_overlap_one_another_and_an_owners_buffer() {
     pos.ins().return_(&[sum]);
     let slices = [(p[0], slice_root(false)), (p[2], slice_root(false))];
     let flow = Flow::new(&f);
-    assert_eq!(annotate_with(&mut f, &[(p[4], root(false))], &slices, &flow), Ok(4));
+    assert_eq!(annotate_with(&mut f, &[(p[4], root(false))], &slices, NumericInputs::default(), &flow), Ok(4));
     assert_eq!(f.dfg.alias_regions.len(), 1);
 }
 
@@ -1002,7 +1056,7 @@ fn a_store_to_a_shared_slice_or_a_length_abandons_all_tags() {
         pos.ins().store(MemFlagsData::new(), first, p[dst], 0);
         pos.ins().return_(&[first]);
         let flow = Flow::new(&f);
-        assert!(annotate_with(&mut f, &[], &[(p[0], slice_root(false))], &flow).is_err());
+        assert!(annotate_with(&mut f, &[], &[(p[0], slice_root(false))], NumericInputs::default(), &flow).is_err());
         assert_eq!(loads(&f), (1, 0));
         assert_eq!(f.dfg.alias_regions.len(), 0);
     }
@@ -1022,7 +1076,7 @@ fn a_shared_record_describes_the_data_lane_but_never_the_adjacent_length() {
         pos.ins().return_(&[sum]);
         let source = Root { mutable: false, bytes: 24, owners: [8].into() };
         let flow = Flow::new(&f);
-        let result = annotate_with(&mut f, &[(p[0], source)], &[(p[1], slice_root(true))], &flow);
+        let result = annotate_with(&mut f, &[(p[0], source)], &[(p[1], slice_root(true))], NumericInputs::default(), &flow);
         if offset == 8 {
             assert_eq!(result, Ok(4));
             assert_eq!(loads(&optimize(f)), (2, 2));

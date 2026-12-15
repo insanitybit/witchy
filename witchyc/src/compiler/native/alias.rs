@@ -101,6 +101,23 @@ enum Region {
     Payload(Group),
 }
 
+/// CLIF represents both a slice address and a byte offset as i64. Remember
+/// which entry values lowering knows are numeric. A parameter outside this
+/// small set keeps its original conservative treatment. In particular,
+/// absence from the loan roots alone says nothing about an argument.
+#[derive(Clone, Copy, Default)]
+pub(super) struct NumericInputs(u64);
+
+impl NumericInputs {
+    pub(super) fn insert(&mut self, value: Value) {
+        self.0 |= 1u64.checked_shl(value.as_u32()).unwrap_or(0);
+    }
+
+    fn contains(self, value: Value) -> bool {
+        self.0 != 0 && self.0 & 1u64.checked_shl(value.as_u32()).unwrap_or(0) != 0
+    }
+}
+
 /// Why a function was left without regions, or how many accesses it tagged.
 pub(super) type Outcome = std::result::Result<usize, String>;
 
@@ -185,19 +202,20 @@ impl Flow {
 
 #[cfg(test)]
 pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> Outcome {
-    annotate_with(function, roots, &[], &Flow::new(function))
+    annotate_with(function, roots, &[], NumericInputs::default(), &Flow::new(function))
 }
 
 pub(super) fn annotate_with(
     function: &mut ir::Function,
     roots: &[(Value, Root)],
     views: &[(Value, Root)],
+    numbers: NumericInputs,
     flow: &Flow,
 ) -> Outcome {
     let Flow { cfg, domtree, same, .. } = flow;
     let roots: BTreeMap<Value, (u32, &Root)> = roots.iter().chain(views).enumerate().map(|(i, (value, root))| (*value, (i as u32, root))).collect();
     let group = |index: u32, root: &Root| if root.mutable { Group::Unique(index) } else { Group::Shared };
-    let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg, domtree, same, roots: &roots, tested: Default::default() };
+    let analysis = Analysis { steps: std::cell::Cell::new(0), function, cfg, domtree, same, roots: &roots, numbers, tested: Default::default() };
 
     // A shared slice may be a view into read-only data, including one
     // reached through a record. Use the shared group on both paths.
@@ -320,6 +338,7 @@ struct Analysis<'a> {
     domtree: &'a DominatorTree,
     same: &'a BTreeMap<Value, Join>,
     roots: &'a BTreeMap<Value, (u32, &'a Root)>,
+    numbers: NumericInputs,
     /// For a tagged join's lane: the blocks where the tag has been tested (computed once).
     tested: std::cell::RefCell<BTreeMap<Value, BTreeSet<ir::Block>>>,
 }
@@ -473,7 +492,17 @@ impl Analysis<'_> {
                             return add(self.pointer(this, here, depth + 1)?, c, false);
                         }
                     }
-                    let based = |v: Value| self.pointer(v, here, depth + 1).filter(|p| !matches!(self.base(p.base, p.at, depth + 1), Base::Unknown(_)));
+                    // In a byte address the index can be a direct input:
+                    // unlike an element index, it needs no multiply or shift.
+                    // It still contributes a *variable* offset. A bare numeric
+                    // argument is never added to the set of allowed roots.
+                    let based = |v: Value| self.pointer(v, here, depth + 1).filter(|p| {
+                        match self.base(p.base, p.at, depth + 1) {
+                            Base::Param(input) => !self.numbers.contains(input),
+                            Base::Unknown(_) => false,
+                            _ => true,
+                        }
+                    });
                     return match (based(args[0]), based(args[1])) {
                         (Some(place), None) => add(place, 0, true),
                         (None, Some(place)) => add(place, 0, true),

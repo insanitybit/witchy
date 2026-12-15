@@ -102,6 +102,7 @@ pub(super) struct Lowered {
     /// Data views partition storage without justifying a speculative
     /// read or a fixed-field effect summary.
     pub views: Vec<(Value, super::alias::Root)>,
+    pub numbers: super::alias::NumericInputs,
 }
 
 pub(super) fn lower(
@@ -214,6 +215,7 @@ pub(super) fn lower(
     }
     let mut roots = Vec::new();
     let mut views = Vec::new();
+    let mut numbers = super::alias::NumericInputs::default();
     // Bound both the walk and the number of retained owner offsets over
     // the entire function, even for repeated nested record parameters.
     let mut alias_fields = 4096;
@@ -249,6 +251,13 @@ pub(super) fn lower(
             .by_ref()
             .take(layout.lanes(*ty)? as usize)
             .collect::<Vec<_>>();
+        // Use the actual entry words, after argument omission, constants,
+        // field projection and hidden ABI arguments have been accounted for.
+        match (values.as_slice(), *ty) {
+            ([value], Ty::U64) => numbers.insert(*value),
+            ([_, len], Ty::Borrow { pointee, .. }) if matches!(pointee.ty(), Ty::Slice(_)) => numbers.insert(*len),
+            _ => {}
+        }
         if let ([value], Some(root)) = (values.as_slice(), alias_root(layout, *ty, &mut alias_fields)?) {
             roots.push((*value, root));
         } else if let Ty::Borrow { mutable, pointee } = *ty {
@@ -286,7 +295,7 @@ pub(super) fn lower(
     }
     body.fb.seal_all_blocks();
     body.fb.finalize(config);
-    Ok(Lowered { divisions: body.divisions.counts, frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, foreign: body.foreign, roots, views })
+    Ok(Lowered { divisions: body.divisions.counts, frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, foreign: body.foreign, roots, views, numbers })
 }
 
 /// A record or array whose storage the loan rule separates. For a shared
