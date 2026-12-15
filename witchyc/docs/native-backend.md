@@ -2044,17 +2044,20 @@ In a single block, final disjoint stores into one exclusive plain-data
 loan can be grouped by offset. A possible trap, load or other effect
 ends the group.
 
-For larger straight-line updates to one exclusive loan, the compiler
-delays floating-point loads and their pure consumers until the first
-store needing their result. A read must still precede every later
-overlapping store, even for a partial overlap. The compiler checks the
-width and offset of every access against the loan. It keeps store order
-and the exact floating-point operations. A call, trap, fence, unknown
-address or control flow prevents this scheduling. The pass requires at
-least 24 reads and four movable loads, with limits of 96 reads, 64 stores
-and 2,048 instructions. Disable it with `WITCHY_NATIVE_OPT_DISABLE=pressure`.
+For straight-line updates through up to four direct plain-data loans,
+the compiler estimates how many integer and vector values stay live
+across the same stores. It can delay loads and pure computations until
+their first user or the first overlapping write. Shared inputs may alias
+each other. Each write must use an exclusive loan. The compiler checks
+every offset and width, preserves partial overlaps and keeps store order.
+A call, trap, fence, unknown address or control flow prevents scheduling.
+The threshold is twelve overlapping intervals in either register bank,
+with at least 24 reads for the floating-point case. Limits are 96 reads,
+64 stores and 2,048 instructions. The `pressure` report shows `live-int`
+and `live-vector`. Disable it with `WITCHY_NATIVE_OPT_DISABLE=pressure`.
 
-On ARM64 and x86-64 the scheduler can also pair adjacent F64 fields.
+On ARM64 and x86-64 the scheduler can pair adjacent F64 and I64 fields.
+The integer path covers wrapping addition, subtraction and bitwise logic.
 A single block must read the original state and write disjoint results.
 Starting with pairs of stores, the compiler checks operand order and
 lane correspondence back to the loads, including scalar broadcasts.
@@ -2136,6 +2139,113 @@ Use `WITCHY_NATIVE_OPT_DISABLE` with `fixedloops`, `recurrences`, `double`,
 `carries` or `wordloops` to isolate these changes. The report includes
 fixed-array decisions under `unroll`, grouped stores under `regions`
 and recurrences under `pairs`.
+
+#### Composing numeric aggregates and loops
+
+These release optimizations consume already admitted instances. Source
+checking, proof selection, capability checks and logical frame charges
+remain in force. Set `WITCHY_NATIVE_OPT=off` for the baseline pipeline or
+pass comma-separated names to `WITCHY_NATIVE_OPT_DISABLE` when isolating
+a decision. `WITCHY_NATIVE_OPT_REPORT` writes per-instance decisions to
+a fresh file. A selection in that report can disappear in later passes.
+Use `WITCHY_NATIVE_CLIF` with a function name to inspect both sides of
+Cranelift's optimizer. The executable checks in
+[check-optimization.py](../scripts/check-optimization.py) exercise the
+rules below, including cases that must stay scalar or fail.
+
+**Small values.** Before choosing storage, `arrays` recognizes complete
+counted maps over two, four, six or eight U64 or F64 elements. The same
+lane operations apply to homogeneous copyable records of four, six or
+eight fields. Independent comparisons can feed a bit mask. `arrayinline`
+prices total, field-by-field constructors and pure maps at the actual
+call. Nested producers must supply each lane exactly once. Expansion is
+limited to three levels, six calls and a per-function growth budget.
+A failed attempt commits no changes to loans or frame accounting.
+Checked operations, observable arguments and cleanup keep their
+original evaluation.
+
+For ordinary private numeric calls, `arrayabi` passes complete aggregates
+in pairs of lanes and returns up to two such registers directly. Larger
+results keep a return area. Dense computed results can use packed stores
+after the final read. A partial field mask still passes just the requested
+words. Both sides use the same signature plan. Task adapters and foreign
+interfaces stay outside this convention. `temporaries` can also select a
+word of a short array result without giving the temporary an address.
+The index is evaluated after its producer and retains its bounds check.
+
+**Slice loops.** `numeric` builds a bounded expression for an element
+from at most two input streams, constants, local scalars and small total
+helpers. A runtime check covers both lanes of each pair. It verifies
+lengths and requires disjoint access ranges or an allowed exact in-place
+update. Short inputs, failed guards and odd tails use the original scalar
+code. Floating-point operations keep their order within each lane.
+Wrapping unsigned sums and bitwise folds combine independent lanes with
+the initial accumulator exactly once.
+
+For checked U64 sums, `checkedsums` bounds the seed plus the full count
+times the largest possible term, for example from a U32 load or a mask.
+For wider terms a read-only reduction remembers each lane's carries and
+checks the final combination. Any overflow restores the starting index
+and seed and replays the original scalar loop to raise the first failure.
+There is no replay after a store.
+
+`fusion` can join an adjacent map and reduction over the same extent.
+The map's stores remain visible. `mapoverwrites` can also forward a
+producer's values to a second map on the same output or skip a fully
+overwritten store. Other streams of the second map must be disjoint
+from the output. Both counters advance together for the guarded prefix.
+The original loops handle the remainder in source order. Only total
+setup independent of the producer can move ahead of it.
+
+**Storage.** `destinations` lets a private call write its full indirect
+result into a local slot that cannot be reached by its arguments. It
+also works for moved owners. The arguments still evaluate before the
+write. An outstanding loan that could observe the slot retains a separate
+return area. `sparsefields` promotes individual words in one or two
+private slots of 65 to 512 bytes with at most eight loads. `unread` tracks
+read ranges across the entire body before removing private stores.
+Address escape, unknown offsets, overlapping reads and stack metadata
+keep affected storage live.
+
+`emptyalloc` removes a zero-byte array request only with a known allocator
+grant, supported alignment and ordinary allocation mode. It produces
+the runtime's aligned sentinel and can omit zero-byte releases. Checked
+and allocation-observing builds keep the runtime calls. A nonempty
+request still has an observable failure path, even for a local buffer.
+
+**Calls and control flow.** `callranges` propagates scalar intervals,
+slice extents and explicit sum tags through private calls. All incoming
+sources, including recursive edges, must agree on a usable bound. An
+unknown caller or exhausted analysis leaves the value unconstrained.
+Range analysis can discharge a checked product when the operand bounds
+prove the intermediate fits. `residual` follows known branch decisions
+through an oversized callee and prices the reachable instructions.
+The result must fit the inline limit and remove at least half the
+original instructions. Argument evaluation and surviving traps remain.
+
+After inlining, `fieldmotion` can hoist a load inside a live direct
+plain-data loan. All writes in the loop, including nested loops and
+calls, must preserve the field. The `pre` pass can reuse a field or a
+total arithmetic expression at a two-way join. It supplies any missing
+value just before the corresponding unconditional jump. Unknown effects
+block memory reuse. See the `motion` stage of `regions`. For an invariant
+factor and a counter with a fixed step of magnitude one through sixteen,
+`strength` can update a wrapping product on the latch. A checked overflow
+result still needs its own justification.
+
+**Word arithmetic and recursion.** On ARM64, `wordchains` peels a limb
+to establish the incoming carry or borrow for a grouped loop. Cranelift
+can forward the carry flag through successive words only when the
+intervening operations preserve it and the materialized values have no
+other users. Other entries and the tail use the original arithmetic.
+
+`tailcalls` can accumulate a common wrapping sum, product or bitwise
+operator in place of recursive returns. For a small read-only branching
+fold, `splitrecursion` separates the base case from a private continuation.
+The continuation receives values already computed by the test. Inlining
+the test at the remaining recursive call lets base cases avoid that call
+and its register saves. Unknown effects or incompatible control flow
+keep the ordinary call.
 
 #### Scalar operations and private calls
 
