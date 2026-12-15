@@ -68,6 +68,19 @@ fn first_number(bytes: &[U8]) -> Result<U64, U64>:
 
 `find_byte_from`, `find_either_from` and `find_three_from` return byte offsets. Their last argument is the first offset to inspect. A miss or starting offset past the end returns the length. No UTF-8 validation is needed. For a pattern use `find_bytes(bytes, pattern, from)`, which returns the first match as `Ok(offset)` or `Err(1)`. An empty pattern matches at any starting position through the end inclusive. Searches allocate no storage. For long sequences of partial matches the pattern search switches to the linear Two-Way algorithm.
 
+For a single delimiter, `find_byte_from` proves the returned offset is at most the length. Given a valid start, it also proves the offset is at least the start. Use both bounds to borrow a field in a `nopanic` function. This example treats a missing comma as the end of the record.
+
+```witchy
+nopanic fn field_from(bytes: &[U8], from: U64) -> &[U8]:
+    ensures true
+    proof:
+        auto
+    if from > bytes.len():
+        return bytes.part_proved(0, 0)
+    let end = find_byte_from(bytes, 44, from)
+    return bytes.part_proved(from, end)
+```
+
 `parse_decimal_bytes`, `String.parse_u64` and `Span.parse_u64` accept ASCII decimal digits including leading zeros. Empty input, signs, whitespace and non-digits give `Err(1)`. Overflow gives `Err(2)`. The first error in byte order wins. For output, `line.push_decimal(allocator, value)` appends directly to a String. Clear a reusable line to retain capacity between records.
 
 ## Reuse an ASCII check

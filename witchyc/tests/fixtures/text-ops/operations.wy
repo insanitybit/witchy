@@ -68,6 +68,16 @@ fn check_ascii(allocator: &Allocator) -> Result<(), U64>:
             return Err(20)
     return Ok(())
 
+// Both slice bounds follow from the public result contract.
+nopanic fn before_separator(bytes: &[U8], from: U64) -> &[U8]:
+    ensures true
+    proof:
+        auto
+    if from > bytes.len():
+        return bytes.part_proved(0, 0)
+    let end = find_byte_from(bytes, 13, from)
+    return bytes.part_proved(from, end)
+
 fn check_search() -> Result<(), U64>:
     let mut data: [U8; 96] = [65; 96]
     for offset in 0..96:
@@ -80,9 +90,22 @@ fn check_search() -> Result<(), U64>:
             return Err(23)
         if find_last_byte(data.slice(), 13) != offset || count_byte(data.slice(), 13) != 1:
             return Err(26)
+        if before_separator(data.slice(), 0).len() != offset:
+            return Err(30)
+        if before_separator(data.slice(), offset + 1).len() != 95 - offset:
+            return Err(31)
         data[offset] = 65
     if find_last_byte(data.slice(), 13) != 96 || count_byte(data.slice(), 13) != 0:
         return Err(27)
+    // Skip a preceding match and take the first match in a later block.
+    data[1] = 13
+    data[82] = 13
+    data[95] = 13
+    if find_byte_from(data.slice(), 13, 2) != 82 || find_byte_from(data.slice(), 13, 83) != 95:
+        return Err(32)
+    data[1] = 65
+    data[82] = 65
+    data[95] = 65
     let mut needle: [U8; 22] = [65; 22]
     needle[20] = 0
     if let Ok(_) = find_bytes(data.slice(), needle.slice(), 0):

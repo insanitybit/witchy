@@ -407,9 +407,12 @@ fn main():
         let source="fn count(limit: U64) -> U64:\n    ensures result == limit\n    proof:\n        auto\n    let mut counter = 0\n    while counter < limit:\n        invariant counter <= limit\n        counter += 1\n    return counter\nfn main():\n    return\n";
         let goals=prepared(source).unwrap();assert_eq!(goals.len(),1);
         let body=&goals[0];
-        // entry, overflow of the increment, preservation, ensures
-        assert_eq!(body.prover.as_deref().map(|p|p.matches("?_").count()),Some(4),"{}",body.statement);
-        assert!(body.statement.starts_with("(((0 : Nat) ≤ p0))")||body.statement.starts_with("(∀"),"{}",body.statement);
+        // The entry invariant has a direct proof. Overflow of the increment,
+        // preservation and the postcondition each still have a goal.
+        let proof=body.prover.as_deref().unwrap();
+        assert!(body.statement.starts_with("(∀ (p0 : Nat) , ((0 : Nat) ≤ p0)) ∧ "), "{}", body.statement);
+        assert_eq!(body.statement.matches(" ∧ ").count(), 3, "{}", body.statement);
+        assert!(proof.contains("⟨(by intros; exact Nat.zero_le _), ?_, ?_, ?_⟩"), "{proof}");
         let without=prepared(&source.replace("        invariant counter <= limit\n","")).unwrap();
         assert_eq!(without[0].prover.as_deref().map(|p|p.matches("?_").count()),Some(2));
     }

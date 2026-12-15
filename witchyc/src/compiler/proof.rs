@@ -832,6 +832,25 @@ fn searches(goal: &Goal) -> usize {
     };
     closers + goal.statement.len() / 160
 }
+fn split_sequent(g: &Goal) -> bool {
+    g.source.as_ref().is_some_and(|s| s.kind == "function_body_sequent")
+}
+
+// Splitting a large function protects each declaration's heartbeat budget.
+// Individual theorems can still repeat a large arithmetic context. Do not
+// multiply the full request allowance by the checker's worker count for
+// these proofs. Keep the modules intact, in order, and group a prefix that
+// fits one wire allowance. The helper may accept fewer checks at a time.
+fn wave_len(requests: &[(String, String, usize)], split: bool) -> usize {
+    if !split { return requests.len(); }
+    let mut room = REQUEST_BYTES;
+    for (i, (module, _, _)) in requests.iter().enumerate() {
+        if module.len() > room { return i; }
+        room -= module.len();
+    }
+    requests.len()
+}
+
 /// Contiguous goal ranges whose audited modules fit one request each. One range
 /// when everything fits, so existing programs produce byte-identical requests.
 fn batches(goals: &[Goal]) -> Result<Vec<std::ops::Range<usize>>> {
@@ -844,18 +863,17 @@ fn batches_with_budget(goals: &[Goal], search_budget: usize) -> Result<Vec<std::
         // The marker is a fixed-width hash plus a goal count; reserve its longest form.
         Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&super::proof_module::sizing_marker())?.len())
     };
-    let sequent = |g: &Goal| g.source.as_ref().is_some_and(|s| s.kind == "function_body_sequent");
-    if !goals.iter().any(sequent) && goals.iter().map(searches).sum::<usize>() <= search_budget
+    if !goals.iter().any(split_sequent) && goals.iter().map(searches).sum::<usize>() <= search_budget
         && size(0..goals.len())? <= REQUEST_BYTES { return Ok(vec![0..goals.len()]); }
     let (mut out, mut start) = (Vec::new(), 0);
     while start < goals.len() {
         // A large conjunction was split into individually checked sequents.
         // Bound their number per process as well as its ordinary byte limit.
         let mut end = start + 1;
-        let mut sequents = usize::from(sequent(&goals[start]));
+        let mut sequents = usize::from(split_sequent(&goals[start]));
         let mut search = searches(&goals[start]);
         while end < goals.len() {
-            sequents += usize::from(sequent(&goals[end]));
+            sequents += usize::from(split_sequent(&goals[end]));
             search += searches(&goals[end]);
             if sequents > SEQUENTS_PER_REQUEST || search > search_budget { break; }
             end += 1;
@@ -1094,6 +1112,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
         if let Some(count) = explanation_probes(program, &original) {
             super::proof_session::Spares::expect_probes(count);
         }
+        let split = goals.iter().any(split_sequent);
         let mut queued_until = 0;
         for (request, (module, marker, count)) in requests.iter().enumerate() {
             // A helper serves a bounded number of requests; a healthy exhausted one is replaced.
@@ -1101,7 +1120,9 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
                 session.renew_within_build()?;
             }
             if application.is_none() && !staged_ring_selected && request >= queued_until {
-                queued_until = request + session.queue_independent(&requests[request..]);
+                let pending = &requests[request..];
+                let count = wave_len(pending, split);
+                queued_until = request + session.queue_independent(&pending[..count]);
             }
             let output;
             let began = Instant::now();
@@ -1300,6 +1321,18 @@ mod tests {
         goals.push(goal);
         assert_eq!(batches(&goals).unwrap(),
             vec![0..SEQUENTS_PER_REQUEST, SEQUENTS_PER_REQUEST..goals.len()]);
+    }
+    #[test]
+    fn split_proof_waves_preserve_order_and_share_a_byte_limit() {
+        let module = |bytes| ("x".repeat(bytes), String::new(), 1);
+        let requests = [module(REQUEST_BYTES), module(1), module(REQUEST_BYTES - 1), module(2)];
+        assert_eq!(wave_len(&requests, false), 4);
+        assert_eq!(wave_len(&requests, true), 1);
+        assert_eq!(wave_len(&requests[1..], true), 2);
+        assert_eq!(wave_len(&requests[2..], true), 1);
+        assert_eq!(wave_len(&requests[3..], true), 1);
+        assert_eq!(wave_len(&[], true), 0);
+        assert_eq!(wave_len(&[module(1), module(2), module(3)], true), 3);
     }
     #[test]
     fn proof_search_is_bounded_per_request_as_well_as_bytes() {

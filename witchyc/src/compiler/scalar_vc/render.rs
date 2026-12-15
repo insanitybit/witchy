@@ -57,24 +57,33 @@ impl Context<'_> {
             Prop::Binary(op, a, b) => { self.push(out, "(")?; self.prop(out, a)?; self.push(out, " ")?; self.push(out, op)?; self.push(out, " ")?; self.prop(out, b)?; self.push(out, ")") }
         }
     }
-    /// One sequent as a closed statement: the facts that share a name with the goal, directly or
-    /// through other facts, then the goal. Leaving a fact out can only make the statement harder to prove.
-    pub(super) fn sequent(&mut self, obligation: &Obligation, premises: &[(&Prop, bool)]) -> Result<(String, Option<String>)> {
-        // A repeated hypothesis needs only that premise. Reflexive comparisons
-        // and True need none. Emit a stronger statement for Lean to check.
-        let hypotheses = match (&obligation.kind, &obligation.goal) {
-            (Kind::Body, Prop::Bool(true)) => &[][..],
-            (Kind::Body, Prop::Compare("=" | "≤" | "≥", left, right)) if left == right => &[],
-            (Kind::Body, goal) => match premises.iter().position(|&(fact, _)| fact == goal) {
-                Some(index) => &premises[index..=index],
-                None => premises,
-            },
-            _ => premises,
-        };
-        let mut names = BTreeSet::new();
-        let mut found = Vec::new();
-        obligation.goal.variables(&mut found);
-        names.extend(found.drain(..));
+    // These proofs depend only on the operands. Render without context even
+    // at a call site. The kernel still checks the complete conclusion.
+    pub(super) fn independent(&self, goal: &Prop) -> Option<&'static str> {
+        match goal {
+            Prop::Compare("≤", left, right @ Math::Add(base, _))
+                if left == base.as_ref() && !self.is_integer(right) =>
+                Some("Nat.le_add_right _ _"),
+            Prop::Compare("≤", Math::Literal(0), right) if !self.is_integer(right) =>
+                Some("Nat.zero_le _"),
+            Prop::Bool(true) => Some("True.intro"),
+            Prop::Compare("=", left, right) if left == right =>
+                Some("Eq.refl _"),
+            Prop::Compare("≤" | "≥", left, right) if left == right =>
+                Some(if self.is_integer(left) {
+                    "Int.le_refl _"
+                } else {
+                    "Nat.le_refl _"
+                }),
+            _ => None,
+        }
+    }
+
+    // General path. Keep all branch conditions, even ones independent of the
+    // conclusion, and their transitive dependencies. They can prove that the
+    // current point is unreachable.
+    fn related(names: &mut BTreeSet<u32>, hypotheses: &[(&Prop, bool)],
+        total: impl Fn(u32, &Math) -> bool) -> Vec<bool> {
         let mut facts_by_variable = BTreeMap::<u32, Vec<usize>>::new();
         let mut selected = vec![false; hypotheses.len()];
         let mut variables = Vec::with_capacity(selected.len());
@@ -84,28 +93,75 @@ impl Context<'_> {
             // Even a name absent from the goal may establish that the
             // point is unreachable. Reuse this walk of the guard, instead
             // of retaining a growing vector of names in every obligation.
-            if guard && hypotheses.len() == premises.len() {
+            if guard {
                 names.extend(used.iter().copied());
             }
             selected[index] = used.is_empty();
             for &name in &used {
                 facts_by_variable.entry(name).or_default().push(index);
             }
-            variables.push(used);
+            variables.push(Some(used));
         }
         let mut pending: Vec<_> = names.iter().copied().collect();
         while let Some(name) = pending.pop() {
             for &index in facts_by_variable.get(&name).into_iter().flatten() {
-                if std::mem::replace(&mut selected[index], true) {
+                let Some(used) = variables[index].take() else { continue };
+                // A sole occurrence of x, defining x = e over Nat, can
+                // always be satisfied by choosing e. Avoid pulling it back
+                // into a proof about an operand of e. Count *occurrences*
+                // to keep self-references. Never discard a guard or a goal
+                // binder. Take the list once, even for a wide expression.
+                if let (Prop::Compare("=", Math::Binding(id), rhs), false) = hypotheses[index]
+                    && !names.contains(id) && facts_by_variable.get(id).is_some_and(|uses| uses.len() == 1)
+                    && total(*id, rhs) {
                     continue;
                 }
-                for &dependency in &variables[index] {
+                selected[index] = true;
+                for dependency in used {
                     if names.insert(dependency) {
                         pending.push(dependency);
                     }
                 }
             }
         }
+        selected
+    }
+
+    /// Keep only original hypotheses. Dropping one can only make the theorem
+    /// harder to prove. Preserve the binders of every retained premise.
+    pub(super) fn sequent(&mut self, obligation: &Obligation, premises: &[(&Prop, bool)]) -> Result<(String, Option<String>)> {
+        let goal = &obligation.goal;
+        let mut names = BTreeSet::new();
+        let mut found = Vec::new();
+        goal.variables(&mut found);
+        names.extend(found.drain(..));
+        let reduced;
+        let trim = matches!(obligation.kind, Kind::Body | Kind::Call { .. });
+        let subset = if !trim {
+            None
+        } else if self.independent(goal).is_some() {
+            Some(&[][..])
+        } else if let Some(i) = premises.iter().position(|&(fact, _)| fact == goal) {
+            Some(&premises[i..=i])
+        } else if let Some(mask) = super::support::select(goal, premises, &self.signed) {
+            reduced = premises.iter().enumerate()
+                .filter_map(|(i, &pair)| (mask & (1 << i) != 0).then_some(pair))
+                .collect::<Vec<_>>();
+            Some(reduced.as_slice())
+        } else {
+            None
+        };
+        let (hypotheses, selected) = match subset {
+            Some(facts) => {
+                for &(fact, _) in facts { fact.variables(&mut found); }
+                names.extend(found);
+                (facts, None)
+            }
+            None => {
+                let total = |id, rhs: &Math| trim && !self.signed.contains(&id) && !self.is_integer(rhs);
+                (premises, Some(Self::related(&mut names, premises, total)))
+            }
+        };
         let mut out = String::new();
         if !names.is_empty() {
             self.push(&mut out, "∀ ")?;
@@ -116,7 +172,7 @@ impl Context<'_> {
         zero_discriminants(&obligation.goal, &mut discriminants);
         let mut emitted = std::collections::HashSet::new();
         for (index, &(fact, _)) in hypotheses.iter().enumerate() {
-            if selected[index] && emitted.insert(fact) {
+            if selected.as_ref().is_none_or(|keep| keep[index]) && emitted.insert(fact) {
                 zero_discriminants(fact, &mut discriminants);
                 self.prop(&mut out, fact)?;
                 self.push(&mut out, " → ")?;
@@ -146,5 +202,32 @@ fn zero_discriminants(prop: &Prop, counts: &mut BTreeMap<u32, usize>) {
         }
         Prop::Not(inner) => zero_discriminants(inner, counts),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_discarded_definition_must_be_a_leaf_and_have_a_solution_for_every_input() {
+    use Math::{Add, Binding as V, Literal as N, Mod};
+    use Prop::Compare as C;
+    let leaf = C("=", V(1), Mod(V(0).into(), N(4).into()));
+    let recurrence = C("=", V(2), Add(V(2).into(), V(0).into()));
+    let bound = C("≤", V(1), N(2));
+    let guarded = C("=", V(3), N(1));
+    let mut names = BTreeSet::from([0]);
+    let facts = [(&leaf, false), (&recurrence, false), (&guarded, true)];
+    assert_eq!(Context::related(&mut names, &facts, |_, _| true), [false, true, true]);
+    assert_eq!(names, BTreeSet::from([0, 2, 3]));
+    // A coercion might not have a solution. A separate bound can
+    // constrain the operands even when the target is absent from the goal.
+    for (target, total, guard, restricted) in [
+        (0, false, false, false), (0, true, true, false),
+        (1, true, false, false), (0, true, false, true),
+    ] {
+        let mut names = BTreeSet::from([target]);
+        let mut facts = vec![(&leaf, guard)];
+        if restricted { facts.push((&bound, false)); }
+        assert!(Context::related(&mut names, &facts, |_, _| total).iter().all(|v| *v));
+        assert_eq!(names, BTreeSet::from([0, 1]));
     }
 }
