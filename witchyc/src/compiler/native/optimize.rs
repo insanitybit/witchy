@@ -117,6 +117,7 @@ pub(super) struct Pipeline {
     linear: Option<usize>,
     carried: bool,
     induction: Option<usize>,
+    strength: bool,
     checked_values: bool,
     joined: bool,
     bitfacts: bool,
@@ -129,6 +130,9 @@ pub(super) struct Pipeline {
     schedule_budget: Option<usize>,
     field_pairs: bool,
     field_cycle_budget: usize,
+    motion_budget: usize,
+    field_motion: bool,
+    pre: bool,
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
@@ -293,6 +297,7 @@ impl Pipeline {
         };
         let mut carried = literals;
         let mut induction = literals;
+        let mut strength = literals;
         let mut placement = literals;
         let mut linear = literals;
         let mut checked_values = literals;
@@ -309,6 +314,8 @@ impl Pipeline {
         let mut overwrites = literals;
         let mut regions = literals && super::alias::enabled();
         let mut field_cycle = literals;
+        let mut field_motion = literals;
+        let mut pre = literals;
         let mut conditions = scan;
         let mut late_conditions = true;
         let mut revisit_conditions = true;
@@ -428,6 +435,7 @@ impl Pipeline {
                 "placement" => placement = false,
                 "carried" => carried = false,
                 "induction" => induction = false,
+                "strength" => strength = false,
                 "arithmetic" => arithmetic = false,
                 "canonical" => canonical = false,
                 "arrays" => arrays = false,
@@ -501,6 +509,8 @@ impl Pipeline {
                 "overwrites" => overwrites = false,
                 "regions" => regions = false,
                 "fieldcycle" => field_cycle = false,
+                "fieldmotion" => field_motion = false,
+                "pre" => pre = false,
                 "conditions" => conditions = false,
                 "lateconditions" => late_conditions = false,
                 "revisitconditions" => revisit_conditions = false,
@@ -565,6 +575,7 @@ impl Pipeline {
             linear: linear.then(|| cap(1 << 20)),
             carried,
             induction: induction.then_some(cap(1 << 18)),
+            strength,
             unswitch,
             entryguards: unswitch && entryguards,
             guard_budget_calls: if unswitch || (canonical && unroll != Some(1)) { cap(4096) } else { 0 },
@@ -582,6 +593,9 @@ impl Pipeline {
             ),
             field_pairs: field_pairs && pairs && joined,
             schedule_budget: (regions && fields && pressure).then_some(cap(65536)),
+            motion_budget: if regions && fields && diamonds && (field_motion || pre) { cap(1 << 17) } else { 0 },
+            field_motion,
+            pre,
             field_cycle_budget: if regions && field_cycle { cap(32768) } else { 0 },
             unroll,
             expansion: cap(8192),
@@ -681,6 +695,7 @@ impl Pipeline {
     ) -> super::Result<(bool, Vec<cranelift_codegen::ir::Inst>)> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut stats = super::induction::Counts {
+            strength: self.strength,
             sites: start.map(|_| String::new()),
             ..Default::default()
         };
@@ -706,15 +721,15 @@ impl Pipeline {
                 decisions.push_str(&sites);
             }
             report.row(contracts::INDUCTION, index, if revisit { "revisit" } else { "post-inline" }, &decisions, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t{}\t0\t0\t0\t{}",
-                stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged, stats.declined)).map_err(error)?;
+                stats.visits, stats.headers, start.elapsed().as_nanos(), stats.merged + stats.strides, stats.declined)).map_err(error)?;
         }
         if revisit {
-            return Ok((stats.merged != 0, stats.oriented));
+            return Ok((stats.merged + stats.strides != 0, stats.oriented));
         }
         // Induction changes arguments only. This query needs the unchanged
         // CFG and dominance order and reads all arguments from the live DFG.
         let removed = self.merge_columns(f, flow, index, "post-inline", None, false)?;
-        Ok((stats.merged + removed != 0, stats.oriented))
+        Ok((stats.merged + stats.strides + removed != 0, stats.oriented))
     }
 
     pub(super) fn summarize_arithmetic(
@@ -1419,6 +1434,30 @@ impl Pipeline {
         roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
     ) -> bool {
         self.regions_enabled && self.regions.before_inline(f, roots)
+    }
+
+    pub(super) fn motion(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        flow: &super::alias::Flow,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+        index: usize,
+    ) -> super::Result<bool> {
+        if self.motion_budget == 0 {
+            return Ok(false);
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.motion_budget;
+        let mut stats = super::regions::motion::Counts::default();
+        let status = super::regions::motion::run(f, flow, roots, &self.regions,
+            &mut self.motion_budget, self.field_motion, self.pre, &mut stats);
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let detail = format!("hoisted={},loads={},arithmetic={}", stats.hoisted, stats.loads, stats.arithmetic);
+            report.row(contracts::REGIONS, index, "motion", &detail, format_args!("{index}\t{status}\t{}\t{}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                before - self.motion_budget, stats.loads + stats.arithmetic + stats.hoisted,
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(stats.loads + stats.arithmetic + stats.hoisted > 0)
     }
 
     pub(super) fn regions(

@@ -10585,7 +10585,7 @@ fn main(out: Console<Write>):
         assert actual == expected, (mode, actual)
         with report.open() as stream:
             rows = {(r["pass"], r["instance_key"].split("@")[0]): r
-                    for r in csv.DictReader(stream, delimiter="\t")}
+                    for r in csv.DictReader(stream, delimiter="\t") if r["stage"] != "motion"}
         active = mode == "default"
         for name, count in (("update", 2), ("visit", 1), ("shorten", 0), ("jump", 0)):
             row = rows["unroll", name]
@@ -10878,7 +10878,176 @@ fn main(console: Console<Write>):
     inspect(WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_field_motion():
+    src = Path(tmp) / "motion.wy"
+    src.write_text("""import console
+
+type State:
+    total: U64
+    factor: U64
+    tag: U64
+
+fn touch(s: &mut State, x: U64):
+    s.total = U64.wrapping_add(s.total, x)
+
+fn bump(s: &mut State, x: U64):
+    s.factor = U64.wrapping_add(s.factor, x)
+
+fn blend(s: &mut State, n: U64) -> U64:
+    let mut i: U64 = 0
+    let mut result: U64 = 0
+    while i < n:
+        touch(&mut *s, i)
+        result = U64.wrapping_add(result, s.factor ^ i)
+        i += 1
+    return result
+
+fn shifting(s: &mut State, n: U64) -> U64:
+    let mut i: U64 = 0
+    let mut result: U64 = 0
+    while i < n:
+        bump(&mut *s, i)
+        result = U64.wrapping_add(result, s.factor ^ i)
+        i += 1
+    return result
+
+fn choose(s: &mut State, b: Bool, x: U64) -> U64:
+    let mut t: U64 = 8
+    if b:
+        t = s.factor ^ x
+    else:
+        touch(&mut *s, x)
+    return U64.wrapping_add(t, s.factor)
+
+fn change(s: &mut State, b: Bool, x: U64) -> U64:
+    let mut t: U64 = 8
+    if b:
+        t = s.factor ^ x
+        bump(&mut *s, x)
+    else:
+        touch(&mut *s, x)
+    return U64.wrapping_add(t, s.factor)
+
+fn expr(b: Bool, x: U64, y: U64) -> U64:
+    let mut t: U64 = 8
+    if b:
+        t = U64.wrapping_mul(x, y) ^ 42
+    else:
+        t = y
+    return U64.wrapping_add(t, U64.wrapping_mul(x, y))
+
+fn main(console: Console<Write>):
+    let mut s = State(0, 13, 2)
+    console.print_int(blend(&mut s, 8))
+    console.print_int(blend(&mut s, 0))
+    console.print_int(shifting(&mut s, 4))
+    console.print_int(shifting(&mut s, 7))
+    console.print_int(choose(&mut s, true, 4))
+    console.print_int(choose(&mut s, false, 5))
+    console.print_int(expr(true, 3, 4))
+    console.print_int(expr(false, 7, 6))
+    console.print_int(s.total)
+    console.print_int(change(&mut s, true, 9))
+    console.print_int(change(&mut s, false, 3))
+    console.print_int(s.total)
+""")
+    expected = b'92\n0\n62\n196\n84\n48\n50\n48\n33\n82\n57\n36\n'
+    def inspect(**options):
+        result = run(compiler, "build", src, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="", **options)
+        assert run(exe, "--output").stdout == expected
+        return {name: text for name, text in re.findall(
+            r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+
+    # Both loops call a writer. Only the first has a stable multiplier.
+    code = inspect(**isolated)
+    assert code["blend"].index("load.i64") < code["blend"].index("jump ")
+    assert code["shifting"].index("call ") < code["shifting"].index("load.i64")
+    # Supply the computation on its missing edge. A write between the
+    # earlier read and the join prevents reuse on the other edge.
+    for name, op in (("choose", "load.i64"), ("expr", "imul")):
+        assert code[name].count(op) == 2 and op not in code[name].rsplit("\nblock", 1)[-1], code[name]
+    assert "load.i64" in code["change"].rsplit("\nblock", 1)[-1]
+    old = inspect(**isolated, WITCHY_NATIVE_OPT_DISABLE="pre,fieldmotion")
+    assert old["blend"].index("call ") < old["blend"].index("load.i64")
+    assert "load.i64" in old["choose"].rsplit("\nblock", 1)[-1]
+    assert "imul" in old["expr"].rsplit("\nblock", 1)[-1]
+    inspect()
+    inspect(WITCHY_NATIVE_OPT="off")
+
+
+def check_strength():
+    src = Path(tmp) / "strength.wy"
+    src.write_text("""import console
+
+fn pairs(first: U64, end: U64, scale: U64) -> U64:
+    let mut i = first
+    let mut out: U64 = 0
+    while i < end:
+        out = out ^ U64.wrapping_mul(i, scale)
+        i += 1
+    return out
+
+fn down(start: U64, scale: U64) -> U64:
+    let mut i = start
+    let mut out: U64 = 0
+    while i != 0:
+        out = out ^ U64.wrapping_mul(i, scale)
+        i -= 1
+    return out
+
+fn changing(first: U64, end: U64) -> U64:
+    let mut i = first
+    let mut out: U64 = 17
+    while i < end:
+        out = U64.wrapping_mul(i, out) ^ i
+        i += 1
+    return out
+
+fn jumps(start: U64, stop: U64) -> U64:
+    let mut i = start
+    let mut out: U64 = 0
+    while i < stop:
+        out = out ^ U64.wrapping_mul(37, i)
+        i += 3
+    return out
+
+fn checked(first: U64, end: U64, scale: U64) -> U64:
+    let mut i = first
+    let mut out: U64 = 0
+    while i < end:
+        out = out ^ (i * scale)
+        i += 1
+    return out
+
+fn main(console: Console<Write>):
+    console.print_int(pairs(2, 80, 31))
+    console.print_int(pairs(0, 0, 18446744073709551615))
+    console.print_int(pairs(18446744073709551608, 18446744073709551615, 7))
+    console.print_int(down(50, 83))
+    console.print_int(down(5, 18446744073709551615))
+    console.print_int(changing(2, 15))
+    console.print_int(changing(3, 3))
+    console.print_int(checked(23, 58, 31))
+    console.print_int(checked(18446744073709551615, 0, 18446744073709551615))
+    console.print_int(jumps(0, 50))
+    console.print_int(jumps(111, 113))
+""")
+    expected = b'3503\n0\n18446744073709551601\n7061\n18446744073709551611\n1426923762952\n17\n966\n0\n1280\n4107\n'
+    for mode in ("", "strength"):
+        result = run(compiler, "build", src, "-o", exe, "--target=native",
+                     "--profile=release", **isolated, WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=mode)
+        assert run(exe, "--output").stdout == expected
+        code = {name: text for name, text in re.findall(
+            r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+        for name in ("pairs", "down", "jumps"):
+            loop = code[name].split("jump ", 1)[1]
+            assert ("imul" in loop) == bool(mode), code[name]
+        assert "imul" in code["changing"].split("jump ", 1)[1]
+        assert "umul_overflow" in code["checked"] and "trapnz" in code["checked"]
+
+
+CHECKS = [check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

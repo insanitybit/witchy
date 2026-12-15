@@ -1,6 +1,7 @@
 //! Post-inline natural loop queries. Equivalence is a simultaneous
 //! invariant on the header's incoming edges. Only bypass a latch after proving it
 //! finite, effect free and preserving every observed exit value.
+mod stride;
 use super::alias::Flow;
 use cranelift_codegen::{
     ir::{
@@ -17,6 +18,8 @@ pub(super) struct Counts {
     pub sites: Option<String>,
     pub merged: usize,
     pub forwarded: usize,
+    pub strength: bool,
+    pub strides: usize,
     pub joins: usize,
     pub declined: usize,
 }
@@ -1020,6 +1023,18 @@ pub(super) fn run(
                 .oriented
                 .push(f.layout.last_inst(header.block).unwrap());
         }
+        if stats.strength && stats.strides < 8 && fuel != 0 {
+            let start = fuel.min(128);
+            let mut available = start;
+            if let Some(inst) = stride::reduce(f, flow, &header, &edits, &mut available) {
+                record!("{}=stride({inst})", header.block);
+                stats.strides += 1;
+            }
+            let spent = start - available;
+            fuel -= spent;
+            *remaining -= spent;
+            stats.visits += spent;
+        }
         stats.merged += edits.len();
         header.apply(f, &edits);
         // Only argument lists changed. Read current parameter indices on
@@ -1048,7 +1063,7 @@ pub(super) fn run(
         *remaining -= spent;
         stats.visits += spent;
     }
-    if stats.merged > 0 {
+    if stats.merged + stats.strides > 0 {
         "applied"
     } else {
         "different-recurrences"

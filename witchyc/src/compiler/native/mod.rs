@@ -797,6 +797,11 @@ fn object(
         if !early && optimizer.regions(function.id, &mut context.func, flow.as_ref(), &lowered.roots, i, "memory")? {
             flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
         }
+        if let Some(flow) = &mut flow
+            && optimizer.motion(&mut context.func, flow, &lowered.roots, i)?
+        {
+            flow.refresh_arguments(&context.func);
+        }
         optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
             &mut placement, function.id, &lowered.roots, print)?;
         optimizer.place(&mut context.func, i, placement)?;
