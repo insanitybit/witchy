@@ -97,6 +97,10 @@ impl Report {
 }
 
 pub(super) struct Pipeline {
+    pub(super) arrays: usize,
+    pub(super) array_abi: bool,
+    pub(super) temporaries: bool,
+    pub(super) array_inline: bool,
     pub(super) local_streams: bool,
     pub(super) runs_budget: usize,
     pub(super) buffer_input: bool,
@@ -275,6 +279,10 @@ impl Pipeline {
         let mut arithmetic = literals;
         let mut canonical = literals;
         let mut fixed = literals;
+        let mut arrays = scan;
+        let mut temporaries = literals;
+        let mut array_abi = scan;
+        let mut array_inline = scan;
         let mut double = literals;
         let mut reductions = literals;
         let broad_reuse = match setting("WITCHY_NATIVE_REUSE")?.as_str() {
@@ -420,6 +428,10 @@ impl Pipeline {
                 "induction" => induction = false,
                 "arithmetic" => arithmetic = false,
                 "canonical" => canonical = false,
+                "arrays" => arrays = false,
+                "temporaries" => temporaries = false,
+                "arrayabi" => array_abi = false,
+                "arrayinline" => array_inline = false,
                 "fixedloops" => fixed = false,
                 "double" => double = false,
                 "reductions" => reductions = false,
@@ -526,6 +538,10 @@ impl Pipeline {
         }
         let report = report.map(|file| Box::new(Report::new(file, plan)));
         Ok(Self {
+            arrays: if arrays && pairs && aggregates && fixed && unroll.is_none() { cap(1 << 17) } else { 0 },
+            array_abi: array_abi && arrays && calls && ceiling != 0,
+            array_inline: array_inline && calls,
+            temporaries: temporaries && aggregates && ceiling != 0,
             local_streams: local_streams && ceiling != 0,
             runs_budget: if input_runs && scan { cap(32768) } else { 0 },
             buffer_input: buffer_input && ceiling >= 32,
@@ -1527,6 +1543,30 @@ impl Pipeline {
         Ok(decisions)
     }
 
+    pub(super) fn array_report(
+        &mut self,
+        index: usize,
+        stats: &super::body::lanes::Stats,
+    ) -> super::Result<()> {
+        if let Some(report) = &mut self.report {
+            let detail =
+                format!("lane-maps={},lane-calls={},lane-masks={}", stats.maps, stats.calls, stats.masks);
+            report
+                .row(
+                    contracts::AGGREGATES,
+                    index,
+                    "typed",
+                    &detail,
+                    format_args!(
+                        "{index}\tapplied\t0\t0\t0\t{}\t{}\t0\t0\t0\t0\t{}\t0\t0",
+                        stats.calls, stats.growth, stats.maps
+                    ),
+                )
+                .map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn aggregates(
         &mut self,
         index: usize,
@@ -1537,7 +1577,12 @@ impl Pipeline {
         let before = self.aggregate_budget;
         let mut sites = start.map(|_| String::new());
         let plan = super::body::aggregates::analyze(
-            function, layout, &mut self.aggregate_budget, self.nested, sites.as_mut(),
+            function,
+            layout,
+            &mut self.aggregate_budget,
+            self.nested,
+            self.arrays != 0,
+            sites.as_mut(),
         )?;
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let status = if plan.split + plan.reused > 0 { "applied" }

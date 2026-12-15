@@ -16,8 +16,12 @@ impl Body<'_, '_> {
         destination: Option<Value>,
     ) -> Result<Vec<Value>> {
         let values = self.emit_call_carriers(call, destination)?;
-        if values.len() == 1 && self.fb.func.dfg.value_type(values[0]).is_vector() {
-            return Ok(self.vector_pair_words(values[0]));
+        if values.first().is_some_and(|&v| self.fb.func.dfg.value_type(v).is_vector()) {
+            let mut words = Vec::with_capacity(2 * values.len());
+            for v in values {
+                words.extend(self.vector_pair_words(v));
+            }
+            return Ok(words);
         }
         Ok(values)
     }
@@ -54,7 +58,9 @@ impl Body<'_, '_> {
         let result_ty = callee.result;
         let mut args = Vec::new();
         let mut temporary = None;
-        if callee.result_fields.is_some() && result_lanes > super::super::DIRECT_RESULT_WORDS {
+        if (callee.result_fields.is_some() || callee.bundle_result)
+            && result_lanes > super::super::DIRECT_RESULT_WORDS
+        {
             // Eliminating the physical return area preserves the logical charge.
             self.charge_frame(result_lanes)?;
         }
@@ -80,7 +86,12 @@ impl Body<'_, '_> {
             }
             if keep == Input::Omit && super::super::demand::forwarded(arg).is_some() { continue; }
             let start = args.len();
-            if self.layout.vector_pair(arg.ty)?.is_some() {
+            if keep == Input::All
+                && callee.bundle_args
+                && let Some((ty, _)) = super::lanes::carrier(self.layout, arg.ty)
+            {
+                args.extend(self.bundle(arg, ty)?);
+            } else if self.layout.vector_pair(arg.ty)?.is_some() {
                 args.push(self.vector_pair_expr(arg)?);
             } else {
                 args.extend(self.abi_lanes(arg)?);
@@ -161,6 +172,12 @@ impl Body<'_, '_> {
             self.fb.ins().return_(&kept);
             return Ok(());
         }
+        if self.abi.bundle_result {
+            let (ty, _) = super::lanes::carrier(self.layout, expr.ty).expect("private array return");
+            let values = self.bundle(expr, ty)?;
+            self.fb.ins().return_(&values);
+            return Ok(());
+        }
         if self.abi.vector_pair_result {
             let vector = self.vector_pair_expr(expr)?;
             self.fb.ins().return_(&[vector]);
@@ -173,7 +190,9 @@ impl Body<'_, '_> {
         };
 
         // A call in return position can fill our caller's result slot directly.
-        if let Logical::Call(call) = &expr.kind {
+        if let Logical::Call(call) = &expr.kind
+            && self.functions[call.instance.unwrap() as usize].indirect_result()
+        {
             self.emit_call(call, Some(slot))?;
         } else {
             let lanes = self.expr(expr)?;

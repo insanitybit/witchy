@@ -3,6 +3,7 @@ use crate::compiler::scalar_vc::CheckSite;
 mod agreement;
 pub(super) mod aggregates;
 mod calls;
+pub(super) mod lanes;
 pub(super) mod const_div;
 pub(super) mod divisors;
 mod expression;
@@ -46,6 +47,7 @@ pub(super) const MAX_FRAME_BYTES: u32 = 64 * 1024;
 enum Local {
     Unit,
     Nested(usize, usize),
+    Bundle(usize, usize, Type),
     Stack(StackSlot, Ty),
     Scalar(Variable, Type),
     VectorPair(Variable, Type),
@@ -55,6 +57,7 @@ enum Local {
 #[derive(Clone, Copy)]
 enum Location {
     Address(Value, Ty),
+    Bundle(usize, usize, Type),
     Scalar(Variable, Type),
     VectorPair(Variable, Type, Option<u8>),
     Words(usize, usize),
@@ -168,6 +171,7 @@ pub(super) fn lower(
         offsets: BTreeMap::new(),
         quotients: BTreeMap::new(),
     };
+    body.charge_frame(choices.extra)?;
     for local in &function.locals {
         let count = layout.lanes(local.ty)?;
         let storage = if count == 0 {
@@ -183,6 +187,14 @@ pub(super) fn lower(
             body.charge_frame(count)?;
             let ty = if local.ty == Ty::F64 { F64 } else { I64 };
             Local::Scalar(body.fb.declare_var(ty), ty)
+        } else if choices.bundles
+            && matches!(choices.choice(local.id), aggregates::Choice::Words)
+            && let Some((ty, n)) = lanes::carrier(layout, local.ty)
+        {
+            body.charge_frame(count)?;
+            let start=body.words.len();
+            body.words.extend((0..n/2).map(|_|body.fb.declare_var(ty)));
+            Local::Bundle(start, body.words.len(), ty)
         } else if !function.addressed.contains(&local.id) && let Some(carrier) = layout.vector_pair(local.ty)? {
             body.charge_frame(count)?;
             Local::VectorPair(body.fb.declare_var(carrier), carrier)
@@ -236,6 +248,23 @@ pub(super) fn lower(
                 continue;
             }
             super::demand::Input::All => {}
+        }
+        if abi.bundle_args
+            && let Some((_, n)) = lanes::carrier(layout, *ty)
+        {
+            if let Local::Bundle(start, end, _) = body.locals[i] {
+                for k in start..end {
+                    let arg = args.next().ok_or_else(|| error("missing array argument"))?;
+                    body.fb.def_var(body.words[k], arg);
+                }
+                continue;
+            }
+            let mut words = Vec::with_capacity(n as usize);
+            for _ in 0..n / 2 {
+                words.extend(body.vector_pair_words(args.next().expect("private array argument")));
+            }
+            body.set(i as u32, &words)?;
+            continue;
         }
         if layout.vector_pair(*ty)?.is_some() {
             let vector = args.next().ok_or_else(|| error("missing vector pair argument"))?;
@@ -418,7 +447,11 @@ impl Body<'_, '_> {
             // A local that takes no bytes (a tuple or record of permission tokens alone): no
             // access reads through its address, so any word stands for it.
             Local::Unit => return Ok(self.fb.ins().iconst(I64, 0)),
-            Local::Scalar(..) | Local::VectorPair(..) | Local::Words(..) | Local::Nested(..) => {
+            Local::Scalar(..)
+            | Local::VectorPair(..)
+            | Local::Words(..)
+            | Local::Nested(..)
+            | Local::Bundle(..) => {
                 return Err(error("local address was not recorded by the checker"));
             }
         };
@@ -432,6 +465,14 @@ impl Body<'_, '_> {
     fn read_location(&mut self, location: Location) -> Result<Vec<Value>> {
         match location {
             Location::Address(addr, ty) => self.load_expression(addr, ty),
+            Location::Bundle(start, end, _) => {
+                let mut out = Vec::with_capacity(2 * (end - start));
+                for k in start..end {
+                    let v = self.fb.use_var(self.words[k]);
+                    out.extend(self.vector_pair_words(v));
+                }
+                Ok(out)
+            }
             Location::Scalar(var, _) => Ok(vec![self.fb.use_var(var)]),
             Location::Words(start, end) => Ok(self.words[start..end].iter()
                 .map(|&word| self.fb.use_var(word)).collect()),
@@ -448,6 +489,13 @@ impl Body<'_, '_> {
     fn write_location(&mut self, location: Location, values: &[Value]) -> Result<()> {
         match location {
             Location::Address(addr, ty) => self.store_typed(addr, ty, values),
+            Location::Bundle(start, end, ty) => {
+                for (k, pair) in (start..end).zip(values.chunks_exact(2)) {
+                    let v = self.pack_pair_values(pair, ty);
+                    self.fb.def_var(self.words[k], v);
+                }
+                Ok(())
+            }
             Location::Words(start, end) => {
                 for (index, &value) in (start..end).zip(values) {
                     let word = self.words[index];
@@ -482,6 +530,7 @@ impl Body<'_, '_> {
         let location = match self.locals[local as usize] {
             Local::Unit => return Ok(()),
             Local::Stack(_, ty) => Location::Address(self.local_address(local)?, ty),
+            Local::Bundle(start, end, ty) => Location::Bundle(start, end, ty),
             Local::Scalar(var, ty) => Location::Scalar(var, ty),
             Local::VectorPair(var, ty) => Location::VectorPair(var, ty, None),
             Local::Words(start, end) | Local::Nested(start, end) => Location::Words(start, end),
@@ -495,6 +544,28 @@ impl Body<'_, '_> {
             && let Local::Scalar(var, ty) = self.locals[place.root as usize]
         {
             return Ok(Location::Scalar(var, ty));
+        }
+        if !place.pointer
+            && let Local::Bundle(start, end, ty) = self.locals[place.root as usize]
+        {
+            return match place.projections.as_slice() {
+                [] => Ok(Location::Bundle(start, end, ty)),
+                [Projection::Field { ordinal }] if (*ordinal as usize) < (end - start) * 2 => {
+                    Ok(Location::VectorPair(
+                        self.words[start + *ordinal as usize / 2],
+                        ty,
+                        Some((*ordinal % 2) as u8),
+                    ))
+                }
+                [Projection::Index { value, length, .. }]
+                    if let Logical::U64(n) = value.kind
+                        && n < u64::from(*length)
+                        && *length as usize == (end - start) * 2 =>
+                {
+                    Ok(Location::VectorPair(self.words[start + n as usize / 2], ty, Some((n % 2) as u8)))
+                }
+                _ => Err(error("invalid private vector projection")),
+            };
         }
         if !place.pointer && let Local::Nested(mut at, end) = self.locals[place.root as usize] {
             let mut ty = place.root_ty;
@@ -675,6 +746,11 @@ impl Body<'_, '_> {
                         && self.abi.inputs[*local as usize] == super::demand::Input::Omit {
                         continue;
                     }
+                    if let Local::Bundle(start, end, ty) = self.locals[*local as usize] {
+                        let vs = self.bundle(value, ty)?;
+                        self.set_bundle(start, end, &vs);
+                        continue;
+                    }
                     if let Local::VectorPair(var, _) = self.locals[*local as usize] {
                         let vector = self.vector_pair_expr(value)?;
                         self.fb.def_var(var, vector);
@@ -712,6 +788,13 @@ impl Body<'_, '_> {
                         continue;
                     }
                     let location = self.locate(place)?;
+                    if op.is_none()
+                        && let Location::Bundle(start, end, ty) = location
+                    {
+                        let vs = self.bundle(value, ty)?;
+                        self.set_bundle(start, end, &vs);
+                        continue;
+                    }
                     if op.is_none() && let Location::VectorPair(var, _, None) = location {
                         let vector = self.vector_pair_expr(value)?;
                         self.fb.def_var(var, vector);

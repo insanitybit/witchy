@@ -19,6 +19,8 @@ struct Range {
 #[derive(Default)]
 pub(in crate::compiler::native) struct Plan {
     pub visits: usize,
+    pub extra: u32,
+    pub bundles: bool,
     pub split: usize,
     pub nested: usize,
     pub reused: usize,
@@ -154,6 +156,7 @@ pub(in crate::compiler::native) fn analyze(
     layout: &Layout<'_>,
     budget: &mut usize,
     nested: bool,
+    bundles: bool,
     mut sites: Option<&mut String>,
 ) -> Result<Plan> {
     macro_rules! record {
@@ -166,7 +169,8 @@ pub(in crate::compiler::native) fn analyze(
         };
     }
 
-    let mut plan = Plan::default();
+    let mut plan = Plan { bundles, ..Plan::default() };
+    let first = if bundles { 0 } else { f.params.len() };
     let cost = f.checked_nodes.saturating_add(f.locals.len());
     if cost > *budget
         || cost > 8192
@@ -174,8 +178,9 @@ pub(in crate::compiler::native) fn analyze(
         || !f
             .locals
             .iter()
-            .skip(f.params.len())
-            .any(|l| matches!(l.ty, Ty::Aggregate(_)) && !f.addressed.contains(&l.id))
+            .skip(first)
+            .any(|l| matches!(l.ty, Ty::Aggregate(_)) && !f.addressed.contains(&l.id)
+                && (l.id as usize >= f.params.len() || super::lanes::carrier(layout, l.ty).is_some()))
     {
         return Ok(plan);
     }
@@ -193,11 +198,16 @@ pub(in crate::compiler::native) fn analyze(
     plan.choices.resize(f.locals.len(), Choice::Stack);
     let mut slots: Vec<(usize, Ty, usize)> = vec![];
     let mut remaining = 64;
-    for (id, l) in f.locals.iter().enumerate().skip(f.params.len()) {
+    for (id, l) in f.locals.iter().enumerate().skip(first) {
         let r = scan.ranges[id];
         if !matches!(l.ty, Ty::Aggregate(_))
             || r.first == 0
         {
+            continue;
+        }
+        // Parameters are live from entry and can never share storage
+        // with locals even when their first read occurs late in the body.
+        if id < f.params.len() && (r.indexed || super::lanes::carrier(layout, l.ty).is_none()) {
             continue;
         }
         if r.exposed || f.addressed.contains(&l.id) {
@@ -233,11 +243,17 @@ pub(in crate::compiler::native) fn analyze(
         }
         // Every field is one scalar. No owners, pointers, padding reads
         // or user cleanup can observe an earlier inhabitant of this slot.
-        if !r.indexed && lanes <= 8 && lanes <= remaining {
-            remaining -= lanes;
+        // The variable budget counts physical carriers. The original
+        // logical frame charge is independent of this choice.
+        let variables =
+            if bundles && super::lanes::carrier(layout, l.ty).is_some() { lanes / 2 } else { lanes };
+        if !r.indexed && lanes <= 8 && variables <= remaining {
+            remaining -= variables;
             record!("local{id}=words({lanes})");
             plan.choices[id] = Choice::Words;
             plan.split += 1;
+        } else if id < f.params.len() {
+            continue;
         } else if let Some((owner, _, last)) = slots
             .iter_mut()
             .find(|(_, ty, last)| *ty == l.ty && *last < r.first)

@@ -255,6 +255,9 @@ struct Function {
     output_lanes: u32,
     result_fields: Option<u64>,
     vector_pair_result: bool,
+    bundle_args: bool,
+    bundle_result: bool,
+    temporaries: bool,
     result: super::logical_body::Ty,
     shifts: bool,
     divisors: bool,
@@ -266,7 +269,10 @@ struct Function {
 
 impl Function {
     fn indirect_result(&self) -> bool {
-        self.output_lanes > DIRECT_RESULT_WORDS && !self.vector_pair_result && self.result_fields.is_none()
+        self.output_lanes > DIRECT_RESULT_WORDS
+            && !self.vector_pair_result
+            && !self.bundle_result
+            && self.result_fields.is_none()
     }
 }
 
@@ -499,13 +505,25 @@ fn object(
             }
             let pair = layout.vector_pair(function.result)?;
             let vector_pair_result = pair.is_some();
+            // Only ordinary private numeric interfaces. Task adapters and
+            // foreign programs retain their word-by-word payload layout.
+            let bundle_args = optimizer.array_abi
+                && i != plan.main as usize
+                && demanded.adapters.as_ref().is_some_and(|a| !a.contains(&i))
+                && body::lanes::interface(&layout, function);
+            let bundle_return = if bundle_args && result_fields.is_none() {
+                body::lanes::carrier(&layout, function.result).filter(|&(_, n)| n <= 4)
+            } else {
+                None
+            };
+            let bundle_result = bundle_return.is_some();
             let (name, linkage) = if i == plan.main as usize {
                 // The runtime provides one mask of checked launch grants.
                 signature.params.push(AbiParam::new(I64));
                 signature.returns.push(AbiParam::new(I64));
                 ("witchy_entry_status".into(), Linkage::Export)
             } else {
-                if carriers > DIRECT_RESULT_WORDS && !vector_pair_result {
+                if carriers > DIRECT_RESULT_WORDS && !vector_pair_result && !bundle_result {
                     signature.params.push(AbiParam::new(I64));
                 }
                 for (index, ty) in function.params.iter().enumerate() {
@@ -517,7 +535,9 @@ fn object(
                         }
                         demand::Input::All => {}
                     }
-                    if let Some(carrier) = layout.vector_pair(*ty)? {
+                    if bundle_args && let Some((carrier, n)) = body::lanes::carrier(&layout, *ty) {
+                        signature.params.extend((0..n / 2).map(|_| AbiParam::new(carrier)));
+                    } else if let Some(carrier) = layout.vector_pair(*ty)? {
                         signature.params.push(AbiParam::new(carrier));
                     } else {
                         signature.params.extend((0..layout.lanes(*ty)?).map(|_| AbiParam::new(I64)));
@@ -530,7 +550,9 @@ fn object(
                 (private_symbol(i, &function.name), Linkage::Local)
             };
             if i != plan.main as usize {
-                if let Some(carrier) = pair {
+                if let Some((carrier, n)) = bundle_return {
+                    signature.returns.resize((n / 2) as usize, AbiParam::new(carrier));
+                } else if let Some(carrier) = pair {
                     signature.returns.push(AbiParam::new(carrier));
                 } else if carriers <= DIRECT_RESULT_WORDS {
                     signature.returns.resize(carriers as usize, AbiParam::new(I64));
@@ -567,6 +589,9 @@ fn object(
                 output_lanes,
                 result_fields,
                 vector_pair_result,
+                bundle_args,
+                bundle_result,
+                temporaries: optimizer.temporaries,
                 result: function.result,
                 shifts: optimizer.shifts,
                 divisors: optimizer.divisors && proved_sites.get(&instance.definition.0).is_some_and(|sites| {
@@ -660,7 +685,28 @@ fn object(
         let function = &functions[i];
         context.func.signature = function.signature.clone();
         let builder = FunctionBuilder::new(&mut context.func, &mut builder);
-        let choices = optimizer.aggregates(i, &instance.function, &layout)?;
+        let normalized = if optimizer.arrays != 0 {
+            body::lanes::normalize(
+                &instance.function,
+                &plan,
+                &layout,
+                candidates.selective() && optimizer.array_inline,
+                &mut optimizer.arrays,
+            )
+        } else {
+            None
+        };
+        let mut extra = 0;
+        let source = if let Some((derived, stats)) = &normalized {
+            optimizer.array_report(i, stats)?;
+            extra = stats.charge;
+            derived
+        } else {
+            &instance.function
+        };
+        let mut choices = optimizer.aggregates(i, source, &layout)?;
+        choices.extra = extra;
+        choices.bundles |= normalized.is_some();
         let mut pairs = optimizer.pairs();
         let mut loops = optimizer.loops(demanded.short_slices.get(i).copied().unwrap_or_default());
         let lowered = body::lower(
@@ -670,7 +716,7 @@ fn object(
             &functions,
             print,
             &layout,
-            &instance.function,
+            source,
             function,
             i == plan.main as usize,
             &choices,

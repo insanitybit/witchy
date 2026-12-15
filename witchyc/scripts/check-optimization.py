@@ -10668,7 +10668,100 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_lane_values():
+    # The same inputs cross a read loan, an indirect call result, a small
+    # private record ABI and an effectful temporary with a dynamic index.
+    src = Path(tmp) / "lanes.wy"
+    src.write_text("""import console
+import float
+
+type Point:
+    x: F64
+    y: F64
+    z: F64
+    w: F64
+
+fn scale(p: Point, k: F64) -> Point:
+    return Point(p.x * k, p.y * k, p.z * k, p.w * k)
+
+fn coordinates(a: [F64; 4], b: &[F64; 4]) -> [F64; 4]:
+    let mut out: [F64; 4] = [0.0; 4]
+    for j in 0..4:
+        out[j] = a[j] * (*b)[j] + 1.0
+    return out
+
+fn where(a: [F64; 4], b: [F64; 4], flags: U64) -> U64:
+    let data = coordinates(a, &b)
+    let mut result = flags
+    for j in 0..4:
+        if data[j] > 9.0:
+            result = result | (8 >> j)
+    return result
+
+fn choose(a: Point, factor: F64, apply: Bool) -> Point:
+    if apply:
+        return scale(a, factor)
+    return a
+
+fn updated(x: [U64; 4], y: U64) -> [U64; 4]:
+    let mut out: [U64; 4] = [0; 4]
+    for k in 0..4:
+        out[k] = U64.wrapping_add(x[k], y) ^ 1
+    return out
+
+fn add(x: &mut U64, y: U64) -> U64:
+    *x = *x + 1
+    return y
+
+fn values(x: &mut U64, n: U64) -> [U64; 4]:
+    return [add(x, n), add(x, n + 10), add(x, n + 20), add(x, n + 30)]
+
+fn pick(x: &mut U64, n: U64, i: U64) -> U64:
+    return values(&mut *x, n)[add(&mut *x, i)]
+
+fn main(console: Console<Write>):
+    let a: [F64; 4] = [1.0, 4.0, 0.0, 3.0]
+    let b: [F64; 4] = [8.0, 3.0, 16.0, 5.0]
+    console.print_int(where(a, b, 128))
+    console.print_int(where(a, a, 64))
+    let p = Point(1.25, -2.0, 3.0, 4.5)
+    let q = choose(p, 4.0, true)
+    let mut r = choose(q, 3.0, false)
+    r.z = r.z + 1.0
+    console.print_f64(r.x + r.y + r.z + r.w, 1)
+    let z: [U64; 4] = [18446744073709551615, 0, 5, 7]
+    let v = updated(z, 1)
+    console.print_int(v[0] + v[1] + v[2] + v[3])
+    let mut calls: U64 = 0
+    for i in 0..4:
+        console.print_int(pick(&mut calls, i, i))
+    console.print_int(calls)
+""")
+    src.with_suffix(".expected").write_text("133\n69\n28.0\n17\n0\n11\n22\n33\n20\n")
+
+    def inspect(**options):
+        result = run(compiler, "build", src, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="", **options)
+        assert run(exe, "--output").stdout == src.with_suffix(".expected").read_bytes()
+        return {name: text for name, text in re.findall(
+            r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+
+    code = inspect()
+    assert "call " not in code["where"] and "stack_addr" not in code["where"], code["where"]
+    assert code["where"].count("fcmp gt") == 2 and code["where"].count("fmul") == 2, code["where"]
+    assert "-> f64x2, f64x2" in code["choose"] and "call " not in code["choose"], code["choose"]
+    assert "-> i64x2, i64x2" in code["updated"] and "stack_addr" not in code["updated"], code["updated"]
+    assert "select " in code["pick"] and "stack_addr" not in code["pick"], code["pick"]
+    assert "trapnz" in code["pick"], code["pick"]
+    # Force real calls at both ends of the new convention.
+    separate = inspect(**isolated)
+    assert "call " in separate["choose"] and "-> f64x2, f64x2" in separate["choose"]
+    old = inspect(WITCHY_NATIVE_OPT_DISABLE="arrays,temporaries")
+    assert "f64x2" not in old["choose"] and "stack_addr" in old["pick"]
+    inspect(WITCHY_NATIVE_CHECKED="1")
+
+
+CHECKS = [check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

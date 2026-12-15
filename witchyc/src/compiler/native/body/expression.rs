@@ -142,11 +142,45 @@ impl Body<'_, '_> {
             Logical::Index(inner, index, length, site) => {
                 self.layout.array(inner.ty, *length)?;
                 let values = self.expr(inner)?;
+                let checked = !self.abi.proved_array_bounds
+                    && !self.abi.proved_sites.contains(&CheckSite::Array(*site));
+                // Indexing a temporary never lends its address. Both producers
+                // still run in order, including every unused element. There
+                // is no allocator capability or fallible heap request here.
+                if self.abi.temporaries
+                    && matches!(expr.ty, Ty::U64 | Ty::F64 | Ty::I64)
+                    && !values.is_empty()
+                    && values.len() == *length as usize
+                    && (*length <= 4 || matches!(index.kind, Logical::U64(_)))
+                {
+                    self.charge_frame(*length)?;
+                    let i = self.one(index)?;
+                    if checked {
+                        let past = self.fb.ins().icmp_imm_u(
+                            super::IntCC::UnsignedGreaterThanOrEqual,
+                            i,
+                            i64::from(*length),
+                        );
+                        self.fb.ins().trapnz(past, TRAP);
+                    }
+                    if self.loops.measure {
+                        self.pairs.record(format_args!("temporary-index({length})"));
+                    }
+                    if let Logical::U64(n) = index.kind {
+                        // An out-of-range literal has already trapped.
+                        return Ok(vec![values.get(n as usize).copied().unwrap_or(values[0])]);
+                    }
+                    let mut v = values[0];
+                    for (n, &lane) in values.iter().enumerate().skip(1) {
+                        let selected = self.fb.ins().icmp_imm_u(super::IntCC::Equal, i, n as i64);
+                        v = self.fb.ins().select(selected, lane, v);
+                    }
+                    return Ok(vec![v]);
+                }
                 let addr = self.scratch(inner.ty)?;
                 self.store_typed(addr, inner.ty, &values)?;
                 let index = self.one(index)?;
-                let len = (!self.abi.proved_array_bounds && !self.abi.proved_sites.contains(&CheckSite::Array(*site)))
-                    .then(|| self.fb.ins().iconst(I64, i64::from(*length)));
+                let len = checked.then(|| self.fb.ins().iconst(I64, i64::from(*length)));
                 let addr = self.index_address(addr, index, len, expr.ty)?;
                 return self.load_expression(addr, expr.ty);
             }
@@ -237,6 +271,12 @@ impl Body<'_, '_> {
             }
             Logical::Bits(_, Bits::Packed(packed), operands) => return self.packed(*packed, operands),
             Logical::Bits(site, op, operands) => {
+                if *op == Bits::Or
+                    && expr.ty == Ty::U64
+                    && let Some(value) = self.packed_mask(operands)
+                {
+                    return Ok(vec![value]);
+                }
                 let left = self.one(&operands[0])?;
                 let Ty::Unsigned(scalar) = expr.ty else {
                     return Err(error("expected unsigned bit operation"));
