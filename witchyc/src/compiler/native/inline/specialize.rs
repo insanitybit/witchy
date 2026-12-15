@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::compiler::native) struct Work {
     pub relations: bool,
     pub tag_calls: bool,
+    pub recursion: bool,
     pub limit: usize,
     pub budget: usize,
     pub visits: usize,
@@ -209,7 +210,7 @@ impl Work {
         }
     }
 
-    fn record(&mut self, site: ir::Inst, reason: &str) {
+    pub(super) fn record(&mut self, site: ir::Inst, reason: &str) {
         if self.measure {
             use std::fmt::Write;
             if !self.decisions.is_empty() {

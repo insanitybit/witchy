@@ -244,8 +244,8 @@ pub(super) const LITERALS: Contract = Contract {
 pub(super) const SPECIALIZE: Contract = Contract {
     name: "specialize",
     requires: "private callee",
-    reads: "arguments,reachable blocks,result tests",
-    writes: "inlined residual or wrapper",
+    reads: "arguments,reachable blocks,result tests,recursive edges",
+    writes: "inlined residual,wrapper or recursive step",
     invalidates: "flow,uses,call costs,roots",
     charges: "callee visits,clones,growth",
     consumers: "captures,edges",

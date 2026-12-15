@@ -188,6 +188,7 @@ pub(super) struct Pipeline {
     captures: bool,
     specialize: bool,
     tag_calls: bool,
+    recursion: bool,
     relations: bool,
     edges: bool,
     shortcuts: bool,
@@ -309,6 +310,7 @@ impl Pipeline {
         let mut relations = literals;
         let mut specialize = literals;
         let mut tag_calls = literals;
+        let mut recursion = literals;
         let mut edges = literals;
         let mut columns = literals;
         let mut selects = literals;
@@ -338,6 +340,7 @@ impl Pipeline {
                 "" => (),
                 "specialize" => specialize = false,
                 "tagcalls" => tag_calls = false,
+                "recursion" => recursion = false,
                 "edges" => edges = false,
                 "columns" => columns = false,
                 "selects" => selects = false,
@@ -521,6 +524,7 @@ impl Pipeline {
             fixed_budget: if fixed && canonical && unroll.is_none() { cap(1 << 16) } else { 0 },
             special_clones: cap(128),
             tag_calls: tag_calls && specialize && edges && joined,
+            recursion: recursion && specialize && joined,
             special_leaf_budget: if specialize && relations { cap(4096) } else { 0 },
             special_budget: if specialize { cap(65536) } else { 0 },
             columns: columns && scalar,
@@ -1902,6 +1906,7 @@ impl Pipeline {
         let mut stats = Stats::default();
         stats.special.relations = self.relations;
         stats.special.tag_calls = self.tag_calls;
+        stats.special.recursion = self.recursion && candidates.selective();
         stats.special.limit = self.special_clones.min(2);
         if stats.special.limit > 0 { stats.special.budget = self.special_budget.min(1024); }
         stats.special.measure = self.specialize && self.report.is_some();

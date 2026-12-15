@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 mod stack;
 mod literals;
+mod recursion;
 pub(super) mod specialize;
 use stack::{forward_stack_loads, remove_unobserved_stack_stores, stack_address};
 
@@ -233,12 +234,18 @@ impl Candidates {
 
     pub(super) fn inline(&self, context: &mut Context, frame: u32, function: FuncId,
         prepared: &BTreeMap<FuncId, Cow<'_, ir::Function>>, stats: &mut super::optimize::Stats) -> Result<()> {
-        if !self.bodies.is_empty() && !context.func.dfg.ext_funcs.is_empty() {
+        let recursive = if stats.special.recursion {
+            recursion::candidate(&context.func, function, frame, &mut stats.special)
+        } else {
+            None
+        };
+        if (recursive.is_some() || !self.bodies.is_empty()) && !context.func.dfg.ext_funcs.is_empty() {
             let mut exposed_stack = false;
             context
                 .inline(Caller {
                     exposed_stack: &mut exposed_stack,
                     candidates: self,
+                    recursive: recursive.as_ref(),
                     prepared, stats,
                     function,
                     instructions: CALLER_BUDGET,
@@ -261,6 +268,7 @@ struct Caller<'a> {
     stats: &'a mut super::optimize::Stats,
     prepared: &'a BTreeMap<FuncId, Cow<'a, ir::Function>>,
     candidates: &'a Candidates,
+    recursive: Option<&'a recursion::Peel>,
     exposed_stack: &'a mut bool,
     function: FuncId,
     instructions: usize,
@@ -286,6 +294,20 @@ impl Inline for Caller<'_> {
         }
         let callee = FuncId::from_u32(name.index);
         if callee == self.function {
+            if let Some(recursion::Peel { body, frame, decision }) = self.recursive
+                && self.stats.special.clones < self.stats.special.limit
+                && *frame <= self.frame
+                && body.dfg.num_insts() <= self.instructions
+            {
+                let work = &mut self.stats.special;
+                work.attempts += 1;
+                work.clones += 1;
+                work.growth += body.dfg.num_insts();
+                work.record(site, decision);
+                self.frame -= *frame;
+                self.instructions -= body.dfg.num_insts();
+                return InlineCommand::Inline { callee: Cow::Borrowed(body), visit_callee: false };
+            }
             return InlineCommand::KeepCall;
         }
         let Some(candidate @ Candidate {

@@ -1822,6 +1822,23 @@ uses the specialization visit and clone budgets. The inliner copies
 the original arguments and operations in order. It assumes no meaning
 for the first word. Only subsequent analysis can eliminate a branch.
 
+For a small branching recursion, the inliner can expose the base case at
+both direct self calls. The entry must branch to disjoint straight-line
+returns. One arm makes exactly two self calls and the other makes none.
+No other calls, stack slots or globals are allowed. A short integer test
+made only of constants, comparisons, masks and integer conversions can
+repeat. In that case the inliner copies the base case and calls the
+original function on the other path (`recursive-base`). When the prefix
+reads memory, writes or can fail, it copies one complete level instead
+(`recursive-step`). Every argument is still evaluated once, in order.
+
+The compiler inspects at most five blocks, 64 instructions and 128 values
+per candidate, with up to eight parameters and two result words. Both
+copies must fit the specialization and logical frame budgets. Each copy
+uses the original full frame charge. The inliner never descends into the
+copies. Mutual recursion and single recursive calls remain calls. See
+the `specialize` report or use `WITCHY_NATIVE_OPT_DISABLE=recursion`.
+
 The private argument walk records at most 256 calls returning sum
 types. When a later caller would be lowered before a shared wrapper,
 up to 32 small wrappers can move just after their leaf dependencies.

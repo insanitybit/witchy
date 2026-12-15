@@ -8775,6 +8775,80 @@ fn main(console: Console<Write>):
     assert cross.count(" = fsub ") == 2 and ":incompatible" in sites, sites
 
 
+def check_recursive_calls():
+    # Short arithmetic tests may repeat at a non-leaf. A write before the
+    # test has to execute once, even on paths that recurse again.
+    source = Path(tmp) / "branching.wy"
+    text = """import console
+
+fn ways(n: U64) -> U64:
+    if n < 2:
+        return n
+    return ways(n - 1) + ways(n - 2)
+
+fn fill(a: &mut [U64], start: U64, n: U64, seed: U64):
+    if n == 1:
+        a[start] = seed
+        return
+    let half = n / 2
+    fill(a, start, half, seed + 3)
+    fill(a, start + half, n - half, seed * 2)
+
+fn count(log: &mut [U64], depth: U64):
+    log[0] += 1
+    if depth > 0:
+        count(log, depth - 1)
+        count(log, depth - 1)
+        return
+    log[1] += 1
+
+fn halve(n: U64) -> U64:
+    if n == 0:
+        return 0
+    return 1 + halve(n / 2)
+
+fn main(out: Console<Write>):
+    let mut a: [U64; 5] = [0; 5]
+    fill(a.slice_mut(), 0, 5, 11)
+    for i in 0..5:
+        out.print_int(a[i])
+    out.print_int(ways(12))
+    let mut log: [U64; 2] = [0; 2]
+    count(log.slice_mut(), 5)
+    out.print_int(log[0])
+    out.print_int(log[1])
+    out.print_int(halve(49))
+"""
+    source.write_text(text)
+    source.with_suffix(".expected").write_bytes(b"17\n28\n25\n47\n88\n144\n63\n32\n6\n")
+    for settings in ({}, {"WITCHY_NATIVE_OPT_DISABLE": "recursion"},
+                     {"WITCHY_NATIVE_OPT_BUDGET": "1"}, {"WITCHY_NATIVE_INLINING": "baseline"}):
+        report = source.with_suffix(".tsv")
+        code = body(source, "count", WITCHY_NATIVE_OPT_REPORT=str(report), **settings)
+        with report.open() as stream:
+            events = {r["instance_key"].split("@")[0]: r for r in csv.DictReader(stream, delimiter="\t")
+                      if r["pass"] == "specialize" and "recursive-" in r["decisions"]}
+        report.unlink()
+        if settings:
+            assert not events, events
+        else:
+            assert set(events) == {"ways", "fill", "count"}, events
+            for name, row in events.items():
+                expected = "recursive-step" if name == "count" else "recursive-base"
+                assert row["inlined"] == "2" and row["decisions"].count(expected) == 2, row
+            assert code.count("call fn") == 4, code
+    # A late failing leaf still traps before any output.
+    source.write_text(text.replace("a.slice_mut(), 0, 5", "a.slice_mut(), 1, 5"))
+    outcomes = []
+    for switch in ("", "recursion"):
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=switch)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode and not result.stdout, result
+        outcomes.append(result.returncode)
+    assert outcomes[0] == outcomes[1]
+
+
 def check_choice():
     # Different callers need different arms. A changing loop flag
     # cannot use the first iteration's value on subsequent iterations.
@@ -9895,7 +9969,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
