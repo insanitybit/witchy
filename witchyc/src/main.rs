@@ -314,9 +314,13 @@ fn run() -> ExitCode {
         && (command == "build" || command == "wasm" || command == "wasm-checked") && flag == "-o"
         && (command != "build" || !input.starts_with('-'))
     {
-        let result = witchy_two::compiler::build_report(input.as_ref(), output.as_ref());
+        let result = if command == "wasm-checked" {
+            witchy_two::compiler::build_report(input.as_ref(), output.as_ref()).map(|report| println!("{report}"))
+        } else {
+            witchy_two::compiler::build(input.as_ref(), output.as_ref())
+        };
         return match result {
-            Ok(report) => { if command == "wasm-checked" { println!("{report}"); } ExitCode::SUCCESS },
+            Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         };
     }

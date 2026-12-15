@@ -56,20 +56,19 @@ pub(super) struct Emission {
 pub(super) struct Image {
     pub heap: Heap,
     pub wasm: Vec<u8>,
-    pub prefix: String,
-    pub suffix: String,
     /// The library functions this image's build did not prove: the same source reaches the same.
     pub unreached: proof_reach::Unreached,
 }
-fn receipt(prefix: &str, suffix: &str, obligations: &str, fresh: &str) -> String {
-    format!("{prefix},\"obligations\":[{obligations}],\"proof_admission\":false{fresh}{suffix}")
-}
-impl Image {
-    pub fn report(&self, proof: &proof::Checked) -> String {
-        receipt(&self.prefix, &self.suffix, &proof.inventory, &proof.fresh)
-    }
-}
-pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option<&mut proof_session::Session>, gate: Option<Gate>, reviewed: Option<std::sync::Arc<compiler_session::CheckedSource>>) -> Result<(Vec<u8>, String, Measurements), Diagnostic> {
+
+pub(super) fn auditing_stores() -> bool { vacant_store::audit() }
+
+/// A module-only request still checks the program, discharges its proofs and
+/// enforces the policy. Only callers that publish a receipt need its JSON.
+pub(super) fn compile_gated(
+    source: &str, modules: &[usize], mut session: Option<&mut proof_session::Session>,
+    gate: Option<Gate>, reviewed: Option<std::sync::Arc<compiler_session::CheckedSource>>,
+    report: Option<&mut String>,
+) -> Result<(Vec<u8>, Measurements), Diagnostic> {
     let (checked_source, mut measurements) = analyze_gated(source, session.as_deref_mut(), gate, || match reviewed {
         Some(checked) => Ok((checked, 0)),
         None => analyze(source, modules),
@@ -77,22 +76,22 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
     let (syntax, logical) = (&checked_source.syntax, &checked_source.logical);
     // The captured code has no proof authority. Recheck the current request's
     // obligations and policy before returning even byte-identical machine code.
-    // An audit build is never taken from, or kept as, a session's image of the ordinary build.
-    let cache_image = syntax.test_adapter.is_none() && !crate::parser::debug_build() && !vacant_store::audit();
+    // An image holds code and reachability only. A request for a report
+    // must also produce fresh layout and coverage information.
+    let audit = auditing_stores();
+    let cache_image = report.is_none() && syntax.test_adapter.is_none() && !crate::parser::debug_build() && !audit;
     if cache_image && let Some(image) = compiler_session::image(source, modules, TARGET, allocator::heap()) {
         let start = Instant::now();
         let (goals, left_out) = image.unreached.select(checked_source.prepared()?.clone());
         let proofs = verify_build(syntax, source, goals, session, &left_out, None)?;
-        let report = image.report(&proofs);
         measurements.proof_check_ns = start.elapsed().as_nanos();
         measurements.lean_invocations = proofs.invocations;
         measurements.proof = proofs.measurements;
         measurements.wasm_bytes = image.wasm.len();
-        return Ok((image.wasm.clone(), report, measurements));
+        return Ok((image.wasm.clone(), measurements));
     }
     let tracked = logical.functions.iter().filter(|f| syntax.coverage_modules.contains(&f.module))
         .map(|f| f.definition.0).collect();
-    let audit = vacant_store::audit();
     let emission = if cache_image { compiler_session::emission() } else { None };
     let (syntax, checked, proofs, unreached, (bytes, features, indices)) =
         check_wasm(source, checked_source, session, true, &mut measurements, |checked| {
@@ -119,7 +118,6 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
             Ok((bytes, features, indices))
         })?;
     measurements.wasm_bytes = bytes.len();
-    let start = Instant::now();
     if bytes.len() > MAX_MODULE_BYTES {
         return Err(Diagnostic::new(
             "W0400",
@@ -127,6 +125,16 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
             "module exceeds 16 MiB",
         ));
     }
+    if cache_image && compiler_session::active() {
+        compiler_session::remember(source, modules, TARGET, Image {
+            heap: allocator::heap(), wasm: bytes.clone(), unreached,
+        });
+    }
+    let Some(report) = report else {
+        measurements.proof = proofs.measurements;
+        return Ok((bytes, measurements));
+    };
+    let start = Instant::now();
     // Inventory completed checker results, rather than treating an empty VC
     // list as evidence of checking. Runtime contracts/unsafe remain refused;
     // every selected pure lemma is checked and inventoried separately below.
@@ -149,7 +157,6 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
         let layout = scalar.layout();
         format!("{{\"name\":\"{}\",\"bits\":{},\"storage_bytes\":{},\"alignment\":{},\"carrier\":\"i64\"}}", layout.name, layout.bits, layout.size, layout.alignment)
     }).collect::<Vec<_>>().join(",");
-    let aggregates = checked.layouts.receipt();
     let templates = checked.layouts.templates_receipt()
         .map(|value| format!(",\"generic_record_templates\":{value}"))
         .unwrap_or_default();
@@ -167,23 +174,26 @@ pub(super) fn compile_gated(source: &str, modules: &[usize], mut session: Option
     let semantic_body = &checked.semantic_receipt;
     let function_instances = &checked.instance_receipt;
     let allocator = if heap { format!(",\"allocator\":{}", allocator::receipt(&checked, &indices)) } else { String::new() };
-    let prefix = format!(
-        "{{\"schema\":\"witchy.scalar.check.v1\",\"selected_functions\":[{selected}],\"selected_types\":[{selected_types}],\"scalar_layouts\":[{layouts}],\"aggregate_layouts\":{aggregates},\"all_selected_checked\":true,\"coverage\":[{coverage}]"
-    );
     let edge_map = if syntax.coverage_modules.is_empty() { String::new() } else {
         format!(",\"guest_edges_v1\":[{}]",features.join(","))
     };
-    let suffix = format!(
-        "{edge_map}{templates}{frame_profile}{sums}{capabilities}{pointee_layouts}{allocator},\"semantic_body\":{semantic_body},\"function_instances\":{function_instances},\"output_required\":{}}}", checked.output);
-    let report = receipt(&prefix, &suffix, &proofs.inventory, &proofs.fresh);
-    if cache_image && compiler_session::active() {
-        compiler_session::remember(source, modules, TARGET, Image {
-            heap: allocator::heap(), wasm: bytes.clone(), prefix, suffix, unreached,
-        });
-    }
+    let (obligations, fresh) = (&proofs.inventory, &proofs.fresh);
+    use std::fmt::Write;
+    report.clear();
+    write!(report,
+        "{{\"schema\":\"witchy.scalar.check.v1\",\"selected_functions\":[{selected}],\"selected_types\":[{selected_types}],\
+         \"scalar_layouts\":[{layouts}],\"aggregate_layouts\":"
+    ).unwrap();
+    checked.layouts.write_receipt(report);
+    write!(report,
+        ",\"all_selected_checked\":true,\"coverage\":[{coverage}],\"obligations\":[{obligations}],\"proof_admission\":false{fresh}\
+         {edge_map}{templates}{frame_profile}{sums}{capabilities}{pointee_layouts}{allocator},\
+         \"semantic_body\":{semantic_body},\"function_instances\":{function_instances},\"output_required\":{}}}",
+        checked.output,
+    ).unwrap();
     measurements.receipt_ns = start.elapsed().as_nanos();
     measurements.proof = proofs.measurements;
-    Ok((bytes, report, measurements))
+    Ok((bytes, measurements))
 }
 
 

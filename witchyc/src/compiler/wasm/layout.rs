@@ -272,7 +272,7 @@ impl Layouts {
         }).collect::<Vec<_>>().join(",");
         Some(format!("[{entries}]"))
     }
-    /// Template coverage is separate from the concrete layouts in `receipt`.
+    /// Template coverage is separate from the concrete layouts in `write_receipt`.
     /// No layout is manufactured for an unused generic record.
     pub fn templates_receipt(&self) -> Option<String> { self.templates.clone() }
     pub fn aggregate_into(&mut self, kind: Kind, fields: Vec<(String, Ty)>, into: Option<u32>) -> Result<Ty> {
@@ -388,16 +388,35 @@ impl Layouts {
             _ => vec![ty],
         }
     }
-    pub fn receipt(&self) -> String {
-        let entries = self.aggregates.iter().enumerate().map(|(index, layout)| {
-            let kind = match &layout.kind { Kind::Record(name) => format!("record:{name}"), Kind::Array(_, count) => format!("array:{count}") };
-            let fields = layout.fields.iter().map(|field| format!("{{\"name\":\"{}\",\"type\":\"{:?}\",\"slot\":{},\"byte_offset\":{}}}", field.name, field.ty, field.slot, field.byte_offset)).collect::<Vec<_>>().join(",");
-            // Every field that holds an owner, not only the first.
-            let owners = layout.fields.iter().filter(|field| !self.properties(field.ty).copy).map(|field| format!("\"{}\"", field.name)).collect::<Vec<_>>();
-            let ownership = if owners.is_empty() { String::new() } else { format!(",\"ownership\":\"linear\",\"implicit_discard\":false,\"owner_fields\":[{}]", owners.join(",")) };
-            format!("{{\"id\":{index},\"kind\":\"{kind}\",\"storage_bytes\":{},\"alignment\":{},\"fields\":[{fields}]{ownership}}}", layout.size, layout.alignment)
-        }).collect::<Vec<_>>().join(",");
-        format!("[{entries}]")
+    /// Append directly to the checker's JSON. Large arrays can contribute
+    /// many fields, each with its own slot and byte offset.
+    pub fn write_receipt(&self, out: &mut String) {
+        use std::fmt::Write;
+        out.push('[');
+        for (index, layout) in self.aggregates.iter().enumerate() {
+            if index != 0 { out.push(','); }
+            write!(out, "{{\"id\":{index},\"kind\":\"").unwrap();
+            match &layout.kind {
+                Kind::Record(name) => write!(out, "record:{name}"),
+                Kind::Array(_, count) => write!(out, "array:{count}"),
+            }.unwrap();
+            write!(out, "\",\"storage_bytes\":{},\"alignment\":{},\"fields\":[", layout.size, layout.alignment).unwrap();
+            for (i, field) in layout.fields.iter().enumerate() {
+                if i != 0 { out.push(','); }
+                write!(out, "{{\"name\":\"{}\",\"type\":\"{:?}\",\"slot\":{},\"byte_offset\":{}}}",
+                    field.name, field.ty, field.slot, field.byte_offset).unwrap();
+            }
+            out.push(']');
+            let mut owners = layout.fields.iter().filter(|field| !self.properties(field.ty).copy);
+            if let Some(first) = owners.next() {
+                out.push_str(",\"ownership\":\"linear\",\"implicit_discard\":false,\"owner_fields\":[");
+                write!(out, "\"{}\"", first.name).unwrap();
+                for field in owners { write!(out, ",\"{}\"", field.name).unwrap(); }
+                out.push(']');
+            }
+            out.push('}');
+        }
+        out.push(']');
     }
     /// Bounded leaf traversal preserves nested/trailing padding through field
     /// byte offsets; it never infers storage by packing flattened registers.

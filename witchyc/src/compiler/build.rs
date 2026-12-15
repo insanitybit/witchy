@@ -20,8 +20,13 @@ impl BuildSession {
         })
     }
     pub fn build(&mut self, input: &Path, output: &Path, expected_source: Option<&str>) -> Result<(String, Measurements), String> {
+        let mut report = String::new();
+        let measurements = self.build_wasm(input, output, expected_source, Some(&mut report))?;
+        Ok((report, measurements))
+    }
+    fn build_wasm(&mut self, input: &Path, output: &Path, expected_source: Option<&str>, report: Option<&mut String>) -> Result<Measurements, String> {
         self.ready()?;
-        let result = wasm::build::build_in(input, output, expected_source, self.checker.as_mut(), false);
+        let result = wasm::build::build_in(input, output, expected_source, self.checker.as_mut(), false, report);
         if result.is_err() {
             self.failed = true;
             if let Some(checker) = &mut self.checker { checker.refuse(); }
@@ -130,7 +135,7 @@ pub fn watch(input: &Path, output: &Path) -> Result<(), String> {
         let source = files::read_source(input)?;
         let identity = super::proof_digest::bytes(source.as_bytes()).map_err(|e| e.to_string())?;
         if previous.as_ref() != Some(&identity) {
-            let (_, measurements) = session.build(input, output, Some(&identity))?;
+            let measurements = session.build_wasm(input, output, Some(&identity), None)?;
             eprintln!("built {} ({} bytes, {} proof batch)", output.display(), measurements.wasm_bytes, measurements.lean_invocations);
             previous = Some(identity);
         }

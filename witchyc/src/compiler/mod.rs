@@ -333,7 +333,9 @@ pub(super) fn lower_generators(mut parsed: crate::ast::Program) -> Result<crate:
 /// it (files.rs), given the parsed and checked program the build itself made.
 type Gate<'a> = &'a dyn Fn(&crate::ast::Program, &logical_body::Program) -> Result<(), String>;
 fn compile_backend(source: &str, modules: &[usize], session: Option<&mut proof_session::Session>) -> Result<(Vec<u8>, String, Measurements), Diagnostic> {
-    wasm::compile_gated(source, modules, session, None, None)
+    let mut report = String::new();
+    let (bytes, measurements) = wasm::compile_gated(source, modules, session, None, None, Some(&mut report))?;
+    Ok((bytes, report, measurements))
 }
 fn analyze_gated(
     source: &str, session: Option<&mut proof_session::Session>, gate: Option<Gate>,
@@ -448,23 +450,26 @@ pub fn inspect(source: &str) -> Result<String, Diagnostic> { wasm::inspect_modul
 /// Compile a bounded source file, then atomically replace the output module.
 /// Refusal never changes the old output. This does not publish proof admission.
 pub fn build(input: &std::path::Path, output: &std::path::Path) -> Result<(), String> {
-    wasm::build::build(input, output, None).map(|_| ())
+    wasm::build::build(input, output, wasm::build::Request::Module).map(|_| ())
 }
 
 /// Atomically publish a module and return its scalar checker coverage receipt.
 pub fn build_report(input: &std::path::Path, output: &std::path::Path) -> Result<String, String> {
-    wasm::build::build(input, output, None).map(|(report, _)| report)
+    let mut report = String::new();
+    wasm::build::build(input, output, wasm::build::Request::Report(&mut report))?;
+    Ok(report)
 }
 
 pub fn build_with_reviewed_input_key(input: &std::path::Path, output: &std::path::Path, key: &str) -> Result<(), String> {
-    wasm::build::build(input, output, Some(key)).map(|_| ())
+    wasm::build::build(input, output, wasm::build::Request::Reviewed(key)).map(|_| ())
 }
 
 pub fn build_measured(
     input: &std::path::Path,
     output: &std::path::Path,
 ) -> Result<Measurements, String> {
-    wasm::build::build(input, output, None).map(|(_, measurements)| measurements)
+    // wasm-measure includes the cost of generating the full checker receipt.
+    wasm::build::build(input, output, wasm::build::Request::Report(&mut String::new()))
 }
 
 /// Each reachable function's capabilities, from the checked source (src/compiler/caps.rs).

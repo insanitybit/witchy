@@ -296,7 +296,7 @@ impl Session {
         staged: Option<proof_session::Session>,
         build: impl FnOnce(
             Option<&mut proof_session::Session>,
-        ) -> Result<(String, super::Measurements), String>,
+        ) -> Result<super::Measurements, String>,
     ) -> Result<(), String> {
         let mut checker = proof_session::Session::publishing().map_err(proof_error)?;
         if let Some(staged) = staged {
@@ -312,7 +312,7 @@ impl Session {
             })
         } else { build(checker.as_mut()) };
         match result {
-            Ok((_, measurements)) => {
+            Ok(measurements) => {
                 PROOF_TIME.set((measurements.proof_check_ns, measurements.lean_invocations));
                 Ok(())
             }
@@ -815,6 +815,31 @@ pub fn qualification_worker(root: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cached_module_requires_the_current_policy_and_a_report_requires_coverage() {
+        let source = "type Pair:\n    low: U8\n    high: U16\nfn main():\n    return\n";
+        let cache = Arc::new(Mutex::new(Cache::default()));
+        let old = CACHE.replace(Some(cache.clone()));
+        let first = wasm::compile_gated(source, &[], None, None, None, None);
+        let again = wasm::compile_gated(source, &[], None, None, None, None);
+        let blocked = wasm::compile_gated(source, &[], None, Some(&|_, _| Err("denied".into())), None, None);
+        let checked = super::super::compile_backend(source, &[], None);
+        CACHE.set(old);
+
+        let (module, work) = first.unwrap();
+        assert_eq!(work.receipt_ns, 0);
+        assert_eq!(again.unwrap().0, module);
+        assert!(matches!(blocked, Err(error) if error.code == "W0100" && error.message == "denied"));
+        let reuse = !wasm::auditing_stores() && !crate::parser::debug_build();
+        assert_eq!(cache.lock().unwrap().reused_images, u64::from(reuse));
+        let (bytes, report, _) = checked.unwrap();
+        let (_, expected, _) = super::super::compile_backend(source, &[], None).unwrap();
+        assert_eq!(bytes, module);
+        assert_eq!(report, expected);
+        assert!(report.contains("\"selected_types\":[\"Pair\"]"));
+        assert!(report.contains("\"all_selected_checked\":true"));
+    }
 
     #[test]
     fn cached_analysis_matches_the_source_target() {
