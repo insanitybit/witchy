@@ -161,6 +161,8 @@ pub(super) struct Pipeline {
     maps: bool,
     numeric_budget: usize,
     fusion: bool,
+    overwrite_maps: bool,
+    empty_allocations: bool,
     zipmaps: bool,
     pub(super) index_budget: usize,
     pub(super) byte_path_budget: usize,
@@ -329,6 +331,8 @@ impl Pipeline {
         let mut maps = scan;
         let mut numeric = scan;
         let mut fusion = scan;
+        let mut overwrite_maps = scan;
+        let mut empty_allocations = literals;
         let mut zipmaps = scan;
         let mut indexes = scan;
         let mut byte_paths = scan;
@@ -420,6 +424,8 @@ impl Pipeline {
                 "maps" => maps = false,
                 "numeric" => numeric = false,
                 "fusion" => fusion = false,
+                "mapoverwrites" => overwrite_maps = false,
+                "emptyalloc" => empty_allocations = false,
                 "fold" => fold = false,
                 "indexes" => indexes = false,
                 "bytepaths" => byte_paths = false,
@@ -635,7 +641,9 @@ impl Pipeline {
             index_budget: if indexes && scan { cap(1 << 16) } else { 0 },
             byte_path_budget: if byte_paths && scan { cap(1 << 17) } else { 0 },
             maps: maps && scan,
-            fusion: fusion && numeric && scan && maps && reductions && fold,
+            fusion: fusion && numeric && scan && maps,
+            overwrite_maps: overwrite_maps && overwrites,
+            empty_allocations: empty_allocations && aggregates && ceiling != 0,
             numeric_budget: if numeric && scan { cap(1 << 16) } else { 0 },
             zipmaps,
             late_maps: late_maps && late_conditions,
@@ -1718,6 +1726,8 @@ impl Pipeline {
             maps: self.maps,
             numeric: self.numeric_budget != 0,
             fusion: self.fusion && self.numeric_budget != 0,
+            overwrite_maps: self.overwrite_maps,
+            empty_allocations: self.empty_allocations,
             numeric_helpers: self.mapcall_budget != 0,
             numeric_fuel: self.numeric_budget.min(1024),
             zipmaps: self.zipmaps,
@@ -1751,6 +1761,11 @@ impl Pipeline {
         self.loop_visits -= state.visits;
         self.fixed_budget -= state.fixed_visits;
         if let Some(report) = &mut self.report {
+            if state.empty_requests + state.empty_releases > 0 {
+                let detail = format!("empty-requests={},empty-releases={}", state.empty_requests, state.empty_releases);
+                report.row(contracts::AGGREGATES, index, "empty", &detail, format_args!("{index}\tapplied\t0\t0\t0\t0\t0\t0\t0\t{}\t0\t0\t0\t0",
+                    state.empty_requests + state.empty_releases)).map_err(error)?;
+            }
             let status = if !self.shifts { "disabled" }
                 else if state.shifts_removed != 0 { "applied" }
                 else if state.shift_visits != 0 { "missing-proof" }

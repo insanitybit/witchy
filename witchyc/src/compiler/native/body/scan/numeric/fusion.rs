@@ -1,5 +1,5 @@
-//! Fuse the guarded part of two adjacent counting loops. The producer
-//! still publishes every lane. The reducer takes that very SSA value.
+//! Fuse the guarded part of two adjacent counting loops. A reduction
+//! consumes a published lane. A second map replaces its store.
 //! Outside the fast path the original loops keep their order.
 use super::*;
 
@@ -71,7 +71,7 @@ impl Plan {
     fn compatible(
         &self,
         b: &Body<'_, '_>,
-        fold: &Plan,
+        second: &Plan,
         init: &[Stmt],
         first: u32,
         last: u32,
@@ -80,9 +80,14 @@ impl Plan {
         let Some((dst, _)) = self.output else {
             return false;
         };
-        if fold.sources != [dst] || fold.reduce.is_none() || self.ty != Ty::U64 {
+        if self.ty != second.ty {
             return false;
         }
+        let changed = match (second.output, second.reduce) {
+            (Some((root, cell)), None) if b.loops.overwrite_maps && root == dst => cell,
+            (None, Some((acc, _))) if second.sources == [dst] => acc,
+            _ => return false,
+        };
         // Only total scalar setup can move before the producer. The
         // original range expressions must read exactly the same value.
         let mut seen = Vec::new();
@@ -106,17 +111,14 @@ impl Plan {
         }
         // Do not expose the final scalar value of one loop to an
         // earlier iteration of the other. Descriptors cannot be rebound.
-        let Some((acc, _)) = fold.reduce else {
-            return false;
-        };
-        if [fold.visible, fold.counter, acc]
+        if [second.visible, second.counter, changed]
             .into_iter()
-            .chain(fold.locals.iter().map(|p| p.0))
+            .chain(second.locals.iter().map(|p| p.0))
             .any(|id| self.writes(id) || self.reads(id) || id == first)
         {
             return false;
         }
-        !fold
+        !second
             .nodes
             .iter()
             .any(|n| matches!(n, Node::Scalar(id) if self.writes(*id)))
@@ -154,15 +156,15 @@ impl Body<'_, '_> {
         let Some((first, end)) = map.extent(self, &list[..at], outer) else {
             return Ok(None);
         };
-        let Some(fold) = self.recognize_numeric(inner, rhs) else {
+        let Some(second) = self.recognize_numeric(inner, rhs) else {
             return Ok(None);
         };
-        let Some((last, stop)) = fold.extent(self, setup, inner) else {
+        let Some((last, stop)) = second.extent(self, setup, inner) else {
             return Ok(None);
         };
-        let cost = map.cost() + fold.cost() - 40;
+        let cost = map.cost() + second.cost() - 40;
         if end != stop
-            || !map.compatible(self, &fold, setup, first, last, end)
+            || !map.compatible(self, &second, setup, first, last, end)
             || self.loops.growth + cost > self.loops.available
         {
             return Ok(None);
@@ -170,13 +172,23 @@ impl Body<'_, '_> {
 
         self.block(setup, None)?;
         let end = self.fb.use_var(var(self, first));
-        map.prefix(self, end, Some(&fold));
+        map.prefix(self, end, Some(&second));
         self.loops.visits += 2;
         self.loops.scan_visits += 2;
         self.loops.growth += cost;
         self.loops.map_extra += cost - 40;
         self.loops.scans += 1;
-        self.record_scan(outer, "numeric-fusion");
+        let kind = if second.output.is_none() {
+            "numeric-fusion"
+        } else if map
+            .output
+            .is_some_and(|(dst, _)| second.sources.contains(&dst))
+        {
+            "numeric-compose"
+        } else {
+            "numeric-overwrite"
+        };
+        self.record_scan(outer, kind);
         if let Some(t) = start {
             self.loops.scan_ns += t.elapsed().as_nanos();
         }

@@ -372,7 +372,21 @@ impl Body<'_, '_> {
         let stride = self.constant(u64::from(storage.size));
         let align = self.constant(u64::from(storage.align));
         let allocate = if self.check_allocations { Runtime::CheckedAllocateArray } else { Runtime::AllocateArray };
-        let base = self.runtime_value(allocate, &[grant, count, stride, align])?;
+        // The launcher enables the allocator before entry. A direct
+        // zero-byte request with that exact marker returns the alignment,
+        // never fails and affects none of the allocator diagnostics.
+        // Preserve both operands and retain the runtime validation for
+        // every unproven grant, checked build or observed allocation.
+        let base = if self.loops.empty_allocations && !self.check_allocations
+            && self.abi.allocator_marker && self.literal_word(grant) == Some(2)
+            && storage.align.is_power_of_two() && storage.align <= 8
+            && (storage.size == 0 || self.literal_word(count) == Some(0))
+        {
+            self.loops.empty_requests += 1;
+            align
+        } else {
+            self.runtime_value(allocate, &[grant, count, stride, align])?
+        };
         let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, base, 0);
         self.result(ty, failed, |_| Ok(vec![base]), |b| Ok(vec![b.constant(1)]))
     }
@@ -415,6 +429,10 @@ impl Body<'_, '_> {
                 if self.check_allocations {
                     let stride = self.constant(u64::from(stride));
                     self.runtime(Runtime::CheckedReleaseArray, &[base, index, stride])?;
+                } else if self.loops.empty_allocations && (stride == 0 || self.literal_word(index) == Some(0)) {
+                    // The zero-byte release neither accesses its sentinel
+                    // nor decrements live bytes. Both inputs were evaluated.
+                    self.loops.empty_releases += 1;
                 } else {
                     let bytes = self.fb.ins().imul_imm_s(index, i64::from(stride));
                     self.runtime(Runtime::ReleaseBytes, &[base, bytes])?;

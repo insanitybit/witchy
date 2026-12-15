@@ -138,7 +138,7 @@ impl Plan {
             plan.locals.push((*id, v));
         }
         plan.result = plan.expr(b, expr, None, fuel, 0)?;
-        if plan.sources.is_empty()
+        if plan.sources.is_empty() && plan.output.is_none()
             || plan.sources.len() > 1 && !b.loops.zipmaps
             || plan
                 .nodes

@@ -72,6 +72,7 @@ impl Plan {
         start: Value,
         end: Value,
         mut ready: Value,
+        allow_same: bool,
     ) -> Value {
         let output = self.output.map(|(id, _)| {
             let (base, len) = descriptor(b, id);
@@ -98,15 +99,28 @@ impl Plan {
                 let apart =
                     b.fb.ins()
                         .icmp(IntCC::UnsignedGreaterThanOrEqual, slots, count);
-                let same = b.fb.ins().icmp(IntCC::Equal, src, dst);
-                let safe = b.fb.ins().bor(apart, same);
+                // A second map may consume the producer's result only
+                // through the same known descriptor. For its other
+                // streams require disjointness, even at zero distance.
+                let safe = if allow_same {
+                    let same = b.fb.ins().icmp(IntCC::Equal, src, dst);
+                    b.fb.ins().bor(apart, same)
+                } else {
+                    apart
+                };
                 ready = b.fb.ins().band(ready, safe);
             }
         }
         ready
     }
 
-    fn emit(&self, b: &mut Body<'_, '_>, at: Value, offset: Value, mapped: Option<Value>) -> Value {
+    fn emit(
+        &self,
+        b: &mut Body<'_, '_>,
+        at: Value,
+        offset: Value,
+        mapped: Option<(u32, Value)>,
+    ) -> Value {
         let ty = self.vector();
         let mut values = [at; LIMIT];
         for (i, &node) in self.nodes.iter().enumerate() {
@@ -120,7 +134,12 @@ impl Plan {
                     let v = b.fb.use_var(var(b, id));
                     b.fb.ins().splat(ty, v)
                 }
-                Node::Stream(_) if mapped.is_some() => mapped.unwrap(),
+                Node::Stream(id)
+                    if let Some((dst, value)) = mapped
+                        && id == dst =>
+                {
+                    value
+                }
                 Node::Stream(id) => {
                     let (base, _) = descriptor(b, id);
                     let ptr = b.fb.ins().iadd(base, offset);
@@ -145,7 +164,10 @@ impl Plan {
         let index = var(b, self.counter);
         let start = b.fb.use_var(index);
         let (ready, stop) = b.chunk_entry(start, end, 2);
-        let safe = self.independent(b, start, end, ready);
+        let mut safe = self.independent(b, start, end, ready, true);
+        if let Some(second) = consumer.filter(|p| p.output.is_some()) {
+            safe = second.independent(b, start, end, safe, false);
+        }
         let reduce = consumer.unwrap_or(self).reduce.map(|(id, op)| {
             // Separate associative bit or wrapping lanes. Incorporate
             // the caller's scalar seed exactly once, after the last pair.
@@ -165,16 +187,28 @@ impl Plan {
         b.switch_to(run);
         let at = b.fb.use_var(index);
         let offset = b.fb.ins().ishl_imm_u(at, 3);
-        let result = self.emit(b, at, offset, None);
+        let first = self.emit(b, at, offset, None);
+        let result = consumer.map_or(first, |second| {
+            second.emit(b, at, offset, self.output.map(|(dst, _)| (dst, first)))
+        });
         if let Some((id, cell)) = self.output {
+            // A consuming reduction still needs the first map's output
+            // published. A complete second write makes it redundant.
+            let value = if consumer.is_some_and(|p| p.output.is_some()) {
+                result
+            } else {
+                first
+            };
             let (base, _) = descriptor(b, id);
             let ptr = b.fb.ins().iadd(base, offset);
-            b.fb.ins().store(MemFlagsData::new(), result, ptr, 0);
+            b.fb.ins().store(MemFlagsData::new(), value, ptr, 0);
             let last = b.fb.ins().iadd_imm_s(ptr, 8);
             b.fb.def_var(var(b, cell), last);
+            if let Some((_, next)) = consumer.and_then(|p| p.output) {
+                b.fb.def_var(var(b, next), last);
+            }
         }
         if let Some((_, op, lanes)) = reduce {
-            let result = consumer.map_or(result, |fold| fold.emit(b, at, offset, Some(result)));
             let previous = b.fb.use_var(lanes);
             let value = op.emit(b, previous, result);
             b.fb.def_var(lanes, value);
@@ -209,6 +243,11 @@ impl Body<'_, '_> {
         let Some(plan) = self.recognize_numeric(test, stmts) else {
             return Ok(false);
         };
+        // Standalone fills have their own lowering. Keep the richer
+        // analysis for adjacent fills and range overwrites only.
+        if plan.sources.is_empty() {
+            return Ok(false);
+        }
         let Some((_, limit)) = ascending(test, self.loops.canonical) else {
             return Ok(false);
         };

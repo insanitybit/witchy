@@ -43,7 +43,7 @@ def inspected_functions(src, expected, *flags, **options):
     actual = run(exe, "--output", *flags).stdout
     assert actual == expected, (src.name, actual, expected)
     return {name: text for name, text in re.findall(
-        r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+        r"; ([\w.]+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
 
 
 def reported_body(source, name, phase, stage="post-simplify", *, decision="", **options):
@@ -11193,7 +11193,66 @@ fn main(console: Console<Write>):
     assert failures[0] == failures[1]
 
 
-CHECKS = [check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_heap_elision():
+    src = Path(tmp) / "heap.wy"
+    src.write_text("""import console
+import vec
+
+fn replace(dst: &mut [U64], src: &[U64], k: U64):
+    for i in 0..dst.len():
+        dst[i] = 0
+    for i in 0..dst.len():
+        dst[i] = src[i] ^ k
+
+fn compose(dst: &mut [U64], src: &[U64], k: U64):
+    for i in 0..dst.len():
+        dst[i] = src[i] ^ k
+    for i in 0..dst.len():
+        let previous = dst[i]
+        dst[i] = U64.wrapping_add(previous, k)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): Vec<U64> = Vec.filled(&allocator, 9, 177) else Err(code):
+        return
+    let mut values = made
+    let a: [U64; 9] = [1, 3, 6, 4, 5, 7, 6, 11, 99]
+    replace(values.as_mut_slice(), a.slice(), 7)
+    console.print_int(values[0])
+    console.print_int(values[8])
+    compose(values.as_mut_slice(), a.slice(), 13)
+    console.print_int(values[0])
+    console.print_int(values[8])
+    values.close()
+    let Ok(empty): Vec<U8> = Vec.with_capacity(&allocator, 0) else Err(_):
+        return
+    console.print_int(empty.len())
+    empty.close()
+""")
+    # The diagnostic allocator observes the original request and
+    # cleanup. The nine-element odd tail still writes the last lane.
+    counters = dict(WITCHY_COUNT_ALLOCATIONS="1", WITCHY_REPORT_PEAK="1", WITCHY_REPORT_LIVE="1")
+    for mode, options in (
+        ("fast", {}),
+        ("retained", {"WITCHY_NATIVE_OPT_DISABLE": "emptyalloc,mapoverwrites"}),
+        ("dynamic", {"WITCHY_NATIVE_ARGUMENTS": "off"}),
+        ("observed", {"WITCHY_NATIVE_OBSERVED": "1"}),
+        ("checked", {"WITCHY_NATIVE_CHECKED": "1"}),
+    ):
+        code = inspected_functions(src, b"6\n100\n25\n123\n0\n", "--allocator", **isolated, **options)
+        assert ("call " in code["Vec.with_capacity"]) == (mode != "fast")
+        assert "call " in code["Vec.filled"]
+        if mode == "fast":
+            assert code["compose"].count("load.i64x2") == 1
+            assert code["replace"].index("load.i64x2") < code["replace"].index("store ")
+            run(exe, "--output", reject=b"--allocator")
+        if mode == "retained":
+            assert code["compose"].count("load.i64x2") == 2
+            assert code["replace"].index("load.i64x2") > code["replace"].index("store ")
+        result = run(exe, "--output", "--allocator", **counters)
+        assert result.stdout.endswith(b"allocations: 1\npeak bytes:  72\nlive bytes:  0\n"), result
+
+
+CHECKS = [check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
