@@ -749,7 +749,7 @@ mod tests {
                     pos.ins().return_(&[]);
                     let mut disabled = f.clone();
                     let flow = super::super::alias::Flow::new(&disabled);
-                    eliminate_with(&mut disabled, &flow, "no-continuation", &mut 65536);
+                    eliminate_with(&mut disabled, &flow, "no-continuation", &mut 65536, &mut 65536);
                     assert_eq!(disabled.layout.inst_block(next).is_some(), delta > 0);
                     eliminate(&mut f);
                     assert!(f.layout.inst_block(first).is_some());
