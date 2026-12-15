@@ -221,6 +221,7 @@ pub(super) struct Pipeline {
     tail_budget: Option<usize>,
     split_recursion: bool,
     relations: bool,
+    residual: bool,
     edges: bool,
     shortcuts: bool,
     relays: bool,
@@ -366,6 +367,7 @@ impl Pipeline {
         let mut guard_checks = literals;
         let mut revisit = literals;
         let mut relations = literals;
+        let mut residual = literals;
         let mut specialize = literals;
         let mut tag_calls = literals;
         let mut recursion = literals;
@@ -530,6 +532,7 @@ impl Pipeline {
                     across_joins = false;
                 }
                 "relations" => relations = false,
+                "residual" => residual = false,
                 "fields" => fields = false,
                 "pressure" => pressure = false,
                 "loanreads" => loan_reads = false,
@@ -634,6 +637,7 @@ impl Pipeline {
             fixed_budget: if fixed && canonical && unroll.is_none() { cap(1 << 16) } else { 0 },
             special_clones: cap(128),
             tag_calls: tag_calls && specialize && edges && joined,
+            residual: residual && relations && specialize,
             recursion: recursion && specialize && joined,
             split_recursion,
             tail_budget: (tail_calls && recursion && specialize && joined).then_some(cap(1 << 16)),
@@ -2297,6 +2301,7 @@ impl Pipeline {
     pub(super) fn prepare_calls(&self, candidates: &Candidates, f: &mut cranelift_codegen::ir::Function) -> Stats {
         let mut stats = Stats::default();
         stats.special.relations = self.relations;
+        stats.special.residual = self.residual;
         stats.special.tag_calls = self.tag_calls;
         stats.special.recursion = self.recursion && candidates.selective();
         stats.special.limit = self.special_clones.min(2);

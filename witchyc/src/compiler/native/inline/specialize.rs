@@ -4,11 +4,14 @@
 use super::{Candidate, Candidates, EXPOSURE_ALLOWANCE, SMALL_WRAPPER, ir};
 use ir::{InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64};
 use std::borrow::Cow;
+
+mod residual;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(in crate::compiler::native) struct Work {
     pub relations: bool,
+    pub residual: bool,
     pub tag_calls: bool,
     pub recursion: bool,
     pub limit: usize,
@@ -285,7 +288,13 @@ impl Work {
                 Some((Cow::Owned(copy), remaining))
             }
             Err(reason) => {
-                if self.tag_calls
+                if self.residual
+                    && !static_dispatch
+                    && let Some((copy, remaining)) = self.residual_body(caller, args, body, limit)
+                {
+                    self.record(site, "residual");
+                    Some((Cow::Owned(copy), remaining))
+                } else if self.tag_calls
                     && args.len() <= 8
                     && self.visits + cost <= self.budget
                     && let Some(growth) = offer.tag_wrapper(caller, site, &mut self.visits)

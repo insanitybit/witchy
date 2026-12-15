@@ -513,6 +513,32 @@ fn checked_constant(op: Op, bits: u32, x: u64, y: u64) -> (i64, bool) {
     ((word & mask) as i64, overflow)
 }
 
+// Preview a specialized callee without modifying the body. A checked
+// operation has two constant outputs when both operands are known. Its
+// trap is still executed in the inlined body, even for constant failure.
+pub(super) fn preview(f: &Function, i: Inst, known: &mut [Option<i64>]) {
+    let Some(k) = key(f, i, true, true) else { return };
+    let d = &f.dfg;
+    let index = |v: Value| v.as_u32() as usize;
+    match d.inst_results(i) {
+        &[v] => {
+            let value = match k {
+                Key::Constant(ty, x) => Some(x & (u64::MAX >> (64 - ty.bits())) as i64),
+                _ => fold(f, k, known),
+            };
+            known[index(v)] = value;
+        }
+        &[lo, flag] if let Key::Binary(op, a, b) = k => {
+            if let (Some(x), Some(y)) = (known[index(a)], known[index(b)]) {
+                let (n, over) = checked_constant(op, d.value_type(lo).bits(), x as u64, y as u64);
+                known[index(lo)] = Some(n);
+                known[index(flag)] = Some(i64::from(over));
+            }
+        }
+        _ => {}
+    }
+}
+
 // Return an existing operand only when the low result is identical
 // and any overflow flag is false. Operand evaluation stays in place.
 fn identity(f: &Function, k: Key, known: &[Option<i64>], mut fuel: Option<&mut usize>) -> Option<Value> {
