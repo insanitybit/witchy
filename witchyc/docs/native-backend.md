@@ -1936,7 +1936,26 @@ inside the layout interval of a backwards jump or conditional branch.
 This includes a branch back to its own block. The compiler lowers at
 most four sites per function after the other passes have seen the
 original output effects.
-Use `byteoutput` to disable this lowering.
+
+With workers, the same optimization requires the checked worker call
+graph to exclude output and the program to contain no foreign code.
+A worker can still exit the process. On ARM64 the sole producer loads
+the length atomically, writes to the unpublished suffix, then publishes
+its new length with an atomic store. The exit handler can read a
+complete prefix and leaves that prefix occupied. Only the producer
+can drain and reset a full window.
+On x86-64 the runtime retains its release store because the backend
+would add a full fence for every byte. Use `workeroutput` to disable
+lowering with workers or `byteoutput` to disable both variants.
+
+On both architectures the compiler can combine an adjacent slice
+write and byte write to the same grant into one call. Only constants
+and a repeated plain load of the identical grant may intervene. The
+runtime checks available capacity once, then publishes each completed
+prefix separately. Original call boundaries remain on the slow path
+for streaming, terminal output, stderr and a full buffer. The
+`outputpairs` switch disables this combination. The `byteoutput`
+and `workeroutput` rows distinguish single writes and pairs.
 
 Use `WITCHY_NATIVE_OPT_REPORT` to inspect the stream and byte-table
 decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts

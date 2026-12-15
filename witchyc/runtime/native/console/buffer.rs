@@ -90,3 +90,20 @@ fn drain(closing: bool, extra: &[u8]) -> bool {
     });
     ok
 }
+
+/// SAFETY: the same single producer and live loan as append(). Return
+/// false without writing anything if the calls require separate drains.
+#[inline]
+pub(super) unsafe fn try_pair(bytes: &[u8], byte: u8) -> bool {
+    let start = length().load(Ordering::Relaxed);
+    if bytes.len() >= CAPACITY - start {
+        return false;
+    }
+    // Keep the two release stores. An exit drain can still see the
+    // complete slice before the byte. Only this thread changes length.
+    unsafe {
+        stage(start, bytes);
+        stage(start + bytes.len(), &[byte]);
+    }
+    true
+}

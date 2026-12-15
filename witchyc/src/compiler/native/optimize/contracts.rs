@@ -35,10 +35,17 @@ pub(super) const BYTE_OUTPUT: Contract = Contract {
     name: "byteoutput",
     requires: "no workers or foreign code,stdout grant",
     reads: "backward branches,runtime call,buffer bounds",
-    writes: "guarded byte,length",
+    writes: "guarded byte,length,combined call",
     invalidates: "flow,uses,memory",
     charges: "blocks,body size,growth",
     consumers: "Cranelift",
+};
+
+pub(super) const WORKER_OUTPUT: Contract = Contract {
+    name: "workeroutput",
+    requires: "sole output producer,no foreign code,stdout grant",
+    writes: "guarded byte,atomic length,combined call",
+    ..BYTE_OUTPUT
 };
 
 pub(super) const INPUT_RUNS: Contract = Contract {

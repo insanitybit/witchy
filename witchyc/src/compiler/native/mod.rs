@@ -762,8 +762,8 @@ fn object(
         let function_id = function.id;
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;
-        if local_output && grants & 1 != 0 && !plan.shared_streams.workers {
-            optimizer.output_bytes(&mut context.func, &mut module, print, i)?;
+        if local_output && grants & 1 != 0 {
+            optimizer.output_bytes(&mut context.func, &mut module, print, i, plan.shared_streams.workers)?;
         }
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.

@@ -943,6 +943,11 @@ fn main(out: Console<Write>, err: Stderr):
     loop_out(&out, 32779)
     out.print_word(0)
     out.print_byte(255)
+    // Adjacent writes to different grants cannot be combined.
+    let tail: [U8; 2] = [65, 66]
+    for i in 0..3:
+        out.write_bytes(tail.slice())
+        err.print_byte(58)
     err.print_byte(10)
 """)
     manifest = source.with_suffix(".grants.toml")
@@ -953,7 +958,7 @@ fn main(out: Console<Write>, err: Stderr):
         expected.append(45 if i % 2 else i & 255)
         if i % 93 == 0:
             expected.append(10)
-    expected += bytes(8) + b"\xff"
+    expected += bytes(8) + b"\xff" + b"AB" * 3
     for option in [{}, dict(WITCHY_NATIVE_OPT_DISABLE="byteoutput"),
                    dict(WITCHY_NATIVE_CHECKED="1")]:
         report.unlink(missing_ok=True)
@@ -970,7 +975,7 @@ fn main(out: Console<Write>, err: Stderr):
         assert len(writes) == (0 if option else 3), writes
         assert code.count(b"call ") == 3
         result = run(exe)
-        assert result.stdout == expected and result.stderr == b"@\n"
+        assert result.stdout == expected and result.stderr == b"@:::\n"
     once = """import console
 
 fn main(out: Console<Write>):
@@ -1055,7 +1060,8 @@ fn main(input: Console<Read>, output: Console<Write>, allocator: Allocator):
 """
     data = Path(tmp).resolve() / "input"
     data.write_bytes(b"xyz")
-    byte_program(worker, streams="input=shared,output=shared")
+    _, rows = byte_program(worker, streams="input=shared,output=shared")
+    assert not any(r["pass"] in ("byteoutput", "workeroutput") for r in rows)
     assert run(exe, "--allocator", "--output", "--input=" + str(data)).stdout == b"120\n121\n122\n"
     # Mixing large, small and partial reads must never split the cursor.
     mixed = """import console
@@ -1117,9 +1123,13 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
     out.print_int(work.join())
     data.close()
 """
-    _, rows = byte_program(emit, streams="input=buffered,output=local")
-    # A worker could still exit the process without receiving stdout.
+    code, rows = byte_program(emit, streams="input=buffered,output=local")
+    # A worker can exit the process and drain a prefix. The producer
+    # must use atomic publication or leave the writes in the runtime.
     assert not any(r["pass"] == "byteoutput" for r in rows)
+    publishes = [r for r in rows if r["pass"] == "workeroutput" and r["status"] == "applied"]
+    assert any("pairs=1" in r["decisions"] for r in publishes), publishes
+    assert code.count(b"atomic_load") == code.count(b"atomic_store") == int(arm_counts), code
     data.write_bytes(b"[")
     expected = (b"ready\n91\n" + b"j" * 16366 + b"\0" + b"j" * 16384
                 + b"\n" + b"j" * 32773 + b"A\0\xff." * 4097 + b"a" * 32769 + b"42\n")
@@ -1129,6 +1139,19 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
             actual, header, ns = actual.rpartition(b"witchy sandbox ns ")
             assert header and int(ns) >= 0
         assert actual == expected
+    flags = ["--allocator", "--output", "--input=" + str(data)]
+    plain = run(exe, *flags, "--stream-output", "--plain-output").stdout
+    for disabled in ("workeroutput", "byteoutput", "outputpairs"):
+        code, rows = byte_program(emit, streams="input=buffered,output=local",
+                                  WITCHY_NATIVE_OPT_DISABLE=disabled)
+        writes = [r for r in rows if r["pass"] == "workeroutput"]
+        if disabled == "outputpairs":
+            assert not any("pairs=1" in r["decisions"] for r in writes)
+            assert code.count(b"atomic_store") == (2 if arm_counts else 0), code
+        else:
+            assert b"atomic_store" not in code and not writes
+        assert run(exe, *flags).stdout == expected
+        assert run(exe, *flags, "--stream-output", "--plain-output").stdout == plain
 
 
 def check_choices():

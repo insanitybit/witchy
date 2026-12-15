@@ -15,20 +15,25 @@ use cranelift_codegen::{
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
 
+mod adjacent;
 #[path = "../../../runtime/native/console/window.rs"]
 mod window;
 use window::Window;
 
 const GROWTH: usize = 24;
 const _: () = assert!(core::mem::offset_of!(Window, length) == 0);
+const _: () = assert!(core::mem::size_of::<core::sync::atomic::AtomicUsize>() == 8);
+const _: () = assert!(core::mem::align_of::<Window>() >= 8);
 
 pub(super) fn lower(
     f: &mut Function,
     module: &mut ObjectModule,
     print: FuncId,
+    workers: bool,
+    combine: bool,
     budget: &mut usize,
     room: &mut usize,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     let d = &f.dfg;
     let size = d.num_insts();
     let blocks = d.num_blocks();
@@ -39,7 +44,7 @@ pub(super) fn lower(
         || d.ext_funcs.len() > 128
         || !Candidates::calls(f).any(|id| id == print)
     {
-        return Ok(0);
+        return Ok((0, 0));
     }
     *budget -= size + blocks;
     // A guarded append costs several blocks. Reserve that growth for
@@ -67,6 +72,7 @@ pub(super) fn lower(
         }
     }
     let mut sites = Vec::new();
+    let mut combined = Vec::new();
     let mut end = 0;
     'blocks: for (pos, b) in f.layout.blocks().enumerate() {
         end = end.max(through[b.index()]);
@@ -101,25 +107,32 @@ pub(super) fn lower(
             } = d.insts[i]
                 && imm.bits() == 0
             {
-                sites.push((site, grant, byte));
-                *room -= GROWTH;
-                if sites.len() == 4 || *room < GROWTH {
+                if combine && let Some(write) = adjacent::find(f, print, site, grant, byte) {
+                    combined.push(write);
+                } else if !workers || cfg!(target_arch = "aarch64") {
+                    // ARM64 publishes with STLR. Keep the runtime's release
+                    // store on x86-64 to avoid a full fence on each byte.
+                    sites.push((site, grant, byte));
+                    *room -= GROWTH;
+                }
+                if sites.len() + combined.len() == 4 || *room < GROWTH {
                     break 'blocks;
                 }
             }
         }
     }
+    adjacent::emit(f, module, &combined)?;
     if sites.is_empty() {
-        return Ok(0);
+        return Ok((0, combined.len()));
     }
     let state = module
         .declare_data("witchy_output_window", Linkage::Import, true, false)
         .map_err(error)?;
     let symbol = module.declare_data_in_func(state, f);
     for &(site, grant, byte) in &sites {
-        emit(f, symbol, site, grant, byte);
+        emit(f, symbol, site, grant, byte, workers);
     }
-    Ok(sites.len())
+    Ok((sites.len(), combined.len()))
 }
 
 fn emit(
@@ -128,6 +141,7 @@ fn emit(
     site: ir::Inst,
     grant: ir::Value,
     byte: ir::Value,
+    workers: bool,
 ) {
     let start = f.layout.inst_block(site).unwrap();
     let next = f.layout.next_inst(site).unwrap();
@@ -139,7 +153,14 @@ fn emit(
     let mut c = FuncCursor::new(f).at_bottom(start);
     let mem = MemFlagsData::new();
     let base = c.ins().symbol_value(I64, symbol);
-    let at = c.ins().load(I64, mem, base, 0);
+    // The sole producer is also the only thread that can reset the
+    // length. A worker exiting the process can drain the published
+    // prefix. As in console/buffer.rs, the final drain never resets it.
+    let at = if workers {
+        c.ins().atomic_load(I64, mem, base)
+    } else {
+        c.ins().load(I64, mem, base, 0)
+    };
     // The launcher sets limit to capacity only for coalesced stdout and
     // never changes it after entry. Zero sends every call to the runtime.
     let limit = c.ins().load(
@@ -182,8 +203,12 @@ fn emit(
     c.ins()
         .store(mem, low, dst, core::mem::offset_of!(Window, data) as i32);
     let length = c.ins().iadd_imm_s(at, 1);
-    // No worker or foreign code can run a concurrent exit handler.
-    c.ins().store(mem, length, base, 0);
+    if workers {
+        // Publish the initialized byte before an acquire in finish().
+        c.ins().atomic_store(mem, length, base);
+    } else {
+        c.ins().store(mem, length, base, 0);
+    }
     c.ins().jump(end, &[]);
     c.goto_bottom(slow);
     c.ins().jump(end, &[]);

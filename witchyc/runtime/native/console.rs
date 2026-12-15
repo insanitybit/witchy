@@ -208,6 +208,23 @@ unsafe extern "C" fn witchy_print_local(console: u64, value: u64, mode: u64, cou
     unsafe { print_locked(console, value, mode, count, stderr, true) }
 }
 
+/// SAFETY: the same proof of a single producer as witchy_print_local,
+/// with two consecutive writes to the same grant and a live byte slice.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_print_local_slice_byte(console: u64, value: u64, byte: u64, count: usize) {
+    if console == 1 && byte <= 255 && unsafe { COALESCE }
+        && unsafe { buffer::try_pair(&*output_slice(value, count), byte as u8) }
+    {
+        return;
+    }
+    // Preserve the original failure, flushing and rendering boundaries.
+    unsafe {
+        witchy_print_local(console, value, 3, count);
+        witchy_print_local(console, byte, 0, 0);
+    }
+}
+
 #[cfg(not(test))]
 unsafe fn print_locked(console: u64, value: u64, mode: u64, count: usize, stderr: bool, local: bool) {
     if console != 1 && !(stderr && super::sys::stderr_enabled()) {
