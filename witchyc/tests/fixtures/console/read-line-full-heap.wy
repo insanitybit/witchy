@@ -15,7 +15,8 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
         line.close()
         return
     let mut hogs = h
-    let mut size: U64 = 1 << 30
+    // Up to 48 blocks of 64 KiB. Never reserve gigabytes on native.
+    let mut size: U64 = 65536
     while size > 0 && hogs.len() < hogs.capacity():
         let asked: Result<Vec<U8>, U64> = Vec.with_capacity(&allocator, size)
         match asked:

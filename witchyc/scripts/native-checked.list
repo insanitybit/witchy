@@ -5,8 +5,6 @@ arithmetic/array-index-order.wy differs `a[bump(&mut a)]` reads the array after 
 arithmetic/array-large-frame.refused.wy accepted the 1024-byte stack is the Wasm build's
 arithmetic/unused-locals.refused.wy accepted the 256 scalar locals are the Wasm emitter's limit
 arithmetic/unused-parameters.refused.wy accepted the 32 scalar parameters are the Wasm emitter's limit
-bulk-copy/extend-from-slice-no-room.wy differs the heap that is full is the Wasm build's; on native there is room
-bulk-copy/full-heap-room.wy killed SIGSEGV (the program fills the heap; on native that ends in a fault in both builds, where the Wasm heap is full and says so: to be looked at)
 capabilities/policy.wy launch-refused native I/O requires valid resolvable endpoint or directory grants
 console/read-exact.wy launch-refused --input=PATH requires a regular file
 console/read-frame.wy launch-refused --input=PATH requires a regular file
@@ -86,4 +84,3 @@ packages/config-app.wy launch-refused usage: executable
 packages/httpd-app.wy launch-refused usage: executable
 programs/ledger.wy launch-refused usage: executable
 tls/record.wy build-refused macos-arm64 native target: native TLS record cryptography requires
-vec-string/bulk-append-no-room.wy differs the heap that is full is the Wasm build's; on native there is room

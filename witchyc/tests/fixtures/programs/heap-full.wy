@@ -10,7 +10,8 @@ import vec
 // fail after a small number of operations even on targets with large heaps.
 fn occupy_heap(allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let mut available: U64 = 0
-    let mut step: U64 = 1073741824
+    // Probe the small Wasm heap below a fixed 1 MiB ceiling.
+    let mut step: U64 = 524288
     while step != 0:
         let requested = available + step
         step = step / 2
@@ -33,7 +34,8 @@ fn main(console: Console<Write>, allocator: Allocator):
     let mut pushed: U64 = 0
     let mut sum: U64 = 0
     let mut refused = false
-    while !refused:
+    // Native has no tiny heap. Also bound the number of live items.
+    while !refused && pushed < 16384:
         seed = seed * 48271 % 2147483647
         let value = seed % 1000
         match queue.push(&allocator, value):

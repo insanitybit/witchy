@@ -6,36 +6,32 @@ import vec
 import string
 import text
 
-fn hog(console: &Console<Write>, allocator: &Allocator, text: &mut String, bytes: &mut Vec<U8>, size: U64):
-    match Vec.filled(allocator, size, 7):
-        Ok(made):
-            let held: Vec<U8> = made
-            hog(console, allocator, text, bytes, size)
-            held.close()
-        Err(code):
-            if size > 1:
-                hog(console, allocator, text, bytes, size / 2)
-                return
-            // The heap is full now.
-            let before = text.byte_len()
-            match text.push_repeated(allocator, 122, 100):
-                Ok:
-                    console.line("ok")
-                Err(e):
-                    console.print_int(e)
-            console.print_int(text.byte_len() - before)
-            let source: [U8; 40] = [9; 40]
-            match bytes.extend_from_slice_mut(allocator, source.slice()):
-                Ok:
-                    console.line("ok")
-                Err(e):
-                    console.print_int(e)
-            console.print_int(bytes.len())
-            console.print_int(U8.to_u64(bytes[39]))
-            // And past the room there is: Err, the vector as it was.
-            for round in 0..10:
-                let _ = bytes.extend_from_slice_mut(allocator, source.slice())
-            console.print_int(bytes.len() % 40)
+fn attempt(console: &Console<Write>, allocator: &Allocator, text: &mut String, bytes: &mut Vec<U8>):
+    let before = text.byte_len()
+    match text.push_repeated(allocator, 122, 100):
+        Ok:
+            console.line("ok")
+        Err(e):
+            console.print_int(e)
+    console.print_int(text.byte_len() - before)
+    let source: [U8; 40] = [9; 40]
+    match bytes.extend_from_slice_mut(allocator, source.slice()):
+        Ok:
+            console.line("ok")
+        Err(e):
+            console.print_int(e)
+    console.print_int(bytes.len())
+    console.print_int(U8.to_u64(bytes[39]))
+    // And past the room there is: Err, the vector as it was.
+    let mut refused: U64 = 0
+    for round in 0..10:
+        let old = bytes.len()
+        if let Err(code) = bytes.extend_from_slice_mut(allocator, source.slice()):
+            if old != bytes.len() || code != 1:
+                console.line("unexpected failure")
+            refused += 1
+    console.print_int(bytes.len() % 40)
+    console.print_int(refused)
 
 fn main(console: Console<Write>, allocator: Allocator):
     let Ok(made): String = String.new(&allocator) else Err(code):
@@ -46,6 +42,18 @@ fn main(console: Console<Write>, allocator: Allocator):
         text.close()
         return
     let mut bytes = other
-    hog(&console, &allocator, &mut text, &mut bytes, 2048)
+    // Fill the small Wasm heap, without an unbounded native allocation
+    // or recursive call per block. On native the same copies have room.
+    let mut held: Vec<Vec<U8>> = Vec.new()
+    let mut size: U64 = 65536
+    while size > 0 && held.len() < 64:
+        let Ok(block): Vec<U8> = Vec.with_capacity(&allocator, size) else Err(code):
+            size = size / 2
+            continue
+        if let Err(back) = held.push_mut(&allocator, block):
+            back.close()
+            size = size / 2
+    attempt(&console, &allocator, &mut text, &mut bytes)
+    held.discard()
     bytes.close()
     text.close()
