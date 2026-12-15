@@ -79,12 +79,29 @@ fn constant(e: &Expr) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Op {
+pub(super) enum Op {
     Float(Float),
     Bits(Bits),
 }
 
-fn operation(e: &Expr) -> Option<(Op, &[Expr])> {
+impl Op {
+    pub(super) fn emit(self, body: &mut Body<'_, '_>, x: Value, y: Value) -> Value {
+        match self {
+            Op::Float(Float::Add) => body.fb.ins().fadd(x, y),
+            Op::Float(Float::Sub) => body.fb.ins().fsub(x, y),
+            Op::Float(Float::Mul) => body.fb.ins().fmul(x, y),
+            Op::Float(Float::Div) => body.fb.ins().fdiv(x, y),
+            Op::Bits(Bits::WrapAdd) => body.fb.ins().iadd(x, y),
+            Op::Bits(Bits::WrapSub) => body.fb.ins().isub(x, y),
+            Op::Bits(Bits::And) => body.fb.ins().band(x, y),
+            Op::Bits(Bits::Or) => body.fb.ins().bor(x, y),
+            Op::Bits(Bits::Xor) => body.fb.ins().bxor(x, y),
+            _ => unreachable!(),
+        }
+    }
+}
+
+pub(super) fn operation(e: &Expr) -> Option<(Op, &[Expr])> {
     match &e.kind {
         V::Float(op @ (Float::Add | Float::Sub | Float::Mul | Float::Div), args)
             if e.ty == Ty::F64 && args.len() == 2 =>
@@ -571,18 +588,7 @@ impl Body<'_, '_> {
             let x = self.emit_pair(&left[0], &right[0], carrier)?;
             let y = self.emit_pair(&left[1], &right[1], carrier)?;
             self.pairs.packed += 1;
-            return Ok(match op {
-                Op::Float(Float::Add) => self.fb.ins().fadd(x, y),
-                Op::Float(Float::Sub) => self.fb.ins().fsub(x, y),
-                Op::Float(Float::Mul) => self.fb.ins().fmul(x, y),
-                Op::Float(Float::Div) => self.fb.ins().fdiv(x, y),
-                Op::Bits(Bits::WrapAdd) => self.fb.ins().iadd(x, y),
-                Op::Bits(Bits::WrapSub) => self.fb.ins().isub(x, y),
-                Op::Bits(Bits::And) => self.fb.ins().band(x, y),
-                Op::Bits(Bits::Or) => self.fb.ins().bor(x, y),
-                Op::Bits(Bits::Xor) => self.fb.ins().bxor(x, y),
-                _ => unreachable!(),
-            });
+            return Ok(op.emit(self, x, y));
         }
         if let Some(k) = self.pair_lane(a, 0)
             && self.pair_lane(b, 1) == Some(k)

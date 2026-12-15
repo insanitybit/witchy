@@ -717,6 +717,7 @@ fn object(
             print,
             &layout,
             source,
+            &plan,
             function,
             i == plan.main as usize,
             &choices,

@@ -72,6 +72,7 @@ struct Body<'a, 'b> {
     module: &'b mut ObjectModule,
     literals: &'b mut BTreeMap<std::sync::Arc<str>, DataId>,
     functions: &'b [Function],
+    plan: &'b crate::compiler::instances::Plan,
     abi: &'b Function,
     addressed: &'b BTreeSet<u32>,
     print: FuncId,
@@ -117,6 +118,7 @@ pub(super) fn lower(
     print: FuncId,
     layout: &Layout<'_>,
     function: &LogicalFunction,
+    plan: &crate::compiler::instances::Plan,
     abi: &Function,
     entry_function: bool,
     choices: &aggregates::Plan,
@@ -142,6 +144,7 @@ pub(super) fn lower(
         module,
         literals,
         functions,
+        plan,
         abi,
         addressed: &function.addressed,
         print,
@@ -770,7 +773,9 @@ impl Body<'_, '_> {
     }
 
     fn block(&mut self, statements: &[Stmt], loop_blocks: Option<(Block, Block)>) -> Result<bool> {
+        let mut consumed = 0;
         for (pos, statement) in statements.iter().enumerate() {
+            if pos < consumed { continue; }
             match statement {
                 Stmt::Set(local, value) => {
                     if self.entry_grants.is_some() && matches!(value.kind, Logical::EntryAllocator)
@@ -893,6 +898,12 @@ impl Body<'_, '_> {
                     self.switch_to(join);
                 }
                 Stmt::While(condition, body, _) => {
+                    if self.loops.fusion
+                        && let Some(next) = self.fuse_numeric(statements, pos)?
+                    {
+                        consumed = next;
+                        continue;
+                    }
                     if !self.permutation(&statements[..pos], condition, body)?
                         && !self.unswitch(condition, body)?
                     {

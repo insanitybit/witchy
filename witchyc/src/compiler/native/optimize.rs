@@ -159,6 +159,8 @@ pub(super) struct Pipeline {
     lanes: bool,
     original_scan: bool,
     maps: bool,
+    numeric_budget: usize,
+    fusion: bool,
     zipmaps: bool,
     pub(super) index_budget: usize,
     pub(super) byte_path_budget: usize,
@@ -325,6 +327,8 @@ impl Pipeline {
         let mut original_scan = false;
         let mut lanes = cfg!(target_arch = "aarch64") && scan;
         let mut maps = scan;
+        let mut numeric = scan;
+        let mut fusion = scan;
         let mut zipmaps = scan;
         let mut indexes = scan;
         let mut byte_paths = scan;
@@ -414,6 +418,8 @@ impl Pipeline {
                 "latemaps" => late_maps = false,
                 "zipmaps" => zipmaps = false,
                 "maps" => maps = false,
+                "numeric" => numeric = false,
+                "fusion" => fusion = false,
                 "fold" => fold = false,
                 "indexes" => indexes = false,
                 "bytepaths" => byte_paths = false,
@@ -629,6 +635,8 @@ impl Pipeline {
             index_budget: if indexes && scan { cap(1 << 16) } else { 0 },
             byte_path_budget: if byte_paths && scan { cap(1 << 17) } else { 0 },
             maps: maps && scan,
+            fusion: fusion && numeric && scan && maps && reductions && fold,
+            numeric_budget: if numeric && scan { cap(1 << 16) } else { 0 },
             zipmaps,
             late_maps: late_maps && late_conditions,
             mapcall_budget: if mapcalls && zipmaps && maps && scan { cap(4096) } else { 0 },
@@ -1708,6 +1716,10 @@ impl Pipeline {
             lanes: self.lanes,
             original_scan: self.original_scan,
             maps: self.maps,
+            numeric: self.numeric_budget != 0,
+            fusion: self.fusion && self.numeric_budget != 0,
+            numeric_helpers: self.mapcall_budget != 0,
+            numeric_fuel: self.numeric_budget.min(1024),
             zipmaps: self.zipmaps,
             fold: self.fold,
             rangescan: self.rangescan,
@@ -1735,6 +1747,7 @@ impl Pipeline {
         state: super::body::unroll::State,
     ) -> Result<(), Diagnostic> {
         self.expansion -= state.growth;
+        self.numeric_budget -= state.numeric_work;
         self.loop_visits -= state.visits;
         self.fixed_budget -= state.fixed_visits;
         if let Some(report) = &mut self.report {

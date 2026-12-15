@@ -37,6 +37,15 @@ def body(source, name, *flags, **options):
     return result.stderr.decode().split(marker)[1].split("}", 1)[0]
 
 
+def inspected_functions(src, expected, *flags, **options):
+    result = run(compiler, "build", src, "-o", exe, "--target=native",
+                 "--profile=release", WITCHY_NATIVE_CLIF="", **options)
+    actual = run(exe, "--output", *flags).stdout
+    assert actual == expected, (src.name, actual, expected)
+    return {name: text for name, text in re.findall(
+        r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+
+
 def reported_body(source, name, phase, stage="post-simplify", *, decision="", **options):
     report = source.with_suffix(f".{name}.{phase}.tsv")
     code = body(source, name, WITCHY_NATIVE_OPT_REPORT=str(report), **options)
@@ -10854,11 +10863,7 @@ fn main(console: Console<Write>):
     src.with_suffix(".expected").write_text("115\n85\n99\n10\n19\n18446744073709551615\n34\n31\n74\n22\n4\n9223372036854775808\n46\n9\n6\n")
 
     def inspect(**options):
-        result = run(compiler, "build", src, "-o", exe, "--target=native",
-                     "--profile=release", WITCHY_NATIVE_CLIF="", **isolated, **options)
-        assert run(exe, "--output").stdout == src.with_suffix(".expected").read_bytes()
-        return {name: text for name, text in re.findall(
-            r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+        return inspected_functions(src, src.with_suffix('.expected').read_bytes(), **isolated, **options)
 
     # One helper sees lengths four and six. Both cover the entire index
     # interval. Multiplication and addition fit for all combinations.
@@ -10953,11 +10958,7 @@ fn main(console: Console<Write>):
 """)
     expected = b'92\n0\n62\n196\n84\n48\n50\n48\n33\n82\n57\n36\n'
     def inspect(**options):
-        result = run(compiler, "build", src, "-o", exe, "--target=native",
-                     "--profile=release", WITCHY_NATIVE_CLIF="", **options)
-        assert run(exe, "--output").stdout == expected
-        return {name: text for name, text in re.findall(
-            r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+        return inspected_functions(src, expected, **options)
 
     # Both loops call a writer. Only the first has a stable multiplier.
     code = inspect(**isolated)
@@ -11035,11 +11036,7 @@ fn main(console: Console<Write>):
 """)
     expected = b'3503\n0\n18446744073709551601\n7061\n18446744073709551611\n1426923762952\n17\n966\n0\n1280\n4107\n'
     for mode in ("", "strength"):
-        result = run(compiler, "build", src, "-o", exe, "--target=native",
-                     "--profile=release", **isolated, WITCHY_NATIVE_CLIF="", WITCHY_NATIVE_OPT_DISABLE=mode)
-        assert run(exe, "--output").stdout == expected
-        code = {name: text for name, text in re.findall(
-            r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+        code = inspected_functions(src, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE=mode)
         for name in ("pairs", "down", "jumps"):
             loop = code[name].split("jump ", 1)[1]
             assert ("imul" in loop) == bool(mode), code[name]
@@ -11047,7 +11044,156 @@ fn main(console: Console<Write>):
         assert "umul_overflow" in code["checked"] and "trapnz" in code["checked"]
 
 
-CHECKS = [check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_numeric():
+    import functools
+    import operator
+    import struct
+
+    src = Path(tmp) / "numeric.wy"
+    src.write_text("""import console
+import float
+
+fn product(a: F64, b: F64) -> F64:
+    return a * b
+
+fn offset(x: F64, scale: F64, y: F64) -> F64:
+    return product(x, scale) + y
+
+fn apply(dst: &mut [F64], src: &[F64], more: &[F64], scale: F64):
+    for i in 0..src.len():
+        dst[i] = offset(src[i], scale, more[i])
+
+fn mix(a: U64, b: U64) -> U64:
+    return U64.wrapping_add(a ^ 7, b)
+
+fn labels(dst: &mut [U64], src: &[U64], k: U64):
+    for i in 0..dst.len():
+        dst[i] = mix(src[i], k)
+
+fn digest(src: &[U64], start: U64, n: U64, seed: U64) -> U64:
+    let mut total = seed
+    let mut i = start
+    while i < n:
+        total = U64.wrapping_add(total, src[i] ^ 9)
+        i += 1
+    return total
+
+fn fused(dst: &mut [U64], src: &[U64], k: U64) -> U64:
+    for i in 0..dst.len():
+        dst[i] = mix(src[i], k)
+    let mut total: U64 = 17
+    for i in 0..dst.len():
+        total = U64.wrapping_add(total, dst[i])
+    return total
+
+fn others(src: &[U64], n: U64, key: U64) -> U64:
+    let mut word: U64 = 127
+    for i in 0..n:
+        let v = mix(src[i], key)
+        word = v & word
+    return word
+
+fn partial(dst: &mut [U64], src: &[U64], n: U64) -> U64:
+    for i in 0..dst.len():
+        dst[i] = src[i] ^ 7
+    let mut total: U64 = 55
+    for i in 0..n:
+        total = total ^ dst[i]
+    return total
+
+fn intervening(dst: &mut [U64], src: &[U64]) -> U64:
+    for i in 0..dst.len():
+        dst[i] = src[i] ^ 7
+    dst[0] = 19
+    let mut total: U64 = 77
+    for i in 0..dst.len():
+        total = total | dst[i]
+    return total
+
+fn checked(dst: &mut [U64]):
+    for i in 0..dst.len():
+        dst[i] = dst[i] * 7
+
+fn ordered(src: &[F64]) -> F64:
+    let mut sum = 0.0
+    for i in 0..src.len():
+        sum = sum + src[i]
+    return sum
+
+fn main(console: Console<Write>):
+    let a: [F64; 7] = [1.0, 3.0, 5.0, -6.0, -4.0, 9.0, 2.0]
+    let b: [F64; 7] = [2.0; 7]
+    let mut c: [F64; 7] = [0.0; 7]
+    apply(c.slice_mut(), a.slice(), b.slice(), 3.0)
+    for i in 0..7:
+        console.print_int(F64.bits(c[i]))
+    let d: [U64; 9] = [1, 3, 6, 2, 1444, 18446744073709551615, 57, 123, 0]
+    let mut e: [U64; 9] = [0; 9]
+    labels(e.slice_mut(), d.slice(), 72)
+    console.print_int(digest(e.slice(), 2, 9, 17))
+    console.print_int(fused(e.slice_mut(), d.slice(), 19))
+    console.print_int(digest(e.slice(), 0, 9, 10))
+    for n in 0..10:
+        console.print_int(fused(e.slice_mut().part(0, n), d.slice(), 72))
+        console.print_int(others(d.slice(), n, 14))
+        console.print_int(digest(d.slice(), 1, n, 18446744073709551612))
+    console.print_int(partial(e.slice_mut(), d.slice(), 5))
+    console.print_int(intervening(e.slice_mut(), d.slice()))
+    console.print_int(F64.bits(ordered(a.slice())))
+    let mut more: [U64; 5] = [3; 5]
+    checked(more.slice_mut())
+    console.print_int(more[3])
+""")
+    def bits(value):
+        return int.from_bytes(struct.pack("<d", value), "little")
+
+    mask = (1 << 64) - 1
+    numbers = [1, 3, 6, 2, 1444, mask, 57, 123, 0]
+    def mix(key):
+        return [((x ^ 7) + key) & mask for x in numbers]
+
+    floats = [1., 3., 5., -6., -4., 9., 2.]
+    expected = [bits(x * 3 + 2) for x in floats]
+    expected.extend([(sum(x ^ 9 for x in mix(72)[2:]) + 17) & mask,
+                     (sum(mix(19)) + 17) & mask, (sum(x ^ 9 for x in mix(19)) + 10) & mask])
+    for n in range(10):
+        expected.extend([(17 + sum(mix(72)[:n])) & mask,
+                         functools.reduce(operator.and_, mix(14)[:n], 127),
+                         (sum(x ^ 9 for x in numbers[1:n]) - 4) & mask])
+    expected.extend([functools.reduce(operator.xor, mix(0)[:5], 55),
+                     functools.reduce(operator.or_, [19] + mix(0)[1:], 77), bits(sum(floats)), 21])
+    expected = "".join(f"{n}\n" for n in expected).encode()
+    code = inspected_functions(src, expected, **isolated)
+    assert code["apply"].count("load.f64x2") == 2 and "fmul" in code["apply"]
+    assert "i64x2" in code["others"] and "i64x2" in code["digest"]
+    assert "i64x2" not in code["checked"] and "f64x2" not in code["ordered"]
+    assert code["fused"].count("load.i64x2") == 1 and "store" in code["fused"]
+    for name in ("partial", "intervening"):
+        assert code[name].count("load.i64x2") == 2, code[name]
+    split = inspected_functions(src, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE="fusion")
+    assert split["fused"].count("load.i64x2") == 2
+    scalar = inspected_functions(src, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE="numeric")
+    assert "f64x2" not in scalar["apply"] and "i64x2" not in scalar["digest"]
+    inspected_functions(src, expected)
+
+    # The output extent exceeds the input. The fourth read must
+    # still fail, even with an earlier complete pair available.
+    src.write_text(src.read_text().split("fn main(")[0] + """fn main(console: Console<Write>):
+    let data: [U64; 3] = [1, 2, 3]
+    let mut dst: [U64; 4] = [0; 4]
+    console.print_int(fused(dst.slice_mut(), data.slice(), 4))
+""")
+    failures = []
+    for disabled in ("", "numeric"):
+        run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=disabled)
+        proc = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert proc.returncode and not proc.stdout
+        failures.append(proc.returncode)
+    assert failures[0] == failures[1]
+
+
+CHECKS = [check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

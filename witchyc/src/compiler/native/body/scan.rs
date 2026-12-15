@@ -5,6 +5,7 @@ pub(in crate::compiler::native) mod condition;
 pub(in crate::compiler::native) mod fold;
 pub(in crate::compiler::native) mod index;
 pub(in crate::compiler::native) mod stream;
+mod numeric;
 mod permutation;
 use super::{
     Binary, Body, Expr, I64, InstBuilder, IntCC, Local, Logical, MemFlagsData, Result, Stmt, Ty,
@@ -385,6 +386,9 @@ impl Body<'_, '_> {
             self.loops.rangescan,
             self.loops.canonical,
         ) else {
+            if self.loops.numeric && self.numeric_prefix(test, stmts)? {
+                return Ok(());
+            }
             if self.loops.maps && self.mirror_prefix(test, stmts)? {
                 self.loops.growth += 80;
                 self.loops.scans += 1;
