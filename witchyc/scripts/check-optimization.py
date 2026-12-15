@@ -11650,7 +11650,97 @@ fn main(out: Console<Write>):
         assert observations[0] == observations[1], observations
 
 
-CHECKS = [check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_checked_sums():
+    src = Path(tmp) / "sum.wy"
+    src.write_text("""import console
+
+fn add(values: &[U64], seed: U64, n: U64) -> U64:
+    let mut total = seed
+    for i in 0..n:
+        total += values[i]
+    return total
+
+fn clean(v: U64) -> U64:
+    return v & 65535
+
+fn filtered_sum(values: &[U64], from: U64, seed: U64) -> U64:
+    let mut i = from
+    let mut total = seed
+    while i < values.len():
+        let item = clean(values[i])
+        total = total + item
+        i += 1
+    return total
+
+fn lower(values: &[U32], seed: U64) -> U64:
+    let mut total = seed
+    for i in 0..values.len():
+        total += U32.to_u64(values[i])
+    return total
+
+fn main(out: Console<Write>, input: Console<Read>):
+    let data: [U64; 11] = [1, 17, 4, 0, 2, 12, 7, 5, 8, 66666, 3]
+    let narrow: [U32; 7] = [1, 2, 3, 2147483650, 0, 50, 4294967295]
+    let plenty: [U64; 6] = [18446744073709551615, 0, 0, 0, 0, 0]
+    let bad: [U64; 6] = [18446744073709551615, 0, 2, 0, 1, 1]
+    let other: [U64; 4] = [0, 18446744073709551615, 0, 9]
+    let both: [U64; 4] = [18446744073709551615, 1, 0, 0]
+    match input.read_byte():
+        Ok(byte):
+            if byte == 1:
+                out.print_int(add(bad.slice(), 0, 6))
+            else if byte == 2:
+                out.print_int(add(other.slice(), 0, 4))
+            else if byte == 3:
+                out.print_int(add(both.slice(), 0, 4))
+            else if byte == 4:
+                out.print_int(add(plenty.slice(), 1, 6))
+            else if byte == 5:
+                out.print_int(add(data.slice(), 0, 12))
+            else if byte == 6:
+                out.print_int(filtered_sum(data.slice(), 4, 18446744073709551615))
+            else:
+                for n in 0..12:
+                    out.print_int(add(data.slice(), 5, n))
+                    out.print_int(filtered_sum(data.slice(), n, 9))
+                out.print_int(lower(narrow.slice(), 13))
+                out.print_int(add(plenty.slice(), 0, 6))
+                out.print_int(filtered_sum(plenty.slice(), 1, 18446744073709551615))
+        Err(_):
+            return
+""")
+    values = [1, 17, 4, 0, 2, 12, 7, 5, 8, 66666, 3]
+    expected = []
+    for n in range(12):
+        expected.extend([5 + sum(values[:n]), 9 + sum(v & 65535 for v in values[n:])])
+    expected.extend([6442451014, 2**64 - 1, 2**64 - 1])
+    data = src.with_suffix(".bin").resolve()
+    reference = None
+    for disabled in ("checkedsums", ""):
+        ir = run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
+                 WITCHY_NATIVE_OPT_DISABLE=disabled, WITCHY_NATIVE_CLIF="", **isolated).stderr.decode()
+        code = {name: text for name, text in re.findall(
+            r"; ([\w.]+) after Cranelift's mid-end\n([^}]+)", ir)}
+        for name, instruction in (("add", "vany_true"), ("lower", "uload32x2"),
+                                  ("filtered_sum", "load.i64x2")):
+            assert (instruction in code[name]) == (not disabled), code[name]
+        assert "vany_true" not in code["filtered_sum"] and "vany_true" not in code["lower"]
+        results = []
+        for case in range(7):
+            data.write_bytes(bytes([case]))
+            proc = subprocess.run([exe, "--output", "--input=" + str(data)],
+                                  capture_output=True, timeout=10)
+            if case:
+                assert proc.returncode and not proc.stdout, (case, proc)
+            else:
+                assert proc.returncode == 0 and list(map(int, proc.stdout.split())) == expected, proc
+            results.append(proc.returncode)
+        if reference is not None:
+            assert results == reference
+        reference = results
+
+
+CHECKS = [check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

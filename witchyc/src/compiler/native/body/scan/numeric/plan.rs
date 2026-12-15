@@ -2,8 +2,9 @@
 //! either reads one guarded lane, is a scalar SSA input, or has a total
 //! interpretation on both scalar and vector values.
 use super::*;
-use crate::compiler::logical_body::{InstanceCall, Pointee, Reach};
+use crate::compiler::logical_body::{Binary, InstanceCall, Pointee, Reach};
 use crate::compiler::native::body::{lanes, numbers};
+use crate::compiler::scalar::Scalar;
 
 impl Body<'_, '_> {
     fn numeric_stream(&self, e: &Expr, element: Ty) -> Option<u32> {
@@ -37,7 +38,12 @@ impl Body<'_, '_> {
 }
 
 impl Plan {
-    fn parse(b: &Body<'_, '_>, test: &Expr, stmts: &[Stmt], fuel: &mut usize) -> Option<Self> {
+    fn parse<'a>(
+        b: &Body<'_, '_>,
+        test: &Expr,
+        stmts: &'a [Stmt],
+        fuel: &mut usize,
+    ) -> Option<Self> {
         let (from, end) = ascending(test, b.loops.canonical)?;
         let counter = root(from)?;
         let (visible, ops) = match body(stmts) {
@@ -53,7 +59,7 @@ impl Plan {
             }
             _ => return None,
         };
-        let [prefix @ .., Stmt::StorePlace(_, p, None, rhs)] = ops else {
+        let [prefix @ .., Stmt::StorePlace(_, p, update, rhs)] = ops else {
             return None;
         };
         if !p.mutable
@@ -65,7 +71,8 @@ impl Plan {
             return None;
         }
         *fuel -= 1;
-        let (prefix, output, reduce, expr) = if p.pointer && b.loops.maps {
+        let mut checked = false;
+        let (prefix, output, reduce, expr) = if p.pointer && update.is_none() && b.loops.maps {
             let [prefix @ .., Stmt::Set(cell, addr)] = prefix else {
                 return None;
             };
@@ -82,17 +89,33 @@ impl Plan {
                 rhs,
             )
         } else if !p.pointer && b.loops.reductions && b.loops.fold && p.ty == Ty::U64 {
-            let (op @ Op::Bits(Bits::WrapAdd | Bits::Or | Bits::And | Bits::Xor), [x, y]) =
-                lanes::operation(rhs)?
-            else {
-                return None;
+            let other = |x: &'a Expr, y: &'a Expr| {
+                if root(x) == Some(p.root) {
+                    Some(y)
+                } else if root(y) == Some(p.root) {
+                    Some(x)
+                } else {
+                    None
+                }
             };
-            let expr = if root(x) == Some(p.root) {
-                y
-            } else if root(y) == Some(p.root) {
-                x
-            } else {
-                return None;
+            let (op, expr) = match (update, &rhs.kind) {
+                (Some(Binary::Add), _) if b.loops.checked_sums => {
+                    checked = true;
+                    (Op::Bits(Bits::WrapAdd), rhs)
+                }
+                (None, Logical::Binary(_, Binary::Add, x, y)) if b.loops.checked_sums => {
+                    checked = true;
+                    (Op::Bits(Bits::WrapAdd), other(x, y)?)
+                }
+                (None, _) => {
+                    let (op @ Op::Bits(Bits::WrapAdd | Bits::Or | Bits::And | Bits::Xor), [x, y]) =
+                        lanes::operation(rhs)?
+                    else {
+                        return None;
+                    };
+                    (op, other(x, y)?)
+                }
+                _ => return None,
             };
             (prefix, None, Some((p.root, op)), expr)
         } else {
@@ -103,6 +126,7 @@ impl Plan {
             visible,
             output,
             reduce,
+            sum_bound: None,
             ty: p.ty,
             nodes: vec![],
             sources: vec![],
@@ -147,7 +171,20 @@ impl Plan {
         {
             return None;
         }
+        if checked {
+            plan.sum_bound = Some(plan.term_bound());
+        }
         Some(plan)
+    }
+
+    fn source(&mut self, id: u32) -> Option<()> {
+        if !self.sources.contains(&id) {
+            if self.sources.len() >= 2 {
+                return None;
+            }
+            self.sources.push(id);
+        }
+        Some(())
     }
 
     fn helper(
@@ -217,13 +254,23 @@ impl Plan {
             Logical::Float(..) if let Some(n) = numbers::literal(e) => Node::Constant(n),
             Logical::SliceIndex(src, at, _) if params.is_none() && root(at)? == self.visible => {
                 let id = b.numeric_stream(src, self.ty)?;
-                if !self.sources.contains(&id) {
-                    if self.sources.len() >= 2 {
-                        return None;
-                    }
-                    self.sources.push(id);
-                }
+                self.source(id)?;
                 Node::Stream(id)
+            }
+            Logical::Widen(x)
+                if params.is_none()
+                    && self.reduce.is_some()
+                    && x.ty == Ty::Unsigned(Scalar::U32) =>
+            {
+                let Logical::SliceIndex(src, at, _) = &x.kind else {
+                    return None;
+                };
+                if root(at)? != self.visible {
+                    return None;
+                }
+                let id = b.numeric_stream(src, x.ty)?;
+                self.source(id)?;
+                Node::Widen32(id)
             }
             Logical::ReadPlace(_) => {
                 let id = root(e)?;

@@ -29,6 +29,7 @@ pub(in crate::compiler::native) struct State {
     pub lane_counts: usize,
     pub maps: bool,
     pub numeric: bool,
+    pub checked_sums: bool,
     pub fusion: bool,
     pub overwrite_maps: bool,
     pub empty_allocations: bool,

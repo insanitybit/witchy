@@ -11,6 +11,7 @@ use cranelift_codegen::ir::{
     types::{F64X2, I64X2},
 };
 use cranelift_frontend::Variable;
+mod checked;
 mod fusion;
 mod plan;
 
@@ -19,6 +20,7 @@ const LIMIT: usize = 16;
 #[derive(Clone, Copy, PartialEq)]
 enum Node {
     Stream(u32),
+    Widen32(u32),
     Scalar(u32),
     Constant(u64),
     Combine(Op, usize, usize),
@@ -31,6 +33,7 @@ struct Plan {
     sources: Vec<u32>,
     output: Option<(u32, u32)>,
     reduce: Option<(u32, Op)>,
+    sum_bound: Option<u64>,
     nodes: Vec<Node>,
     locals: Vec<(u32, usize)>,
     result: usize,
@@ -64,6 +67,7 @@ impl Plan {
             + 2 * self.locals.len()
             + 12 * self.sources.len()
             + 16 * usize::from(self.reduce.is_some())
+            + 24 * usize::from(self.sum_bound.is_some())
     }
 
     fn independent(
@@ -145,6 +149,12 @@ impl Plan {
                     let ptr = b.fb.ins().iadd(base, offset);
                     b.fb.ins().load(ty, MemFlagsData::new(), ptr, 0)
                 }
+                Node::Widen32(id) => {
+                    let (base, _) = descriptor(b, id);
+                    let offset = b.fb.ins().ishl_imm_u(at, 2);
+                    let ptr = b.fb.ins().iadd(base, offset);
+                    b.fb.ins().uload32x2(MemFlagsData::new(), ptr, 0)
+                }
                 Node::Combine(op, x, y) => op.emit(b, values[x], values[y]),
             };
         }
@@ -168,7 +178,9 @@ impl Plan {
         if let Some(second) = consumer.filter(|p| p.output.is_some()) {
             safe = second.independent(b, start, end, safe, false);
         }
-        let reduce = consumer.unwrap_or(self).reduce.map(|(id, op)| {
+        let fold = consumer.unwrap_or(self);
+        let sticky = fold.guard_sum(b, start, end, &mut safe);
+        let reduce = fold.reduce.map(|(id, op)| {
             // Separate associative bit or wrapping lanes. Incorporate
             // the caller's scalar seed exactly once, after the last pair.
             let word = b.constant(if matches!(op, Op::Bits(Bits::And)) {
@@ -211,6 +223,12 @@ impl Plan {
         if let Some((_, op, lanes)) = reduce {
             let previous = b.fb.use_var(lanes);
             let value = op.emit(b, previous, result);
+            if let Some(flag) = sticky {
+                let carry = b.fb.ins().icmp(IntCC::UnsignedLessThan, value, previous);
+                let old = b.fb.use_var(flag);
+                let any = b.fb.ins().bor(old, carry);
+                b.fb.def_var(flag, any);
+            }
             b.fb.def_var(lanes, value);
         }
         let next = b.fb.ins().iadd_imm_s(at, 2);
@@ -226,9 +244,24 @@ impl Plan {
             let pair = b.fb.use_var(lanes);
             let lo = b.fb.ins().extractlane(pair, 0);
             let hi = b.fb.ins().extractlane(pair, 1);
-            let word = op.emit(b, lo, hi);
             let seed = b.fb.use_var(dst);
-            let total = op.emit(b, seed, word);
+            let total = if let Some(flag) = sticky {
+                debug_assert!(self.output.is_none() && consumer.is_none());
+                let mask = b.fb.use_var(flag);
+                let any = b.fb.ins().vany_true(mask);
+                let (sum, high) = b.fb.ins().uadd_overflow(lo, hi);
+                let (total, overflow) = b.fb.ins().uadd_overflow(seed, sum);
+                let last = b.fb.ins().bor(high, overflow);
+                let failed = b.fb.ins().bor(any, last);
+                // The prefix had no observable effects. Restore both
+                // recurrence variables and let the source trap in order.
+                let resume = b.fb.ins().select(failed, start, next);
+                b.fb.def_var(index, resume);
+                b.fb.ins().select(failed, seed, total)
+            } else {
+                let word = op.emit(b, lo, hi);
+                op.emit(b, seed, word)
+            };
             b.fb.def_var(dst, total);
             b.fb.ins().jump(tail, &[]);
         } else {
@@ -264,6 +297,8 @@ impl Body<'_, '_> {
         self.record_scan(
             test,
             match (plan.reduce.is_some(), plan.helpers != 0) {
+                (true, _) if plan.needs_carry() => "numeric-sum-carry",
+                (true, _) if plan.sum_bound.is_some() => "numeric-sum-guard",
                 (true, true) => "numeric-fold-helper",
                 (true, false) => "numeric-fold",
                 (false, true) => "numeric-map-helper",

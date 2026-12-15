@@ -80,7 +80,9 @@ impl Plan {
         let Some((dst, _)) = self.output else {
             return false;
         };
-        if self.ty != second.ty {
+        // A speculative full-width sum can replay only a read-only
+        // loop. Bounded terms are checked before either loop starts.
+        if self.ty != second.ty || second.needs_carry() {
             return false;
         }
         let changed = match (second.output, second.reduce) {

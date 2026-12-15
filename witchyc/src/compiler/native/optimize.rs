@@ -160,6 +160,7 @@ pub(super) struct Pipeline {
     original_scan: bool,
     maps: bool,
     numeric_budget: usize,
+    checked_sums: bool,
     fusion: bool,
     overwrite_maps: bool,
     empty_allocations: bool,
@@ -335,6 +336,7 @@ impl Pipeline {
         let mut lanes = cfg!(target_arch = "aarch64") && scan;
         let mut maps = scan;
         let mut numeric = scan;
+        let mut checked_sums = scan;
         let mut fusion = scan;
         let mut overwrite_maps = scan;
         let mut empty_allocations = literals;
@@ -434,6 +436,7 @@ impl Pipeline {
                 "zipmaps" => zipmaps = false,
                 "maps" => maps = false,
                 "numeric" => numeric = false,
+                "checkedsums" => checked_sums = false,
                 "fusion" => fusion = false,
                 "mapoverwrites" => overwrite_maps = false,
                 "emptyalloc" => empty_allocations = false,
@@ -661,6 +664,7 @@ impl Pipeline {
             overwrite_maps: overwrite_maps && overwrites,
             empty_allocations: empty_allocations && aggregates && ceiling != 0,
             destinations: destinations && aggregates && ceiling != 0,
+            checked_sums,
             numeric_budget: if numeric && scan { cap(1 << 16) } else { 0 },
             zipmaps,
             late_maps: late_maps && late_conditions,
@@ -1810,6 +1814,7 @@ impl Pipeline {
             original_scan: self.original_scan,
             maps: self.maps,
             numeric: self.numeric_budget != 0,
+            checked_sums: self.checked_sums,
             fusion: self.fusion && self.numeric_budget != 0,
             overwrite_maps: self.overwrite_maps,
             empty_allocations: self.empty_allocations,
