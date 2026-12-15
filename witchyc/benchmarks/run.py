@@ -118,7 +118,7 @@ def print_native(name, result):
     print(row, flush=True)
 
 
-PARALLEL = {"mandel", "trees", "k-nucleotide", "regex-redux", "reverse-complement"}
+PARALLEL = {"fannkuch-redux", "spectral", "mandel", "trees", "k-nucleotide", "regex-redux", "reverse-complement"}
 
 def main():
     parser = argparse.ArgumentParser()
@@ -127,7 +127,7 @@ def main():
     parser.add_argument("--target", choices=("wasm", "macos-arm64"), default="wasm")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--parallel", action="store_true",
-                        help="run the five threaded native variants, or a named subset")
+                        help="run the threaded native variants, or a named subset")
     parser.add_argument("--rust-cache", help="compare with Rust and reuse builds in this directory")
     parser.add_argument("--rust-backend", choices=("llvm", "cranelift"),
                         help="compare with Rust using this backend (default with --rust-cache: llvm)")

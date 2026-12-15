@@ -57,15 +57,21 @@ lifetime and reports a control with the same listener grants. It defaults
 to 15 load connections and 15 idle connections on native, leaving one
 stream for the fairness or shutdown request. Never deduct a fixed sandbox cost.
 
-Add `--parallel` to select the five [threaded native programs](../benchmarks/witchy/parallel/).
+Add `--parallel` to select the seven [threaded native programs](../benchmarks/witchy/parallel/).
 Omit it for the sequential suite. To select a subset, use the workload names
-`mandelbrot`, `binary-trees`, `k-nucleotide`, `reverse-complement` and `regex-redux`.
+`fannkuch-redux`, `spectral-norm`, `mandelbrot`, `binary-trees`,
+`k-nucleotide`, `reverse-complement` and `regex-redux`.
 For example, from witchyc with the usual proof configuration, run
 
 ```sh
 mbx reserve --cpus "$(sysctl -n hw.logicalcpu)" -- python3 benchmarks/run.py --compiler PATH --target macos-arm64 --parallel --runs 3 mandelbrot binary-trees
 ```
 
+Fannkuch fixes the last element in each of ten blocks of nine factorial
+permutations. Each block has even length, so the signed checksums add
+independently. Spectral norm uses one pool for forty passes. Four workers
+each compute 250 rows in pairs, preserving the order of each row's sum.
+The caller reuses the four output buffers and gathers them in row order.
 Mandelbrot assigns twenty horizontal bands to workers. Trees assigns one
 depth per worker. Reverse complement moves whole records to workers in
 batches of up to eight and writes the results in input order. It also

@@ -1,0 +1,118 @@
+// Four independent bands of row pairs. Preserve the order within each row.
+import console
+import float
+import vec
+import simd
+import parallel
+
+const BANDS: U64 = 4
+const ROWS: U64 = 250
+const DIMENSION_LIMIT: U64 = 1048576
+const STEP_LIMIT: U64 = 4194304
+// At most DIMENSION_LIMIT / 2 outer steps of STEP_LIMIT, plus a row offset.
+const FIRST_LIMIT: U64 = 2199025352704
+
+// One lane per output row. Each row accumulates j in scalar order.
+fn values(v: &[F64], part: &mut Vec<F64>, block: U64, transpose: Bool):
+    ensures true
+    proof:
+        auto
+    if v.len() >= DIMENSION_LIMIT || block >= BANDS:
+        return
+    let start = block * ROWS
+    let n = start + ROWS
+    let one = 1.0
+    let step: U64 = if transpose:
+        1
+    else:
+        0
+    // T(i) = i * (i + 1) / 2. Moving two rows adds 2*i + 3.
+    let mut triangle: U64 = 0
+    let mut pair: U64 = 0
+    while pair < start / 2:
+        invariant pair <= start / 2
+        invariant triangle <= pair * STEP_LIMIT
+        triangle += pair * 4 + 3
+        pair += 1
+    while pair < n / 2:
+        invariant pair <= n / 2
+        invariant pair >= start / 2
+        invariant triangle <= pair * STEP_LIMIT
+        let i = pair * 2
+        let row_start = if transpose:
+            0
+        else:
+            i
+        let mut first = triangle + row_start + 1
+        // Adjacent row denominators differ by i + j + 2 - step.
+        let mut gap = i + 2 - step
+        let mut sum = F64x2(0.0, 0.0)
+        for j in 0..v.len():
+            invariant first <= FIRST_LIMIT + j * STEP_LIMIT
+            invariant gap <= i + 2 + j
+            let second = first + gap
+            let den = F64x2(F64.from_u64(first), F64.from_u64(second))
+            let input = v[j]
+            static if target.backend == .Native:
+                let entries = F64x2(one, one).div(den)
+                sum = sum.add(entries.mul(F64x2(input, input)))
+            else:
+                sum = F64x2(sum.low + (one / den.low) * input, sum.high + (one / den.high) * input)
+            first += i + j + 1 + step
+            gap += 1
+        let low = sum.low
+        let high = sum.high
+        part[i - start] = low
+        part[i - start + 1] = high
+        triangle += 2 * i + 3
+        pair += 1
+
+fn compute(data: &[F64], index: U64, rows: Vec<F64>, transpose: Bool) -> Vec<F64>:
+    let mut block = rows
+    values(data, &mut block, index, transpose)
+    return block
+
+fn times_paired(pool: &mut Parallel<Vec<F64>>, bands: &mut Vec<Vec<F64>>, v: &[F64], out: &mut Vec<F64>, transpose: Bool):
+    let job = fn(data: &[F64], index: U64, rows: Vec<F64>) -> Vec<F64>: compute(data, index, rows, transpose)
+    if let Err(code) = pool.map_shared(v, bands, job):
+        unreachable
+    for index in 0..bands.len():
+        let Ok(block) = bands.at(index) else Err(code):
+            unreachable
+        let start = index * ROWS
+        let rows = block.as_slice()
+        for at in 0..rows.len():
+            out[start + at] = rows[at]
+
+fn norm(pool: &mut Parallel<Vec<F64>>, bands: &mut Vec<Vec<F64>>, heap: &Allocator) -> Result<F64, U64>:
+    let n = BANDS * ROWS
+    using mut u: Vec<F64> = Vec.filled(heap, n, 1.0)?:
+        using mut v: Vec<F64> = Vec.filled(heap, n, 0.0)?:
+            using mut scratch: Vec<F64> = Vec.filled(heap, n, 0.0)?:
+                for step in 0..10:
+                    times_paired(pool, bands, u.as_slice(), &mut scratch, false)
+                    times_paired(pool, bands, scratch.as_slice(), &mut v, true)
+                    times_paired(pool, bands, v.as_slice(), &mut scratch, false)
+                    times_paired(pool, bands, scratch.as_slice(), &mut u, true)
+                let mut vbv = 0.0
+                let mut vv = 0.0
+                for i in 0..n:
+                    vbv += u[i] * v[i]
+                    vv += v[i] * v[i]
+                return Ok(F64.sqrt(vbv / vv))
+
+// Keep the same workers and four result buffers for all forty passes.
+fn run(pool: &mut Parallel<Vec<F64>>, heap: &Allocator) -> Result<F64, U64>:
+    using mut bands: Vec<Vec<F64>> = Vec.with_capacity(heap, BANDS)?:
+        for index in 0..BANDS:
+            let rows: Vec<F64> = Vec.filled(heap, ROWS, 0.0)?
+            if let Err(lost) = bands.push_spare_mut(rows):
+                unreachable
+        return norm(pool, &mut bands, heap)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(batch): Parallel<Vec<F64>> = Parallel.new(&allocator, BANDS, BANDS, 4096) else Err(code):
+        return
+    using mut pool = batch:
+        if let Ok(answer) = run(&mut pool, &allocator):
+            console.print_f64(answer, 9)
