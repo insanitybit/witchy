@@ -61,6 +61,12 @@ impl Bounds<'_> {
                 self.fact(a, mask, negated, depth - 1);
                 self.fact(b, mask, negated, depth - 1);
             }
+            Prop::Compare(op, a, zero @ Math::Literal(0)) | Prop::Compare(op, zero @ Math::Literal(0), a)
+                if matches!((*op, negated), ("≠", false) | ("=", true)) => {
+                // A nonzero natural is strictly positive. Signed terms are
+                // outside this graph, including the arguments to a difference.
+                self.add(zero, a, true, mask);
+            }
             Prop::Compare("=", a, b) if !negated => {
                 self.add(a, b, false, mask);
                 self.add(b, a, false, mask);
@@ -184,12 +190,26 @@ impl Bounds<'_> {
         None
     }
 
+    // A guarded postcondition often describes an empty and a nonempty
+    // case. If an equality with zero is impossible, use the other case.
+    // Keep the *whole* disjunction and the evidence excluding this one.
+    fn excluded(&mut self, p: &Prop, depth: u8) -> Option<Mask> {
+        if depth == 0 { return None; }
+        match p {
+            Prop::Compare("=", x, zero @ Math::Literal(0))
+            | Prop::Compare("=", zero @ Math::Literal(0), x) => self.compare(zero, x, true),
+            Prop::Binary("∧", a, b) => self.excluded(a, depth - 1).or_else(|| self.excluded(b, depth - 1)),
+            _ => None,
+        }
+    }
+
     fn support(&mut self, p: &Prop, depth: u8) -> Option<Mask> {
         if depth == 0 { return None; }
         match p {
             Prop::Compare("≤", a, b) | Prop::Compare("≥", b, a) => self.compare(a, b, false),
             Prop::Compare("<", a, b) | Prop::Compare(">", b, a) => self.compare(a, b, true),
             Prop::Compare("=", a, b) if a == b => Some(0),
+            Prop::Compare("=", a, b) => Some(self.compare(a, b, false)? | self.compare(b, a, false)?),
             Prop::Binary("∧", a, b) => Some(self.support(a, depth - 1)? | self.support(b, depth - 1)?),
             Prop::Binary("∨", a, b) => self.support(a, depth - 1).or_else(|| self.support(b, depth - 1)),
             _ => None
@@ -204,6 +224,16 @@ pub(super) fn select(goal: &Prop, facts: &[(&Prop, bool)], signed: &BTreeSet<u32
     let mut bounds = Bounds { signed, edges: Vec::with_capacity(facts.len()), fuel: 2048 };
     for (i, &(p, _)) in facts.iter().enumerate() {
         bounds.fact(p, 1 << i, false, 4);
+    }
+    for (i, &(p, _)) in facts.iter().enumerate() {
+        if let Prop::Binary("∨", a, b) = p {
+            for (excluded, kept) in [(a, b), (b, a)] {
+                if let Some(evidence) = bounds.excluded(excluded, 4) {
+                    bounds.fact(kept, (1 << i) | evidence, false, 6);
+                    break;
+                }
+            }
+        }
     }
     for (i, &(p, _)) in facts.iter().enumerate() {
         if bounds.edges.len() + 2 > MAX_EDGES { break; }
@@ -259,6 +289,28 @@ mod tests {
         assert_eq!(select(&goal(8, 16), &facts, &BTreeSet::from([0])), None);
         let fallback = C("≤", Div(Var(1).into(), Var(0).into()), Lit(128));
         assert_eq!(select(&fallback, &facts, &signed), None);
+    }
+
+    #[test]
+    fn a_nonempty_branch_needs_the_witness_and_both_directions_of_equality() {
+        let signed = BTreeSet::new();
+        let alias = C("=", Var(0), Var(1));
+        let absent = Binary("∧", C("=", Var(2), Lit(0)).into(), C("=", Var(1), Lit(0)).into());
+        let present = Binary("∧", C(">", Var(2), Lit(0)).into(), C("=", Var(3), Var(1)).into());
+        let goal = C("=", Var(0), Var(3));
+        let unknown = C("≥", Var(0), Lit(0));
+        for op in [C("≠", Var(0), Lit(0)), Not(C("=", Lit(0), Var(0)).into())] {
+            for (a, b) in [(&absent, &present), (&present, &absent)] {
+                let resource = Binary("∨", a.clone().into(), b.clone().into());
+                let mut facts = [(&unknown, false), (&resource, false), (&op, true), (&alias, false)];
+                assert_eq!(select(&goal, &facts, &signed), Some(0b1110));
+                assert_eq!(select(&goal, &facts, &BTreeSet::from([0])), None);
+                facts[2] = (&unknown, true);
+                assert_eq!(select(&goal, &facts, &signed), None);
+            }
+        }
+        let le = C("≤", Var(0), Var(3));
+        assert_eq!(select(&goal, &[(&le, false); 4], &signed), None);
     }
 
     #[test]
