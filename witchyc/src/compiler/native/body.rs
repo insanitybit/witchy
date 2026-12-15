@@ -795,18 +795,7 @@ impl Body<'_, '_> {
                     if self.pairs.snapshots && self.numeric_snapshot(*local, value)? {
                         continue;
                     }
-                    if matches!(self.locals[*local as usize], Local::Stack(..))
-                        && self.layout.vector_pair(value.ty)?.is_none()
-                        && matches!(value.ty, Ty::Aggregate(_))
-                        && self.layout.lanes(value.ty)? > super::DIRECT_RESULT_WORDS
-                        && let Logical::Call(call) = &value.kind
-                        && self.functions[call.instance.expect("specialized call") as usize].indirect_result()
-                        && self.has_plain_arguments(call)
-                    {
-                        // All inputs are flattened values. The internal callee can reach
-                        // the destination only via its final return stores.
-                        let dest = self.local_address(*local)?;
-                        self.emit_call(call, Some(dest))?;
+                    if self.result_into_local(*local, value, true)? {
                         continue;
                     }
                     let values = self.expr(value)?;
@@ -821,6 +810,14 @@ impl Body<'_, '_> {
                     // remain (docs/pointer-memory.md, "Permission tokens").
                     if self.layout.lanes(place.ty)? == 0 && self.layout.types.holds_token(place.ty) {
                         self.expr(value)?;
+                        continue;
+                    }
+                    if op.is_none()
+                        && self.loops.destinations
+                        && !place.pointer
+                        && place.projections.is_empty()
+                        && self.result_into_local(place.root, value, false)?
+                    {
                         continue;
                     }
                     let location = self.locate(place)?;

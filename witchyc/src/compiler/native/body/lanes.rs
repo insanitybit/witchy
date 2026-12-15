@@ -317,13 +317,15 @@ fn lane(
 
 impl Map<'_> {
     fn expand(&self, args: Option<&[Expr]>, budget: &mut usize) -> Option<Expr> {
-        let mut fields = Vec::new();
+        let mut fields = Vec::with_capacity(self.limit as usize);
+        let mut left_over = *budget;
         for i in 0..self.limit {
             let mut left = 15;
             let v = lane(Some(self), self.rhs, args, i.into(), &mut left)?;
-            *budget = budget.checked_sub(15 - left)?;
+            left_over = left_over.checked_sub(15 - left)?;
             fields.push(v);
         }
+        *budget = left_over;
         Some(Expr {
             ty: self.dest.root_ty,
             kind: V::Aggregate(fields),
@@ -352,12 +354,17 @@ struct Rewrite<'a> {
 
 impl Rewrite<'_> {
     fn apply(&mut self, call: &InstanceCall) -> Option<Expr> {
-        if !self.inline || call.args.len() > 6 {
+        if !self.inline || call.args.len() > 6 || call.contract_site.is_some() {
             return None;
         }
         let (_, count) = carrier(self.layout, call.result)?;
         let f = &self.plan.instances[call.instance? as usize].function;
-        if f.checked_nodes > 128 || f.suspends || !f.addressed.is_empty() {
+        if f.checked_nodes > 128
+            || f.params.len() != call.args.len()
+            || f.suspends
+            || f.contract.is_some()
+            || !f.addressed.is_empty()
+        {
             return None;
         }
         for arg in &call.args {
@@ -375,6 +382,9 @@ impl Rewrite<'_> {
                 return None;
             }
         }
+        // Commit code growth only for a complete expansion. An unsuitable
+        // field must not consume the allowance for a later call.
+        let mut remaining = self.growth;
         let value = match f.body.as_slice() {
             [
                 Stmt::Return(
@@ -389,7 +399,7 @@ impl Rewrite<'_> {
                 for op in v {
                     let mut left = 15;
                     fields.push(lane(None, op, Some(&call.args), 0, &mut left)?);
-                    self.growth = self.growth.checked_sub(15 - left)?;
+                    remaining = remaining.checked_sub(15 - left)?;
                 }
                 Expr {
                     ty: call.result,
@@ -408,7 +418,7 @@ impl Rewrite<'_> {
                 if map.dest.root != *output || map.dest.root_ty != call.result {
                     return None;
                 }
-                map.expand(Some(&call.args), &mut self.growth)?
+                map.expand(Some(&call.args), &mut remaining)?
             }
             _ => return None,
         };
@@ -420,6 +430,7 @@ impl Rewrite<'_> {
         if count > super::super::DIRECT_RESULT_WORDS {
             self.stats.charge += count;
         }
+        self.growth = remaining;
         self.stats.calls += 1;
         Some(value)
     }

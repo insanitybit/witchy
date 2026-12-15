@@ -163,6 +163,7 @@ pub(super) struct Pipeline {
     fusion: bool,
     overwrite_maps: bool,
     empty_allocations: bool,
+    destinations: bool,
     zipmaps: bool,
     pub(super) index_budget: usize,
     pub(super) byte_path_budget: usize,
@@ -334,6 +335,7 @@ impl Pipeline {
         let mut fusion = scan;
         let mut overwrite_maps = scan;
         let mut empty_allocations = literals;
+        let mut destinations = literals;
         let mut zipmaps = scan;
         let mut indexes = scan;
         let mut byte_paths = scan;
@@ -428,6 +430,7 @@ impl Pipeline {
                 "fusion" => fusion = false,
                 "mapoverwrites" => overwrite_maps = false,
                 "emptyalloc" => empty_allocations = false,
+                "destinations" => destinations = false,
                 "fold" => fold = false,
                 "indexes" => indexes = false,
                 "bytepaths" => byte_paths = false,
@@ -647,6 +650,7 @@ impl Pipeline {
             fusion: fusion && numeric && scan && maps,
             overwrite_maps: overwrite_maps && overwrites,
             empty_allocations: empty_allocations && aggregates && ceiling != 0,
+            destinations: destinations && aggregates && ceiling != 0,
             numeric_budget: if numeric && scan { cap(1 << 16) } else { 0 },
             zipmaps,
             late_maps: late_maps && late_conditions,
@@ -1732,6 +1736,7 @@ impl Pipeline {
             fusion: self.fusion && self.numeric_budget != 0,
             overwrite_maps: self.overwrite_maps,
             empty_allocations: self.empty_allocations,
+            destinations: self.destinations,
             numeric_helpers: self.mapcall_budget != 0,
             numeric_fuel: self.numeric_budget.min(1024),
             zipmaps: self.zipmaps,

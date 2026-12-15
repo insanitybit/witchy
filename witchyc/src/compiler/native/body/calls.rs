@@ -10,6 +10,29 @@ impl Body<'_, '_> {
             .all(|arg| self.layout.is_plain_data(arg.ty))
     }
 
+    // A return area can be the final local slot when the callee has no
+    // way to observe it. Arguments see the old value, including any moved
+    // owner, before the call writes its complete result. A private slot
+    // cannot be reached through a second argument or a retained pointer.
+    pub(super) fn result_into_local(&mut self, id: u32, value: &Expr, initial: bool) -> Result<bool> {
+        let Logical::Call(call) = &value.kind else { return Ok(false) };
+        if !matches!(self.locals[id as usize], super::Local::Stack(_, ty) if ty == call.result)
+            || !self.functions[call.instance.expect("specialized call") as usize].indirect_result()
+        {
+            return Ok(false);
+        }
+        let private = self.loops.destinations && !self.addressed.contains(&id);
+        // The original path for a definition with only flattened inputs
+        // also works if the local is borrowed later.
+        if !(private || initial && matches!(value.ty, Ty::Aggregate(_)) && self.has_plain_arguments(call)) {
+            return Ok(false);
+        }
+        let dest = self.local_address(id)?;
+        self.emit_call(call, Some(dest))?;
+        self.forget_local(id);
+        Ok(true)
+    }
+
     pub(super) fn emit_call(
         &mut self,
         call: &InstanceCall,
