@@ -40,13 +40,16 @@ pub(super) fn run(f: &mut Function, budget: &mut usize, mut details: Option<&mut
                 return 0;
             }
             let op = d.insts[i].opcode();
+            // Alias annotations leave the access semantics unchanged.
+            // Determine coverage from the actual slot and byte range,
+            // including tagged reads. Keep every other memory flag.
             match d.insts[i] {
                 Data::Store {
                     opcode: Op::Store,
                     args: [v, ptr],
                     offset,
                     flags,
-                } if d.mem_flags[flags] == MemFlagsData::new() => {
+                } if d.mem_flags[flags].with_alias_region(None) == MemFlagsData::new() => {
                     let Some(mut w) = span(f, ptr, offset.into(), d.value_type(v).bytes()) else {
                         covered.clear();
                         continue;
@@ -77,7 +80,7 @@ pub(super) fn run(f: &mut Function, budget: &mut usize, mut details: Option<&mut
                     arg,
                     offset,
                     flags,
-                } if d.mem_flags[flags] == MemFlagsData::new() => {
+                } if d.mem_flags[flags].with_alias_region(None) == MemFlagsData::new() => {
                     let width = d.value_type(d.first_result(i)).bytes();
                     if let Some(r) = span(f, arg, offset.into(), width) {
                         covered
@@ -126,23 +129,32 @@ mod tests {
     fn only_complete_unobserved_overwrites_remove_an_initializer() {
         for case in [
             "all", "hole", "read", "other", "unknown", "fence", "trap", "budget", "beyond",
+            "tagged", "tagged-read", "tagged-other", "tagged-aligned",
         ] {
             let mut f = Function::new();
             let slot =
                 f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3));
             let b = f.dfg.make_block();
             f.layout.append_block(b);
+            let region = case.starts_with("tagged").then(|| {
+                f.dfg.alias_regions.insert(cranelift_codegen::ir::AliasRegionData {
+                    user_id: 0,
+                    description: "frame".into(),
+                })
+            });
+            let flags = MemFlagsData::new()
+                .with_alias_region(region)
+                .with_aligned(case == "tagged-aligned");
             let mut c = FuncCursor::new(&mut f).at_bottom(b);
-            let flags = MemFlagsData::new();
             let addr = c.ins().stack_addr(I64, slot, 0);
             let zero = c.ins().iconst(I64, 0);
             let word = c.ins().iconst(I32, 42);
             let first = c.ins().store(flags, zero, addr, 0);
             match case {
-                "read" => {
+                "read" | "tagged-read" => {
                     c.ins().load(I32, flags, addr, 2);
                 }
-                "other" => {
+                "other" | "tagged-other" => {
                     c.ins().load(I64, flags, addr, 8);
                 }
                 "unknown" => {
@@ -165,7 +177,7 @@ mod tests {
                 .store(flags, word, addr, if case == "hole" { 5 } else { 4 });
             c.ins().return_(&[]);
             let mut budget = if case == "budget" { 1 } else { 128 };
-            let expected = matches!(case, "all" | "other");
+            let expected = matches!(case, "all" | "other" | "tagged" | "tagged-other");
             assert_eq!(
                 run(&mut f, &mut budget, None),
                 usize::from(expected),
