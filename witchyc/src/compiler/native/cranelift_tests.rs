@@ -20,7 +20,7 @@ fn optimize(f: Function) -> Function {
 }
 
 #[test]
-fn visiting_loop_exits_first_preserves_nested_hoist_points() {
+fn nested_loop_exits_preserve_each_hoist_point() {
     let mut f = Function::new();
     f.signature.params.resize(2, AbiParam::new(I64));
     let [entry, outer, prepare, inner, body, advance, done] = std::array::from_fn(|_| {
@@ -33,7 +33,7 @@ fn visiting_loop_exits_first_preserves_nested_hoist_points() {
     let i = f.dfg.append_block_param(outer, I64);
     let j = f.dfg.append_block_param(inner, I64);
 
-    // The dominator walk visits done before prepare and advance before body.
+    // Each header dominates both a continuing child and an exit.
     // Both computations are used only in body, but depend on different loops.
     let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
     let scale = pos.ins().fcvt_from_uint(F64, n);
@@ -70,6 +70,68 @@ fn visiting_loop_exits_first_preserves_nested_hoist_points() {
     };
     assert_eq!(locations(Opcode::Fdiv), [prepare]);
     assert_eq!(locations(Opcode::FcvtFromUint), [entry, prepare]);
+}
+
+#[test]
+fn loop_exit_reuses_a_hoisted_division_in_both_branch_orders() {
+    use cranelift_codegen::ir::{ValueDef, condcodes::IntCC};
+    for flipped in [false, true] {
+        let mut f = Function::new();
+        for ty in [I64, I64, F64, F64] {
+            f.signature.params.push(AbiParam::new(ty));
+        }
+        f.signature.returns.resize(2, AbiParam::new(F64));
+        let [entry, test, body, done] = std::array::from_fn(|_| {
+            let b = f.dfg.make_block();
+            f.layout.append_block(b);
+            b
+        });
+        let ptr = f.dfg.append_block_param(entry, I64);
+        let n = f.dfg.append_block_param(entry, I64);
+        let a = f.dfg.append_block_param(entry, F64);
+        let b = f.dfg.append_block_param(entry, F64);
+        let index = f.dfg.append_block_param(test, I64);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let shared = pos.ins().fdiv(a, b);
+        pos.ins().jump(test, &[n.into()]);
+        pos.goto_bottom(test);
+        if flipped {
+            let end = pos.ins().icmp_imm_s(IntCC::Equal, index, 0);
+            pos.ins().brif(end, done, &[], body, &[]);
+        } else {
+            pos.ins().brif(index, body, &[], done, &[]);
+        }
+        pos.goto_bottom(body);
+        pos.ins().store(MemFlagsData::new(), shared, ptr, 0);
+        let next = pos.ins().iadd_imm_s(index, -1);
+        pos.ins().jump(test, &[next.into()]);
+        pos.goto_bottom(done);
+        let on_exit = pos.ins().fdiv(b, a);
+        pos.ins().return_(&[shared, on_exit]);
+
+        let f = optimize(f);
+        let ret = f.layout.last_inst(done).unwrap();
+        let locations = f
+            .dfg
+            .inst_args(ret)
+            .iter()
+            .map(|&v| {
+                let ValueDef::Result(i, 0) = f.dfg.value_def(v) else {
+                    panic!()
+                };
+                assert_eq!(f.dfg.insts[i].opcode(), Opcode::Fdiv);
+                f.layout.inst_block(i).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(locations, [entry, done], "{}", f.display());
+        let count = f
+            .layout
+            .blocks()
+            .flat_map(|b| f.layout.block_insts(b))
+            .filter(|&i| f.dfg.insts[i].opcode() == Opcode::Fdiv)
+            .count();
+        assert_eq!(count, 2, "{}", f.display());
+    }
 }
 
 // A private two-word result, such as the halves of a widening multiply,

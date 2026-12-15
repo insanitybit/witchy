@@ -23,7 +23,10 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
   same two operands as a comparison in one arm, use one ARM64
   comparison to supply both conditions. In `src/isa/aarch64/inst.isle`,
   test the reduced bits of a vector directly when a consumer only needs
-  to know whether any lane is nonzero.
+  to know whether any lane is nonzero. In `src/egraph/elaborate.rs`,
+  elaborate the continuing child of a two-child loop header before the
+  exit. The exit can then use an expression hoisted for the loop body.
+  Keep the normal dominator scope and loop membership rules.
 - `cranelift-assembler-x64` 0.138.1: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
 

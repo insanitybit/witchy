@@ -918,7 +918,26 @@ impl<'a> Elaborator<'a> {
                     // original block order. (The domtree iter is a
                     // single-ended iter over a singly-linked list so
                     // we can't `.rev()` above.)
-                    self.block_stack[block_stack_end..].reverse();
+                    let children = &mut self.block_stack[block_stack_end..];
+                    children.reverse();
+
+                    // At a header with a body and an exit, elaborate the body
+                    // first. LICM can then publish an invariant at the preheader
+                    // scope for both uses. Visiting the exit first would create
+                    // a private copy there, invisible to the body. No change to
+                    // hoist legality or to the placement of exit-only values.
+                    if self.enable_licm
+                        && children.len() == 2
+                        && let Some(lp) = self.loop_analysis.is_loop_header(block)
+                        && let [
+                            BlockStackEntry::Elaborate { block: later, .. },
+                            BlockStackEntry::Elaborate { block: next, .. },
+                        ] = children
+                        && self.loop_analysis.is_in_loop(*later, lp)
+                        && !self.loop_analysis.is_in_loop(*next, lp)
+                    {
+                        children.swap(0, 1);
+                    }
                 }
                 BlockStackEntry::Pop { loop_depth } => {
                     self.value_to_elaborated_value.decrement_depth();
