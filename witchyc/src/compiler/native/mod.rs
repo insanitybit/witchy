@@ -754,6 +754,7 @@ fn object(
             optimizer.late_counts(&mut context.func, i)?;
         }
         optimizer.word_loops(&mut context.func, i)?;
+        optimizer.schedule_reads(&mut context.func, &lowered.roots, i)?;
         optimizer.frames(&mut context.func, i)?;
         let function_id = function.id;
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;

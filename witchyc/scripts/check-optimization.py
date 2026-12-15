@@ -10130,6 +10130,72 @@ fn main(out: Console<Write>, allocator: Allocator):
         assert slow.count("trapnz") == 2 and "uge" in slow, slow
 
 
+def check_read_schedule():
+    import struct
+    source = Path(tmp) / "rotate.wy"
+    # All input values must be captured before rotation. In particular
+    # read[1] cannot cross the first write even though its use is later.
+    n = 26
+    source.write_text(f"""import console
+import float
+
+fn rotate(data: &mut [F64; {n}], change: F64):
+""" + "".join(f"    let value{i} = data[{i}]\n" for i in range(n))
+        + "".join(f"    data[{(i + 1) % n}] = value{i} + change\n" for i in range(n))
+        + f"""
+fn main(out: Console<Write>):
+    let mut data: [F64; {n}] = [0.0; {n}]
+    for i in 0..{n}:
+        data[i] = F64.from_u64(i)
+    rotate(&mut data, 1.5)
+    rotate(&mut data, 2.5)
+    for i in 0..{n}:
+        out.print_int(F64.bits(data[i]))
+""")
+    bits = lambda x: struct.unpack("<Q", struct.pack("<d", x))[0]
+    source.with_suffix(".expected").write_text("".join(f"{bits((i - 2) % n + 4.0)}\n" for i in range(n)))
+    code, decision = reported_body(source, "rotate", "pressure", stage="placement",
+                                   WITCHY_NATIVE_OPT_DISABLE="fieldpairs")
+    assert "=before(" in decision, decision
+    assert code.count("load.f64") == n and code.split("store", 1)[0].count("load.f64") == 2, code
+    for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "pressure"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"},
+                 {"WITCHY_NATIVE_OPT_DISABLE": "fields"}, {"WITCHY_NATIVE_OPT": "off"}):
+        slow = body(source, "rotate", **opts)
+        assert slow.split("store", 1)[0].count("load.f64") == n, slow
+    if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
+        packed, decision = reported_body(source, "rotate", "pressure", stage="placement")
+        assert "paired=" in decision and "load.f64x2" in packed, (decision, packed)
+        assert "load.f64x2" not in body(source, "rotate", WITCHY_NATIVE_OPT_DISABLE="pairs")
+
+        # Preserve lane order and a scalar reduction, including results
+        # with signed zero, infinities and a NaN.
+        source.write_text(f"""import console
+import float
+
+fn update(data: &mut [F64; {n}], gain: F64, bias: F64, divisor: F64) -> F64:
+""" + "".join(f"    let v{i} = (data[{i}] * gain + bias) / divisor\n" for i in range(n))
+            + "".join(f"    data[{i}] = v{i}\n" for i in range(n)) + f"""
+    return v0 + v1 + v3 + v4
+
+fn main(out: Console<Write>):
+    let mut data: [F64; {n}] = [0.0; {n}]
+    for i in 0..{n}:
+        data[i] = F64.from_u64(i)
+    out.print_int(F64.bits(update(&mut data, -1.0, -0.0, 1.0)))
+    for i in 0..{n}:
+        out.print_int(F64.bits(data[i]))
+    out.print_int(F64.bits(update(&mut data, 1.0, -0.0, 0.0)))
+    for i in 0..{n}:
+        out.print_int(F64.bits(data[i]))
+""")
+        expected = ([bits(-8.0)] + [bits(-float(i)) for i in range(n)]
+                    + [0x7ff8000000000000] * 2 + [0xfff0000000000000] * (n - 1))
+        source.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
+        code, decision = reported_body(source, "update", "pressure", stage="placement")
+        assert "paired=13" in decision and "load.f64x2" in code, (decision, code)
+        assert "load.f64x2" not in body(source, "update", WITCHY_NATIVE_OPT_DISABLE="fieldpairs")
+
+
 def check_stack_overwrites():
     source = Path(tmp) / "paint.wy"
     source.write_text("""import console
@@ -10472,7 +10538,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

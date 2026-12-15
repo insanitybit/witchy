@@ -9,6 +9,7 @@ use cranelift_codegen::ir::{
 use cranelift_module::FuncId;
 use std::collections::BTreeMap;
 pub(super) mod cycle;
+pub(super) mod schedule;
 
 #[derive(Default)]
 pub(super) struct Regions {

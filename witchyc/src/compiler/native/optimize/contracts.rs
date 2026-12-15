@@ -261,6 +261,16 @@ pub(super) const EFFECTS: Contract = Contract {
     consumers: "regions,inline",
 };
 
+pub(super) const PRESSURE: Contract = Contract {
+    name: "pressure",
+    requires: "one straight-line update,exclusive plain loan",
+    reads: "field extents,uses,store order",
+    writes: "instruction order,paired fields",
+    invalidates: "instruction positions,definitions,uses",
+    charges: "instructions",
+    consumers: "Cranelift",
+};
+
 pub(super) const REGIONS: Contract = Contract {
     name: "regions",
     requires: "fresh flow",

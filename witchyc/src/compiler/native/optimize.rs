@@ -118,6 +118,8 @@ pub(super) struct Pipeline {
     broad_reuse: bool,
     regions: super::regions::Regions,
     regions_enabled: bool,
+    schedule_budget: Option<usize>,
+    field_pairs: bool,
     field_cycle_budget: usize,
     unroll: Option<usize>,
     expansion: usize,
@@ -285,6 +287,8 @@ impl Pipeline {
         let mut intervals = literals;
         let mut unrestricted = false;
         let mut fields = literals;
+        let mut pressure = literals;
+        let mut field_pairs = literals;
         let mut continuations = literals;
         let mut diamonds = literals;
         let mut overwrites = literals;
@@ -467,6 +471,8 @@ impl Pipeline {
                 }
                 "relations" => relations = false,
                 "fields" => fields = false,
+                "pressure" => pressure = false,
+                "fieldpairs" => field_pairs = false,
                 "continuations" => continuations = false,
                 "diamonds" => diamonds = false,
                 "overwrites" => overwrites = false,
@@ -540,6 +546,8 @@ impl Pipeline {
             effects: effects.then(|| super::effects::Queries::new(ceiling, projections)),
             regions: super::regions::Regions::new(regions, fields, continuations, diamonds, overwrites, ceiling),
             regions_enabled: regions,
+            field_pairs: field_pairs && pairs && joined,
+            schedule_budget: (regions && fields && pressure).then_some(cap(65536)),
             field_cycle_budget: if regions && field_cycle { cap(32768) } else { 0 },
             unroll,
             expansion: cap(8192),
@@ -1293,6 +1301,31 @@ impl Pipeline {
             let growth = available - self.expansion;
             report.row(contracts::LATE_COUNTS, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
                 format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t{count}\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn schedule_reads(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+        index: usize,
+    ) -> super::Result<()> {
+        if roots.len() != 1 || f.dfg.num_insts() < 96 || f.layout.blocks().nth(1).is_some() {
+            return Ok(());
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut decisions = start.map(|_| String::new());
+        let before = self.schedule_budget.unwrap_or(0);
+        let (status, count) = match &mut self.schedule_budget {
+            None => ("disabled", 0),
+            Some(budget) => super::regions::schedule::run(f, roots, budget, decisions.as_mut(), self.field_pairs),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.schedule_budget.unwrap_or(0);
+            report.row(contracts::PRESSURE, index, "placement", decisions.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())

@@ -1975,6 +1975,27 @@ In a single block, final disjoint stores into one exclusive plain-data
 loan can be grouped by offset. A possible trap, load or other effect
 ends the group.
 
+For larger straight-line updates to one exclusive loan, the compiler
+delays floating-point loads and their pure consumers until the first
+store needing their result. A read must still precede every later
+overlapping store, even for a partial overlap. The compiler checks the
+width and offset of every access against the loan. It keeps store order
+and the exact floating-point operations. A call, trap, fence, unknown
+address or control flow prevents this scheduling. The pass requires at
+least 24 reads and four movable loads, with limits of 96 reads, 64 stores
+and 2,048 instructions. Disable it with `WITCHY_NATIVE_OPT_DISABLE=pressure`.
+
+On ARM64 and x86-64 the scheduler can also pair adjacent F64 fields.
+A single block must read the original state and write disjoint results.
+Starting with pairs of stores, the compiler checks operand order and
+lane correspondence back to the loads, including scalar broadcasts.
+An early scalar use can prevent packing. Extracting a lane leaves the
+scalar calculation in its original order, including reductions. At
+least two pairs of stores and four pairs of arithmetic operations must
+qualify. The pass stops at 160 pairs and 24 levels. The `pressure`
+report includes `paired=` with the number of store pairs. Disable
+packing with `WITCHY_NATIVE_OPT_DISABLE=fieldpairs`.
+
 The `frames` pass can also drop an earlier initializer of a private
 stack slot when later stores in the same block cover all its bytes
 before any observer. An overlapping read ends the fact for that
