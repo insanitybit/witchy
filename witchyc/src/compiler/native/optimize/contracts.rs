@@ -221,6 +221,16 @@ pub(super) const CARRIES: Contract = Contract {
     consumers: "Cranelift",
 };
 
+pub(super) const TAIL_CALLS: Contract = Contract {
+    name: "tailcalls",
+    requires: "lowered direct calls,ordinary stack,no indirect result",
+    reads: "signature,entry arguments,return suffixes,storage",
+    writes: "self edges,header arguments,deferred checked sum",
+    invalidates: "flow,definitions,uses,call sites",
+    charges: "instructions,values,growth",
+    consumers: "inline,ranges,regions,scalar",
+};
+
 pub(super) const LATE_COUNTS: Contract = Contract {
     name: "latecounts",
     requires: "simplified inlined body",

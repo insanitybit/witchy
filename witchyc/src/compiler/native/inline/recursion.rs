@@ -84,6 +84,16 @@ fn arm(f: &Function, mut block: Block, seen: &mut [Block; 5], count: &mut usize)
     }
 }
 
+pub(in crate::compiler::native) fn cheap_entry(f: &Function, entry: Block) -> bool {
+    f.layout.block_insts(entry).count() <= 7
+        && f.layout.block_insts(entry).all(|i| {
+            matches!(
+                f.dfg.insts[i].opcode(),
+                Op::Iconst | Op::Icmp | Op::Uextend | Op::Ireduce | Op::Band | Op::Brif
+            )
+        })
+}
+
 fn peel(f: &Function, frame: u32) -> Option<Peel> {
     let d = &f.dfg;
     let entry = f.layout.entry_block()?;
@@ -112,15 +122,7 @@ fn peel(f: &Function, frame: u32) -> Option<Peel> {
     // With a cheap, total entry test we can copy just the base case.
     // Otherwise inline one full level, preserving all loads, traps and
     // stores exactly once, including those before the branch.
-    if !recursive.bare_jumps
-        || f.layout.block_insts(entry).count() > 7
-        || !f.layout.block_insts(entry).all(|i| {
-            matches!(
-                d.insts[i].opcode(),
-                Op::Iconst | Op::Icmp | Op::Uextend | Op::Ireduce | Op::Band | Op::Brif
-            )
-        })
-    {
+    if !recursive.bare_jumps || !cheap_entry(f, entry) {
         return Some(Peel {
             body: f.clone(),
             frame,

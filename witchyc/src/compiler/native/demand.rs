@@ -271,6 +271,8 @@ pub(super) struct Private {
     // Only ordinary private calls may acquire an extra byte index. None
     // means demand was disabled or a foreign operation prevents reuse.
     pub adapters: Option<BTreeSet<usize>>,
+    // Explicit task stacks can make recursion depth observable.
+    pub reuse_stack: bool,
     pub short_slices: Vec<u64>,
     pub results: Vec<Option<u64>>,
 }
@@ -351,6 +353,7 @@ struct Demand {
     propagating: bool,
     marker: bool,
     foreign: bool,
+    task_stacks: bool,
     tasks: BTreeSet<usize>,
     records: Vec<bool>,
     offsets: Vec<usize>,
@@ -451,6 +454,7 @@ pub(super) fn inputs(
         changed: vec![],
         propagating: false,
         foreign: false,
+        task_stacks: false,
         tasks: BTreeSet::new(),
         marker,
         offsets,
@@ -657,6 +661,7 @@ pub(super) fn inputs(
     Ok(Private {
         tag_edges: d.tag_edges,
         literals: d.literals,
+        reuse_stack: adapters.is_some() && !d.task_stacks,
         adapters,
         short_slices,
         results,
@@ -1046,6 +1051,7 @@ impl Visit for Demand {
 
     fn operation(&mut self, e: &Expr) {
         self.foreign |= matches!(e.kind, Value::Foreign(..));
+        self.task_stacks |= matches!(e.kind, Value::TaskSpawn { .. });
         // Both operations visit the immediate producer before its arguments.
         if self.result_fuel == 0 {
             return;

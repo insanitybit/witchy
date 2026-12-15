@@ -1,0 +1,305 @@
+//! Reuse the current invocation for a direct self call with no remaining
+//! work, or just one checked unsigned addition at a single return site.
+//! Run before any CFG, range or alias facts for this body are published.
+use cranelift_codegen::{
+    cursor::{Cursor, FuncCursor},
+    ir::{
+        Block, BlockArg, ExternalName, Function, Inst, InstBuilder, InstructionData as Data,
+        Opcode as Op, TrapCode,
+        types::{I8, I64},
+    },
+};
+use cranelift_module::FuncId;
+
+#[derive(Clone, Copy)]
+struct Addition {
+    inst: Inst,
+    term: usize,
+    trap: Inst,
+    code: TrapCode,
+}
+
+struct Tail {
+    call: Inst,
+    ret: Inst,
+    addition: Option<Addition>,
+}
+
+fn self_call(f: &Function, id: FuncId, inst: Inst) -> bool {
+    let d = &f.dfg;
+    let Data::Call {
+        opcode: Op::Call,
+        func_ref,
+        ..
+    } = d.insts[inst]
+    else {
+        return false;
+    };
+    let callee = &d.ext_funcs[func_ref];
+    let ExternalName::User(reference) = callee.name else {
+        return false;
+    };
+    let name = &f.params.user_named_funcs()[reference];
+    name.namespace == 0
+        && name.index == id.as_u32()
+        && d.signatures[callee.signature] == f.signature
+}
+
+fn tail(f: &Function, id: FuncId, ret: Inst) -> Option<Tail> {
+    let d = &f.dfg;
+    let prev = f.layout.prev_inst(ret)?;
+    let returns = d.inst_args(ret);
+    if self_call(f, id, prev)
+        && returns
+            .iter()
+            .map(|&v| d.resolve_aliases(v))
+            .eq(d.inst_results(prev).iter().copied())
+    {
+        return Some(Tail {
+            call: prev,
+            ret,
+            addition: None,
+        });
+    }
+    let Data::CondTrap {
+        opcode: Op::Trapnz,
+        arg,
+        code,
+    } = d.insts[prev]
+    else {
+        return None;
+    };
+    let add = f.layout.prev_inst(prev)?;
+    let call = f.layout.prev_inst(add)?;
+    if d.insts[add].opcode() != Op::UaddOverflow || !self_call(f, id, call) {
+        return None;
+    }
+    let [value] = *d.inst_results(call) else {
+        return None;
+    };
+    if d.value_type(value) != I64
+        || d.resolve_aliases(returns[0]) != d.first_result(add)
+        || d.resolve_aliases(arg) != d.inst_results(add)[1]
+    {
+        return None;
+    }
+    // With no intervening instruction, the other operand must be available
+    // before the call. Doubling the returned value is not an additive term.
+    let term = match d.inst_args(add) {
+        [x, y] if d.resolve_aliases(*x) == value && d.resolve_aliases(*y) != value => 1,
+        [x, y] if d.resolve_aliases(*y) == value && d.resolve_aliases(*x) != value => 0,
+        _ => return None,
+    };
+    let addition = Some(Addition {
+        inst: add,
+        term,
+        trap: prev,
+        code,
+    });
+    Some(Tail {
+        call,
+        ret,
+        addition,
+    })
+}
+
+// Preserve the identity of the ABI inputs, including loan roots. Only
+// changing arguments become new block parameters. Rewrite branch operands
+// and aliases as well as ordinary instruction inputs.
+fn header(f: &mut Function, entry: Block, changing: &[usize]) -> (Block, Vec<BlockArg>) {
+    let d = &mut f.stencil.dfg;
+    let layout = &mut f.stencil.layout;
+    let header = d.make_block();
+    layout.split_block(header, layout.first_inst(entry).unwrap());
+    let mut start = Vec::new();
+    let mut substitutions = Vec::new();
+    for &k in changing {
+        let param = d.block_params(entry)[k];
+        start.push(param.into());
+        substitutions.push((param, d.append_block_param(header, d.value_type(param))));
+    }
+    let mut replacement = vec![None; d.num_values()];
+    for b in layout.blocks() {
+        for i in layout.block_insts(b) {
+            for v in d.inst_values(i) {
+                let root = d.resolve_aliases(v);
+                if let Some(&(_, new)) = substitutions.iter().find(|&&(old, _)| old == root) {
+                    replacement[v.as_u32() as usize] = Some(new);
+                }
+            }
+            d.map_inst_values(i, |v| replacement[v.as_u32() as usize].unwrap_or(v));
+        }
+    }
+    (header, start)
+}
+
+fn emit(
+    f: &mut Function,
+    changing: &[usize],
+    tails: &[Tail],
+    exits: &[Inst],
+    addition: Option<Addition>,
+) {
+    let entry = f.layout.entry_block().unwrap();
+    let (head, mut start) = header(f, entry, changing);
+    let state = addition.map(|_| {
+        (
+            f.dfg.append_block_param(head, I64),
+            f.dfg.append_block_param(head, I8),
+        )
+    });
+    let mut c = FuncCursor::new(f).at_bottom(entry);
+    if state.is_some() {
+        start.push(c.ins().iconst(I64, 0).into());
+        start.push(c.ins().iconst(I8, 0).into());
+    }
+    c.ins().jump(head, &start);
+    for t in tails {
+        let mut args: Vec<BlockArg> = changing
+            .iter()
+            .map(|&k| f.dfg.inst_args(t.call)[k].into())
+            .collect();
+        let mut c = FuncCursor::new(f).at_inst(t.call);
+        if let Some((sum, overflow)) = state {
+            let (sum, overflow) = if let Some(a) = t.addition {
+                let term = c.func.dfg.inst_args(a.inst)[a.term];
+                let (next, carry) = c.ins().uadd_overflow(sum, term);
+                (next, c.ins().bor(overflow, carry))
+            } else {
+                (sum, overflow)
+            };
+            args.push(sum.into());
+            args.push(overflow.into());
+        }
+        c.ins().jump(head, &args);
+        f.layout.remove_inst(t.call);
+        if let Some(a) = t.addition {
+            f.layout.remove_inst(a.inst);
+            f.layout.remove_inst(a.trap);
+        }
+        f.layout.remove_inst(t.ret);
+    }
+    // Every term and the final value are unsigned. Some original suffix
+    // addition overflows iff the mathematical sum exceeds MAX. Carry that
+    // fact without trapping until the deepest invocation actually returns.
+    // Prefix effects, divergence and earlier failures thus keep their order.
+    if let (Some((sum, overflow)), Some(a)) = (state, addition) {
+        let loc = f.srcloc(a.trap);
+        for &ret in exits {
+            let value = f.dfg.inst_args(ret)[0];
+            let mut c = FuncCursor::new(f).at_inst(ret).with_srcloc(loc);
+            let (answer, carry) = c.ins().uadd_overflow(sum, value);
+            let failed = c.ins().bor(overflow, carry);
+            c.ins().trapnz(failed, a.code);
+            f.dfg.inst_args_mut(ret)[0] = answer;
+        }
+    }
+}
+
+pub(super) fn run(
+    f: &mut Function,
+    id: FuncId,
+    budget: &mut usize,
+    room: &mut usize,
+    sites: Option<&mut String>,
+) -> (&'static str, usize) {
+    let d = &f.dfg;
+    let cost = d.num_insts() + d.num_values();
+    if d.num_insts() > 512
+        || d.num_values() > 1536
+        || f.signature.params.len() > 12
+        || f.signature.returns.len() > 2
+    {
+        return ("size", 0);
+    }
+    if cost > *budget {
+        return ("budget", 0);
+    }
+    *budget -= cost;
+    if !f.sized_stack_slots.is_empty()
+        || !f.dynamic_stack_slots.is_empty()
+        || !f.global_values.is_empty()
+    {
+        return ("storage", 0);
+    }
+    let entry = f.layout.entry_block().unwrap();
+    let params = d.block_params(entry);
+    let mut tails = Vec::new();
+    let mut exits = Vec::new();
+    let mut addition = None;
+    let mut calls = 0;
+    for block in f.layout.blocks() {
+        for inst in f.layout.block_insts(block) {
+            calls += usize::from(self_call(f, id, inst));
+        }
+        let Some(ret) = f.layout.last_inst(block) else {
+            continue;
+        };
+        if d.insts[ret].opcode() != Op::Return {
+            continue;
+        }
+        if let Some(t) = tail(f, id, ret) {
+            if let Some(a) = t.addition
+                && addition.replace(a).is_some()
+            {
+                return ("multiple-checks", 0);
+            }
+            tails.push(t);
+        } else {
+            exits.push(ret);
+        }
+    }
+    if tails.is_empty() || exits.is_empty() {
+        return ("no-tail", 0);
+    }
+    if tails.len() > 4 || exits.len() > 16 {
+        return ("size", 0);
+    }
+    // Keep the existing base-case inliner for small branching builders
+    // and arithmetic recursions with a cheap, register-only entry test.
+    if calls == 2
+        && d.num_insts() <= 64
+        && d.ext_funcs.len() == 2
+        && (f.signature.returns.is_empty()
+            || (addition.is_some() && super::inline::cheap_entry(f, entry)))
+    {
+        return ("prefer-inline", 0);
+    }
+    let changing: Vec<_> = (0..params.len())
+        .filter(|&k| {
+            tails
+                .iter()
+                .any(|t| d.resolve_aliases(d.inst_args(t.call)[k]) != params[k])
+        })
+        .collect();
+    if changing.is_empty() {
+        return ("same-arguments", 0);
+    }
+    let growth = 1
+        + tails.len()
+        + if addition.is_some() {
+            4 + 3 * exits.len()
+        } else {
+            0
+        };
+    if growth > *room {
+        return ("budget", 0);
+    }
+    *room -= growth;
+    if let Some(s) = sites {
+        use std::fmt::Write;
+        for t in &tails {
+            let kind = if t.addition.is_some() {
+                "checked-sum"
+            } else {
+                "tail"
+            };
+            if !s.is_empty() {
+                s.push(',');
+            }
+            write!(s, "{}={kind}", t.call).unwrap();
+        }
+    }
+    emit(f, &changing, &tails, &exits, addition);
+    ("applied", tails.len())
+}

@@ -16,6 +16,7 @@ mod scalar;
 mod carry;
 mod word_loops;
 mod late_counts;
+mod tail_calls;
 mod body;
 pub(super) mod build;
 mod inline;
@@ -683,6 +684,9 @@ fn object(
         requires_aws_lc |= lowered.requires_aws_lc;
         foreign |= lowered.foreign;
         let frame = lowered.frame_bytes;
+        if candidates.selective() && !function.indirect_result() && demanded.reuse_stack {
+            optimizer.tail_calls(function.id, &mut context.func, i)?;
+        }
         optimizer.repeated(&plan, &functions, &mut context.func, &lowered.roots, i)?;
         let early = candidates.enabled() && i != plan.main as usize
             && optimizer.early_fields(&context.func, &lowered.roots);

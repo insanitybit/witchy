@@ -1855,8 +1855,35 @@ The compiler inspects at most five blocks, 64 instructions and 128 values
 per candidate, with up to eight parameters and two result words. Both
 copies must fit the specialization and logical frame budgets. Each copy
 uses the original full frame charge. The inliner never descends into the
-copies. Mutual recursion and single recursive calls remain calls. See
-the `specialize` report or use `WITCHY_NATIVE_OPT_DISABLE=recursion`.
+copies. See the `specialize` report or use
+`WITCHY_NATIVE_OPT_DISABLE=recursion`.
+
+Before inlining, a direct self call immediately returning all of its
+results can instead jump to a new loop header. It carries only the
+arguments that change. The original entry parameters and loan roots
+keep their identities. Mutual recursion, calls with pending cleanup and
+indirect results stay on the ordinary path. The pass skips functions
+with stack slots or globals and modules with explicit task stacks,
+foreign operations or disabled private argument planning. Small
+branching builders and cheap branching arithmetic can keep the
+base-case strategy above.
+
+One return site may add a previously evaluated unsigned 64-bit term
+to the recursive result and trap on carry. The loop accumulates the
+terms and remembers any carry. Since all terms are nonnegative, some
+addition overflows exactly when the mathematical total including the
+base result exceeds the maximum. The loop waits until a normal base
+return to test for failure at that same source site. This preserves
+earlier writes, traps and divergence, including when a partial sum
+already overflowed. Other recursive calls, for example a left subtree
+needed to compute the term before visiting the right, still execute.
+
+At most four calls and sixteen normal exits can change in one body,
+with limits of 512 instructions, 1536 values, twelve arguments and
+two direct result words. Charge work and growth to separate module
+budgets before changing the body. See `tailcalls` in the optimization
+report or use `WITCHY_NATIVE_OPT_DISABLE=tailcalls` to isolate the
+rewrite. Disabling recursion or selective inlining also turns it off.
 
 The private argument walk records at most 256 calls returning sum
 types. When a later caller would be lowered before a shared wrapper,

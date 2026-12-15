@@ -193,6 +193,7 @@ pub(super) struct Pipeline {
     specialize: bool,
     tag_calls: bool,
     recursion: bool,
+    tail_budget: Option<usize>,
     relations: bool,
     edges: bool,
     shortcuts: bool,
@@ -319,6 +320,7 @@ impl Pipeline {
         let mut specialize = literals;
         let mut tag_calls = literals;
         let mut recursion = literals;
+        let mut tail_calls = literals;
         let mut edges = literals;
         let mut columns = literals;
         let mut selects = literals;
@@ -349,6 +351,7 @@ impl Pipeline {
                 "specialize" => specialize = false,
                 "tagcalls" => tag_calls = false,
                 "recursion" => recursion = false,
+                "tailcalls" => tail_calls = false,
                 "edges" => edges = false,
                 "columns" => columns = false,
                 "selects" => selects = false,
@@ -539,6 +542,7 @@ impl Pipeline {
             special_clones: cap(128),
             tag_calls: tag_calls && specialize && edges && joined,
             recursion: recursion && specialize && joined,
+            tail_budget: (tail_calls && recursion && specialize && joined).then_some(cap(1 << 16)),
             special_leaf_budget: if specialize && relations { cap(4096) } else { 0 },
             special_budget: if specialize { cap(65536) } else { 0 },
             columns: columns && scalar,
@@ -1237,6 +1241,29 @@ impl Pipeline {
             let visits = before - self.carry_budget.unwrap_or(0);
             report.row(contracts::CARRIES, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
                 format_args!("{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn tail_calls(&mut self, id: FuncId, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        if self.tail_budget.is_none() && self.report.is_none() { return Ok(()); }
+        if !(1..=32).contains(&f.dfg.ext_funcs.len()) || !Candidates::calls(f).any(|target| target == id) {
+            return Ok(());
+        }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut decisions = self.report.as_ref().map(|_| String::new());
+        let before = self.tail_budget.unwrap_or(0);
+        let available = self.expansion;
+        let (status, count) = match &mut self.tail_budget {
+            None => ("disabled", 0),
+            Some(budget) => super::tail_calls::run(f, id, budget, &mut self.expansion, decisions.as_mut()),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.tail_budget.unwrap_or(0);
+            let growth = available - self.expansion;
+            report.row(contracts::TAIL_CALLS, index, "pre-inline", decisions.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t{count}\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
