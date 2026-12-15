@@ -1,0 +1,1 @@
+thread capture contains `ThreadLocal`: it is !Send

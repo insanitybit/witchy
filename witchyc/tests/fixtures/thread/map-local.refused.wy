@@ -1,0 +1,23 @@
+import parallel
+import vec
+
+type ThreadLocal derive(Discard):
+    value: U64
+impl !Send for ThreadLocal
+
+fn main(out: Console<Write>, heap: Allocator):
+    let data: [U64; 2] = [4, 5]
+    let Ok(batch): Parallel<ThreadLocal> = Parallel.new(&heap, 2, 2, 4096) else Err(code):
+        unreachable
+    let mut pool = batch
+    let Ok(values): Vec<ThreadLocal> = Vec.with_capacity(&heap, 2) else Err(code):
+        unreachable
+    let mut items = values
+    if let Err(lost) = items.push_spare_mut(ThreadLocal(2)):
+        unreachable
+    let job = fn(input: &[U64], i: U64, old: ThreadLocal) -> ThreadLocal: ThreadLocal(input[i] + old.value)
+    if let Err(code) = pool.map_shared(data.slice(), &mut items, job):
+        unreachable
+    out.print_int(items.len())
+    items.discard()
+    pool.discard()

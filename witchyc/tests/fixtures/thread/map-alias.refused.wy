@@ -1,0 +1,16 @@
+import parallel
+import vec
+
+fn main(out: Console<Write>, heap: Allocator):
+    let Ok(batch): Parallel<U64> = Parallel.new(&heap, 2, 2, 4096) else Err(code):
+        unreachable
+    let mut pool = batch
+    let Ok(values): Vec<U64> = Vec.filled(&heap, 2, 0) else Err(code):
+        unreachable
+    let mut items = values
+    let job = fn(input: &[U64], i: U64, old: U64) -> U64: input[i] + old
+    if let Err(code) = pool.map_shared(items.as_slice(), &mut items, job):
+        unreachable
+    out.print_int(items[0])
+    items.close()
+    pool.discard()

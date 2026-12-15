@@ -11,6 +11,7 @@ owned input. A team can also lend a slice for a checked interval.
 | One independently running computation | `Thread.try_start` from `import thread` | Success starts a dedicated OS thread. Failure returns the uncalled closure. Consume every successful handle with `join`. |
 | Owned work that can run here | `Thread.spawn` or `Thread.inline` | `spawn` can finish the whole call before returning. `inline` always does. Both return a join handle. |
 | Concurrent readers or disjoint updates | `Parallel.new` and `team` from `import parallel` | Bounded native workers with an inline fallback. The caller joins synchronously. |
+| Repeated passes over shared data | `Parallel.map_shared` | Reuse workers and owned results. All jobs join before the next pass. |
 | A task waiting for owned worker output | `Offload.new` and `submit` from `import parallel` | Admission never runs work inline. `wait` suspends the task. The queue retains ownership until collection or drain. |
 
 A successful independent start gives the worker a thread of its own.
@@ -19,6 +20,29 @@ time. An inline-capable callback must be able to finish without any
 further action from its caller. Two jobs in a bounded queue must never
 require one another to start. Use `try_start` for a blocking handshake
 and handle refusal before waiting for the other side.
+
+## Reusing workers across passes
+
+Call `pool.map_shared(input, &mut items, work)` directly on a mutable
+`Parallel<R>`. The callback takes the same shared slice, the item's
+zero-based index and ownership of one `R`. It gives back an `R` for
+that position. Items can own reusable buffers. The input must permit
+sharing, and items and callback captures must permit transfer to workers.
+The callback cannot suspend or depend on another job being scheduled.
+
+Each pass submits from the last index to the first. Completion order is
+unspecified. The pool replaces the entries in index order, joining all
+jobs before releasing the loan. The caller can then modify the input,
+start another pass, convert the pool into a team or discard it.
+Wasm, zero workers and rejected worker submissions run the work inline.
+
+Empty input to the callback is allowed. An empty item vector makes no
+calls. An item count greater than the pool capacity returns
+`Err(InvalidLimits)`, and a call inside a task returns `Err(InsideTask)`.
+Both checks precede any transfer. The pool uses the existing queue and
+the vector's vacant slots, so it needs no new result storage per pass.
+The [reuse tests](../tests/fixtures/thread/map-shared.wy) exercise owned
+buffers, inline execution and rejection.
 
 ## A scoped sum
 

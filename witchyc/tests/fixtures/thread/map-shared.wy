@@ -1,0 +1,64 @@
+// Each job gets back its own vector at the same index on the next call.
+import parallel
+import vec
+
+fn update(input: &[U64], index: U64, item: Vec<U64>, by: U64) -> Vec<U64>:
+    let mut row = item
+    if row[0] != index:
+        unreachable
+    row[1] += input[index] + by
+    return row
+
+fn exercise(heap: &Allocator, width: U64, limit: U64):
+    let Ok(batch): Parallel<Vec<U64>> = Parallel.new(heap, width, 3, limit) else Err(code):
+        unreachable
+    let mut pool = batch
+    let Ok(empty): Vec<Vec<U64>> = Vec.with_capacity(heap, 4) else Err(code):
+        unreachable
+    let mut rows = empty
+    let mut input: [U64; 4] = [1, 2, 3, 4]
+    let by: U64 = 9
+    let job = fn(data: &[U64], index: U64, item: Vec<U64>) -> Vec<U64>: update(data, index, item, by)
+    if let Err(code) = pool.map_shared(input.slice(), &mut rows, job):
+        unreachable
+    for index in 0..4:
+        let Ok(row): Vec<U64> = Vec.filled(heap, 2, 0) else Err(code):
+            unreachable
+        let mut item = row
+        item[0] = index
+        if let Err(lost) = rows.push_spare_mut(item):
+            unreachable
+    // Rejection is atomic. No job has taken or updated an item.
+    let Err(why) = pool.map_shared(input.slice(), &mut rows, job) else Ok:
+        unreachable
+    let Ok(last) = rows.take_last_mut() else Err(code):
+        unreachable
+    if last[0] != 3 || last[1] != 0:
+        unreachable
+    last.close()
+    for round in 0..8:
+        if let Err(code) = pool.map_shared(input.slice(), &mut rows, job):
+            unreachable
+        input[0] += 1
+    for index in 0..3:
+        let Ok(row) = rows.at(index) else Err(code):
+            unreachable
+        let data = row.as_slice()
+        let expected = if index == 0:
+            108
+        else:
+            (10 + index) * 8
+        if data[0] != index || data[1] != expected:
+            unreachable
+    rows.discard()
+    // Consuming a used pool as a team must start with all slots free.
+    brand team(pool) as opened:
+        using mut group = opened:
+            if group.len() != 0 || group.stats().outstanding != 0:
+                unreachable
+
+fn main(out: Console<Write>, heap: Allocator):
+    exercise(&heap, 0, 4096)
+    exercise(&heap, 2, 4096)
+    exercise(&heap, 1, 1)
+    out.print_int(42)

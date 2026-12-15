@@ -165,6 +165,34 @@ impl<R: 'static + Any + Discard> Parallel<R>:
             return Err(NoMemory)
         return Ok(Parallel(queue, events))
 
+    // One synchronous batch. Each worker reads the same input and takes
+    // ownership of one item. Return results to their original positions
+    // before releasing the input loan or letting the caller reuse the pool.
+    pub fn map_shared<T: 'static, F: 'static + fn(&[T], U64, R) -> R nosuspend>(self: &mut Parallel<R>, input: &[T], items: &mut Vec<R>, work: F) -> Result<(), PoolError>:
+        if memory.in_task():
+            return Err(InsideTask)
+        let count = items.len()
+        if count > (*self).queue.slots.len():
+            return Err(InvalidLimits)
+        // Taking from the end reserves one spare place per result. No
+        // tickets escape this call, so the slots need no fresh generation.
+        while items.len() > 0:
+            let Ok(item): R = items.take_last_mut() else Err(code):
+                unreachable
+            let index: U64 = items.len()
+            let job = once fn(data: &[T]) -> R: work(data, index, item)
+            match memory.thread_submit((*self).queue.id, 0, job, input):
+                Ok(raw):
+                    (*self).queue.install(index, 1, Running(raw))
+                Err(back):
+                    let value: R = memory.thread_inline(back, input)
+                    (*self).queue.install(index, 1, Local(value))
+        for index in 0..count:
+            let value = (*self).queue.collect(index)
+            if let Err(lost) = items.push_spare_mut(value):
+                unreachable
+        return Ok(())
+
 impl<R: 'static + Any + Discard> Discard for Parallel<R>:
     fn discard(self: Parallel<R>):
         let Parallel(queue, events) = self
