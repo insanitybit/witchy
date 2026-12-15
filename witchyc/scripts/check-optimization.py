@@ -11291,7 +11291,90 @@ fn main(out: Console<Write>):
         assert code.count("load.i64x2") == n and code.count("store") == n // 2, code
 
 
-CHECKS = [check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_recursive_folds():
+    source = Path(tmp) / "folds.wy"
+    source.write_text("""import console
+
+fn hash(a: &[U64], i: U64, salt: U64) -> U64:
+    if i == a.len():
+        return salt
+    return a[i] ^ hash(a, i + 1, salt)
+
+fn product(n: U64) -> U64:
+    if n == 0:
+        return 1
+    return U64.wrapping_mul(n, product(n - 1))
+
+fn size(n: U64) -> U64:
+    if n == 0:
+        return 18446744073709551610
+    return U64.wrapping_add(size(n - 1), 1)
+
+fn bits(n: U64, x: U64) -> U64:
+    if n == 0:
+        return x
+    if n == 1:
+        return x ^ 13
+    if n & 1 == 1:
+        return n & bits(n - 1, x)
+    return bits(n - 1, x) & x
+
+fn union(n: U64) -> U64:
+    if n == 0:
+        return 32
+    return n | union(n - 1)
+
+fn ordered(n: U64) -> U64:
+    if n == 0:
+        return 0
+    return U64.wrapping_sub(n, ordered(n - 1))
+
+fn different(n: U64, x: U64) -> U64:
+    if n == 0:
+        return 0
+    if n & 1 == 1:
+        return n ^ different(n - 1, x)
+    return x | different(n - 1, x)
+
+fn main(out: Console<Write>):
+    let a: [U64; 5] = [12, 7, 0, 9, 18446744073709551615]
+    for i in 0..6:
+        out.print_int(hash(a.slice(), i, i))
+    for k in 0..32:
+        out.print_int(product(k))
+        out.print_int(size(k))
+        out.print_int(bits(k, 7))
+        out.print_int(union(k))
+        out.print_int(ordered(k))
+        out.print_int(different(k, 5))
+""")
+    import functools
+    import operator
+    import math
+
+    words = [12, 7, 0, 9, (1 << 64) - 1]
+    values = [functools.reduce(operator.xor, words[i:], i) for i in range(6)]
+    ordered = different = 0
+    bits = 7
+    for k in range(32):
+        if k:
+            ordered = k - ordered
+            different = (k ^ different) if k & 1 else (5 | different)
+            bits = 7 ^ 13 if k == 1 else bits & (k if k & 1 else 7)
+        values.extend([math.factorial(k) % (1 << 64), (k - 6) % (1 << 64), bits,
+                       functools.reduce(operator.or_, range(k + 1), 32), ordered, different])
+    expected = "".join(f"{v}\n" for v in values).encode()
+    fast = inspected_functions(source, expected)
+    original = inspected_functions(source, expected, WITCHY_NATIVE_OPT_DISABLE="tailcalls")
+    for name in ("hash", "product", "size", "bits", "union"):
+        assert "call fn" not in fast[name] and "call fn" in original[name], fast[name]
+    # A reversed subtraction or different operations on different edges
+    # would change the result when accumulated in descent order.
+    for name in ("ordered", "different"):
+        assert "call fn" in fast[name], fast[name]
+
+
+CHECKS = [check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

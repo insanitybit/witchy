@@ -232,7 +232,7 @@ pub(super) const TAIL_CALLS: Contract = Contract {
     name: "tailcalls",
     requires: "lowered direct calls,ordinary stack,no indirect result",
     reads: "signature,entry arguments,return suffixes,storage",
-    writes: "self edges,header arguments,deferred checked sum",
+    writes: "self edges,header arguments,deferred sum or integer fold",
     invalidates: "flow,definitions,uses,call sites",
     charges: "instructions,values,growth",
     consumers: "inline,ranges,regions,scalar",

@@ -1,28 +1,52 @@
 //! Reuse the current invocation for a direct self call with no remaining
-//! work, or just one checked unsigned addition at a single return site.
+//! work, one checked unsigned addition, or an associative integer fold.
+//! Total folds may have several sites if they use the same operation.
 //! Run before any CFG, range or alias facts for this body are published.
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
         Block, BlockArg, ExternalName, Function, Inst, InstBuilder, InstructionData as Data,
-        Opcode as Op, TrapCode,
+        Opcode as Op, TrapCode, Value,
         types::{I8, I64},
     },
 };
 use cranelift_module::FuncId;
 
 #[derive(Clone, Copy)]
-struct Addition {
+struct Combine {
     inst: Inst,
     term: usize,
-    trap: Inst,
-    code: TrapCode,
+    op: Op,
+    failure: Option<(Inst, TrapCode)>,
+}
+
+impl Combine {
+    fn identity(self) -> i64 {
+        match self.op {
+            Op::Imul => 1,
+            Op::Band => -1,
+            _ => 0,
+        }
+    }
+
+    // Only commutative monoids over full-width words qualify. A total
+    // operation has no failure site or evaluation order to reproduce.
+    fn total(self, c: &mut FuncCursor<'_>, x: Value, y: Value) -> Value {
+        match self.op {
+            Op::Iadd => c.ins().iadd(x, y),
+            Op::Imul => c.ins().imul(x, y),
+            Op::Band => c.ins().band(x, y),
+            Op::Bor => c.ins().bor(x, y),
+            Op::Bxor => c.ins().bxor(x, y),
+            _ => unreachable!(),
+        }
+    }
 }
 
 struct Tail {
     call: Inst,
     ret: Inst,
-    addition: Option<Addition>,
+    combine: Option<Combine>,
 }
 
 fn self_call(f: &Function, id: FuncId, inst: Inst) -> bool {
@@ -58,48 +82,63 @@ fn tail(f: &Function, id: FuncId, ret: Inst) -> Option<Tail> {
         return Some(Tail {
             call: prev,
             ret,
-            addition: None,
+            combine: None,
         });
     }
-    let Data::CondTrap {
-        opcode: Op::Trapnz,
-        arg,
-        code,
-    } = d.insts[prev]
-    else {
-        return None;
+    let [result] = *returns else { return None };
+    let (combine, failure) = match d.insts[prev] {
+        Data::CondTrap {
+            opcode: Op::Trapnz,
+            arg,
+            code,
+        } => {
+            let add = f.layout.prev_inst(prev)?;
+            if d.insts[add].opcode() != Op::UaddOverflow
+                || d.resolve_aliases(arg) != d.inst_results(add)[1]
+            {
+                return None;
+            }
+            (add, Some((prev, code)))
+        }
+        op if matches!(
+            op.opcode(),
+            Op::Iadd | Op::Imul | Op::Band | Op::Bor | Op::Bxor
+        ) =>
+        {
+            (prev, None)
+        }
+        _ => return None,
     };
-    let add = f.layout.prev_inst(prev)?;
-    let call = f.layout.prev_inst(add)?;
-    if d.insts[add].opcode() != Op::UaddOverflow || !self_call(f, id, call) {
+    let mut call = f.layout.prev_inst(combine)?;
+    // A literal on the right of the operator may be materialized
+    // after the call. Keep it immediately before the accumulator.
+    if d.insts[call].opcode() == Op::Iconst {
+        call = f.layout.prev_inst(call)?;
+    }
+    if !self_call(f, id, call) {
         return None;
     }
     let [value] = *d.inst_results(call) else {
         return None;
     };
-    if d.value_type(value) != I64
-        || d.resolve_aliases(returns[0]) != d.first_result(add)
-        || d.resolve_aliases(arg) != d.inst_results(add)[1]
-    {
+    if d.value_type(value) != I64 || d.resolve_aliases(result) != d.first_result(combine) {
         return None;
     }
-    // With no intervening instruction, the other operand must be available
-    // before the call. Doubling the returned value is not an additive term.
-    let term = match d.inst_args(add) {
+    // Exactly one operand must be the recursive result.
+    let term = match d.inst_args(combine) {
         [x, y] if d.resolve_aliases(*x) == value && d.resolve_aliases(*y) != value => 1,
         [x, y] if d.resolve_aliases(*y) == value && d.resolve_aliases(*x) != value => 0,
         _ => return None,
     };
-    let addition = Some(Addition {
-        inst: add,
-        term,
-        trap: prev,
-        code,
-    });
     Some(Tail {
         call,
         ret,
-        addition,
+        combine: Some(Combine {
+            inst: combine,
+            term,
+            op: d.insts[combine].opcode(),
+            failure,
+        }),
     })
 }
 
@@ -138,7 +177,7 @@ fn emit(
     changing: &[usize],
     tails: &[Tail],
     exits: &[Inst],
-    addition: Option<Addition>,
+    combine: Option<Combine>,
 ) {
     let entry = f.layout.entry_block().unwrap();
     let (head, mut start) = header(f, entry, changing);
@@ -146,7 +185,8 @@ fn emit(
     // partial sum already guarantees failure on the last addition. We can
     // saturate instead of keeping a separate carry live across every call.
     // With even one zero or unknown base, MAX can be a valid final value.
-    let saturate = addition.is_some()
+    let checked = combine.is_some_and(|a| a.failure.is_some());
+    let saturate = checked
         && exits.iter().all(|&ret| {
             let value = f.dfg.resolve_aliases(f.dfg.inst_args(ret)[0]);
             let cranelift_codegen::ir::ValueDef::Result(i, 0) = f.dfg.value_def(value) else {
@@ -154,15 +194,15 @@ fn emit(
             };
             matches!(f.dfg.insts[i], Data::UnaryImm { opcode: Op::Iconst, imm } if imm.bits() != 0)
         });
-    let state = addition.map(|_| {
+    let state = combine.map(|_| {
         (
             f.dfg.append_block_param(head, I64),
-            (!saturate).then(|| f.dfg.append_block_param(head, I8)),
+            (checked && !saturate).then(|| f.dfg.append_block_param(head, I8)),
         )
     });
     let mut c = FuncCursor::new(f).at_bottom(entry);
-    if let Some((_, sticky)) = state {
-        start.push(c.ins().iconst(I64, 0).into());
+    if let (Some((_, sticky)), Some(a)) = (state, combine) {
+        start.push(c.ins().iconst(I64, a.identity()).into());
         if sticky.is_some() {
             start.push(c.ins().iconst(I8, 0).into());
         }
@@ -173,16 +213,20 @@ fn emit(
             .iter()
             .map(|&k| f.dfg.inst_args(t.call)[k].into())
             .collect();
-        let mut c = FuncCursor::new(f).at_inst(t.call);
+        let mut c = FuncCursor::new(f).at_inst(t.combine.map_or(t.call, |a| a.inst));
         if let Some((sum, overflow)) = state {
-            let (sum, overflow) = if let Some(a) = t.addition {
+            let (sum, overflow) = if let Some(a) = t.combine {
                 let term = c.func.dfg.inst_args(a.inst)[a.term];
-                let (next, carry) = c.ins().uadd_overflow(sum, term);
-                if let Some(bit) = overflow {
-                    (next, Some(c.ins().bor(bit, carry)))
+                if a.failure.is_none() {
+                    (a.total(&mut c, sum, term), None)
                 } else {
-                    let max = c.ins().iconst(I64, -1);
-                    (c.ins().select(carry, max, next), None)
+                    let (next, carry) = c.ins().uadd_overflow(sum, term);
+                    if let Some(bit) = overflow {
+                        (next, Some(c.ins().bor(bit, carry)))
+                    } else {
+                        let max = c.ins().iconst(I64, -1);
+                        (c.ins().select(carry, max, next), None)
+                    }
                 }
             } else {
                 (sum, overflow)
@@ -194,9 +238,11 @@ fn emit(
         }
         c.ins().jump(head, &args);
         f.layout.remove_inst(t.call);
-        if let Some(a) = t.addition {
+        if let Some(a) = t.combine {
             f.layout.remove_inst(a.inst);
-            f.layout.remove_inst(a.trap);
+            if let Some((trap, _)) = a.failure {
+                f.layout.remove_inst(trap);
+            }
         }
         f.layout.remove_inst(t.ret);
     }
@@ -204,14 +250,19 @@ fn emit(
     // addition overflows iff the mathematical sum exceeds MAX. Carry that
     // fact without trapping until the deepest invocation actually returns.
     // Prefix effects, divergence and earlier failures thus keep their order.
-    if let (Some((sum, overflow)), Some(a)) = (state, addition) {
-        let loc = f.srcloc(a.trap);
+    if let (Some((sum, overflow)), Some(a)) = (state, combine) {
+        let loc = f.srcloc(a.failure.map_or(a.inst, |(i, _)| i));
         for &ret in exits {
             let value = f.dfg.inst_args(ret)[0];
             let mut c = FuncCursor::new(f).at_inst(ret).with_srcloc(loc);
-            let (answer, carry) = c.ins().uadd_overflow(sum, value);
-            let failed = overflow.map_or(carry, |bit| c.ins().bor(bit, carry));
-            c.ins().trapnz(failed, a.code);
+            let answer = if let Some((_, code)) = a.failure {
+                let (answer, carry) = c.ins().uadd_overflow(sum, value);
+                let failed = overflow.map_or(carry, |bit| c.ins().bor(bit, carry));
+                c.ins().trapnz(failed, code);
+                answer
+            } else {
+                a.total(&mut c, sum, value)
+            };
             f.dfg.inst_args_mut(ret)[0] = answer;
         }
     }
@@ -247,7 +298,7 @@ pub(super) fn run(
     let params = d.block_params(entry);
     let mut tails = Vec::new();
     let mut exits = Vec::new();
-    let mut addition = None;
+    let mut combine = None;
     let mut calls = 0;
     for block in f.layout.blocks() {
         for inst in f.layout.block_insts(block) {
@@ -260,10 +311,11 @@ pub(super) fn run(
             continue;
         }
         if let Some(t) = tail(f, id, ret) {
-            if let Some(a) = t.addition
-                && addition.replace(a).is_some()
+            if let Some(a) = t.combine
+                && let Some(prior) = combine.replace(a)
+                && (prior.op != a.op || a.failure.is_some())
             {
-                return ("multiple-checks", 0);
+                return ("different-folds", 0);
             }
             tails.push(t);
         } else {
@@ -279,10 +331,11 @@ pub(super) fn run(
     // Keep the existing base-case inliner for small branching builders
     // and arithmetic recursions with a cheap, register-only entry test.
     if calls == 2
+        && tails.len() == 1
         && d.num_insts() <= 64
         && d.ext_funcs.len() == 2
         && (f.signature.returns.is_empty()
-            || (addition.is_some() && super::inline::cheap_entry(f, entry)))
+            || (combine.is_some() && super::inline::cheap_entry(f, entry)))
     {
         return ("prefer-inline", 0);
     }
@@ -298,7 +351,7 @@ pub(super) fn run(
     }
     let growth = 1
         + tails.len()
-        + if addition.is_some() {
+        + if combine.is_some() {
             4 + 3 * exits.len()
         } else {
             0
@@ -310,10 +363,10 @@ pub(super) fn run(
     if let Some(s) = sites {
         use std::fmt::Write;
         for t in &tails {
-            let kind = if t.addition.is_some() {
-                "checked-sum"
-            } else {
-                "tail"
+            let kind = match t.combine {
+                None => "tail",
+                Some(a) if a.failure.is_some() => "checked-sum",
+                Some(_) => "word-fold",
             };
             if !s.is_empty() {
                 s.push(',');
@@ -321,6 +374,6 @@ pub(super) fn run(
             write!(s, "{}={kind}", t.call).unwrap();
         }
     }
-    emit(f, &changing, &tails, &exits, addition);
+    emit(f, &changing, &tails, &exits, combine);
     ("applied", tails.len())
 }
