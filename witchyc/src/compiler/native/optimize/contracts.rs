@@ -422,7 +422,7 @@ pub(super) const FRAMES: Contract = Contract {
     name: "frames",
     requires: "final physical body",
     reads: "stack addresses,operands,stack maps",
-    writes: "physical slots,stack addresses,covered stack stores",
+    writes: "physical slots,stack addresses,covered and unread stack stores",
     invalidates: "slot indices,frame layout,uses",
     charges: "slots,instructions,operands",
     consumers: "codegen",

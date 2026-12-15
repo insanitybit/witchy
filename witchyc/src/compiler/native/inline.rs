@@ -695,3 +695,24 @@ pub(super) fn captures(f: &mut ir::Function, typed: bool, reuse: bool, local_fie
     }
     loads
 }
+
+// A wide local used through only a few projections can be cheaper to
+// promote than a small, heavily reused one. Bound the number of resulting
+// live fields and reuse the ordinary escape, overlap and join checks.
+pub(super) fn sparse_candidate(f: &ir::Function) -> bool {
+    (1..=2).contains(&f.sized_stack_slots.len())
+        && f.dfg.num_insts() <= 512
+        && f.sized_stack_slots.values().all(|s| (65..=512).contains(&s.size) && s.key.is_none())
+        && (1..=8).contains(
+            &f.layout
+                .blocks()
+                .flat_map(|b| f.layout.block_insts(b))
+                .filter(|&i| f.dfg.insts[i].opcode() == ir::Opcode::Load)
+                .take(9)
+                .count(),
+        )
+}
+
+pub(super) fn sparse_fields(f: &mut ir::Function, sites: Option<&mut String>) -> usize {
+    literals::promote_fields(f, 512, true, false, false, sites)
+}

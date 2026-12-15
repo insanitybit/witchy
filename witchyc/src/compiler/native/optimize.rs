@@ -193,6 +193,8 @@ pub(super) struct Pipeline {
     pub(super) divisors: bool,
     quotient: bool,
     frame_budget: Option<usize>,
+    unread: bool,
+    sparse_fields: bool,
     init_budget: usize,
     quotient_budget: usize,
     carry_budget: Option<usize>,
@@ -345,6 +347,8 @@ impl Pipeline {
         let mut stream = scan;
         let mut stream_conditions = true;
         let mut frames = literals;
+        let mut unread = literals;
+        let mut sparse_fields = literals;
         let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut carries = quotient;
         let mut late_counts = scan;
@@ -436,6 +440,8 @@ impl Pipeline {
                 "bytepaths" => byte_paths = false,
                 "scan" => scan = false,
                 "frames" => frames = false,
+                "unread" => unread = false,
+                "sparsefields" => sparse_fields = false,
                 "quotient" => quotient = false,
                 "carries" => carries = false,
                 "latecounts" => late_counts = false,
@@ -665,6 +671,8 @@ impl Pipeline {
             quotient,
             init_budget: if frames && compact && joined && overwrites { cap(65536) } else { 0 },
             frame_budget: frames.then(|| cap(1 << 18)),
+            unread: unread && overwrites,
+            sparse_fields: sparse_fields && captures && fragments,
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             carry_budget: carries.then_some(cap(1 << 18)),
             count_budget: (late_counts && scan && predicates && conditions).then_some(cap(1 << 17)),
@@ -1435,11 +1443,11 @@ impl Pipeline {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let before = self.frame_budget.unwrap_or(0) + self.init_budget;
-        let (status, removed) = match &mut self.frame_budget {
-            Some(fuel) => super::frames::compact(f, fuel, decisions.as_mut()),
-            None => ("disabled", 0),
+        let (status, removed, unread) = match &mut self.frame_budget {
+            Some(fuel) => super::frames::compact(f, fuel, self.unread, decisions.as_mut()),
+            None => ("disabled", 0, 0),
         };
-        let stores = if self.init_budget != 0 {
+        let stores = unread + if self.init_budget != 0 {
             super::overwrites::run(f, &mut self.init_budget, decisions.as_mut())
         } else { 0 };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
@@ -2303,6 +2311,10 @@ impl Pipeline {
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let (status, visits, removed) = if self.capture_budget == 0 {
             (if self.captures { "budget" } else { "disabled" }, 0, 0)
+        } else if self.sparse_fields && cost <= self.fragment_budget && super::inline::sparse_candidate(f) {
+            self.fragment_budget -= cost;
+            let removed = super::inline::sparse_fields(f, decisions.as_mut());
+            (if removed > 0 { "applied" } else { "no-private-field" }, cost, removed)
         } else if !stats.capture_candidate && fragments && cost <= 512
             && cost <= self.fragment_budget && f.sized_stack_slots.values().any(|slot| slot.size <= 64)
         {
