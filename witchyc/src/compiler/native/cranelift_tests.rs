@@ -111,6 +111,51 @@ fn extract_from_splat_and_insert_reads_the_correct_scalar() {
 
 #[cfg(target_arch = "aarch64")]
 #[test]
+fn vector_zero_branches_test_all_reduced_bits() {
+    use cranelift_codegen::ir::{
+        condcodes::IntCC,
+        types::{I8X8, I8X16},
+    };
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(settings::builder()))
+        .unwrap();
+    for (ty, invert) in [(I8X8, false), (I8X16, false), (I8X16, true)] {
+        let mut f = Function::new();
+        f.signature.params.push(AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I64));
+        let [entry, yes, no] = std::array::from_fn(|_| {
+            let block = f.dfg.make_block();
+            f.layout.append_block(block);
+            block
+        });
+        let ptr = f.dfg.append_block_param(entry, I64);
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let bytes = pos.ins().load(ty, MemFlagsData::new(), ptr, 0);
+        let any = pos.ins().vany_true(bytes);
+        let test = if invert {
+            pos.ins().icmp_imm_s(IntCC::Equal, any, 0)
+        } else {
+            any
+        };
+        pos.ins().brif(test, yes, &[], no, &[]);
+        for (block, n) in [(yes, 7), (no, 11)] {
+            pos.goto_bottom(block);
+            let result = pos.ins().iconst(I64, n);
+            pos.ins().return_(&[result]);
+        }
+        let mut context = Context::for_function(f);
+        context.set_disasm(true);
+        let code = context.compile(&*isa, &mut Default::default()).unwrap();
+        let asm = code.vcode.as_ref().unwrap();
+        assert_eq!(asm.contains("umaxp"), ty == I8X16, "{asm}");
+        assert!(asm.contains("cbz x") || asm.contains("cbnz x"), "{asm}");
+        assert!(!asm.contains("cset "), "{asm}");
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
 fn broadcast_keeps_the_selected_lane_in_vector_registers() {
     use cranelift_codegen::ir::types::{I8X16, I16X8, I32X4, I64X2};
     let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())

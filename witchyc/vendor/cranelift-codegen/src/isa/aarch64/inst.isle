@@ -5080,22 +5080,19 @@
       (if (ty_vector_not_float ty))
       (vec_rrr (VecALUOp.Cmhi) rm rn (vector_size ty)))
 
-;; Helper for determining if any value in a vector is true.
-;; This operation is implemented by using umaxp to create a scalar value, which
-;; is then compared against zero.
-;;
-;; umaxp vn.4s, vm.4s, vm.4s
-;; mov xm, vn.d[0]
-;; cmp xm, #0
-(decl vanytrue (Reg Type) ProducesFlags)
-(rule 1 (vanytrue src (ty_vec128 ty))
-      (let ((src Reg (vec_rrr (VecALUOp.Umaxp) src src (VectorSize.Size32x4)))
-            (src Reg (mov_from_vec src 0 (ScalarSize.Size64))))
-       (cmp_imm (OperandSize.Size64) src (u8_into_imm12 0))))
-(rule (vanytrue src ty)
+;; The two unsigned pair maxima in the low 64 bits are both zero
+;; exactly when all four input words are zero. Keep the full result
+;; available to consumers that only need a zero test.
+(decl vany_bits (Reg Type) Reg)
+(rule 1 (vany_bits src (ty_vec128 ty))
+      (mov_from_vec (vec_rrr (VecALUOp.Umaxp) src src (VectorSize.Size32x4))
+                    0 (ScalarSize.Size64)))
+(rule (vany_bits src ty)
       (if (ty_vec64 ty))
-      (let ((src Reg (mov_from_vec src 0 (ScalarSize.Size64))))
-       (cmp_imm (OperandSize.Size64) src (u8_into_imm12 0))))
+      (mov_from_vec src 0 (ScalarSize.Size64)))
+(decl vanytrue (Reg Type) ProducesFlags)
+(rule (vanytrue src ty)
+      (cmp_imm (OperandSize.Size64) (vany_bits src ty) (u8_into_imm12 0)))
 
 ;;;; TLS Values ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -5287,6 +5284,9 @@
             (producer ProducesFlags
                       (cmp_rr_shift_asr (OperandSize.Size64) tmp prod 63)))
         (CondResult.Cond producer (Cond.Ne))))
+
+(rule 11 (is_nonzero (vany_true _ x @ (value_type ty)))
+  (CondResult.NotZero (vany_bits x ty) (OperandSize.Size64)))
 
 (attr emit_icmp (veri chain))
 (decl emit_icmp (IntCC Value Value) CondResult)
