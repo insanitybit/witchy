@@ -14,6 +14,31 @@ use cranelift_codegen::ir::types::{I8, I8X16, I16};
 
 use cranelift_codegen::ir::Value;
 
+// A comparison lane is all ones or zero. Even the final pairwise
+// sum fits in [-16, 0]. Both typed and post-inline counts use this
+// operation, including the portable mask reduction.
+pub(in crate::compiler::native) fn count_matches(
+    pos: &mut cranelift_codegen::cursor::FuncCursor<'_>,
+    lanes: bool,
+    bytes: Value,
+    relation: IntCC,
+    target: Value,
+) -> Value {
+    let flags = pos.ins().icmp(relation, bytes, target);
+    if lanes {
+        let mut partial = flags;
+        for _ in 0..4 {
+            partial = pos.ins().iadd_pairwise(partial, partial);
+        }
+        let count = pos.ins().extractlane(partial, 0);
+        let positive = pos.ins().ineg(count);
+        return pos.ins().uextend(I64, positive);
+    }
+    let bits = pos.ins().vhigh_bits(I16, flags);
+    let mask = pos.ins().uextend(I64, bits);
+    pos.ins().popcnt(mask)
+}
+
 // A unit-step read-only traversal after recovering the cursor from
 // either an indexed loop or private iterator state. Sources may alias.
 // The only loop-carried data dependence is the scalar reduction.
@@ -308,27 +333,9 @@ impl Body<'_, '_> {
         self.fb.ins().uextend(I64, bits)
     }
 
-    // A comparison lane is all ones or zero. Combine negative ones
-    // pairwise in bytes. Even the last partial is in [-16, 0], so
-    // negating the low byte gives the exact nonnegative count.
-    fn count_matches(
-        &mut self,
-        bytes: cranelift_codegen::ir::Value,
-        relation: IntCC,
-        target: cranelift_codegen::ir::Value,
-    ) -> cranelift_codegen::ir::Value {
-        if self.loops.lanes {
-            self.loops.lane_counts += 1;
-            let mut partial = self.fb.ins().icmp(relation, bytes, target);
-            for _ in 0..4 {
-                partial = self.fb.ins().iadd_pairwise(partial, partial);
-            }
-            let count = self.fb.ins().extractlane(partial, 0);
-            let positive = self.fb.ins().ineg(count);
-            return self.fb.ins().uextend(I64, positive);
-        }
-        let mask = self.byte_mask(bytes, relation, target);
-        self.fb.ins().popcnt(mask)
+    fn count_matches(&mut self, bytes: Value, relation: IntCC, target: Value) -> Value {
+        self.loops.lane_counts += usize::from(self.loops.lanes);
+        count_matches(&mut self.fb.cursor(), self.loops.lanes, bytes, relation, target)
     }
 
     fn record_scan(&mut self, test: &Expr, kind: &str) {

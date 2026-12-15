@@ -8319,6 +8319,83 @@ fn main(console: Console<Write>):
     assert ir.count("explicit_slot 32") == original.count("explicit_slot 32") == 2, ir
 
 
+def check_late_counts():
+    if platform.machine() not in ("arm64", "aarch64", "x86_64", "AMD64"):
+        return
+    source = Path(tmp) / "counts.wy"
+    text = """import console
+
+fn updated(total: U64, x: U8, value: U8) -> U64:
+    if x == value:
+        return total + 1
+    return total
+
+fn contribution(threshold: U8, value: U8) -> U64:
+    if threshold >= value:
+        return 0
+    return 1
+
+fn matches(bytes: &[U8], key: U8, from: U64, initial: U64) -> U64:
+    let mut i = from
+    let mut total = initial
+    while i < bytes.len():
+        total = updated(total, bytes[i], key)
+        i += 1
+    return total
+
+fn above(data: &[U8], low: U8, start: U64) -> U64:
+    let mut cursor = start
+    let mut found: U64 = 3
+    while cursor < data.len():
+        found += contribution(low, data[cursor])
+        cursor += 1
+    return found
+
+fn main(out: Console<Write>):
+    let mut a: [U8; 65] = [4; 65]
+    a[15] = 7
+    a[16] = 7
+    a[64] = 7
+    for i in 0..68:
+        out.print_int(matches(a.slice(), 7, i, i))
+        out.print_int(above(a.slice(), 4, i))
+    out.print_int(matches(a.slice(), 0, 0, 18446744073709551615))
+    out.print_int(matches(a.slice(), 7, 18446744073709551615, 1))
+"""
+    source.write_text(text)
+    expected = []
+    for start in range(68):
+        hits = sum(start <= k for k in (15, 16, 64))
+        expected.extend([start + hits, 3 + hits])
+    expected.extend([2**64 - 1, 1])
+    source.with_suffix(".expected").write_text("".join(f"{n}\n" for n in expected))
+    for name in ("matches", "above"):
+        fast, decision = reported_body(source, name, "latecounts")
+        assert "x16" in decision and fast.count("load.i8x16") == 1, (decision, fast)
+        assert_scan(fast, "count")
+        assert "trapnz" in fast and "load.i8 " in fast, fast
+        assert "load.i8x16" not in body(source, name, WITCHY_NATIVE_OPT_DISABLE="latecounts")
+    for options in (dict(WITCHY_NATIVE_OPT="off"), dict(WITCHY_NATIVE_OPT_DISABLE="scan"),
+                    dict(WITCHY_NATIVE_OPT_BUDGET="1"), isolated):
+        assert "load.i8x16" not in body(source, "matches", **options)
+    portable = body(source, "above", WITCHY_NATIVE_OPT_DISABLE="lanes")
+    assert "vhigh_bits" in portable and "popcnt" in portable, portable
+    # Same answers for these inputs, but the update can fail on a different
+    # byte. Preserve the other check even when its value is otherwise dead.
+    changed = text.replace("return total + 1", "return total + 7 / U8.to_u64(x)")
+    source.write_text(changed)
+    assert "load.i8x16" not in body(source, "matches")
+    failures = []
+    for switch in ("", "latecounts"):
+        source.write_text(text.replace("a.slice(), 0, 0,", "a.slice(), 7, 0,"))
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+            WITCHY_NATIVE_OPT_DISABLE=switch)
+        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+        assert result.returncode, result
+        failures.append((result.returncode, result.stdout))
+    assert failures[0] == failures[1]
+
+
 def check_scan():
     scan = Path(tmp) / "scan.wy"
     scan.write_text("""import console
@@ -10108,8 +10185,8 @@ def check_literal():
     assert streams["decisions"] == "input=absent,output=shared"
     rows = [r for r in rows if r["pass"] not in ("arithmetic", "stdio")]
     assert all(not row["decisions"] for row in rows)
-    # Scheduling and frame checks only report candidate instances.
-    for name, stage in (("writers", "schedule"), ("frames", "post-simplify")):
+    # These checks only report candidate instances.
+    for name, stage in (("writers", "schedule"), ("frames", "post-simplify"), ("latecounts", "post-simplify")):
         candidates = [r for r in rows if r["pass"] == name]
         assert candidates and all(r["stage"] == stage and r["visits"] == "0" for r in candidates)
         rows = [r for r in rows if r["pass"] != name]
@@ -10139,7 +10216,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

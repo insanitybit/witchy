@@ -175,6 +175,7 @@ pub(super) struct Pipeline {
     frame_budget: Option<usize>,
     quotient_budget: usize,
     carry_budget: Option<usize>,
+    count_budget: Option<usize>,
     word_budget: Option<usize>,
     word_offsets: bool,
     aggregate_budget: usize,
@@ -305,6 +306,7 @@ impl Pipeline {
         let mut frames = literals;
         let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut carries = quotient;
+        let mut late_counts = scan;
         let mut word_loops = quotient;
         let mut word_offsets = quotient;
         let mut shifts = literals;
@@ -381,6 +383,7 @@ impl Pipeline {
                 "frames" => frames = false,
                 "quotient" => quotient = false,
                 "carries" => carries = false,
+                "latecounts" => late_counts = false,
                 "wordloops" => word_loops = false,
                 "wordoffsets" => word_offsets = false,
                 "shifts" => shifts = false,
@@ -572,6 +575,7 @@ impl Pipeline {
             frame_budget: frames.then(|| cap(1 << 18)),
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             carry_budget: carries.then_some(cap(1 << 18)),
+            count_budget: (late_counts && scan && predicates && conditions).then_some(cap(1 << 17)),
             word_budget: (word_loops && unroll.is_none()).then_some(cap(1 << 17)),
             word_offsets,
             conditions: scan && predicates && conditions,
@@ -1233,6 +1237,25 @@ impl Pipeline {
             let visits = before - self.carry_budget.unwrap_or(0);
             report.row(contracts::CARRIES, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
                 format_args!("{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn late_counts(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let mut decisions = self.report.as_ref().map(|_| String::new());
+        let before = self.count_budget.unwrap_or(0);
+        let available = self.expansion;
+        let (status, count) = match &mut self.count_budget {
+            None => ("disabled", 0),
+            Some(budget) => super::late_counts::run(f, budget, &mut self.expansion, self.lanes, decisions.as_mut()),
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let visits = before - self.count_budget.unwrap_or(0);
+            let growth = available - self.expansion;
+            report.row(contracts::LATE_COUNTS, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t{count}\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())

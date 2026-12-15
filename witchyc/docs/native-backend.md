@@ -1798,6 +1798,23 @@ byte shuffle. Out-of-page indices contribute zero. The compiler checks
 all 256 results before selecting the representation. Other tables and
 baseline x86-64 use the scalar lookup.
 
+After inlining and scalar simplification the compiler revisits byte
+counts. A helper may return the updated total or a zero or one to add to
+it. The loop must advance by one under an unsigned extent test, read one
+byte and have only the index and total as changing arguments. The base,
+extent and comparison operand must be invariant. A surviving bounds check,
+another possible failure, a store or a call keeps the original loop.
+
+The fast path checks for a full 16-byte chunk and enough room in the
+accumulator for every remaining byte to match. It checks that a dynamic
+comparison operand fits in one byte before narrowing it. The scalar loop
+handles the tail and every failed guard. The typed and post-inline loops
+use the same exact lane count. See the `latecounts` report or disable
+this step with `WITCHY_NATIVE_OPT_DISABLE=latecounts`. The `scan` switch
+covers both stages. The pass examines expanded bodies of up to 2,048
+instructions and adds at most four prefixes per body within the shared
+expansion allowance and a 131,072 instruction module budget.
+
 An in-place traversal can exchange two 16-byte chunks while applying
 independent total byte maps at each end. The compiler checks the slice
 extent and the distance between the cursors before the first wide

@@ -221,6 +221,16 @@ pub(super) const CARRIES: Contract = Contract {
     consumers: "Cranelift",
 };
 
+pub(super) const LATE_COUNTS: Contract = Contract {
+    name: "latecounts",
+    requires: "simplified inlined body",
+    reads: "byte access,induction,conditional increment,loop invariants",
+    writes: "guarded vector prefix",
+    invalidates: "flow,definitions,uses,memory",
+    charges: "instructions,growth",
+    consumers: "Cranelift",
+};
+
 pub(super) const WORD_LOOPS: Contract = Contract {
     name: "wordloops",
     requires: "simplified control flow",

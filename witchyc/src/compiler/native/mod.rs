@@ -15,6 +15,7 @@ mod edges;
 mod scalar;
 mod carry;
 mod word_loops;
+mod late_counts;
 mod body;
 pub(super) mod build;
 mod inline;
@@ -676,6 +677,7 @@ fn object(
         optimizer.finish_divisions(i, lowered.divisions)?;
         optimizer.finish_pairs(i, pairs)?;
         let lane_count = loops.lane_counts != 0;
+        let short_scan = loops.scan_short != 0;
         let stream = loops.streams != 0;
         optimizer.finish_loops(i, loops)?;
         requires_aws_lc |= lowered.requires_aws_lc;
@@ -709,7 +711,9 @@ fn object(
         times.lower_ns += phase.elapsed().as_nanos();
 
         let phase = Instant::now();
+        let before_inline = context.func.dfg.num_insts();
         optimizer.inline(&candidates, &mut context, frame, function.id, calls, i)?;
+        let expanded = context.func.dfg.num_insts() > before_inline;
         if let input::Input::Buffered(_, state) = input {
             optimizer.input_runs(state, i, &mut context.func)?;
         }
@@ -740,6 +744,9 @@ fn object(
         optimizer.linear(&mut context.func, i)?;
         optimizer.quotients(&mut context.func, i)?;
         optimizer.carries(&mut context.func, i)?;
+        if expanded && !short_scan {
+            optimizer.late_counts(&mut context.func, i)?;
+        }
         optimizer.word_loops(&mut context.func, i)?;
         optimizer.frames(&mut context.func, i)?;
         let function_id = function.id;
