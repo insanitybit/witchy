@@ -1,22 +1,22 @@
 {
   "deque-only.wy": {
     "selected_goals": 3,
-    "statement_bytes": 17821
+    "statement_bytes": 4828
   },
   "float-only.wy": {
     "selected_goals": 3,
-    "statement_bytes": 17821
+    "statement_bytes": 4828
   },
   "int-only.wy": {
     "selected_goals": 3,
-    "statement_bytes": 17821
+    "statement_bytes": 4828
   },
   "text-only.wy": {
     "selected_goals": 3,
-    "statement_bytes": 17821
+    "statement_bytes": 4828
   },
   "vec-only.wy": {
-    "selected_goals": 12,
-    "statement_bytes": 20448
+    "selected_goals": 11,
+    "statement_bytes": 7520
   }
 }

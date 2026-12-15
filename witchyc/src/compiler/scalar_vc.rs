@@ -26,6 +26,7 @@ mod elements;
 mod stores;
 mod flow;
 mod render;
+mod support;
 mod scan;
 mod indices;
 mod tokens;
@@ -598,21 +599,7 @@ fn function(
                 };
                 // With where it was written, for `proof::body_parts` (used for diagnostics).
                 let what = if split_diagnostics { part_label(&what, obligation.site, &obligation.note) } else { what };
-                let direct = match &obligation.goal {
-                    Prop::Compare("≤", left, right @ Math::Add(base, _))
-                        if left == base.as_ref() && !context.is_integer(right) =>
-                        Some("Nat.le_add_right _ _"),
-                    Prop::Bool(true) => Some("True.intro"),
-                    Prop::Compare("=", left, right) if left == right =>
-                        Some("Eq.refl _"),
-                    Prop::Compare("≤" | "≥", left, right) if left == right =>
-                        Some(if context.is_integer(left) {
-                            "Int.le_refl _"
-                        } else {
-                            "Nat.le_refl _"
-                        }),
-                    _ => None,
-                };
+                let direct = context.independent(&obligation.goal);
                 body.push((statement, what, direct, case_split))
             }
             Kind::SignedProduct { a, b, x, y } => {
