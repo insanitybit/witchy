@@ -9,21 +9,57 @@ pub type Order:
     Equal
     Greater
 
+// Lane zero occupies the low byte. A zero word has 64 trailing zeros,
+// so an empty comparison returns the sentinel 16.
+nopanic fn first_nonzero_lane(matches: U8x16) -> U64:
+    ensures result <= 16
+    proof:
+        auto
+    if matches.low != 0:
+        return U64.trailing_zeros(matches.low) / 8
+    return 8 + U64.trailing_zeros(matches.high) / 8
+
 // First occurrence at or after from, or the length on a miss.
-// Load only complete vectors, then inspect the tail one byte at a time.
-pub fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
+pub nopanic fn find_byte_from(bytes: &[U8], byte: U8, from: U64) -> U64:
+    ensures result <= bytes.len() && (from <= result || result == bytes.len())
+    proof:
+        auto
     if from >= bytes.len():
         return bytes.len()
     let mut at = from
     static if target.backend == .Native:
         if bytes.len() - at >= 16:
             let needle = U8x16.splat(byte)
-            while bytes.len() - at >= 16:
-                let mask = U8x16.load(bytes, at).cmp_eq(needle).bitmask()
-                if mask != 0:
-                    return at + U64.trailing_zeros(mask)
+            // Test the first vector on its own for nearby matches.
+            let initial = U8x16.load_proved(bytes, at).cmp_eq(needle)
+            if initial.any():
+                return at + first_nonzero_lane(initial)
+            at += 16
+            // Skip only whole blocks without a hit. A match in any of
+            // the four vectors leaves at pointing to the block's start.
+            while bytes.len() - at >= 64:
+                invariant from <= at && at <= bytes.len()
+                let block = bytes.part_proved(at, at + 64)
+                let a = U8x16.load_proved(block, 0).cmp_eq(needle)
+                let b = U8x16.load_proved(block, 16).cmp_eq(needle)
+                let c = U8x16.load_proved(block, 32).cmp_eq(needle)
+                let d = U8x16.load_proved(block, 48).cmp_eq(needle)
+                if a.bit_or(b).bit_or(c.bit_or(d)).any():
+                    break
+                at += 64
+            let last = bytes.len() - 16
+            while at < last:
+                invariant from <= at && at <= bytes.len()
+                let found = U8x16.load_proved(bytes, at).cmp_eq(needle)
+                if found.any():
+                    return at + first_nonzero_lane(found)
                 at += 16
+            // The last vector begins at or after from. Its overlap
+            // with previous vectors is known to contain no match.
+            let tail = U8x16.load_proved(bytes, last).cmp_eq(needle)
+            return last + first_nonzero_lane(tail)
     while at < bytes.len() && bytes[at] != byte:
+        invariant from <= at && at <= bytes.len()
         at += 1
     return at
 
