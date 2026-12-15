@@ -15,6 +15,7 @@ pub(in crate::compiler::native) struct Pairs {
     pub recurrences: bool,
     pub snapshots: bool,
     pub compact: bool,
+    pub(in crate::compiler::native) words: Vec<Word>,
     pub copied: usize,
     pub sites: String,
     pub limit: usize,
@@ -25,12 +26,26 @@ pub(in crate::compiler::native) struct Pairs {
     pub elapsed: u128,
 }
 
+pub(in crate::compiler::native) struct Word {
+    pub first: cranelift_codegen::ir::Inst,
+    pub visit: usize,
+    pub cells: u8,
+    pub bytes: u32,
+    pub bits: u64,
+}
+
+mod words;
+
 impl Pairs {
     pub(super) fn record(&mut self, detail: std::fmt::Arguments<'_>) {
+        self.record_at(self.visits, detail);
+    }
+
+    fn record_at(&mut self, visit: usize, detail: std::fmt::Arguments<'_>) {
         use std::fmt::Write as _;
         if self.sites.len() >= 4096 { return; }
         if !self.sites.is_empty() { self.sites.push('|'); }
-        write!(self.sites, "#{}={detail}", self.visits).unwrap();
+        write!(self.sites, "#{visit}={detail}").unwrap();
         if self.sites.len() >= 4096 { self.sites.push_str("|limit"); }
     }
 }

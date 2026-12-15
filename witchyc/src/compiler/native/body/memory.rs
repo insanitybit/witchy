@@ -106,23 +106,12 @@ impl Body<'_, '_> {
     pub(super) fn store_typed(&mut self, addr: Value, ty: Ty, lanes: &[Value]) -> Result<()> {
         let storage = self.layout.storage(ty)?;
         debug_assert_eq!(storage.cells.len(), lanes.len());
-        if self.pairs.compact && lanes.len() > 1
-            && let Some((bytes, bits)) = self.constant_word(&storage, lanes)
-        {
-            let ty = match bytes {
-                2 => cranelift_codegen::ir::types::I16,
-                4 => cranelift_codegen::ir::types::I32,
-                8 => I64,
-                _ => unreachable!(),
-            };
-            let value = self.fb.ins().iconst(ty, bits as i64);
-            self.fb.ins().store(MemFlagsData::new(), value, addr, 0);
-            self.pairs.packed += 1;
-            if self.loops.measure {
-                self.pairs.record(format_args!("constant-store({bytes})"));
-            }
-            return Ok(());
-        }
+        // Preserve field-sized accesses through candidate capture,
+        // inlining, stack promotion and overwrite elimination. Even a
+        // borrowed destination can turn into caller-private storage.
+        let word = if self.pairs.compact && lanes.len() > 1 {
+            self.constant_word(&storage, lanes)
+        } else { None };
         for (cell, &value) in storage.cells.iter().zip(lanes) {
             let width = cell.integer_type();
             let value = if width == I64 {
@@ -130,9 +119,12 @@ impl Body<'_, '_> {
             } else {
                 self.fb.ins().ireduce(width, value)
             };
-            self.fb
-                .ins()
-                .store(MemFlagsData::new(), value, addr, cell.offset as i32);
+            let inst = self.fb.ins().store(MemFlagsData::new(), value, addr, cell.offset as i32);
+            if cell.offset == 0 && let Some((bytes, bits)) = word {
+                self.pairs.words.push(super::pairs::Word {
+                    first: inst, visit: self.pairs.visits, cells: lanes.len() as u8, bytes, bits,
+                });
+            }
         }
         Ok(())
     }

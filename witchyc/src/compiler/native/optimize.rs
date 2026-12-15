@@ -1579,9 +1579,17 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) fn finish_pairs(&mut self, index: usize, state: super::body::pairs::Pairs) -> Result<(), Diagnostic> {
+    pub(super) fn charge_pairs(&mut self, state: &super::body::pairs::Pairs) {
         self.pair_budget -= state.visits;
         self.expansion -= state.growth;
+    }
+
+    pub(super) fn finish_pairs(&mut self, index: usize, mut state: super::body::pairs::Pairs,
+        f: &mut cranelift_codegen::ir::Function,
+    ) -> Result<(), Diagnostic> {
+        if !state.words.is_empty() {
+            state.finish_words(f, self.report.is_some());
+        }
         if let Some(report) = &mut self.report {
             let status = if state.packed > 0 { "applied" }
                 else if !self.pairs { "disabled" }

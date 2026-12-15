@@ -1976,7 +1976,11 @@ The callee reconstructs the omitted words as zeros. This analysis uses
 the existing expression budget and requires `calls` and `computed`.
 
 For a dense constant object of two, four or eight bytes, the compiler can
-combine its fields into one little-endian store. When all bytes are equal,
+combine its fields into one little-endian store. The inliner and stack
+promotion first see the original field widths. A bounded late check
+reconstructs the address, constants, flags and contiguous offsets from
+the remaining instructions. Removed or changed stores cancel the plan.
+When all bytes are equal,
 a proved range fill can use the runtime byte fill with the original byte
 extent. Padding, unknown lanes and nonuniform fills keep the corresponding
 ordinary operations. The allocation, failure path and logical sizes stay

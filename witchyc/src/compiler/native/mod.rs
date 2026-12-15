@@ -678,7 +678,7 @@ fn object(
             &mut loops,
         )?;
         optimizer.finish_divisions(i, lowered.divisions)?;
-        optimizer.finish_pairs(i, pairs)?;
+        optimizer.charge_pairs(&pairs);
         let lane_count = loops.lane_counts != 0;
         let short_scan = loops.scan_short != 0;
         let stream = loops.streams != 0;
@@ -759,6 +759,7 @@ fn object(
         optimizer.word_loops(&mut context.func, i)?;
         optimizer.schedule_reads(&mut context.func, &lowered.roots, i)?;
         optimizer.frames(&mut context.func, i)?;
+        optimizer.finish_pairs(i, pairs, &mut context.func)?;
         let function_id = function.id;
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;

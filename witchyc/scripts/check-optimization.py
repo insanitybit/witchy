@@ -3250,6 +3250,24 @@ fn main(console: Console<Write>):
         assert memory.count("load.i8 ") > 1 and "store " in memory
     assert "store " in body(private_fields, "dynamic")
 
+    # The helper sees a mutable loan. After inlining, each destination
+    # is a private byte. Carry both fields even when a complete, dense
+    # constant write precedes the loop.
+    helper = Path(tmp) / "helper-fields.wy"
+    helper.write_text(private_fields.read_text()
+                      .replace("fn spreads(", """fn assign(bounds: &mut Bounds):
+    *bounds = Bounds(35, 35)
+
+fn spreads(""")
+                      .replace("    let mut bounds = Bounds(initial, initial)",
+                               "    let mut bounds = Bounds(initial, initial)\n    assign(&mut bounds)"))
+    helper.with_suffix(".expected").write_bytes(private_fields.with_suffix(".expected").read_bytes())
+    carried = body(helper, "spreads")
+    assert carried.count("load.i8 ") == 1 and "store " not in carried, carried
+    if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
+        setter, decision = reported_body(helper, "assign", "pairs", "lower")
+        assert "constant-store(2)" in decision and setter.count("store") == 1, (setter, decision)
+
     # Initializers move into the outer loop when the helper is inlined.
     # Check the caller too, since the linker can discard both standalone bodies.
     # Both intervening stores touch disjoint fields. Retain the
