@@ -16,7 +16,7 @@ use cranelift_codegen::ir::{
     Type,
     types::{F64X2, I64X2},
 };
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet};
 
 mod mask;
 
@@ -216,13 +216,57 @@ struct Map<'a> {
     site: u32,
 }
 
+// Nested operands come only from complete, total expansions. Track the
+// lanes still to be consumed so composing a pipeline does not duplicate a
+// producer. A field may move to a different lane in the consumer.
+struct Producer {
+    param: u32,
+    fields: Vec<Expr>,
+    unused: Cell<u16>,
+}
+
+struct Arguments<'a> {
+    values: &'a [Expr],
+    producers: Vec<Producer>,
+}
+
+impl Arguments<'_> {
+    fn take_field(&self, map: Option<&Map<'_>>, p: &Place, n: u64) -> Option<&Expr> {
+        let producer = self.producers.iter().find(|v| v.param == p.root)?;
+        let i = match p.projections.as_slice() {
+            [Projection::Field { ordinal }] if map.is_none() => u64::from(*ordinal),
+            [Projection::Index { value, length, .. }]
+                if map.is_some_and(|m| m.limit == *length && local(value) == Some(m.index)) =>
+            {
+                n
+            }
+            [Projection::Index { value, length, .. }]
+                if map.is_none()
+                    && let V::U64(i) = value.kind
+                    && i < u64::from(*length) =>
+            {
+                i
+            }
+            _ => return None,
+        };
+        let field = producer.fields.get(usize::try_from(i).ok()?)?;
+        let bit = 1 << i;
+        let unused = producer.unused.get();
+        if unused & bit == 0 || field.ty != p.ty {
+            return None;
+        }
+        producer.unused.set(unused ^ bit);
+        Some(field)
+    }
+}
+
 // Inline only after bounding the residual expression, accounting for
 // each use of a scalar parameter. The lane number is present only for
 // a map, while literal aggregate constructors already name their fields.
 fn lane(
     map: Option<&Map<'_>>,
     expr: &Expr,
-    args: Option<&[Expr]>,
+    args: Option<&Arguments<'_>>,
     n: u64,
     left: &mut usize,
 ) -> Option<Expr> {
@@ -251,8 +295,14 @@ fn lane(
             return None;
         }
         let mut source = if let Some(args) = args {
-            let arg = args.get(p.root as usize)?;
+            let arg = args.values.get(p.root as usize)?;
             match &arg.kind {
+                V::Call(_) if !p.pointer && arg.ty == p.root_ty => {
+                    let field = args.take_field(map, p, n)?;
+                    // Recheck the composed tree with the per-lane depth and
+                    // work bound. Its input places already belong to the caller.
+                    return lane(None, field, None, 0, left);
+                }
                 V::Address(q)
                     if p.pointer
                         && !q.pointer
@@ -316,7 +366,7 @@ fn lane(
 }
 
 impl Map<'_> {
-    fn expand(&self, args: Option<&[Expr]>, budget: &mut usize) -> Option<Expr> {
+    fn expand(&self, args: Option<&Arguments<'_>>, budget: &mut usize) -> Option<Expr> {
         let mut fields = Vec::with_capacity(self.limit as usize);
         let mut left_over = *budget;
         for i in 0..self.limit {
@@ -354,7 +404,30 @@ struct Rewrite<'a> {
 
 impl Rewrite<'_> {
     fn apply(&mut self, call: &InstanceCall) -> Option<Expr> {
-        if !self.inline || call.args.len() > 6 || call.contract_site.is_some() {
+        if !self.inline {
+            return None;
+        }
+        // Publish frame charges, loan changes and growth together. Failing
+        // the outer expansion must not consume any of the inner calls.
+        let mut trial = Self {
+            stats: Stats::default(),
+            borrowed: BTreeSet::new(),
+            ..*self
+        };
+        let value = trial.expand_call(call, 3)?;
+        self.growth = trial.growth;
+        self.stats.calls += trial.stats.calls;
+        self.stats.charge += trial.stats.charge;
+        self.borrowed.extend(trial.borrowed);
+        Some(value)
+    }
+
+    fn expand_call(&mut self, call: &InstanceCall, depth: u8) -> Option<Expr> {
+        if depth == 0
+            || self.stats.calls >= 6
+            || call.args.len() > 6
+            || call.contract_site.is_some()
+        {
             return None;
         }
         let (_, count) = carrier(self.layout, call.result)?;
@@ -367,7 +440,24 @@ impl Rewrite<'_> {
         {
             return None;
         }
-        for arg in &call.args {
+        self.stats.calls += 1;
+        let mut args = Arguments {
+            values: &call.args,
+            producers: Vec::new(),
+        };
+        for (param, arg) in call.args.iter().enumerate() {
+            if let V::Call(child) = &arg.kind {
+                let value = self.expand_call(child, depth - 1)?;
+                let V::Aggregate(fields) = value.kind else {
+                    return None;
+                };
+                args.producers.push(Producer {
+                    param: param as u32,
+                    unused: Cell::new((1 << fields.len()) - 1),
+                    fields,
+                });
+                continue;
+            }
             if constant(arg) {
                 continue;
             }
@@ -382,9 +472,6 @@ impl Rewrite<'_> {
                 return None;
             }
         }
-        // Commit code growth only for a complete expansion. An unsuitable
-        // field must not consume the allowance for a later call.
-        let mut remaining = self.growth;
         let value = match f.body.as_slice() {
             [
                 Stmt::Return(
@@ -392,14 +479,15 @@ impl Rewrite<'_> {
                         kind: V::Aggregate(v),
                         ..
                     },
-                    ..,
+                    cleanup,
+                    _,
                 ),
-            ] if v.len() == count as usize => {
+            ] if cleanup.is_empty() && v.len() == count as usize => {
                 let mut fields = Vec::with_capacity(v.len());
                 for op in v {
                     let mut left = 15;
-                    fields.push(lane(None, op, Some(&call.args), 0, &mut left)?);
-                    remaining = remaining.checked_sub(15 - left)?;
+                    fields.push(lane(None, op, Some(&args), 0, &mut left)?);
+                    self.growth = self.growth.checked_sub(15 - left)?;
                 }
                 Expr {
                     ty: call.result,
@@ -409,8 +497,9 @@ impl Rewrite<'_> {
             [
                 Stmt::Set(output, init),
                 range @ ..,
-                Stmt::Return(result, ..),
-            ] if matches!(&init.kind,V::Repeat(v,_) if constant(v))
+                Stmt::Return(result, cleanup, _),
+            ] if cleanup.is_empty()
+                && matches!(&init.kind,V::Repeat(v,_) if constant(v))
                 && local(result)? == *output
                 && (*output as usize) >= f.params.len() =>
             {
@@ -418,10 +507,13 @@ impl Rewrite<'_> {
                 if map.dest.root != *output || map.dest.root_ty != call.result {
                     return None;
                 }
-                map.expand(Some(&call.args), &mut remaining)?
+                map.expand(Some(&args), &mut self.growth)?
             }
             _ => return None,
         };
+        if args.producers.iter().any(|v| v.unused.get() != 0) {
+            return None;
+        }
         for arg in &call.args {
             if let V::Address(p) = &arg.kind {
                 self.borrowed.insert(p.root);
@@ -430,8 +522,6 @@ impl Rewrite<'_> {
         if count > super::super::DIRECT_RESULT_WORDS {
             self.stats.charge += count;
         }
-        self.growth = remaining;
-        self.stats.calls += 1;
         Some(value)
     }
 
@@ -607,6 +697,12 @@ impl Body<'_, '_> {
             return Ok(self.fb.use_var(self.words[k]));
         }
         let lo = self.one(a)?;
+        if local(a).is_some_and(|id| local(b) == Some(id))
+            || matches!((&a.kind, &b.kind), (V::U64(x), V::U64(y)) if x == y)
+        {
+            let scalar = self.bitcast_to(lo, carrier.lane_type());
+            return Ok(self.fb.ins().splat(carrier, scalar));
+        }
         let hi = self.one(b)?;
         Ok(self.pack_pair_values(&[lo, hi], carrier))
     }
@@ -625,6 +721,17 @@ impl Body<'_, '_> {
         {
             return self.emit_call_carriers(c, None);
         }
+        if let Some(pairs) = self.packed_fields(e, carrier)? {
+            return Ok(pairs);
+        }
+        let words = self.expr(e)?;
+        Ok(words
+            .chunks_exact(2)
+            .map(|pair| self.pack_pair_values(pair, carrier))
+            .collect())
+    }
+
+    fn packed_fields(&mut self, e: &Expr, carrier: Type) -> Result<Option<Vec<Value>>> {
         if let V::Aggregate(fields) = &e.kind
             && fields.len() % 2 == 0
             && fields.len() <= 8
@@ -638,13 +745,46 @@ impl Body<'_, '_> {
             return fields
                 .chunks_exact(2)
                 .map(|p| self.emit_pair(&p[0], &p[1], carrier))
-                .collect();
+                .collect::<Result<Vec<_>>>()
+                .map(Some);
         }
-        let words = self.expr(e)?;
-        Ok(words
-            .chunks_exact(2)
-            .map(|pair| self.pack_pair_values(pair, carrier))
-            .collect())
+        Ok(None)
+    }
+
+    // Large private results still use a return area. Keep computed
+    // fields packed through the last store when the layout has no holes.
+    // Finish all reads before the first write, including for a forwarded
+    // destination. Ordinary scalar returns keep field-sensitive stores.
+    pub(super) fn store_bundle_result(&mut self, slot: Value, e: &Expr) -> Result<bool> {
+        if !self.abi.bundle_args
+            || !cfg!(target_endian = "little")
+            || !matches!(&e.kind, V::Aggregate(fields) if fields.iter().any(|v| operation(v).is_some()))
+        {
+            return Ok(false);
+        }
+        let Some((ty, n)) = carrier(self.layout, e.ty) else {
+            return Ok(false);
+        };
+        let storage = self.layout.storage(e.ty)?;
+        if storage.size != n * 8
+            || storage.cells.len() != n as usize
+            || !storage
+                .cells
+                .iter()
+                .enumerate()
+                .all(|(i, c)| c.bytes == 8 && c.offset == i as u32 * 8)
+        {
+            return Ok(false);
+        }
+        let Some(values) = self.packed_fields(e, ty)? else {
+            return Ok(false);
+        };
+        for (i, v) in values.into_iter().enumerate() {
+            self.fb
+                .ins()
+                .store(super::MemFlagsData::new(), v, slot, (i * 16) as i32);
+        }
+        Ok(true)
     }
 
     pub(super) fn set_bundle(&mut self, start: usize, end: usize, values: &[Value]) {

@@ -11797,7 +11797,89 @@ fn main(out: Console<Write>):
     assert exits[0] == exits[1]
 
 
-CHECKS = [check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_composed_lanes():
+    src = Path(tmp) / "composed.wy"
+    src.write_text("""import console
+import float
+
+fn transform(x: [U64; 8], v: U64) -> [U64; 8]:
+    let mut y: [U64; 8] = [0; 8]
+    for i in 0..8:
+        y[i] = U64.wrapping_add(x[i], v) ^ 21
+    return y
+
+fn nested(x: [U64; 8], v: U64, z: U64) -> [U64; 8]:
+    return transform(transform(x, v), z)
+
+type Coords:
+    x: F64
+    y: F64
+    z: F64
+    w: F64
+
+fn scale(p: Coords, k: F64) -> Coords:
+    return Coords(p.x * k, p.y * k, p.z * k, p.w * k)
+
+fn offset(p: Coords, k: F64) -> Coords:
+    return Coords(p.z + k, p.w + k, p.x + k, p.y + k)
+
+fn vec(p: Coords, v: F64, z: F64) -> Coords:
+    return offset(scale(p, v), z)
+
+fn duplicate(p: Coords, k: F64) -> Coords:
+    return Coords(p.x + k, p.x + k, p.w + k, p.z + k)
+
+fn repeated(p: Coords, k: F64) -> Coords:
+    return duplicate(scale(p, k), k)
+
+fn touch(c: &mut U64, p: Coords) -> Coords:
+    *c = *c + 1
+    return p
+
+fn counted(c: &mut U64, p: Coords, k: F64) -> Coords:
+    return offset(touch(&mut *c, p), k)
+
+fn partial(p: Coords) -> F64:
+    return p.z
+
+fn main(out: Console<Write>):
+    let data: [U64; 8] = [1, 3, 5, 7, 9, 11, 13, 18446744073709551615]
+    let p = Coords(0.5, 1.0, 2.5, -4.5)
+    let mut n: U64 = 0
+    for k in 0..3:
+        let b = nested(data, k, 7)
+        out.print_int(b[0])
+        out.print_int(b[3])
+        out.print_int(b[7])
+        let q = vec(p, F64.from_u64(k), 1.5)
+        out.print_f64(q.x + q.y + q.z + q.w, 1)
+        let r = repeated(p, F64.from_u64(k))
+        let a = counted(&mut n, p, F64.from_u64(k))
+        out.print_f64(r.x + r.y + r.z + r.w, 1)
+        out.print_f64(a.x + a.y + a.z + a.w, 1)
+        out.print_f64(partial(q), 1)
+    out.print_int(n)
+""")
+    expected = b'14\n12\n18446744073709551588\n6.0\n0.0\n-0.5\n1.5\n11\n49\n9\n5.5\n3.0\n3.5\n2.0\n8\n54\n14\n5.0\n6.0\n7.5\n2.5\n3\n'
+    report = src.with_suffix(".tsv")
+    code = inspected_functions(src, expected, WITCHY_NATIVE_OPT_REPORT=str(report))
+    with report.open() as stream:
+        expanded = {r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
+                    if r["stage"] == "typed" and "lane-calls=2" in r["decisions"]}
+    # A repeated lane would duplicate the producer. A mutation would
+    # make reordering observable. Neither can join the typed expansion.
+    assert {"vec", "nested"} <= expanded and not {"repeated", "counted"} & expanded, expanded
+    for name in ("vec", "nested"):
+        assert not re.search(r"call |extractlane |insertlane |stack_addr", code[name]), code[name]
+    assert code["nested"].count("store ") == 4, code["nested"]
+    assert code["vec"].count("fmul ") == 2 and code["vec"].count("fadd ") == 2
+    assert "(i64) -> i64" in code["partial"], code["partial"]
+    inspected_functions(src, expected, WITCHY_NATIVE_OPT_DISABLE="arrayinline")
+    inspected_functions(src, expected, WITCHY_NATIVE_OPT_DISABLE="arrayabi")
+    inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
+
+
+CHECKS = [check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

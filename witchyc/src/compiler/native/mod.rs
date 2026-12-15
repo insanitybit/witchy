@@ -527,6 +527,16 @@ fn object(
                     signature.params.push(AbiParam::new(I64));
                 }
                 for (index, ty) in function.params.iter().enumerate() {
+                    // A full field mask is the same demand as All. Preserve
+                    // partial masks, but pass complete numeric records in
+                    // the same carriers as other full arguments.
+                    if bundle_args
+                        && let demand::Input::Fields(mask) = demanded.inputs[i][index]
+                        && let Some((_, n)) = body::lanes::carrier(&layout, *ty)
+                        && mask == (1 << n) - 1
+                    {
+                        demanded.inputs[i][index] = demand::Input::All;
+                    }
                     match demanded.inputs[i][index] {
                         demand::Input::Omit | demand::Input::Constant(_) => continue,
                         demand::Input::Fields(bits) => {

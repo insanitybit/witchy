@@ -217,7 +217,7 @@ impl Body<'_, '_> {
             && self.functions[call.instance.unwrap() as usize].indirect_result()
         {
             self.emit_call(call, Some(slot))?;
-        } else {
+        } else if !self.store_bundle_result(slot, expr)? {
             let lanes = self.expr(expr)?;
             self.store_typed(slot, expr.ty, &lanes)?;
         }
