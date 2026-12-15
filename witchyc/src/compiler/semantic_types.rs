@@ -1917,6 +1917,11 @@ impl Types {
         if !immovable && let Some(field)=fields.iter().find(|f| self.immovable_type(f.ty)) {
             let shown=name.split('@').next().unwrap_or(&name).to_string();
             let held=self.type_name(field.ty).unwrap_or_default();
+            if shown.starts_with("Closure#") {
+                // The synthetic record name contains a source offset. There is
+                // no such name the author could use in an impl.
+                return Err(error(format!("this closure would move `{}` into its captures, but `{held}` is `!Move`. Capture a reference instead", field.name)));
+            }
             return Err(error(format!("`{shown}` holds a `{held}` in its field `{}`, and `{held}` is `!Move`: a record holding one inline is made in place and never moved either; say `impl !Move for {shown}`, or hold it behind a `Box` or a reference", field.name)));
         }
         // A `GhostToken` or `GhostCell` is moved, never copied (`Definition`), and so is a `!Move`
