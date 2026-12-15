@@ -83,10 +83,56 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
         if !changed { return Ok(()); }
     }
 }
-struct Pending {definition:FunctionId,arguments:Vec<Ty>,body:Option<Function>,active:bool}
+struct Pending {
+    definition: FunctionId,
+    arguments: Vec<Ty>,
+    body: Option<Function>,
+    active: bool,
+    // Older instance of this definition. Never changes expansion order.
+    previous: Option<u32>,
+}
+
+// Once effects and call constraints have been checked, registration
+// needs only the declaration. A nongeneric definition has one instance,
+// including recursive calls and required-but-unreached bodies. Transfer
+// its body and proof data instead of cloning the entire checked tree.
+// Keep the original signature for opaque dispatch, suspension checking,
+// type substitution and recursive references until planning finishes.
+fn instance_body(source: &mut Function) -> Function {
+    if !source.type_parameters.is_empty() {
+        return source.clone();
+    }
+    use std::mem::take;
+    Function {
+        definition: source.definition,
+        type_parameters: Vec::new(),
+        calls: Vec::new(),
+        contract: source.contract.take(),
+        name: source.name.clone(),
+        checked_nodes: source.checked_nodes,
+        checks: source.checks,
+        params: source.params.clone(),
+        result: source.result,
+        locals: take(&mut source.locals),
+        local_names: take(&mut source.local_names),
+        body: take(&mut source.body),
+        addressed: take(&mut source.addressed),
+        element_limits: take(&mut source.element_limits),
+        required: source.required,
+        nopanic: source.nopanic.clone(),
+        module: source.module,
+        pure: source.pure,
+        suspends: source.suspends,
+        steps: take(&mut source.steps),
+        overwrites: take(&mut source.overwrites),
+        call_spans: take(&mut source.call_spans),
+        span: source.span,
+    }
+}
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
     foreign: bool,
     opens_pool: bool,
+    latest: Vec<Option<u32>>,
     byte_input: bool,
     other_input: bool,
     /// What `nosuspend` type parameters ask of each instance (effects.rs).
@@ -185,7 +231,16 @@ impl Builder {
         // argument only and never a value, and a body generic over one was checked once with it
         // abstract, so every brand shares one instance.
         let arguments:Vec<Ty>=arguments.into_iter().map(|t|self.types.erased_brand(t)).collect::<Result<_>>()?;
-        if let Some(i)=self.pending.iter().position(|p|p.definition==definition&&p.arguments==arguments){return Ok(i as u32);}
+        let previous = self.latest[definition.0 as usize];
+        let mut candidate = previous;
+        while let Some(i) = candidate {
+            let entry = &self.pending[i as usize];
+            debug_assert_eq!(entry.definition, definition);
+            if entry.arguments == arguments {
+                return Ok(i);
+            }
+            candidate = entry.previous;
+        }
         if self.pending.len()>=self.limit{return Err(Diagnostic::new("W0403",0..0,"the program needs more than 4096 reachable function instances"));}
         if arguments.len()!=self.functions[definition.0 as usize].type_parameters.len(){return Err(error("incomplete concrete type arguments"));}
         let name=&self.functions[definition.0 as usize].name;
@@ -219,12 +274,15 @@ impl Builder {
             let mut program=super::effects::Concrete{functions:&self.functions,types:&mut self.types,impls:&self.impls,by_name:&self.by_name};
             self.quiet.instance(&mut program,definition,&arguments)?;
         }
-        let i=self.pending.len() as u32;self.pending.push(Pending{definition,arguments,body:None,active:false});Ok(i)
+        let i = self.pending.len() as u32;
+        self.pending.push(Pending { definition, arguments, body: None, active: false, previous });
+        self.latest[definition.0 as usize] = Some(i);
+        Ok(i)
     }
     fn expand(&mut self,i:u32)->Result<()> {
         if self.pending[i as usize].body.is_some()||self.pending[i as usize].active{return Ok(());}
         let owner=self.pending[i as usize].definition;let args=self.pending[i as usize].arguments.clone();
-        let mut f=self.functions[owner.0 as usize].clone();
+        let mut f = instance_body(&mut self.functions[owner.0 as usize]);
         // Register active recursion before traversing callees, without cloning another body.
         self.pending[i as usize].active=true;
         for t in &mut f.params{*t=self.types.substitute(*t,owner,&args)?;}f.result=self.types.substitute(f.result,owner,&args)?;
@@ -235,7 +293,13 @@ impl Builder {
     }
     fn place(&mut self,mut p:Place,owner:FunctionId,args:&[Ty])->Result<Place>{
         p.root_ty=self.types.substitute(p.root_ty,owner,args)?;p.ty=self.types.substitute(p.ty,owner,args)?;
-        for proj in &mut p.projections{if let Projection::Index{value,..}=proj{*value=self.expr(value.clone(),owner,args)?;}}Ok(p)
+        p.projections = p.projections.into_iter().map(|projection| Ok(match projection {
+            Projection::Index { value, site, length } => Projection::Index {
+                value: self.expr(value, owner, args)?, site, length,
+            },
+            field => field,
+        })).collect::<Result<_>>()?;
+        Ok(p)
     }
     fn buffer(&mut self,id:u32,owner:FunctionId,args:&[Ty])->Result<u32>{let Ty::Allocation(i)=self.types.substitute(Ty::Allocation(id),owner,args)? else{unreachable!()};Ok(i)}
     fn expr(&mut self,mut e:Expr,owner:FunctionId,args:&[Ty])->Result<Expr>{
@@ -460,7 +524,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{workers:vec![],foreign:false,opens_pool:false,byte_input:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    let mut b=Builder{latest:vec![None; p.functions.len()],workers:vec![],foreign:false,opens_pool:false,byte_input:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those
@@ -487,4 +551,68 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
         for name in &trait_methods { if let Some(method)=name.strip_prefix(&required) { headers.insert(found.method(method),found.header.clone()); } }
     }
     Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers,shared_streams,byte_input_only})
+}
+
+#[cfg(test)]
+mod planning_tests {
+    use super::*;
+    use crate::compiler::{check, parse};
+
+    fn program() -> Program {
+        let syntax = parse("fn bounded(n: U64) -> U64:
+    requires n < 100
+    ensures result == n + 1
+    proof:
+        auto
+    let next = n + 1
+    return next
+
+fn keep<T>(value: T) -> T:
+    return value
+
+fn loop_back(n: U64) -> U64:
+    if n == 0:
+        return 0
+    return loop_back(n - 1)
+
+fn main():
+    let first: U64 = keep(1)
+    let flag = keep(true)
+    let second: U64 = keep(first)
+    let answer = loop_back(second)
+").unwrap();
+        check::program(&syntax).unwrap()
+    }
+
+    #[test]
+    fn a_single_instance_owns_the_checked_body_and_contract() {
+        let mut p = program();
+        let f = &mut p.functions[0];
+        assert!(!f.body.is_empty() && f.contract.is_some());
+        let (body, locals) = (f.body.as_ptr(), f.locals.as_ptr());
+        let owned = instance_body(f);
+        assert_eq!((body, locals), (owned.body.as_ptr(), owned.locals.as_ptr()));
+        assert!(owned.contract.is_some() && f.contract.is_none());
+        assert!(f.body.is_empty() && f.locals.is_empty());
+        assert_eq!(owned.definition, f.definition);
+        assert_eq!((owned.params, owned.result), (f.params.clone(), f.result));
+        let generic = &mut p.functions[1];
+        let first = instance_body(generic);
+        assert!(!generic.body.is_empty());
+        assert_ne!(first.body.as_ptr(), generic.body.as_ptr());
+    }
+
+    #[test]
+    fn reuse_an_older_specialization_and_a_recursive_body() {
+        let plan = prepare(program()).unwrap();
+        let named = |name: &str| plan.instances.iter()
+            .filter(|i| i.function.name == name).map(|i| i.arguments.clone()).collect::<Vec<_>>();
+        assert_eq!(named("keep"), vec![vec![Ty::U64], vec![Ty::Bool]]);
+        assert_eq!(named("loop_back"), vec![Vec::<Ty>::new()]);
+        assert!(plan.instances.iter().all(|i| !i.function.body.is_empty()));
+        assert!(named("bounded").is_empty());
+        assert_eq!(plan.unreached.len(), 1);
+        assert!(plan.unreached[0].function.contract.is_some());
+        assert!(!plan.unreached[0].function.body.is_empty());
+    }
 }
