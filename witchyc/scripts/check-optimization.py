@@ -9096,17 +9096,22 @@ fn deferred(out: &Console<Write>, remaining: U64, term: U64) -> U64:
 fn main(out: Console<Write>):
     out.print_int(deferred(&out, 3, 9223372036854775808))
 """)
-    failures = []
-    for switch in ("", "tailcalls"):
-        report = Path(tmp) / "deferred.tsv"
-        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
-            WITCHY_NATIVE_OPT_DISABLE=switch, WITCHY_NATIVE_OPT_REPORT=str(report))
-        assert ("=checked-sum" in report.read_text()) == (not switch)
-        report.unlink()
-        result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
-        assert result.returncode and result.stdout.startswith(b"reached the base\n"), result.returncode
-        failures.append((result.returncode, result.stdout, result.stderr))
-    assert failures[0] == failures[1]
+    text = source.read_text()
+    for base in (0, 1):
+        # Both forms must defer overflow, including the saturating form
+        # that is legal when every normal base result is positive.
+        source.write_text(text.replace("        return 0", f"        return {base}"))
+        failures = []
+        for switch in ("", "tailcalls"):
+            report = Path(tmp) / "deferred.tsv"
+            run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                WITCHY_NATIVE_OPT_DISABLE=switch, WITCHY_NATIVE_OPT_REPORT=str(report))
+            assert ("=checked-sum" in report.read_text()) == (not switch)
+            report.unlink()
+            result = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+            assert result.returncode and result.stdout.startswith(b"reached the base\n"), result.returncode
+            failures.append((result.returncode, result.stdout, result.stderr))
+        assert failures[0] == failures[1]
 
 
 def check_recursive_calls():

@@ -1878,6 +1878,12 @@ earlier writes, traps and divergence, including when a partial sum
 already overflowed. Other recursive calls, for example a left subtree
 needed to compute the term before visiting the right, still execute.
 
+When all base results are positive constants, reaching the maximum
+partial sum guarantees overflow on the final addition. In that case
+the loop can saturate at the maximum and omit the separate carry. A
+zero or unknown base result keeps the carry because the exact maximum
+can then be a valid answer.
+
 At most four calls and sixteen normal exits can change in one body,
 with limits of 512 instructions, 1536 values, twelve arguments and
 two direct result words. Charge work and growth to separate module

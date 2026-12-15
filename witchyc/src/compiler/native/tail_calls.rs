@@ -142,16 +142,30 @@ fn emit(
 ) {
     let entry = f.layout.entry_block().unwrap();
     let (head, mut start) = header(f, entry, changing);
+    // If every normal base case returns a positive constant, MAX as a
+    // partial sum already guarantees failure on the last addition. We can
+    // saturate instead of keeping a separate carry live across every call.
+    // With even one zero or unknown base, MAX can be a valid final value.
+    let saturate = addition.is_some()
+        && exits.iter().all(|&ret| {
+            let value = f.dfg.resolve_aliases(f.dfg.inst_args(ret)[0]);
+            let cranelift_codegen::ir::ValueDef::Result(i, 0) = f.dfg.value_def(value) else {
+                return false;
+            };
+            matches!(f.dfg.insts[i], Data::UnaryImm { opcode: Op::Iconst, imm } if imm.bits() != 0)
+        });
     let state = addition.map(|_| {
         (
             f.dfg.append_block_param(head, I64),
-            f.dfg.append_block_param(head, I8),
+            (!saturate).then(|| f.dfg.append_block_param(head, I8)),
         )
     });
     let mut c = FuncCursor::new(f).at_bottom(entry);
-    if state.is_some() {
+    if let Some((_, sticky)) = state {
         start.push(c.ins().iconst(I64, 0).into());
-        start.push(c.ins().iconst(I8, 0).into());
+        if sticky.is_some() {
+            start.push(c.ins().iconst(I8, 0).into());
+        }
     }
     c.ins().jump(head, &start);
     for t in tails {
@@ -164,12 +178,19 @@ fn emit(
             let (sum, overflow) = if let Some(a) = t.addition {
                 let term = c.func.dfg.inst_args(a.inst)[a.term];
                 let (next, carry) = c.ins().uadd_overflow(sum, term);
-                (next, c.ins().bor(overflow, carry))
+                if let Some(bit) = overflow {
+                    (next, Some(c.ins().bor(bit, carry)))
+                } else {
+                    let max = c.ins().iconst(I64, -1);
+                    (c.ins().select(carry, max, next), None)
+                }
             } else {
                 (sum, overflow)
             };
             args.push(sum.into());
-            args.push(overflow.into());
+            if let Some(bit) = overflow {
+                args.push(bit.into());
+            }
         }
         c.ins().jump(head, &args);
         f.layout.remove_inst(t.call);
@@ -189,7 +210,7 @@ fn emit(
             let value = f.dfg.inst_args(ret)[0];
             let mut c = FuncCursor::new(f).at_inst(ret).with_srcloc(loc);
             let (answer, carry) = c.ins().uadd_overflow(sum, value);
-            let failed = c.ins().bor(overflow, carry);
+            let failed = overflow.map_or(carry, |bit| c.ins().bor(bit, carry));
             c.ins().trapnz(failed, a.code);
             f.dfg.inst_args_mut(ret)[0] = answer;
         }
