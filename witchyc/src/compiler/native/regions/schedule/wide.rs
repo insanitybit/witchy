@@ -1,4 +1,4 @@
-//! Vectorize adjacent fields in a scheduled, straight-line floating-point
+//! Vectorize adjacent fields in a scheduled, straight-line numeric
 //! update. Pair backwards from stores. Scalar users (including ordered
 //! reductions) still observe their own original lane.
 use super::{Data, Field, Function, Inst, Op, Root, Value, ValueDef, plain_place};
@@ -6,7 +6,7 @@ use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
         InstBuilder,
-        types::{F64, F64X2},
+        types::{F64, F64X2, I64, I64X2},
     },
 };
 
@@ -30,7 +30,7 @@ impl Plan<'_> {
         let (Some(x), Some(y)) = (self.fields[id(a)], self.fields[id(b)]) else {
             return false;
         };
-        x.end == y.start && x.flags == y.flags && x.root == y.root
+        x.end == y.start && x.flags == y.flags && x.root == y.root && x.ty == y.ty
     }
 
     fn inputs(&self, [a, b]: Pair, k: usize) -> [Value; 2] {
@@ -55,7 +55,8 @@ impl Plan<'_> {
         if let Some(was) = self.paired[id(a)] {
             return was == pair;
         }
-        if self.paired[id(b)].is_some() || d.value_type(x) != F64 || d.value_type(y) != F64 {
+        let ty = d.value_type(x);
+        if self.paired[id(b)].is_some() || !matches!(ty, F64 | I64) || d.value_type(y) != ty {
             return false;
         }
         let op = d.insts[a].opcode();
@@ -64,7 +65,15 @@ impl Plan<'_> {
         }
         match op {
             Op::Load if self.adjacent(pair) => {}
-            Op::Fadd | Op::Fsub | Op::Fmul | Op::Fdiv => {
+            Op::Fadd
+            | Op::Fsub
+            | Op::Fmul
+            | Op::Fdiv
+            | Op::Iadd
+            | Op::Isub
+            | Op::Band
+            | Op::Bor
+            | Op::Bxor => {
                 for k in 0..2 {
                     if !self.trees(self.inputs(pair, k), depth - 1) {
                         return false;
@@ -137,7 +146,7 @@ impl Plan<'_> {
     }
 }
 
-// The scheduler established one ordinary exclusive root, a single block,
+// The scheduler established disjoint plain loans, a single block,
 // bounded offsets, no trapping computations or effects beyond these stores.
 pub(super) fn pack(f: &mut Function, roots: &[(Value, Root)], budget: &mut usize) -> usize {
     let n = f.dfg.num_insts();
@@ -158,21 +167,23 @@ pub(super) fn pack(f: &mut Function, roots: &[(Value, Root)], budget: &mut usize
     for (pos, i) in f.layout.block_insts(block).enumerate() {
         p.order[id(i)] = pos;
         let d = &f.dfg;
-        let (ptr, flags, offset, writing) = match d.insts[i] {
+        let (ptr, flags, offset, writing, ty) = match d.insts[i] {
             Data::Load {
                 arg, flags, offset, ..
-            } if d.value_type(d.first_result(i)) == F64 => (arg, flags, offset, false),
+            } => (arg, flags, offset, false, d.value_type(d.first_result(i))),
             Data::Store {
                 args: [v, ptr],
                 flags,
                 offset,
                 ..
-            } if d.value_type(v) == F64 => (ptr, flags, offset, true),
-            Data::Load { .. } | Data::Store { .. } => return 0,
+            } => (ptr, flags, offset, true, d.value_type(v)),
             _ => continue,
         };
+        if !matches!(ty, I64 | F64) {
+            return 0;
+        }
         let Some(field) = plain_place(f, None, roots, ptr, writing)
-            .and_then(|r| Field::new(r, offset.into(), F64, flags))
+            .and_then(|r| Field::new(r, offset.into(), ty, flags))
             .filter(|a| a.within_loan(f, roots))
         else {
             return 0;
@@ -211,22 +222,28 @@ pub(super) fn pack(f: &mut Function, roots: &[(Value, Root)], budget: &mut usize
     }
     let edits: Vec<_> = p.steps.iter().map(|&pair| (pair, p.anchor(pair))).collect();
     let fields = p.fields;
-    emit(f, roots[0].0, &edits, &fields);
+    emit(f, &edits, &fields);
     count
 }
 
-fn emit(f: &mut Function, base: Value, edits: &[(Pair, Inst)], fields: &[Option<Field>]) {
+fn emit(f: &mut Function, edits: &[(Pair, Inst)], fields: &[Option<Field>]) {
     let mut vectors = vec![None; f.dfg.num_insts()];
     let mut replaced = Vec::new();
     for &(pair @ [a, b], anchor) in edits {
         let op = f.dfg.insts[a].opcode();
-        let field = fields[id(a)].map(|x| (f.dfg.mem_flags[x.flags.unwrap()], x.start as i32));
+        let field = fields[id(a)].map(|x| {
+            let entry = f.layout.entry_block().unwrap();
+            let base = f.dfg.block_params(entry)[x.root.trailing_zeros() as usize];
+            (base, f.dfg.mem_flags[x.flags.unwrap()], x.start as i32)
+        });
+        let lane = fields[id(a)].map_or_else(|| f.dfg.value_type(f.dfg.first_result(a)), |x| x.ty);
+        let ty = if lane == F64 { F64X2 } else { I64X2 };
         let mut c = FuncCursor::new(f).at_inst(anchor);
         let mut operand = |k: usize| {
             let d = &c.func.dfg;
             let [x, y] = pair.map(|i| d.resolve_aliases(d.inst_args(i)[k]));
             if x == y {
-                c.ins().splat(F64X2, x)
+                c.ins().splat(ty, x)
             } else {
                 let ValueDef::Result(i, _) = d.value_def(x) else {
                     unreachable!()
@@ -236,12 +253,12 @@ fn emit(f: &mut Function, base: Value, edits: &[(Pair, Inst)], fields: &[Option<
         };
         let vector = match op {
             Op::Load => {
-                let (flags, offset) = field.unwrap();
-                c.ins().load(F64X2, flags, base, offset)
+                let (base, flags, offset) = field.unwrap();
+                c.ins().load(ty, flags, base, offset)
             }
             Op::Store => {
                 let v = operand(0);
-                let (flags, offset) = field.unwrap();
+                let (base, flags, offset) = field.unwrap();
                 c.ins().store(flags, v, base, offset);
                 continue;
             }
@@ -253,6 +270,11 @@ fn emit(f: &mut Function, base: Value, edits: &[(Pair, Inst)], fields: &[Option<
                     Op::Fsub => c.ins().fsub(x, y),
                     Op::Fmul => c.ins().fmul(x, y),
                     Op::Fdiv => c.ins().fdiv(x, y),
+                    Op::Iadd => c.ins().iadd(x, y),
+                    Op::Isub => c.ins().isub(x, y),
+                    Op::Band => c.ins().band(x, y),
+                    Op::Bor => c.ins().bor(x, y),
+                    Op::Bxor => c.ins().bxor(x, y),
                     _ => unreachable!(),
                 }
             }
@@ -278,7 +300,7 @@ fn emit(f: &mut Function, base: Value, edits: &[(Pair, Inst)], fields: &[Option<
 mod tests {
     use super::*;
     use cranelift_codegen::{
-        ir::{AbiParam, MemFlagsData, types::I64},
+        ir::{AbiParam, MemFlagsData},
         settings::{Flags, builder},
     };
 

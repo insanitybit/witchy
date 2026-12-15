@@ -270,8 +270,8 @@ pub(super) const EFFECTS: Contract = Contract {
 
 pub(super) const PRESSURE: Contract = Contract {
     name: "pressure",
-    requires: "one straight-line update,exclusive plain loan",
-    reads: "field extents,uses,store order",
+    requires: "one straight-line update,plain loans with exclusive writes",
+    reads: "field extents,uses,store order,live read intervals",
     writes: "instruction order,paired fields",
     invalidates: "instruction positions,definitions,uses",
     charges: "instructions",

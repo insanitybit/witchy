@@ -1,13 +1,44 @@
-//! Shorten floating-point live ranges in large straight-line updates.
+//! Shorten live ranges in large straight-line updates.
 //! Cranelift sinks pure operations to the store using them, leaving
 //! their loads at the top of the block. Sink those reads as well, only
-//! across disjoint fields of a single exclusive loan.
+//! across disjoint fields or independent checked loans.
 use super::{Data, Field, Function, Inst, Op, Root, Value, ValueDef, plain_place};
 
 mod wide;
 
 const MAX_STORES: usize = 64;
 const MAX_READS: usize = 96;
+
+// A read may slide past an interval of stores up to its first user
+// or the first overlapping store. Count how many such intervals are
+// live together. A long block of isolated reads needs no scheduling.
+struct Pressure {
+    integers: [i16; MAX_STORES + 1],
+    floats: [i16; MAX_STORES + 1],
+}
+
+impl Pressure {
+    fn record(&mut self, float: bool, target: usize, here: usize) {
+        let bank = if float {
+            &mut self.floats
+        } else {
+            &mut self.integers
+        };
+        bank[target] += 1;
+        bank[here] -= 1;
+    }
+
+    fn peak(bank: &[i16]) -> i16 {
+        let mut live = 0;
+        bank.iter()
+            .map(|delta| {
+                live += delta;
+                live
+            })
+            .max()
+            .unwrap_or(0)
+    }
+}
 
 pub(in crate::compiler::native) fn run(
     f: &mut Function,
@@ -20,9 +51,9 @@ pub(in crate::compiler::native) fn run(
     let n = d.num_insts();
     if n > 2048
         || d.num_values() > 3072
-        || roots.len() != 1
-        || !roots[0].1.mutable
-        || !roots[0].1.owners.is_empty()
+        || roots.len() > 4
+        || !roots.iter().any(|(_, loan)| loan.mutable)
+        || roots.iter().any(|(_, loan)| !loan.owners.is_empty())
         || !f.sized_stack_slots.is_empty()
     {
         return ("shape", 0);
@@ -43,6 +74,10 @@ pub(in crate::compiler::native) fn run(
     let mut plan = Vec::new();
     let mut targets = vec![0u8; n];
     let mut reads = 0;
+    let mut pressure = Pressure {
+        integers: [0; MAX_STORES + 1],
+        floats: [0; MAX_STORES + 1],
+    };
     let mut moved = 0;
     // Number the stores backwards. A larger number means an earlier
     // deadline. Propagate deadlines to producers in one reverse walk.
@@ -84,7 +119,7 @@ pub(in crate::compiler::native) fn run(
                 let ty = d.value_type(d.first_result(inst));
                 let Some(field) = plain_place(f, None, roots, arg, false)
                     .and_then(|p| Field::new(p, offset.into(), ty, flags))
-                    .filter(|field| field.ty.lane_type().is_float() && field.within_loan(f, roots))
+                    .filter(|field| field.within_loan(f, roots))
                 else {
                     return ("storage", 0);
                 };
@@ -94,7 +129,10 @@ pub(in crate::compiler::native) fn run(
                     target = target.max(k + 1);
                 }
                 read = true;
-                moved += usize::from(target < here);
+                if target < here {
+                    pressure.record(ty.lane_type().is_float() || ty.is_vector(), target, here);
+                    moved += 1;
+                }
             }
             _ if inst == ret => {}
             _ if matches!(
@@ -104,7 +142,19 @@ pub(in crate::compiler::native) fn run(
                     | Op::F64const
                     | Op::Iadd
                     | Op::Ishl
+                    | Op::Ushr
+                    | Op::Sshr
                     | Op::Imul
+                    | Op::Isub
+                    | Op::Band
+                    | Op::Bor
+                    | Op::Bxor
+                    | Op::Bnot
+                    | Op::Rotl
+                    | Op::Rotr
+                    | Op::Uextend
+                    | Op::Sextend
+                    | Op::Ireduce
                     | Op::Bitcast
                     | Op::Fadd
                     | Op::Fsub
@@ -127,8 +177,14 @@ pub(in crate::compiler::native) fn run(
         }
     }
     // For small working sets leave reads early to hide load latency.
-    if reads < 24 || moved < 4 {
+    let integers = Pressure::peak(&pressure.integers);
+    let floats = Pressure::peak(&pressure.floats);
+    if integers < 12 && (floats < 12 || reads < 24) {
         return ("pressure", 0);
+    }
+    if let Some(log) = sites.as_deref_mut() {
+        use std::fmt::Write;
+        write!(log, "live-int={integers},live-vector={floats}").unwrap();
     }
     apply(f, plan, sites.as_deref_mut());
     if pack {
