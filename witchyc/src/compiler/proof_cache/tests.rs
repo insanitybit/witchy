@@ -47,6 +47,66 @@ fn goal(statement: &str, prover: Option<&str>) -> Goal {
 }
 const AUDIT: &str = "[{\"theorem\":\"WitchyScalar.goal_0\",\"axioms\":[\"propext\",\"Quot.sound\"]},{\"theorem\":\"WitchyScalar.goal_1\",\"axioms\":[]}]";
 #[test]
+fn standalone_keys_reuse_equal_requests_but_distinguish_the_script_and_checker() {
+    let scratch = Scratch::new();
+    let cache = scratch.cache("first");
+    let one = goal("True", None);
+    let mut elsewhere = one.clone();
+    elsewhere.source_name = "other".into();
+    let first = cache.key(&one).unwrap();
+    assert_eq!(first, cache.key(&elsewhere).unwrap());
+    assert_eq!(cache.local_keys.borrow().count, 1);
+    let empty = goal("True", Some(""));
+    assert_ne!(first, cache.derive_key(&empty).unwrap());
+    for request in [&empty, &one, &empty] {
+        assert_eq!(cache.key(request).unwrap(), cache.derive_key(request).unwrap());
+    }
+    let second = scratch.cache("second");
+    let mut memo = KeyMemo::default();
+    for active in [&cache, &second, &cache] {
+        let key = active.memoized_key(&one, &mut memo, 16, 2).unwrap();
+        assert_eq!(key, active.derive_key(&one).unwrap());
+        assert_eq!(memo.binding, active.binding());
+    }
+}
+
+#[test]
+fn a_memory_body_can_emit_different_ring_support_for_the_same_script() {
+    use crate::compiler::{proof::SourceIdentity, proof_module::{RING_END, RING_START}};
+    let scratch = Scratch::new();
+    let cache = scratch.cache("binding");
+    let script = format!("  {RING_START}\n  trivial\n  {RING_END}\n");
+    let plain = goal("True", Some(&script));
+    let mut memory = plain.clone();
+    memory.source = Some(SourceIdentity {
+        kind: "function_body", function: "f".into(), callee: None, site: None,
+        record: false, memory: true,
+    });
+    assert_ne!(cache.derive_key(&memory).unwrap(), cache.derive_key(&plain).unwrap());
+    for request in [&plain, &memory, &memory, &plain] {
+        assert_eq!(cache.key(request).unwrap(), cache.derive_key(request).unwrap());
+    }
+}
+
+#[test]
+fn derivation_memo_bounds_both_retained_text_and_entries() {
+    let scratch = Scratch::new();
+    let cache = scratch.cache("binding");
+    for (bytes, entries) in [(8, 4), (32, 1), (32, 0)] {
+        let mut memo = KeyMemo::default();
+        for request in [goal("True", None), goal("False", None), goal("True", Some("  trivial\n")), goal("True", None)] {
+            let key = cache.memoized_key(&request, &mut memo, bytes, entries).unwrap();
+            assert_eq!(key, cache.derive_key(&request).unwrap());
+            assert!(memo.bytes <= bytes && memo.count <= entries);
+        }
+        assert_eq!(memo.count, usize::from(entries != 0));
+    }
+    let huge = goal("True", Some(&" ".repeat(128 * 1024)));
+    assert_eq!(cache.key(&huge).unwrap(), cache.derive_key(&huge).unwrap());
+    assert_eq!(cache.local_keys.borrow().count, 0);
+}
+
+#[test]
 fn a_stale_miss_is_rechecked_after_reserving_the_goal() {
     let scratch = Scratch::new();
     let other = scratch.cache("checker");
@@ -137,6 +197,7 @@ fn find_answers_from_one_key_and_a_refusal_comes_first(){
     assert!(matches!(cache.find(three).unwrap(), Found::Refused(m) if m == "no"));
     // A goal both accepted and refused (two checkers' records in one directory) is refused, as before.
     cache.store_refusal(one, "later").unwrap();
+    assert!(matches!(cache.find(one).unwrap(), Found::Refused(m) if m == "later"));
     assert!(matches!(scratch.cache("binding-a").find(one).unwrap(), Found::Refused(m) if m == "later"));
 }
 #[test]

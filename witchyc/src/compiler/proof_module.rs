@@ -15,6 +15,12 @@ pub(super) struct Emitted { pub text: String, entries: Vec<String>, namespace: S
 pub(super) const RING_START: &str = "/- witchy-ring-start -/";
 pub(super) const RING_END: &str = "/- witchy-ring-end -/";
 
+// This is the only source classification that changes the emitted
+// standalone request. The key memo must agree with this selection.
+pub(super) fn memory_body(goal: &Goal) -> bool {
+    goal.source.as_ref().is_some_and(|s| s.memory && s.kind == "function_body")
+}
+
 pub(super) fn sizing_marker() -> String { "M".repeat(112) }
 
 #[derive(Clone, Copy)]
@@ -120,7 +126,7 @@ fn emit_with_support(
             }
             if matches!(ring_support, RingSupport::Include | RingSupport::Staged { .. })
                 && rest.contains(RING_START)
-                && goal.source.as_ref().is_some_and(|s| s.memory && s.kind == "function_body")
+                && memory_body(goal)
             {
                 // The candidate must close the whole current goal. Shape
                 // mismatches fall through to the generated proof script.

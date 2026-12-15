@@ -187,10 +187,16 @@ mod handle {
 }
 // Pure key derivation only. Each build still opens and reads the current
 // proof journals and resolves refusals before accepting any cache hit.
+struct MemoizedKey {
+    scripted: bool,
+    memory_body: bool,
+    key: String,
+}
+
 #[derive(Default)]
 struct KeyMemo {
     binding: String,
-    entries: HashMap<String, HashMap<String, (bool, String)>>,
+    entries: HashMap<String, HashMap<String, MemoizedKey>>,
     bytes: usize,
     count: usize,
 }
@@ -199,7 +205,13 @@ thread_local! {
     static KEY_MEMO: RefCell<KeyMemo> = RefCell::new(KeyMemo::default());
 }
 
-pub(super) struct Cache { directory: Directory, binding: String, known: RefCell<Option<HashMap<String, String>>>, refused: RefCell<Option<HashMap<String, String>>> }
+pub(super) struct Cache {
+    directory: Directory,
+    binding: String,
+    known: RefCell<Option<HashMap<String, String>>>,
+    refused: RefCell<Option<HashMap<String, String>>>,
+    local_keys: RefCell<KeyMemo>,
+}
 /// Generated executables need the same ownership and path checks as cached
 /// proof admissions before the compiler runs anything from their directory.
 pub(super) fn trusted_output_directory(path: &Path) -> bool {
@@ -229,7 +241,13 @@ impl Cache {
     }
     fn at(directory: &Path, binding: &str, owner: u32) -> Result<Self> {
         let directory = Directory::open(directory, owner).map_err(error)?;
-        Ok(Self { directory, binding: binding.into(), known: RefCell::new(None), refused: RefCell::new(None) })
+        Ok(Self {
+            directory,
+            binding: binding.into(),
+            known: RefCell::new(None),
+            refused: RefCell::new(None),
+            local_keys: RefCell::default(),
+        })
     }
     /// A file's text, or nothing when there is none; a file that fails the rules is an error.
     fn text(&self, name: &str) -> Result<String> {
@@ -245,37 +263,47 @@ impl Cache {
         file.write_all(lines.as_bytes()).map_err(|_| error("proof cache write refused"))
     }
     pub(super) fn binding(&self) -> &str { &self.binding }
-    /// Bind imported function evidence to its source and transitive import inputs.
-    /// The goal exactly as Lean would see it alone, with the audit and the checker identity.
+    /// Multiple sites can require exactly the same standalone Lean module.
+    /// Reuse the derived key, keeping each site's journal lookup, refusal,
+    /// selected declaration and proof inventory entry independent.
     fn key(&self, goal: &Goal) -> Result<String> {
-        if !super::compiler_session::active() {
-            return self.derive_key(goal);
+        if super::compiler_session::active() {
+            KEY_MEMO.with_borrow_mut(|memo| self.memoized_key(goal, memo, 2 * 1024 * 1024, 2048))
+        } else {
+            // One request owns this memo. No cross-build state in a one-shot compiler.
+            self.memoized_key(goal, &mut self.local_keys.borrow_mut(), 512 * 1024, 1024)
         }
-        KEY_MEMO.with_borrow_mut(|memo| {
-            if memo.binding != self.binding {
-                *memo = KeyMemo { binding: self.binding.clone(), ..Default::default() };
+    }
+
+    fn memoized_key(
+        &self, goal: &Goal, memo: &mut KeyMemo, bytes: usize, entries: usize,
+    ) -> Result<String> {
+        if memo.binding != self.binding {
+            *memo = KeyMemo { binding: self.binding.clone(), ..Default::default() };
+        }
+        let script = goal.prover.as_deref().unwrap_or("");
+        let scripted = goal.prover.is_some();
+        let memory_body = super::proof_module::memory_body(goal);
+        if let Some(stored) = memo.entries.get(goal.statement.as_str())
+            .and_then(|scripts| scripts.get(script))
+            && stored.scripted == scripted && stored.memory_body == memory_body
+        {
+            return Ok(stored.key.clone());
+        }
+        let key = self.derive_key(goal)?;
+        let cost = goal.statement.len() + script.len();
+        if entries != 0 && cost <= bytes.min(128 * 1024) {
+            if memo.bytes + cost > bytes || memo.count >= entries {
+                memo.entries.clear();
+                memo.bytes = 0;
+                memo.count = 0;
             }
-            if let Some(key) = memo.entries.get(goal.statement.as_str())
-                .and_then(|scripts| scripts.get(goal.prover.as_deref().unwrap_or("")))
-                .and_then(|(has_prover, key)| (*has_prover == goal.prover.is_some()).then_some(key)) {
-                return Ok(key.clone());
-            }
-            let key = self.derive_key(goal)?;
-            let script = goal.prover.as_deref().unwrap_or("");
-            let cost = goal.statement.len() + script.len();
-            if cost <= 128 * 1024 {
-                if memo.bytes + cost > 2 * 1024 * 1024 || memo.count >= 2048 {
-                    memo.entries.clear();
-                    memo.bytes = 0;
-                    memo.count = 0;
-                }
-                memo.entries.entry(goal.statement.clone()).or_default()
-                    .insert(script.to_owned(), (goal.prover.is_some(), key.clone()));
-                memo.bytes += cost;
-                memo.count += 1;
-            }
-            Ok(key)
-        })
+            memo.entries.entry(goal.statement.clone()).or_default()
+                .insert(script.to_owned(), MemoizedKey { scripted, memory_body, key: key.clone() });
+            memo.bytes += cost;
+            memo.count += 1;
+        }
+        Ok(key)
     }
 
     fn derive_key(&self, goal: &Goal) -> Result<String> {
