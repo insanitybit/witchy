@@ -139,6 +139,9 @@ def main():
         cli.error("no matching tests in the selected suite")
     count = len(cases)
     direct_modules = {"test_run_grants", "test_snapshot_policy", "test_graph", "test_trust_policy", "test_lock_format", "test_operator_record", "test_release_format", "test_release_review", "test_tuf_registry"}
+    # These also need no resident engine or shared compiler. Unlike direct
+    # classes, their methods must keep separate processes in a multi-test run.
+    standalone = {"test_install", "test_environment", "test_compiler_client"}
     groups = {}
     for path, test in cases:
         # A class group would silently run methods excluded by -k.
@@ -155,10 +158,11 @@ def main():
     # A few methods in a class that already runs together cost less
     # than starting the worker pool. Respect explicit parallel selections.
     together = jobs == 1 or count == 1 or (args.jobs is None and count <= 3)
-    if (args.patterns and together and path.stem in direct_modules
-            and all(p == path and name.partition(".")[0] == group for p, name in cases)):
-        # The full suite already groups each direct class in a private process.
-        # The supervised worker can do that itself for a serial selection.
+    # A supervised worker is private to a single test or direct class.
+    single = count == 1 and path.stem in standalone
+    same_class = (together and path.stem in direct_modules
+                  and all(p == path and name.partition(".")[0] == group for p, name in cases))
+    if args.patterns and (single or same_class):
         import io
         selected = loader.loadTestsFromNames([f"{path.stem}.{name}" for _, name in cases])
         output = io.StringIO()
@@ -182,8 +186,8 @@ def main():
     cases.sort(key=first_run_order)
     # WITCHY_WASMTIME_RESIDENT: a resident engine (`--features resident`) for the in-process
     # commands' engine runs, through Coven's test support; without it, every run is an executable.
-    direct_only = all(path.stem in direct_modules for path, _ in cases)
-    resident = None if args.process_boundaries or direct_only else os.environ.get("WITCHY_WASMTIME_RESIDENT")
+    needs_tools = any(path.stem not in direct_modules and path.stem not in standalone for path, _ in cases)
+    resident = None if args.process_boundaries or not needs_tools else os.environ.get("WITCHY_WASMTIME_RESIDENT")
     support = inline_tools()
     with contextlib.ExitStack() as stack, tempfile.TemporaryDirectory() as fixture, ThreadPoolExecutor(jobs) as pool:
         extra = stack.enter_context(support.resident_host(resident, os.environ.get("WITCHY_WASMTIME_HOST", "witchy-wasmtime-host"))) if resident and hasattr(support, "resident_host") else {}
@@ -206,7 +210,7 @@ def main():
             # or while the registry fixture is being prepared.
             env["GRIMOIRE_TEST_PRELOAD"] = "1"
             preload = []
-            if not direct_only and (len(cases) > 1 or maker is not None):
+            if needs_tools and (len(cases) > 1 or maker is not None):
                 preload = [ROOT / "grimoire", shutil.which(os.environ.get("COVEN", "coven"))]
             runs = list(support.run_cases(support.longest_first(cases, history), jobs, env, preload=preload))
             support.record_durations(runs, history)

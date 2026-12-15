@@ -30,16 +30,6 @@ def coven_entry():
     return path if path is not None and path.name == "coven" and (path.parent / "coven_http.py").is_file() else None
 
 
-_parsed = {}
-
-
-def parsed(source):
-    """`ast.parse(source)`, once for each text: the installed copies are the checkout's bytes."""
-    if source not in _parsed:
-        _parsed[source] = ast.parse(source)
-    return _parsed[source]
-
-
 class Install(unittest.TestCase):
     def setUp(self):
         # The policy always allows /tmp, independent of the caller's TMPDIR.
@@ -53,8 +43,9 @@ class Install(unittest.TestCase):
         for source in sorted(directory.iterdir()):
             if source.suffix not in (".py", "") or source.is_dir():
                 continue
-            tree = parsed(source.read_bytes())
-            for node in ast.walk(tree):
+            # Each installed file is checked once. Release its syntax tree
+            # before reading the next file, even in long-lived test runners.
+            for node in ast.walk(ast.parse(source.read_bytes(), str(source))):
                 names = []
                 if isinstance(node, ast.Import):
                     names = [alias.name.partition(".")[0] for alias in node.names]
