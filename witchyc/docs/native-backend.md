@@ -1722,7 +1722,9 @@ apply. The [buffered console adapter](wasm-bufio.md) lets callers work on
 larger chunks.
 
 When only the launching thread can print, the native runtime batches
-small redirected writes into a 16 KiB buffer. It drains pending bytes
+small redirected writes into a 16 KiB buffer. Single bytes and borrowed
+byte slices use the same append path. The runtime consumes the slice
+before returning and keeps only the copied bytes. It drains pending bytes
 before large writes, normal shutdown, and the optional sandbox timing
 trailer. Process exit can flush only a complete published prefix. Terminals,
 streaming output, plain rendering, shared output and stderr keep their

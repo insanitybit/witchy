@@ -114,8 +114,9 @@ unsafe extern "C" fn witchy_launch_console(
     unsafe {
         STREAM = stream;
         PLAIN = plain;
-        COALESCE = output && !streaming && isatty(1) == 0 && super::sys::atexit(buffer::on_exit) == 0;
-        if COALESCE && !stream.is_null() {
+        COALESCE = output && !stream.is_null() && !streaming && isatty(1) == 0
+            && super::sys::atexit(buffer::on_exit) == 0;
+        if COALESCE {
             buffer::enable();
         }
         LINE_START = true;
@@ -151,22 +152,43 @@ unsafe extern "C" fn witchy_print(console: u64, value: u64, mode: u64, count: us
     super::threads::output(stderr, || unsafe { print_locked(console, value, mode, count, stderr, false) });
 }
 
+// Check the slice representation before either output path borrows it.
+// The empty representation need not carry a non-null address.
+#[cfg(not(test))]
+#[inline]
+fn output_slice(value: u64, count: usize) -> *const [u8] {
+    if count == 0 {
+        return &[];
+    }
+    if value == 0 || count > isize::MAX as usize {
+        exit(2)
+    }
+    core::ptr::slice_from_raw_parts(value as *const u8, count)
+}
+
 /// SAFETY: the emitter proves that no worker reaches a print operation.
 /// The same grant, byte-slice lifetime and rendering rules apply.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn witchy_print_local(console: u64, value: u64, mode: u64, count: usize) {
+    if console == 1 && unsafe { COALESCE } && matches!(mode, 0 | 3) {
+        // SAFETY: coalescing requires a live non-streaming stdout.
+        // Only the launching thread appends. Each guest slice is lent
+        // through this call and consumed before the loan ends.
+        let ok = match mode {
+            0 if value <= 255 => unsafe { buffer::append(&[value as u8]) },
+            3 => unsafe { buffer::append(&*output_slice(value, count)) },
+            _ => false,
+        };
+        if !ok {
+            exit(2)
+        }
+        return;
+    }
     if console == 1 && mode == 0 && value <= 255 && !unsafe { PLAIN } {
         let stream = unsafe { STREAM };
         if stream.is_null() {
             exit(2)
-        }
-        if unsafe { COALESCE } {
-            // SAFETY: the emitter selected this entry for one producer.
-            if !unsafe { buffer::append(&[value as u8]) } {
-                exit(2)
-            }
-            return;
         }
         let byte = value as core::ffi::c_int;
         // SAFETY: the launcher installed this stream before guest entry.
@@ -199,9 +221,8 @@ unsafe fn print_locked(console: u64, value: u64, mode: u64, count: usize, stderr
         0 => exit(2),
         1 => word.as_slice(),
         2 => decimal(value, &mut line),
-        3 if count == 0 => &[],
         // SAFETY: native lowering passes only a live immutable byte slice.
-        3 if value != 0 && count <= isize::MAX as usize => unsafe { core::slice::from_raw_parts(value as *const u8, count) },
+        3 => unsafe { &*output_slice(value, count) },
         _ => exit(2),
     };
     if stderr {

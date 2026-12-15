@@ -1108,6 +1108,10 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
     out.write_bytes(bytes.part(0, 16384))
     out.print_byte(10)
     out.write_bytes(bytes)
+    let tag: [U8; 5] = [99, 65, 0, 255, 98]
+    for n in 0..4097:
+        out.write_bytes(tag.slice().part(1, 4))
+        out.print_byte(46)
     for n in 0..32769:
         out.print_byte(97)
     out.print_int(work.join())
@@ -1118,7 +1122,7 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
     assert not any(r["pass"] == "byteoutput" for r in rows)
     data.write_bytes(b"[")
     expected = (b"ready\n91\n" + b"j" * 16366 + b"\0" + b"j" * 16384
-                + b"\n" + b"j" * 32773 + b"a" * 32769 + b"42\n")
+                + b"\n" + b"j" * 32773 + b"A\0\xff." * 4097 + b"a" * 32769 + b"42\n")
     for flags in ([], ["--stream-output"], ["--measure-sandbox"]):
         actual = run(exe, "--allocator", "--output", "--input=" + str(data), *flags).stdout
         if "--measure-sandbox" in flags:
