@@ -1,8 +1,9 @@
 //! Eliminate redundant native checks after inlining. Every fact is an affine
 //! expression known to be nonnegative in mathematical integers. Values are
 //! unsigned 64-bit SSA names, never source names or reloaded memory. At joins
-//! only facts from the immediate dominator survive. An invariant on a
-//! loop parameter needs a separate proof covering every incoming edge.
+//! only facts from the immediate dominator survive. New facts about block
+//! parameters require a separate proof covering every incoming edge.
+mod choices;
 use cranelift_codegen::ir::{
     Block, Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64,
 };
@@ -116,52 +117,53 @@ impl Facts {
             terms: vec![(v, 1)],
         }
     }
-    fn condition(&self, f: &Function, v: Value, truth: bool) -> Option<Form> {
+    fn comparison(f: &Function, v: Value) -> Option<(IntCC, [Value; 2])> {
         let mut v = f.dfg.resolve_aliases(v);
         for _ in 0..4 {
             let ValueDef::Result(i, 0) = f.dfg.value_def(v) else {
                 return None;
             };
             match f.dfg.insts[i] {
-                Data::Unary {
-                    opcode: Op::Uextend,
-                    arg,
-                } => v = f.dfg.resolve_aliases(arg),
-                Data::IntCompare {
-                    cond, args: [a, b], ..
-                } if f.dfg.value_type(a) == I64 => {
-                    let (a, b) = (self.form(f, a), self.form(f, b));
-                    use IntCC::*;
-                    // Zero is the unsigned lower bound, so != 0 is strict positivity.
-                    if (cond == NotEqual && truth) || (cond == Equal && !truth) {
-                        let zero = |x: &Form| x.terms.is_empty() && x.offset == 0;
-                        let other = if zero(&a) {
-                            b
-                        } else if zero(&b) {
-                            a
-                        } else {
-                            return None;
-                        };
-                        return other.minus(&Form::constant(1));
-                    }
-                    let mut diff = match cond {
-                        UnsignedLessThan | UnsignedLessThanOrEqual => b.minus(&a)?,
-                        UnsignedGreaterThan | UnsignedGreaterThanOrEqual => a.minus(&b)?,
-                        _ => return None,
-                    };
-                    if !truth {
-                        diff = Form::default().minus(&diff)?;
-                    }
-                    if truth == matches!(cond, UnsignedLessThan | UnsignedGreaterThan) {
-                        diff.offset -= 1;
-                    }
-                    return Some(diff);
+                Data::Unary { opcode: Op::Uextend, arg } => v = f.dfg.resolve_aliases(arg),
+                Data::IntCompare { cond, args, .. } if f.dfg.value_type(args[0]) == I64 => {
+                    return Some((cond, args));
                 }
                 _ => return None,
             }
         }
         None
     }
+
+    fn condition(&self, f: &Function, v: Value, truth: bool) -> Option<Form> {
+        let (cond, [a, b]) = Self::comparison(f, v)?;
+        let (a, b) = (self.form(f, a), self.form(f, b));
+        use IntCC::*;
+        // Zero is the unsigned lower bound, so != 0 is strict positivity.
+        if (cond == NotEqual && truth) || (cond == Equal && !truth) {
+            let zero = |x: &Form| x.terms.is_empty() && x.offset == 0;
+            let other = if zero(&a) {
+                b
+            } else if zero(&b) {
+                a
+            } else {
+                return None;
+            };
+            return other.minus(&Form::constant(1));
+        }
+        let mut diff = match cond {
+            UnsignedLessThan | UnsignedLessThanOrEqual => b.minus(&a)?,
+            UnsignedGreaterThan | UnsignedGreaterThanOrEqual => a.minus(&b)?,
+            _ => return None,
+        };
+        if !truth {
+            diff = Form::default().minus(&diff)?;
+        }
+        if truth == matches!(cond, UnsignedLessThan | UnsignedGreaterThan) {
+            diff.offset -= 1;
+        }
+        Some(diff)
+    }
+
     // A zero-extended mask has no bits above the source width. Intersection
     // (including m & (m - 1)) cannot introduce any new set bits.
     fn width(f: &Function, flow: &super::alias::Flow, v: Value, depth: usize) -> u32 {
@@ -387,11 +389,12 @@ fn descending_bound(
 #[cfg(test)]
 fn eliminate(f: &mut Function) {
     let flow = super::alias::Flow::new(f);
-    eliminate_with(f, &flow, "", &mut 65536);
+    eliminate_with(f, &flow, "", &mut 65536, &mut 65536);
 }
 
 pub(super) fn eliminate_with(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
+    choice_budget: &mut usize,
 ) {
     let dfg = &f.dfg;
     if !f.layout.blocks().any(|b| {
@@ -473,6 +476,8 @@ pub(super) fn eliminate_with(
         }
     }
     let mut snapshots = BTreeMap::<_, Facts>::new();
+    let allowance = if mode == "no-guards" { 0 } else { (*choice_budget).min(4096) };
+    let mut choices = choices::Choices { remaining: allowance, explain };
     let mut pending = BTreeMap::new();
     let mut remove = vec![];
     for b in f.layout.blocks() {
@@ -492,6 +497,9 @@ pub(super) fn eliminate_with(
                 }
             }
         }
+        if choices.remaining > 0 && let Some(&parent) = joins.get(&b) {
+            choices.join(f, b, parent, &incoming, &mut facts);
+        }
         if *descending_budget > 0 && joins.contains_key(&b) && facts.bounds.len() < 24
             && !matches!(mode, "no-induction" | "no-guards")
             && let Some((limit, cursor)) = descending_bound(f, flow, b, &incoming, descending_budget)
@@ -509,11 +517,15 @@ pub(super) fn eliminate_with(
                     facts.arithmetic(f, i, false)
                 }
                 Op::Ctz if mode != "no-masks" => facts.trailing(f, i, flow),
+                Op::Umin | Op::Umax | Op::Select if choices.remaining > 0 => {
+                    choices.value(f, i, &mut facts);
+                }
                 Op::Trapnz => {
                     let flag = dfg.resolve_aliases(dfg.inst_args(i)[0]);
                     let needed = facts.condition(f, flag, false);
                     if facts.safe.contains(&flag)
                         || needed.as_ref().is_some_and(|g| facts.proves(g))
+                        || choices.remaining > 0 && choices.both_clear(f, flag, &facts)
                     {
                         remove.push(i);
                     } else {
@@ -615,6 +627,7 @@ pub(super) fn eliminate_with(
             snapshots.insert(b, facts);
         }
     }
+    *choice_budget -= allowance - choices.remaining;
     for (b, (trap, _, _, count)) in candidates {
         if count == incoming[&b] && !remove.contains(&trap) {
             if explain {
@@ -636,6 +649,79 @@ mod tests {
         cursor::{Cursor, FuncCursor},
         ir::{InstBuilder, TrapCode},
     };
+
+    #[test]
+    fn choice_order_needs_the_actual_operands_and_both_arms() {
+        for (cc, flip, other, bypass, lower, safe) in [
+            (UnsignedLessThan, false, false, false, true, true),
+            (UnsignedLessThanOrEqual, true, false, false, false, true),
+            (UnsignedGreaterThan, false, false, false, false, true),
+            (UnsignedGreaterThanOrEqual, true, false, false, true, true),
+            (UnsignedLessThan, false, false, false, false, false),
+            (SignedLessThan, false, false, false, true, false),
+            (UnsignedLessThan, false, true, false, true, false),
+            (UnsignedLessThan, false, false, true, true, false),
+        ] {
+            let mut f = Function::new();
+            let [entry, compare, yes, no, join] = [(); 5].map(|_| f.dfg.make_block());
+            for b in [entry, compare, yes, no, join] {
+                f.layout.append_block(b);
+            }
+            let [x, y, z] = [(); 3].map(|_| f.dfg.append_block_param(entry, I64));
+            let chosen = f.dfg.append_block_param(join, I64);
+            let mut pos = FuncCursor::new(&mut f);
+            pos.goto_bottom(entry);
+            if bypass {
+                pos.ins().brif(z, compare, &[], yes, &[]);
+            } else {
+                pos.ins().jump(compare, &[]);
+            }
+            pos.goto_bottom(compare);
+            let test = pos.ins().icmp(cc, x, y);
+            pos.ins().brif(test, yes, &[], no, &[]);
+            let (a, b) = if flip { (y, x) } else { (x, y) };
+            pos.goto_bottom(yes);
+            pos.ins().jump(join, &[a.into()]);
+            pos.goto_bottom(no);
+            let b = if other { z } else { b };
+            pos.ins().jump(join, &[b.into()]);
+            pos.goto_bottom(join);
+            let fail = if lower { UnsignedGreaterThan } else { UnsignedLessThan };
+            let [left, right] = [x, y].map(|v| pos.ins().icmp(fail, chosen, v));
+            let either = pos.ins().bor(left, right);
+            let trap = pos.ins().trapnz(either, TrapCode::unwrap_user(1));
+            pos.ins().return_(&[]);
+            eliminate(&mut f);
+            assert_eq!(f.layout.inst_block(trap).is_none(), safe, "{cc:?} {flip} {other} {bypass} {lower}");
+        }
+    }
+
+    #[test]
+    fn unsigned_select_and_extrema_prove_only_the_matching_inequalities() {
+        let mut f = Function::new();
+        let block = f.dfg.make_block();
+        f.layout.append_block(block);
+        let [a, b, c] = [(); 3].map(|_| f.dfg.append_block_param(block, I64));
+        let mut pos = FuncCursor::new(&mut f);
+        pos.goto_bottom(block);
+        let lt = pos.ins().icmp(UnsignedLessThan, a, b);
+        let select = pos.ins().select(lt, b, a);
+        let min = pos.ins().umin(a, b);
+        let max = pos.ins().umax(a, b);
+        let mut traps = vec![];
+        for (value, bad) in [(min, UnsignedGreaterThan), (max, UnsignedLessThan), (select, UnsignedLessThan)] {
+            let [x, y] = [a, b].map(|v| pos.ins().icmp(bad, value, v));
+            let either = pos.ins().bor(x, y);
+            traps.push(pos.ins().trapnz(either, TrapCode::unwrap_user(1)));
+        }
+        let [x, y] = [a, c].map(|v| pos.ins().icmp(UnsignedGreaterThan, min, v));
+        let either = pos.ins().bor(x, y);
+        let keep = pos.ins().trapnz(either, TrapCode::unwrap_user(1));
+        pos.ins().return_(&[]);
+        eliminate(&mut f);
+        assert!(traps.into_iter().all(|trap| f.layout.inst_block(trap).is_none()));
+        assert!(f.layout.inst_block(keep).is_some());
+    }
 
     // Test both branch directions, strict boundaries and unrelated operands
     // against concrete unsigned values including the machine limits.
@@ -803,7 +889,7 @@ mod tests {
             pos.goto_bottom(exit);
             pos.ins().return_(&[]);
             let flow = super::super::alias::Flow::new(&f);
-            eliminate_with(&mut f, &flow, "", &mut 0);
+            eliminate_with(&mut f, &flow, "", &mut 0, &mut 0);
             assert!(f.layout.inst_block(first).is_some() && f.layout.inst_block(second).is_some());
             eliminate(&mut f);
             for trap in [first, second] {

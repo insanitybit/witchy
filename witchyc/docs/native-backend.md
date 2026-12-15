@@ -1835,6 +1835,19 @@ the loop guard excludes underflow. This combines with a strict comparison
 against the cursor to bound a second index. A repeated guard can also use
 equal loads along a single path with no intervening call, write or fence.
 
+Unsigned minima and maxima bound the chosen value against both operands.
+Range analysis recognizes the operations, selects and two-arm branches
+that join before select formation. Each arm must have one entry, jump
+to the same merge and supply the corresponding value. Repeating the
+same addition or subtraction on the same SSA operands produces the same
+low word even if it wraps. Proving the arithmetic safe is a separate step.
+For a slice ending at `start + min(length - start, count)`, the compiler
+can use `start <= length` to prove the addition safe and both parts of
+the slice check false. An unknown comparison keeps the combined trap.
+These facts share the existing 24-bound limit and cost at most 4,096 work
+units per function and 65,536 per module. Set
+`WITCHY_NATIVE_OPT_DISABLE=choicebounds` to omit them.
+
 Use `WITCHY_NATIVE_OPT_REPORT` to inspect the stream and byte-table
 decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts
 `stdio` (shared streams), `byteinput` (runtime cursor), `inputruns`

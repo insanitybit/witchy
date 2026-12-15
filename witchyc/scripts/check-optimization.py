@@ -6544,6 +6544,66 @@ fn main(console: Console<Write>):
         "--profile=release", reject=b"a shift by as many bits")
 
 
+def check_choice_bounds():
+    source = Path(tmp) / "choice-bounds.wy"
+    text = """import console
+
+fn end(limit: U64, at: U64, count: U64) -> U64:
+    if at > limit:
+        return 0
+    let left = limit - at
+    let take = if left < count:
+        left
+    else:
+        count
+    return at + take
+
+fn part(data: &[U8], start: U64, want: U64) -> U64:
+    if start > data.len():
+        return 91
+    let mut n = want
+    if data.len() - start < n:
+        n = data.len() - start
+    let portion = data.part(start, start + n)
+    return portion.len()
+
+fn main(out: Console<Write>):
+    let data: [U8; 8] = [13; 8]
+    for i in 0..10:
+        for n in 0..11:
+            out.print_int(part(data.slice(), i, n))
+            out.print_int(end(18446744073709551615, 18446744073709551615 - i, n))
+"""
+    source.write_text(text)
+    top = (1 << 64) - 1
+    source.with_suffix(".expected").write_text("".join(
+        f"{min(8-i, n) if i <= 8 else 91}\n{top-i+min(i, n)}\n"
+        for i in range(10) for n in range(11)))
+    opts = isolated | dict(WITCHY_NATIVE_ARGUMENTS="off")
+    for name in ("part", "end"):
+        normal = body(source, name, **opts)
+        assert "trap" not in normal, normal
+        assert "trap" in body(source, name, **opts, WITCHY_NATIVE_OPT_DISABLE="choicebounds")
+    assert "trap" in body(source, "part", **opts, WITCHY_NATIVE_OPT_BUDGET="1")
+
+    # Taking the larger value can overflow. Recomputing a different
+    # distance or selecting a width that exceeds the tail must still fail.
+    main = text.split("fn main(")[0] + """fn main(out: Console<Write>):
+    let data: [U8; 8] = [13; 8]
+    out.print_int({})
+"""
+    for old, new, call in [
+        ("left < count", "left > count", f"end({top}, {top - 1}, 3)"),
+        ("n = data.len() - start", "n = data.len() - 1", "part(data.slice(), 6, 7)"),
+        ("start < n", "start > n", "part(data.slice(), 6, 7)"),
+    ]:
+        assert old in main
+        source.write_text(main.replace(old, new).format(call))
+        run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release", **opts)
+        stopped = subprocess.run([exe, "--output"], env=env, timeout=10, capture_output=True)
+        assert stopped.returncode != 0 and not stopped.stdout, stopped
+
+
 def check_tag_wrappers():
     # Two independent error tags, a successful payload, and out-of-range
     # indices. The consumer should execute the leaf without either call.
@@ -9835,7 +9895,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

@@ -101,6 +101,7 @@ pub(super) struct Pipeline {
     pub(super) runs_budget: usize,
     pub(super) buffer_input: bool,
     pub(super) descending_budget: usize,
+    pub(super) choice_budget: usize,
     table_budget: Option<usize>,
     interleaved: bool,
     effects: Option<super::effects::Queries>,
@@ -245,6 +246,7 @@ impl Pipeline {
         let mut input_runs = literals;
         let mut buffer_input = literals;
         let mut descending = literals;
+        let mut choice_bounds = literals;
         let mut bytetable = literals;
         let mut scan = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut interleaved = literals;
@@ -352,6 +354,7 @@ impl Pipeline {
                 "inputruns" => input_runs = false,
                 "byteinput" => buffer_input = false,
                 "descending" => descending = false,
+                "choicebounds" => choice_bounds = false,
                 "bytetable" => bytetable = false,
                 "streamconditions" => stream_conditions = false,
                 "rangescan" => rangescan = false,
@@ -487,6 +490,7 @@ impl Pipeline {
             runs_budget: if input_runs && scan { cap(32768) } else { 0 },
             buffer_input: buffer_input && ceiling >= 32,
             descending_budget: if descending { cap(1 << 16) } else { 0 },
+            choice_budget: if choice_bounds { cap(1 << 16) } else { 0 },
             table_budget: bytetable.then_some(cap(1 << 17)),
             checked_values,
             joined,
