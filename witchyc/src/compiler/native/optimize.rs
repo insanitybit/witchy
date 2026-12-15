@@ -1287,9 +1287,11 @@ impl Pipeline {
         plan: &crate::compiler::instances::Plan,
         marker: bool,
         layout: &super::layout::Layout<'_>,
+        selective: bool,
     ) -> super::Result<super::demand::Private> {
         use super::demand::{Input, inputs};
         use std::fmt::Write as _;
+        let tag_limit = if self.tag_calls && selective { self.special_budget.min(256) } else { 0 };
 
         fn describe(input: Input) -> String {
             match input {
@@ -1299,15 +1301,20 @@ impl Pipeline {
                 Input::Fields(bits) => format!("fields({bits:#x})"),
             }
         }
+        let choose = |trace| inputs(
+            plan, marker, layout, self.calls, self.local_budget, self.expression_budget,
+            self.returns, self.result_budget, self.scan && (self.fold || self.rangescan),
+            self.byte_path_budget.min(128), tag_limit, trace,
+        );
         let Some(report) = &mut self.report else {
-            return inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.returns, self.result_budget, self.scan && (self.fold || self.rangescan), self.byte_path_budget.min(128), None);
+            return choose(None);
         };
         let mut trace = Vec::new();
-        let decisions = inputs(plan, marker, layout, self.calls, self.local_budget, self.expression_budget, self.returns, self.result_budget, self.scan && (self.fold || self.rangescan), self.byte_path_budget.min(128), Some(&mut trace))?;
+        let decisions = choose(Some(&mut trace))?;
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, 0, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, 0, 0, None)?)
         } else {
             None
         };

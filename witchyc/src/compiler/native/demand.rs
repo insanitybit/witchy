@@ -263,6 +263,8 @@ pub(super) struct SignatureTrace {
 type LiteralSite = (usize, usize, std::sync::Arc<str>);
 
 pub(super) struct Private {
+    // Ordinary calls returning sum types, in caller discovery order.
+    tag_edges: Vec<(usize, usize)>,
     // Only small immutable inputs for bounded private-call evaluation.
     pub literals: Vec<LiteralSite>,
     pub inputs: Vec<Vec<Input>>,
@@ -273,12 +275,49 @@ pub(super) struct Private {
     pub results: Vec<Option<u64>>,
 }
 
+impl Private {
+    // Reverse discovery puts shared helpers behind their later callers.
+    // Prefer short wrappers with one observed two-word leaf call.
+    // This is an availability hint. Every use is still priced on CLIF.
+    pub(super) fn tag_order(
+        &mut self, plan: &Plan, leaves: &[bool], functions: &[super::Function],
+    ) -> BTreeSet<usize> {
+        let mut ready = BTreeSet::new();
+        let edges = std::mem::take(&mut self.tag_edges);
+        for &(caller, target) in &edges {
+            if target >= caller || target == plan.main as usize
+                || functions[target].signature.returns.len() != 2
+            {
+                continue;
+            }
+            let at = edges.partition_point(|&(source, _)| source < target);
+            let Some(&(source, leaf)) = edges.get(at) else { continue };
+            if source != target || edges.get(at + 1).is_some_and(|e| e.0 == target)
+                || !leaves[plan.instances[leaf].definition.0 as usize]
+                || functions[leaf].signature.returns.len() != 2
+            {
+                continue;
+            }
+            let f = &plan.instances[target].function;
+            if !f.suspends && f.params.len() <= 8 && f.locals.len() <= 16 && f.body.len() <= 8 {
+                ready.insert(target);
+                if ready.len() == 32 {
+                    break;
+                }
+            }
+        }
+        ready
+    }
+}
+
 enum ResultEdge {
     Copy(usize),
     Field { target: usize, output: u32, input: u32 },
 }
 
 struct Demand {
+    tag_limit: usize,
+    tag_edges: Vec<(usize, usize)>,
     literal_limit: usize,
     literals: Vec<LiteralSite>,
     results: Vec<u64>,
@@ -333,6 +372,7 @@ pub(super) fn inputs(
     result_fuel: usize,
     track_short: bool,
     literal_limit: usize,
+    tag_limit: usize,
     mut trace: Option<&mut Vec<SignatureTrace>>,
 ) -> super::Result<Private> {
     let mut records = vec![];
@@ -379,6 +419,8 @@ pub(super) fn inputs(
     }
     let n = *offsets.last().unwrap();
     let mut d = Demand {
+        tag_limit,
+        tag_edges: Vec::new(),
         literal_limit,
         literals: Vec::new(),
         results: vec![0; plan.instances.len()],
@@ -613,6 +655,7 @@ pub(super) fn inputs(
         Vec::new()
     };
     Ok(Private {
+        tag_edges: d.tag_edges,
         literals: d.literals,
         adapters,
         short_slices,
@@ -1156,6 +1199,9 @@ impl Visit for Demand {
             return;
         }
         let target = c.instance.expect("specialized call") as usize;
+        if self.tag_edges.len() < self.tag_limit && matches!(c.result, Ty::Sum(_)) {
+            self.tag_edges.push((self.caller, target));
+        }
         if std::mem::take(&mut self.returning) {
             self.result_fuel -= 1;
             self.tracked.insert(target);

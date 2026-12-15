@@ -1822,6 +1822,13 @@ uses the specialization visit and clone budgets. The inliner copies
 the original arguments and operations in order. It assumes no meaning
 for the first word. Only subsequent analysis can eliminate a branch.
 
+The private argument walk records at most 256 calls returning sum
+types. When a later caller would be lowered before a shared wrapper,
+up to 32 small wrappers can move just after their leaf dependencies.
+This changes availability only. The same CLIF shape and cost checks
+apply to each call. The compiler releases the scheduling hints before
+lowering any bodies.
+
 For descending loops, a cursor with a stable initial limit stays below or
 equal to that limit if every back edge subtracts a positive constant and
 the loop guard excludes underflow. This combines with a strict comparison

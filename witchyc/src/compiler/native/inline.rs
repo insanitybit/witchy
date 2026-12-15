@@ -227,6 +227,10 @@ impl Candidates {
         self.enabled
     }
 
+    pub(super) fn selective(&self) -> bool {
+        self.enabled && self.selective
+    }
+
     pub(super) fn inline(&self, context: &mut Context, frame: u32, function: FuncId,
         prepared: &BTreeMap<FuncId, Cow<'_, ir::Function>>, stats: &mut super::optimize::Stats) -> Result<()> {
         if !self.bodies.is_empty() && !context.func.dfg.ext_funcs.is_empty() {

@@ -471,7 +471,7 @@ fn object(
     let layout = layout::Layout::new(&plan.types);
     let allocator_marker = grants & 2 != 0 && !checked()
         && !std::env::var_os("WITCHY_NATIVE_ARGUMENTS").is_some_and(|s| s == "off");
-    let mut demanded = optimizer.demand(&plan, allocator_marker, &layout)?;
+    let mut demanded = optimizer.demand(&plan, allocator_marker, &layout, candidates.selective())?;
     let mut indexes = body::scan::index::plan(&plan, &demanded, &layout, optimizer.index_budget, optimizer.byte_path_budget);
     let mut functions = plan
         .instances
@@ -622,6 +622,18 @@ fn object(
         let promoted = optimizer.early_writers(&plan, source_leaves, rest.iter().map(|r| r.0), &mut predicates)?;
         rest.retain(|(i, _)| !promoted.contains(i));
     }
+    let wrappers = demanded.tag_order(&plan, source_leaves, &functions);
+    if !wrappers.is_empty() {
+        rest.retain(|&(i, _)| {
+            if wrappers.contains(&i) {
+                predicates.push(i);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    drop(wrappers);
     let mut deferred_filters = Vec::new();
     let ready = first.len() + predicates.len();
     // Source leaves cannot call a map helper. The early dependency

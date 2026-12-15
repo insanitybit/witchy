@@ -6590,6 +6590,23 @@ fn main(out: Console<Write>):
     source.write_text(text.replace("return Ok(v + 2)", "return Ok(fetch(data, i)? + 2)"))
     assert "call " in body(source, "visit")
 
+    # The second caller is discovered after the wrapper. Both consumers
+    # should have the same opportunity, independent of source order.
+    again = """fn read_one(data: &[U8], i: U64) -> U64:
+    match decode(data, i):
+        Ok(v):
+            return v
+        Err(e):
+            return 100 + e
+
+"""
+    source.write_text(text.replace("fn main(", again + "fn main(")
+                      + "        out.print_int(read_one(data.slice(), n))\n")
+    source.with_suffix(".expected").write_text("".join(
+        f"{total}\n{109 if n >= 8 else 105 if n == 2 else 15}\n" for n, total in enumerate(totals)))
+    code, decision = reported_body(source, "read_one", "specialize", stage="inline")
+    assert "tag-wrapper" in decision and "call " not in code, (decision, code)
+
 
 def check_single_bit_divisors():
     # All incoming seeds and every back edge have to preserve the bit
