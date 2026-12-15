@@ -10039,6 +10039,7 @@ fn main(out: Console<Write>):
         for name in ("mix", "different"):
             row = rows["wordloops", name]
             assert int(row["partial"]) == int(active and name == "mix"), row
+            assert ("+offsets=6" in row["decisions"]) == (active and name == "mix"), row
         for name in ("increase", "decrease", "borrow", "mix", "unrelated"):
             row = rows["carries", name]
             assert int(row["forwarded"]) == int(active and name in ("increase", "decrease", "mix")), row

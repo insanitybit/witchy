@@ -19,7 +19,9 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
   `src/isa/aarch64/lower.isle`, use the zero register for the upper half of
   a zero-extended right operand of a 128-bit add or subtract. Broadcast
   a lane directly from a vector register when the source and destination
-  have the same 128-bit shape.
+  have the same 128-bit shape. For an integer select testing the
+  same two operands as a comparison in one arm, use one ARM64
+  comparison to supply both conditions.
 - `cranelift-assembler-x64` 0.138.1: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
 

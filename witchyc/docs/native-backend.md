@@ -1865,6 +1865,24 @@ These facts share the existing 24-bound limit and cost at most 4,096 work
 units per function and 65,536 per module. Set
 `WITCHY_NATIVE_OPT_DISABLE=choicebounds` to omit them.
 
+An entry loop may carry an integer field of an exclusive record loan
+through branches and back edges. The first read must be unconditional
+and stay after every effect before the loop. Subsequent stores must
+target that same field, with matching width and memory flags. All
+stores stay in place so an early exit observes the same state. Owner
+fields, unknown stores and calls other than synchronous console output
+block the rewrite. The compiler examines at most 384 instructions and
+96 edges in one function. Use `fieldcycle` to disable this forwarding.
+
+With no workers, worker pools or foreign code, an eligible byte write
+can append directly to the runtime's existing 16 KiB output buffer.
+The launcher enables that path only for buffered, nonterminal stdout
+with an exit handler. The generated code checks the grant, byte range
+and remaining space. A failed check executes the original call, as do
+streaming output and stderr. The compiler lowers at most four sites per
+function after the other passes have seen the original output effects.
+Use `byteoutput` to disable this lowering.
+
 Use `WITCHY_NATIVE_OPT_REPORT` to inspect the stream and byte-table
 decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts
 `stdio` (shared streams), `byteinput` (runtime cursor), `inputruns`
@@ -1907,6 +1925,17 @@ its exact carry or borrow into the high word. It forms a two-word
 operation for Cranelift. A straight-line word loop with a stable extent
 can execute groups of four followed by the original scalar tail. The
 copies preserve the order of loads, stores and carry propagation.
+Within a group, accesses of the form `base + (index << 3)` with the
+same SSA base can share the first address. The remaining copies use
+byte offsets of 8, 16 and 24 in addition to the original displacement,
+provided it still fits. A different base or index keeps its original
+calculation. The `wordloops` report counts these accesses as `offsets`.
+Disable just this part with `WITCHY_NATIVE_OPT_DISABLE=wordoffsets`.
+
+On ARM64, when one arm of an integer select is a zero-extended
+comparison of the same operands as its test, code generation can
+share one comparison between the two conditions. Reading the flag
+as an integer leaves the condition codes available for the select.
 
 Use `WITCHY_NATIVE_OPT_DISABLE` with `fixedloops`, `recurrences`, `double`,
 `carries` or `wordloops` to isolate these changes. The report includes

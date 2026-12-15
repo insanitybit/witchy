@@ -185,7 +185,71 @@ fn plan(f: &Function, test: Block) -> Option<Plan> {
     })
 }
 
-fn expand(f: &mut Function, p: Plan) {
+// Reuse the first copy's address when a later memory operation
+// indexes the same base with the group's induction variable. Compare
+// the remapped SSA values, so a changing base never qualifies.
+fn index_address(f: &Function, ptr: Value, index: Value) -> Option<Value> {
+    let d = &f.dfg;
+    let binary = |v, op| {
+        let ValueDef::Result(i, 0) = d.value_def(d.resolve_aliases(v)) else {
+            return None;
+        };
+        match d.insts[i] {
+            Data::Binary { opcode, args } if opcode == op => {
+                Some(args.map(|v| d.resolve_aliases(v)))
+            }
+            _ => None,
+        }
+    };
+    let [base, scaled] = binary(ptr, Op::Iadd)?;
+    let [i, shift] = binary(scaled, Op::Ishl)?;
+    (i == index && constant(f, shift, 3)).then_some(base)
+}
+
+fn group_offset(
+    f: &mut Function,
+    inst: Inst,
+    index: Value,
+    lane: usize,
+    first: &mut [Option<(Value, Value)>; 3],
+) -> bool {
+    let addr = match f.dfg.insts[inst] {
+        Data::Load { arg, .. } | Data::Store { args: [_, arg], .. } => arg,
+        _ => return false,
+    };
+    let Some(base) = index_address(f, addr, index) else {
+        return false;
+    };
+    if lane == 0 {
+        // plan admits at most two loads and one store.
+        if let Some(slot) = first.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((base, addr));
+        }
+        return false;
+    }
+    let Some(&(_, start)) = first.iter().flatten().find(|(root, _)| *root == base) else {
+        return false;
+    };
+    // This is address arithmetic only. Leave the access, flags, original
+    // source location and the order of all loads and stores unchanged.
+    let (arg, offset) = match &mut f.dfg.insts[inst] {
+        Data::Load { arg, offset, .. }
+        | Data::Store {
+            args: [_, arg],
+            offset,
+            ..
+        } => (arg, offset),
+        _ => unreachable!(),
+    };
+    let Some(delta) = i32::from(*offset).checked_add(8 * lane as i32) else {
+        return false;
+    };
+    *arg = start;
+    *offset = delta.into();
+    true
+}
+
+fn expand(f: &mut Function, p: Plan, offsets: bool) -> usize {
     let fast = f.dfg.make_block();
     f.layout.insert_block(fast, p.test);
     let params = f.dfg.block_params(p.test).to_vec();
@@ -216,7 +280,9 @@ fn expand(f: &mut Function, p: Plan) {
     pos.ins().brif(stop, fast, &start, p.test, &initial);
     f.layout.remove_inst(p.entry);
     let mut map = Vec::with_capacity(params.len() + p.body.len() * 2);
-    for _ in 0..WIDTH {
+    let mut first = [None; 3];
+    let mut folded = 0;
+    for lane in 0..WIDTH {
         map.clear();
         map.extend(params.iter().copied().zip(args.iter().copied()));
         let resolve = |v, map: &[(Value, Value)]| {
@@ -231,6 +297,9 @@ fn expand(f: &mut Function, p: Plan) {
             for arg in 0..f.dfg.inst_args(copy).len() {
                 let old = f.dfg.resolve_aliases(f.dfg.inst_args(copy)[arg]);
                 f.dfg.inst_args_mut(copy)[arg] = resolve(old, &map);
+            }
+            if offsets && group_offset(f, copy, args[p.index], lane, &mut first) {
+                folded += 1;
             }
             f.layout.append_inst(copy, fast);
             map.extend(
@@ -250,12 +319,14 @@ fn expand(f: &mut Function, p: Plan) {
     let back = carried(&args);
     let next: Vec<BlockArg> = args.into_iter().map(Into::into).collect();
     pos.ins().brif(more, fast, &back, p.test, &next);
+    folded
 }
 
 pub(super) fn run(
     f: &mut Function,
     budget: &mut usize,
     expansion: &mut usize,
+    offsets: bool,
     mut sites: Option<&mut String>,
 ) -> (&'static str, usize) {
     let size = f.dfg.num_insts();
@@ -276,17 +347,50 @@ pub(super) fn run(
         if growth > room {
             continue;
         }
+        let folded = expand(f, p, offsets);
         if let Some(out) = sites.as_deref_mut() {
             use std::fmt::Write as _;
             if !out.is_empty() {
                 out.push(',');
             }
             write!(out, "{b}x{WIDTH}").unwrap();
+            if folded > 0 {
+                write!(out, "+offsets={folded}").unwrap();
+            }
         }
         room -= growth;
         *expansion -= growth;
-        expand(f, p);
         count += 1;
     }
     (if count > 0 { "applied" } else { "no-match" }, count)
+}
+
+#[test]
+fn offsets_require_the_same_base_and_room_in_the_displacement() {
+    use cranelift_codegen::ir::MemFlagsData;
+    let mut f = Function::new();
+    let block = f.dfg.make_block();
+    f.layout.append_block(block);
+    let [a, b, i, j] = [(); 4].map(|_| f.dfg.append_block_param(block, I64));
+    let mut first = [None; 3];
+    let mut try_offset = |base, index, expected, lane, offset: i32| {
+        let mut c = FuncCursor::new(&mut f).at_bottom(block);
+        let shift = c.ins().iconst(I64, 3);
+        let scaled = c.ins().ishl(index, shift);
+        let addr = c.ins().iadd(base, scaled);
+        let load = c.ins().load(I64, MemFlagsData::new(), addr, offset);
+        let ValueDef::Result(inst, _) = f.dfg.value_def(load) else {
+            unreachable!()
+        };
+        let changed = group_offset(&mut f, inst, expected, lane, &mut first);
+        let Data::Load { offset, .. } = f.dfg.insts[inst] else {
+            unreachable!()
+        };
+        (changed, i32::from(offset))
+    };
+    assert_eq!(try_offset(a, i, i, 0, 0), (false, 0));
+    assert_eq!(try_offset(b, j, j, 1, 0), (false, 0));
+    assert_eq!(try_offset(a, i, j, 1, 0), (false, 0));
+    assert_eq!(try_offset(a, j, j, 1, i32::MAX), (false, i32::MAX));
+    assert_eq!(try_offset(a, j, j, 1, -8), (true, 0));
 }

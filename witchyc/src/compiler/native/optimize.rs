@@ -176,6 +176,7 @@ pub(super) struct Pipeline {
     quotient_budget: usize,
     carry_budget: Option<usize>,
     word_budget: Option<usize>,
+    word_offsets: bool,
     aggregate_budget: usize,
     calls: bool,
     local_budget: usize,
@@ -305,6 +306,7 @@ impl Pipeline {
         let mut quotient = literals && cfg!(any(target_arch = "aarch64", target_arch = "x86_64"));
         let mut carries = quotient;
         let mut word_loops = quotient;
+        let mut word_offsets = quotient;
         let mut shifts = literals;
         let mut divisors = literals;
         let mut predicates = scan;
@@ -380,6 +382,7 @@ impl Pipeline {
                 "quotient" => quotient = false,
                 "carries" => carries = false,
                 "wordloops" => word_loops = false,
+                "wordoffsets" => word_offsets = false,
                 "shifts" => shifts = false,
                 "divisors" => divisors = false,
                 "checked-values" => checked_values = false,
@@ -570,6 +573,7 @@ impl Pipeline {
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             carry_budget: carries.then_some(cap(1 << 18)),
             word_budget: (word_loops && unroll.is_none()).then_some(cap(1 << 17)),
+            word_offsets,
             conditions: scan && predicates && conditions,
             condition_budget: cap(4096),
             late_conditions,
@@ -1241,7 +1245,7 @@ impl Pipeline {
         let available = self.expansion;
         let (status, count) = match &mut self.word_budget {
             None => ("disabled", 0),
-            Some(budget) => super::word_loops::run(f, budget, &mut self.expansion, decisions.as_mut()),
+            Some(budget) => super::word_loops::run(f, budget, &mut self.expansion, self.word_offsets, decisions.as_mut()),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let visits = before - self.word_budget.unwrap_or(0);

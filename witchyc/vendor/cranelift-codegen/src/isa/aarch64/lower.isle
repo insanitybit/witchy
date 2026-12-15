@@ -2380,7 +2380,30 @@
 
 ;;;; Rules for `select` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(rule (lower (select ty cond rn rm))
+;; When one select arm is another comparison of the same values, a
+;; single CMP provides both predicates. CSET leaves NZCV intact. Emit
+;; CSET and CSEL together so that nothing can clobber the flags between
+;; them. The input width controls CMP, independent of the result width.
+(decl select_comparison (Type Value Value Cond Value IntCC) Reg)
+(rule (select_comparison ty a b test other cc)
+  (let ((flag ConsumesFlags (cset (cond_code cc)))
+        (pick ConsumesFlags (csel test other (consumes_flags_get_reg flag)))
+        (flags ProducesFlags (cmp (operand_size ty) a b)))
+    (value_regs_get (with_flags flags (consumes_flags_concat flag pick)) 1)))
+
+(rule 2 (lower (select (ty_32_or_64 _)
+                       (icmp _ test a @ (value_type (ty_32_or_64 ty)) b)
+                       other arm @ (uextend _ (icmp _ cc a b))))
+  (if-let false (value_used arm))
+  (select_comparison ty a b (cond_code test) other cc))
+
+(rule 1 (lower (select (ty_32_or_64 _)
+                       (icmp _ test a @ (value_type (ty_32_or_64 ty)) b)
+                       arm @ (uextend _ (icmp _ cc a b)) other))
+  (if-let false (value_used arm))
+  (select_comparison ty a b (invert_cond (cond_code test)) other cc))
+
+(rule 0 (lower (select ty cond rn rm))
   (lower_select ty (is_nonzero_cmp cond) rn rm))
 
 ;;;; Rules for `select_spectre_guard` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

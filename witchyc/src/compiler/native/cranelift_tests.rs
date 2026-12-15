@@ -140,3 +140,47 @@ fn broadcast_keeps_the_selected_lane_in_vector_registers() {
         );
     }
 }
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn select_comparisons_share_only_identical_operands() {
+    use cranelift_codegen::ir::{condcodes::IntCC, types::I32};
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(settings::builder()))
+        .unwrap();
+    for (input, result, first, different) in [
+        (I64, I64, false, false),
+        (I32, I64, true, false),
+        (I64, I32, true, false),
+        (I32, I32, false, true),
+    ] {
+        let mut f = Function::new();
+        let entry = f.dfg.make_block();
+        f.layout.append_block(entry);
+        let [x, y, z, other] = [input, input, input, result].map(|ty| {
+            f.signature.params.push(AbiParam::new(ty));
+            f.dfg.append_block_param(entry, ty)
+        });
+        f.signature.returns.push(AbiParam::new(result));
+        let mut pos = FuncCursor::new(&mut f).at_bottom(entry);
+        let test = pos.ins().icmp(IntCC::Equal, x, y);
+        let less = pos
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, x, if different { z } else { y });
+        let bit = pos.ins().uextend(result, less);
+        let (yes, no) = if first { (bit, other) } else { (other, bit) };
+        let output = pos.ins().select(test, yes, no);
+        pos.ins().return_(&[output]);
+        let mut context = Context::for_function(f);
+        context.set_disasm(true);
+        let code = context.compile(&*isa, &mut Default::default()).unwrap();
+        let asm = code.vcode.as_ref().unwrap();
+        let compares = asm
+            .lines()
+            .filter(|s| s.contains("cmp ") || s.contains("subs "))
+            .count();
+        assert_eq!(compares, 1 + usize::from(different), "{asm}");
+        assert!(asm.contains("cset ") && asm.contains("csel "), "{asm}");
+    }
+}
