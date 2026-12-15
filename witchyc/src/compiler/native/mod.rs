@@ -734,9 +734,10 @@ fn object(
         requires_aws_lc |= lowered.requires_aws_lc;
         foreign |= lowered.foreign;
         let frame = lowered.frame_bytes;
-        if candidates.selective() && !function.indirect_result() && demanded.reuse_stack {
-            optimizer.tail_calls(function.id, &mut context.func, i)?;
-        }
+        let folded = candidates.selective()
+            && !function.indirect_result()
+            && demanded.reuse_stack
+            && optimizer.tail_calls(function.id, &mut context.func, i)?;
         optimizer.repeated(&plan, &functions, &mut context.func, &lowered.roots, i)?;
         let early = candidates.enabled() && i != plan.main as usize
             && optimizer.early_fields(&context.func, &lowered.roots);
@@ -822,6 +823,11 @@ fn object(
         if local_output && grants & 1 != 0 {
             optimizer.output_bytes(&mut context.func, &mut module, print, i, plan.shared_streams.workers)?;
         }
+        let continuation = if folded && frame <= body::MAX_FRAME_BYTES / 2 {
+            optimizer.recursive_entry(function_id, &mut context.func, i, &mut module)?
+        } else {
+            None
+        };
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {
@@ -829,6 +835,17 @@ fn object(
             let mut optimized = cranelift_codegen::Context::for_function(context.func.clone());
             optimized.optimize(module.isa(), &mut Default::default()).map_err(error)?;
             eprintln!("; {} after Cranelift's mid-end\n{}", instance.function.name, optimized.func.display());
+            if let Some((_, work)) = &continuation {
+                let name = &instance.function.name;
+                eprintln!("; {want}: {name}.nonleaf as lowered\n{}", work.func.display());
+                let mut optimized = cranelift_codegen::Context::for_function(work.func.clone());
+                optimized.optimize(module.isa(), &mut Default::default()).map_err(error)?;
+                eprintln!("; {name}.nonleaf after Cranelift's mid-end\n{}", optimized.func.display());
+            }
+        }
+        if let Some((id, mut work)) = continuation {
+            module.define_function(id, &mut work).map_err(error)?;
+            times.functions += 1;
         }
         module
             .define_function(function_id, &mut context)

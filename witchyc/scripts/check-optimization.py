@@ -11583,7 +11583,74 @@ fn main(out: Console<Write>):
         inspected_functions(src, expected, **options)
 
 
-CHECKS = [check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_recursive_entry():
+    src = Path(tmp) / "branches.wy"
+    program = """import console
+
+type Node:
+    left: U64
+    right: U64
+    value: U64
+
+fn digest(nodes: &[Node], i: U64) -> U64:
+    let node = nodes[i]
+    if node.left == 0:
+        return node.value
+    return digest(nodes, node.left) ^ digest(nodes, node.right)
+
+fn leaves(keys: &[U64], at: U64) -> U64:
+    let left = keys[at]
+    if left > 0:
+        return leaves(keys, left) + leaves(keys, left + 1)
+    return 1
+
+fn logged(log: &mut [U64], keys: &[U64], at: U64) -> U64:
+    log[0] += 1
+    let left = keys[at]
+    if left == 0:
+        return 1
+    return logged(log, keys, left) + logged(log, keys, left + 1)
+
+fn main(out: Console<Write>):
+    let nodes: [Node; 5] = [Node(1, 2, 0), Node(3, 4, 0), Node(0, 0, 29), Node(0, 0, 36), Node(0, 0, 9)]
+    let data: [U64; 5] = [1, 3, 0, 0, 0]
+    let mut log: [U64; 1] = [0; 1]
+    for i in 0..5:
+        out.print_int(digest(nodes.slice(), i))
+        out.print_int(leaves(data.slice(), i))
+    out.print_int(logged(log.slice_mut(), data.slice(), 0))
+    out.print_int(log[0])
+"""
+    src.write_text(program)
+    expected = b"48\n3\n45\n2\n29\n1\n36\n1\n9\n1\n3\n5\n"
+    code = inspected_functions(src, expected)
+    for name in ("digest", "leaves"):
+        assert code[name].count("call fn") == 1
+        work = code[name + ".nonleaf"]
+        assert work.count("call fn") == 1 and work.count("brif") == 2
+    assert "uadd_overflow" not in code["leaves"] and "uadd_overflow" in code["leaves.nonleaf"]
+    assert "logged.nonleaf" not in code
+    for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "splitrecursion"}, {"WITCHY_NATIVE_OPT": "off"},
+                 {"WITCHY_NATIVE_CHECKED": "1"}, {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
+        original = inspected_functions(src, expected, **opts)
+        assert all(not name.endswith(".nonleaf") for name in original)
+    # Preserve an invalid child access and the first overflow while
+    # returning from the descendant. Exercise both sides of the branch.
+    for text in (program.replace("[1, 3, 0, 0, 0]", "[1, 3, 0, 0, 5]"),
+                 program.replace("    return 1\n", "    return 9223372036854775808\n")):
+        src.write_text(text)
+        observations = []
+        for disabled in ("", "splitrecursion"):
+            result = run(compiler, "build", src, "-o", exe, "--target=native", "--profile=release",
+                         WITCHY_NATIVE_OPT_DISABLE=disabled, WITCHY_NATIVE_CLIF="leaves")
+            assert (b"leaves.nonleaf" in result.stderr) == (disabled == "")
+            failure = subprocess.run([exe, "--output"], capture_output=True, timeout=10)
+            assert failure.returncode
+            observations.append((failure.returncode, failure.stdout, failure.stderr))
+        assert observations[0] == observations[1], observations
+
+
+CHECKS = [check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

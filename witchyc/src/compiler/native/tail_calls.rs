@@ -12,6 +12,8 @@ use cranelift_codegen::{
 };
 use cranelift_module::FuncId;
 
+pub(super) mod entry;
+
 #[derive(Clone, Copy)]
 struct Combine {
     inst: Inst,

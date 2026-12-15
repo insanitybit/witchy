@@ -238,6 +238,16 @@ pub(super) const TAIL_CALLS: Contract = Contract {
     consumers: "inline,ranges,regions,scalar",
 };
 
+pub(super) const RECURSIVE_ENTRY: Contract = Contract {
+    name: "splitrecursion",
+    requires: "folded read-only self recursion",
+    reads: "entry,test,base,live values,self call",
+    writes: "private continuation,inline base path",
+    invalidates: "flow,definitions,uses,call sites",
+    charges: "instructions,values,clone growth",
+    consumers: "Cranelift",
+};
+
 pub(super) const LATE_COUNTS: Contract = Contract {
     name: "latecounts",
     requires: "simplified inlined body",

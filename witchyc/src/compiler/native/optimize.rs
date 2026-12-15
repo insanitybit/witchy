@@ -218,6 +218,7 @@ pub(super) struct Pipeline {
     tag_calls: bool,
     recursion: bool,
     tail_budget: Option<usize>,
+    split_recursion: bool,
     relations: bool,
     edges: bool,
     shortcuts: bool,
@@ -367,6 +368,7 @@ impl Pipeline {
         let mut tag_calls = literals;
         let mut recursion = literals;
         let mut tail_calls = literals;
+        let mut split_recursion = literals;
         let mut edges = literals;
         let mut columns = literals;
         let mut selects = literals;
@@ -400,6 +402,7 @@ impl Pipeline {
                 "tagcalls" => tag_calls = false,
                 "recursion" => recursion = false,
                 "tailcalls" => tail_calls = false,
+                "splitrecursion" => split_recursion = false,
                 "edges" => edges = false,
                 "columns" => columns = false,
                 "selects" => selects = false,
@@ -629,6 +632,7 @@ impl Pipeline {
             special_clones: cap(128),
             tag_calls: tag_calls && specialize && edges && joined,
             recursion: recursion && specialize && joined,
+            split_recursion,
             tail_budget: (tail_calls && recursion && specialize && joined).then_some(cap(1 << 16)),
             special_leaf_budget: if specialize && relations { cap(4096) } else { 0 },
             special_budget: if specialize { cap(65536) } else { 0 },
@@ -1352,10 +1356,17 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) fn tail_calls(&mut self, id: FuncId, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
-        if self.tail_budget.is_none() && self.report.is_none() { return Ok(()); }
+    pub(super) fn tail_calls(
+        &mut self,
+        id: FuncId,
+        f: &mut cranelift_codegen::ir::Function,
+        index: usize,
+    ) -> super::Result<bool> {
+        if self.tail_budget.is_none() && self.report.is_none() {
+            return Ok(false);
+        }
         if !(1..=32).contains(&f.dfg.ext_funcs.len()) || !Candidates::calls(f).any(|target| target == id) {
-            return Ok(());
+            return Ok(false);
         }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
@@ -1372,7 +1383,65 @@ impl Pipeline {
                 format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t{count}\t0\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
-        Ok(())
+        Ok(self.split_recursion && count > 0)
+    }
+
+    pub(super) fn recursive_entry(
+        &mut self,
+        id: FuncId,
+        f: &mut cranelift_codegen::ir::Function,
+        index: usize,
+        module: &mut cranelift_object::ObjectModule,
+    ) -> super::Result<Option<(FuncId, Context)>> {
+        let Some(fuel) = &mut self.tail_budget else { return Ok(None) };
+        let before = *fuel;
+        let room = self.expansion;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let pending = super::tail_calls::entry::split(f, id, module, index, fuel, &mut self.expansion)?;
+        let mut visits = before - *fuel;
+        let result = if let Some(work) = pending {
+            // The caller-facing test now has a single incoming edge.
+            // Fold the initial accumulator before copying it into the loop.
+            if self.scalar && self.scalar_budget > 0 {
+                let flow = self.flow(f);
+                let mut counts = self.scalar_settings();
+                let available = self.scalar_budget;
+                super::scalar::run_with_loans(
+                    f,
+                    &flow,
+                    &mut counts,
+                    &mut self.scalar_budget,
+                    self.executable,
+                    self.checked_values,
+                    &[],
+                );
+                visits += available - self.scalar_budget;
+            }
+            Some(work.inline(f)?)
+        } else {
+            None
+        };
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let growth = room - self.expansion;
+            let (status, decision) = if result.is_some() {
+                ("applied", format!("continuation=witchy_nonleaf_{index}"))
+            } else {
+                ("no-split", String::new())
+            };
+            report
+                .row(
+                    contracts::RECURSIVE_ENTRY,
+                    index,
+                    "pre-codegen",
+                    &decision,
+                    format_args!(
+                        "{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0",
+                        start.elapsed().as_nanos()
+                    ),
+                )
+                .map_err(error)?;
+        }
+        Ok(result)
     }
 
     pub(super) fn late_counts(&mut self, f: &mut cranelift_codegen::ir::Function, index: usize) -> super::Result<()> {
