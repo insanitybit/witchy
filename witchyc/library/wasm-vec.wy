@@ -364,6 +364,16 @@ impl<T: Any> Vec<T>:
         let logical_length = input.length
         if requested <= input.capacity:
             return Ok(input)
+        // Let the allocator resize a dense buffer. With more spare cells than
+        // live ones, move only the prefix to avoid copying unused capacity.
+        if logical_length >= input.capacity - logical_length:
+            let old_capacity = input.capacity
+            match memory.try_grow(allocator, input.data, old_capacity, logical_length, requested):
+                Ok(grown):
+                    return Ok(Vec(grown, logical_length, Usize.checked(requested)))
+                Err(original):
+                    return Err(Vec(original, logical_length, old_capacity))
+
         let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
         match allocation:
             Ok(fresh):

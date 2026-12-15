@@ -65,6 +65,10 @@ impl Emitter<'_> {
         }
         let layout = &self.layouts.element_layouts()[id as usize];
         let element = layout.element;
+        if op == BoxOp::TryGrow {
+            self.grow_array(out, id, args, result);
+            return;
+        }
         if op == BoxOp::AllocateOwned {
             let request = crate::compiler::wasm::allocator::allocation_layout(layout.stride, layout.alignment);
             self.expr(out, &args[0]);

@@ -24,6 +24,10 @@ impl Inventory{
     fn place(&mut self,p:&Place,program:&Program){for p in &p.projections{if let Projection::Index{value,..}=p{self.value(value,program);}}}
     fn value(&mut self,e:&Expr,program:&Program){match &e.kind{
         Value::Call(c)=>{for a in &c.args{self.value(a,program);}if program.functions[c.definition.0 as usize].contract.as_ref().is_some_and(|c|c.memory.is_some()){self.calls.insert(c.contract_site.expect("primary contracted site"),c.definition);}},
+        Value::BoxOp(crate::compiler::operations::BoxOp::TryGrow, _, args) => {
+            for arg in args { self.value(arg, program); }
+            self.unsafe_nodes.insert(e as *const Expr as usize);
+        }
         Value::Storage{receiver,index,value,..}=>{self.value(receiver,program);self.value(index,program);if let Some(v)=value{self.value(v,program);}self.unsafe_nodes.insert(e as *const Expr as usize);},
         Value::ReadPlace(p)|Value::Address(p)|Value::Move{place:p,..}|Value::Extract{place:p,..}=>self.place(p,program),
         Value::Stored(p,v)=>{self.value(v,program);self.place(p,program)},

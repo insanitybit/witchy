@@ -161,7 +161,8 @@ fn base(e: &Expr) -> String {
         Value::ReadPlace(p)
         | Value::Address(p)
         | Value::SliceOf(p, _)
-        | Value::Move { place: p, .. } => region(p),
+        | Value::Move { place: p, .. }
+        | Value::Extract { place: p, .. } => region(p),
         Value::SlicePart(a, ..)
         | Value::SliceWithin(a, ..)
         | Value::Widen(a)
@@ -273,7 +274,14 @@ impl Visit for Local<'_> {
                     }
                 }
             }
-            BoxOp(op, ..) => match op {
+            BoxOp(op, _, args) => match op {
+                B::TryGrow => {
+                    self.record(Effect::Allocate, "try_grow");
+                    self.add("release", "grow allocation");
+                    let owner = base(&args[1]);
+                    self.memory(format!("read heap {owner}"), "TryGrow");
+                    self.memory(format!("write heap {owner}"), "TryGrow");
+                }
                 B::AllocateOwned | B::AllocateWith => {
                     self.record(Effect::Allocate, format!("{op:?}"));
                     self.add("write heap", "initialize box");

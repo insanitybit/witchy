@@ -11,7 +11,9 @@ pub(super) enum Runtime {
     AllocateBytes,
     FreshPosition,
     AllocateArray,
+    GrowArray,
     CheckedAllocateArray,
+    CheckedGrowArray,
     CheckedArrayRange,
     CheckedReleaseArray,
     CheckedCell,
@@ -123,7 +125,7 @@ impl Runtime {
                 | Self::WorkerPool | Self::WorkerSubmit | Self::WorkerStat
                 | Self::WorkerClose | Self::WorkerCancelled | Self::WorkerCancel
                 | Self::WorkerToken | Self::WorkerReady
-                | Self::RuntimeEnter | Self::RuntimeLeave | Self::AllocateArray
+                | Self::RuntimeEnter | Self::RuntimeLeave | Self::AllocateArray | Self::GrowArray
                 | Self::AllocateBytes | Self::ReleaseBytes | Self::FillArray
                 | Self::FreshPosition | Self::CopySlice | Self::ClockNow
         )
@@ -157,6 +159,8 @@ impl Runtime {
             Self::RuntimeEnter => base("witchy_runtime_enter", 0, false),
             Self::RuntimeLeave => base("witchy_runtime_leave", 0, false),
             Self::CheckedAllocateArray => base("witchy_checked_allocate_array", 4, true),
+            Self::CheckedGrowArray => base("witchy_checked_grow_array", 7, true),
+            Self::GrowArray => base("witchy_grow_array", 7, true),
             Self::CheckedArrayRange => base("witchy_checked_array_range", 4, true),
             Self::CheckedReleaseArray => base("witchy_checked_release_array", 3, false),
             Self::CheckedCell => base("witchy_checked_cell", 3, true),

@@ -345,6 +345,11 @@ allocation consumes its owner and requires its original capacity and an empty
 range. `memory.try_box` moves one value into independently owned storage and
 returns the value if allocation fails.
 
+[`memory.try_grow(&allocator, data, capacity, length, requested)`](wasm-proof-memory.md#fallible-growth)
+consumes an `Allocation<T>` with a proved initialized prefix and requires
+a strictly larger capacity. It returns `Ok(grown)` or `Err(original)`.
+Both arms own the same live elements in order.
+
 `Vec<T>` stores a pointer, length and capacity. Its invariant describes the
 initialized prefix. `String` uses a `Vec<U8>` with a UTF-8 invariant. Collections
 with gaps can store explicit `Option<T>` entries. [Pointer memory](pointer-memory.md) ·

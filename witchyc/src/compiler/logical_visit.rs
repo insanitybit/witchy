@@ -92,6 +92,7 @@ pub(super) trait Visit {
             }
             BoxOp(
                 super::operations::BoxOp::FreshPosition
+                | super::operations::BoxOp::TryGrow
                 | super::operations::BoxOp::AllocateOwned
                 | super::operations::BoxOp::AllocateWith,
                 _,

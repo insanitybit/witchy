@@ -7580,7 +7580,10 @@ def check_effect_reports():
     # A move invalidates its source. An ordinary copy only reads it.
     bulk_append = fixtures / "vec-string/bulk-append.wy"
     report = run(compiler, "wasm-effects", bulk_append).stdout
+    assert b"allocate via Vec.reserve<U64> (try_grow)" in report, report
+    assert b"release via Vec.reserve<U64> (grow allocation)" in report, report
     for name, operation, accesses in (
+        ("Vec.reserve<U64>", "TryGrow", {"read heap local 0.0", "write heap local 0.0"}),
         ("memory_move_prefix<U64>", "MovePrefixUnchecked",
          {"read heap local 0", "write heap local 0", "write heap local 1"}),
         ("memory_copy_prefix<U64>", "CopyIntoUnchecked",

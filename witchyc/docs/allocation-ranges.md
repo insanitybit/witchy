@@ -14,7 +14,9 @@ base and the element stride.
 - Byte-word operations read or write up to eight bytes in little-endian order.
   The proof establishes which bytes are within the initialized or spare range.
 
-The vector uses these operations for growth, copying and closing. The deque
+The vector uses these operations for sparse growth, copying and closing.
+When at least half its slots are live it can instead ask the allocator to
+[grow the allocation](wasm-proof-memory.md#fallible-growth). The deque
 describes its initialized portion as one or two ranges. See the
 [vector implementation](../library/wasm-vec.wy),
 [proof-required memory](wasm-proof-memory.md) and

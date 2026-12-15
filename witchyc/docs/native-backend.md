@@ -607,6 +607,20 @@ allocations it asked for.
 
 A native `Allocation<T>` stores a direct pointer. A proved element access computes its address from that pointer and the element stride. The default build emits the load or store directly. Checked and observed builds track allocation bounds and initialization in separate instrumentation and compare the independently computed address.
 
+[Fallible growth](wasm-proof-memory.md#fallible-growth) normally uses the
+system `realloc` on a nonempty allocation. On macOS, repeated in-place
+doublings can leave large blocks cached at sizes the next batch cannot
+reuse. When an old payload above 2 MiB grows past its next power-of-two
+boundary, the runtime requests fresh storage, transfers only the live
+prefix and frees the old block. An exact power of two belongs to the
+smaller range. This policy affects physical storage only.
+
+`WITCHY_COUNT_ALLOCATIONS` counts each nonzero growth request once.
+`WITCHY_REPORT_LIVE` and `WITCHY_REPORT_PEAK` track requested payload
+bytes. A successful `realloc` adds only the increase. The fresh storage
+path charges both blocks until the old one is freed. Measure resident
+memory separately to see pages retained by the system allocator.
+
 ## Full native qualification on macOS ARM64
 
 From `witchyc/`, build with `mbx build --release --offline --target-dir

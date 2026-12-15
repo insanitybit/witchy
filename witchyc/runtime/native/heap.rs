@@ -37,12 +37,80 @@ fn pointer_arrays_transfer_ranges_and_release() {
         let empty = allocate(2, 0, 8, 8);
         assert_eq!(empty.addr(), 8);
         assert_eq!(range(empty, 0, 0, READ), empty);
-        release(empty, 0, 8);
+        // Exercise growth in this test so it has exclusive use of the shadow table.
+        let small = checked::witchy_checked_grow_array(2, empty, 0, 0, 4, 8, 8);
+        assert!(!small.is_null());
+        range(small, 0, 1, INIT).cast::<u64>().write(73);
+        let failed = checked::witchy_checked_grow_array(2, small, 4, 1, usize::MAX, 8, 8);
+        assert!(failed.is_null());
+        assert_eq!(range(small, 0, 1, READ).cast::<u64>().read(), 73);
+        let large = checked::witchy_checked_grow_array(2, small, 4, 1, 8, 8, 8);
+        assert!(!large.is_null());
+        range(large, 1, 1, INIT).cast::<u64>().write(42);
+        let words = range(large, 0, 2, TAKE).cast::<u64>();
+        assert_eq!(core::slice::from_raw_parts(words, 2), &[73, 42]);
+        release(large, 8, 8);
+
+        let units = allocate(2, 2, 0, 1);
+        range(units, 0, 2, INIT);
+        let more = checked::witchy_checked_grow_array(2, units, 2, 2, 5, 0, 1);
+        assert!(!more.is_null());
+        range(more, 0, 2, TAKE);
+        release(more, 5, 0);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn grow_from_empty_preserves_prefix_and_overflow_keeps_the_owner() {
+    witchy_allow_allocator();
+    unsafe {
+        let empty = witchy_allocate_array(2, 0, 8, 8);
+        let first = witchy_grow_array(2, empty, 0, 0, 2, 8, 8);
+        assert!(!first.is_null());
+        first.cast::<u64>().write(73);
+        for impossible in [usize::MAX / 8, usize::MAX] {
+            assert!(witchy_grow_array(2, first, 2, 1, impossible, 8, 8).is_null());
+            assert_eq!(first.cast::<u64>().read(), 73);
+        }
+        let next = witchy_grow_array(2, first, 2, 1, 4096, 8, 8);
+        assert!(!next.is_null());
+        assert_eq!(next.cast::<u64>().read(), 73);
+        next.cast::<u64>().add(4095).write(99);
+        witchy_release_bytes(next, 4096 * 8);
+
+        let units = witchy_allocate_array(2, 4, 0, 1);
+        let more = witchy_grow_array(2, units, 4, 4, usize::MAX, 0, 1);
+        assert_eq!(more.addr(), 1);
+        witchy_release_bytes(more, 0);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn large_grow_crosses_a_cache_boundary_only_after_success() {
+    witchy_allow_allocator();
+    unsafe {
+        let start = 2 * 1024 * 1024 + 1;
+        let end = 2 * start;
+        let old = witchy_allocate_array(2, start, 1, 1);
+        assert!(!old.is_null());
+        old.write(73);
+        assert!(witchy_grow_array(2, old, start, 1, usize::MAX, 1, 1).is_null());
+        assert_eq!(old.read(), 73);
+        let old_address = old.addr();
+        let new = witchy_grow_array(2, old, start, 1, end, 1, 1);
+        assert!(!new.is_null());
+        assert_ne!(new.addr(), old_address);
+        assert_eq!(new.read(), 73);
+        new.add(end - 1).write(99);
+        witchy_release_bytes(new, end);
     }
 }
 
 unsafe extern "C" {
     fn malloc(bytes: usize) -> *mut c_void;
+    fn realloc(address: *mut c_void, bytes: usize) -> *mut c_void;
     fn free(address: *mut c_void);
 }
 
@@ -153,6 +221,14 @@ extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *
 }
 
 fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
+    // SAFETY: no previous storage.
+    unsafe { request_bytes(grant, ptr::null_mut(), 0, bytes, align) }
+}
+
+/// A nonzero previous extent names an exclusively owned system allocation of
+/// that size, strictly smaller than the requested size. Only a successful
+/// request transfers it to the returned pointer.
+unsafe fn request_bytes(grant: u64, old: *mut u8, previous: usize, bytes: usize, align: usize) -> *mut u8 {
     let mode = MODE.load(Relaxed);
     if mode & GRANT == 0 || grant != 2 || !align.is_power_of_two() || align > 8 {
         trap();
@@ -168,9 +244,15 @@ fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
     if bytes > isize::MAX as usize {
         return ptr::null_mut();
     }
-    let data = unsafe { malloc(bytes) }.cast::<u8>();
+    let data = if previous == 0 {
+        // Empty and zero-stride allocations use sentinels, never libc pointers.
+        unsafe { malloc(bytes) }
+    } else {
+        unsafe { realloc(old.cast(), bytes) }
+    }.cast::<u8>();
     if mode & (LIVE | PEAK) != 0 && !data.is_null() {
-        let total = BYTES.fetch_add(bytes, Relaxed) + bytes;
+        let added = bytes - previous;
+        let total = BYTES.fetch_add(added, Relaxed) + added;
         if mode & PEAK != 0 {
             HIGH_WATER.fetch_max(total, Relaxed);
         }
@@ -182,6 +264,37 @@ fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 extern "C" fn witchy_allocate_array(grant: u64, count: usize, stride: usize, align: usize) -> *mut u8 {
     witchy_allocate_bytes(grant, count.saturating_mul(stride), align)
+}
+
+/// The caller proved the original extent, an initialized prefix of movable
+/// elements, and no remaining loans. The grant and new byte size are checked
+/// just as for a fresh request. Null leaves the original allocation intact.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn witchy_grow_array(
+    grant: u64, data: *mut u8, capacity: usize, length: usize, requested: usize,
+    stride: usize, align: usize,
+) -> *mut u8 {
+    if length > capacity || requested <= capacity {
+        trap();
+    }
+    let previous = capacity * stride;
+    let bytes = requested.saturating_mul(stride);
+    // On macOS we observed the large-block cache retaining buffers grown
+    // in place past twice their original size. For blocks above 2 MiB keep
+    // each realloc sequence in one (2^k, 2^(k+1)] byte range so a repeated
+    // workload can reuse the freed blocks. This is only a space heuristic.
+    #[cfg(target_os = "macos")]
+    if previous > 2 * 1024 * 1024 && (previous - 1).leading_zeros() != (bytes - 1).leading_zeros() {
+        let fresh = allocate_bytes(grant, bytes, align);
+        if !fresh.is_null() {
+            unsafe {
+                witchy_copy_slice(fresh, data, length * stride);
+                witchy_release_bytes(data, previous);
+            }
+        }
+        return fresh;
+    }
+    unsafe { request_bytes(grant, data, previous, bytes, align) }
 }
 
 /// The consuming operation supplies the exact live allocation and its original size.

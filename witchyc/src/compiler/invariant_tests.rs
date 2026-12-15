@@ -12,6 +12,10 @@ fn prepared(library:&str,client:&str)->Result<Vec<Goal>,Diagnostic>{
     let library=&crate::compiler::exported(&library.replace("impl<T: Any> StableDeref for Vec<T>\n",""));let source=format!("{library}import 0\n{client}");let syntax=crate::compiler::parse_modules(&source,&[0,library.len()])?;
     let logical=super::check::program(&syntax)?;let goals=super::source_vc::prepare(&logical)?;super::instances::prepare(logical)?;Ok(goals)
 }
+// Share only this unmodified two-file program. Each changed library or client
+// still goes through parsing, checking, proof preparation and specialization.
+static LIBRARY_GOALS: std::sync::LazyLock<Vec<Goal>> =
+    std::sync::LazyLock::new(|| prepared(LIBRARY, "fn main():\n    return\n").unwrap());
 fn body<'a>(goals:&'a [Goal],name:&str)->&'a str{&goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body")).unwrap_or_else(||panic!("no body goal for {name}")).statement}
 #[test]
 fn only_a_sealed_type_states_an_invariant_and_only_over_its_own_fields(){
@@ -36,25 +40,25 @@ fn the_declaring_file_touches_the_fields_only_under_a_proof(){
 }
 #[test]
 fn a_value_that_arrives_satisfies_the_invariant_in_both_proof_models(){
-    let goals=prepared(LIBRARY,"fn main():\n    return\n").unwrap();
+    let goals = &*LIBRARY_GOALS;
     // Owned, in the record model; borrowed, in the memory model.
-    assert!(body(&goals,"Vec.push_spare").contains(PREMISE));
-    let borrowed=body(&goals,"Vec.push_spare_mut");
+    assert!(body(goals,"Vec.push_spare").contains(PREMISE));
+    let borrowed=body(goals,"Vec.push_spare_mut");
     for part in ["(g1 = cap)","(g0 ≤ g1)","(∀ j : Nat, ((0 : Nat) ≤ j ∧ j < g0) → cells j ≠ none) →","(∀ j : Nat, g0 ≤ j → cells j = none) →"]{assert!(borrowed.contains(part),"{part}: {borrowed}");}
     let without=LIBRARY.replace(INVARIANT,"");let plain=prepared(&without,"fn main():\n    return\n").unwrap();
     assert!(!body(&plain,"Vec.push_spare").contains(PREMISE));assert_ne!(body(&plain,"Vec.push_spare_mut"),borrowed);
 }
 #[test]
 fn the_declaring_file_shows_the_invariant_on_what_it_hands_back(){
-    let goals=prepared(LIBRARY,"fn main():\n    return\n").unwrap();
+    let goals = &*LIBRARY_GOALS;
     // The final state of the exclusive borrow and the returned vector are each checked: a
     // body that forgets the length changes what must be proved.
     let stale=LIBRARY.replace("            (*vector).length = index + 1\n","");assert_ne!(stale,LIBRARY);
-    assert_ne!(body(&prepared(&stale,"fn main():\n    return\n").unwrap(),"Vec.push_spare_mut"),body(&goals,"Vec.push_spare_mut"));
+    assert_ne!(body(&prepared(&stale,"fn main():\n    return\n").unwrap(),"Vec.push_spare_mut"),body(goals,"Vec.push_spare_mut"));
     let stale=LIBRARY.replace("            vector.length = index + 1\n","");assert_ne!(stale,LIBRARY);
-    assert_ne!(body(&prepared(&stale,"fn main():\n    return\n").unwrap(),"Vec.push_spare"),body(&goals,"Vec.push_spare"));
+    assert_ne!(body(&prepared(&stale,"fn main():\n    return\n").unwrap(),"Vec.push_spare"),body(goals,"Vec.push_spare"));
     // The leaves are there at all only because of the invariant.
-    let leaf="j = none) ∧ True)";assert!(body(&goals,"Vec.push_spare_mut").contains(leaf),"{}",body(&goals,"Vec.push_spare_mut"));
+    let leaf="j = none) ∧ True)";assert!(body(goals,"Vec.push_spare_mut").contains(leaf),"{}",body(goals,"Vec.push_spare_mut"));
     assert!(!body(&prepared(&LIBRARY.replace(INVARIANT,""),"fn main():\n    return\n").unwrap(),"Vec.push_spare_mut").contains(leaf));
 }
 #[test]
@@ -92,19 +96,19 @@ fn an_unchecked_take_needs_a_proof_and_its_bound_and_occupancy_are_obligations()
     let claim=body(&implicit,"grab");
     assert!(claim.contains("< cap")&&claim.contains("≠ none"),"{claim}");
     // The taken cell must be shown in bounds and holding a value.
-    let goals=prepared(LIBRARY,"fn main():\n    return\n").unwrap();
-    let borrowed=body(&goals,"Vec.take_last_mut");assert!(borrowed.contains("< cap")&&borrowed.contains("≠ none"),"{borrowed}");
+    let goals = &*LIBRARY_GOALS;
+    let borrowed=body(goals,"Vec.take_last_mut");assert!(borrowed.contains("< cap")&&borrowed.contains("≠ none"),"{borrowed}");
     // Taking a different cell is a different obligation.
     for(name,from,to)in [("Vec.take_last_mut","let item = memory.take_unchecked(&mut (*vector).data, index)","let item = memory.take_unchecked(&mut (*vector).data, length)")]{
         let changed=LIBRARY.replace(from,to);assert_ne!(changed,LIBRARY);
-        assert_ne!(body(&prepared(&changed,"fn main():\n    return\n").unwrap(),name),body(&goals,name));
+        assert_ne!(body(&prepared(&changed,"fn main():\n    return\n").unwrap(),name),body(goals,name));
     }
     // It moves the value out, so the element may own; nothing is copied.
     assert!(LIBRARY.contains("impl<T: Any> Vec<T>:")&&LIBRARY.contains("    pub fn take_last(input: Vec<T>)"));
 }
 #[test]
 fn a_proved_body_shows_what_its_proved_callees_require(){
-    let goals=prepared(LIBRARY,"fn main():\n    return\n").unwrap();let reserve=body(&goals,"Vec.reserve");
+    let goals = &*LIBRARY_GOALS;let reserve=body(goals,"Vec.reserve");
     // Neither call is refused outright any more; each requirement is a leaf of the caller's proof.
     assert!(!reserve.contains("(False)"),"{reserve}");
     for requirement in ["    requires memory.empty_range(target, 0, count)\n","    requires memory.initialized_range(source, 0, count)\n","    requires memory.empty_all(input)\n"]{

@@ -13,11 +13,20 @@ cannot be met. Both start with an empty initialized prefix. Pushing
 transfers the item to the first spare position. `push_spare_mut` never
 allocates: with no room left it returns the item and leaves the vector as
 it was. When the vector needs more room, `push_mut` and `reserve_mut` take
-the allocator and request a fresh allocation. If that request fails, the caller gets its
-owner back and can still use the original contents. A successful growth
-moves the initialized range, releases the old allocation and publishes the
-new pointer and capacity. The range proof tracks the payload ownership on
-both sides.
+the allocator and request a larger capacity. If the request fails, the
+caller retains the original owner, length, capacity and contents.
+
+`reserve` returns the vector directly when its capacity already suffices.
+Otherwise, when at least half the slots are live, it uses
+[`memory.try_grow`](wasm-proof-memory.md#fallible-growth). On native targets
+the system allocator can grow an existing block in place or move it.
+Large blocks that cross a size boundary on macOS can also take the
+[fresh storage path](native-backend.md#allocation-values-and-the-three-builds).
+When spare slots outnumber live ones, `reserve` allocates a new block,
+moves only the initialized prefix and releases the empty old block. This
+bounds how much unused storage the allocator might have to copy. Both
+paths preserve the order and single ownership of every live element.
+`String` uses the same mechanism through its byte vector.
 
 An element reference borrows the vector's initialized prefix. The loan
 must end before growth or release. A mutable slice permits modifications

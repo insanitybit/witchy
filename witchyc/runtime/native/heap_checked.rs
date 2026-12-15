@@ -2,12 +2,8 @@
 //! Payloads use the same layout as ordinary allocations. The checker stores
 //! live allocations by address and represents initialized cells as ranges.
 
-use super::{INIT, READ, TAKE, allocate_bytes, free, malloc, trap, witchy_release_bytes};
-use core::{ffi::c_void, mem::size_of, ptr, slice};
-
-unsafe extern "C" {
-    fn realloc(address: *mut c_void, bytes: usize) -> *mut c_void;
-}
+use super::{INIT, READ, TAKE, allocate_bytes, free, malloc, realloc, trap, witchy_release_bytes};
+use core::{mem::size_of, ptr, slice};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Span {
@@ -236,6 +232,38 @@ pub(crate) extern "C" fn witchy_checked_allocate_array(
         *link = allocation;
     }
     data
+}
+
+/// Independently check the incoming extent and prefix even when the request
+/// will fail. Keep the table lock across the complete transfer.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn witchy_checked_grow_array(
+    grant: u64, data: *mut u8, capacity: usize, length: usize, requested: usize,
+    stride: usize, align: usize,
+) -> *mut u8 {
+    if length > capacity || requested <= capacity {
+        trap();
+    }
+    if capacity == 0 {
+        if data.addr() != align { trap(); }
+    } else {
+        let old = unsafe { &*lookup(data) };
+        let prefix = Span { start: 0, end: length };
+        let expected = if length == 0 { &[][..] } else { slice::from_ref(&prefix) };
+        if old.count != capacity || old.stride != stride || old.init.spans() != expected {
+            trap();
+        }
+    }
+    let fresh = witchy_checked_allocate_array(grant, requested, stride, align);
+    if !fresh.is_null() {
+        unsafe {
+            let source = witchy_checked_array_range(data, 0, length, TAKE);
+            let target = witchy_checked_array_range(fresh, 0, length, INIT);
+            super::witchy_copy_slice(target, source, length * stride);
+            witchy_checked_release_array(data, capacity, stride);
+        }
+    }
+    fresh
 }
 
 fn lookup(data: *mut u8) -> *mut Allocation {

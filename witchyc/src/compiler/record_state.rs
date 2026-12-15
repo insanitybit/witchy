@@ -21,6 +21,14 @@ fn modeled_ordinals(m: &Model<'_>, place: &Place) -> Result<Vec<usize>> {
 }
 pub(super) fn read(s:&State,p:&Place)->Result<Symbol>{if p.pointer&&p.projections.is_empty()&&matches!(s.locals.get(&p.root),Some(Symbol::Permission)){return Ok(Symbol::Permission);}s.locals.get(&p.root).and_then(|v|v.field(&ordinals(p).ok()?)).cloned().ok_or_else(||error("record contracts missing logical place"))}
 fn scalar(v:&Symbol)->Result<&str>{if matches!(v,Symbol::Nat(_)|Symbol::Prop(_)){if let Some(text)=v.text(){return Ok(text);}}Err(error("record contracts scalar content is not modeled for opaque generic elements"))}
+fn allocation_success(m: &mut Model<'_>, s: &State, success: String, capacity: &str) -> Result<State> {
+    let mut ok = fork(m, s, success, true)?;
+    // A successful direct allocation in memory32 fits in a target-word count.
+    if m.types.unsigned("Usize").expect("target word").layout().bits == 32 {
+        ok.path.push((format!("{capacity} ≤ {}", u32::MAX), true));
+    }
+    Ok(ok)
+}
 fn fork(m:&mut Model<'_>,s:&State,guard:String,positive:bool)->Result<State>{m.count()?;let mut s=s.clone();s.path.push((guard,positive));Ok(s)}
 fn branch(m:&mut Model<'_>,s:&State,guard:&str,positive:bool)->Result<Option<State>> {
     if guard=="True"||guard=="False" {return Ok(((guard=="True")==positive).then(||s.clone()));}
@@ -131,17 +139,40 @@ fn value(m:&mut Model<'_>,s:State,e:&Expr,needed_after:bool)->Result<Vec<(State,
             }Ok(out)
         },
         Value::EntryConsole|Value::EntryInput|Value::EntryAllocator if m.is_caller()=>Ok(vec![(s,Symbol::Permission)]),
-        Value::EmptyAlloc{type_id}=>{let mut s=s;let id=m.allocation(&mut s,type_id - 1,"0".into())?;Ok(vec![(s,Symbol::Allocation(id))])},
+        Value::EmptyAlloc{type_id}=>{let mut s=s;let id=m.allocation(&mut s,type_id - 1,"0".into(),None)?;Ok(vec![(s,Symbol::Allocation(id))])},
+        Value::BoxOp(crate::compiler::operations::BoxOp::TryGrow, buffer, args) if !m.is_caller() => {
+            let mut out = Vec::new();
+            for (s, arguments) in values(m, s, args, true)? {
+                let [Symbol::Permission, Symbol::Allocation(old), capacity, length, requested] = arguments.as_slice() else {
+                    return Err(error("growth requires an allocator and an owned allocation"));
+                };
+                let (capacity, length, requested) = (scalar(capacity)?, scalar(length)?, scalar(requested)?);
+                let source = m.live_focus(&s, *old)?;
+                // These checks precede the allocator choice. In particular an underreported
+                // length could otherwise strand a live owner, and an overstatement reads a hole.
+                for (check, indexed) in super::record_model::prefix(&source.capacity, &source.cells, length, capacity) {
+                    m.check(&s, check, indexed)?;
+                }
+                m.check(&s, format!("{capacity} < {requested}"), false)?;
+                m.seen_unchecked(e);
+
+                let success = m.ghost("Prop")?;
+                out.push((fork(m, &s, success.clone(), false)?, Symbol::Sum(1, Box::new(Symbol::Allocation(*old)))));
+                let mut ok = allocation_success(m, &s, success, requested)?;
+                // Mint the successor while the old key is still live. A numerical address
+                // can stay the same, but never revives a pointer derived from the old owner.
+                let new = m.allocation(&mut ok, *buffer, requested.to_owned(), Some(source.cells))?;
+                ok.foci.get_mut(old).expect("original").live = "False".into();
+                out.push((ok, Symbol::Sum(0, Box::new(Symbol::Allocation(new)))));
+            }
+            Ok(out)
+        }
         Value::TryAlloc{allocator,capacity,type_id}=>{
             let after=needed_after||m.needs_value(capacity);let mut out=vec![];for(s,a)in value(m,s,allocator,after)?{if !matches!(a,Symbol::Permission){return Err(error("record caller allocation requires checked Allocator permission"));}for(s,c)in value(m,s,capacity,needed_after)?{
                 let cap=scalar(&c)?.to_string();let choose=m.ghost("Prop")?;let code=m.ranged_ghost()?;
                 out.push((fork(m,&s,choose.clone(),false)?,Symbol::Sum(1,Box::new(Symbol::Nat(code)))));
-                let mut ok=fork(m,&s,choose,true)?;
-                if m.types.unsigned("Usize").expect("target word").layout().bits == 32 {
-                    // A successful direct allocation in memory32 fits in a target-word count.
-                    ok.path.push((format!("{cap} ≤ {}", u32::MAX), true));
-                }
-                let id=m.allocation(&mut ok,type_id - 1,cap)?;out.push((ok,Symbol::Sum(0,Box::new(Symbol::Allocation(id)))));
+                let mut ok = allocation_success(m, &s, choose, &cap)?;
+                let id=m.allocation(&mut ok,type_id - 1,cap,None)?;out.push((ok,Symbol::Sum(0,Box::new(Symbol::Allocation(id)))));
             }}Ok(out)
         },
         Value::Exchange(left, right) => {
@@ -343,6 +374,10 @@ struct ProofOnlyNodes {
 fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
     fn place(p:&Place,out:&mut ProofOnlyNodes){for p in &p.projections{if let Projection::Index{value:v,..}=p{value(v,out);}}}
     fn value(e:&Expr,out:&mut ProofOnlyNodes){match &e.kind{
+        Value::BoxOp(crate::compiler::operations::BoxOp::TryGrow, _, args) => {
+            for arg in args { value(arg, out); }
+            out.storage.insert(e as *const Expr as usize);
+        }
         Value::Storage{receiver,index,value:payload,..}=>{value(receiver,out);value(index,out);if let Some(v)=payload{value(v,out);}out.storage.insert(e as *const Expr as usize);},
         Value::ProofUtf8(source) => { out.utf8 = true; value(source, out); },
         Value::BoxOp(crate::compiler::operations::BoxOp::IntoWord | crate::compiler::operations::BoxOp::FromWord | crate::compiler::operations::BoxOp::AskToken | crate::compiler::operations::BoxOp::AddressOf, _, fs) => { out.words = true; for v in fs { value(v, out); } },

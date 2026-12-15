@@ -22,6 +22,36 @@ impl Emitter<'_> {
             out.extend([0x0c, 0, 0x0b, 0x0b]);
         }
     }
+    /// Linear memory has no realloc helper. On success move the initialized prefix
+    /// and release the old extent. On failure return its untouched owner.
+    pub(super) fn grow_array(&mut self, out: &mut Vec<u8>, id: u32, args: &[Expr], result: Ty) {
+        let layout = &self.layouts.element_layouts()[id as usize];
+        let stride = layout.stride;
+        let request = crate::compiler::wasm::allocator::allocation_layout(stride, layout.alignment);
+        self.expr(out, &args[0]);
+        Self::memory(out, Ty::Allocator, false);
+        let old = self.capture(out, &args[1]);
+        let capacity = self.capture(out, &args[2]);
+        let length = self.capture(out, &args[3]);
+        out.push(0x42); signed(out, request as i64);
+        self.expr(out, &args[4]);
+        call(out, self.indices.try_alloc);
+        out.push(0x1a); // discard the allocator's error code
+        let output = self.result_locals(out, result);
+        indexed(out, 0x21, output + 1); // new base, zero on failure
+        self.tag_word(output);
+        indexed(out, 0x22, output);
+        out.extend([0x04, 0x40]); // if allocation failed
+        get(out, old); indexed(out, 0x21, output + 2);
+        out.push(0x05);
+        self.copy_bytes(out, output + 1, old, length, id);
+        get(out, old); get(out, capacity);
+        out.push(0x42); signed(out, stride as i64); out.push(0x7e);
+        call(out, self.indices.release);
+        out.push(0x0b);
+        for slot in output..output + 3 { get(out, slot); }
+    }
+
     pub(super) fn proved_cell(&mut self, out: &mut Vec<u8>, base: u32, index: u32, buffer: u32) -> u32 {
         let descriptor = &self.layouts.element_layouts()[buffer as usize];
         let stride = descriptor.stride;

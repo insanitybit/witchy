@@ -234,7 +234,7 @@ impl Lower<'_> {
             s::Value::BoxOp(op, id, vs) if op.token() => self.token(op, id, vs, locals, ty)?,
             s::Value::BoxOp(op, id, vs) => {
                 use crate::compiler::operations::BoxOp;
-                self.layouts.allocation_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::AllocateWith | BoxOp::IntoInner);
+                self.layouts.allocation_operations |= matches!(op, BoxOp::AllocateOwned | BoxOp::AllocateWith | BoxOp::IntoInner | BoxOp::TryGrow);
                 let element = if op == BoxOp::FreshPosition {
                     self.layouts.position_ids = true;
                     0

@@ -3,22 +3,67 @@ use super::proof::Goal;
 use crate::diagnostic::Diagnostic;
 fn prepared(text:&str)->Result<Vec<Goal>,Diagnostic>{let syntax=crate::compiler::parse(text)?;let logical=super::check::program(&syntax)?;let goals=super::source_vc::prepare(&logical)?;super::instances::prepare(logical)?;Ok(goals)}
 fn actual()->String{format!("{}fn main():\n    return\n",include_str!("../../library/wasm-vec.wy"))}
+// Compile the unchanged library once. Every mutation gets its own checks and goals.
+static LIBRARY_GOALS: std::sync::LazyLock<Vec<Goal>> =
+    std::sync::LazyLock::new(|| prepared(&actual()).unwrap());
 fn reserve(goals:&[Goal])->&Goal{goals.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="Vec.reserve"&&s.kind=="function_body")).expect("actual reserve body")}
 #[test]
 fn actual_allocation_and_cleanup_bodies_have_owned_proofs_without_name_rules(){
-    let source=actual();let goals=prepared(&source).unwrap();
+    let source=actual();let goals=&*LIBRARY_GOALS;
     for name in ["prefix_release_empty","Vec.close","Vec.reserve"]{assert!(goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.function==name&&s.kind=="function_body"&&s.record)));}
     let changed=source.replace("Vec","Parcel").replace("vec_","parcel_").replace(".length",".used").replace("    length:","    used:").replace("prefix(data, length, ","prefix(data, used, ");
-    let renamed=prepared(&changed).unwrap();let body=renamed.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="Parcel.reserve"&&s.kind=="function_body")).unwrap();assert_eq!(reserve(&goals).statement,body.statement);
+    let renamed=prepared(&changed).unwrap();let body=renamed.iter().find(|g|g.source.as_ref().is_some_and(|s|s.function=="Parcel.reserve"&&s.kind=="function_body")).unwrap();assert_eq!(reserve(goals).statement,body.statement);
 }
 #[test]
 fn allocation_failure_cannot_be_replaced_with_success_and_move_posts_are_not_invented(){
-    let source=actual();let original=prepared(&source).unwrap();
+    let source=actual();let original=reserve(&LIBRARY_GOALS);
     let start=source.find("    pub fn reserve(input: Vec<T>").unwrap();let end=source.find("    pub fn push(input: Vec<T>").unwrap();let raw=&source[start..end];
     let wrong=raw.replace("            Err(allocation_error):\n                return Err(input)","            Err(allocation_error):\n                return Ok(input)");assert_ne!(raw,wrong);
-    let changed=format!("{}{}{}",&source[..start],wrong,&source[end..]);let altered=prepared(&changed).unwrap();assert_ne!(reserve(&original).statement,reserve(&altered).statement);
-    let weak=source.replace("    ensures memory.same_prefix(target, old(source), count)\n","    ensures true\n");assert_ne!(weak,source);let weakened=prepared(&weak).unwrap();assert_ne!(reserve(&original).statement,reserve(&weakened).statement);
+    let changed=format!("{}{}{}",&source[..start],wrong,&source[end..]);let altered=prepared(&changed).unwrap();assert_ne!(original.statement,reserve(&altered).statement);
+    let weak=source.replace("    ensures memory.same_prefix(target, old(source), count)\n","    ensures true\n");assert_ne!(weak,source);let weakened=prepared(&weak).unwrap();assert_ne!(original.statement,reserve(&weakened).statement);
 }
+#[test]
+fn grow_consumes_an_exclusive_owner_and_requires_allocator_authority() {
+    let source = r#"fn expand<T: Any>(allocator: &Allocator, input: Allocation<T>, capacity: U64, length: U64, target: U64) -> Result<Allocation<T>, Allocation<T>>:
+    requires memory.prefix(input, length, capacity)
+    requires capacity < target
+    ensures match result:
+        Ok(output):
+            memory.prefix(output, length, target)
+            memory.equal_prefix(output, old(input), length)
+            memory.released(old(input))
+        Err(back):
+            memory.unchanged(back, old(input))
+    proof:
+        auto
+    return memory.try_grow(allocator, input, capacity, length, target)
+
+fn main():
+    return
+"#;
+    let goals = prepared(source).unwrap();
+    assert!(goals.iter().any(|g| g.source.as_ref().is_some_and(|s|
+        s.function == "expand" && s.kind == "function_body" && s.record)));
+    let call = "memory.try_grow(allocator, input, capacity, length, target)";
+    let contract = &source[source.find("    requires").unwrap()..source.find("    return").unwrap()];
+    // Generic owners get an implicit record obligation even when the
+    // author omitted the clauses. Concrete owners require an explicit proof.
+    let implicit = source.replace(contract, "");
+    assert!(prepared(&implicit).unwrap().iter().any(|g| g.source.as_ref().is_some_and(|s|
+        s.function == "expand" && s.kind == "function_body" && s.record)));
+    let concrete = implicit.replace("<T: Any>", "").replace("Allocation<T>", "Allocation<U64>");
+    for (changed, message) in [
+        (concrete, "requires a record proof"),
+        (source.replace(call, "memory.try_grow(allocator, &input, capacity, length, target)"), "owned Allocation"),
+        (source.replace(call, "memory.try_grow(0, input, capacity, length, target)"), "borrow arguments"),
+        (source.replace(&format!("return {call}"), &format!("let fresh = {call}\n    return Err(input)")), "moved"),
+        (source.replace(&format!("return {call}"), &format!("let view = &input\n    let fresh = {call}\n    let copy = view\n    return fresh")), "lent"),
+    ] {
+        let diagnostic = prepared(&changed).err().expect("invalid grow accepted");
+        assert!(diagnostic.message.contains(message), "{}", diagnostic.message);
+    }
+}
+
 #[test]
 fn recursive_ownership_posts_are_never_assumed(){
     let one="fn spin<T>(input: Allocation<T>):\n    ensures memory.released(old(input))\n    proof:\n        auto\n    spin(input)\nfn main():\n    return\n";
@@ -30,8 +75,7 @@ fn recursive_ownership_posts_are_never_assumed(){
 #[test]
 fn actual_reserve_proof_request_fits_bounded_checker(){
     // The library as shipped; the older fixture built vectors by hand, which a type invariant now refuses.
-    let source=actual();
-    let goals=prepared(&source).unwrap();let refs=goals.iter().collect::<Vec<_>>();
+    let goals=&*LIBRARY_GOALS;let refs=goals.iter().collect::<Vec<_>>();
     let marker=format!("WITCHY_BODY_CHECK_V2:{}:{}","0".repeat(64),goals.len());
     let module=super::proof_module::emit(super::proof_module::Namespace::Current,&refs,None).unwrap().audited(&marker).unwrap();
     let sizes=goals.iter().map(|g|format!("{{\"name\":{:?},\"kind\":{:?},\"statement\":{},\"prover\":{}}}",g.source_name,g.source.as_ref().map_or("authored",|s|s.kind),g.statement.len(),g.prover.as_ref().map_or(0,|s|s.len()))).collect::<Vec<_>>();
@@ -41,7 +85,7 @@ fn actual_reserve_proof_request_fits_bounded_checker(){
         std::fs::write(directory.join("sizes.json"),&report).unwrap();
         if module.len()<=1_048_576{std::fs::write(directory.join("module-shape-probe.lean"),&module).unwrap();}
     }
-    let requests=super::proof::request_sizes(&goals).unwrap();
+    let requests=super::proof::request_sizes(goals).unwrap();
     assert!(requests.iter().all(|bytes|*bytes<=65536),"a reserve proof request exceeds 65536 bytes: {requests:?}");
 }
 
@@ -172,7 +216,7 @@ impl<T> Vec<T>:
 }
 #[test]
 fn a_consumed_owner_is_released_only_by_the_callees_word(){
-    let source=actual();let goals=prepared(&source).unwrap();let push=body(&goals,"Vec.push");
+    let source=actual();let push=body(&LIBRARY_GOALS,"Vec.push");
     // The imported callee facts, not the callee bodies, are what vec_push is checked against.
     let weaker=source.replace("                memory.cell(output.data, old(input.length), item)\n                memory.unchanged_except(output.data, old(input.data), old(input.length))","                memory.unchanged_except(output.data, old(input.data), old(input.length))");assert_ne!(weaker,source);
     assert_ne!(body(&prepared(&weaker).unwrap(),"Vec.push").statement,push.statement);

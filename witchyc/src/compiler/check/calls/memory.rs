@@ -705,6 +705,32 @@ impl Checker<'_> {
                 }
                 return Err(error("box_ref and box_mut require a loan of Box<T>"));
             }
+            "try_grow" => {
+                let [grant, owner, old, length, requested] = args else {
+                    return Err(error("memory.try_grow takes an allocator loan, owned Allocation, old capacity, initialized length and new capacity"));
+                };
+                if self.record_proof.is_none() {
+                    return Err(self.proof_required("memory.try_grow requires a record proof of the allocation's initialized prefix and growth"));
+                }
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let grant = self.argument(grant, Ty::Borrow { mutable: false, pointee: Pointee::Allocator })?;
+                let hint = expected.and_then(|ty| self.layouts.result_sum(ty)).map(|sum| sum.arms[0]);
+                let owner = self.expr_expected(owner, hint)?;
+                let Ty::Allocation(id) = owner.ty else {
+                    return Err(error("memory.try_grow requires an owned Allocation<T>"));
+                };
+                let layout = &self.layouts.element_layouts()[id as usize];
+                if !layout.direct {
+                    return Err(error("memory.try_grow requires an owned Allocation<T>"));
+                }
+                self.element_limits.push(layout.element);
+                let old = self.expect(old, Ty::U64)?;
+                let length = self.expect(length, Ty::U64)?;
+                let requested = self.expect(requested, Ty::U64)?;
+                let ty = self.layouts.result([owner.ty, owner.ty])?;
+                self.keep(saved, mark, ty);
+                (ty, Value::BoxOp(crate::compiler::operations::BoxOp::TryGrow, id, vec![grant, owner, old, length, requested]))
+            }
             "try_allocate" => {
                 let ty = expected.ok_or_else(|| error("memory.try_allocate requires Result<Allocation<T>, U64> context"))?;
                 let arms = self.layouts.result_sum(ty).ok_or_else(|| error("memory.try_allocate requires Result<Allocation<T>, U64> context"))?.arms;

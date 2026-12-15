@@ -46,6 +46,20 @@ impl Body<'_, '_> {
                 Ok(Vec::new())
             }
             FreshPosition => unreachable!("handled before reading the element layout"),
+            TryGrow => {
+                let grant = self.allocator_grant(&args[0])?;
+                let old = self.one(&args[1])?;
+                let capacity = self.one(&args[2])?;
+                let length = self.one(&args[3])?;
+                let requested = self.one(&args[4])?;
+                let layout = self.layout.storage(element)?;
+                let stride = self.constant(u64::from(layout.size));
+                let align = self.constant(u64::from(layout.align));
+                let grow = if self.check_allocations { Runtime::CheckedGrowArray } else { Runtime::GrowArray };
+                let new = self.runtime_value(grow, &[grant, old, capacity, length, requested, stride, align])?;
+                let failed = self.fb.ins().icmp_imm_s(super::IntCC::Equal, new, 0);
+                self.result(result, failed, |_| Ok(vec![new]), |_| Ok(vec![old]))
+            }
             AllocateOwned => {
                 let grant = self.allocator_grant(&args[0])?;
                 let payload = self.abi_lanes(&args[1])?;

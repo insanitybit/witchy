@@ -52,10 +52,13 @@ impl Model<'_> {
     pub fn needs(&self,body:&[Stmt])->bool{self.caller.as_ref().is_some_and(|c|!super::contract_sites::record_sites(body,c.functions).is_empty())}
     pub fn needs_value(&self,e:&Expr)->bool{self.caller.as_ref().is_some_and(|c|super::contract_sites::has_record(e,c.functions))}
     pub fn record_call(&self,call:&InstanceCall)->bool{self.caller.as_ref().is_some_and(|c|c.functions[call.definition.0 as usize].contract.as_ref().is_some_and(|c|c.record.is_some()))}
-    pub fn allocation(&mut self,s:&mut State,buffer:u32,capacity:String)->Result<u32>{
+    pub fn allocation(&mut self, s: &mut State, buffer: u32, capacity: String, prefix: Option<String>) -> Result<u32> {
         self.count()?;if !self.is_caller()&&self.contract.is_some_and(|c|self.types.element_layouts()[buffer as usize].element!=c.element){return Err(error("record allocation requires actual generic element"));}let id=self.next_focus;self.next_focus+=1;let key=self.ghost("Key")?;
         for other in s.foci.values(){s.path.push((format!("{} → {key} ≠ {}",other.live,other.key),true));}
-        let cells=self.bind("Nat → Option α","(fun _ : Nat => (none : Option α))".into())?;
+        let cells = match prefix {
+            Some(cells) => cells,
+            None => self.bind("Nat → Option α", "(fun _ : Nat => (none : Option α))".into())?,
+        };
         s.foci.insert(id,Focus{element:self.types.element_layouts()[buffer as usize].element,key,capacity,cells,provenance:"allocation",known:true,live:"True".into(),moved:None});Ok(id)
     }
     pub fn element_option(&self,s:&State,value:&Symbol)->Result<String>{
@@ -228,8 +231,7 @@ impl Model<'_> {
             },
             Predicate::Prefix(p,n,c)=>{
                 let cells=self.cells(p,s,result)?;let cap=self.focus_path(p,s,result)?.capacity;let n=self.term(n,s,result)?;let c=self.term(c,s,result)?;
-                vec![(format!("{cap} = {c}"),false),(format!("{n} ≤ {c}"),false),
-                    (format!("∀ j : Nat, j < {n} → {cells} j ≠ none"),true),(format!("∀ j : Nat, {n} ≤ j → {cells} j = none"),true)]
+                prefix(&cap, &cells, &n, &c)
             },
             Predicate::Unchanged(a,b)=>{let fa=self.focus_path(a,s,result)?;let fb=self.focus_path(b,s,result)?;vec![(format!("{} = {}",fa.key,fb.key),false),(format!("{} = {}",fa.capacity,fb.capacity),false),(format!("∀ j : Nat, {} j = {} j",fa.cells,fb.cells),true)]},
             Predicate::Except(a,b,i)=>{let i=self.term(i,s,result)?;self.interest(&i)?;let fa=self.focus_path(a,s,result)?;let fb=self.focus_path(b,s,result)?;
@@ -671,4 +673,14 @@ pub(super) fn finish(program:&Program,bodies:Result<Option<Bodies>>,memory:&Resu
     }
     prepared.proved_arithmetic.extend(proved_traps);
     prepared.goals=goals;Ok(prepared)
+}
+
+/// The same exact prefix is required by memory.prefix and before a fallible grow.
+pub(super) fn prefix(cap: &str, cells: &str, n: &str, c: &str) -> Vec<(String, bool)> {
+    vec![
+        (format!("{cap} = {c}"), false),
+        (format!("{n} ≤ {c}"), false),
+        (format!("∀ j : Nat, j < {n} → {cells} j ≠ none"), true),
+        (format!("∀ j : Nat, {n} ≤ j → {cells} j = none"), true),
+    ]
 }

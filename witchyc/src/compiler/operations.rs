@@ -209,6 +209,10 @@ pub(super) enum StorageOp { GetUnchecked, RefUnchecked,
 pub(super) const SCHEDULER_TOKENS: u64 = 3458764513820540928;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMut, IntoInner, FromBox, FromAllocation, FromLoan, WrappingAdd, PointerAddress, Follow, FollowMut, FollowLoan, FollowLoanMut, Enclosing,
+    /// Fallible growth of an owned allocation. Operands are the allocator loan, owner,
+    /// old capacity, initialized length and new capacity. The record proof checks the
+    /// whole prefix and the original extent before either outcome is available.
+    TryGrow,
     /// A box given up as its address, and a box taken back from one: the trusted library's way
     /// to hand an owner through a word (a task's pause token). Unchecked: nothing ties the word
     /// to a live box but the code that passes it.
