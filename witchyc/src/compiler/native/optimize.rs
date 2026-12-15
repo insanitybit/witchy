@@ -118,6 +118,7 @@ pub(super) struct Pipeline {
     broad_reuse: bool,
     regions: super::regions::Regions,
     regions_enabled: bool,
+    pub(super) loan_reads: super::inline::loan_reads::Readers,
     schedule_budget: Option<usize>,
     field_pairs: bool,
     field_cycle_budget: usize,
@@ -288,6 +289,7 @@ impl Pipeline {
         let mut unrestricted = false;
         let mut fields = literals;
         let mut pressure = literals;
+        let mut loan_reads = literals;
         let mut field_pairs = literals;
         let mut continuations = literals;
         let mut diamonds = literals;
@@ -472,6 +474,7 @@ impl Pipeline {
                 "relations" => relations = false,
                 "fields" => fields = false,
                 "pressure" => pressure = false,
+                "loanreads" => loan_reads = false,
                 "fieldpairs" => field_pairs = false,
                 "continuations" => continuations = false,
                 "diamonds" => diamonds = false,
@@ -546,6 +549,9 @@ impl Pipeline {
             effects: effects.then(|| super::effects::Queries::new(ceiling, projections)),
             regions: super::regions::Regions::new(regions, fields, continuations, diamonds, overwrites, ceiling),
             regions_enabled: regions,
+            loan_reads: super::inline::loan_reads::Readers::new(
+                if loan_reads && regions && captures && joined && effects { cap(65536) } else { 0 }
+            ),
             field_pairs: field_pairs && pairs && joined,
             schedule_budget: (regions && fields && pressure).then_some(cap(65536)),
             field_cycle_budget: if regions && field_cycle { cap(32768) } else { 0 },
@@ -2155,7 +2161,14 @@ impl Pipeline {
             let removed = super::inline::captures(f, fragments, false, false, decisions.as_mut());
             (if removed > 0 { "applied" } else { "no-private-word" }, cost, removed)
         };
+        let before = self.loan_reads.remaining;
+        let carried = if before >= cost {
+            self.loan_reads.carry(f, decisions.as_mut())
+        } else { 0 };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if carried > 0 { "applied" } else { status };
+            let visits = visits + before - self.loan_reads.remaining;
+            let removed = removed + carried;
             report.row(contracts::CAPTURES, index, "post-inline", decisions.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{visits}\t{removed}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }

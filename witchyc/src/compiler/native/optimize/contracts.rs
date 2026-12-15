@@ -304,7 +304,7 @@ pub(super) const SPECIALIZE: Contract = Contract {
 pub(super) const CAPTURES: Contract = Contract {
     name: "captures",
     requires: "inlined body",
-    reads: "slots,accesses,escapes",
+    reads: "slots,accesses,escapes,shared word readers",
     writes: "SSA fields,arguments",
     invalidates: "flow,definitions,memory",
     charges: "instructions,edge arguments",

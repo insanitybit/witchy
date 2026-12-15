@@ -2005,6 +2005,18 @@ tracks at most 32 intervals in bodies of up to 2,048 instructions
 and 64 slots. See `overwritten` and `folded` in the frame report.
 Disable the walk with `overwrites`, `frames` or `initializers`.
 
+A caller can carry a changing stack word in SSA across direct calls
+that borrow it. For an immutable U64 or I64 loan the compiler checks
+each use in the lowered callee, after inlining. Only plain full-word
+reads at offset zero and block arguments with a single proven origin
+qualify. Returning the pointer, forwarding it through a surviving call,
+or permitting an unknown store rejects that argument. The caller retains
+the stores, call and borrow. Only its own reloads from the exact private
+slot disappear. The same initialization and join limits apply as for
+capture promotion. Each side is limited to 512 instructions, with up to
+128 summaries and 65,536 instructions per module. Look for `loan-read`
+under `captures` or disable the transformation with `loanreads`.
+
 After scalar forwarding the guard pass checks up to sixteen conditional
 traps against dominating integer comparisons. It can match two loads of
 the same width, flags and address in a read-only function or across a

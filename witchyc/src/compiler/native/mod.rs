@@ -725,6 +725,9 @@ fn object(
         }
         let alias_enabled = alias::enabled();
         let mut flow = (alias_enabled || infer_ranges).then(|| optimizer.flow(&context.func));
+        if demanded.reuse_stack && optimizer.loan_reads.remaining != 0 && let Some(flow) = &flow {
+            optimizer.loan_reads.observe(&context.func, flow, function, &instance.function.params);
+        }
         let (merged, mut placement) = optimizer.induction(&mut context.func, flow.as_ref(), i, false)?;
         if merged {
             // Edges remain, but the header argument equivalences changed.

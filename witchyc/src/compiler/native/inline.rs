@@ -12,6 +12,7 @@ use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 mod stack;
 pub(super) use stack::{field_address, scaled};
 mod literals;
+pub(super) mod loan_reads;
 pub(super) use literals::carry_field;
 mod recursion;
 pub(super) use recursion::cheap_entry;

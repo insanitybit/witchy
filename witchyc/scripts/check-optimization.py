@@ -10089,6 +10089,75 @@ fn main(out: Console<Write>, allocator: Allocator):
             report.unlink()
 
 
+def check_loan_reads():
+    source = Path(tmp) / "observe.wy"
+    source.write_text("""import console
+
+fn sample(value: &U64, skip: Bool) -> U64:
+    if skip:
+        return 0
+    return *value
+
+fn relay(value: &U64, skip: Bool) -> U64:
+    return sample(value, skip)
+
+fn mutate(value: &mut U64):
+    *value += 1
+
+fn shared(seed: U64, size: U64) -> U64:
+    let mut state = seed
+    let mut result: U64 = 0
+    for i in 0..size:
+        state = state * 2 + i
+        result += sample(&state, i == 1)
+    return state + result
+
+fn indirect(seed: U64, size: U64) -> U64:
+    let mut state = seed
+    let mut result: U64 = 0
+    for i in 0..size:
+        state = state * 2 + i
+        result += relay(&state, i == 1)
+    return state + result
+
+fn changing(seed: U64, size: U64) -> U64:
+    let mut state = seed
+    for i in 0..size:
+        state = state * 2 + i
+        mutate(&mut state)
+    return state
+
+fn main(out: Console<Write>):
+    for i in 0..10:
+        out.print_int(shared(i, i))
+        out.print_int(indirect(i, i))
+        out.print_int(changing(i, i))
+""")
+    values = []
+    for seed in range(10):
+        state = changed = seed
+        total = 0
+        for i in range(seed):
+            state = state * 2 + i
+            changed = changed * 2 + i + 1
+            if i != 1:
+                total += state
+        values.extend((state + total, state + total, changed))
+    source.with_suffix(".expected").write_text("".join(f"{v}\n" for v in values))
+    # With the call present, carry the word across iterations. Keep
+    # both stores so the callee observes each updated value.
+    code, decisions = reported_body(source, "shared", "captures", stage="post-inline", **isolated)
+    assert "loan-read=2" in decisions and "load.i64" not in code, (code, decisions)
+    assert code.count("store ") == 2 and "call " in code, code
+    slow = body(source, "shared", WITCHY_NATIVE_OPT_DISABLE="loanreads", **isolated)
+    assert slow.count("load.i64") == 2, slow
+    # A forwarded loan and a writer must each retain the reloads.
+    for name in ("indirect", "changing"):
+        code, decisions = reported_body(source, name, "captures", stage="post-inline", **isolated)
+        assert "loan-read=" not in decisions and code.count("load.i64") == 2, (code, decisions)
+    body(source, "shared")
+
+
 def check_length_guards():
     source = Path(tmp) / "lengths.wy"
     source.write_text("""import console
@@ -10538,7 +10607,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

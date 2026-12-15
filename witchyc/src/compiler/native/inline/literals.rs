@@ -96,6 +96,21 @@ pub(super) fn promote_fields(
     typed: bool,
     reuse: bool,
     local_fields: bool,
+    sites: Option<&mut String>,
+) -> usize {
+    promote_selected(f, max_bytes, typed, reuse, local_fields, None, sites)
+}
+
+// For an observed stack word the caller still has to materialize the
+// borrow at each call. Use the existing field and join proof to replace
+// only the caller's reloads, leaving all observable stores intact.
+pub(super) fn promote_selected(
+    f: &mut ir::Function,
+    max_bytes: u32,
+    typed: bool,
+    reuse: bool,
+    local_fields: bool,
+    readers: Option<&super::loan_reads::Readers>,
     mut sites: Option<&mut String>,
 ) -> usize {
     // Keep formatting and traversal of diagnostic operands off the
@@ -145,6 +160,7 @@ pub(super) fn promote_fields(
             return 0;
         }
     }
+    let mut observed = BTreeSet::new();
     let mut refused = BTreeSet::new();
     let mut late = BTreeSet::new();
     // Retain the first assignment for join promotion. The most recent
@@ -169,6 +185,9 @@ pub(super) fn promote_fields(
                     continue;
                 };
                 let size = f.sized_stack_slots[slot].size;
+                if readers.is_some() && (size != 8 || f.sized_stack_slots[slot].key.is_some()) {
+                    continue;
+                }
                 if size > max_bytes || (!typed && size % 8 != 0) {
                     continue;
                 }
@@ -193,6 +212,10 @@ pub(super) fn promote_fields(
                         .then_some((slot, start))
                 };
                 match data {
+                    Data::Call { .. } if base == 0 && readers.is_some_and(|r| r.observes(f, i, j)) => {
+                        observed.insert(slot);
+                        continue;
+                    }
                     Data::Binary {
                         opcode: Op::Iadd, ..
                     } if j == 0 && field_address(dfg, dfg.first_result(i), typed).is_some() => {
@@ -263,6 +286,16 @@ pub(super) fn promote_fields(
             }
             previous = Some((slot, start + dfg.value_type(value).bytes()));
         }
+    }
+    if readers.is_some() {
+        let selected = |key: &(ir::StackSlot, u32)| key.1 == 0
+            && observed.contains(&key.0) && !refused.contains(&key.0)
+            && dfg.value_type(stores[key].0) == I64;
+        loads.retain(|(key, _, _)| selected(key) && updates.contains_key(key));
+        if loads.is_empty() {
+            return 0;
+        }
+        updates.retain(|key, _| selected(key));
     }
     // A changing field needs a value at every control-flow join. Bound
     // growth independently of the number of possible environment fields.
@@ -396,6 +429,9 @@ pub(super) fn promote_fields(
         record!("{}+{}/{i}=forward", key.0, key.1);
         replace_read(f, i, value);
         count += 1;
+    }
+    if readers.is_some() && count != 0 {
+        record!("loan-read={count}");
     }
     count
 }
