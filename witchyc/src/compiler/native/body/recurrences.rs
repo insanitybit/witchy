@@ -1,8 +1,9 @@
 //! Run the common prefix of four independent floating-point recurrences
 //! on two SIMD registers. Keep the original outer loop and all its effects.
-//! At each real iteration check every predicted input bit for bit before
-//! consuming the saved state. This also covers changes made by the suffix,
-//! NaNs, signed zero, early exit and a last group of fewer than four items.
+//! Prove the next item and all its inputs agree with the prediction or
+//! check each input bit for bit before consuming the saved state. This
+//! covers changes made by the suffix, NaNs, signed zero, early exit
+//! and a last group of fewer than four items.
 //! A lane that diverges continues in the original scalar loop.
 use super::numbers::literal;
 use super::{
@@ -10,6 +11,7 @@ use super::{
     unroll,
 };
 use crate::compiler::logical_body::{Binary, Float};
+use crate::compiler::{logical_body::InstanceCall, logical_place::Place, logical_visit::Visit};
 use cranelift_codegen::ir::{condcodes::FloatCC, immediates::Ieee64, types::F64X2};
 
 struct Input {
@@ -22,11 +24,13 @@ struct Input {
 struct Operands<'b> {
     inputs: Vec<Input>,
     locals: &'b [Local],
+    dependencies: Vec<u32>,
     cost: usize,
 }
 
 struct Plan<'a> {
     inputs: Vec<Input>,
+    stable: bool,
     item: Variable,
     next: Variable,
     count: Variable,
@@ -76,6 +80,10 @@ impl Operands<'_> {
             Logical::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
                 if seed {
                     scalar(self.locals, p.root, F64)?;
+                    // An earlier seed is rebuilt from its own inputs.
+                    if !self.inputs.iter().any(|a| a.id == p.root) {
+                        self.dependencies.push(p.root);
+                    }
                 } else {
                     self.input(p.root)?;
                 }
@@ -83,6 +91,7 @@ impl Operands<'_> {
             Logical::Float(Float::FromU64, args) if seed => {
                 let v = unroll::variable(&args[0])?;
                 scalar(self.locals, v, I64)?;
+                self.dependencies.push(v);
             }
             Logical::Float(Float::Add | Float::Sub | Float::Mul | Float::Div, args) => {
                 for a in args {
@@ -97,8 +106,41 @@ impl Operands<'_> {
     }
 }
 
-fn plan<'a>(locals: &[Local], test: &Expr, statements: &'a [Stmt]) -> Option<Plan<'a>> {
-    let (idx, _) = unroll::ascending(test, true)?;
+// A scalar SSA local is never changed through an escaped address.
+// Exclude even a read of a captured local in the suffix so an exchange,
+// rebind, match binding or call operand cannot invalidate the prediction.
+struct Suffix {
+    protected: Vec<u32>,
+    touched: bool,
+}
+
+impl Visit for Suffix {
+    fn root(&mut self, p: &Place) {
+        self.touched |= self.protected.contains(&p.root);
+    }
+
+    fn statement(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Set(id, _) => self.touched |= self.protected.contains(id),
+            Stmt::Match { arms, .. } => {
+                self.touched |= arms
+                    .iter()
+                    .filter_map(|arm| arm.binding)
+                    .any(|id| self.protected.contains(&id));
+            }
+            _ => {}
+        }
+    }
+
+    fn call(&mut self, call: &InstanceCall, _: bool) {
+        for arg in &call.args {
+            self.expr(arg);
+        }
+    }
+}
+
+fn plan<'a>(locals: &[Local], test: &Expr, statements: &'a [Stmt], save: bool) -> Option<Plan<'a>> {
+    let (idx, end) = unroll::ascending(test, true)?;
     let id = unroll::variable(idx)?;
     let [Stmt::Set(x, init), step, ..] = statements else {
         return None;
@@ -147,6 +189,7 @@ fn plan<'a>(locals: &[Local], test: &Expr, statements: &'a [Stmt]) -> Option<Pla
     }
     let mut p = Operands {
         inputs: vec![],
+        dependencies: vec![],
         locals,
         cost: 0,
     };
@@ -178,7 +221,29 @@ fn plan<'a>(locals: &[Local], test: &Expr, statements: &'a [Stmt]) -> Option<Pla
         p.inputs[k].written = true;
         p.check(e, false, 10)?;
     }
+    // The item is assigned from the outer counter before each checked
+    // step. Require a pure outer test, no later writes to the counter,
+    // and no seed that depends on a stale value of this or another seed.
+    let stable = save
+        && (matches!(end.kind, Logical::U64(_)) || unroll::variable(end).is_some())
+        && p.inputs[..seeds.len()].iter().any(|v| !v.literal)
+        && !p.dependencies.iter().any(|v| {
+            *v == id || *v == *counter || p.inputs[..seeds.len()].iter().any(|a| a.id == *v)
+        })
+        && {
+            p.dependencies.retain(|v| *v != *x);
+            p.dependencies
+                .extend(p.inputs[seeds.len()..].iter().map(|v| v.id));
+            p.dependencies.push(id);
+            let mut proof = Suffix {
+                protected: p.dependencies,
+                touched: false,
+            };
+            proof.block(suffix);
+            !proof.touched
+        };
     Some(Plan {
+        stable,
         inputs: p.inputs,
         item: scalar(locals, *x, I64)?,
         next: scalar(locals, id, I64)?,
@@ -246,9 +311,14 @@ impl Body<'_, '_> {
 
     fn try_recurrence(&mut self, test: &Expr, statements: &[Stmt]) -> Result<bool> {
         self.pairs.visits += 64;
-        let Some(p) = plan(&self.locals, test, statements) else {
+        let save =
+            self.pairs.saved_seeds && self.pairs.limit.saturating_sub(self.pairs.visits) >= 64;
+        let Some(p) = plan(&self.locals, test, statements, save) else {
             return Ok(false);
         };
+        if save {
+            self.pairs.visits += 64;
+        }
         // Charge seed evaluation, input keys, saved states and both copies
         // of the inner arithmetic against the shared expansion allowance.
         let cost = 42 + 16 * p.inputs.len() + 3 * p.cost;
@@ -259,11 +329,22 @@ impl Body<'_, '_> {
         self.pairs.growth += cost;
         self.pairs.packed += 1;
         if self.loops.measure {
-            self.pairs
-                .record(format_args!("f64x2:recurrence({})", p.inputs.len()));
+            self.pairs.record(format_args!(
+                "f64x2:recurrence({}){}",
+                p.inputs.len(),
+                if p.stable { "+saved-seeds" } else { "" }
+            ));
         }
         self.emit_recurrence_batch(test, &p)?;
         Ok(true)
+    }
+
+    fn recurrence_seeds(&mut self, p: &Plan) -> Result<Vec<Value>> {
+        self.block(&p.prefix[2..], None)?;
+        Ok(p.inputs
+            .iter()
+            .map(|arg| self.fb.use_var(arg.var))
+            .collect())
     }
 
     fn emit_recurrence_batch(&mut self, test: &Expr, p: &Plan) -> Result<()> {
@@ -274,7 +355,7 @@ impl Body<'_, '_> {
         let left = self.fb.declare_var(I64);
         self.fb.def_var(left, zero);
         let mut slots = vec![];
-        for arg in &p.inputs {
+        for (k, arg) in p.inputs.iter().enumerate() {
             let mut init = |ty, value| {
                 std::array::from_fn(|_| {
                     let v = self.fb.declare_var(ty);
@@ -283,8 +364,10 @@ impl Body<'_, '_> {
                 })
             };
             slots.push(Slot {
-                output: arg.written.then(|| init(F64, z)),
-                expected: (!arg.literal).then(|| init(I64, zero)),
+                // A reused lane bypasses initialization. Restore the
+                // unchanged seeds too, for the scalar tail and suffix.
+                output: (arg.written || p.stable && k < p.prefix.len() - 3).then(|| init(F64, z)),
+                expected: (!arg.literal && !p.stable).then(|| init(I64, zero)),
             });
         }
         let vectors: Vec<Vec<_>> = (0..WIDTH / 2)
@@ -301,18 +384,18 @@ impl Body<'_, '_> {
         self.switch_to(head);
         self.branch(test, run, exit)?;
         self.switch_to(run);
-        self.block(p.prefix, None)?;
-        let current: Vec<_> = p
-            .inputs
-            .iter()
-            .map(|arg| self.fb.use_var(arg.var))
-            .collect();
+        self.block(&p.prefix[..2], None)?;
+        let current = if p.stable {
+            None
+        } else {
+            Some(self.recurrence_seeds(p)?)
+        };
         // Reusing a computed state requires exact equality of all seeds
         // and captured operands. Literals already agree by construction.
         let previous = self.fb.use_var(saved);
         let remaining = self.fb.use_var(left);
         let mut reuse = self.fb.ins().icmp_imm_s(IntCC::NotEqual, remaining, 0);
-        for (&actual, slot) in current.iter().zip(&slots) {
+        for (&actual, slot) in current.iter().flatten().zip(&slots) {
             if let Some(v) = slot.expected {
                 let bits = self.bitcast_to(actual, I64);
                 let want = self.fb.use_var(v[0]);
@@ -343,6 +426,10 @@ impl Body<'_, '_> {
         // Predict just the total scalar seeds. Nothing in the suffix
         // (including break, writes and cleanup) is duplicated or moved.
         self.switch_to(pair);
+        let current = match current {
+            Some(v) => v,
+            None => self.recurrence_seeds(p)?,
+        };
         let item = self.fb.use_var(p.item);
         let next = self.fb.use_var(p.next);
         // Only the prediction uses wrapping offsets. It neither indexes

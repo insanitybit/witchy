@@ -2111,12 +2111,20 @@ budgets. Disable either `fixedloops` or `maps` to isolate it.
 
 Independent floating-point recurrences can execute a common prefix on
 two pairs of binary64 values. Only total operations on scalar values
-qualify. Every real outer iteration executes its original setup and
-compares the actual inputs with the predicted bits before reusing
-results. When a lane stops, the individual scalar loops resume at the
-first unexecuted iteration. The order of each lane's operations and the
-order of the outer loop's effects stay intact. Multiplication by a
-literal positive two can use addition of the same value to itself.
+qualify. Every real outer iteration tests the original bound and
+executes the checked counter step. Ordinarily it also recomputes the
+initial values and compares the actual inputs with the predicted bits.
+For functions with at most 512 checked nodes, the compiler can prove
+that the remaining statements leave the counter and all captured
+inputs untouched. A saved lane then supplies the exact initial values
+as well as its updated state, avoiding repeated work such as division
+by a scale. The report marks this case with `+saved-seeds`. Disable it
+with `WITCHY_NATIVE_OPT_DISABLE=savedseeds` to keep the bit comparisons.
+
+When a lane stops, each scalar loop resumes at its first unexecuted
+iteration. Operations within each lane and effects of the outer loop
+remain in source order. Multiplication by a literal positive two can
+use addition of the same value to itself.
 
 The native optimizer also recognizes a wrapping low word together with
 its exact carry or borrow into the high word. It forms a two-word

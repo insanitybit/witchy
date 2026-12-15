@@ -717,7 +717,7 @@ fn object(
         let mut choices = optimizer.aggregates(i, source, &layout)?;
         choices.extra = extra;
         choices.bundles |= normalized.is_some();
-        let mut pairs = optimizer.pairs();
+        let mut pairs = optimizer.pairs(source.checked_nodes);
         let mut loops = optimizer.loops(demanded.short_slices.get(i).copied().unwrap_or_default());
         let lowered = body::lower(
             builder,

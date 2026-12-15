@@ -13,6 +13,7 @@ use cranelift_frontend::Variable;
 #[derive(Default)]
 pub(in crate::compiler::native) struct Pairs {
     pub recurrences: bool,
+    pub saved_seeds: bool,
     pub snapshots: bool,
     pub compact: bool,
     pub(in crate::compiler::native) words: Vec<Word>,

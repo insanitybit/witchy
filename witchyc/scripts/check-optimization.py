@@ -10473,11 +10473,30 @@ fn orbit(out: &Console<Write>, n: U64, end: F64):
         out.print_int(x)
         out.print_int(i)
         out.print_int(F64.bits(total))
+        out.print_int(F64.bits(speed))
+
+fn stride(out: &Console<Write>, n: U64):
+    let mut index: U64 = 0
+    while index < n:
+        let x = index
+        index += 1
+        let speed = F64.from_u64(x) / 8.0
+        let mut a = speed
+        let mut b = 1.0
+        let mut i: U64 = 0
+        while i < 19 && a < 2.0:
+            a = a + b
+            b = b + speed
+            i += 1
+        out.print_int(F64.bits(b))
+        if x == 0:
+            index += 1
 
 fn change(out: &Console<Write>, n: U64, sign: F64):
     let mut factor = sign
     for x in 0..n:
         let mut count = 0.0
+        let seed = factor
         let mut product = 1.0
         let mut i: U64 = 0
         while i < 17 && 19.0 >= count:
@@ -10487,6 +10506,7 @@ fn change(out: &Console<Write>, n: U64, sign: F64):
         if x == 5:
             break
         out.print_int(F64.bits(product))
+        out.print_int(F64.bits(seed))
         factor = -factor
 
 fn noisy(out: &Console<Write>, n: U64):
@@ -10535,6 +10555,7 @@ fn main(out: Console<Write>):
     orbit(&out, 0, 7.0)
     orbit(&out, 9, 3.0)
     orbit(&out, 3, 0.0 / 0.0)
+    stride(&out, 8)
     change(&out, 10, 0.0)
     change(&out, 4, 2.0)
     noisy(&out, 4)
@@ -10571,10 +10592,19 @@ fn main(out: Console<Write>):
                 value += x / 4.0
                 total += value
                 i += 1
-            lanes.extend((x, i, bits(total)))
+            lanes.extend((x, i, bits(total), bits(x / 4.0)))
+    for x in (0, 2, 3, 4, 5, 6, 7):
+        speed = a = x / 8.0
+        b = 1.0
+        for _ in range(19):
+            if a >= 2.0:
+                break
+            a += b
+            b += speed
+        lanes.append(bits(b))
     for factor, n in ((0.0, 5), (2.0, 4)):
         for _ in range(n):
-            lanes.append(bits(factor ** 17))
+            lanes.extend((bits(factor ** 17), bits(factor)))
             factor = -factor
     lanes.extend((0, 1, 0, 1, 0))
     for word in (1 << 63, 2, 9218868437227405312, 9218868437227405312, 9221120237041090560):
@@ -10608,9 +10638,10 @@ fn main(out: Console<Write>):
             row = rows["carries", name]
             assert int(row["forwarded"]) == int(active and name in ("increase", "decrease", "mix")), row
         code = result.stderr.decode()
-        for name in ("orbit", "change", "noisy"):
+        for name in ("orbit", "change", "stride", "noisy"):
             row = rows["pairs", name]
             assert ("f64x2:recurrence" in row["decisions"]) == (active and name != "noisy"), row
+            assert ("+saved-seeds" in row["decisions"]) == (active and name == "orbit"), row
         twice = code.split("; : twice as lowered\n")[1].split("}")[0]
         assert ("fmul" in twice) == (mode == "disabled"), twice
         assert ("fadd" in twice) == (mode != "disabled"), twice
