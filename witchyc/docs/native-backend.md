@@ -1945,6 +1945,26 @@ decisions. For local comparisons, `WITCHY_NATIVE_OPT_DISABLE` accepts
 helper calls), `bytetable` (ordinary byte classification) and
 `descending` (omit the countdown proof).
 
+#### Constant fields and initialization
+
+Private calls can omit fields that have an all-zero representation in
+every incoming argument. The ordinary input plan still accounts for every
+field use. For an immutable scalar record without an address or vector
+carrier, the compiler intersects the zero-field masks of the constructors
+and follows whole-parameter forwarding. Task adapters and unknown sources
+break the inference. Each argument is evaluated in order before the call.
+The callee reconstructs the omitted words as zeros. This analysis uses
+the existing expression budget and requires `calls` and `computed`.
+
+For a dense constant object of two, four or eight bytes, the compiler can
+combine its fields into one little-endian store. When all bytes are equal,
+a proved range fill can use the runtime byte fill with the original byte
+extent. Padding, unknown lanes and nonuniform fills keep the corresponding
+ordinary operations. The allocation, failure path and logical sizes stay
+intact. The `pairs` report records `constant-store` and `byte-fill`.
+Disable both initialization steps and the zero argument analysis with
+`WITCHY_NATIVE_OPT_DISABLE=initializers`.
+
 #### Bounded arithmetic loops
 
 Small loops over fixed arrays can be expanded when the compiler can
@@ -1954,6 +1974,15 @@ Constant offsets then expose individual fields to store forwarding.
 In a single block, final disjoint stores into one exclusive plain-data
 loan can be grouped by offset. A possible trap, load or other effect
 ends the group.
+
+The `frames` pass can also drop an earlier initializer of a private
+stack slot when later stores in the same block cover all its bytes
+before any observer. An overlapping read ends the fact for that
+interval. A call, trap, fence or unknown address ends all facts.
+Source expressions and logical frame charges are unchanged. This walk
+tracks at most 32 intervals in bodies of up to 2,048 instructions
+and 64 slots. See `overwritten` and `folded` in the frame report.
+Disable the walk with `overwrites`, `frames` or `initializers`.
 
 After scalar forwarding the guard pass checks up to sixteen conditional
 traps against dominating integer comparisons. It can match two loads of

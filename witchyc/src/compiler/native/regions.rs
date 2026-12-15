@@ -114,17 +114,9 @@ fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Option<(Value
             opcode: Op::Iadd,
             args: [ptr, offset],
         } = d.insts[i] else { return None };
-        let ValueDef::Result(def, 0) = d.value_def(d.resolve_aliases(offset)) else {
-            return None;
-        };
-        let Data::UnaryImm {
-            opcode: Op::Iconst,
-            imm,
-        } = d.insts[def]
-        else {
-            return None;
-        };
-        delta = delta.checked_add(imm.bits())?;
+        // Fixed indices outside an expanded loop still use an explicit
+        // scale. Share the stack pass's bounded constant evaluator.
+        delta = delta.checked_add(super::inline::scaled(d, offset, true)?)?;
         base = base_of(ptr);
     }
     let ValueDef::Param(block, index) = d.value_def(base) else {

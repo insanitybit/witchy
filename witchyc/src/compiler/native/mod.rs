@@ -9,6 +9,7 @@ mod byte_table;
 mod input;
 mod output;
 mod optimize;
+mod overwrites;
 mod frames;
 mod guards;
 mod edges;

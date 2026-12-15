@@ -153,9 +153,9 @@ pub(super) const SHIFTS: Contract = Contract {
 
 pub(super) const PAIRS: Contract = Contract {
     name: "pairs",
-    requires: "private carriers or scalar recurrence",
-    reads: "lane dependencies,types,loop inputs,exits",
-    writes: "packed values,guarded loop prefix",
+    requires: "private carriers,scalar recurrence or dense constant layout",
+    reads: "lane dependencies,types,loop inputs,exits,storage cells",
+    writes: "packed values,guarded loop prefix,store width,fill stride",
     invalidates: "definitions,uses,flow",
     charges: "tree visits,growth",
     consumers: "scalar,codegen",
@@ -405,8 +405,8 @@ pub(super) const FRAMES: Contract = Contract {
     name: "frames",
     requires: "final physical body",
     reads: "stack addresses,operands,stack maps",
-    writes: "physical slots,stack addresses",
-    invalidates: "slot indices,frame layout",
+    writes: "physical slots,stack addresses,covered stack stores",
+    invalidates: "slot indices,frame layout,uses",
     charges: "slots,instructions,operands",
     consumers: "codegen",
 };

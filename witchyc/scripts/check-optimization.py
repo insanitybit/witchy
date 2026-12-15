@@ -9997,6 +9997,98 @@ fn main(console: Console<Write>):
         assert list(map(int, run(exe, "--output").stdout.splitlines())) == expected
 
 
+def check_initializers():
+    source = Path(tmp) / "fields.wy"
+    source.write_text("""import console
+
+type Pixel:
+    blue: U32
+    green: U32
+
+type Space:
+    narrow: U8
+    wide: U32
+
+fn channel(x: Pixel) -> U64:
+    return U32.to_u64(x.blue) + 3 * U32.to_u64(x.green)
+
+fn pass_on(sample: Pixel) -> U64:
+    return channel(sample)
+
+fn report(out: &Console<Write>, n: U32) -> U32:
+    out.print_int(U32.to_u64(n))
+    return n
+
+fn initialize(x: &mut Pixel):
+    *x = Pixel(305419896, 4294967295)
+
+fn padded(x: &mut Space):
+    *x = Space(7, 7)
+
+fn main(out: Console<Write>):
+    out.print_int(pass_on(Pixel(0, 0)))
+    out.print_int(pass_on(Pixel(0, report(&out, 5))))
+    let mut a = Pixel(9, 10)
+    initialize(&mut a)
+    out.print_int(U32.to_u64(a.blue))
+    out.print_int(U32.to_u64(a.green))
+    let mut b = Space(3, 4)
+    padded(&mut b)
+    out.print_int(U8.to_u64(b.narrow))
+    out.print_int(U32.to_u64(b.wide))
+""")
+    source.with_suffix(".expected").write_text("0\n5\n15\n305419896\n4294967295\n7\n7\n")
+    code, calls = reported_body(source, "channel", "calls", "signature")
+    assert "->fields(0x2)" in calls, calls
+    assert code.splitlines()[0].count("i64") == 2, code
+    for opts in ({"WITCHY_NATIVE_OPT_DISABLE": "initializers"}, {"WITCHY_NATIVE_OPT": "off"},
+                 {"WITCHY_NATIVE_OPT_BUDGET": "1"}):
+        assert body(source, "channel", **opts).splitlines()[0].count("i64") == 3
+    if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
+        fast, stores = reported_body(source, "initialize", "pairs", "lower")
+        assert "constant-store(8)" in stores and fast.count("store") == 1, (fast, stores)
+        assert body(source, "initialize", WITCHY_NATIVE_OPT_DISABLE="initializers").count("store") == 2
+        assert body(source, "padded").count("store") == 2
+    source.write_text(source.read_text().replace("Pixel(0, 0)", "Pixel(2, 0)"))
+    source.with_suffix(".expected").write_text("2\n5\n15\n305419896\n4294967295\n7\n7\n")
+    code, calls = reported_body(source, "channel", "calls", "signature")
+    assert "->fields" not in calls and code.splitlines()[0].count("i64") == 3, (calls, code)
+
+    if platform.machine() in ("arm64", "aarch64", "x86_64", "AMD64"):
+        # The same ordinary private argument feeds a complete fill. Keep
+        # both the empty range and a range that spans several kilobytes.
+        text = """import console
+import vec
+
+type Shade:
+    a: U32
+    b: U32
+
+fn fill(out: &Console<Write>, allocator: &Allocator, n: U64):
+    let Ok(data): Vec<Shade> = Vec.filled(allocator, n, Shade(0, 0)) else Err(code):
+        return
+    for i in 0..data.len():
+        let shade = data[i]
+        out.print_int(U32.to_u64(shade.a) + U32.to_u64(shade.b))
+    data.close()
+
+fn main(out: Console<Write>, allocator: Allocator):
+    fill(&out, &allocator, 0)
+    fill(&out, &allocator, 513)
+"""
+        for other in (0, 1):
+            source.write_text(text.replace("Shade(0, 0)", f"Shade(0, {other})"))
+            source.with_suffix(".expected").write_text(f"{other}\n" * 513)
+            report = source.with_suffix(".tsv")
+            fast = body(source, "Vec.filled", "--allocator", WITCHY_NATIVE_OPT_REPORT=str(report))
+            assert ("byte-fill(8)" in report.read_text()) == (other == 0), fast
+            report.unlink()
+            body(source, "Vec.filled", "--allocator", WITCHY_NATIVE_OPT_DISABLE="initializers",
+                 WITCHY_NATIVE_OPT_REPORT=str(report))
+            assert "byte-fill(" not in report.read_text()
+            report.unlink()
+
+
 def check_length_guards():
     source = Path(tmp) / "lengths.wy"
     source.write_text("""import console
@@ -10036,6 +10128,34 @@ fn main(out: Console<Write>, allocator: Allocator):
     for switch in ("guardchecks", "guards", "dominators"):
         slow = body(source, "checksum", "--allocator", WITCHY_NATIVE_OPT_DISABLE=switch)
         assert slow.count("trapnz") == 2 and "uge" in slow, slow
+
+
+def check_stack_overwrites():
+    source = Path(tmp) / "paint.wy"
+    source.write_text("""import console
+
+fn at(input: &[U64; 8], i: U64) -> U64:
+    return input[i]
+
+fn paint(seed: U64, index: U64) -> U64:
+    let mut a: [U64; 8] = [seed; 8]
+    a[0] = 1
+    a[1] = 3
+    a[2] = 4
+    a[3] = 5
+    a[4] = 6
+    return at(&a, index)
+
+fn main(out: Console<Write>):
+    for i in 0..8:
+        out.print_int(paint(i, i))
+""")
+    source.with_suffix(".expected").write_text("1\n3\n4\n5\n6\n5\n6\n7\n")
+    fast, decision = reported_body(source, "paint", "frames", **isolated)
+    assert decision.count("=overwritten") == 5, (decision, fast)
+    for feature in ("initializers", "frames", "overwrites"):
+        slow = body(source, "paint", WITCHY_NATIVE_OPT_DISABLE=feature, **isolated)
+        assert fast.count("store") + 5 == slow.count("store"), (fast, slow)
 
 
 def check_fixed_and_wide():
@@ -10352,7 +10472,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_length_guards, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

@@ -475,13 +475,27 @@ impl Body<'_, '_> {
                 let lanes = self.abi_lanes(operand()?)?;
                 let value = self.scratch(element)?;
                 self.store_typed(value, element, &lanes)?;
-                let stride = self.constant(u64::from(stride));
                 if self.check_allocations {
                     let zero = self.constant(0);
                     let mode = self.constant(0);
                     self.runtime_value(Runtime::CheckedArrayRange, &[base, zero, index, mode])?;
                 }
-                self.runtime(Runtime::FillArray, &[base, index, stride, value])?;
+                // The proved range lies in the original allocation, so its
+                // byte count fits. Use the runtime's byte-fill path when
+                // every byte of the complete representation is identical.
+                let (count, width) = if self.pairs.compact && stride > 1
+                    && let Some((bytes, bits)) = self.constant_word(self.layout.storage(element)?.as_ref(), &lanes)
+                    && (0..bytes).all(|i| bits >> (8 * i) & 255 == bits & 255)
+                {
+                    self.pairs.packed += 1;
+                    if self.loops.measure {
+                        self.pairs.record(format_args!("byte-fill({bytes})"));
+                    }
+                    (self.fb.ins().imul_imm_s(index, i64::from(bytes)), one)
+                } else {
+                    (index, self.constant(u64::from(stride)))
+                };
+                self.runtime(Runtime::FillArray, &[base, count, width, value])?;
             }
             ReadWordUnchecked | InitWordUnchecked => {
                 let temp = self.scratch(Ty::U64)?;

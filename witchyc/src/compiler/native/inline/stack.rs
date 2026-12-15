@@ -144,7 +144,7 @@ pub(super) fn stack_address(
 
 // Indexed fixed-array places use a scaled offset even for literal
 // subscripts. Accept only a complete, total constant expression.
-fn scaled(dfg: &ir::DataFlowGraph, v: ir::Value, typed: bool) -> Option<i64> {
+pub(in crate::compiler::native) fn scaled(dfg: &ir::DataFlowGraph, v: ir::Value, typed: bool) -> Option<i64> {
     use ir::{InstructionData as Data, Opcode as Op, ValueDef};
     let literal = |x| {
         let ValueDef::Result(i, _) = dfg.value_def(dfg.resolve_aliases(x)) else {
@@ -180,7 +180,7 @@ fn scaled(dfg: &ir::DataFlowGraph, v: ir::Value, typed: bool) -> Option<i64> {
     }
 }
 
-pub(super) fn field_address(
+pub(in crate::compiler::native) fn field_address(
     dfg: &ir::DataFlowGraph,
     mut base: ir::Value,
     typed: bool,

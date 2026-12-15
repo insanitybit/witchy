@@ -14,6 +14,7 @@ use cranelift_frontend::Variable;
 pub(in crate::compiler::native) struct Pairs {
     pub recurrences: bool,
     pub snapshots: bool,
+    pub compact: bool,
     pub copied: usize,
     pub sites: String,
     pub limit: usize,

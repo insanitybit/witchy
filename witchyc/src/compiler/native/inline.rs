@@ -10,6 +10,7 @@ use cranelift_module::FuncId;
 use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 mod stack;
+pub(super) use stack::{field_address, scaled};
 mod literals;
 pub(super) use literals::carry_field;
 mod recursion;

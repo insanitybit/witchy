@@ -106,6 +106,23 @@ impl Body<'_, '_> {
     pub(super) fn store_typed(&mut self, addr: Value, ty: Ty, lanes: &[Value]) -> Result<()> {
         let storage = self.layout.storage(ty)?;
         debug_assert_eq!(storage.cells.len(), lanes.len());
+        if self.pairs.compact && lanes.len() > 1
+            && let Some((bytes, bits)) = self.constant_word(&storage, lanes)
+        {
+            let ty = match bytes {
+                2 => cranelift_codegen::ir::types::I16,
+                4 => cranelift_codegen::ir::types::I32,
+                8 => I64,
+                _ => unreachable!(),
+            };
+            let value = self.fb.ins().iconst(ty, bits as i64);
+            self.fb.ins().store(MemFlagsData::new(), value, addr, 0);
+            self.pairs.packed += 1;
+            if self.loops.measure {
+                self.pairs.record(format_args!("constant-store({bytes})"));
+            }
+            return Ok(());
+        }
         for (cell, &value) in storage.cells.iter().zip(lanes) {
             let width = cell.integer_type();
             let value = if width == I64 {
@@ -118,6 +135,35 @@ impl Body<'_, '_> {
                 .store(MemFlagsData::new(), value, addr, cell.offset as i32);
         }
         Ok(())
+    }
+
+    // Pack a complete, constant element only. No byte of padding can
+    // be touched, and the original lane expressions have already run.
+    pub(super) fn constant_word(
+        &mut self,
+        storage: &super::super::layout::Storage,
+        lanes: &[Value],
+    ) -> Option<(u32, u64)> {
+        let size = storage.size;
+        if !cfg!(target_endian = "little") || !matches!(size, 2 | 4 | 8)
+            || lanes.len() != storage.cells.len()
+            || self.pairs.visits + lanes.len() > self.pairs.limit
+        {
+            return None;
+        }
+        self.pairs.visits += lanes.len();
+        let mut bits = 0;
+        let mut offset = 0;
+        for (cell, &value) in storage.cells.iter().zip(lanes) {
+            let bytes = u32::from(cell.bytes);
+            if cell.offset != offset || bytes == 0 || offset + bytes > size {
+                return None;
+            }
+            let mask = u64::MAX >> (64 - bytes * 8);
+            bits |= (self.literal_word(value)? & mask) << (offset * 8);
+            offset += bytes;
+        }
+        (offset == size).then_some((size, bits))
     }
 
     /// A sum's ABI payload is a union of words. The selected arm has exactly

@@ -61,6 +61,9 @@ enum Consensus {
     // Bits guaranteed zero and one on every incoming path.
     Partial(u64, u64),
     Bounds(u64, u64),
+    // Zero-valued fields common to all calls and the valid lane mask.
+    // These are facts about a whole private argument, never integer bits.
+    ZeroFields(u64, u64),
     // Cost hint only. Never becomes an ABI constant or a bounds proof.
     ShortSlice,
     Dynamic,
@@ -105,6 +108,9 @@ impl Consensus {
     }
 
     fn common(self, other: Self) -> Self {
+        if let (Self::ZeroFields(x, a), Self::ZeroFields(y, b)) = (self, other) {
+            return if a == b && x & y != 0 { Self::ZeroFields(x & y, a) } else { Self::Dynamic };
+        }
         match (self.masks(), other.masks()) {
             (Some((a, b)), Some((c, d))) => Self::known(a & c, b & d),
             _ => Self::Dynamic,
@@ -376,6 +382,7 @@ pub(super) fn inputs(
     track_short: bool,
     literal_limit: usize,
     tag_limit: usize,
+    zero_fields: bool,
     mut trace: Option<&mut Vec<SignatureTrace>>,
 ) -> super::Result<Private> {
     let mut records = vec![];
@@ -410,11 +417,12 @@ pub(super) fn inputs(
                     Consensus::Dynamic
                 },
             );
-            records.push(
-                !f.addressed.contains(&(j as u32))
-                    && layout.scalar_record(*ty)?
-                    && layout.vector_pair(*ty)?.is_none(),
-            );
+            let record = !f.addressed.contains(&(j as u32))
+                && layout.scalar_record(*ty)? && layout.vector_pair(*ty)?.is_none();
+            if zero_fields && record && !f.locals[j].mutable {
+                *constants.last_mut().unwrap() = Consensus::Unseen;
+            }
+            records.push(record);
         }
         constants.resize(offsets.last().unwrap() + count, Consensus::Dynamic);
         records.resize(offsets.last().unwrap() + count, false);
@@ -851,6 +859,23 @@ impl Demand {
             return;
         }
         match &arg.kind {
+            Value::Aggregate(fields)
+                if self.records.get(dest) == Some(&true)
+                    && (2..=64).contains(&fields.len())
+                    && fields.len() <= self.expression_fuel =>
+            {
+                self.expression_fuel -= fields.len();
+                // A bare literal has an all-zero representation at its
+                // declared width. Never treat a floating sign bit as zero.
+                let mut zero = 0;
+                for (k, field) in fields.iter().enumerate() {
+                    if matches!(field.kind, Value::U64(0) | Value::Bool(false)) {
+                        zero |= 1u64 << k;
+                    }
+                }
+                let all = u64::MAX >> (64 - fields.len());
+                self.incoming(dest, if zero == 0 { Consensus::Dynamic } else { Consensus::ZeroFields(zero, all) });
+            }
             Value::SliceOf(_, n) if *n < 16 => self.incoming(dest, Consensus::ShortSlice),
             Value::U64(n) => self.incoming(dest, Consensus::Literal(*n)),
             Value::Bool(b) => self.incoming(dest, Consensus::Literal(u64::from(*b))),
@@ -890,7 +915,7 @@ impl Demand {
             // all caller literals into it without another graph traversal.
             // During propagation every extra weakening beyond the original
             // three-state budget must pay for all outgoing edges up front.
-            if matches!(old, Consensus::Partial(..) | Consensus::Bounds(..))
+            if matches!(old, Consensus::Partial(..) | Consensus::Bounds(..) | Consensus::ZeroFields(..))
                 && common != Consensus::Dynamic
             {
                 let cost = if self.propagating { 1 + self.forwards[id].len() } else { 1 };
@@ -997,10 +1022,19 @@ impl Demand {
             }
         }
         for (id, value) in self.constants[..self.live.len()].iter().enumerate() {
-            if let Consensus::Literal(word) = *value
-                && self.live[id] == Input::All
-            {
-                self.live[id] = Input::Constant(word);
+            match (*value, self.live[id]) {
+                (Consensus::Literal(word), Input::All) => self.live[id] = Input::Constant(word),
+                // Field prologues already reconstruct omitted lanes with zero.
+                // Narrow only after solving all ordinary input and result uses.
+                (Consensus::ZeroFields(zero, all), input) if self.records[id] => {
+                    let mask = match input {
+                        Input::All => all,
+                        Input::Fields(required) => required,
+                        _ => continue,
+                    };
+                    self.live[id] = Input::Fields(mask & !zero);
+                }
+                _ => {}
             }
         }
     }

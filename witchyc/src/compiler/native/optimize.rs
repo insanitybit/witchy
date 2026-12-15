@@ -138,6 +138,7 @@ pub(super) struct Pipeline {
     local_fields: bool,
     fragment_budget: usize,
     pair_budget: usize,
+    compact: bool,
     scan: bool,
     widen: bool,
     widen_budget: usize,
@@ -173,6 +174,7 @@ pub(super) struct Pipeline {
     pub(super) divisors: bool,
     quotient: bool,
     frame_budget: Option<usize>,
+    init_budget: usize,
     quotient_budget: usize,
     carry_budget: Option<usize>,
     count_budget: Option<usize>,
@@ -337,6 +339,7 @@ impl Pipeline {
             _ => return Err(error("expected WITCHY_NATIVE_PROMOTION=auto or broad")),
         };
         let mut pairs = scan;
+        let mut compact = literals;
         let mut recurrences = scan;
         let mut snapshots = scan;
         let mut aggregates = literals;
@@ -364,6 +367,7 @@ impl Pipeline {
                 "captures" => captures = false,
                 "snapshots" => snapshots = false,
                 "pairs" => pairs = false,
+                "initializers" => compact = false,
                 "recurrences" => recurrences = false,
                 "stream" => stream = false,
                 "stdio" => local_streams = false,
@@ -559,6 +563,7 @@ impl Pipeline {
             fragment_budget: cap(1 << 16),
             capture_budget: if captures { cap(1 << 18) } else { 0 },
             recurrences: pairs && recurrences,
+            compact: compact && joined,
             pair_budget: if pairs { cap(65536) } else { 0 },
             scan,
             widen: widen && scan && fold,
@@ -579,6 +584,7 @@ impl Pipeline {
             shifts,
             divisors,
             quotient,
+            init_budget: if frames && compact && joined && overwrites { cap(65536) } else { 0 },
             frame_budget: frames.then(|| cap(1 << 18)),
             quotient_budget: if quotient { cap(1 << 18) } else { 0 },
             carry_budget: carries.then_some(cap(1 << 18)),
@@ -1315,15 +1321,19 @@ impl Pipeline {
         if f.sized_stack_slots.is_empty() { return Ok(()); }
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut decisions = self.report.as_ref().map(|_| String::new());
-        let before = self.frame_budget.unwrap_or(0);
+        let before = self.frame_budget.unwrap_or(0) + self.init_budget;
         let (status, removed) = match &mut self.frame_budget {
             Some(fuel) => super::frames::compact(f, fuel, decisions.as_mut()),
             None => ("disabled", 0),
         };
+        let stores = if self.init_budget != 0 {
+            super::overwrites::run(f, &mut self.init_budget, decisions.as_mut())
+        } else { 0 };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            let visits = before - self.frame_budget.unwrap_or(0);
+            let visits = before - self.frame_budget.unwrap_or(0) - self.init_budget;
+            let status = if stores > 0 { "applied" } else { status };
             report.row(contracts::FRAMES, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
-                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{removed}\t0\t0\t0\t0",
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t0\t{}\t0\t{removed}\t{stores}\t0\t0\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())
@@ -1398,7 +1408,7 @@ impl Pipeline {
         let choose = |trace| inputs(
             plan, marker, layout, self.calls, self.local_budget, self.expression_budget,
             self.returns, self.result_budget, self.scan && (self.fold || self.rangescan),
-            self.byte_path_budget.min(128), tag_limit, trace,
+            self.byte_path_budget.min(128), tag_limit, self.compact && self.expression_budget != 0, trace,
         );
         let Some(report) = &mut self.report else {
             return choose(None);
@@ -1408,7 +1418,7 @@ impl Pipeline {
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, 0, 0, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, 0, 0, false, None)?)
         } else {
             None
         };
@@ -1495,6 +1505,7 @@ impl Pipeline {
     pub(super) fn pairs(&self) -> super::body::pairs::Pairs {
         super::body::pairs::Pairs {
             snapshots: self.snapshots && self.pairs,
+            compact: self.compact && self.pairs,
             recurrences: self.recurrences,
             limit: self.pair_budget.min(256),
             ..Default::default()
