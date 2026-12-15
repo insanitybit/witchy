@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 mod stack;
 mod literals;
+pub(super) use literals::carry_field;
 mod recursion;
 pub(super) mod specialize;
 use stack::{forward_stack_loads, remove_unobserved_stack_stores, stack_address};

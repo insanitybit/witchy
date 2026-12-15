@@ -457,7 +457,7 @@ fn live_inputs(
 // Thread the latest assignment along each edge. A forward edge to a
 // single-predecessor block can use the assignment directly. Joins and
 // backwards edges receive a block parameter, filled after the walk.
-fn carry_field(
+pub(in crate::compiler::native) fn carry_field(
     f: &mut ir::Function,
     entry: ir::Block,
     initial: ir::Value,

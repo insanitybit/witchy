@@ -1,0 +1,158 @@
+//! Lower byte writes to the private producer's existing runtime buffer.
+//! Defer until after call and loop optimization so the original call
+//! remains a barrier to those passes and serves as the exact slow path.
+use super::{Result, error, inline::Candidates};
+use cranelift_codegen::{
+    cursor::{Cursor, FuncCursor},
+    ir::{
+        self, ExternalName, Function, InstBuilder, InstructionData as Data, MemFlagsData,
+        Opcode as Op, ValueDef,
+        condcodes::IntCC,
+        types::{I8, I64},
+    },
+};
+use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_object::ObjectModule;
+
+#[path = "../../../runtime/native/console/window.rs"]
+mod window;
+use window::Window;
+
+const GROWTH: usize = 24;
+const _: () = assert!(core::mem::offset_of!(Window, length) == 0);
+
+pub(super) fn lower(
+    f: &mut Function,
+    module: &mut ObjectModule,
+    print: FuncId,
+    budget: &mut usize,
+    room: &mut usize,
+) -> Result<usize> {
+    let d = &f.dfg;
+    let size = d.num_insts();
+    if *room < GROWTH
+        || size > 2048
+        || size > *budget
+        || d.ext_funcs.len() > 128
+        || !Candidates::calls(f).any(|id| id == print)
+    {
+        return Ok(0);
+    }
+    *budget -= size;
+    let mut sites = Vec::new();
+    'blocks: for b in f.layout.blocks() {
+        for site in f.layout.block_insts(b) {
+            let Data::Call {
+                opcode: Op::Call,
+                func_ref,
+                args,
+            } = d.insts[site]
+            else {
+                continue;
+            };
+            let ExternalName::User(reference) = d.ext_funcs[func_ref].name else {
+                continue;
+            };
+            let name = &f.params.user_named_funcs()[reference];
+            if name.namespace != 0 || FuncId::from_u32(name.index) != print {
+                continue;
+            }
+            let &[grant, byte, mode, _] = args.as_slice(&d.value_lists) else {
+                continue;
+            };
+            let ValueDef::Result(i, 0) = d.value_def(d.resolve_aliases(mode)) else {
+                continue;
+            };
+            if let Data::UnaryImm {
+                opcode: Op::Iconst,
+                imm,
+            } = d.insts[i]
+                && imm.bits() == 0
+            {
+                sites.push((site, grant, byte));
+                *room -= GROWTH;
+                if sites.len() == 4 || *room < GROWTH {
+                    break 'blocks;
+                }
+            }
+        }
+    }
+    if sites.is_empty() {
+        return Ok(0);
+    }
+    let state = module
+        .declare_data("witchy_output_window", Linkage::Import, true, false)
+        .map_err(error)?;
+    let symbol = module.declare_data_in_func(state, f);
+    for &(site, grant, byte) in &sites {
+        emit(f, symbol, site, grant, byte);
+    }
+    Ok(sites.len())
+}
+
+fn emit(
+    f: &mut Function,
+    symbol: ir::GlobalValue,
+    site: ir::Inst,
+    grant: ir::Value,
+    byte: ir::Value,
+) {
+    let start = f.layout.inst_block(site).unwrap();
+    let next = f.layout.next_inst(site).unwrap();
+    let [fast, slow, end] = [(); 3].map(|_| f.dfg.make_block());
+    f.layout.split_block(slow, site);
+    f.layout.split_block(end, next);
+    f.layout.insert_block(fast, slow);
+    f.layout.set_cold(slow);
+    let mut c = FuncCursor::new(f).at_bottom(start);
+    let mem = MemFlagsData::new();
+    let base = c.ins().symbol_value(I64, symbol);
+    let at = c.ins().load(I64, mem, base, 0);
+    // The launcher sets limit to capacity only for coalesced stdout and
+    // never changes it after entry. Zero sends every call to the runtime.
+    let limit = c.ins().load(
+        I64,
+        mem.with_readonly(true),
+        base,
+        core::mem::offset_of!(Window, limit) as i32,
+    );
+    let stdout = c.ins().icmp_imm_u(IntCC::Equal, grant, 1);
+    let byte_bound = match c.func.dfg.value_def(c.func.dfg.resolve_aliases(byte)) {
+        ValueDef::Result(i, 0) => match c.func.dfg.insts[i] {
+            Data::Unary {
+                opcode: Op::Uextend,
+                arg,
+            } => c.func.dfg.value_type(arg) == I8,
+            Data::UnaryImm {
+                opcode: Op::Iconst,
+                imm,
+            } => (0..256).contains(&imm.bits()),
+            _ => false,
+        },
+        _ => false,
+    };
+    let valid = if byte_bound {
+        stdout
+    } else {
+        let fits = c
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, byte, i64::from(u8::MAX));
+        c.ins().band(stdout, fits)
+    };
+    let zero = c.ins().iconst(I64, 0);
+    let limit = c.ins().select(valid, limit, zero);
+    let ok = c.ins().icmp(IntCC::UnsignedLessThan, at, limit);
+    c.ins().brif(ok, fast, &[], slow, &[]);
+
+    c.goto_bottom(fast);
+    let dst = c.ins().iadd(base, at);
+    let low = c.ins().ireduce(I8, byte);
+    c.ins()
+        .store(mem, low, dst, core::mem::offset_of!(Window, data) as i32);
+    let length = c.ins().iadd_imm_s(at, 1);
+    // No worker or foreign code can run a concurrent exit handler.
+    c.ins().store(mem, length, base, 0);
+    c.ins().jump(end, &[]);
+    c.goto_bottom(slow);
+    c.ins().jump(end, &[]);
+}

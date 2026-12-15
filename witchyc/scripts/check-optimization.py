@@ -920,6 +920,70 @@ fn main(out: Console<Write>, input: Console<Read>):
     assert errors[0] == errors[1]
 
 
+def check_byte_output():
+    # The cursor crosses a branch, a join and two full-window drains.
+    # The same primitive also writes stderr and must preserve that route.
+    source = Path(tmp) / "write.wy"
+    source.write_text("""import console
+
+fn loop_out(out: &Console<Write>, n: U64):
+    let mut i: U64 = 0
+    while i < n:
+        if i % 2 == 0:
+            out.print_byte(U8.truncate(i))
+        else:
+            out.print_byte(45)
+        if i % 93 == 0:
+            out.print_byte(10)
+        i += 1
+
+fn main(out: Console<Write>, err: Stderr):
+    err.print_byte(64)
+    loop_out(&out, 0)
+    loop_out(&out, 32779)
+    out.print_word(0)
+    out.print_byte(255)
+    err.print_byte(10)
+""")
+    manifest = source.with_suffix(".grants.toml")
+    manifest.write_text("[launch]\nversion = 1\n[stderr]\nerr = true\n")
+    report = source.with_suffix(".tsv")
+    expected = bytearray()
+    for i in range(32779):
+        expected.append(45 if i % 2 else i & 255)
+        if i % 93 == 0:
+            expected.append(10)
+    expected += bytes(8) + b"\xff"
+    for option in [{}, dict(WITCHY_NATIVE_OPT_DISABLE="byteoutput"),
+                   dict(WITCHY_NATIVE_CHECKED="1")]:
+        report.unlink(missing_ok=True)
+        trace = run(compiler, "build", source, "-o", exe, "--target=native", "--profile=release",
+                    "--manifest=" + str(manifest), WITCHY_NATIVE_OPT_REPORT=str(report),
+                    WITCHY_NATIVE_CLIF="loop_out", **option)
+        with report.open() as stream:
+            applied = {r["instance_key"].split("@")[0] for r in csv.DictReader(stream, delimiter="\t")
+                       if r["pass"] == "byteoutput" and r["status"] == "applied"}
+        assert ("loop_out" in applied) == (not option), applied
+        code = trace.stderr.split(b"; loop_out after Cranelift's mid-end\n")[1]
+        # CLIF omits the type suffix for a definition in the same block.
+        writes = re.findall(rb"\bstore(?:\.i8)? v\d+, v\d+\+16\b", code)
+        assert len(writes) == (0 if option else 3), writes
+        assert code.count(b"call ") == 3
+        result = run(exe)
+        assert result.stdout == expected and result.stderr == b"@\n"
+    idle = """import parallel
+
+fn main(out: Console<Write>, heap: Allocator):
+    let Ok(pool): Parallel<U64> = Parallel.new(&heap, 1, 1, 4096) else Err(code):
+        unreachable
+    out.print_byte(87)
+    pool.discard()
+"""
+    _, rows = byte_program(idle, streams="input=absent,output=local")
+    assert not any(r["pass"] == "byteoutput" for r in rows)
+    assert run(exe, "--allocator", "--output").stdout == b"W"
+
+
 def check_byte_input():
     text = """fn take(input: &Console<Read>, out: &Console<Write>) -> Bool:
     let next = input.next_byte()
@@ -1039,7 +1103,9 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
     out.print_int(work.join())
     data.close()
 """
-    byte_program(emit, streams="input=buffered,output=local")
+    _, rows = byte_program(emit, streams="input=buffered,output=local")
+    # A worker could still exit the process without receiving stdout.
+    assert not any(r["pass"] == "byteoutput" for r in rows)
     data.write_bytes(b"[")
     expected = (b"ready\n91\n" + b"j" * 16366 + b"\0" + b"j" * 16384
                 + b"\n" + b"j" * 32773 + b"a" * 32769 + b"42\n")
@@ -5180,6 +5246,95 @@ fn main(console: Console<Write>):
     separate = body(loops, "collect", WITCHY_NATIVE_INLINING="off",
                     WITCHY_NATIVE_OPT_DISABLE="checked-values")
     assert shared.count("trapnz") < separate.count("trapnz"), (shared, separate)
+
+
+def check_field_cycle():
+    source = Path(tmp) / "field.wy"
+    source.write_text("""import console
+
+type Record:
+    value: U64
+    tag: U64
+
+fn bump(r: &mut Record):
+    r.value += 1
+
+fn countdown(r: &mut Record, n: U64) -> U64:
+    let mut total: U64 = 0
+    while r.value > n:
+        total += r.value
+        r.value -= 1
+    return total
+
+fn step(r: &mut Record, n: U64) -> U64:
+    while r.value < n:
+        if r.value % 3 == 0:
+            r.value += 2
+        else:
+            r.value += 1
+        if r.value == 11:
+            return 99
+    return r.value
+
+fn indirect(r: &mut Record, n: U64) -> U64:
+    while r.value < n:
+        bump(r)
+        r.value += 1
+    return r.value
+
+fn mixed(r: &mut Record, n: U64) -> U64:
+    while r.value > n:
+        r.tag += r.value
+        r.value -= 1
+    return r.tag
+
+fn main(out: Console<Write>):
+    let mut r = Record(97, 3)
+    for i in 0..65:
+        out.print_int(countdown(&mut r, i))
+        out.print_int(r.value)
+        out.print_int(step(&mut r, 64 - i))
+        out.print_int(r.value)
+        out.print_int(indirect(&mut r, 101 - i))
+        out.print_int(r.value)
+        out.print_int(mixed(&mut r, 30 + i))
+        out.print_int(r.value)
+""")
+    value, tag = 97, 3
+    expected = []
+    for i in range(65):
+        stop = min(value, i)
+        expected.extend([sum(range(stop + 1, value + 1)), stop])
+        value = stop
+        while value < 64 - i:
+            value += 2 if value % 3 == 0 else 1
+            if value == 11:
+                expected.append(99)
+                break
+        else:
+            expected.append(value)
+        expected.append(value)
+        while value < 101 - i:
+            value += 2
+        expected.extend([value, value])
+        stop = min(value, 30 + i)
+        tag += sum(range(stop + 1, value + 1))
+        value = stop
+        expected.extend([tag, value])
+    source.with_suffix(".expected").write_text("".join(f"{x}\n" for x in expected))
+    report = source.with_suffix(".tsv")
+    on = body(source, "countdown", WITCHY_NATIVE_OPT_REPORT=str(report), **isolated)
+    with report.open() as stream:
+        status = {r["instance_key"].split("@")[0]: r["status"] for r in csv.DictReader(stream, delimiter="\t")
+                  if r["pass"] == "fieldcycle"}
+    assert status["countdown"] == status["step"] == "applied", status
+    assert status["indirect"] == status["mixed"] == "no-match", status
+    off = body(source, "countdown", WITCHY_NATIVE_OPT_DISABLE="fieldcycle", **isolated)
+    # An initial read still occurs on the original path. The store
+    # remains inside the loop so that early returns see the update.
+    assert on.index("load.i64") < on.index("jump ") < on.index("store ")
+    assert "load.i64" not in on[on.index("jump "):]
+    assert off.index("jump ") < off.index("load.i64")
 
 
 def check_ledger_fields():
@@ -9969,7 +10124,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

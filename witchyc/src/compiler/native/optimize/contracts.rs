@@ -21,6 +21,26 @@ pub(super) const STDIO: Contract = Contract {
     consumers: "lower,inline",
 };
 
+pub(super) const FIELD_CYCLE: Contract = Contract {
+    name: "fieldcycle",
+    requires: "direct mutable loan,unchanged field address,complete write set",
+    reads: "entry loop,access widths,call effects",
+    writes: "initial load,field arguments,forwarded loads",
+    invalidates: "arguments,definitions,uses",
+    charges: "reachable body,edge arguments",
+    consumers: "selects,Cranelift",
+};
+
+pub(super) const BYTE_OUTPUT: Contract = Contract {
+    name: "byteoutput",
+    requires: "no workers or foreign code,stdout grant",
+    reads: "runtime call,buffer bounds",
+    writes: "guarded byte,length",
+    invalidates: "flow,uses,memory",
+    charges: "body size,growth",
+    consumers: "Cranelift",
+};
+
 pub(super) const INPUT_RUNS: Contract = Contract {
     name: "inputruns",
     requires: "private byte input,inlining",

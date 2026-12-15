@@ -100,6 +100,7 @@ pub(super) struct Pipeline {
     pub(super) local_streams: bool,
     pub(super) runs_budget: usize,
     pub(super) buffer_input: bool,
+    output_budget: usize,
     pub(super) descending_budget: usize,
     pub(super) choice_budget: usize,
     table_budget: Option<usize>,
@@ -117,6 +118,7 @@ pub(super) struct Pipeline {
     broad_reuse: bool,
     regions: super::regions::Regions,
     regions_enabled: bool,
+    field_cycle_budget: usize,
     unroll: Option<usize>,
     expansion: usize,
     loop_visits: usize,
@@ -246,6 +248,7 @@ impl Pipeline {
         let mut local_streams = literals;
         let mut input_runs = literals;
         let mut buffer_input = literals;
+        let mut byte_output = literals;
         let mut descending = literals;
         let mut choice_bounds = literals;
         let mut bytetable = literals;
@@ -280,6 +283,7 @@ impl Pipeline {
         let mut diamonds = literals;
         let mut overwrites = literals;
         let mut regions = literals && super::alias::enabled();
+        let mut field_cycle = literals;
         let mut conditions = scan;
         let mut late_conditions = true;
         let mut revisit_conditions = true;
@@ -356,6 +360,7 @@ impl Pipeline {
                 "stdio" => local_streams = false,
                 "inputruns" => input_runs = false,
                 "byteinput" => buffer_input = false,
+                "byteoutput" => byte_output = false,
                 "descending" => descending = false,
                 "choicebounds" => choice_bounds = false,
                 "bytetable" => bytetable = false,
@@ -451,6 +456,7 @@ impl Pipeline {
                 "diamonds" => diamonds = false,
                 "overwrites" => overwrites = false,
                 "regions" => regions = false,
+                "fieldcycle" => field_cycle = false,
                 "conditions" => conditions = false,
                 "lateconditions" => late_conditions = false,
                 "revisitconditions" => revisit_conditions = false,
@@ -492,6 +498,7 @@ impl Pipeline {
             local_streams: local_streams && ceiling != 0,
             runs_budget: if input_runs && scan { cap(32768) } else { 0 },
             buffer_input: buffer_input && ceiling >= 32,
+            output_budget: if byte_output { cap(32768) } else { 0 },
             descending_budget: if descending { cap(1 << 16) } else { 0 },
             choice_budget: if choice_bounds { cap(1 << 16) } else { 0 },
             table_budget: bytetable.then_some(cap(1 << 17)),
@@ -517,6 +524,7 @@ impl Pipeline {
             effects: effects.then(|| super::effects::Queries::new(ceiling, projections)),
             regions: super::regions::Regions::new(regions, fields, continuations, diamonds, overwrites, ceiling),
             regions_enabled: regions,
+            field_cycle_budget: if regions && field_cycle { cap(32768) } else { 0 },
             unroll,
             expansion: cap(8192),
             loop_visits: cap(16384),
@@ -924,6 +932,26 @@ impl Pipeline {
             let visits = before - self.runs_budget;
             let growth = room - self.expansion;
             report.row(contracts::INPUT_RUNS, i, "post-inline", "", format_args!(
+                "{i}\t{status}\t{visits}\t{count}\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn output_bytes(&mut self, f: &mut cranelift_codegen::ir::Function,
+        module: &mut cranelift_object::ObjectModule, print: FuncId, i: usize,
+    ) -> super::Result<()> {
+        if self.output_budget == 0 || f.dfg.ext_funcs.is_empty() { return Ok(()); }
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let before = self.output_budget;
+        let room = self.expansion;
+        let count = super::output::lower(f, module, print, &mut self.output_budget, &mut self.expansion)?;
+        if let (Some(report), Some(start)) = (&mut self.report, start)
+            && before != self.output_budget {
+            let visits = before - self.output_budget;
+            let growth = room - self.expansion;
+            let status = if count > 0 { "applied" } else { "no-byte" };
+            report.row(contracts::BYTE_OUTPUT, i, "pre-codegen", "", format_args!(
                 "{i}\t{status}\t{visits}\t{count}\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0",
                 start.elapsed().as_nanos())).map_err(error)?;
         }
@@ -1601,6 +1629,7 @@ impl Pipeline {
         placement: &mut Vec<cranelift_codegen::ir::Inst>,
         id: FuncId,
         roots: &[(cranelift_codegen::ir::Value, super::alias::Root)],
+        print: FuncId,
     ) -> Result<(), Diagnostic> {
         let start = self.report.as_ref().map(|_| Instant::now());
         let mut values = self.scalar_settings();
@@ -1853,6 +1882,21 @@ impl Pipeline {
                 && let (Some(report), Some(start)) = (&mut self.report, start)
             {
                 report.region_refresh(index, wave, "returned-field", outcome, cost, start).map_err(error)?;
+            }
+        }
+        if let Some(current) = &mut flow
+            && super::regions::cycle::candidate(f, roots, self.field_cycle_budget)
+        {
+            let start = self.report.as_ref().map(|_| Instant::now());
+            let visits = f.dfg.num_insts();
+            self.field_cycle_budget -= visits;
+            pending.before_values(f, current, true);
+            let count = super::regions::cycle::forward(f, current, roots, print).unwrap_or(0);
+            if let (Some(report), Some(start)) = (&mut self.report, start) {
+                let status = if count != 0 { "applied" } else { "no-match" };
+                report.row(contracts::FIELD_CYCLE, index, "post-simplify", "", format_args!(
+                    "{index}\t{status}\t{visits}\t{count}\t0\t0\t0\t{}\t0\t0\t0\t0\t0\t0",
+                    start.elapsed().as_nanos())).map_err(error)?;
             }
         }
         // Consume the simplified graph after all queries using the old flow.

@@ -8,6 +8,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_module::FuncId;
 use std::collections::BTreeMap;
+pub(super) mod cycle;
 
 #[derive(Default)]
 pub(super) struct Regions {
@@ -93,6 +94,14 @@ pub(super) fn plain_place(
     addr: Value,
     write: bool,
 ) -> Option<(u64, i64)> {
+    let (base, root, delta) = direct_place(f, flow, addr)?;
+    let (_, r) = roots.iter().find(|(v, _)| *v == base)?;
+    (r.owners.is_empty() && (!write || r.mutable)).then_some((root, delta))
+}
+
+// A syntactic projection alone confers no alias or access rights.
+// Clients must check the loan, extent and permitted storage class.
+fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Option<(Value, u64, i64)> {
     let d = &f.dfg;
     let base_of = |v| flow.map_or_else(|| d.resolve_aliases(v), |flow| flow.resolved(f, v));
     let mut delta = 0i64;
@@ -124,8 +133,7 @@ pub(super) fn plain_place(
     if Some(block) != f.layout.entry_block() || index >= 64 {
         return None;
     }
-    let (_, r) = roots.iter().find(|(v, _)| *v == base)?;
-    (r.owners.is_empty() && (!write || r.mutable)).then_some((1 << index, delta))
+    Some((base, 1 << index, delta))
 }
 
 // An entry argument and a half-open interval within that plain loan.

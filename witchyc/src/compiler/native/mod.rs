@@ -7,6 +7,7 @@ mod demand;
 mod ranges;
 mod byte_table;
 mod input;
+mod output;
 mod optimize;
 mod frames;
 mod guards;
@@ -734,7 +735,7 @@ fn object(
             flow.as_mut().expect("argument edit requires flow").refresh_arguments(&context.func);
         }
         optimizer.simplify(&mut context.func, flow, i, function.result_fields.is_some(),
-            &mut placement, function.id, &lowered.roots)?;
+            &mut placement, function.id, &lowered.roots, print)?;
         optimizer.place(&mut context.func, i, placement)?;
         optimizer.linear(&mut context.func, i)?;
         optimizer.quotients(&mut context.func, i)?;
@@ -744,6 +745,9 @@ fn object(
         let function_id = function.id;
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;
+        if local_output && grants & 1 != 0 && !plan.shared_streams.workers {
+            optimizer.output_bytes(&mut context.func, &mut module, print, i)?;
+        }
         // WITCHY_NATIVE_CLIF=<part of a name>: print that function's CLIF as Cranelift gets it
         // and after Cranelift's mid-end, for codegen experiments.
         if let Some(want) = std::env::var("WITCHY_NATIVE_CLIF").ok().filter(|want| instance.function.name.contains(want.as_str())) {

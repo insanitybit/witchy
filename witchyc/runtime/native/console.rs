@@ -45,6 +45,8 @@ static mut COALESCE: bool = false;
 #[cfg(not(test))]
 mod buffer;
 #[cfg(not(test))]
+mod window;
+#[cfg(not(test))]
 pub(super) fn finish() -> bool {
     buffer::finish()
 }
@@ -113,6 +115,9 @@ unsafe extern "C" fn witchy_launch_console(
         STREAM = stream;
         PLAIN = plain;
         COALESCE = output && !streaming && isatty(1) == 0 && super::sys::atexit(buffer::on_exit) == 0;
+        if COALESCE && !stream.is_null() {
+            buffer::enable();
+        }
         LINE_START = true;
     }
     true

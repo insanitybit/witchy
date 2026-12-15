@@ -13,9 +13,11 @@ pub(super) struct Instance {pub definition:FunctionId,pub arguments:Vec<Ty>,pub 
 pub(super) struct SharedStreams {
     pub input: bool,
     pub output: bool,
+    /// Even workers with no console grant can exit and drain stdout.
+    pub workers: bool,
 }
 impl SharedStreams {
-    const BOTH: Self = Self { input: true, output: true };
+    const BOTH: Self = Self { input: true, output: true, workers: true };
 }
 pub(super) struct Plan {pub definitions:Vec<Definition>,pub instances:Vec<Instance>,pub types:Types,pub main:u32,pub constant_limits:Vec<Ty>,
     pub shared_streams: SharedStreams,
@@ -84,6 +86,7 @@ fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
 struct Pending {definition:FunctionId,arguments:Vec<Ty>,body:Option<Function>,active:bool}
 struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec<Pending>,limit:usize,by_name:std::collections::BTreeMap<String,FunctionId>,impls:super::impls::Impls,
     foreign: bool,
+    opens_pool: bool,
     byte_input: bool,
     other_input: bool,
     /// What `nosuspend` type parameters ask of each instance (effects.rs).
@@ -126,7 +129,10 @@ impl Builder {
         use super::logical_visit::Visit;
         // Foreign code can introduce threads outside this call graph.
         let mut streams = if self.foreign { SharedStreams::BOTH } else { SharedStreams::default() };
+        // A pool starts its native team even before the first submission.
+        streams.workers |= self.opens_pool;
         if self.workers.is_empty() { return Ok(streams); }
+        streams.workers = true;
         struct Calls<'a> {
             pending: &'a mut Vec<u32>,
             streams: &'a mut SharedStreams,
@@ -295,6 +301,7 @@ impl Builder {
             },
             Value::Worker(op,vs)=>{
                 let vs=vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<Vec<_>>>()?;
+                self.opens_pool |= op == WorkerOp::Open;
                 if op == WorkerOp::Inline {
                     self.check_thread_entry(&vs[0])?;
                 }
@@ -453,7 +460,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{workers:vec![],foreign:false,byte_input:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    let mut b=Builder{workers:vec![],foreign:false,opens_pool:false,byte_input:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those
