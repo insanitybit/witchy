@@ -15,7 +15,8 @@ then an obligation may also be a cache hit, and the line says how many were.
 An optional FIXTURE.policy is checked with `wasm-caps --policy` from the repository root.
 An optional FIXTURE.flags can set `compile-timeout:` in seconds for long fresh
 proof runs (the default is 120). It holds `build:` and `run:` lines with extra arguments for
-the compiler (memory sizes) and the host (fuel and memory grants), and a `status:` line with
+the compiler (memory sizes) and the host (fuel and memory grants). Use a `run-wasm:` line
+for additional host flags that only apply to Wasm. It can also hold a `status:` line with
 the exit status the run must end with (0 without it). For fixed secrets it may
 also hold `env:` lines (`NAME=VALUE ...`, variables set for the host only), one `fd:` line
 (hex bytes the host can read from a pipe whose number replaces `{fd}` in the run flags), an
@@ -82,6 +83,7 @@ def check(index, fixture, scratch):
             elif kind.strip() == 'scratch-symlink':
                 (own / words[1]).parent.mkdir(parents=True, exist_ok=True)
                 os.symlink(own / words[0], own / words[1])
+            elif kind.strip() == 'run-wasm': flags['run'] += words
             else: flags[kind.strip()] += words
     timeout = 120
     if flags['compile-timeout']:

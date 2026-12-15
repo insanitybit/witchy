@@ -506,8 +506,8 @@ fn exec_program(steps: &[(&str, &[&str], bool, Option<u32>)]) -> String {
 /// (tests/fixtures/host/exec.wy): only the granted names, each the file of that name opened
 /// without a link, arguments whole, no environment, no input, no inherited descriptor,
 /// stopped with its process group.
-/// The Exec builder natively, from a launch plan: the same program and output as the Wasm
-/// fixture `host/exec-command.wy` (input, standard error, every narrowing and refusal).
+/// The Exec builder natively, from a launch plan. The shared program checks
+/// input, standard error and narrowing. Only Wasm caps the requested limits.
 #[test]
 fn native_exec_command_builder_narrows_only() {
     use std::os::unix::fs::PermissionsExt;
@@ -526,7 +526,7 @@ fn native_exec_command_builder_narrows_only() {
         return;
     };
     let source = fs::read_to_string(fixtures.join("exec-command.wy")).unwrap();
-    let expected = fs::read_to_string(fixtures.join("exec-command.expected")).unwrap();
+    let expected = fs::read_to_string(fixtures.join("exec-command.native.expected")).unwrap();
     let manifest = format!("[launch]\nversion = 1\n[exec]\nexec = {{ dir = \"{}\", programs = [\"answer\", \"nap\"] }}\n", bin.display());
     fs::write(fixture.0.join("command.wy"), &source).unwrap();
     fs::write(fixture.0.join("command.grants.toml"), &manifest).unwrap();
