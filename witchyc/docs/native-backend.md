@@ -1810,6 +1810,17 @@ blocks and admits only pure tests, addresses and constants. It copies
 the selected values, remaps their symbols and charges the original
 logical frame. This requires both `literals` and `specialize`.
 
+When a private helper immediately tests a two-word result and its caller
+does the same, `tagcalls` can expose both tests to edge simplification.
+Try constant specialization first. Otherwise, consider a wrapper of at
+most 32 instructions with one direct call to an eligible leaf. Both
+bodies must already be available and free of explicit stack slots and
+globals. They must fit 64 instructions together and the caller's
+remaining instruction and logical frame budgets. Checking the wrapper
+uses the specialization visit and clone budgets. The inliner copies
+the original arguments and operations in order. It assumes no meaning
+for the first word. Only subsequent analysis can eliminate a branch.
+
 For descending loops, a cursor with a stable initial limit stays below or
 equal to that limit if every back edge subtracts a positive constant and
 the loop guard excludes underflow. This combines with a strict comparison

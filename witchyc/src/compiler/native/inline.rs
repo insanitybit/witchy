@@ -338,13 +338,15 @@ impl Inline for Caller<'_> {
         // The caller still pays for every instruction before folding.
         let allow_extra = exposes_stack || (self.candidates.selective && known_literal.is_some());
         let chosen = if cost > *limit && (!allow_extra || cost > *limit + EXPOSURE_ALLOWANCE) {
-            let Some(copy) = self.stats.special.specialize(
-                caller, site, arguments, body, (*limit).min(self.instructions), candidate.static_dispatch(),
-            ) else {
+            let offer = specialize::Offer {
+                body, candidate, candidates: self.candidates,
+                instructions: self.instructions, frame_left: self.frame - *frame,
+            };
+            let Some(copy) = self.stats.special.specialize(caller, site, arguments, offer) else {
                 literal!("size");
                 return InlineCommand::KeepCall;
             };
-            Cow::Owned(copy)
+            copy
         } else {
             Cow::Borrowed(body)
         };

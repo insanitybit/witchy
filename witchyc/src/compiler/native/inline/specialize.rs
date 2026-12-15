@@ -1,13 +1,15 @@
 //! Specialize oversized direct helpers with known tests and cheap residuals.
 //! For static dispatch leaves copy only the selected constant return.
 //! The original call operands are evaluated before the copied instructions.
-use super::{Candidates, ir};
+use super::{Candidate, Candidates, EXPOSURE_ALLOWANCE, SMALL_WRAPPER, ir};
 use ir::{InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(in crate::compiler::native) struct Work {
     pub relations: bool,
+    pub tag_calls: bool,
     pub limit: usize,
     pub budget: usize,
     pub visits: usize,
@@ -32,6 +34,96 @@ fn literal(d: &ir::DataFlowGraph, v: Value) -> Option<i64> {
             imm,
         } => Some(imm.bits()),
         _ => None,
+    }
+}
+
+// Both the wrapper and its consumer must test the first result of a
+// two-word call. This locates a potential tag dispatch. The inliner
+// preserves both comparisons, even when this is an ordinary integer.
+fn tests_result(f: &ir::Function, site: ir::Inst) -> bool {
+    let d = &f.dfg;
+    let [tag, _] = d.inst_results(site) else {
+        return false;
+    };
+    let Some(mut i) = f.layout.next_inst(site) else {
+        return false;
+    };
+    if d.insts[i].opcode() == Op::Iconst {
+        let Some(next) = f.layout.next_inst(i) else {
+            return false;
+        };
+        i = next;
+    }
+    let Data::IntCompare {
+        cond: IntCC::Equal | IntCC::NotEqual,
+        args: [a, b],
+        ..
+    } = d.insts[i]
+    else {
+        return false;
+    };
+    let Some(term) = f.layout.next_inst(i) else {
+        return false;
+    };
+    matches!(d.insts[term], Data::Brif { arg, .. } if d.resolve_aliases(arg) == d.first_result(i))
+        && ((d.resolve_aliases(a) == *tag && literal(d, b).is_some())
+            || (d.resolve_aliases(b) == *tag && literal(d, a).is_some()))
+}
+
+pub(super) struct Offer<'a> {
+    pub body: &'a ir::Function,
+    pub candidate: &'a Candidate,
+    pub candidates: &'a Candidates,
+    pub instructions: usize,
+    pub frame_left: u32,
+}
+
+impl Offer<'_> {
+    // A checked accessor often fits the leaf limit. A second layer of
+    // tag handling can leave it hidden in a wrapper that exceeds the
+    // ordinary wrapper limit. Price both bodies together at the use.
+    fn tag_wrapper(
+        &self,
+        caller: &ir::Function,
+        site: ir::Inst,
+        visits: &mut usize,
+    ) -> Option<usize> {
+        let body = self.body;
+        let cost = body.dfg.num_insts();
+        if !self.candidates.selective
+            || self.candidate.limit != SMALL_WRAPPER
+            || cost > SMALL_WRAPPER + EXPOSURE_ALLOWANCE
+            || body.dfg.ext_funcs.len() != 1
+            || !body.global_values.is_empty()
+            || !body.sized_stack_slots.is_empty()
+            || !tests_result(caller, site)
+        {
+            return None;
+        }
+        let target = Candidates::calls(body).next()?;
+        let leaf = self.candidates.bodies.get(&target)?;
+        let size = leaf.body.dfg.num_insts();
+        if cost + size > self.instructions.min(64)
+            || size > leaf.limit
+            || leaf.frame > self.frame_left
+            || leaf.indirect_result
+            || !leaf.body.dfg.ext_funcs.is_empty()
+            || !leaf.body.global_values.is_empty()
+            || !leaf.body.sized_stack_slots.is_empty()
+        {
+            return None;
+        }
+        *visits += cost;
+        let mut calls = body
+            .layout
+            .blocks()
+            .flat_map(|b| body.layout.block_insts(b))
+            .filter(|&i| body.dfg.insts[i].opcode().is_call());
+        let call = calls.next()?;
+        (body.dfg.insts[call].opcode() == Op::Call
+            && calls.next().is_none()
+            && tests_result(body, call))
+        .then_some(cost + size)
     }
 }
 
@@ -127,15 +219,16 @@ impl Work {
         }
     }
 
-    pub(super) fn specialize(
+    pub(super) fn specialize<'a>(
         &mut self,
         caller: &ir::Function,
         site: ir::Inst,
         args: &[Value],
-        body: &ir::Function,
-        limit: usize,
-        static_dispatch: bool,
-    ) -> Option<ir::Function> {
+        offer: Offer<'a>,
+    ) -> Option<Cow<'a, ir::Function>> {
+        let body = offer.body;
+        let limit = offer.candidate.limit.min(offer.instructions);
+        let static_dispatch = offer.candidate.static_dispatch();
         let cost = body.dfg.num_insts();
         if self.clones >= self.limit || self.visits + cost > self.budget || args.len() > 16 {
             if self.measure {
@@ -145,9 +238,16 @@ impl Work {
                     self.oversized_arguments += 1;
                 }
             }
-            self.record(site, if self.clones >= self.limit { "clone-limit" }
-                else if self.visits + cost > self.budget { "work-limit" }
-                else { "argument-limit" });
+            self.record(
+                site,
+                if self.clones >= self.limit {
+                    "clone-limit"
+                } else if self.visits + cost > self.budget {
+                    "work-limit"
+                } else {
+                    "argument-limit"
+                },
+            );
             return None;
         }
         self.visits += cost;
@@ -159,29 +259,52 @@ impl Work {
                 (copy, cost)
             })
         } else {
-            self.choose(caller, args, body, limit).map(|(term, target, remaining)| {
-                let mut copy = body.clone();
-                copy.dfg.insts[term] = Data::Jump {
-                    opcode: Op::Jump,
-                    destination: target,
-                };
-                (copy, remaining)
-            })
+            self.choose(caller, args, body, limit)
+                .map(|(term, target, remaining)| {
+                    let mut copy = body.clone();
+                    copy.dfg.insts[term] = Data::Jump {
+                        opcode: Op::Jump,
+                        destination: target,
+                    };
+                    (copy, remaining)
+                })
         };
-        self.record(site, choice.as_ref().err().copied().unwrap_or(if static_dispatch {
-            "static-result"
-        } else {
-            "applied"
-        }));
-        let result = choice.ok().map(|(copy, remaining)| {
-            self.clones += 1;
-            self.growth += remaining;
-            copy
-        });
+        // Prefer a smaller residual. Only reconsider the full wrapper
+        // when its tag tests could disappear after both calls are copied.
+        let result = match choice {
+            Ok((copy, remaining)) => {
+                self.record(
+                    site,
+                    if static_dispatch {
+                        "static-result"
+                    } else {
+                        "applied"
+                    },
+                );
+                Some((Cow::Owned(copy), remaining))
+            }
+            Err(reason) => {
+                if self.tag_calls
+                    && args.len() <= 8
+                    && self.visits + cost <= self.budget
+                    && let Some(growth) = offer.tag_wrapper(caller, site, &mut self.visits)
+                {
+                    self.record(site, "tag-wrapper");
+                    Some((Cow::Borrowed(body), growth))
+                } else {
+                    self.record(site, reason);
+                    None
+                }
+            }
+        };
         if let Some(start) = start {
             self.elapsed += start.elapsed().as_nanos();
         }
-        result
+        result.map(|(copy, bound)| {
+            self.clones += 1;
+            self.growth += bound;
+            copy
+        })
     }
 
     fn choose(

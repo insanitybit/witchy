@@ -6544,6 +6544,53 @@ fn main(console: Console<Write>):
         "--profile=release", reject=b"a shift by as many bits")
 
 
+def check_tag_wrappers():
+    # Two independent error tags, a successful payload, and out-of-range
+    # indices. The consumer should execute the leaf without either call.
+    source = Path(tmp) / "tagged.wy"
+    text = """import console
+
+fn fetch(data: &[U8], i: U64) -> Result<U64, U64>:
+    if i >= data.len():
+        return Err(9)
+    return Ok(U8.to_u64(data[i]))
+
+fn decode(data: &[U8], i: U64) -> Result<U64, U64>:
+    let v = fetch(data, i)?
+    if v == 0:
+        return Err(5)
+    return Ok(v + 2)
+
+fn visit(data: &[U8], n: U64) -> U64:
+    let mut acc: U64 = 0
+    for i in 0..n:
+        match decode(data, i):
+            Ok(v):
+                acc += v
+            Err(e):
+                acc += 100 + e
+    return acc
+
+fn main(out: Console<Write>):
+    let mut data: [U8; 8] = [13; 8]
+    data[2] = 0
+    for n in 0..11:
+        out.print_int(visit(data.slice(), n))
+"""
+    source.write_text(text)
+    totals = [sum(109 if i >= 8 else 105 if i == 2 else 15 for i in range(n)) for n in range(11)]
+    source.with_suffix(".expected").write_text("".join(f"{n}\n" for n in totals))
+    code, decision = reported_body(source, "visit", "specialize", stage="inline")
+    assert "tag-wrapper" in decision and "call " not in code, (decision, code)
+    for options in (dict(WITCHY_NATIVE_OPT_DISABLE="tagcalls"), dict(WITCHY_NATIVE_OPT_BUDGET="1"),
+                    dict(WITCHY_NATIVE_INLINING="off")):
+        assert "call " in body(source, "visit", **options)
+
+    # A second call site defeats the one-leaf expansion bound.
+    source.write_text(text.replace("return Ok(v + 2)", "return Ok(fetch(data, i)? + 2)"))
+    assert "call " in body(source, "visit")
+
+
 def check_single_bit_divisors():
     # All incoming seeds and every back edge have to preserve the bit
     # bound. The "mixed" loop has one arm that invalidates it.
@@ -9766,7 +9813,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_ledger_fields, check_repeated, check_shifts, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
