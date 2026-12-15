@@ -2,7 +2,7 @@
 //! Record ownership follows one field spine; physical cells never grant Copy.
 use super::ir::Ty;
 use crate::diagnostic::Diagnostic;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, Diagnostic>;
 fn error(message: impl Into<std::borrow::Cow<'static, str>>) -> Diagnostic {
@@ -283,7 +283,18 @@ impl Layouts {
         }
         if into.is_none() { self.room()?; }
         let (mut offset, mut alignment) = (0u64, 1u64);
-        let (mut named, mut flat, mut output) = (BTreeSet::new(), Vec::new(), Vec::new());
+        let mut output: Vec<Field> = Vec::with_capacity(fields.len());
+        let mut flat = Vec::with_capacity(fields.len());
+        // The type checker gives array fields consecutive numeric names and
+        // a common type. Verify that shape and flatten the element once.
+        let array = match kind {
+            Kind::Array(element, count) => {
+                if count as usize != fields.len() { return Err(error("aggregate shape limit")); }
+                Some(element)
+            }
+            Kind::Record(_) => None,
+        };
+        let mut element_words = None;
         let mut view = false;
         for (name, ty) in fields {
             // A capability is affine but owns no storage: a record may carry it, and is not Copy.
@@ -298,7 +309,12 @@ impl Layouts {
             // A unit field is an erased permission token in a tuple: no bytes, no slots. The
             // lowering refuses every other unit field before this (concrete.rs `shape`).
             let erased = ty == Ty::Unit && matches!(kind, Kind::Record(_));
-            if (matches!(ty, Ty::Unit | Ty::Tag) && !erased) || !named.insert(name.clone()) {
+            let invalid = match array {
+                Some(element) => element != ty || name.parse::<usize>() != Ok(output.len()),
+                // A record has at most 32 fields. Compare the names already stored.
+                None => output.iter().any(|field| field.name == name),
+            };
+            if (matches!(ty, Ty::Unit | Ty::Tag) && !erased) || invalid {
                 return Err(error("unit or duplicate aggregate field"));
             }
             if erased {
@@ -319,7 +335,11 @@ impl Layouts {
                 / align
                 * align;
             let slot = flat.len() as u32;
-            flat.extend(self.flat(ty));
+            if array.is_some() {
+                flat.extend_from_slice(element_words.get_or_insert_with(|| self.flat(ty)));
+            } else {
+                flat.extend(self.flat(ty));
+            }
             if flat.len() > most {
                 return Err(error(crate::compiler::semantic_types::SLOTS));
             }
@@ -508,6 +528,38 @@ mod tests {
         assert_eq!(layouts.storage(t[1]).unwrap(),(16,8));
         let cells=layouts.cells(t[1]).unwrap();
         assert_eq!(cells.iter().map(|c|(c.slot,c.ty,c.byte_offset)).collect::<Vec<_>>(),vec![(0,Ty::Tag,0),(1,Ty::U64,8)]);
+    }
+    #[test]
+    fn array_fields_keep_their_element_type_order_and_stride() {
+        let pair = Type::Named("Pair".into(), vec![named("U16")]);
+        let array = |element, length| Type::Array {element: Box::new(element), length};
+        let (mut layouts, ids) = test_layouts(
+            "type Pair<T>:\n    lo: U8\n    hi: T\n",
+            &[array(pair.clone(), 2), pair.clone(), array(pair.clone(), 2), array(pair, 3),
+              array(named("U8"), 2), named("U8"), named("U16")],
+        ).unwrap();
+        let [two, element, again, three, bytes, u8_ty, u16_ty] = ids[..] else { unreachable!() };
+        assert_eq!(two, again);
+        assert_ne!(two, three);
+        assert_ne!(two, bytes);
+        assert_eq!(layouts.storage(two).unwrap(), (8, 2));
+        assert_eq!(layouts.flat(two), [u8_ty, u16_ty, u8_ty, u16_ty]);
+        let fields = &layouts.get(two).unwrap().fields;
+        assert_eq!(fields.iter().map(|f| (f.name.as_str(), f.ty, f.slot, f.byte_offset)).collect::<Vec<_>>(),
+                   [("0", element, 0, 0), ("1", element, 2, 4)]);
+        let kind = Kind::Array(element, 2);
+        for invalid in [
+            vec![("0".into(), element)],
+            vec![("0".into(), element), ("1".into(), u8_ty)],
+            vec![("0".into(), element), ("0".into(), element)],
+            vec![("1".into(), element), ("0".into(), element)],
+        ] {
+            assert!(layouts.aggregate_into(kind.clone(), invalid, None).is_err());
+        }
+        let wrong = Kind::Array(Ty::Aggregate(u32::MAX), 1);
+        assert!(layouts.aggregate_into(wrong, vec![("0".into(), u8_ty)], None).is_err());
+        let repeated = vec![("x".into(), u8_ty), ("x".into(), u16_ty)];
+        assert!(layouts.aggregate_into(Kind::Record("Bad".into()), repeated, None).is_err());
     }
     #[test]
     fn combined_descriptor_cap_is_enforced_by_both_interners() {

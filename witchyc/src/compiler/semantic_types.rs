@@ -1,7 +1,7 @@
 //! Semantic template/type interning. No layout, byte offsets or carrier ranges.
 use super::{logical_body::{Ty, FunctionId, PointerKind}, properties::Properties, scalar::Scalar};
 use crate::{ast as a, diagnostic::Diagnostic};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 type Result<T> = std::result::Result<T, Diagnostic>;
 /// What a record over the size limit is told: what a slot is and what to do instead.
 pub(super) const SLOTS: &str = "this type would hold more than 32 numbers, the most a record, or an array of records or arrays, may hold (aggregate exceeds 32 scalar slots: a slot is one number, so an array field counts once per element and a record field once per number inside it); keep a long array in a variable of its own (an array of numbers alone may have 256 elements) or in a `Vec`, beside the record and not in it";
@@ -87,7 +87,9 @@ struct Definition { name: String, parameters: Vec<String>, fields: Vec<(String, 
     /// Fields whose type names `'self.field` (OWNERSHIP-DESIGN §8): (the field, the sibling whose
     /// heap contents it borrows), by position. Such a field is the record's own: its loans are
     /// none of a holder's, so the walks below (`lends` and the rest) pass it by.
-    standing: Vec<(u32, u32)> }
+    standing: Vec<(u32, u32)>,
+    /// The aggregate for a record without type arguments, including during construction.
+    plain: Option<u32> }
 #[derive(Clone, Copy)]
 struct Role { leaves: usize, owners: usize }
 
@@ -161,7 +163,10 @@ pub(super) struct Types {
     /// for the lifetimes' variance too (check/lifetimes.rs `Shapes::of`).
     pub interior_names: BTreeSet<String>,
     pub order: Vec<LayoutEntry>,
-    instances: Vec<(usize, Vec<Ty>, Ty)>,
+    /// Generic records already carry their definition and arguments in `origin`.
+    generic_records: Vec<u32>,
+    building_records: usize,
+    arrays: HashMap<(Ty, u32), u32>,
     sum_definitions: Vec<SumDefinition>, sum_names: BTreeMap<String, usize>,
     /// Each variant name, with every sum that has a variant of that name and its tag there.
     variants: BTreeMap<String,Vec<(usize,usize)>>,
@@ -382,7 +387,7 @@ impl Types {
                     return Err(error("duplicate or reserved record name"));
                 }
                 let unique = matches!(name.as_str(), "GhostToken" | "GhostCell") && *sealed && program.packages.get(*module as usize).is_some_and(|package| package.1);
-                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique, interior: interior.contains(name), standing: Vec::new() });
+                types.definitions.push(Definition { name: name.clone(), parameters: generics.clone(), fields: vec![], owner: false, sealed: sealed.then_some(*module), invariants: conditions.clone(), unique, interior: interior.contains(name), standing: Vec::new(), plain: None });
             }
         }
         for d in &program.declarations {
@@ -1843,6 +1848,12 @@ impl Types {
     /// A record that holds a `&mut` is one too (stage 5): `&` and `&mut` may point at it, and
     /// it is moved, never copied. It is never a type argument (`record`, `borrowed_argument`).
     pub fn view(&self, t: Ty) -> bool { (matches!(t, Ty::Aggregate(_)) && self.lends(t)) || self.borrowed_parameter(t) }
+    fn record_index(&self, id: usize, args: &[Ty]) -> Option<u32> {
+        if args.is_empty() { return self.definitions[id].plain; }
+        self.generic_records.iter().copied().find(|i| {
+            self.aggregates[*i as usize].origin.as_ref().is_some_and(|(d, a)| *d == id && a == args)
+        })
+    }
     fn record(&mut self, id: usize, args: &[Ty]) -> Result<Ty> {
         self.unmoved_arguments(&self.definitions[id].name.clone(), args)?;
         // A view, or a `&` reference to a stored value, may be a type argument: a field of that
@@ -1854,12 +1865,11 @@ impl Types {
             if !self.view(*t) && !matches!(t, Ty::Borrow { mutable: false, pointee } if !self.lends(pointee.ty())) { self.storable(*t)?; }
         }
         const ITSELF:&str="a record type can contain itself only through indirection: its values have a fixed size";
-        if let Some((_,_,ty))=self.instances.iter().find(|(d,a,_)| *d==id && a==args) {
-            let Ty::Aggregate(found)=*ty else { unreachable!() };
+        if let Some(found) = self.record_index(id, args) {
             if self.aggregates[found as usize].building { self.aggregates[found as usize].recursive=true; }
-            return Ok(*ty);
+            return Ok(Ty::Aggregate(found));
         }
-        if self.aggregates.iter().filter(|a| a.building).count()>=16 { return Err(error(ITSELF)); }
+        if self.building_records >= 16 { return Err(error(ITSELF)); }
         // Symbolic identity is (definition,args); never expand argument names while interning.
         // The type exists before its fields do, so that an allocation inside it can name it.
         let name=self.definitions[id].name.clone();
@@ -1867,7 +1877,9 @@ impl Types {
         let found=self.aggregates.len(); let ty=Ty::Aggregate(found as u32);
         self.aggregates.push(Aggregate { kind:Kind::Record(name.clone()), fields:vec![], origin:Some((id,args.to_vec())), concrete,
             properties:Properties{copy:false,implicit_discard:false}, building:true, recursive:false }); self.walked_grow();
-        self.instances.push((id,args.to_vec(),ty));
+        self.building_records += 1;
+        if args.is_empty() { self.definitions[id].plain = Some(found as u32); }
+        else { self.generic_records.push(found as u32); }
         // A `gen fn`'s record keeps its locals between steps, and the generator is a value that
         // is returned and moved into a `for`: a `!Move` local cannot be kept there.
         let kept_by=self.generator_spans.get(&name).cloned();
@@ -1907,6 +1919,7 @@ impl Types {
         let properties=self.combine(fields.iter().map(|f|f.ty));
         let properties=if self.definitions[id].unique || immovable { Properties{copy:false,..properties} } else { properties };
         let record=&mut self.aggregates[found]; record.fields=fields; record.properties=properties; record.building=false;
+        self.building_records -= 1;
         if recursive { self.settle_properties(); }
         self.order.push(LayoutEntry::Value(ty)); Ok(ty)
     }
@@ -1929,16 +1942,17 @@ impl Types {
     /// A declared record's field names, in order: what labels in `Record(name: value)` name.
     pub fn record_field_names(&self,name:&str)->Option<Vec<String>> { let id=*self.names.get(name)?; Some(self.definitions[id].fields.iter().map(|(n,_)|n.clone()).collect()) }
     pub fn named_record(&self,name:&str)->Option<Ty> { let id=self.names.get(name)?;
-        self.instances.iter().find(|(d,a,_)| d==id && a.is_empty()).map(|(_,_,t)| *t) }
+        self.definitions[*id].plain.map(Ty::Aggregate) }
     pub fn constructor(&self,name:&str,expected:Option<Ty>)->Result<Ty> {
         if let Some(t)=self.named_record(name) { return Ok(t); }
-        let id=self.names.get(name);
+        let matching = expected.filter(|t| self.get(*t).and_then(|record| record.origin.as_ref())
+            .is_some_and(|(id, _)| self.names.get(name) == Some(id)));
         // A `${...}` text is such a record (parser/interpolation.rs): where something else is
         // expected, say what it is rather than how to settle a generic record.
-        if name.starts_with("Format#") && self.instances.iter().all(|(d,_,t)| !(Some(d)==id && Some(*t)==expected)) {
+        if name.starts_with("Format#") && matching.is_none() {
             return Err(error("scalar expression type mismatch: a text with `${...}` is a format, not a `&str`; print it with `console.print(...)`, write it without an end of line with `console.write_format(...)`, or add it to a String with `push_format`"));
         }
-        self.instances.iter().find(|(d,_,t)| Some(d)==id && Some(*t)==expected).map(|(_,_,t)| *t)
+        matching
             .ok_or_else(|| error("generic record constructor requires a matching concrete expected type: write the type on the `let`, or give field values whose types settle every type parameter"))
     }
     /// A generic record's type from the types of the values given for its fields, when they
@@ -1982,10 +1996,16 @@ impl Types {
         if self.immovable_type(element) { return Err(error(format!("`{}` is `!Move`: an array's elements move with it and are copied in and out of it; hold each in a `let`, a field of a `!Move` record or a `Box`", self.type_name(element).unwrap_or_default()))); }
         self.copy_storage(element)?;
         let kind=Kind::Array(element,n as u32);
-        if let Some(id)=self.aggregates.iter().position(|a| a.kind==kind) { return Ok(Ty::Aggregate(id as u32)); }
+        if let Some(&id) = self.arrays.get(&(element, n as u32)) { return Ok(Ty::Aggregate(id)); }
         let fields=(0..n).map(|i| Field { name:i.to_string(),ty:element }).collect();
         let properties=self.properties(element);let concrete=self.concrete(element);
-        let id=self.aggregates.len(); self.aggregates.push(Aggregate { kind, fields, origin:None, concrete, properties, building:false, recursive:false }); self.walked_grow(); let ty=Ty::Aggregate(id as u32); self.order.push(LayoutEntry::Value(ty)); Ok(ty)
+        let id = self.aggregates.len() as u32;
+        self.aggregates.push(Aggregate { kind, fields, origin:None, concrete, properties, building:false, recursive:false });
+        self.walked_grow();
+        self.arrays.insert((element, n as u32), id);
+        let ty = Ty::Aggregate(id);
+        self.order.push(LayoutEntry::Value(ty));
+        Ok(ty)
     }
     pub fn result(&mut self,arms:[Ty;2])->Result<Ty> {
         if let Some(id)=self.sums.iter().position(|s| s.origin.is_none() && !s.anonymous && s.arms==arms) { return Ok(Ty::Sum(id as u32)); }
@@ -2408,7 +2428,7 @@ impl Types {
             Ty::Aggregate(i) => {
                 let (id, params) = self.aggregates[i as usize].origin.as_ref()?;
                 let params = params.iter().map(|p| self.view_type(*p, owner, args, depth + 1)).collect::<Option<Vec<_>>>()?;
-                self.instances.iter().find(|(other, a, _)| other == id && *a == params).map(|(_, _, t)| *t)
+                self.record_index(*id, &params).map(Ty::Aggregate)
             }
             _ => None,
         }
