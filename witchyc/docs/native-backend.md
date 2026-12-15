@@ -1744,7 +1744,8 @@ a separator only advances the input cursor. Groups of these separators
 need no access to the destination. Mixed groups keep both cursors in
 registers and append only the retained bytes. An ordinary prefix of
 eight to fifteen bytes uses two overlapping word copies that both
-stop before the delimiter. Any other delimiter
+stop before the delimiter. If that delimiter is a proved separator,
+the next group starts at the following byte. Any other delimiter
 resumes the original path at that byte. Growth, short tails, refills
 and errors also stay on the original path. An additional observable
 update on the ordinary path prevents this transformation.

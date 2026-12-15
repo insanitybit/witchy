@@ -22,6 +22,7 @@ pub(super) fn emit(f: &mut Function, p: Plan) {
     let at = f.dfg.append_block_param(gate, I64);
     let offset = f.dfg.append_block_param(scan, I64);
     let kept = f.dfg.append_block_param(scan, I64);
+    let used = f.dfg.append_block_param(next, I64);
     let filled = f.dfg.append_block_param(next, I64);
     let d = &mut f.dfg;
     let Data::Brif { blocks, .. } = &mut d.insts[p.guard] else {
@@ -141,7 +142,7 @@ pub(super) fn emit(f: &mut Function, p: Plan) {
     let bytes = c.ins().load(I8X16, mem, from, BYTES);
     if p.delimiters.is_empty() {
         c.ins().store(mem, bytes, to, 0);
-        c.ins().jump(next, &[step.into()]);
+        c.ins().jump(next, &[step.into(), step.into()]);
     } else {
         let [full, lane, append, advance, split, prefix] = [(); 6].map(|_| {
             let b = c.func.dfg.make_block();
@@ -185,11 +186,32 @@ pub(super) fn emit(f: &mut Function, p: Plan) {
         c.ins().store(mem, last, end_to, 0);
         let start = c.ins().iadd(offset, n);
         let saved = c.ins().iadd(kept, n);
-        c.ins().jump(lane, &[start.into(), saved.into()]);
+        // An ignored delimiter ends this prefix. Resume with the next
+        // byte, leaving the suffix to the next vector or scalar step.
+        // The prefix consumes 8 to 15 bytes, so skipping one more
+        // cannot cross either checked extent.
+        if let Some(k) = p.ignore {
+            let after = c.ins().iadd_imm_s(start, 1);
+            if p.delimiters.len() == 1 {
+                c.ins().jump(next, &[after.into(), saved.into()]);
+            } else {
+                let byte = c.ins().uload8(I64, mem, end_from, BYTES + 8);
+                let ignore = c.ins().icmp_imm_s(IntCC::Equal, byte, i64::from(k));
+                c.ins().brif(
+                    ignore,
+                    next,
+                    &[after.into(), saved.into()],
+                    lane,
+                    &[start.into(), saved.into()],
+                );
+            }
+        } else {
+            c.ins().jump(lane, &[start.into(), saved.into()]);
+        }
         let mut c = FuncCursor::new(f).at_bottom(full);
         c.ins().store(mem, bytes, to, 0);
         let all = c.ins().iadd_imm_s(kept, WIDTH);
-        c.ins().jump(next, &[all.into()]);
+        c.ins().jump(next, &[step.into(), all.into()]);
 
         // A mixed group runs once with private cursors. Never pay the
         // descriptor and alias checks again for each successive delimiter.
@@ -241,20 +263,20 @@ pub(super) fn emit(f: &mut Function, p: Plan) {
             lane,
             &[later.into(), length.into()],
             next,
-            &[length.into()],
+            &[step.into(), length.into()],
         );
     }
     let mut c = FuncCursor::new(f).at_bottom(next);
-    let remaining = c.ins().isub(span, step);
+    let remaining = c.ins().isub(span, used);
     let more = c
         .ins()
         .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, remaining, WIDTH);
     c.ins()
-        .brif(more, scan, &[step.into(), filled.into()], finish, &[]);
+        .brif(more, scan, &[used.into(), filled.into()], finish, &[]);
 
     // At either extent boundary re-enter through the full loop test.
     let mut c = FuncCursor::new(f).at_bottom(finish);
-    let consumed = c.ins().iadd(at, step);
+    let consumed = c.ins().iadd(at, used);
     let written = c.ins().iadd(len, filled);
     c.ins().store(mem, consumed, p.buffer, AT);
     c.ins().store(mem, written, stack, p.len.1);

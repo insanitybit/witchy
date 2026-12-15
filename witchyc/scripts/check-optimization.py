@@ -9165,6 +9165,11 @@ fn main(console: Console<Write>, input: Console<Read>, allocator: Allocator):
     inputs = [b"", b"\xffZ", b"\r" * 8193, b"a" * 17, b"".join(groups) * 20 + b"\xff\x93",
               b"abcde\r" * 1400 + b"z\r\xffK", b"a\r" * 68 + b"\r" * 31 + b"\xff",
               b"a" * 8191 + b"\r" + b"b" * 8192 + b"\xff"]
+    # A long prefix can end in a skipped byte immediately followed by
+    # a stop byte, or the stop byte can itself end the prefix.
+    inputs.extend(b"x" * n + suffix + b"yz" * 32 for n in (8, 12, 15)
+                  for suffix in (b"\r\xff", b"\xff\r"))
+
     changed = text.replace("let mut active", "let mut seen: U64 = 0\n    let mut active")
     changed = changed.replace("if let Err(back)", "seen += 1\n                    if let Err(back)")
     changed = changed.replace("output.close()", "output.close()\n    console.print_int(seen)")
@@ -9219,7 +9224,7 @@ fn main(out: Console<Write>, input: Console<Read>, allocator: Allocator):
         _, rows = byte_program(source, streams="input=buffered,output=local")
         assert any(r["pass"] == "inputruns" and r["instance_key"].startswith("copy@")
                    and r["status"] == "applied" for r in rows)
-        for payload in (bytes(range(256)) * 34, b"\x01" * 19, b"w" * 16385):
+        for payload in (bytes(range(256)) * 34, b"\x01" * 19, b"w" * 16385, (b"q" * 11 + b"\x01") * 700):
             data.write_bytes(payload)
             want = payload if source == plain else payload.replace(b"\x01", b"")
             assert run(exe, "--output", "--allocator", "--input=" + str(data)).stdout == want
