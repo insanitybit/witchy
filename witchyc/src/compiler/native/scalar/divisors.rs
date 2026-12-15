@@ -3,6 +3,24 @@ use super::{Data, Flow, Function, Inst, Op, Pending, Value, ir};
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use ir::{InstBuilder, ValueDef};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Bits {
+    AtMostOne,
+    ExactlyOne,
+}
+
+fn checked(f: &Function, i: Inst) -> bool {
+    let d = &f.dfg;
+    let Some(flag) = d.inst_results(i).get(1) else {
+        return false;
+    };
+    let Some(next) = f.layout.next_inst(i) else {
+        return false;
+    };
+    matches!(d.insts[next], Data::CondTrap { opcode: Op::Trapnz, arg, .. }
+        if d.resolve_aliases(arg) == *flag)
+}
+
 // Prove the property by closure over the defining SSA graph. At each
 // block parameter check every executable incoming value. A cycle is
 // sound because every external seed is checked, and every operation in
@@ -13,18 +31,22 @@ pub(super) fn single_bit(
     pending: &Pending,
     divisor: Value,
     fuel: &mut usize,
-) -> bool {
+) -> Option<Bits> {
     let root = f.dfg.resolve_aliases(divisor);
     if f.dfg.value_type(root) != ir::types::I64
         || matches!(f.dfg.value_def(root), ValueDef::Result(i, _) if f.dfg.insts[i].opcode() == Op::Iconst)
     {
-        return false;
+        return None;
     }
+    // Positive seeds, selection and checked multiplication or doubling
+    // preserve nonzero on every continuing edge. A zero seed or even one
+    // unchecked step weakens the result for the whole component.
+    let mut bits = Bits::ExactlyOne;
     let mut work = [root; 32];
     let (mut next, mut end) = (0, 1);
     while next < end {
         if *fuel == 0 {
-            return false;
+            return None;
         }
         *fuel -= 1;
         let v = work[next];
@@ -43,35 +65,53 @@ pub(super) fn single_bit(
                 Data::UnaryImm {
                     opcode: Op::Iconst,
                     imm,
-                } => (imm.bits().count_ones() <= 1).then_some(()),
+                } => {
+                    if imm.bits() == 0 {
+                        bits = Bits::AtMostOne;
+                    }
+                    (imm.bits().count_ones() <= 1).then_some(())
+                }
                 Data::Binary {
                     opcode: Op::Ishl | Op::Ushr,
                     args: [x, _],
-                } => require(x),
+                } => {
+                    bits = Bits::AtMostOne;
+                    require(x)
+                }
                 Data::Binary {
                     opcode: Op::Imul | Op::UmulOverflow,
                     args: [x, y],
+                } => {
+                    if !checked(f, inst) {
+                        bits = Bits::AtMostOne;
+                    }
+                    require(x).and_then(|()| require(y))
                 }
-                | Data::Ternary {
+                Data::Ternary {
                     opcode: Op::Select,
                     args: [_, x, y],
                 } => require(x).and_then(|()| require(y)),
                 Data::Binary {
                     opcode: Op::Iadd | Op::UaddOverflow,
                     args: [x, y],
-                } if f.dfg.resolve_aliases(x) == f.dfg.resolve_aliases(y) => require(x),
+                } if f.dfg.resolve_aliases(x) == f.dfg.resolve_aliases(y) => {
+                    if !checked(f, inst) {
+                        bits = Bits::AtMostOne;
+                    }
+                    require(x)
+                }
                 _ => None,
             },
             _ => None,
         };
         if valid.is_none() {
-            return false;
+            return None;
         }
     }
-    true
+    Some(bits)
 }
 
-pub(super) fn reduce(f: &mut Function, inst: Inst) {
+pub(super) fn reduce(f: &mut Function, inst: Inst, bits: Bits) {
     let Data::Binary {
         opcode,
         args: [x, y],
@@ -83,7 +123,9 @@ pub(super) fn reduce(f: &mut Function, inst: Inst) {
     // to all other checks. The divisor can be zero on a valid path.
     let loc = f.srcloc(inst);
     let mut p = FuncCursor::new(f).with_srcloc(loc).at_inst(inst);
-    p.ins().trapz(y, ir::TrapCode::INTEGER_DIVISION_BY_ZERO);
+    if bits == Bits::AtMostOne {
+        p.ins().trapz(y, ir::TrapCode::INTEGER_DIVISION_BY_ZERO);
+    }
     let (opcode, rhs) = match opcode {
         Op::Urem => (Op::Band, p.ins().iadd_imm_s(y, -1)),
         Op::Udiv => (Op::Ushr, p.ins().ctz(y)),
@@ -130,10 +172,62 @@ mod tests {
             let flow = Flow::new(&f);
             let prove =
                 |value, mut fuel| single_bit(&f, &flow, &Pending::default(), value, &mut fuel);
-            assert_eq!(prove(word, 64), seed != 3);
-            assert!(!prove(word, 1));
-            assert!(!prove(unknown, 64));
-            assert!(!prove(deep, 128));
+            assert_eq!(prove(word, 64), (seed != 3).then_some(Bits::AtMostOne));
+            assert!(prove(word, 1).is_none());
+            assert!(prove(unknown, 64).is_none());
+            assert!(prove(deep, 128).is_none());
+        }
+    }
+
+    #[test]
+    fn only_a_checked_positive_chain_proves_nonzero() {
+        for case in [
+            "checked",
+            "zero",
+            "wrapped",
+            "wrong-flag",
+            "later",
+            "missing",
+        ] {
+            let mut f = Function::new();
+            let [entry, header] = [(); 2].map(|_| f.dfg.make_block());
+            f.layout.append_block(entry);
+            f.layout.append_block(header);
+            let flag = f.dfg.append_block_param(entry, I8);
+            let x = f.dfg.append_block_param(header, I64);
+            let mut p = FuncCursor::new(&mut f).at_bottom(entry);
+            let a = p.ins().iconst(I64, if case == "zero" { 0 } else { 1 });
+            let b = p.ins().iconst(I64, 4);
+            p.ins().jump(header, &[a.into()]);
+            p.goto_bottom(header);
+            let (mul, overflow) = p.ins().umul_overflow(x, b);
+            if case == "later" {
+                p.ins().iconst(I64, 1);
+            }
+            if case != "missing" {
+                p.ins().trapnz(
+                    if case == "wrong-flag" { flag } else { overflow },
+                    ir::TrapCode::unwrap_user(1),
+                );
+            }
+            let y = if case == "wrapped" {
+                p.ins().iadd(mul, mul)
+            } else {
+                mul
+            };
+            p.ins().jump(header, &[y.into()]);
+            let flow = Flow::new(&f);
+            let expected = if case == "checked" {
+                Bits::ExactlyOne
+            } else {
+                Bits::AtMostOne
+            };
+            let mut budget = 128;
+            assert_eq!(
+                single_bit(&f, &flow, &Pending::default(), x, &mut budget),
+                Some(expected),
+                "{case}"
+            );
         }
     }
 }

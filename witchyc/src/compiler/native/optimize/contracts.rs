@@ -355,8 +355,8 @@ pub(super) const GUARDS: Contract = Contract {
     name: "guards",
     requires: "current flow",
     reads: "dominance,predicates,barriers",
-    writes: "successors",
-    invalidates: "flow,joins,loops,reachable writes",
+    writes: "successors,conditional traps",
+    invalidates: "flow,joins,loops,reachable writes,uses",
     charges: "instructions,dominance predecessor visits",
     consumers: "regions,induction,columns,revisit",
 };

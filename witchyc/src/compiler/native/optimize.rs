@@ -204,6 +204,7 @@ pub(super) struct Pipeline {
     scalar_budget: usize,
     executable: bool,
     across_joins: bool,
+    pub(super) guard_checks: bool,
     sparse: bool,
     revisit: bool,
     revisit_budget: usize,
@@ -315,6 +316,7 @@ impl Pipeline {
         let mut predicates = scan;
         let mut executable = literals;
         let mut across_joins = literals;
+        let mut guard_checks = literals;
         let mut revisit = literals;
         let mut relations = literals;
         let mut specialize = literals;
@@ -483,6 +485,7 @@ impl Pipeline {
                 "scalar" => scalar = false,
                 "unroll" => unroll = Some(1),
                 "guards" => guards = false,
+                "guardchecks" => guard_checks = false,
                 "literals" => literals = false,
                 _ => return Err(error(format!("unknown native optimization {name}"))),
             }
@@ -601,6 +604,7 @@ impl Pipeline {
             scalar_budget: cap(1 << 22),
             executable: executable && scalar,
             across_joins,
+            guard_checks,
             sparse: sparse && executable && revisit,
             revisit: revisit && executable && scalar,
             revisit_budget: if revisit && executable && scalar { cap(1 << 18) } else { 0 },
@@ -1765,14 +1769,15 @@ impl Pipeline {
             _ if !self.guards => "disabled",
             None => "no-flow",
             Some(_) if f.dfg.num_insts() < 3 => "tiny",
-            Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget, self.across_joins),
+            Some(flow) => super::guards::simplify(f, flow, &mut counts, &mut self.guard_budget, self.across_joins, self.guard_checks),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
-            report.row(contracts::GUARDS, index, "simplify", counts.sites.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
+            report.row(contracts::GUARDS, index, "simplify", counts.sites.as_deref().unwrap_or_default(), format_args!("{index}\t{status}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
                 counts.visits,
                 start.elapsed().as_nanos(),
                 counts.branches,
-                counts.removed
+                counts.removed,
+                counts.checks
             ))
             .map_err(error)?;
         }
@@ -1868,15 +1873,15 @@ impl Pipeline {
                     pending.before_values(f, current, true);
                     let mut budget = self.guard_budget.min(self.revisit_budget);
                     let outcome = super::guards::simplify(
-                        f, current, &mut guards, &mut budget, true,
+                        f, current, &mut guards, &mut budget, true, self.guard_checks,
                     );
                     self.guard_budget -= guards.visits;
                     self.revisit_budget -= guards.visits;
                     candidates = guards.branches - guards.removed;
                     if let (Some(report), Some(begin)) = (&mut self.report, guard_start) {
                         let details = format!("wave={wave},{}", guards.sites.as_deref().unwrap_or_default());
-                        report.row(contracts::GUARDS, index, "revisit", &details, format_args!("{index}\t{outcome}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t0\t0\t0\t0",
-                            guards.visits, begin.elapsed().as_nanos(), guards.branches, guards.removed)).map_err(error)?;
+                        report.row(contracts::GUARDS, index, "revisit", &details, format_args!("{index}\t{outcome}\t{}\t0\t0\t0\t0\t{}\t{}\t{}\t{}\t0\t0\t0",
+                            guards.visits, begin.elapsed().as_nanos(), guards.branches, guards.removed, guards.checks)).map_err(error)?;
                     }
                 }
                 guards_changed = guards.removed != 0;

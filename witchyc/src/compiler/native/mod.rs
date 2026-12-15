@@ -593,6 +593,7 @@ fn object(
     let mut context = module.make_context();
     let range_mode = std::env::var("WITCHY_NATIVE_RANGES").unwrap_or_default();
     let infer_ranges = !checked() && range_mode != "off";
+    optimizer.guard_checks &= infer_ranges;
     let (first, rest): (Vec<_>, Vec<_>) = plan.instances
         .iter()
         .enumerate()

@@ -1955,6 +1955,15 @@ In a single block, final disjoint stores into one exclusive plain-data
 loan can be grouped by offset. A possible trap, load or other effect
 ends the group.
 
+After scalar forwarding the guard pass checks up to sixteen conditional
+traps against dominating integer comparisons. It can match two loads of
+the same width, flags and address in a read-only function or across a
+short path with a unique predecessor and no intervening clobber. It leaves
+the loads in place and removes a trap only when the comparison proves
+success. A known failure stays at its source. The `guards` report records
+`proved-check` decisions and counts them in `folded`. Disable this step
+with `WITCHY_NATIVE_OPT_DISABLE=guardchecks`.
+
 On ARM64 a loop that repeatedly reverses intervals of a private fixed
 array may keep up to sixteen unsigned elements in one vector register.
 The array must be fully initialized and its address cannot escape.
@@ -2010,8 +2019,10 @@ one bit is set. It follows the incoming values of a join, including loop
 seeds and back edges, through shifts, doubling, products and selects.
 On success a remainder becomes a mask and a quotient becomes a right
 shift by the count of trailing zeros. A wrapped product or shift can
-still produce zero. The original divide-by-zero trap stays at the
-operation and checked producers keep their own failure behavior.
+still produce zero. Keep the divide-by-zero trap unless every seed
+is positive and every arithmetic step has an immediate overflow check.
+In that case the continuing path has exactly one bit set. The report
+records `nonzero-divisor` and the producer checks remain in place.
 Each query tracks at most 32 values within the scalar work budget, with
 up to eight rewrites per walk. Look for `single-bit-divisor` in the
 scalar report. Disabling `bitfacts` or `quotient` disables this rewrite.

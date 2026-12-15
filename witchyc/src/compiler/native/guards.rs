@@ -1,4 +1,4 @@
-//! Simplify branches after range and alias analysis. All flow facts expire
+//! Simplify branches and redundant conditional traps after range and alias analysis. All flow facts expire
 //! when pending edits commit. No instruction preceding a branch is moved.
 use super::{alias::Flow, regions::clobber};
 use cranelift_codegen::ir::{
@@ -35,6 +35,7 @@ pub(super) struct Counts {
     pub visits: usize,
     pub branches: usize,
     pub removed: usize,
+    pub checks: usize,
     pub sites: Option<String>,
 }
 
@@ -95,10 +96,12 @@ pub(super) fn simplify(
     counts: &mut Counts,
     remaining: &mut usize,
     across_joins: bool,
+    checks: bool,
 ) -> &'static str {
     // No memory equality across writes, calls, atomics or reentry. Keep both
-    // loads and their possible faults. Only the second branch is redundant.
+    // loads and their possible faults. Only the second test is redundant.
     let mut read_only = true;
+    let mut traps = Vec::new();
     let mut pending = Vec::new();
     for b in f.layout.blocks() {
         // A discarded arm cannot clobber loads on an executable path.
@@ -116,10 +119,18 @@ pub(super) fn simplify(
             }
             if op == Op::Brif {
                 counts.branches += 1;
+            } else if checks && across_joins && traps.len() < 16
+                && let Data::CondTrap { opcode: Op::Trapz | Op::Trapnz, arg, .. } = f.dfg.insts[i]
+                && let ValueDef::Result(cmp, 0) = f.dfg.value_def(f.dfg.resolve_aliases(arg))
+                && f.dfg.insts[cmp].opcode() == Op::Icmp
+            {
+                // Only the scalar success of an existing comparison. This
+                // excludes overflow flags, unconditional traps and vectors.
+                traps.push((b, i, arg));
             }
         }
     }
-    if counts.branches < 2 {
+    if counts.branches == 0 || (counts.branches < 2 && traps.is_empty()) {
         return "few-branches";
     }
     let canonical = |v| flow.resolved(f, v);
@@ -175,16 +186,18 @@ pub(super) fn simplify(
         } => Some(imm.bits()),
         _ => None,
     };
-    for block in f.layout.blocks() {
+    // Keep the existing branch walk first. An identical pair of length
+    // reads may be visible only after the scalar pass unified two addresses.
+    // Check traps against the very same pre-edit CFG and value versions.
+    let branches = f.layout.blocks().filter_map(|block| {
         if across_joins && !flow.domtree.is_reachable(block) {
-            continue;
+            return None;
         }
-        let Some(i) = f.layout.last_inst(block) else {
-            continue;
-        };
-        let Data::Brif { arg, .. } = f.dfg.insts[i] else {
-            continue;
-        };
+        let i = f.layout.last_inst(block)?;
+        let Data::Brif { arg, .. } = f.dfg.insts[i] else { return None };
+        Some((block, i, arg))
+    });
+    for (block, i, arg) in branches.chain(traps) {
         let Some(test) = comparison(arg) else {
             counts.site(i, "unsupported-test");
             continue;
@@ -287,8 +300,19 @@ pub(super) fn simplify(
         }
     }
     // No success records until the entire walk has fit the budget.
-    counts.removed = pending.len();
     for (i, truth) in pending {
+        if let Data::CondTrap { opcode, .. } = f.dfg.insts[i] {
+            if truth == (opcode == Op::Trapz) {
+                counts.checks += 1;
+                counts.site(i, "proved-check");
+                f.layout.remove_inst(i);
+            } else {
+                // Never speculate a failure or move it past other effects.
+                counts.site(i, "required-check");
+            }
+            continue;
+        }
+        counts.removed += 1;
         let Data::Brif { blocks, .. } = f.dfg.insts[i] else {
             unreachable!("pending branches are unique and unchanged until commit");
         };
@@ -299,7 +323,7 @@ pub(super) fn simplify(
             destination,
         };
     }
-    if counts.removed > 0 {
+    if counts.removed + counts.checks > 0 {
         "applied"
     } else if !read_only {
         "no-match-with-barrier"
@@ -364,7 +388,7 @@ mod tests {
         for extra in [1, 2] {
             let mut budget = f.dfg.num_insts() + extra;
             let mut counts = Counts { sites: Some(String::new()), ..Default::default() };
-            let outcome = simplify(&mut f, &flow, &mut counts, &mut budget, true);
+            let outcome = simplify(&mut f, &flow, &mut counts, &mut budget, true, true);
             assert_eq!(budget, 0);
             let sites = counts.sites.unwrap();
             if extra == 1 {
@@ -410,7 +434,7 @@ mod tests {
             }
             let flow = Flow::new(&f);
             let mut budget = 100;
-            simplify(&mut f, &flow, &mut Counts::default(), &mut budget, true);
+            simplify(&mut f, &flow, &mut Counts::default(), &mut budget, true, true);
             assert_eq!(f.dfg.insts[branch].opcode(), if outer { Op::Jump } else { Op::Brif });
         }
     }
@@ -447,7 +471,7 @@ mod tests {
             super::super::scalar::run(&mut f, &flow, &mut values, &mut 512, true, false);
             assert_eq!(values.branches + values.pruned, 0);
             assert_eq!(f.dfg.resolve_aliases(second) == first, !distinct);
-            simplify(&mut f, &flow, &mut Counts::default(), &mut 512, true);
+            simplify(&mut f, &flow, &mut Counts::default(), &mut 512, true, true);
             assert_eq!(f.dfg.insts[branch].opcode(), if distinct { Op::Brif } else { Op::Jump });
         }
     }
@@ -495,7 +519,7 @@ mod tests {
                 flow.refresh_scalar(&f, refresh);
                 assert_eq!(flow.invariant(input) == root, canonical && !changed);
             }
-            simplify(&mut f, &flow, &mut Counts::default(), &mut 4096, true);
+            simplify(&mut f, &flow, &mut Counts::default(), &mut 4096, true, true);
             let expected = if canonical && !changed { Op::Jump } else { Op::Brif };
             assert_eq!(f.dfg.insts[branch].opcode(), expected);
         }
@@ -545,6 +569,12 @@ mod tests {
                     "swapped" => pos.ins().icmp(UnsignedLessThan.swap_args(), again, index),
                     _ => pos.ins().icmp(UnsignedLessThan, index, again),
                 };
+                let code = cranelift_codegen::ir::TrapCode::unwrap_user(1);
+                let (safe, needed) = if truth != (case == "inverse") {
+                    (pos.ins().trapz(second, code), pos.ins().trapnz(second, code))
+                } else {
+                    (pos.ins().trapnz(second, code), pos.ins().trapz(second, code))
+                };
                 let branch = pos.ins().brif(second, hit, &[], miss, &[]);
                 for exit in [hit, miss] {
                     pos.goto_bottom(exit);
@@ -563,10 +593,13 @@ mod tests {
                 let flow = Flow::new(&f);
                 let mut counts = Counts::default();
                 let mut budget = if case == "budget" { 4 } else { 100 };
-                let status = simplify(&mut f, &flow, &mut counts, &mut budget, true);
+                let status = simplify(&mut f, &flow, &mut counts, &mut budget, true, true);
                 assert_eq!(status == "budget", case == "budget");
                 let stable = matches!(case, "same" | "inverse" | "swapped" | "dead-write"
                     | "later-write" | "other-arm");
+                assert_eq!(f.layout.inst_block(safe).is_none(), stable, "{case}");
+                assert!(f.layout.inst_block(needed).is_some(), "{case}");
+                assert_eq!(counts.checks, usize::from(stable));
                 match f.dfg.insts[branch] {
                     Data::Jump { destination, .. } => {
                         assert!(stable, "{case}");

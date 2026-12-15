@@ -1195,11 +1195,11 @@ pub(super) fn run_with_loans(
             }
             if counts.quotient && counts.bitfacts && shifts.len() < 8 && fuel != 0
                 && let Data::Binary { opcode: Op::Udiv | Op::Urem, args: [_, divisor] } = f.dfg.insts[i]
-                && divisors::single_bit(f, flow, &pending, divisor, &mut fuel)
+                && let Some(bits) = divisors::single_bit(f, flow, &pending, divisor, &mut fuel)
             {
                 // Defer new instructions until the operand counts and
                 // value-indexed tables for this walk are no longer used.
-                shifts.push(i);
+                shifts.push((i, bits));
             }
             let Some(mut k) = key(f, i, checked, counts.joined) else { continue };
             if counts.joined
@@ -1416,10 +1416,13 @@ pub(super) fn run_with_loans(
         counts.visits += cost;
         super::induction::finite(f, flow, &uses, &mut branches);
     }
-    for i in shifts {
-        divisors::reduce(f, i);
+    for (i, bits) in shifts {
+        divisors::reduce(f, i, bits);
         counts.folded += 1;
         record!("{i}=single-bit-divisor");
+        if bits == divisors::Bits::ExactlyOne {
+            record!("{i}=nonzero-divisor");
+        }
     }
     counts.branches = branches.len();
     for (i, destination) in branches {

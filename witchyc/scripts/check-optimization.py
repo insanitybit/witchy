@@ -6934,6 +6934,8 @@ fn main(out: Console<Write>, input: Console<Read>):
         _, rows = byte_program(failing, streams="input=local,output=local",
                                WITCHY_NATIVE_OPT_DISABLE=disabled, **isolated)
         assert selected(rows) == ({} if disabled else {"shift": 2, "guarded": 1}), selected(rows)
+        proved = {r["instance_key"].split("@")[0] for r in rows if "nonzero-divisor" in r["decisions"]}
+        assert proved == (set() if disabled else {"guarded"}), proved
         outcomes.append(checked_failures(b"1\n33\n"))
     assert outcomes[0] == outcomes[1]
 
@@ -9995,6 +9997,47 @@ fn main(console: Console<Write>):
         assert list(map(int, run(exe, "--output").stdout.splitlines())) == expected
 
 
+def check_length_guards():
+    source = Path(tmp) / "lengths.wy"
+    source.write_text("""import console
+import vec
+
+fn checksum(out: &Console<Write>, data: &Vec<U8>, first: U64) -> U64:
+    let mut i = first
+    let mut sum: U64 = 0
+    while i < data.len():
+        let value = U8.to_u64(data[i])
+        if value > 3:
+            out.print_int(i)
+        sum += value
+        i += 1
+    return sum
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let Ok(list): Vec<U8> = Vec.with_capacity(&allocator, 4) else Err(code):
+        return
+    let mut data = list
+    for i in 0..4:
+        let _ = data.push_mut(&allocator, U8.truncate(i + 1))
+    out.print_int(checksum(&out, &data, 0))
+    out.print_int(checksum(&out, &data, 2))
+    out.print_int(checksum(&out, &data, 4))
+    data.close()
+""")
+    source.with_suffix(".expected").write_bytes(b"3\n10\n3\n7\n0\n")
+    report = source.with_suffix(".tsv")
+    fast = body(source, "checksum", "--allocator", WITCHY_NATIVE_OPT_REPORT=str(report))
+    with report.open() as stream:
+        rows = [r for r in csv.DictReader(stream, delimiter="\t")
+                if r["pass"] == "guards" and r["instance_key"].startswith("checksum@")]
+    assert any(r["folded"] == "1" and "=proved-check" in r["decisions"] for r in rows), rows
+    # Keep the checked sum. Only the repeated index comparison goes away.
+    assert fast.count("trapnz") == 1 and "uadd_overflow" in fast, fast
+    for switch in ("guardchecks", "guards", "dominators"):
+        slow = body(source, "checksum", "--allocator", WITCHY_NATIVE_OPT_DISABLE=switch)
+        assert slow.count("trapnz") == 2 and "uge" in slow, slow
+
+
 def check_fixed_and_wide():
     import struct
 
@@ -10309,7 +10352,7 @@ def check_literal():
     print("Optimization checks passed")
 
 
-CHECKS = [check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_length_guards, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):
