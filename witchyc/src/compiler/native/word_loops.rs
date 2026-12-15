@@ -9,6 +9,8 @@ use cranelift_codegen::{
     },
 };
 
+mod chain;
+
 const WIDTH: usize = 4;
 const MAX_ARGS: usize = 12;
 const MAX_BODY: usize = 36;
@@ -249,49 +251,37 @@ fn group_offset(
     true
 }
 
-fn expand(f: &mut Function, p: Plan, offsets: bool) -> usize {
-    let fast = f.dfg.make_block();
-    f.layout.insert_block(fast, p.test);
-    let params = f.dfg.block_params(p.test).to_vec();
-    // Keep bases and other unchanged arguments outside the loop. Only
-    // the induction variable and evolving state need new parameters.
-    let mut args = p.initial.clone();
-    let mut evolving = Vec::new();
-    for (k, &param) in params.iter().enumerate() {
-        if p.back[k] != param {
-            evolving.push(k);
-            let ty = f.dfg.value_type(param);
-            args[k] = f.dfg.append_block_param(fast, ty);
-        }
-    }
-    // floor(n / WIDTH) * WIDTH never exceeds n. Each copy consumes a
-    // whole group before testing the next index, so even n=MAX cannot wrap.
-    let carried = |values: &[Value]| {
-        evolving
-            .iter()
-            .map(|&k| values[k].into())
-            .collect::<Vec<BlockArg>>()
-    };
-    let start = carried(&p.initial);
-    let initial: Vec<BlockArg> = p.initial.into_iter().map(Into::into).collect();
-    let mut pos = FuncCursor::new(f).at_inst(p.entry);
-    let mask = pos.ins().iconst(I64, -(WIDTH as i64));
-    let stop = pos.ins().band(p.end, mask);
-    pos.ins().brif(stop, fast, &start, p.test, &initial);
-    f.layout.remove_inst(p.entry);
-    let mut map = Vec::with_capacity(params.len() + p.body.len() * 2);
+fn copies(
+    f: &mut Function,
+    p: &Plan,
+    offsets: bool,
+    chain: Option<&chain::Chain>,
+    fast: Block,
+    args: &mut [Value],
+    width: usize,
+) -> usize {
+    let mut map = Vec::with_capacity(p.initial.len() + p.body.len() * 2);
     let mut first = [None; 3];
     let mut folded = 0;
-    for lane in 0..WIDTH {
+    for lane in 0..width {
         map.clear();
-        map.extend(params.iter().copied().zip(args.iter().copied()));
+        map.extend(f.dfg.block_params(p.test).iter().copied().zip(args.iter().copied()));
         let resolve = |v, map: &[(Value, Value)]| {
             map.iter()
                 .rev()
                 .find(|pair| pair.0 == v)
                 .map_or(v, |pair| pair.1)
         };
+        let mut words = None;
         for &inst in &p.body {
+            if let Some(c) = chain
+                && c.replaces(inst)
+            {
+                let pair = *words.get_or_insert_with(|| c.emit(f, fast, &map));
+                let value = if c.result == inst { pair.0 } else { pair.1 };
+                map.push((f.dfg.first_result(inst), value));
+                continue;
+            }
             let copy = f.dfg.clone_inst(inst);
             f.set_srcloc(copy, f.srcloc(inst));
             for arg in 0..f.dfg.inst_args(copy).len() {
@@ -314,9 +304,68 @@ fn expand(f: &mut Function, p: Plan, offsets: bool) -> usize {
             *v = resolve(back, &map);
         }
     }
+    folded
+}
+
+fn expand(f: &mut Function, p: Plan, offsets: bool, chain: Option<&chain::Chain>) -> usize {
+    let fast = f.dfg.make_block();
+    f.layout.insert_block(fast, p.test);
+    let params = f.dfg.block_params(p.test).to_vec();
+    // Keep bases and other unchanged arguments outside the loop. Only
+    // the induction variable and evolving state need new parameters.
+    let mut args = p.initial.clone();
+    let mut evolving = Vec::new();
+    for (k, &param) in params.iter().enumerate() {
+        if p.back[k] != param {
+            evolving.push(k);
+            let ty = f.dfg.value_type(param);
+            args[k] = f.dfg.append_block_param(fast, ty);
+        }
+    }
+    let carried = |values: &[Value]| {
+        evolving
+            .iter()
+            .map(|&k| values[k].into())
+            .collect::<Vec<BlockArg>>()
+    };
+    // Ordinarily floor(n / WIDTH) * WIDTH never exceeds n. For a
+    // carry chain peel one limb and count down the remaining complete
+    // groups with a non-flag-setting branch. If n is zero even the
+    // wrapped difference is unused. Both paths leave the scalar tail.
+    let countdown = chain.map(|_| f.dfg.append_block_param(fast, I64));
+    let initial: Vec<BlockArg> = p.initial.iter().copied().map(Into::into).collect();
+    let mut pos = FuncCursor::new(f).at_inst(p.entry);
+    let mask = pos.ins().iconst(I64, -(WIDTH as i64));
+    let stop = if chain.is_some() {
+        let eligible = pos.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, p.end, WIDTH as i64);
+        let first = pos.func.dfg.make_block();
+        pos.func.layout.insert_block(first, fast);
+        pos.ins().brif(eligible, first, &[], p.test, &initial);
+        let mut args = p.initial.clone();
+        copies(f, &p, false, chain, first, &mut args, 1);
+        let mut entry = carried(&args);
+        let mut pre = FuncCursor::new(f).at_bottom(first);
+        let total = pre.ins().iadd_imm_s(p.end, -1);
+        let stop = pre.ins().band(total, mask);
+        entry.push(stop.into());
+        pre.ins().jump(fast, &entry);
+        stop
+    } else {
+        let stop = pos.ins().band(p.end, mask);
+        pos.ins().brif(stop, fast, &carried(&p.initial), p.test, &initial);
+        stop
+    };
+    f.layout.remove_inst(p.entry);
+    let folded = copies(f, &p, offsets, chain, fast, &mut args, WIDTH);
     let mut pos = FuncCursor::new(f).at_bottom(fast);
-    let more = pos.ins().icmp(IntCC::UnsignedLessThan, args[p.index], stop);
-    let back = carried(&args);
+    let mut back = carried(&args);
+    let more = if let Some(left) = countdown {
+        let more = pos.ins().iadd_imm_s(left, -(WIDTH as i64));
+        back.push(more.into());
+        more
+    } else {
+        pos.ins().icmp(IntCC::UnsignedLessThan, args[p.index], stop)
+    };
     let next: Vec<BlockArg> = args.into_iter().map(Into::into).collect();
     pos.ins().brif(more, fast, &back, p.test, &next);
     folded
@@ -327,6 +376,7 @@ pub(super) fn run(
     budget: &mut usize,
     expansion: &mut usize,
     offsets: bool,
+    chains: bool,
     mut sites: Option<&mut String>,
 ) -> (&'static str, usize) {
     let size = f.dfg.num_insts();
@@ -343,17 +393,28 @@ pub(super) fn run(
     while let Some(b) = block {
         block = f.layout.next_block(b);
         let Some(p) = plan(f, b) else { continue };
-        let growth = p.body.len() * WIDTH + 5;
+        let mut chain = chains.then(|| chain::Chain::find(f, &p)).flatten();
+        let normal = p.body.len() * WIDTH + 5;
+        // Substituting a result and a flag costs at most four extra
+        // instructions per limb. Budget the peeled limb and its guard.
+        let wide = (p.body.len() + 4) * (WIDTH + 1) + 8;
+        if wide > room {
+            chain = None;
+        }
+        let growth = if chain.is_some() { wide } else { normal };
         if growth > room {
             continue;
         }
-        let folded = expand(f, p, offsets);
+        let folded = expand(f, p, offsets, chain.as_ref());
         if let Some(out) = sites.as_deref_mut() {
             use std::fmt::Write as _;
             if !out.is_empty() {
                 out.push(',');
             }
             write!(out, "{b}x{WIDTH}").unwrap();
+            if let Some(c) = chain {
+                out.push_str(if c.add { "+carry" } else { "+borrow" });
+            }
             if folded > 0 {
                 write!(out, "+offsets={folded}").unwrap();
             }

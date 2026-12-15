@@ -11374,7 +11374,94 @@ fn main(out: Console<Write>):
         assert "call fn" in fast[name], fast[name]
 
 
-CHECKS = [check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_word_chains():
+    source = Path(tmp) / "limbs.wy"
+    # Carry, propagate through a whole group, then clear. Check every
+    # tail length against unbounded arithmetic and keep the suffix live.
+    mask = (1 << 64) - 1
+    x = [0, mask, 0, 0, 0, mask - 1, 9, 0, mask, 0, mask] + [0] * 9 + [1, 2]
+    y = [mask, mask, 0, 0, 0, 1, 7, 1, 3, 0, 1] + [mask] * 9 + [2, 1]
+    words = """import console
+
+fn plus(dst: &mut [U64], src: &[U64], n: U64) -> U64:
+    let a = dst.part(0, n)
+    let b = src.part(0, n)
+    let mut carry: U64 = 1
+    for i in 0..a.len():
+        let x = a[i]
+        let y = b[i]
+        let lo = U64.wrapping_add(x, y)
+        let z = U64.wrapping_add(carry, lo)
+        a[i] = z
+        let c: U64 = if lo < y: 1 else: 0
+        carry = if lo == 18446744073709551615: carry else: c
+    return carry
+
+fn minus(dst: &mut [U64], src: &[U64], n: U64) -> U64:
+    let a = dst.part(0, n)
+    let b = src.part(0, n)
+    let mut borrow: U64 = 0
+    for i in 0..a.len():
+        let x = a[i]
+        let y = b[i]
+        let lo = U64.wrapping_sub(x, y)
+        let z = U64.wrapping_sub(lo, borrow)
+        a[i] = z
+        let c: U64 = if x < y: 1 else: 0
+        borrow = if x == y: borrow else: c
+    return borrow
+
+"""
+    # A multi-bit seed can outlive one element. An unrelated equality
+    # or less-than cannot be used to justify an arithmetic carry.
+    sub = words[words.index("fn minus"):]
+    words += sub.replace("fn minus", "fn larger").replace("borrow: U64 = 0", "borrow: U64 = 2")
+    words += sub.replace("fn minus", "fn different").replace("x == y", "x == 0")
+    count = len(x)
+    source.write_text(words + f"""fn main(out: Console<Write>):
+    let x: [U64; {count}] = {x}
+    let y: [U64; {count}] = {y}
+    for n in 0..{count + 1}:
+        let mut a = x
+        let mut b = x
+        let mut c = x
+        let mut d = x
+        out.print_int(plus(a.slice_mut(), y.slice(), n))
+        out.print_int(minus(b.slice_mut(), y.slice(), n))
+        out.print_int(larger(c.slice_mut(), y.slice(), n))
+        out.print_int(different(d.slice_mut(), y.slice(), n))
+        for i in 0..{count}:
+            out.print_int(a[i])
+            out.print_int(b[i])
+            out.print_int(c[i])
+            out.print_int(d[i])
+""")
+    values = []
+    for n in range(count + 1):
+        a, b, c, d = [x[:] for _ in range(4)]
+        carry, borrow, larger, different = 1, 0, 2, 0
+        for i in range(n):
+            carry, a[i] = divmod(x[i] + y[i] + carry, 1 << 64)
+            diff = x[i] - y[i] - borrow
+            b[i], borrow = diff & mask, int(diff < 0)
+            c[i] = (x[i] - y[i] - larger) & mask
+            d[i] = (x[i] - y[i] - different) & mask
+            larger = larger if x[i] == y[i] else int(x[i] < y[i])
+            different = different if x[i] == 0 else int(x[i] < y[i])
+        values.extend([carry, borrow, larger, different])
+        for row in zip(a, b, c, d):
+            values.extend(row)
+    expected = "".join(f"{v}\n" for v in values).encode()
+    fast = inspected_functions(source, expected, **isolated)
+    old = inspected_functions(source, expected, **isolated, WITCHY_NATIVE_OPT_DISABLE="wordchains")
+    for name, op in (("plus", "uadd_overflow"), ("minus", "usub_overflow")):
+        assert (fast[name].count(op) >= 4) == arm_counts, fast[name]
+        assert "iconcat" not in old[name], old[name]
+    for name in ("larger", "different"):
+        assert "iconcat" not in fast[name], fast[name]
+
+
+CHECKS = [check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

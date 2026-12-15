@@ -291,3 +291,84 @@ fn select_comparisons_share_only_identical_operands() {
         assert!(asm.contains("cset ") && asm.contains("csel "), "{asm}");
     }
 }
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn keep_only_live_unsigned_carries_in_flags() {
+    use cranelift_codegen::ir::{Block, Value, condcodes::IntCC};
+    let mut settings = settings::builder();
+    settings.set("opt_level", "speed").unwrap();
+    settings.set("regalloc_checker", "true").unwrap();
+    let isa = cranelift_codegen::isa::lookup(target_lexicon::Triple::host())
+        .unwrap()
+        .finish(settings::Flags::new(settings))
+        .unwrap();
+    for add in [false, true] {
+        for case in ["chain", "observed", "comparison", "wrong-seed"] {
+            let mut f = Function::new();
+            let [entry, body, exit]: [Block; 3] = std::array::from_fn(|_| {
+                let block = f.dfg.make_block();
+                f.layout.append_block(block);
+                block
+            });
+            let [base, count, seed] = std::array::from_fn(|_| {
+                f.signature.params.push(AbiParam::new(I64));
+                f.dfg.append_block_param(entry, I64)
+            });
+            f.signature.returns.push(AbiParam::new(I64));
+            let flag = f.dfg.append_block_param(body, I64);
+            let left = f.dfg.append_block_param(body, I64);
+            let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+            let limb = |c: &mut FuncCursor, at: i32, previous: Value| {
+                let flags = MemFlagsData::new();
+                let x = c.ins().load(I64, flags, base, at);
+                let y = c.ins().load(I64, flags, base, at + 8);
+                let bias = if case == "wrong-seed" {
+                    2
+                } else if add {
+                    -1
+                } else {
+                    0
+                };
+                let constant = c.ins().iconst(I64, bias);
+                let a = c.ins().iconcat(constant, x);
+                let b = c.ins().iconcat(previous, y);
+                let (result, bit) =
+                    if add { c.ins().uadd_overflow(a, b) } else { c.ins().usub_overflow(a, b) };
+                let (_, high) = c.ins().isplit(result);
+                c.ins().store(flags, high, base, at);
+                c.ins().uextend(I64, bit)
+            };
+            let first = limb(&mut c, 0, seed);
+            c.ins().jump(body, &[first.into(), count.into()]);
+            c.goto_bottom(body);
+            let mid = limb(&mut c, 16, flag);
+            if case == "observed" {
+                c.ins().store(MemFlagsData::new(), mid, base, 64);
+            }
+            let last = limb(&mut c, 32, mid);
+            let next = c.ins().iadd_imm_s(left, -1);
+            let test = if case == "comparison" {
+                c.ins().icmp(IntCC::UnsignedGreaterThan, next, seed)
+            } else {
+                next
+            };
+            c.ins().brif(test, body, &[last.into(), next.into()], exit, &[]);
+            c.goto_bottom(exit);
+            c.ins().return_(&[last]);
+            let mut ctx = Context::for_function(f);
+            ctx.set_disasm(true);
+            let code = ctx.compile(&*isa, &mut Default::default()).unwrap();
+            let asm = code.vcode.as_ref().unwrap();
+            let flagged = if add { "adcs " } else { "sbcs " };
+            let restore = if add { "adds " } else { "subs " };
+            assert_eq!(asm.matches(flagged).count(), 3, "{case} {asm}");
+            let restores = asm.matches(restore).count();
+            if case == "chain" {
+                assert_eq!(restores, 1, "{case} {asm}");
+            } else {
+                assert!(restores >= 2, "{case} {asm}");
+            }
+        }
+    }
+}

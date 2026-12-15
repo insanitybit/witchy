@@ -665,6 +665,35 @@ impl<I: VCodeInst> VCode<I> {
         self.insts.len()
     }
 
+    /// Replace dead, pure instructions with zero-width placeholders
+    /// before allocation. Preserve instruction numbers, CFG and source
+    /// positions. Keep the operand table in sync with every placeholder.
+    #[cfg(feature = "arm64")]
+    pub(crate) fn elide_pure(&mut self, dead: &[usize]) {
+        if dead.is_empty() {
+            return;
+        }
+        let mut removed = dead.iter().copied().peekable();
+        let mut ranges = Ranges::with_capacity(self.insts.len());
+        let mut next = 0;
+        for (i, range) in self.operand_ranges.iter() {
+            if removed.next_if_eq(&i).is_some() {
+                debug_assert!(!self.clobbers.contains_key(&InsnIndex::new(i)));
+                self.insts[i] = I::gen_nop(0);
+            } else {
+                let len = range.len();
+                if range.start != next {
+                    self.operands.copy_within(range, next);
+                }
+                next += len;
+            }
+            ranges.push_end(next);
+        }
+        debug_assert!(removed.next().is_none());
+        self.operands.truncate(next);
+        self.operand_ranges = ranges;
+    }
+
     fn compute_clobbers_and_function_calls(
         &self,
         regalloc: &regalloc2::Output,

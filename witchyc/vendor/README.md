@@ -21,7 +21,15 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
   a lane directly from a vector register when the source and destination
   have the same 128-bit shape. For an integer select testing the
   same two operands as a comparison in one arm, use one ARM64
-  comparison to supply both conditions. In `src/isa/aarch64/inst.isle`,
+  comparison to supply both conditions. In `src/isa/aarch64/lower.rs`
+  and `lower/carries.rs`, keep the carry in flags between unsigned wide
+  operations, including across a back edge when every predecessor
+  supplies the same flag. The hook in `src/machinst/lower.rs` runs
+  after operand alias resolution and before register allocation.
+  `src/machinst/vcode.rs` elides pure instructions and their operands
+  without shifting branch, stack map or debug positions. The hook is
+  requested only by unsigned 128-bit arithmetic with overflow results.
+  In `src/isa/aarch64/inst.isle`,
   test the reduced bits of a vector directly when a consumer only needs
   to know whether any lane is nonzero. In `src/egraph/elaborate.rs`,
   elaborate the continuing child of a two-child loop header before the

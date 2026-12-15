@@ -14,6 +14,7 @@ use crate::isa::aarch64::AArch64Backend;
 use crate::isa::aarch64::inst::*;
 use crate::machinst::*;
 
+mod carries;
 pub mod isle;
 
 //============================================================================
@@ -72,6 +73,11 @@ impl LowerBackend for AArch64Backend {
     type MInst = Inst;
 
     fn lower(&self, ctx: &mut Lower<Inst>, ir_inst: IRInst) -> Option<InstOutput> {
+        if matches!(ctx.data(ir_inst).opcode(), Opcode::UaddOverflow | Opcode::UsubOverflow)
+            && ctx.output_ty(ir_inst, 0) == crate::ir::types::I128
+        {
+            ctx.finish_lowering = Some(carries::forward);
+        }
         isle::lower(ctx, self, ir_inst)
     }
 

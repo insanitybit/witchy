@@ -53,7 +53,7 @@ fn word(f: &Function, value: Value) -> Value {
     v
 }
 
-fn comparison(f: &Function, flag: Value) -> Option<(Value, Value)> {
+pub(super) fn comparison(f: &Function, flag: Value) -> Option<(Value, Value)> {
     let d = &f.dfg;
     let mut i = definition(f, flag)?;
     if let Data::Ternary {

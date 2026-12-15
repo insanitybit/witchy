@@ -227,6 +227,10 @@ pub struct Lower<'func, I: VCodeInst> {
     /// Instructions collected for the CLIF inst in progress, in forward order.
     ir_insts: Vec<I>,
 
+    /// Optional target cleanup after register aliases have been resolved,
+    /// before register allocation. Only registered by relevant lowerings.
+    pub(crate) finish_lowering: Option<fn(&mut VCode<I>)>,
+
     /// Try-call block arg normal-return values, indexed by instruction.
     try_call_rets: FxHashMap<Inst, SmallVec<[ValueRegs<Writable<Reg>>; 2]>>,
 
@@ -511,6 +515,7 @@ impl<'func, I: VCodeInst> Lower<'func, I> {
             cur_scan_entry_color: None,
             cur_inst: None,
             ir_insts: vec![],
+            finish_lowering: None,
             try_call_rets,
             try_call_payloads,
             pinned_reg: None,
@@ -1356,7 +1361,10 @@ impl<'func, I: VCodeInst> Lower<'func, I> {
             "built vcode:\n{:?}Backwards {:?}",
             &self.vregs, &self.vcode.vcode
         );
-        let vcode = self.vcode.build(self.vregs);
+        let mut vcode = self.vcode.build(self.vregs);
+        if let Some(finish) = self.finish_lowering {
+            finish(&mut vcode);
+        }
 
         Ok(vcode)
     }
