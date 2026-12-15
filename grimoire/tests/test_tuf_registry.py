@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from registry_run import load_cli
-from test_release_format import codec
+from test_release_format import FILES, codec
 
 
 def digest(wire):
@@ -77,7 +77,9 @@ app = "1.0.0"
             return {name: staged.entry.read_bytes() for name, staged in graph.staged.items()}
 
     def test_lock_and_build_use_exact_pins_and_a_single_snapshot(self):
-        self.cli.lock_project(self.project)
+        with patch.object(self.cli, "Staged", wraps=self.cli.Staged) as staged:
+            self.cli.lock_project(self.project)
+            staged.assert_not_called()
         saved = tomllib.loads(self.lock.read_text())
         self.assertEqual(saved["tuf"], {
             "url": "https://packages.example.test", "id": "test", "root-pin": self.root_pin,
@@ -575,6 +577,15 @@ app = "1.0.0"
     def test_payload_is_checked_independently_of_the_fetch_receipt(self):
         self.overrides = {"app": {"digest": digest(b"another payload")}}
         with self.assertRaisesRegex(self.cli.ProjectError, "digest differs from the verified digest"):
+            self.cli.lock_project(self.project)
+        self.assertFalse(self.lock.exists())
+
+        # The fetch receipt matches the payload, but an individual file
+        # differs from the record. Locking must catch this before extraction.
+        self.overrides.clear()
+        packed = codec.pack("lib", "1.0.0", {}, "lib.wy", FILES)
+        self.sources["lib"] = packed[:-1] + b"!"
+        with self.assertRaisesRegex(self.cli.ProjectError, "does not have the digest its record lists"):
             self.cli.lock_project(self.project)
         self.assertFalse(self.lock.exists())
 

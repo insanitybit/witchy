@@ -100,7 +100,7 @@ Every reader applies all of these, to every path, before it opens or creates any
 | Coven server (`POST /v1/packages/...`) | upload | parses record and body (everything above) before the owner, index and signature checks; then `publish.wy` hashes and stores |
 | `coven fetch` | fetch | `fetch.wy` verifies the signature batch, then checks the coordinate, digest, record boundary and file contents before staging. The launcher checks the cached pair's digest and record boundary. |
 | `coven inspect` | by hand | the guest's digest and record, then the whole file parsed |
-| `grimoire lock`, `run`, `build`, `review` | every resolve | parses the fetched release and checks its digest against Coven's verified receipt and any applicable lock pin before unpacking it. TUF fetches deliver one payload. Legacy fetches deliver the record and body separately. |
+| `grimoire lock`, `run`, `build`, `review` | every resolve | parses the fetched release and checks its digest against Coven's verified receipt and any applicable lock pin. TUF fetches deliver one payload. Legacy fetches deliver the record and body separately. |
 | `grimoire build` of a library | before publishing | unpacks the packed release and compiles an import of it, so a release that would not build is not published by `grimoire` |
 | compiler | build | a package's file imports nothing outside its entry's directory; each file is held to the policy by name and digest |
 
@@ -111,8 +111,12 @@ the HTTP messages and the lock format are unchanged.
 
 ## Unpacking
 
+`grimoire lock` verifies the release bytes and records the digests and requirements.
+It can write the lock without also unpacking a compiler input tree. A build fetches
+and verifies the locked releases again before handing any files to the compiler.
+
 Grimoire unpacks both release formats into a new `files/` directory in its private temporary
-tree. It creates each directory and file exclusively through its parent's descriptor and
+tree for compilation. It creates each directory and file exclusively through its parent's descriptor and
 writes the verified bytes returned by the release parser. Source files have mode 0400. The
 generated package list points the compiler at this new tree. For format 1 the entry is
 `source.wy`. The compiler uses the entry's directory as the package root.

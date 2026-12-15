@@ -1644,7 +1644,8 @@ class Staged:
 
 class Graph(dict):
     """A resolved graph, {name: (version, digest, requires, directory, signer, index, recovery)},
-    with each package's release as staged for a build (`staged[name]`). TUF packages
+    with each package's release in `staged[name]` for builds. Locking needs only the
+    verified records and leaves `staged` empty. TUF packages
     store the publisher fingerprint in the signer field. The graph keeps their
     sealed target digests, authenticated snapshot, HTTPS CA pin and input lock digest."""
 
@@ -2038,14 +2039,14 @@ class TrustStore:
         os.replace(staged, self.path)
 
 
-def resolve(registry, roots, pins, temp, frozen, snapshot_pin=None, *, catalog_snapshot=None):
+def resolve(registry, roots, pins, temp, frozen, snapshot_pin=None, *, catalog_snapshot=None, stage=True):
     store = TrustStore(registry)
     try:
         snapshot = verify_snapshot(registry, snapshot_pin, store, temp)
         if catalog_snapshot is not None and (file_digest(snapshot[2]), snapshot[0]) != catalog_snapshot:
             raise ProjectError("verified package snapshot differs from the catalog snapshot")
         registry.verified_snapshot = snapshot
-        return resolve_with(registry, roots, pins, temp, frozen, store, snapshot)
+        return resolve_with(registry, roots, pins, temp, frozen, store, snapshot, stage=stage)
     finally:
         try:
             store.save()
@@ -2382,7 +2383,7 @@ def coven_snapshot(registry, operator, registry_id, floor, keep, quiet=False):
     return int(lines[0][9:]), lines[1][9:], lines[2][10:].split(" ")
 
 
-def resolve_with(registry, roots, pins, temp, frozen, store, snapshot):
+def resolve_with(registry, roots, pins, temp, frozen, store, snapshot, *, stage=True):
     """The whole graph from the manifest's dependencies, each package fetched and verified.
 
     Returns {name: (version, digest, requires, directory)}. A version `pins` holds is fetched
@@ -2515,10 +2516,10 @@ def resolve_with(registry, roots, pins, temp, frozen, store, snapshot):
         release = read_release(into, name, version, digest)
         return release, digest, signer, index, recovery
 
-    return walk_dependencies(roots, pins, temp, frozen, fetch)
+    return walk_dependencies(roots, pins, temp, frozen, fetch, stage=stage)
 
 
-def walk_dependencies(roots, pins, temp, frozen, fetch):
+def walk_dependencies(roots, pins, temp, frozen, fetch, *, stage):
     graph = Graph()
     via = {}
     queue = deque((name, version, ("witchy.toml",)) for name, version in sorted(roots.items()))
@@ -2537,7 +2538,10 @@ def walk_dependencies(roots, pins, temp, frozen, fetch):
         into = Path(temp) / "packages" / name
         release, digest, signer, index, recovery = fetch(name, version, pinned, expect, into, chain)
         requires = release.requires
-        graph.staged[name] = Staged(name, version, release, into)
+        # Both fetchers have already verified the complete release. A lock
+        # records its digest and requirements without writing a second copy.
+        if stage:
+            graph.staged[name] = Staged(name, version, release, into)
         graph[name] = (version, digest, requires, into, signer, index, recovery)
         via[name] = chain
         path = chain + (f"{name} {version}",)
@@ -2637,7 +2641,7 @@ def fetch_tuf_release(registry, name, version, into, pinned, expect, snapshot_pi
 
 
 def resolve_tuf(registry, roots, pins, temp, frozen, floor, *, catalog_snapshot=None, catalog_ca_pin=None,
-                recovery_pin=None):
+                recovery_pin=None, stage=True):
     snapshot = None
     ca_pin = catalog_ca_pin
     targets = {}
@@ -2677,7 +2681,7 @@ def resolve_tuf(registry, roots, pins, temp, frozen, floor, *, catalog_snapshot=
         targets[name] = facts["target"]
         return release, release.digest, facts["publisher"], None, None
 
-    graph, via = walk_dependencies(roots, pins, temp, frozen, fetch)
+    graph, via = walk_dependencies(roots, pins, temp, frozen, fetch, stage=stage)
     remaining()
     graph.tuf_targets = targets
     graph.tuf_snapshot = snapshot
@@ -2856,11 +2860,11 @@ def lock_project(project, toolchain=False, trust_first_use=False, *, recovery_pi
         with still_working("verifying the registry's snapshot and each package with Coven"):
             if tuf:
                 graph, via = resolve_tuf(registry, dependencies, previous, temp, frozen=recovering,
-                                         floor=None if recovering else snapshot, recovery_pin=recovery_pin)
+                                         floor=None if recovering else snapshot, recovery_pin=recovery_pin, stage=False)
                 if recovering:
                     check_locked_graph(lock, previous, graph)
             else:
-                graph, via = resolve(registry, dependencies, previous, temp, frozen=False, snapshot_pin=snapshot)
+                graph, via = resolve(registry, dependencies, previous, temp, frozen=False, snapshot_pin=snapshot, stage=False)
         if tuf:
             digest, version = graph.tuf_snapshot
             lines += ["", "[tuf]", f'snapshot = "{digest}"', f"snapshot-version = {version}"]

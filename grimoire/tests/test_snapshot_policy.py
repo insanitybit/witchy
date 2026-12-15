@@ -1336,7 +1336,11 @@ class SnapshotPolicy(unittest.TestCase):
     def test_frozen_and_relock_refuse_changed_package_bytes_before_build(self):
         self.snapshot()
         self.refused(self.decide("frozen", "consumer/app"), "run `grimoire lock`")
-        self.assertEqual(self.decide("lock", "consumer/app").returncode, 0)
+        with patch.object(self.cli, "Staged", wraps=self.cli.Staged) as staged:
+            self.assertEqual(self.decide("lock", "consumer/app").returncode, 0)
+            staged.assert_not_called()
+            self.assertEqual(self.decide("frozen", "consumer/app").returncode, 0)
+            staged.assert_called_once()
         lock = self.app / "witchy.lock"
         before = lock.read_bytes()
         # Use the real wire parser. A refused fetch and a nominally successful
