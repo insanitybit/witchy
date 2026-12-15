@@ -720,6 +720,7 @@ fn object(
             function,
             i == plan.main as usize,
             &choices,
+            demanded.bounds.get(&i).map(Vec::as_slice).unwrap_or_default(),
             &mut pairs,
             &mut loops,
         )?;
@@ -784,7 +785,8 @@ fn object(
         // Removing a conditional trap preserves the CFG and block arguments.
         if infer_ranges {
             ranges::eliminate_with(&mut context.func, flow.as_ref().unwrap(), &range_mode,
-                &mut optimizer.descending_budget, &mut optimizer.choice_budget);
+                &mut optimizer.descending_budget, &mut optimizer.choice_budget,
+                &lowered.bounds, optimizer.call_ranges);
         }
         if alias_enabled {
             let outcome = alias::annotate_with(&mut context.func, &lowered.roots, &lowered.views, lowered.numbers, flow.as_ref().unwrap());

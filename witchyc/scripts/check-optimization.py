@@ -342,7 +342,9 @@ fn choose(n: U64) -> Option<U64>:
     relay.with_suffix(".expected").write_text(f"{2 * (117 * 118 + 139 * 7)}\n")
     code = body(relay, "main")
     assert "umul_overflow" not in code and code.count("trapnz ") == 2, code
-    assert "umul_overflow" in body(relay, "main", WITCHY_NATIVE_OPT_DISABLE="joined")
+    # Either joined scalar facts or the product interval can discharge it.
+    assert "umul_overflow" not in body(relay, "main", WITCHY_NATIVE_OPT_DISABLE="joined")
+    assert "umul_overflow" in body(relay, "main", WITCHY_NATIVE_OPT_DISABLE="joined,callranges")
 
     masks = Path(tmp) / "masks.wy"
     masks.write_text("""import console
@@ -2368,6 +2370,9 @@ fn main(console: Console<Write>):
     let mut dst: [U8; 67] = [0; 67]
     for i in 0..67:
         src[i] = U8.truncate(i)
+    // Exercise both sides of the extent guard with one compiled function.
+    let full: [U8; 67] = [99; 67]
+    paint(dst.slice_mut(), src.slice(), 17, full.slice())
     let flags: [U8; 17] = [99; 17]
     paint(dst.slice_mut(), src.slice(), 17, flags.slice())
     for i in 0..67:
@@ -5295,8 +5300,10 @@ fn collect(x: U64, end: U64) -> U64:
 fn main(console: Console<Write>):
     console.print_int(collect(0, 30))
     console.print_int(collect(5, 20))
+    // The zero-trip input keeps caller bounds from proving both steps safe.
+    console.print_int(collect(18446744073709551615, 18446744073709551615))
 """)
-    loops.with_suffix(".expected").write_bytes(b'210\n96\n')
+    loops.with_suffix(".expected").write_bytes(b'210\n96\n0\n')
     # Two independent proofs: reuse both results of the checked operation,
     # or derive the bound from the first trap on its successful continuation.
     # Isolate each pass and also check the shipping combination.
@@ -6734,10 +6741,13 @@ fn ordinary(x: U64, n: U64) -> U64:
     return (x << n) ^ (x >> n)
 
 fn main(console: Console<Write>):
+    // Keep these variable so the test isolates proof sites from caller ranges.
+    let mut at: U64 = 62
+    at += 1
     console.print_int(proved(17, 2))
-    console.print_int(proved(1, 63))
+    console.print_int(proved(1, at))
     console.print_int(ordinary(17, 2))
-    console.print_int(ordinary(1, 63))
+    console.print_int(ordinary(1, at))
 """)
     source.with_suffix(".expected").write_text("64\n9223372036854775808\n" * 2)
     report = Path(tmp) / "shifts.tsv"
@@ -8963,8 +8973,10 @@ fn main(console: Console<Write>):
     let row: [U8; 8] = [99, 49, 44, 50, 51, 46, 57, 10]
     console.print_int(digits(row.slice(), 0, 57))
     console.print_int(digits(row.slice(), 1, 56))
+    let long: [U8; 32] = [57; 32]
+    console.print_int(digits(long.slice(), 0, 57))
 """)
-    pipeline.with_suffix(".expected").write_text('15\n9\n')
+    pipeline.with_suffix(".expected").write_text('15\n9\n288\n')
     fast = body(pipeline, "digits")
     slow = body(pipeline, "digits", WITCHY_NATIVE_OPT_DISABLE="captures")
     assert "load.i64" in slow and "store " in slow, slow
@@ -10761,7 +10773,112 @@ fn main(console: Console<Write>):
     inspect(WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+def check_call_ranges():
+    src = Path(tmp) / "relay.wy"
+    src.write_text("""import console
+
+fn inspect(values: &[U64], i: U64, scale: U64) -> U64:
+    return values[i] ^ (scale * 17 + i)
+
+fn relay(values: &[U64], i: U64, scale: U64) -> U64:
+    return inspect(values, i, scale)
+
+fn adjust(n: U64) -> U64:
+    return n * 11
+
+fn measured(values: &[U64]) -> U64:
+    return adjust(values.len() + 3)
+
+fn maybe(values: &[U64], i: U64) -> U64:
+    if i == 4:
+        return 19
+    return values[i]
+
+fn overflow(a: U64, b: U64) -> U64:
+    return a * b
+
+fn decode(value: Option<U64>) -> U64:
+    match value:
+        Some(n):
+            return n
+        None:
+            return 88
+
+fn tunnel(value: Option<U64>) -> U64:
+    return decode(value)
+
+fn produce(n: U64) -> Option<U64>:
+    return Some(n)
+
+fn different(n: U64) -> Option<U64>:
+    if n == 0:
+        return None
+    return Some(n)
+
+fn mixed(value: Option<U64>) -> U64:
+    match value:
+        Some(n):
+            return n
+        None:
+            return 46
+
+fn reduce(values: &[U64], n: U64) -> U64:
+    if n == 0:
+        return values.len()
+    return reduce(values, n - 1)
+
+fn safe_shift(n: U64) -> U64:
+    return 1 << n
+
+fn main(console: Console<Write>):
+    let a: [U64; 4] = [10, 11, 12, 13]
+    let b: [U64; 6] = [0, 1, 2, 3, 4, 5]
+    console.print_int(relay(a.slice(), 1, 7))
+    console.print_int(relay(b.slice(), 2, 5))
+    console.print_int(measured(b.slice()))
+    console.print_int(maybe(a.slice(), 0))
+    console.print_int(maybe(a.slice(), 4))
+    console.print_int(overflow(18446744073709551615, 1))
+    console.print_int(overflow(2, 17))
+    let present: Option<U64> = Some(31)
+    console.print_int(tunnel(present))
+    let other: Option<U64> = Some(74)
+    console.print_int(tunnel(other))
+    console.print_int(tunnel(produce(22)))
+    console.print_int(safe_shift(2))
+    console.print_int(safe_shift(63))
+    console.print_int(mixed(different(0)))
+    console.print_int(mixed(different(9)))
+    console.print_int(reduce(b.slice(), 3))
+""")
+    src.with_suffix(".expected").write_text("115\n85\n99\n10\n19\n18446744073709551615\n34\n31\n74\n22\n4\n9223372036854775808\n46\n9\n6\n")
+
+    def inspect(**options):
+        result = run(compiler, "build", src, "-o", exe, "--target=native",
+                     "--profile=release", WITCHY_NATIVE_CLIF="", **isolated, **options)
+        assert run(exe, "--output").stdout == src.with_suffix(".expected").read_bytes()
+        return {name: text for name, text in re.findall(
+            r"; (\w+) after Cranelift's mid-end\n([^}]+)", result.stderr.decode())}
+
+    # One helper sees lengths four and six. Both cover the entire index
+    # interval. Multiplication and addition fit for all combinations.
+    code = inspect()
+    assert "trap" not in code["inspect"] and "overflow" not in code["inspect"], code["inspect"]
+    assert "call " in code["relay"], code["relay"]
+    assert "function u0:0()" in code["adjust"], code["adjust"]
+    assert "brif" not in code["decode"] and "stack_addr" not in code["decode"], code["decode"]
+    assert "brif" in code["mixed"] and "iconst.i64 6" in code["reduce"]
+    assert "trapnz" not in code["safe_shift"], code["safe_shift"]
+    # Different parameters must be independent. The minimum length and
+    # maximum factor cannot justify stronger claims for these two callees.
+    assert "trapnz" in code["maybe"] and "umul_overflow" in code["overflow"]
+    old = inspect(WITCHY_NATIVE_OPT_DISABLE="callranges")
+    assert old["inspect"].count("trapnz") == 3 and "brif" in old["decode"]
+    assert "trapnz" in old["safe_shift"]
+    inspect(WITCHY_NATIVE_CHECKED="1")
+
+
+CHECKS = [check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

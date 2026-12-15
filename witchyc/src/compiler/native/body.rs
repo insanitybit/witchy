@@ -106,6 +106,7 @@ pub(super) struct Lowered {
     /// read or a fixed-field effect summary.
     pub views: Vec<(Value, super::alias::Root)>,
     pub numbers: super::alias::NumericInputs,
+    pub bounds: Vec<(Value, u64, u64)>,
 }
 
 pub(super) fn lower(
@@ -119,6 +120,7 @@ pub(super) fn lower(
     abi: &Function,
     entry_function: bool,
     choices: &aggregates::Plan,
+    constraints: &[super::demand::Bound],
     pairs: &mut pairs::Pairs,
     loops: &mut unroll::State,
 ) -> Result<Lowered> {
@@ -192,8 +194,8 @@ pub(super) fn lower(
             && let Some((ty, n)) = lanes::carrier(layout, local.ty)
         {
             body.charge_frame(count)?;
-            let start=body.words.len();
-            body.words.extend((0..n/2).map(|_|body.fb.declare_var(ty)));
+            let start = body.words.len();
+            body.words.extend((0..n / 2).map(|_| body.fb.declare_var(ty)));
             Local::Bundle(start, body.words.len(), ty)
         } else if !function.addressed.contains(&local.id) && let Some(carrier) = layout.vector_pair(local.ty)? {
             body.charge_frame(count)?;
@@ -202,6 +204,8 @@ pub(super) fn lower(
             && (matches!(local.ty, Ty::Borrow { pointee: crate::compiler::logical_body::Pointee::Slice(_), .. })
                 || matches!(choices.choice(local.id), aggregates::Choice::Words | aggregates::Choice::Nested)
                 || layout.scalar_pair(local.ty)?
+                || (count <= 4 && matches!(local.ty, Ty::Sum(_))
+                    && constraints.iter().any(|proof| proof.slot == local.id as usize))
                 || matches!(abi.inputs.get(local.id as usize), Some(super::demand::Input::Fields(_))))
         {
             body.charge_frame(count)?;
@@ -228,6 +232,7 @@ pub(super) fn lower(
     let mut roots = Vec::new();
     let mut views = Vec::new();
     let mut numbers = super::alias::NumericInputs::default();
+    let mut bounds = Vec::new();
     // Bound both the walk and the number of retained owner offsets over
     // the entire function, even for repeated nested record parameters.
     let mut alias_fields = 4096;
@@ -276,7 +281,7 @@ pub(super) fn lower(
             }
             continue;
         }
-        let values = args
+        let mut values = args
             .by_ref()
             .take(layout.lanes(*ty)? as usize)
             .collect::<Vec<_>>();
@@ -299,6 +304,23 @@ pub(super) fn lower(
             };
             if let Some(value) = pointer {
                 views.push((value, super::alias::Root { mutable, bytes: 0, owners: BTreeSet::new() }));
+            }
+        }
+        if let Some(proof) = constraints.iter().find(|b| b.slot == i) {
+            // Keep the caller's full evaluation. Only the descriptor length
+            // explicit discriminant or numeric word can be constant.
+            let word = match (values.as_mut_slice(), *ty) {
+                ([v], Ty::U64) => Some(v),
+                ([tag, ..], Ty::Sum(_)) if layout.zero_arm(*ty).is_none() => Some(tag),
+                ([_, len], Ty::Borrow { pointee, .. }) if matches!(pointee.ty(), Ty::Slice(_)) => Some(len),
+                _ => None,
+            };
+            if let Some(v) = word {
+                if proof.low == proof.high {
+                    *v = body.constant(proof.low);
+                } else {
+                    bounds.push((*v, proof.low, proof.high));
+                }
             }
         }
         body.set(i as u32, &values)?;
@@ -324,7 +346,16 @@ pub(super) fn lower(
     }
     body.fb.seal_all_blocks();
     body.fb.finalize(config);
-    Ok(Lowered { divisions: body.divisions.counts, frame_bytes: body.frame_bytes, requires_aws_lc: body.requires_aws_lc, foreign: body.foreign, roots, views, numbers })
+    Ok(Lowered {
+        divisions: body.divisions.counts,
+        frame_bytes: body.frame_bytes,
+        requires_aws_lc: body.requires_aws_lc,
+        foreign: body.foreign,
+        roots,
+        views,
+        numbers,
+        bounds,
+    })
 }
 
 /// A record or array whose storage the loan rule separates. For a shared

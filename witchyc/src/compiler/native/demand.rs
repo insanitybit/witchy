@@ -64,8 +64,11 @@ enum Consensus {
     // Zero-valued fields common to all calls and the valid lane mask.
     // These are facts about a whole private argument, never integer bits.
     ZeroFields(u64, u64),
-    // Cost hint only. Never becomes an ABI constant or a bounds proof.
-    ShortSlice,
+    // Bounds on the descriptor length, never on its pointer or contents.
+    Extent(u32, u32),
+    // Only an explicitly represented discriminant. A niche can never
+    // supply the payload bits from its variant number.
+    Tag(u8),
     Dynamic,
 }
 
@@ -111,6 +114,9 @@ impl Consensus {
         if let (Self::ZeroFields(x, a), Self::ZeroFields(y, b)) = (self, other) {
             return if a == b && x & y != 0 { Self::ZeroFields(x & y, a) } else { Self::Dynamic };
         }
+        if let (Self::Extent(a, b), Self::Extent(c, d)) = (self, other) {
+            return Self::Extent(a.min(c), b.max(d));
+        }
         match (self.masks(), other.masks()) {
             (Some((a, b)), Some((c, d))) => Self::known(a & c, b & d),
             _ => Self::Dynamic,
@@ -123,6 +129,7 @@ impl Consensus {
 // arrives. Recompute from both current operands on every such change.
 #[derive(Clone, Copy)]
 enum Operator {
+    Length,
     Choice(usize),
     Widen(u64),
     Binary(Binary),
@@ -155,6 +162,12 @@ impl Calculation {
         let (left, right) = (facts[self.left], facts[self.right]);
         if left == Unseen || right == Unseen {
             return Unseen;
+        }
+        if matches!(self.op, Operator::Length) {
+            return match left {
+                Extent(lo, hi) => Consensus::interval(lo.into(), hi.into(), u64::MAX),
+                _ => Dynamic,
+            };
         }
         if let (Some((az, ao)), Some((bz, bo))) = (left.masks(), right.masks()) {
             let narrow = |z, o| Consensus::known(z | !self.maximum, o & self.maximum);
@@ -220,7 +233,7 @@ impl Calculation {
             _ => return Dynamic,
         };
         let result = match self.op {
-            Operator::Choice(_) | Operator::Widen(_) => unreachable!(),
+            Operator::Choice(_) | Operator::Widen(_) | Operator::Length => unreachable!(),
             Operator::Not => Some(x ^ 1),
             Operator::Binary(op) => match op {
                 Binary::Add => x.checked_add(y),
@@ -268,7 +281,15 @@ pub(super) struct SignatureTrace {
 
 type LiteralSite = (usize, usize, std::sync::Arc<str>);
 
+#[derive(Clone, Copy)]
+pub(super) struct Bound {
+    pub slot: usize,
+    pub low: u64,
+    pub high: u64,
+}
+
 pub(super) struct Private {
+    pub bounds: BTreeMap<usize, Vec<Bound>>,
     // Ordinary calls returning sum types, in caller discovery order.
     tag_edges: Vec<(usize, usize)>,
     // Only small immutable inputs for bounded private-call evaluation.
@@ -348,6 +369,7 @@ struct Demand {
     locals: std::ops::Range<usize>,
     constants: Vec<Consensus>,
     expression_fuel: usize,
+    call_ranges: bool,
     body_fuel: usize,
     extra_nodes: usize,
     operations: BTreeMap<usize, Calculation>,
@@ -380,6 +402,7 @@ pub(super) fn inputs(
     returns: bool,
     result_fuel: usize,
     track_short: bool,
+    call_ranges: bool,
     literal_limit: usize,
     tag_limit: usize,
     zero_fields: bool,
@@ -401,7 +424,8 @@ pub(super) fn inputs(
                 // Unsigned literals of every width have already passed the
                 // source range check and share the I64 private carrier.
                 if (matches!(*ty, Ty::Unsigned(_) | Ty::Bool)
-                    || track_short
+                    || call_ranges && matches!(*ty, Ty::Sum(_)) && layout.zero_arm(*ty).is_none()
+                    || (track_short || call_ranges)
                         && matches!(
                             *ty,
                             Ty::Borrow {
@@ -452,6 +476,7 @@ pub(super) fn inputs(
         locals: 0..0,
         constants,
         expression_fuel,
+        call_ranges,
         body_fuel: 0,
         extra_nodes: 0,
         operations: BTreeMap::new(),
@@ -501,7 +526,10 @@ pub(super) fn inputs(
                 for local in &f.locals {
                     let stable = !local.mutable
                         && (matches!(local.ty, Ty::Unsigned(_) | Ty::Bool)
-                            || track_short
+                            || call_ranges
+                                && matches!(local.ty, Ty::Sum(_))
+                                && layout.zero_arm(local.ty).is_none()
+                            || (track_short || call_ranges)
                                 && matches!(
                                     local.ty,
                                     Ty::Borrow {
@@ -659,14 +687,47 @@ pub(super) fn inputs(
                     .take(64)
                     .enumerate()
                     .fold(0, |mask, (i, v)| {
-                        mask | (u64::from(*v == Consensus::ShortSlice) << i)
+                        mask | (u64::from(matches!(v, Consensus::Extent(_, hi) if *hi < 16)) << i)
                     })
             })
             .collect()
     } else {
         Vec::new()
     };
+    // Only publish facts after every incoming call and every recursive
+    // edge has contributed. A task entry, unknown source or exhausted
+    // analysis leaves the original descriptor or scalar intact.
+    let mut bounds = BTreeMap::<usize, Vec<Bound>>::new();
+    if call_ranges && adapters.is_some() {
+        let mut left = expression_fuel.min(4096);
+        for (i, instance) in plan.instances.iter().enumerate() {
+            if i == d.main || left == 0 {
+                continue;
+            }
+            for (slot, ty) in instance.function.params.iter().take(8).enumerate() {
+                let id = d.offsets[i] + slot;
+                if d.live[id] != Input::All {
+                    continue;
+                }
+                let (low, high) = match (*ty, d.constants[id]) {
+                    (Ty::Borrow { pointee: Pointee::Slice(_), .. }, Consensus::Extent(lo, hi)) =>
+                        (u64::from(lo), u64::from(hi)),
+                    (Ty::U64, Consensus::Bounds(lo, hi)) => (lo, hi),
+                    (Ty::Sum(_), Consensus::Tag(tag)) if layout.zero_arm(*ty).is_none() =>
+                        (u64::from(tag), u64::from(tag)),
+                    (Ty::U64, Consensus::Partial(zero, one)) => (one, !zero),
+                    _ => continue,
+                };
+                bounds.entry(i).or_default().push(Bound { slot, low, high });
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+    }
     Ok(Private {
+        bounds,
         tag_edges: d.tag_edges,
         literals: d.literals,
         reuse_stack: adapters.is_some() && !d.task_stacks,
@@ -679,6 +740,24 @@ pub(super) fn inputs(
             .map(|w| d.live[w[0]..w[1]].to_vec())
             .collect(),
     })
+}
+
+// Only the descriptor of an ordinary part on a successful path has
+// this exact length. A proved text subrange can instead become empty
+// at a split UTF-8 code point and must retain its original descriptor.
+fn extent(e: &Expr) -> Option<u32> {
+    if !matches!(e.ty, Ty::Borrow { pointee: Pointee::Slice(_), .. }) {
+        return None;
+    }
+    match &e.kind {
+        Value::SliceOf(_, n) => Some(*n),
+        Value::StaticStr(text) => u32::try_from(text.len()).ok(),
+        Value::SlicePart(_, a, b, _) => match (&a.kind, &b.kind) {
+            (Value::U64(lo), Value::U64(hi)) => u32::try_from(hi.checked_sub(*lo)?).ok(),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 impl Demand {
@@ -776,6 +855,7 @@ impl Demand {
         let maximum = match e.ty {
             Ty::Bool => 1,
             Ty::Unsigned(scalar) => scalar.layout().maximum(),
+            Ty::Sum(_) | Ty::Borrow { pointee: Pointee::Slice(_), .. } if self.call_ranges => u64::MAX,
             _ => return None,
         };
         let (op, left, right) = match &e.kind {
@@ -793,6 +873,24 @@ impl Demand {
             }
             Value::Call(c) if self.returns => {
                 return self.scalar_result(c.instance? as usize);
+            }
+            _ if self.call_ranges && (matches!(e.kind, Value::Sum { .. }) || extent(e).is_some()) => {
+                let id = self.constants.len();
+                self.constants.push(Consensus::Unseen);
+                self.forwards.push(Vec::new());
+                self.extra_nodes += 1;
+                self.connect(id, e);
+                return Some(id);
+            }
+            Value::SliceLen(slice) if self.call_ranges => {
+                let left = self.expression(slice, depth - 1)?;
+                let id = self.constants.len();
+                self.constants.push(Consensus::Unseen);
+                self.forwards.push(Vec::new());
+                self.extra_nodes += 1;
+                self.operations.insert(id, Calculation { op: Operator::Length, left, right: left, maximum });
+                self.forwards[left].push(id);
+                return Some(id);
             }
             Value::Widen(x) => {
                 let Ty::Unsigned(source) = x.ty else { return None };
@@ -876,7 +974,10 @@ impl Demand {
                 let all = u64::MAX >> (64 - fields.len());
                 self.incoming(dest, if zero == 0 { Consensus::Dynamic } else { Consensus::ZeroFields(zero, all) });
             }
-            Value::SliceOf(_, n) if *n < 16 => self.incoming(dest, Consensus::ShortSlice),
+            Value::Sum { arm, .. } if self.call_ranges => self.incoming(dest, Consensus::Tag(*arm)),
+            _ if let Some(n) = extent(arg)
+                && (self.call_ranges || matches!(arg.kind, Value::SliceOf(..)) && n < 16) =>
+                self.incoming(dest, Consensus::Extent(n, n)),
             Value::U64(n) => self.incoming(dest, Consensus::Literal(*n)),
             Value::Bool(b) => self.incoming(dest, Consensus::Literal(u64::from(*b))),
             Value::ReadPlace(p) if !p.pointer && p.projections.is_empty() => {
@@ -915,7 +1016,7 @@ impl Demand {
             // all caller literals into it without another graph traversal.
             // During propagation every extra weakening beyond the original
             // three-state budget must pay for all outgoing edges up front.
-            if matches!(old, Consensus::Partial(..) | Consensus::Bounds(..) | Consensus::ZeroFields(..))
+            if matches!(old, Consensus::Partial(..) | Consensus::Bounds(..) | Consensus::ZeroFields(..) | Consensus::Extent(..))
                 && common != Consensus::Dynamic
             {
                 let cost = if self.propagating { 1 + self.forwards[id].len() } else { 1 };
@@ -1107,7 +1208,9 @@ impl Visit for Demand {
         if self.returns
             && !self.structured_return
             && let Stmt::Return(e, ..) = stmt
-            && matches!(e.ty, Ty::Bool | Ty::Unsigned(_))
+            && (matches!(e.ty, Ty::Bool | Ty::Unsigned(_))
+                || self.call_ranges
+                    && matches!(e.ty, Ty::Sum(_) | Ty::Borrow { pointee: Pointee::Slice(_), .. }))
             && let Some(dest) = self.scalar_result(self.caller)
         {
             if let Some(src) = self.expression(e, 8) {

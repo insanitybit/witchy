@@ -100,6 +100,7 @@ pub(super) struct Pipeline {
     pub(super) arrays: usize,
     pub(super) array_abi: bool,
     pub(super) temporaries: bool,
+    pub(super) call_ranges: bool,
     pub(super) array_inline: bool,
     pub(super) local_streams: bool,
     pub(super) runs_budget: usize,
@@ -366,6 +367,7 @@ impl Pipeline {
         let mut computed = literals;
         let mut returns = literals;
         let mut calls = literals;
+        let mut call_ranges = literals;
         let mut guards = literals;
         let mut scalar = literals;
         for name in setting("WITCHY_NATIVE_OPT_DISABLE")?.split(',') {
@@ -513,6 +515,7 @@ impl Pipeline {
                 "computed" => computed = false,
                 "returns" => returns = false,
                 "calls" => calls = false,
+                "callranges" => call_ranges = false,
                 "scalar" => scalar = false,
                 "unroll" => unroll = Some(1),
                 "guards" => guards = false,
@@ -542,6 +545,7 @@ impl Pipeline {
             array_abi: array_abi && arrays && calls && ceiling != 0,
             array_inline: array_inline && calls,
             temporaries: temporaries && aggregates && ceiling != 0,
+            call_ranges: call_ranges && calls && ceiling != 0,
             local_streams: local_streams && ceiling != 0,
             runs_budget: if input_runs && scan { cap(32768) } else { 0 },
             buffer_input: buffer_input && ceiling >= 32,
@@ -1478,7 +1482,7 @@ impl Pipeline {
         let choose = |trace| inputs(
             plan, marker, layout, self.calls, self.local_budget, self.expression_budget,
             self.returns, self.result_budget, self.scan && (self.fold || self.rangescan),
-            self.byte_path_budget.min(128), tag_limit, self.compact && self.expression_budget != 0, trace,
+            self.call_ranges, self.byte_path_budget.min(128), tag_limit, self.compact && self.expression_budget != 0, trace,
         );
         let Some(report) = &mut self.report else {
             return choose(None);
@@ -1488,7 +1492,7 @@ impl Pipeline {
         // Compare the two ABI plans only for a diagnostic run. A constant
         // already inferred by parameter consensus is not a new rewrite.
         let baseline = if self.calls && !trace.is_empty() {
-            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, 0, 0, false, None)?)
+            Some(inputs(plan, marker, layout, false, 0, 0, false, 0, false, false, 0, 0, false, None)?)
         } else {
             None
         };
@@ -1523,6 +1527,11 @@ impl Pipeline {
                 }
                 if let Some(mask) = decisions.short_slices.get(index) {
                     write!(detail, ";short={mask:#x}").unwrap();
+                }
+                if let Some(bounds) = decisions.bounds.get(&index) {
+                    for b in bounds {
+                        write!(detail, ";bound{}={}..={}", b.slot, b.low, b.high).unwrap();
+                    }
                 }
                 detail.push_str(";result=");
                 let result = |mask: Option<u64>| mask.map_or_else(|| "all".into(), |m| format!("fields({m:#x})"));

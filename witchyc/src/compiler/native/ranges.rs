@@ -65,6 +65,66 @@ struct Facts {
 }
 
 impl Facts {
+    // Both facts refer to one SSA value. They apply on the successful
+    // path only and use the same snapshot limits as branch inequalities.
+    fn interval(&mut self, value: Value, low: u64, high: u64) {
+        if low > high || self.bounds.len() > 22 {
+            return;
+        }
+        if low > 0 {
+            self.bounds.push(Form { offset: -i128::from(low), terms: vec![(value, 1)] });
+        }
+        if high < u64::MAX {
+            self.bounds.push(Form { offset: i128::from(high), terms: vec![(value, -1)] });
+        }
+    }
+
+    fn limits(&self, f: &Function, word: Value) -> Option<(u64, u64)> {
+        // Evaluate a small affine expression over the independently
+        // known limits of its terms. Do not treat a relation between
+        // several unknowns as an absolute bound on either one.
+        let form = self.form(f, word);
+        if form.terms.len() > 4 {
+            return None;
+        }
+        let (mut low, mut high) = (form.offset, form.offset);
+        for (term, factor) in form.terms {
+            let (mut min, mut max) = (0, MAX);
+            for fact in &self.bounds {
+                match fact.terms.as_slice() {
+                    [(v, 1)] if *v == term => min = min.max(-fact.offset),
+                    [(v, -1)] if *v == term => max = max.min(fact.offset),
+                    _ => {}
+                }
+            }
+            if min > max {
+                return None;
+            }
+            let a = min * i128::from(factor);
+            let b = max * i128::from(factor);
+            low += a.min(b);
+            high += a.max(b);
+        }
+        Some((u64::try_from(low.max(0)).ok()?, u64::try_from(high.min(MAX)).ok()?))
+    }
+
+    fn product(&mut self, f: &Function, i: cranelift_codegen::ir::Inst) {
+        let results = f.dfg.inst_results(i);
+        if f.dfg.value_type(results[0]) != I64 || self.safe.len() >= 64 {
+            return;
+        }
+        let args = f.dfg.inst_args(i);
+        if let Some((a, b)) = self.limits(f, args[0])
+            && let Some((c, d)) = self.limits(f, args[1])
+            && a <= b
+            && c <= d
+            && let Some(high) = b.checked_mul(d)
+        {
+            self.safe.insert(results[1]);
+            self.interval(results[0], a * c, high);
+        }
+    }
+
     fn proves(&self, goal: &Form) -> bool {
         self.derive(goal, if self.single_fact { 1 } else { 3 }, &mut 32)
     }
@@ -390,12 +450,12 @@ fn descending_bound(
 #[cfg(test)]
 fn eliminate(f: &mut Function) {
     let flow = super::alias::Flow::new(f);
-    eliminate_with(f, &flow, "", &mut 65536, &mut 65536);
+    eliminate_with(f, &flow, "", &mut 65536, &mut 65536, &[], false);
 }
 
 pub(super) fn eliminate_with(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
-    choice_budget: &mut usize,
+    choice_budget: &mut usize, bounds: &[(Value, u64, u64)], products: bool,
 ) {
     let dfg = &f.dfg;
     if !f.layout.blocks().any(|b| {
@@ -487,6 +547,15 @@ pub(super) fn eliminate_with(
             .or_else(|| joins.get(&b).and_then(|p| snapshots.get(p)).cloned())
             .unwrap_or_default();
         facts.single_fact = mode == "no-combination";
+        if Some(b) == f.layout.entry_block() {
+            for &(v, low, high) in bounds {
+                if matches!(dfg.value_def(v), ValueDef::Param(owner, _) if owner == b)
+                    && dfg.value_type(v) == I64
+                {
+                    facts.interval(v, low, high);
+                }
+            }
+        }
         for &param in dfg.block_params(b) {
             if mode == "no-forwarding" || facts.forms.len() >= 48 {
                 break;
@@ -517,6 +586,7 @@ pub(super) fn eliminate_with(
                 Op::UaddOverflow | Op::UsubOverflow | Op::Isub | Op::Iadd => {
                     facts.arithmetic(f, i, false)
                 }
+                Op::UmulOverflow if products => facts.product(f, i),
                 Op::Ctz if mode != "no-masks" => facts.trailing(f, i, flow),
                 Op::Umin | Op::Umax | Op::Select if choices.remaining > 0 => {
                     choices.value(f, i, &mut facts);
@@ -749,7 +819,15 @@ mod tests {
                     pos.ins().return_(&[]);
                     let mut disabled = f.clone();
                     let flow = super::super::alias::Flow::new(&disabled);
-                    eliminate_with(&mut disabled, &flow, "no-continuation", &mut 65536, &mut 65536);
+                    eliminate_with(
+                        &mut disabled,
+                        &flow,
+                        "no-continuation",
+                        &mut 65536,
+                        &mut 65536,
+                        &[],
+                        false,
+                    );
                     assert_eq!(disabled.layout.inst_block(next).is_some(), delta > 0);
                     eliminate(&mut f);
                     assert!(f.layout.inst_block(first).is_some());
@@ -952,7 +1030,7 @@ mod tests {
             pos.goto_bottom(exit);
             pos.ins().return_(&[]);
             let flow = super::super::alias::Flow::new(&f);
-            eliminate_with(&mut f, &flow, "", &mut 0, &mut 0);
+            eliminate_with(&mut f, &flow, "", &mut 0, &mut 0, &[], false);
             assert!(f.layout.inst_block(first).is_some() && f.layout.inst_block(second).is_some());
             eliminate(&mut f);
             for trap in [first, second] {
