@@ -54,16 +54,11 @@ fn a_case_that_spins_on_a_pinned_clock_meets_its_deadline() {
 }
 
 #[test]
-fn a_case_has_one_clock_and_runs_natively() {
+fn a_case_has_one_clock() {
     if let Some(two) = run("two-clocks", &[]) {
         assert!(!two.status.success());
         assert!(String::from_utf8_lossy(&two.stderr).contains("a case takes one `&Clock`"), "{two:?}");
     }
-    let fixture = Fixture::new();
-    let wasm = Command::new(env!("CARGO_BIN_EXE_witchyc"))
-        .arg("package-tests").arg(suite("pinned")).arg(fixture.0.join("out")).output().unwrap();
-    assert!(!wasm.status.success());
-    assert!(String::from_utf8_lossy(&wasm.stderr).contains("runs only as a native package test"), "{wasm:?}");
 }
 
 #[test]
@@ -90,6 +85,6 @@ fn an_ordinary_program_cannot_move_its_clock() {
     for target in [&["build", "main.wy", "-o", "main", "--target=native"][..], &["wasm", "main.wy", "-o", "main.wasm"]] {
         let result = Command::new(env!("CARGO_BIN_EXE_witchyc")).current_dir(&fixture.0).args(target).output().unwrap();
         assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("only a native package test can move its clock"), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("only a package test can move its clock"), "{result:?}");
     }
 }

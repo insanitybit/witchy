@@ -500,12 +500,21 @@ pub(crate) enum PointerWidth {
     Bits64,
 }
 
+/// What a `test fn` is declared with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestCase {
+    /// The module and name of the fixture function after `using`.
+    pub provider: Option<(u32, String)>,
+    /// `always test fn`: an earlier pass never stands for a run of it.
+    pub always: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub(crate) pointer_width: PointerWidth,
     pub(crate) text_literals: Vec<String>,
     /// Resolved function keys of marked declarations and their explicitly selected providers.
-    pub test_cases: std::collections::BTreeMap<String, Option<(u32, String)>>,
+    pub test_cases: std::collections::BTreeMap<String, TestCase>,
     /// Checked reporter declaration whose first parameter must be handled by test members.
     pub test_reporter: Option<String>,
     pub test_members: std::collections::BTreeSet<u32>,

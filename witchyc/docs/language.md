@@ -617,7 +617,9 @@ sealed type Ring<T: Any + Discard>:
 Run `grimoire test .` from a package with a `test.wy`. A `test fn` declares a
 case in a selected test module. Cases can return `Result<(), Failure>` and
 use `?` with helpers from `import testing`. A preceding `using provider` can
-select a fixture provider. A suite can also expose inputs in
+select a fixture provider. `always test fn` declares a case that runs every time,
+where an unchanged case that passed is otherwise [skipped](../../grimoire/docs/package-tests.md#running-only-what-changed).
+A suite can also expose inputs in
 `main(tests: Tests, grants: TestGrants)`, as in the outcomes fixture, which
 offers a value for the cases that ask for `input: U64`.
 

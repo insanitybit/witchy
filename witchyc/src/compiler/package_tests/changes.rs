@@ -307,6 +307,7 @@ impl<'a> Changes<'a> {
         let mut keys = Vec::with_capacity(cases.len());
         for (at, case) in cases.iter().enumerate() {
             if !runs[at].enabled { keys.push(Err(String::new())); continue; }
+            if case.always { keys.push(Err("it is declared `always test fn`".into())); continue; }
             let roots = (branches.len() == cases.len()).then(|| calls(branches[at])).flatten()
                 // The branch is this case's when it calls it.
                 .filter(|roots| roots.iter().any(|root| matches!(root, Reference::Function(id) if plan.instances[*id].function.name == case.entry)));

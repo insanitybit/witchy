@@ -1238,7 +1238,10 @@ struct Network { allowed: Vec<String>, budget: u64, used: u64, entries: Vec<NetE
     listening: Option<std::net::TcpListener>,
     /// What a request to that address names in its `Host` header: the granted host (an IPv6
     /// literal in brackets) and the bound port. From the grant alone.
-    authority: Option<String> }
+    authority: Option<String>,
+    /// A package test's clock: it stands still until every wait is on a timer, as the native
+    /// runtime's does (runtime/native/clock_random.rs). None is the real clock.
+    pinned: Option<u64> }
 enum NetEntry {
     /// A set of connections the program waits on together (`Group`): the sockets moved into it,
     /// each kept with the handle it had, and the listener it was made from, if any.
@@ -1342,7 +1345,7 @@ impl Network {
         const BUFFERED: i32 = -2;
         const NONE: i32 = -3;
         const TIMER: i32 = -4;
-        let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let now_ms = |pinned: Option<u64>| pinned.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
         let mut dues = Vec::with_capacity(entries.len());
         let mut fds = Vec::with_capacity(entries.len());
         let mut soonest: Option<u64> = None;
@@ -1370,11 +1373,13 @@ impl Network {
         // An entry ready without polling makes the wait return at once; a timer bounds it.
         let at_once = now.iter().any(|&fd| fd == BUFFERED || fd == NONE);
         for f in fds.iter_mut().filter(|f| f.fd < 0) { f.fd = -1; f.revents = 0; }
+        // Only timers are left to wait for: a pinned clock moves to the soonest.
+        if let (Some(now), Some(due)) = (&mut self.pinned, soonest) && !at_once && fds.iter().all(|f| f.fd < 0) { *now = (*now).max(due); }
         let run_left = DEADLINE_AT.get().map(|at| at.saturating_duration_since(std::time::Instant::now()).as_millis().min(i32::MAX as u128) as i32).unwrap_or(1000);
-        let timer_left = soonest.map(|due| due.saturating_sub(now_ms()).min(i32::MAX as u64) as i32);
+        let timer_left = soonest.map(|due| due.saturating_sub(now_ms(self.pinned)).min(i32::MAX as u64) as i32);
         let left = if at_once { 0 } else { timer_left.map_or(run_left, |t| t.min(run_left)) };
         sys::poll(&mut fds, left).map_err(|_| reject("waiting on the network failed"))?;
-        let after = if soonest.is_some() { now_ms() } else { 0 };
+        let after = if soonest.is_some() { now_ms(self.pinned) } else { 0 };
         let mut ready = 0;
         for (((entry, fd), kind), due) in entries.iter_mut().zip(&fds).zip(&now).zip(&dues) {
             let mut got = 0;
@@ -2978,7 +2983,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
     if test.is_none() { let _ = MODULE.set(disk_bytes.clone()); }
     let granted_dir = dir.is_some() || write_dir.is_some() || read_file.is_some() || write_file.is_some() ||
         test.as_ref().is_some_and(|t| !t.dirs.is_empty());
-    let layout = profile::inspect_slots(&bytes, &profile::Granted { output, allocator, input: granted_input, dir: granted_dir, clock, rand, env,
+    let layout = profile::inspect_slots(&bytes, &profile::Granted { output, allocator, input: granted_input, dir: granted_dir, clock, test_clock: test.is_some(), rand, env,
         net: net.is_some() || listen.is_some(), exec: exec.is_some(), secret: !secrets.granted.is_empty() || !secrets.slots.is_empty(), grant: !grants.is_empty(), args: args_grant.is_some(),
         local_service: local_service.is_some(), memory_pages: pages, module_bytes }).map_err(|why| reject(&format!("rejected: {why}")))?;
     // `main`'s fixed secrets, each bound by name and read now: a run that cannot have them all
@@ -3494,8 +3499,18 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
             })?;
             linker.func_wrap(namespace, "clock_now_ms", |caller: Caller<'_, State>, handle: i64, _: i64| -> wasmtime::Result<i64> {
                 if !caller.data().active || handle != 4 { return Err(reject("invalid clock capability")); }
+                if let Some(now) = caller.data().network.pinned { return Ok(now as i64); }
                 let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| reject("clock before the epoch"))?;
                 Ok(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+            })?;
+        }
+        if test.is_some() {
+            linker.func_wrap(namespace, "clock_set", |mut caller: Caller<'_, State>, handle: i64, now: i64| -> wasmtime::Result<i64> {
+                let state = caller.data_mut();
+                if !state.active || handle != 4 || state.network.pinned.is_none() { return Err(reject("invalid clock capability")); }
+                // Past the last instant a clock can read: a trap, as it is natively.
+                state.network.pinned = Some(u64::try_from(now).map_err(|_| wasmtime::Trap::UnreachableCodeReached)?);
+                Ok(0)
             })?;
         }
         if env {
@@ -3922,7 +3937,7 @@ fn execute(args: &[String], variables: std::collections::BTreeMap<String, Vec<u8
         input: source.is_some().then_some(input_granted) });
     let state = State { interval: budget, interval_started: false, hits: Default::default(), edge_limit: test.as_ref().map_or(0, |t| t.edges), test_control: test.is_some() && input_data.first()==Some(&255), limits, output: Vec::new(), output_limit: output_bytes as usize, streamed: stream.then_some(0), refill: fuel_per_accept, active: false, input: input_data, taken: 0,
         source, files,
-        network: Network { allowed: net.clone().unwrap_or_default(), budget: net_bytes, listening, authority, ..Network::default() },
+        network: Network { allowed: net.clone().unwrap_or_default(), budget: net_bytes, listening, authority, pinned: test.as_ref().map(|t| t.clock), ..Network::default() },
         programs, secrets, local_service, agreements: Default::default(),
         env_variables: variables, env_name: Vec::new(), env_value: None, grants: grants.clone(), grant_name: Vec::new(), words: words.clone(), word: None,
         #[cfg(feature = "guest-profile")] samples: profile_guest::Samples::default() };

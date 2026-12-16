@@ -112,7 +112,8 @@ cache reuse. Set `WITCHY_WASM_LEAN_ROOT` for direct standalone builds and for
 the independent audit command above.
 
 The [native runtime](../runtime/native/) supplies `libwitchy_runtime.a`,
-the Rust archive that `build.rs` embeds in the compiler. The native CLI tests
+the Rust archive that `build.rs` embeds in the compiler. `t/test` and `t/test rust`
+run its unit tests (`witchyc/runtime/Cargo.toml`). The native CLI tests
 exercise the linked image and its platform sandbox. The [native verification commands](native-backend.md#native-runtime-sanitizer-build)
 cover the separate Miri, fuzz, and Kani harnesses, which compile the runtime
 core modules directly from that tree.

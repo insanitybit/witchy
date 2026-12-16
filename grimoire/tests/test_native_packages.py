@@ -169,12 +169,50 @@ test fn through_a_fixture(allocator: &Allocator) -> Result<(), Failure>:
         failed = self.cli(code=1)
         self.assertIn("pass test.wy::lent", failed.stdout)
         self.assertIn("test prints failed", failed.stderr)
-        entry.write_text(entry.read_text().replace("fn lent(allocator: &Allocator)", "fn lent(clock: &Clock)").replace("values.total(allocator, 4)", "8"))
+        entry.write_text(entry.read_text().replace("fn lent(allocator: &Allocator)", "fn lent(env: &Env)").replace("values.total(allocator, 4)", "8"))
         refusal = self.cli(code=2).stderr
         self.assertIn("paired-values/test.wy:5:9: W0401", refusal)
-        self.assertIn("this case takes `clock: &Clock`, which the test host cannot supply", refusal)
+        self.assertIn("this case takes `env: &Env`, which the test host cannot supply", refusal)
         self.assertIn("`&Allocator` or, in a fixture function, `Allocator` (a fresh, bounded heap for each case)", refusal)
         self.assertNotIn("grimoire-tests-", refusal)
+
+    def test_a_clock_is_pinned_and_randomness_is_real(self):
+        """As natively: an hour's sleep takes no time, a case may move its clock, each case has
+        its own, and no case can take a clock from another's end."""
+        (self.project / "test.wy").write_text("""import net
+import scheduler
+import tasks
+import testing
+
+const START: U64 = 1767225600000
+
+fn nap(clock: Clock, ms: U64) -> U64 suspends:
+    let slept = clock.sleep(ms)
+    return clock.now_ms()
+
+test fn sleeps(clock: &Clock, allocator: &Allocator) -> Result<(), Failure>:
+    testing.eq_u64(clock.now_ms(), START)?
+    let Ok(mut runtime): Runtime = Runtime.new(allocator) else Err(why):
+        return testing.ok(false)
+    let own = clock.share()
+    let Ok(woke): U64 = runtime.block_on(fn() -> U64: nap(own, 3600000)) else Err(why):
+        return testing.ok(false)
+    return testing.eq_u64(woke, START + 3600000)
+
+always test fn moves(clock: &Clock, random: &Rand, start: U64) -> Result<(), Failure>:
+    testing.eq_u64(clock.now_ms(), start)?
+    testing.advance(clock, 90)
+    testing.eq_u64(clock.now_ms(), start + 90)?
+    testing.set_time(clock, 5)
+    testing.ok(random.next_u64() != random.next_u64())?
+    return testing.eq_u64(clock.now_ms(), 5)
+""")
+        default = self.cli("--word", "test.wy::moves:start=1767225600000")
+        self.assertEqual(default.stdout.splitlines(), ["pass test.wy::moves  ", "pass test.wy::sleeps  "])
+        self.cli("--case", "test.wy::moves", "--word", "test.wy::moves:start=7", "--clock", "test.wy::moves:clock=7")
+        for binding in ("clock=9223372036854775808", "clock=01", "random=1"):
+            refused = self.cli("--case", "test.wy::moves", "--word", "test.wy::moves:start=7", "--clock", "test.wy::moves:" + binding, code=2)
+            self.assertIn("blocked test.wy::moves", refused.stdout)
 
     def test_independent_stores_and_pre_entry_refusal(self):
         entry = self.project / "test.wy"
@@ -259,4 +297,7 @@ test fn divide(value: U64) -> Result<(), Failure>:
 
 
 if __name__ == "__main__":
+    from run import configure_toolchain
+
+    configure_toolchain()
     unittest.main()

@@ -1,4 +1,4 @@
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod dir_access;
@@ -86,6 +86,7 @@ mod socket_primitives;
 mod tasks;
 mod threads;
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     unsafe extern "C" {
@@ -302,4 +303,14 @@ unsafe fn witchy_launch_native(
         }
     }
     witchy_run_guest(grants, channel, measure_sandbox, stdout, stderr)
+}
+
+/// What the compiler emits beside a program's entry, for the unit tests to link. One of them
+/// runs a program, so this entry holds `Exec`.
+#[cfg(test)]
+mod entry {
+    #[unsafe(no_mangle)]
+    static witchy_entry_grants: u64 = 262_144;
+    #[unsafe(no_mangle)]
+    static witchy_launch_plan: u8 = 0;
 }

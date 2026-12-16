@@ -168,7 +168,7 @@ fn opening_rejects_symlinks_in_every_path_component() {
 #[test]
 fn rooted_open_refuses_parent_escape_and_mount_crossing() {
     use std::os::unix::fs::MetadataExt;
-    unsafe extern "C" { fn close(fd: c_int) -> c_int; }
+    unsafe extern "C" { safe fn close(fd: c_int) -> c_int; }
     let root = openat_no_symlinks(-100, c"/", 0o2000000 | super::sys::linux_abi::O_DIRECTORY);
     assert!(root >= 0);
     assert_eq!(openat_no_symlinks(root, c"../etc", 0o2000000), -1);
@@ -179,5 +179,5 @@ fn rooted_open_refuses_parent_escape_and_mount_crossing() {
             assert_eq!(openat_no_symlinks(root, c"proc/version", 0o2000000), -1);
         }
     }
-    unsafe { close(root) };
+    close(root);
 }

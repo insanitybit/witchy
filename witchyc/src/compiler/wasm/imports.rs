@@ -4,7 +4,10 @@ use crate::compiler::{host::{Host, HostOp, Right, SlotKind}, logical_body::Entry
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Family { Files,
     /// An optional file-family extension. Its only operation requires a read handle.
-    FileSnapshot, Clock, Rand, Env, Net, Exec, Secrets, Grants, Args, LocalService,
+    FileSnapshot, Clock,
+    /// Moving a package test's pinned clock. Only a test image imports it, and only the test
+    /// host supplies it.
+    TestClock, Rand, Env, Net, Exec, Secrets, Grants, Args, LocalService,
     /// Public computation on bytes the program passes (SHA-256, SHA-384, ML-DSA-65 verification): no
     /// authorizer and no handle, imported when an emitted function calls one, granted to every
     /// run. It confers nothing: the result is a function of the bytes given.
@@ -16,10 +19,10 @@ pub(super) enum Family { Files,
     Reactor }
 
 impl Family {
-    pub const ALL: [Self; 13] = [Self::Files, Self::FileSnapshot, Self::Clock, Self::Rand, Self::Env, Self::Net, Self::Exec, Self::Secrets, Self::Grants, Self::Args, Self::LocalService, Self::Crypto, Self::Reactor];
+    pub const ALL: [Self; 14] = [Self::Files, Self::FileSnapshot, Self::Clock, Self::TestClock, Self::Rand, Self::Env, Self::Net, Self::Exec, Self::Secrets, Self::Grants, Self::Args, Self::LocalService, Self::Crypto, Self::Reactor];
     /// The family's authorizer import, which hands `main` its value; a public family has none.
     pub(super) fn authorize(self) -> Option<&'static str> {
-        Some(match self { Self::Files => "dir_authorize", Self::Clock => "clock_authorize", Self::Rand => "rand_authorize", Self::Env => "env_authorize", Self::Net => "net_authorize", Self::Exec => "exec_authorize", Self::Secrets => "secret_authorize", Self::Grants => "grant_authorize", Self::Args => "args_authorize", Self::LocalService => "local_service_authorize", Self::Crypto | Self::FileSnapshot | Self::Reactor => return None })
+        Some(match self { Self::Files => "dir_authorize", Self::Clock => "clock_authorize", Self::Rand => "rand_authorize", Self::Env => "env_authorize", Self::Net => "net_authorize", Self::Exec => "exec_authorize", Self::Secrets => "secret_authorize", Self::Grants => "grant_authorize", Self::Args => "args_authorize", Self::LocalService => "local_service_authorize", Self::Crypto | Self::FileSnapshot | Self::TestClock | Self::Reactor => return None })
     }
     /// How many imports the family has: its authorizer, if any, then one per operation.
     pub(super) fn imports(self) -> u32 { u32::from(self.authorize().is_some()) + self.ops().len() as u32 }
@@ -29,6 +32,7 @@ impl Family {
             Self::Files => &[PathByte, OpenFile, OpenDir, MakeDir, Status, ReadByte, WriteByte, Close, Abandon,
                 Probe, OpenList, Remove, OpenAppend, OpenNew, RenameFrom, Rename, ReadBulk, WriteBulk],
             Self::FileSnapshot => &[SnapshotRemaining],
+            Self::TestClock => &[ClockSet],
             Self::Clock => &[ClockNow, ClockTimer, ClockTimerEnd],
             Self::Rand => &[RandNext, RandP384Agree, RandP384Start, RandP384Public, RandP384Finish, RandP384Close],
             Self::Env => &[EnvNameByte, EnvLookup, EnvValueByte],
@@ -99,7 +103,7 @@ impl HostOp {
             Self::NetOnlyBytes | Self::NetConnectBytes | Self::NetStartConnect => unreachable!("native network operations are refused before Wasm emission"),
             Self::SeekFile | Self::InputBulk | Self::ReadSmall | Self::OpenPlainList | Self::OpenEntries | Self::PathBytes | Self::RemoveEmptyDir | Self::RenameNew => unreachable!("native directory operations are refused before Wasm emission"),
             Self::SnapshotRemaining => "fs_snapshot_remaining",
-            Self::ClockSet => unreachable!("a pinned clock is refused before Wasm emission"),
+            Self::ClockSet => "clock_set",
             Self::ClockNow => "clock_now_ms", Self::ClockTimer => "clock_timer", Self::ClockTimerEnd => "clock_timer_end", Self::RandNext => "rand_u64", Self::GrantNameByte => "grant_name_byte", Self::GrantLookup => "grant_lookup",
             Self::RandP384Agree => "rand_p384_agree",
             Self::RandP384Start => "rand_p384_start",
@@ -140,7 +144,8 @@ impl HostOp {
     pub(super) fn family(self) -> Family {
         match self {
             Self::SnapshotRemaining => Family::FileSnapshot,
-            Self::ClockNow | Self::ClockTimer | Self::ClockTimerEnd | Self::ClockSet => Family::Clock, Self::RandNext | Self::RandP384Agree | Self::RandP384Start | Self::RandP384Public | Self::RandP384Finish | Self::RandP384Close => Family::Rand, Self::GrantNameByte | Self::GrantLookup => Family::Grants,
+            Self::ClockSet => Family::TestClock,
+            Self::ClockNow | Self::ClockTimer | Self::ClockTimerEnd => Family::Clock, Self::RandNext | Self::RandP384Agree | Self::RandP384Start | Self::RandP384Public | Self::RandP384Finish | Self::RandP384Close => Family::Rand, Self::GrantNameByte | Self::GrantLookup => Family::Grants,
             Self::EnvNameByte | Self::EnvLookup | Self::EnvValueByte => Family::Env,
             Self::ArgsCount | Self::ArgsSelect | Self::ArgsByte => Family::Args,
             Self::NetAddrByte | Self::NetOnly | Self::NetConnect | Self::NetStatus | Self::NetSendByte | Self::NetRecvByte | Self::NetClose | Self::NetAccept | Self::NetSend | Self::NetRecv

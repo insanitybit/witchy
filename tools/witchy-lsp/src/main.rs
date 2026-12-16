@@ -16,6 +16,7 @@ use witchy_two::{compiler::standard_library_sources, lexer::editor_line_tokens, 
 
 const MAX_SOURCE: u64 = 1 << 20;
 const KEYWORDS: &[&str] = &[
+    "always",
     "assert",
     "assume",
     "async",

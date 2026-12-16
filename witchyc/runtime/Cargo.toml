@@ -10,7 +10,7 @@ publish = false
 [lib]
 path = "native/runtime_abi.rs"
 crate-type = ["staticlib"]
-test = false
+test = true
 doctest = false
 
 [profile.release]

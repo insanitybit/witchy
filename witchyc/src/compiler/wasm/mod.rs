@@ -198,11 +198,12 @@ pub(super) fn compile_gated(
 
 
 fn prepare_wasm(
-    mut logical: logical_body::Program, catalog: Option<&proof_reach::Catalog>,
+    mut logical: logical_body::Program, catalog: Option<&proof_reach::Catalog>, test: bool,
 ) -> Result<(ir::Program, Option<traps::Promises>, proof_reach::Unreached), Diagnostic> {
     let main_parameters = logical.main_parameters;
     let secret_slots = std::mem::take(&mut logical.secret_slots);
     let plan = instances::prepare(logical)?;
+    if plan.sets_clock && !test { return Err(Diagnostic::new("W0401", 0..0, crate::compiler::host::TEST_CLOCK_ONLY)); }
     traps::check_pure(&plan)?;
     let promises = traps::Promises::prepare(&plan);
     let unreached = catalog.map(|catalog| catalog.unreached_by_plan(&plan)).unwrap_or_default();
@@ -216,6 +217,7 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
 ) -> Result<(std::sync::Arc<crate::ast::Program>, ir::Program, proof::Checked, proof_reach::Unreached, T), Diagnostic> {
     let logical = &checked_source.logical;
     let check_ns = measurements.primary_typed_check_ns;
+    let test = checked_source.syntax.test_adapter.is_some();
     let start = Instant::now();
     // The goals and concrete plan both read the typed body. Keep lowering on
     // this lane, where the build's heap configuration is installed.
@@ -229,7 +231,7 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
             });
             let planning = Instant::now();
             let (syntax, logical) = checked_source.into_parts();
-            let checked = prepare_wasm(logical, catalog.as_ref());
+            let checked = prepare_wasm(logical, catalog.as_ref(), test);
             measurements.concrete_planning_ns = planning.elapsed().as_nanos();
             (goals.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), (syntax, checked))
         });
@@ -241,7 +243,7 @@ fn check_wasm<T: Send>(source: &str, checked_source: std::sync::Arc<compiler_ses
         measurements.vc_generation_ns = phase.elapsed().as_nanos();
         let planning = Instant::now();
         let (syntax, logical) = checked_source.into_parts();
-        let checked = prepare_wasm(logical, catalog.as_ref())?;
+        let checked = prepare_wasm(logical, catalog.as_ref(), test)?;
         measurements.concrete_planning_ns = planning.elapsed().as_nanos();
         (goals, syntax, checked)
     };

@@ -269,8 +269,6 @@ impl Lower<'_> {
                 return Err(error("staging a whole path requires a native target")),
             s::Value::Host(crate::compiler::host::HostOp::OpenPlainList | crate::compiler::host::HostOp::OpenEntries, ..) =>
                 return Err(error("plain directory listings require a native target")),
-            s::Value::Host(crate::compiler::host::HostOp::ClockSet, ..) =>
-                return Err(error(crate::compiler::host::TEST_CLOCK_ONLY)),
             s::Value::Host(crate::compiler::host::HostOp::RemoveEmptyDir | crate::compiler::host::HostOp::RenameNew, ..) =>
                 return Err(error("exclusive entry moves and empty directory removal require a native target")),
             s::Value::Host(op,p,vs)=>c::Value::Host(op,p.map(|p|self.place(p,locals)).transpose()?,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
@@ -519,7 +517,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
         selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,backtrace_names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_sites:Default::default(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.
     use super::imports::Family;
-    for family in [Family::FileSnapshot, Family::Crypto, Family::Reactor] {
+    for family in [Family::FileSnapshot, Family::TestClock, Family::Crypto, Family::Reactor] {
         if program.functions.iter().any(|f| super::pause::any_expr(&f.body, &|e| matches!(e.kind, c::Value::Host(op, ..) if op.family() == family))) {
             program.host[family.ordinal()] = true;
         }

@@ -107,13 +107,15 @@ impl Slot {
 }
 
 /// What a case or its fixture may take from the test host, as the refusal of anything else says.
-const EXTERNAL: &str = "`U64` (a word the runner passes), `&Console<Read>` (bytes the runner passes), `&Dir<Read>` or `&Dir<Write>` (a directory the runner binds), `&Clock` or `&Rand` (in native package tests: a clock pinned at a fixed start, and real randomness) and `&Allocator` or, in a fixture function, `Allocator` (a fresh, bounded heap for each case)";
+const EXTERNAL: &str = "`U64` (a word the runner passes), `&Console<Read>` (bytes the runner passes), `&Dir<Read>` or `&Dir<Write>` (a directory the runner binds), `&Clock` (pinned at a fixed start), `&Rand` and `&Allocator` or, in a fixture function, `Allocator` (a fresh, bounded heap for each case)";
 
 struct Case {
     declaration: String,
     entry: String,
     span: std::ops::Range<usize>,
     provider: Option<(u32, String)>,
+    /// Declared `always test fn`.
+    always: bool,
     fields: Vec<Field>,
     opening: Option<RecordPattern>,
     number: usize,
@@ -1085,7 +1087,7 @@ fn build_snapshot(
         let Declaration::Function(f) = decl else {
             continue;
         };
-        let Some(provider) = discovery.test_cases.get(&f.name) else {
+        let Some(crate::ast::TestCase { provider, always }) = discovery.test_cases.get(&f.name) else {
             continue;
         };
         let signature = &declarations.signatures[&f.name];
@@ -1167,23 +1169,18 @@ fn build_snapshot(
                     || format!("fixture.{name}"),
                     |o| o.bindings[field].1.clone(),
                 );
-                let take = if types.properties(field_ty).copy {
-                    ""
-                } else {
-                    "move "
-                };
                 argument = match ty {
                     Ty::Borrow { mutable: true, .. }
                         if !matches!(field_ty, Ty::Borrow { .. }) && opening.is_some() =>
                     {
-                        mutable_local = Some(format!("{take}{place}"));
+                        mutable_local = Some(place);
                         format!("&mut lent{i}")
                     }
                     Ty::Borrow { mutable, .. } if !matches!(field_ty, Ty::Borrow { .. }) => {
                         format!("&{}{place}", if *mutable { "mut " } else { "" })
                     }
                     Ty::Borrow { .. } => place,
-                    _ => format!("{take}{place}"),
+                    _ => place,
                 };
             }
             fields.push(Field {
@@ -1218,13 +1215,8 @@ fn build_snapshot(
         }
         for kind in [Slot::Clock, Slot::Rand] {
             let count = slots.iter().filter(|(_, s)| *s == kind).count();
-            if count == 0 || (count == 1 && target == SuiteTarget::Native) { continue; }
-            let name = kind.label();
-            let why = if count > 1 {
-                format!("a case takes one `{name}`")
-            } else {
-                format!("a case that takes `{name}` runs only as a native package test")
-            };
+            if count < 2 { continue; }
+            let why = format!("a case takes one `{}`", kind.label());
             return Err(diagnostic(crate::diagnostic::Diagnostic::new("W0401", f.span.clone(), why)));
         }
         let dirs = slots
@@ -1249,6 +1241,7 @@ fn build_snapshot(
             entry: format!("#test{number}"),
             span: f.span.clone(),
             provider: provider.clone(),
+            always: *always,
             fields,
             opening,
             number,
@@ -1926,6 +1919,7 @@ mod tests {
             entry: format!("#test{number}"),
             span: 0..0,
             provider,
+            always: false,
             fields: vec![Field { name: "allocator".into(), ty: "&Allocator".into(), argument: "&fixture.allocator".into(), mutable_local: None }],
             opening: None,
             number,

@@ -10,6 +10,8 @@ pub(super) struct Invocation<'a> {
     pub dirs: Vec<(Dir, u8)>,
     /// Epoch ticks (25 ms each) a case may run before it is interrupted.
     pub ticks: u64,
+    /// Where the case's pinned clock starts, in milliseconds since the Unix epoch.
+    pub clock: u64,
 }
 
 fn byte(input: &mut impl Read) -> std::io::Result<u8> {
@@ -90,6 +92,9 @@ pub fn serve() -> wasmtime::Result<()> {
         // A case that takes `&Allocator` gets a heap: the default memory grant, in a store of
         // its own, so every case starts with an empty heap and none can exhaust another's.
         "--allocator",
+        // `&Clock` is pinned (`clock` below), and `&Rand` is the host's randomness.
+        "--clock",
+        "--rand",
         "--output-bytes=8192",
         "--module-bytes=16777216",
     ]
@@ -105,6 +110,7 @@ pub fn serve() -> wasmtime::Result<()> {
         if count > 10 {
             return Err(reject("too many test directory slots"));
         }
+        let clock = word(&mut input)?;
         let mut dirs = Vec::new();
         let mut denied = None;
         for index in 0..count {
@@ -170,6 +176,7 @@ pub fn serve() -> wasmtime::Result<()> {
                     input: data,
                     dirs,
                     ticks,
+                    clock,
                 }),
             ) {
                 Ok(v) => (0, v),

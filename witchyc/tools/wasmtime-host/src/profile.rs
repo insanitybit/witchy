@@ -12,6 +12,7 @@ pub struct Granted {
     pub input: bool,
     pub dir: bool,
     pub clock: bool,
+    pub test_clock: bool,
     pub rand: bool,
     pub env: bool,
     pub net: bool,
@@ -44,6 +45,8 @@ pub const POINTER_HEAP: &str = "witchy.pointer-heap.v1";
 const FILE_IMPORTS: &[&str] = &["fs_path_byte", "fs_open_file", "fs_open_dir", "fs_make_dir", "fs_status", "fs_read_u8", "fs_write_u8", "fs_close", "fs_abandon",
     "fs_probe", "fs_open_list", "fs_remove", "fs_open_append", "fs_open_new", "fs_rename_from", "fs_rename", "fs_read", "fs_write"];
 const SNAPSHOT_REMAINING: &str = "fs_snapshot_remaining";
+/// Moves a package test's pinned clock: after the clock family, and only for the test host.
+const CLOCK_SET: &str = "clock_set";
 /// Each host family (src/compiler/host.rs `Family::ALL`): authorizer, operations, and the grant it needs.
 const HOST_FAMILIES: &[(&str, &[&str], fn(&Granted) -> bool)] = &[
     ("dir_authorize", FILE_IMPORTS, |g| g.dir),
@@ -181,8 +184,8 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
     // A program with tasks has four more private i32 globals after the stack pointer: where a
     // pause is, the running task's block, and the bounds of the stack frames are on.
     let mut globals = 0u32;
-    // Output (3), input (2), allocator and snapshot query, plus the canonical families.
-    let import_limit = 8 + HOST_FAMILIES.iter().map(|(_, ops, _)| 1 + ops.len() as u32).sum::<u32>() + PUBLIC_IMPORTS.len() as u32;
+    // Output (3), input (2), allocator, snapshot query and test clock, plus the canonical families.
+    let import_limit = 9 + HOST_FAMILIES.iter().map(|(_, ops, _)| 1 + ops.len() as u32).sum::<u32>() + PUBLIC_IMPORTS.len() as u32;
     while !r.done() {
         let id = r.byte()?;
         // Two custom sections are admitted, after the code, each once and in this order:
@@ -445,6 +448,7 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
         if operations.iter().enumerate().any(|(offset, name)| names.get(before + 1 + offset) != Some(name)) { return Err("noncanonical host imports".into()); }
         before += 1 + operations.len();
         if *authorize == "dir_authorize" && names.get(before) == Some(&SNAPSHOT_REMAINING) { before += 1; }
+        if *authorize == "clock_authorize" && names.get(before) == Some(&CLOCK_SET) { before += 1; }
     }
     // Admit the complete current family or a supported historical prefix.
     if names.get(before) == Some(&PUBLIC_IMPORTS[0]) {
@@ -465,6 +469,8 @@ pub fn inspect_slots(bytes: &[u8], granted: &Granted) -> Result<Vec<Slot>, Strin
             if !granted.input || !same(&types, *ty, &[I64], &[I64]) { return Err("ungranted or invalid input import".into()); }
         } else if let Some((_, _, grant)) = HOST_FAMILIES.iter().find(|(authorize, _, _)| *authorize == name) {
             if !grant(granted) || !same(&types, *ty, &[I64], &[I64]) { return Err("ungranted or invalid host authorizer import".into()); }
+        } else if name == CLOCK_SET {
+            if !granted.test_clock || !same(&types, *ty, &[I64, I64], &[I64]) { return Err("ungranted or invalid host import".into()); }
         } else if name == SNAPSHOT_REMAINING {
             if !granted.dir || !same(&types, *ty, &[I64, I64], &[I64]) { return Err("ungranted or invalid host import".into()); }
         } else if let Some((_, _, grant)) = HOST_FAMILIES.iter().find(|(_, operations, _)| operations.contains(&name)) {
@@ -602,6 +608,11 @@ mod tests {
         refused(&clock, &granted(), "ungranted or invalid host authorizer import");
         inspect(&clock, &Granted { clock: true, ..granted() }).unwrap();
         // The operation without its authorizer is out of order.
+        // Only the test host moves a clock.
+        let moved = module(&[(&[I64], &[I64]), (&[I64, I64], &[I64]), (&[], &[])],
+            &[("witchy.scalar.v1", "clock_authorize", 0), ("witchy.scalar.v1", "clock_now_ms", 1), ("witchy.scalar.v1", "clock_timer", 1), ("witchy.scalar.v1", "clock_timer_end", 1), ("witchy.scalar.v1", CLOCK_SET, 1)], &[2], &[EMPTY], &[]);
+        refused(&moved, &Granted { clock: true, ..granted() }, "ungranted or invalid host import");
+        inspect(&moved, &Granted { clock: true, test_clock: true, ..granted() }).unwrap();
         let bare = module(&[(&[I64, I64], &[I64]), (&[], &[])], &[("witchy.scalar.v1", "clock_now_ms", 0)], &[1], &[EMPTY], &[]);
         refused(&bare, &Granted { clock: true, ..granted() }, "noncanonical profile imports");
     }

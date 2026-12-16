@@ -122,6 +122,60 @@ fn a_case_runs_again_only_when_what_it_reaches_changes() {
 }
 
 #[test]
+fn an_always_test_runs_every_time() {
+    let suite = Suite::new();
+    let always = TESTS.replace("test fn limits", "always test fn limits");
+    suite.write("test.wy", &always);
+    assert_eq!(suite.ran("3").len(), 5);
+    assert_eq!(suite.ran("3"), ["limits"]);
+    let text = String::from_utf8(suite.run("3", &["--explain-changes"]).stdout).unwrap();
+    assert!(text.contains("run test.wy::limits: it is declared `always test fn`\n"), "{text}");
+    // The word changes nothing the case does, so the pass it had as a `test fn` is not needed
+    // and not kept: without the word it runs once more.
+    suite.write("test.wy", TESTS);
+    assert_eq!(suite.ran("3"), ["limits"]);
+    assert!(suite.ran("3").is_empty());
+
+    suite.write("test.wy", &TESTS.replace("test fn limits", "always fn limits"));
+    let refused = suite.run("3", &[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("`always` precedes a test function"), "{refused:?}");
+}
+
+#[test]
+fn a_fixture_hands_its_values_to_the_case() {
+    let suite = Suite::new();
+    suite.write("test.wy", "import testing
+
+type Heap:
+    allocator: Allocator
+
+type Both:
+    first: Heap
+    second: U64
+
+fn both(allocator: Allocator) -> Both:
+    return Both(Heap(allocator), 7)
+
+using both
+test fn owns(second: U64, first: Heap) -> Result<(), Failure>:
+    return testing.eq_u64(second, 7)
+
+using both
+always test fn borrows(first: &mut Heap) -> Result<(), Failure>:
+    return testing.ok(true)
+");
+    let root = fs::canonicalize(&suite.0.0).unwrap();
+    let run = || Command::new(env!("CARGO_BIN_EXE_witchyc")).current_dir(&root)
+        .args(["native-package-tests", "test.wy", "out", "--run-private", "--results", "target/test-results"]).output().unwrap();
+    for expected in ["ok test.wy::owns\nok test.wy::borrows\n", "ok test.wy::owns (cached)\nok test.wy::borrows\n"] {
+        let result = run();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(String::from_utf8(result.stdout).unwrap(), expected);
+    }
+}
+
+#[test]
 fn a_case_runs_again_when_its_inputs_change() {
     let suite = Suite::new();
     suite.ran("3");

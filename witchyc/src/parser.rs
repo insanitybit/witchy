@@ -249,7 +249,11 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             parser.expect(Kind::Newline)?;
             Some(provider)
         } else { None };
+        let always = parser.keyword("always");
         let marked = parser.keyword("test");
+        if always && !marked {
+            return Err(parser.error("`always` precedes a test function: `always test fn`"));
+        }
         if provider.is_some() && !marked {
             return Err(parser.error("a fixture provider precedes a test function"));
         }
@@ -265,7 +269,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             if matches!(f.name.as_str(),"main" | "#package_schedule") || !f.generics.is_empty() || f.defaults.iter().any(Option::is_some) {
                 return Err(Diagnostic::new("W0401", f.span.clone(), "a test case is a nongeneric free function with no default arguments"));
             }
-            marked_declarations.push((declarations.len(), provider));
+            marked_declarations.push((declarations.len(), TestCase { provider, always }));
         }
         declarations.push(declaration);
         // A `gen fn` is several declarations (parser/generator.rs).
@@ -310,9 +314,9 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             f.name = format!("{}@{}", f.name, f.module);
         }
     }
-    let test_cases = marked_declarations.into_iter().map(|(index, provider)| {
+    let test_cases = marked_declarations.into_iter().map(|(index, test)| {
         let Declaration::Function(case) = &declarations[index] else { unreachable!() };
-        (case.name.clone(), provider)
+        (case.name.clone(), test)
     }).collect();
     // What the compiler itself declares (the `Text` methods, the call traits): in every file's
     // reach, as the built-in types are. Collected where each is written, never by its name.

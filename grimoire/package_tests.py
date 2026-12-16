@@ -39,8 +39,14 @@ PROVIDERS = {
     # A heap of the case's own, from the test host: no provider is named for it, or accepted.
     "&Allocator": set(),
     "Allocator": set(),
+    # A pinned clock, whose start may be bound, and the host's randomness.
+    "&Clock": {"clock"},
+    "&Rand": set(),
 }
-HEAPS = ("&Allocator", "Allocator")
+# What the test host supplies by itself.
+SUPPLIED = ("&Allocator", "Allocator", "&Clock", "&Rand")
+# Where a case's clock starts: 2026-01-01T00:00:00Z, as natively.
+CLOCK_START_MS = 1_767_225_600_000
 # How long one case may run, in milliseconds, unless the manifest or the command says.
 CASE_DEADLINE_MS = 100
 
@@ -92,7 +98,7 @@ def options(cli):
     )
     cli.add_argument("--artifact", help="require this artifact identity")
     cli.add_argument("--json", action="store_true")
-    for flag in ("read-dir", "write-dir", "fixture", "bytes", "word"):
+    for flag in ("read-dir", "write-dir", "fixture", "bytes", "word", "clock"):
         cli.add_argument(
             "--" + flag, action="append", default=[], metavar="CASE:SLOT=VALUE"
         )
@@ -188,7 +194,7 @@ class Host:
                 raise OSError("test host write failed")
             data = data[written:]
 
-    def run(self, case, words, fixture, dirs, exchange=None):
+    def run(self, case, words, fixture, dirs, clock=CLOCK_START_MS, exchange=None):
         if self.process is None:
             self.process = subprocess.Popen(
                 self.command,
@@ -198,7 +204,7 @@ class Host:
                 env=self.env,
                 bufsize=0,
             )
-        data = bytearray((case["group"], len(dirs)))
+        data = bytearray((case["group"], len(dirs))) + WORD.pack(clock)
         for kind, dev, ino, path in dirs:
             data.extend(struct.pack(">BQQ", kind, dev, ino) + frame(os.fsencode(path)))
         data.extend(
@@ -299,8 +305,8 @@ class Blocked(Exception):
 
 
 class Invocation:
-    def __init__(self, case, words, fixture, directories, sensitive, resources):
-        self.plan = (case, words, fixture, directories)
+    def __init__(self, case, words, fixture, directories, clock, sensitive, resources):
+        self.plan = (case, words, fixture, directories, clock)
         self.sensitive = sensitive
         self.resources = resources
 
@@ -371,7 +377,7 @@ class TestGrants:
                         "a named root needs a distinct NAME=/absolute/directory"
                     )
                 self.roots[name] = (right, path)
-        for flag in ("read_dir", "write_dir", "fixture", "bytes", "word"):
+        for flag in ("read_dir", "write_dir", "fixture", "bytes", "word", "clock"):
             for request in getattr(args, flag):
                 target, sep, value = request.partition("=")
                 case, colon, slot = target.rpartition(":")
@@ -433,25 +439,28 @@ class TestGrants:
             if extra:
                 raise Blocked("unexpected slot", sorted(extra)[0])
             words, dirs, fixture, sensitive = [], [], b"", False
+            clock = CLOCK_START_MS
             chosen = {}
             for name, kind in slots.items():
                 source = inputs.get(name, choices.get(name, (defaults or {}).get(name)))
-                if kind in HEAPS:
-                    if source is not None:
-                        raise Blocked("wrong provider or right", name)
-                    continue
                 if source is None:
+                    if kind in SUPPLIED:
+                        continue
                     raise Blocked("missing provider", name)
                 if source[0] not in PROVIDERS[kind]:
                     raise Blocked("wrong provider or right", name)
                 chosen[name] = source
             for name, kind in slots.items():
-                if kind in HEAPS:
+                if name not in chosen:
                     continue
                 try:
                     flag, value = chosen[name]
                     if kind == "U64" and flag == "word":
                         words.append(unsigned(value))
+                    elif kind == "&Clock":
+                        clock = unsigned(value)
+                        if clock >= 1 << 63:
+                            raise ValueError("a clock starts before 2^63 ms")
                     elif kind == "&Console<Read>" and flag == "bytes":
                         fixture = hexadecimal(value)
                     elif kind in DIR_TYPES:
@@ -494,7 +503,7 @@ class TestGrants:
                         raise Blocked("wrong provider or right", name)
                 except (ValueError, OSError) as error:
                     raise Blocked("invalid or unavailable provider", name) from error
-            invocation = Invocation(case, words, fixture, dirs, sensitive, stack)
+            invocation = Invocation(case, words, fixture, dirs, clock, sensitive, stack)
             invocation.bind_ns = time.monotonic_ns() - start
             return invocation
         except BaseException:
@@ -648,7 +657,7 @@ def scheduled(checked, grants, host, sites):
             [],
             data,
             [],
-            lambda data: selection.commands(data, True),
+            exchange=lambda data: selection.commands(data, True),
         )
         if status:
             raise ValueError("package test entry failed before dispatch")

@@ -145,6 +145,13 @@ if [ -n "${WITCHY_WASM_TEST_READY_BINDING:-}${WITCHY_WASM_READY_BINDING:-}" ] &&
     export WITCHY_PROOF_CACHE="$dev_cache/proof-cache"
 fi
 
+# The native runtime's own unit tests. Nothing else runs most of them: the compiler embeds
+# the runtime as an archive.
+runtime_tests() {
+    CARGO_TARGET_DIR="$PWD/witchyc/target/runtime-tests" mise exec -- mbx test --release --locked \
+        --manifest-path witchyc/runtime/Cargo.toml
+}
+
 host_tests() {
     CARGO_TARGET_DIR="$host_target" mise exec -- mbx test --release --locked \
         --manifest-path witchyc/tools/wasmtime-host/Cargo.toml || return
@@ -208,6 +215,7 @@ if [ "$suite" != python ]; then
         else
             host_tests || status=$?
         fi
+        runtime_tests || status=$?
     fi
 fi
 if [ "$suite" = all ]; then inputs=$(borrowck_inputs); fi
@@ -310,5 +318,10 @@ if [ "$suite" != rust ]; then
     fi
     mise exec -- mbx reserve --cpus "$cpus" -- \
         uv run --no-project --managed-python --python 3.15.2 python grimoire/tests/run.py "$@" || status=$?
+    if [ "$#" -eq 0 ]; then
+        # The Wasm package test runner through the real launcher, apart from the timed suite.
+        mise exec -- uv run --no-project --managed-python --python 3.15.2 \
+            python grimoire/tests/test_native_packages.py || status=$?
+    fi
 fi
 exit "$status"

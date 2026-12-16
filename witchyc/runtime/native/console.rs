@@ -50,6 +50,12 @@ mod window;
 pub(super) fn finish() -> bool {
     buffer::finish()
 }
+/// The unit tests have no console buffer to flush.
+#[cfg(test)]
+#[allow(dead_code)]
+pub(super) fn finish() -> bool {
+    true
+}
 #[cfg(not(test))]
 static mut LINE_START: bool = true;
 

@@ -5,7 +5,7 @@
 //! using its own runtime calling convention.
 
 /// Why `testing.advance` and `testing.set_time` are refused outside a test image.
-pub(super) const TEST_CLOCK_ONLY: &str = "only a native package test can move its clock (`testing.advance`, `testing.set_time`)";
+pub(super) const TEST_CLOCK_ONLY: &str = "only a package test can move its clock (`testing.advance`, `testing.set_time`)";
 
 /// What a directory or file allows. `All` is the book's bare `Dir`: both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
