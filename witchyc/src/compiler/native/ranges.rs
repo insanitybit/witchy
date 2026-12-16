@@ -62,6 +62,7 @@ struct Facts {
     bounds: Vec<Form>,
     safe: BTreeSet<Value>,
     single_fact: bool,
+    directed: bool,
 }
 
 impl Facts {
@@ -142,12 +143,16 @@ impl Facts {
             if *fuel == 0 {
                 break;
             }
-            if fact.offset >= 0
-                && !fact
-                    .terms
-                    .iter()
-                    .any(|&(v, k)| k < 0 && goal.terms.iter().any(|&(x, n)| x == v && n < 0))
-            {
+            // Subtracting an unrelated lower bound creates another
+            // unknown and can spend the entire search on its siblings.
+            // With interprocedural ranges, follow only facts cancelling
+            // at least part of an existing coefficient. Both directions
+            // matter for inequalities such as lo <= index < limit.
+            let overlaps = |positive| fact.terms.iter().any(|&(v, k)| {
+                (k > 0) == positive && goal.terms.iter().any(|&(x, n)| x == v && (n > 0) == positive)
+            });
+            let lower = fact.offset < 0 && (!self.directed || overlaps(true));
+            if !lower && !overlaps(false) {
                 continue;
             }
             *fuel -= 1;
@@ -455,7 +460,7 @@ fn eliminate(f: &mut Function) {
 
 pub(super) fn eliminate_with(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
-    choice_budget: &mut usize, bounds: &[(Value, u64, u64)], products: bool,
+    choice_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool,
 ) {
     let dfg = &f.dfg;
     if !f.layout.blocks().any(|b| {
@@ -547,6 +552,7 @@ pub(super) fn eliminate_with(
             .or_else(|| joins.get(&b).and_then(|p| snapshots.get(p)).cloned())
             .unwrap_or_default();
         facts.single_fact = mode == "no-combination";
+        facts.directed = call_ranges;
         if Some(b) == f.layout.entry_block() {
             for &(v, low, high) in bounds {
                 if matches!(dfg.value_def(v), ValueDef::Param(owner, _) if owner == b)
@@ -586,7 +592,7 @@ pub(super) fn eliminate_with(
                 Op::UaddOverflow | Op::UsubOverflow | Op::Isub | Op::Iadd => {
                     facts.arithmetic(f, i, false)
                 }
-                Op::UmulOverflow if products => facts.product(f, i),
+                Op::UmulOverflow if call_ranges => facts.product(f, i),
                 Op::Ctz if mode != "no-masks" => facts.trailing(f, i, flow),
                 Op::Umin | Op::Umax | Op::Select if choices.remaining > 0 => {
                     choices.value(f, i, &mut facts);
@@ -720,6 +726,27 @@ mod tests {
         cursor::{Cursor, FuncCursor},
         ir::{InstBuilder, TrapCode},
     };
+
+    #[test]
+    fn independent_lower_bounds_do_not_exhaust_a_short_range_proof() {
+        let mut f = Function::new();
+        let b = f.dfg.make_block();
+        f.layout.append_block(b);
+        let [n, i, j] = [(); 3].map(|_| f.dfg.append_block_param(b, I64));
+        let mut facts = Facts { directed: true, ..Default::default() };
+        facts.interval(n, 4, 17);
+        facts.bounds.push(Form { offset: -1, terms: vec![(n, 1), (i, -1)] });
+        for k in 1..=9 {
+            facts.interval(f.dfg.append_block_param(b, I64), k, k + 100);
+        }
+        let at_most = |v, hi| Form { offset: hi, terms: vec![(v, -1)] };
+        assert!(facts.proves(&Form { offset: -4, terms: vec![(n, 1)] }));
+        assert!(facts.proves(&at_most(i, 16)));
+        assert!(!facts.proves(&at_most(i, 15)));
+        assert!(!facts.proves(&at_most(j, 16)));
+        facts.single_fact = true;
+        assert!(!facts.proves(&at_most(i, 16)));
+    }
 
     #[test]
     fn choice_order_needs_the_actual_operands_and_both_arms() {
