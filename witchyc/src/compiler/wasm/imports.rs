@@ -99,6 +99,7 @@ impl HostOp {
             Self::NetOnlyBytes | Self::NetConnectBytes | Self::NetStartConnect => unreachable!("native network operations are refused before Wasm emission"),
             Self::SeekFile | Self::InputBulk | Self::ReadSmall | Self::OpenPlainList | Self::OpenEntries | Self::PathBytes | Self::RemoveEmptyDir | Self::RenameNew => unreachable!("native directory operations are refused before Wasm emission"),
             Self::SnapshotRemaining => "fs_snapshot_remaining",
+            Self::ClockSet => unreachable!("a pinned clock is refused before Wasm emission"),
             Self::ClockNow => "clock_now_ms", Self::ClockTimer => "clock_timer", Self::ClockTimerEnd => "clock_timer_end", Self::RandNext => "rand_u64", Self::GrantNameByte => "grant_name_byte", Self::GrantLookup => "grant_lookup",
             Self::RandP384Agree => "rand_p384_agree",
             Self::RandP384Start => "rand_p384_start",
@@ -139,7 +140,7 @@ impl HostOp {
     pub(super) fn family(self) -> Family {
         match self {
             Self::SnapshotRemaining => Family::FileSnapshot,
-            Self::ClockNow | Self::ClockTimer | Self::ClockTimerEnd => Family::Clock, Self::RandNext | Self::RandP384Agree | Self::RandP384Start | Self::RandP384Public | Self::RandP384Finish | Self::RandP384Close => Family::Rand, Self::GrantNameByte | Self::GrantLookup => Family::Grants,
+            Self::ClockNow | Self::ClockTimer | Self::ClockTimerEnd | Self::ClockSet => Family::Clock, Self::RandNext | Self::RandP384Agree | Self::RandP384Start | Self::RandP384Public | Self::RandP384Finish | Self::RandP384Close => Family::Rand, Self::GrantNameByte | Self::GrantLookup => Family::Grants,
             Self::EnvNameByte | Self::EnvLookup | Self::EnvValueByte => Family::Env,
             Self::ArgsCount | Self::ArgsSelect | Self::ArgsByte => Family::Args,
             Self::NetAddrByte | Self::NetOnly | Self::NetConnect | Self::NetStatus | Self::NetSendByte | Self::NetRecvByte | Self::NetClose | Self::NetAccept | Self::NetSend | Self::NetRecv

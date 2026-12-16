@@ -269,6 +269,8 @@ impl Lower<'_> {
                 return Err(error("staging a whole path requires a native target")),
             s::Value::Host(crate::compiler::host::HostOp::OpenPlainList | crate::compiler::host::HostOp::OpenEntries, ..) =>
                 return Err(error("plain directory listings require a native target")),
+            s::Value::Host(crate::compiler::host::HostOp::ClockSet, ..) =>
+                return Err(error(crate::compiler::host::TEST_CLOCK_ONLY)),
             s::Value::Host(crate::compiler::host::HostOp::RemoveEmptyDir | crate::compiler::host::HostOp::RenameNew, ..) =>
                 return Err(error("exclusive entry moves and empty directory removal require a native target")),
             s::Value::Host(op,p,vs)=>c::Value::Host(op,p.map(|p|self.place(p,locals)).transpose()?,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),

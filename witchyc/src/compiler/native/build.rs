@@ -85,7 +85,7 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
     let read = start.elapsed();
     let (object, mut times) = super::compile(
         &snapshot.source, &starts(&snapshot.parts), session.as_deref_mut(), &gate,
-        launch.as_ref().map(|(text, digest)| super::Manifest { text, digest, test: false }),
+        launch.as_ref().map(|(text, digest)| super::Manifest { text, digest, test: None }),
     ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?;
     times.read_ns = read.as_nanos();
     let c = super::super::files::c_directories(&snapshot.parts)?;
@@ -125,6 +125,7 @@ pub(in crate::compiler) fn build_test_image(
     manifest: &str,
     releases: Option<&[(String, String)]>,
     selected: Option<&mut SelectedProofs<'_>>,
+    wanted: &dyn Fn(&crate::compiler::instances::Plan) -> Result<bool, String>,
 ) -> Result<(), String> {
     let digest = proof_digest::bytes(manifest.as_bytes()).map_err(|error| error.to_string())?;
     let gate = policy_gate_with_releases(input, snapshot, releases);
@@ -138,11 +139,12 @@ pub(in crate::compiler) fn build_test_image(
             checked,
             measured,
             session.as_mut(),
-            Some(super::Manifest { text: manifest, digest: digest.as_str(), test: true }),
+            Some(super::Manifest { text: manifest, digest: digest.as_str(), test: Some(wanted) }),
             selected,
         )
         .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         let c = super::super::files::c_directories(&snapshot.parts)?;
+        let output = output.filter(|_| !object.bytes.is_empty());
         let image = output.map(|output| super::link(output, &object, &c, &mut times, None)).transpose()?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|error| display(&error))?;
@@ -188,7 +190,7 @@ pub(in crate::compiler) fn check_test_production(
             super::super::compiler_session::analyze_target(source, &offsets, target)
         }).map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         super::compile_checked(source, checked, measured, session.as_mut(),
-            launch.map(|(text, digest)| super::Manifest { text, digest, test: false }), selected)
+            launch.map(|(text, digest)| super::Manifest { text, digest, test: None }), selected)
             .map_err(|error| render_build_refusal(source, &snapshot.parts, &error))?;
         if let Some(checker) = &mut session {
             checker.validate_publication().map_err(|error| display(&error))?;

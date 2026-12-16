@@ -5,7 +5,7 @@ umask 077
 bin=$1
 shift
 usage() {
-    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--case-deadline-ms N]'
+    printf '%s\n' 'usage: grimoire test [--package|--projects] [PROJECT] [--list | --proof DECLARATION | --reject FILE --expect CODE@LINE:COLUMN [--lemma NAME]] [--case ID|--filter GLOB] [--word CASE:SLOT=DECIMAL] [--bytes CASE:SLOT=HEX] [--fixture CASE:SLOT=NAME:HEX] [--read-dir CASE:SLOT=PATH] [--write-dir CASE:SLOT=PATH] [--clock CASE:SLOT=MS] [--case-deadline-ms N] [--explain-changes|--fresh]'
 }
 mode=auto
 case "${1:-}" in
@@ -14,6 +14,7 @@ case "${1:-}" in
 esac
 
 deadline_override=false
+changes_mode=false
 selected=false
 validate_bindings() {
     while [ "$#" -gt 0 ]; do
@@ -25,6 +26,12 @@ validate_bindings() {
                 ;;
             --word|--bytes|--fixture|--read-dir|--write-dir|--clock) ;;
             --list) selected=true; shift; continue ;;
+            --explain-changes|--fresh)
+                if [ "$changes_mode" = true ]; then return 2; fi
+                changes_mode=true
+                shift
+                continue
+                ;;
             --case|--filter|--proof|--reject|--expect|--lemma) selected=true ;;
             *) return 2 ;;
         esac
@@ -35,11 +42,17 @@ validate_bindings() {
 leading_list=false
 leading_selector=
 leading_pattern=
+leading_changes=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --list)
             if [ "$leading_list" = true ]; then usage >&2; exit 2; fi
             leading_list=true
+            shift
+            ;;
+        --explain-changes|--fresh)
+            if [ -n "$leading_changes" ]; then usage >&2; exit 2; fi
+            leading_changes=$1
             shift
             ;;
         --case|--filter|--proof|--reject)
@@ -82,6 +95,7 @@ case "$mode" in
         ;;
 esac
 if [ "$leading_list" = true ]; then set -- --list "$@"; fi
+if [ -n "$leading_changes" ]; then set -- "$leading_changes" "$@"; fi
 if [ -n "$leading_selector" ]; then set -- "$leading_selector" "$leading_pattern" "$@"; fi
 if [ "$mode" != --projects ]; then
     if ! validate_bindings "$@"; then usage >&2; exit 2; fi
@@ -162,6 +176,8 @@ read_plan_value() {
 }
 
 run_package_cases() {
+    # Passing results are the project's, also when its suite runs from a frozen copy.
+    set -- --results "$(pwd -P)/target/test-results" "$@"
     production_entry=
     production_grants=
     if [ -f "$work/case-deadline-ms" ]; then

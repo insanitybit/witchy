@@ -4,6 +4,9 @@
 //! existing handles. Each backend supplies those handles and lowers the typed operations
 //! using its own runtime calling convention.
 
+/// Why `testing.advance` and `testing.set_time` are refused outside a test image.
+pub(super) const TEST_CLOCK_ONLY: &str = "only a native package test can move its clock (`testing.advance`, `testing.set_time`)";
+
 /// What a directory or file allows. `All` is the book's bare `Dir`: both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Right { Read, Write, All }
@@ -184,6 +187,8 @@ pub(super) enum HostOp {
     ClockTimer,
     /// Gives a timer's number back.
     ClockTimerEnd,
+    /// Moves a package test's pinned clock. Refused in every other build.
+    ClockSet,
     /// Add one byte to the `Type.field` name of a grant being looked up. 0.
     GrantNameByte,
     /// The value the run grants under the name built (a number; 1 or 0 for a Bool). A name
@@ -415,6 +420,7 @@ impl HostOp {
             ("now_ms", Host::Clock) => (Self::ClockNow, Operand::None, Out::Number),
             ("raw_timer", Host::Clock) => (Self::ClockTimer, Operand::Given(Scalar::U64), Out::Number),
             ("raw_timer_end", Host::Clock) => (Self::ClockTimerEnd, Operand::Given(Scalar::U64), Out::Nothing),
+            ("raw_set_test_time", Host::Clock) => (Self::ClockSet, Operand::Given(Scalar::U64), Out::Nothing),
             ("raw_name_byte", Host::Grants) => (Self::GrantNameByte, Operand::Given(Scalar::U8), Out::Nothing),
             ("raw_lookup", Host::Grants) => (Self::GrantLookup, Operand::None, Out::Number),
             ("next_u64", Host::Rand) => (Self::RandNext, Operand::None, Out::Number),

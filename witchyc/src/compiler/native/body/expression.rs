@@ -787,7 +787,7 @@ impl Body<'_, '_> {
                 let grant = self.read_location(location)?[0];
                 self.runtime_value(super::storage::Runtime::ClockNow, &[grant])?
             }
-            Logical::Host(op @ (crate::compiler::host::HostOp::ClockTimer | crate::compiler::host::HostOp::ClockTimerEnd), Some(receiver), operands)
+            Logical::Host(op @ (crate::compiler::host::HostOp::ClockTimer | crate::compiler::host::HostOp::ClockTimerEnd | crate::compiler::host::HostOp::ClockSet), Some(receiver), operands)
                 if super::super::BROKERED =>
             {
                 use crate::compiler::host::HostOp;
@@ -798,7 +798,8 @@ impl Body<'_, '_> {
                 if *op == HostOp::ClockTimer {
                     self.runtime_value(Runtime::ClockTimer, &[grant, operand])?
                 } else {
-                    self.runtime(Runtime::ClockTimerEnd, &[grant, operand])?;
+                    let end = if *op == HostOp::ClockSet { Runtime::ClockSet } else { Runtime::ClockTimerEnd };
+                    self.runtime(end, &[grant, operand])?;
                     return Ok(vec![]);
                 }
             }

@@ -53,6 +53,15 @@ pub fn set_up<T: Any>(made: Result<T, U64>, site: U64 = source_site()) -> Result
         Err(code):
             return Err(Failure(7, site, code, 0))
 
+// A package test's clock is pinned: it moves only when every task waits on a timer, or here.
+// The compiler refuses both in a program that is not a package test.
+pub fn advance(clock: &Clock, ms: U64):
+    clock.raw_set_test_time(clock.now_ms() + ms)
+
+// Puts the clock at `ms` milliseconds since the Unix epoch, which may be earlier than it reads.
+pub fn set_time(clock: &Clock, ms: U64):
+    clock.raw_set_test_time(ms)
+
 // Checked adapter interface. The ordinary call checks the nominal Failure type, and
 // the testing library owns the public result encoding.
 pub fn report_result(result: Result<(), Failure>, output: &Console<Write>):

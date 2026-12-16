@@ -32,7 +32,7 @@ fn a_package_test_clock_is_pinned_and_sleeps_take_no_time() {
         "--clock", &format!("{CASE}:clock=1893456000000"),
     ]) else { return };
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(String::from_utf8(result.stdout).unwrap().lines().count(), 5);
+    assert_eq!(String::from_utf8(result.stdout).unwrap().lines().count(), 7);
 
     let invalid = run("pinned", &["--clock", "test.wy::starts_at_a_fixed_instant:clock=01",
         "--case", "test.wy::starts_at_a_fixed_instant"]).unwrap();
@@ -57,7 +57,7 @@ fn a_case_that_spins_on_a_pinned_clock_meets_its_deadline() {
 fn a_case_has_one_clock_and_runs_natively() {
     if let Some(two) = run("two-clocks", &[]) {
         assert!(!two.status.success());
-        assert!(String::from_utf8_lossy(&two.stderr).contains("a case has one clock"), "{two:?}");
+        assert!(String::from_utf8_lossy(&two.stderr).contains("a case takes one `&Clock`"), "{two:?}");
     }
     let fixture = Fixture::new();
     let wasm = Command::new(env!("CARGO_BIN_EXE_witchyc"))
@@ -81,4 +81,15 @@ fn an_ordinary_executable_keeps_the_real_clock() {
     assert!(result.status.success(), "{result:?}");
     let now: u64 = String::from_utf8(result.stdout).unwrap().trim().parse().unwrap();
     assert!(now > 1_767_225_600_000, "{now}");
+}
+
+#[test]
+fn an_ordinary_program_cannot_move_its_clock() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("main.wy"), "import testing\n\nfn main(clock: Clock):\n    testing.advance(&clock, 5)\n").unwrap();
+    for target in [&["build", "main.wy", "-o", "main", "--target=native"][..], &["wasm", "main.wy", "-o", "main.wasm"]] {
+        let result = Command::new(env!("CARGO_BIN_EXE_witchyc")).current_dir(&fixture.0).args(target).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("only a native package test can move its clock"), "{result:?}");
+    }
 }

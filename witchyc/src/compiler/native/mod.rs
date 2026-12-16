@@ -124,7 +124,9 @@ impl Times {
 pub(super) struct Manifest<'a> { pub text: &'a str, pub digest: &'a str,
     /// The image is a package test's, so a `Clock` it is granted is pinned and
     /// its waits take no time (runtime/native/clock_random.rs).
-    pub test: bool }
+    ///
+    /// It is asked whether the image is wanted once the plan has been checked and proved.
+    pub test: Option<&'a dyn Fn(&instances::Plan) -> std::result::Result<bool, String>> }
 
 /// Where a package test's clock starts unless the runner names another
 /// instant: 2026-01-01T00:00:00Z.
@@ -181,6 +183,7 @@ fn compile_checked(
     selected: Option<&mut super::proof::SelectedProofs<'_>>,
 ) -> Result<(NativeObject, Times)> {
     // The manifest is checked against this exact checked `main`, before any proof work.
+    let test = manifest.as_ref().and_then(|manifest| manifest.test);
     let launch = match manifest {
         None => None,
         Some(manifest) => Some({
@@ -201,7 +204,7 @@ fn compile_checked(
                     }
                 }
             }
-            if manifest.test { plan.wire = pin_test_clock(&plan.wire); }
+            if manifest.test.is_some() { plan.wire = pin_test_clock(&plan.wire); }
             plan
         }),
     };
@@ -221,6 +224,7 @@ fn compile_checked(
     let source_leaves: Vec<_> = logical.functions.iter().map(|f| f.calls.is_empty()).collect();
     let phase = Instant::now();
     let plan = instances::prepare(logical)?;
+    if plan.sets_clock && test.is_none() { return Err(error(super::host::TEST_CLOCK_ONLY)); }
     let grants = entry_grants(&plan)?;
     if grants & stderr_grant::GRANT != 0 && launch.is_none() {
         return Err(error("Stderr requires an embedded launch manifest"));
@@ -246,6 +250,9 @@ fn compile_checked(
         promises.check(&proved, &proved_sites)?;
     }
     times.plan_ns += phase.elapsed().as_nanos();
+    if let Some(wanted) = test && !wanted(&plan).map_err(error)? {
+        return Ok((NativeObject { bytes: Vec::new(), requires_aws_lc: false, foreign: false }, times));
+    }
     let object = object(plan, grants, &secrets, launch.as_ref(), &proved, &proved_sites, &source_leaves, &mut times)?;
     Ok((object, times))
 }

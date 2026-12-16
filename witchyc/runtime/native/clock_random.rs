@@ -112,6 +112,16 @@ extern "C" fn witchy_clock_now_ms(grant: u64) -> u64 {
     seconds as u64 * 1000 + nanos as u64 / 1_000_000
 }
 
+/// Set a pinned clock, forward or back as a wall clock may be. The compiler
+/// refuses the operation in anything but a test image.
+#[unsafe(no_mangle)]
+extern "C" fn witchy_clock_set(grant: u64, now: u64) {
+    if grant != 16 || !pinned() || now > i64::MAX as u64 {
+        trap();
+    }
+    PINNED_NOW.store(now, Relaxed);
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn witchy_rand_next(grant: u64) -> u64 {
     const RAND: u64 = 32;

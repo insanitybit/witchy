@@ -2282,6 +2282,8 @@ impl Types {
         let id = self.element_layout_id(element, element == Ty::Unit)?;
         Ok(Ty::Pointer(kind, id))
     }
+    /// The layout of a slice type by its number, as text.
+    pub fn slice_layout(&self, id: usize) -> Option<String> { self.slices.get(id).map(|slice| format!("{slice:?}")) }
     pub fn element_layouts(&self)->&[ElementLayout] { &self.element_layouts }
     pub fn owner_field(&self,t:Ty)->Option<&Field> { self.get(t)?.fields.iter().find(|f| !self.properties(f.ty).copy) }
     /// The one owner field of a record that has exactly one.

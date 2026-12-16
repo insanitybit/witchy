@@ -1,8 +1,10 @@
 //! Build package test images and adapters from one resolved source snapshot.
 mod case_glob;
+mod changes;
 mod native_assertions;
 mod origin;
 mod rejection;
+pub use changes::ChangeMode;
 pub use rejection::NativeTestRejection;
 
 use crate::compiler::{compiler_session::CheckedSource, files, methods, proof::SelectedProofs, proof_digest, proof_session};
@@ -27,6 +29,8 @@ enum Slot {
     OwnedAllocator,
     /// The case's own clock, pinned at a start the runner names or a fixed default.
     Clock,
+    /// The operating system's randomness, as a release executable draws it.
+    Rand,
 }
 impl Slot {
     // The transport accepts these concrete host inputs. A checked Witchy provider can
@@ -59,6 +63,10 @@ impl Slot {
                 mutable: false,
                 pointee: Pointee::Host(Host::Clock),
             } => Some(Self::Clock),
+            Ty::Borrow {
+                mutable: false,
+                pointee: Pointee::Host(Host::Rand),
+            } => Some(Self::Rand),
             _ => None,
         }
     }
@@ -66,12 +74,12 @@ impl Slot {
     fn object(self) -> bool {
         matches!(
             self,
-            Self::ReadDir | Self::WriteDir | Self::Allocator | Self::OwnedAllocator | Self::Clock
+            Self::ReadDir | Self::WriteDir | Self::Allocator | Self::OwnedAllocator | Self::Clock | Self::Rand
         )
     }
     /// What the runner supplies by itself, with no `CASE:SLOT=VALUE` binding.
     fn supplied(self) -> bool {
-        matches!(self, Self::Allocator | Self::OwnedAllocator | Self::Clock)
+        matches!(self, Self::Allocator | Self::OwnedAllocator | Self::Clock | Self::Rand)
     }
     /// The entry parameter that holds this slot's object.
     fn entry(self) -> &'static str {
@@ -93,12 +101,13 @@ impl Slot {
             Self::Allocator => "&Allocator",
             Self::OwnedAllocator => "Allocator",
             Self::Clock => "&Clock",
+            Self::Rand => "&Rand",
         }
     }
 }
 
 /// What a case or its fixture may take from the test host, as the refusal of anything else says.
-const EXTERNAL: &str = "`U64` (a word the runner passes), `&Console<Read>` (bytes the runner passes), `&Dir<Read>` or `&Dir<Write>` (a directory the runner binds), `&Clock` (in native package tests: a clock pinned at a fixed start) and `&Allocator` or, in a fixture function, `Allocator` (a fresh, bounded heap for each case)";
+const EXTERNAL: &str = "`U64` (a word the runner passes), `&Console<Read>` (bytes the runner passes), `&Dir<Read>` or `&Dir<Write>` (a directory the runner binds), `&Clock` or `&Rand` (in native package tests: a clock pinned at a fixed start, and real randomness) and `&Allocator` or, in a fixture function, `Allocator` (a fresh, bounded heap for each case)";
 
 struct Case {
     declaration: String,
@@ -323,7 +332,7 @@ pub enum NativeTestInput<'a> {
 
 enum TestDirectory {
     Fixture { name: String, bytes: Vec<u8> },
-    Explicit(std::path::PathBuf),
+    Explicit { path: std::path::PathBuf, writes: bool },
 }
 
 const DEFAULT_CASE_DEADLINE: u32 = 100;
@@ -336,6 +345,14 @@ pub struct NativeTestSelection<'a> {
     pub filter: Option<&'a str>,
     pub proof: Option<&'a str>,
     pub rejection: Option<NativeTestRejection<'a>>,
+    /// Where passing results are kept, and what to do with them.
+    pub changes: Option<NativeTestChanges<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct NativeTestChanges<'a> {
+    pub results: &'a Path,
+    pub mode: ChangeMode,
 }
 
 struct NativeRun<'a> {
@@ -348,10 +365,17 @@ struct NativeRun<'a> {
     listing: Vec<String>,
     proofs: Option<SelectedProofs<'a>>,
     assertions: native_assertions::AssertionSource,
+    changes: Option<changes::Changes<'a>>,
 }
 
 #[derive(Default)]
 struct RunCase {
+    /// What its result depends on, or why it always runs (changes.rs).
+    key: Option<Result<changes::Key, String>>,
+    /// It passed before with this key, and the run skips such cases.
+    cached: bool,
+    /// The contents of the directories the operator gave it to read.
+    trees: Option<Vec<String>>,
     name: String,
     clock: Option<u64>,
     group: usize,
@@ -403,13 +427,13 @@ pub fn native_package_tests_with_inputs(
     let parent = private_test_parent(&super::beside(output))?;
     let output = parent.join(output.file_name().ok_or("missing package-test output name")?);
     let mut run = NativeRun {
-        bindings, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE,
+        bindings, changes: None, cases: Vec::new(), transient: false, case_deadline: DEFAULT_CASE_DEADLINE,
         releases: None, selection: NativeTestSelection::default(), listing: Vec::new(), proofs: None,
         assertions: Default::default(),
     };
     let catalog = publish_package_tests(input, &output, false, production, SuiteTarget::Native, Some(&mut run))?;
     let cancelled = super::build_signal::Signals::install()?;
-    execute_native_cases(&output, &run, &cancelled)?;
+    execute_native_cases(&output, &mut run, &cancelled)?;
     Ok(catalog)
 }
 
@@ -511,9 +535,11 @@ pub fn run_private_native_package_tests(
     let cancelled = super::build_signal::Signals::install()?;
     let scratch = TestScratch(new_test_directory(&parent)?);
     let releases = frozen.as_ref().map(|(digests, _)| digests.as_slice());
+    let inspects = selection.list || selection.proof.is_some() || selection.rejection.is_some();
+    let changes = selection.changes.filter(|_| !inspects).map(|options| changes::Changes::read(options, case_deadline)).transpose()?;
     let proofs = selection.proof.map(|declaration| SelectedProofs { declaration, rows: Vec::new() });
     let mut run = NativeRun {
-        bindings, cases: Vec::new(), transient: true, case_deadline,
+        bindings, changes, cases: Vec::new(), transient: true, case_deadline,
         releases, selection, listing: Vec::new(), proofs, assertions: Default::default(),
     };
     let report = if let Some(request) = &run.selection.rejection {
@@ -559,7 +585,7 @@ pub fn run_private_native_package_tests(
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
         return Ok(NativeTestOutcome::NoMatches);
     }
-    execute_native_cases(&scratch.0, &run, &cancelled).map(|()| NativeTestOutcome::Passed)
+    execute_native_cases(&scratch.0, &mut run, &cancelled).map(|()| NativeTestOutcome::Passed)
 }
 
 fn private_test_parent(path: &Path) -> Result<std::path::PathBuf, String> {
@@ -572,14 +598,42 @@ fn private_test_parent(path: &Path) -> Result<std::path::PathBuf, String> {
 
 fn execute_native_cases(
     output: &Path,
-    run: &NativeRun<'_>,
+    run: &mut NativeRun<'_>,
     cancelled: &super::build_signal::Signals,
 ) -> Result<(), String> {
     if cancelled.stopped() { return Err("package test execution interrupted".into()); }
+    let mut changes = run.changes.take();
+    if let Some(changes) = changes.as_ref().filter(|changes| changes.mode == ChangeMode::Explain) {
+        for case in run.cases.iter().filter(|case| case.enabled) {
+            if let Some(key) = &case.key { println!("{}", changes.explain(&case.name, key)); }
+        }
+    }
+    let result = run_cases(output, run, cancelled, changes.as_mut());
+    // Keep what passed before a failure too.
+    if let Some(changes) = &changes { changes.write(); }
+    result
+}
+
+fn run_cases(
+    output: &Path,
+    run: &NativeRun<'_>,
+    cancelled: &super::build_signal::Signals,
+    mut changes: Option<&mut changes::Changes<'_>>,
+) -> Result<(), String> {
     for (index, case) in run.cases.iter().enumerate() {
         if !case.enabled { continue; }
-        let result = run_native_case(output, index, case, &run.assertions, run.case_deadline);
+        if case.cached { println!("ok {} (cached)", case.name); continue; }
+        let mut result = run_native_case(output, index, case, &run.assertions, run.case_deadline);
         if cancelled.stopped() { return Err("package test execution interrupted".into()); }
+        if let (Some(changes), Some(Ok(key))) = (changes.as_deref_mut(), &case.key) {
+            if let Err(why) = &mut result && changes.has_passed(&case.name, key) {
+                why.push_str("\nnothing it depends on has changed since it passed, so its result varies from run to run (or this is a defect in change tracking)");
+            }
+            // A directory changed while the case read it is not the one its key names.
+            if result.is_err() || changes::trees(&case.directories) == case.trees {
+                changes.record(&case.name, key, result.is_ok());
+            }
+        }
         result?;
         println!("ok {}", case.name);
     }
@@ -650,7 +704,7 @@ fn run_native_case(
     let answer = reader.join().map_err(|_| format!("{name}: could not read the answer"))?.map_err(problem)?;
     if !status.success() { return Err(format!("test {name} failed during execution")); }
     if answer != [0; 8] {
-        let sensitive = case.directories.iter().any(|dir| matches!(dir, TestDirectory::Explicit(_)));
+        let sensitive = case.directories.iter().any(|dir| matches!(dir, TestDirectory::Explicit { .. }));
         let detail = assertions.explain(&answer, sensitive)
             .ok_or_else(|| format!("invalid assertion result in {name}"))?;
         return Err(format!("assertion failed in {name} at {detail}"));
@@ -674,7 +728,7 @@ fn case_directories(
                 std::fs::write(path.join(name), bytes)?;
                 std::fs::File::open(path)?
             }
-            TestDirectory::Explicit(path) => open_case_directory(path).map_err(|error| {
+            TestDirectory::Explicit { path, .. } => open_case_directory(path).map_err(|error| {
                 std::io::Error::new(error.kind(), format!("directory {}: {error}", path.display()))
             })?,
         };
@@ -1162,14 +1216,16 @@ fn build_snapshot(
         {
             return Err("case slot limit exceeded".into());
         }
-        let clocks = slots.iter().filter(|(_, s)| *s == Slot::Clock).count();
-        if clocks > 0 && (clocks > 1 || target == SuiteTarget::Wasm) {
-            let why = if clocks > 1 {
-                "a case has one clock: take one `&Clock`"
+        for kind in [Slot::Clock, Slot::Rand] {
+            let count = slots.iter().filter(|(_, s)| *s == kind).count();
+            if count == 0 || (count == 1 && target == SuiteTarget::Native) { continue; }
+            let name = kind.label();
+            let why = if count > 1 {
+                format!("a case takes one `{name}`")
             } else {
-                "a case that takes `&Clock` runs only as a native package test, where its clock is pinned"
+                format!("a case that takes `{name}` runs only as a native package test")
             };
-            return Err(diagnostic(crate::diagnostic::Diagnostic::new("W0401", f.span.clone(), why.to_owned())));
+            return Err(diagnostic(crate::diagnostic::Diagnostic::new("W0401", f.span.clone(), why)));
         }
         let dirs = slots
             .iter()
@@ -1225,7 +1281,7 @@ fn build_snapshot(
             // These cases can share one adapter. A case receives only the
             // arguments its signature requests, even when the adapter owns a heap.
             let mut shared = vec![Slot::Allocator];
-            if groups.keys().flatten().any(|slot| *slot == Slot::Clock) { shared.push(Slot::Clock); }
+            shared.extend([Slot::Clock, Slot::Rand].into_iter().filter(|kind| groups.keys().flatten().any(|slot| slot == kind)));
             groups.clear();
             groups.insert(shared, (0..cases.len()).collect());
         }
@@ -1447,8 +1503,33 @@ fn build_snapshot(
                     .filter(|(_, (module, _, _))| (*module as usize) < parts.len())
                     .map(|(&span, _)| span));
             }
-            let proof_selection = run.as_deref_mut().and_then(|run| run.proofs.as_mut());
-            build_native_image(&input, (!inspect).then_some(output), group, &snapshot, &source, checked, dirs, releases, proof_selection)?;
+            let found = std::cell::RefCell::new(Vec::new());
+            if let Some(run) = run.as_deref_mut().filter(|run| run.changes.is_some()) {
+                for &index in selected { run.cases[index].trees = changes::trees(&run.cases[index].directories); }
+            }
+            let sites: BTreeSet<u64> = checked.logical.assertion_sites.keys()
+                .map(|&(start, end)| super::source_site::encode(start, end)).collect();
+            let (proof_selection, changes, prepared) = match run.as_deref_mut() {
+                Some(run) => (run.proofs.as_mut(), run.changes.as_ref(), run.cases.as_slice()),
+                None => (None, None, &[][..]),
+            };
+            // With every case of the image known to pass, there is nothing to generate.
+            let wanted = |plan: &super::instances::Plan| {
+                let Some(changes) = changes else { return Ok(true) };
+                let these: Vec<_> = selected.iter().map(|&index| &cases[index]).collect();
+                let runs: Vec<_> = selected.iter().map(|&index| &prepared[index]).collect();
+                let inputs: Vec<_> = selected.iter().map(|&index| native_inputs[index].as_deref()).collect();
+                let keys = changes.keys(plan, &sites, &these, &runs, &inputs)?;
+                let skipped: Vec<_> = keys.iter().zip(&these).map(|(key, case)| changes.mode == ChangeMode::Skip
+                    && key.as_ref().is_ok_and(|key| changes.has_passed(&case_id(case), key))).collect();
+                let needed = runs.iter().zip(&skipped).any(|(run, skipped)| run.enabled && !skipped);
+                *found.borrow_mut() = keys.into_iter().zip(skipped).collect();
+                Ok(needed)
+            };
+            build_native_image(&input, (!inspect).then_some(output), group, &snapshot, &source, checked, dirs, releases, proof_selection, &wanted)?;
+            for ((key, cached), &index) in found.into_inner().into_iter().zip(selected) {
+                if let Some(run) = run.as_deref_mut() { (run.cases[index].key, run.cases[index].cached) = (Some(key), cached); }
+            }
             if inspect { continue; }
             for &index in selected {
                 let case = &cases[index];
@@ -1636,7 +1717,7 @@ fn native_case_inputs(
                     if !path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir) {
                         return Err(format!("{key} requires a plain absolute directory path"));
                     }
-                    directories.push(TestDirectory::Explicit(path.to_owned()));
+                    directories.push(TestDirectory::Explicit { path: path.to_owned(), writes: *kind == Slot::WriteDir });
                 }
                 _ => return Err(format!("wrong provider for {key}")),
             }
@@ -1671,6 +1752,7 @@ fn build_native_image(
     slots: &[Slot],
     releases: Option<&[(String, String)]>,
     selected: Option<&mut SelectedProofs<'_>>,
+    wanted: &dyn Fn(&super::instances::Plan) -> Result<bool, String>,
 ) -> Result<(), String> {
     // Each invocation starts with a case selector and may carry bound fixture data.
     // It has no ambient I/O. The runner bounds its time, as `cargo test` does.
@@ -1678,8 +1760,10 @@ fn build_native_image(
     let dirs: Vec<_> = slots.iter().enumerate().filter_map(|(at, slot)| {
         slot.directory_right().map(|right| (at, right))
     }).collect();
-    if let Some(at) = slots.iter().position(|slot| *slot == Slot::Clock) {
-        writeln!(manifest, "[clock]\nobject{at} = true").unwrap();
+    for (kind, section) in [(Slot::Clock, "clock"), (Slot::Rand, "rand")] {
+        if let Some(at) = slots.iter().position(|slot| *slot == kind) {
+            writeln!(manifest, "[{section}]\nobject{at} = true").unwrap();
+        }
     }
     if !dirs.is_empty() {
         manifest.push_str("[flags]\n");
@@ -1693,7 +1777,7 @@ fn build_native_image(
     }
     super::native::build::build_test_image(
         input, output.map(|output| output.join(format!("suite-{group}"))).as_deref(),
-        source, snapshot, checked, &manifest, releases, selected,
+        source, snapshot, checked, &manifest, releases, selected, wanted,
     )
 }
 
@@ -1701,7 +1785,7 @@ fn build_native_image(
 fn build_native_image(
     _: &Path, _: Option<&Path>, _: usize, _: &files::BuildInput, _: &str,
     _: std::sync::Arc<CheckedSource>, _: &[Slot], _: Option<&[(String, String)]>,
-    _: Option<&mut SelectedProofs<'_>>,
+    _: Option<&mut SelectedProofs<'_>>, _: &dyn Fn(&super::instances::Plan) -> Result<bool, String>,
 ) -> Result<(), String> {
     Err("native package tests need a supported native compiler host".into())
 }

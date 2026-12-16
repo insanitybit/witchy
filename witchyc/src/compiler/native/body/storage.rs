@@ -29,6 +29,7 @@ pub(super) enum Runtime {
     ClockNow,
     ClockTimer,
     ClockTimerEnd,
+    ClockSet,
     RandNext,
     #[cfg(witchy_native_aws_lc)]
     P384Start,
@@ -232,6 +233,7 @@ impl Runtime {
             Self::ClockNow => base("witchy_clock_now_ms", 1, true),
             Self::ClockTimer => base("witchy_clock_timer", 2, true),
             Self::ClockTimerEnd => base("witchy_clock_timer_end", 2, false),
+            Self::ClockSet => base("witchy_clock_set", 2, false),
             Self::ReadInput => base("witchy_read", 2, true),
             Self::ReadInputLocal => base("witchy_read_local", 2, true),
             Self::ReadSmall => base("witchy_directory_read_small", 3, true),

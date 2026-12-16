@@ -51,3 +51,15 @@ test fn the_soonest_timer_comes_first(allocator: &Allocator, clock: &Clock) -> R
 
 test fn takes_no_objects() -> Result<(), Failure>:
     return testing.ok(true)
+
+test fn a_test_moves_its_clock(clock: &Clock) -> Result<(), Failure>:
+    testing.advance(clock, 90)
+    testing.eq_u64(clock.now_ms(), START + 90)?
+    testing.set_time(clock, 5)
+    return testing.eq_u64(clock.now_ms(), 5)
+
+test fn randomness_is_real(clock: &Clock, random: &Rand) -> Result<(), Failure>:
+    let first = random.next_u64()
+    let second = random.next_u64()
+    testing.ok(first != second)?
+    return testing.eq_u64(clock.now_ms(), START)

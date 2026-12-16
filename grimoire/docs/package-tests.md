@@ -31,6 +31,7 @@ A case's parameters, or those of the fixture function it names with `using`, com
 | `U64` | a word the runner passes (`--word`, `offer_word`, a session's `args`) |
 | `&Console<Read>` | bytes the runner passes (`--bytes`, `offer_bytes`) |
 | `&Clock` (native package tests only) | a pinned clock of the case's own (`--clock`, [below](#time)) |
+| `&Rand` (native package tests only) | real randomness, as a release executable draws it |
 | `&Dir<Read>`, `&Dir<Write>` | a directory the runner binds (`--read-dir`, `--fixture`, `offer_directory`, ...) |
 
 So code that uses `Vec`, `String` or `HashMap` is tested natively:
@@ -40,7 +41,7 @@ test fn totals(allocator: &Allocator) -> Result<(), Failure>:
     return testing.eq_u64(notes.total(allocator, 4), 8)
 ```
 
-Anything else (a `Rand`, a `Listener`, a record of your own) is refused when the suite is checked, at the case's file and line, naming this list: `test.wy:7:9: W0401 ...: this case takes `random: &Rand`, which the test host cannot supply. ...`. Build such a value in a fixture function from the types above. A fixture function must not be named after a standard module (`memory`, `vec`, ...).
+Anything else (an `Env`, a `Listener`, a record of your own) is refused when the suite is checked, at the case's file and line, naming this list: `test.wy:7:9: W0401 ...: this case takes `env: &Env`, which the test host cannot supply. ...`. Build such a value in a fixture function from the types above. A fixture function must not be named after a standard module (`memory`, `vec`, ...).
 
 Diagnostics name your files (`tests/samples.wy:12:5`), not the staged copy the suite is checked from.
 
@@ -81,10 +82,30 @@ test fn expires(clock: &Clock, allocator: &Allocator) -> Result<(), Failure>:
 
 Start a case at another instant with `--clock 'test.wy::expires:clock=1893456000000'`, in milliseconds since the Unix epoch. The type is the ordinary `Clock`, so the code under test needs no change. A release executable always has the real clock: no grant document can ask for a pinned one.
 
+- `testing.advance(clock, ms)` moves the clock on, and `testing.set_time(clock, ms)` puts it anywhere, earlier included, as a corrected wall clock may be. The compiler refuses both outside a native package test.
 - While a worker is running, the clock stands still. A timeout never overtakes an answer that is on its way, so a test that expects the timeout to win against a worker that never finishes meets its case deadline instead.
 - Code that reads the clock in a loop without waiting sees no time pass, and is stopped at the case deadline, which is real time.
 - A case has one clock. Use `clock.share()` for another handle to it.
-- The Wasm test host does not supply a clock yet, and refuses the case at its file and line.
+- The Wasm test host supplies neither a clock nor randomness yet, and refuses the case at its file and line.
+
+## Running only what changed
+
+The installed `grimoire test` keeps the native cases that passed in `target/test-results`, and skips a case until something it depends on changes. It prints `ok test.wy::adds (cached)` for one it skips. A case depends on:
+
+- every function it can reach, with the trait methods, closures, constants and types those use. Code it does not reach, comments, and moving a function change nothing.
+- the words, bytes, fixtures and clock start it is given, and the contents of a directory you bind with `--read-dir`.
+- the compiler, its options and the case deadline.
+
+`--explain-changes` says which cases would run and why, then runs them all. `--fresh` runs them all. Going back to code that passed is also a skip: the last eight passing versions of each case are kept.
+
+```sh
+grimoire test . --explain-changes
+grimoire test . --fresh
+```
+
+Randomness, thread order and addresses are not dependencies: a test that takes them claims to pass whatever they are. Such a test can hide a rare failure once it has passed, so run `--fresh` regularly, in CI for instance. A failure is never kept.
+
+These always run: a case given a real directory to write to (`--write-dir`), a case that calls a package's C code, and the executables declared with `[[test]]`. The suite and its production entry are always checked and proved. Delete `target/test-results` to forget every result. The Wasm runner runs every case.
 
 ## Supplying resources
 

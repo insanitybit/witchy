@@ -8260,4 +8260,23 @@ describes the public operations and their progress guarantees.
 - **Decision:** the pinned clock is the launch plan record `test-clock`, which the compiler writes
   only for a test image. No grant document can express it, and an ordinary executable ignores the
   runner's `WITCHY_TEST_CLOCK_MS`.
-- **Not done:** the Wasm test host refuses these cases, and a case cannot move its clock by hand.
+- **Decision:** `testing.advance` and `testing.set_time` move it by hand. They take the ordinary
+  `&Clock`, not a second type, and any build but a test image that reaches one is refused.
+- **Not done:** the Wasm test host refuses these cases.
+
+## A package test is skipped until what it depends on changes (2026-12-15)
+
+- **Decision:** a passing native case is kept by a key of what its result is a function of: the
+  function instances it reaches in the plan code generation reads, the layouts those use, its
+  inputs, and the compiler with its options. A case runs when no kept key matches.
+- **Decision:** the key is over the resolved plan, not the source text. Trait methods, closures
+  and constants are then what the case really uses. Functions and types are numbered by the order
+  the walk reaches them, and source places are left out, so an edit elsewhere changes no key.
+  A form the walk cannot read makes the case run.
+- **Decision:** `Rand`, thread order and addresses are not inputs. A test that takes them claims
+  to pass whatever they are. `--fresh` runs everything, and a failure drops its key.
+- **Decision:** checking and proofs always run. Code generation and linking are skipped when every
+  case of an image is.
+- **Evidence:** operators, numbers and Booleans in three small packages were changed one at a time (341 edits). No
+  case that then failed had been reported unchanged.
+- **Not done:** the Wasm runner and `[[test]]` executables run every time.

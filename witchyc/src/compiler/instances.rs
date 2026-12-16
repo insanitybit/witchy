@@ -23,6 +23,8 @@ pub(super) struct Plan {pub definitions:Vec<Definition>,pub instances:Vec<Instan
     pub shared_streams: SharedStreams,
     /// Every emitted input operation is a single byte read.
     pub byte_input_only: bool,
+    /// An emitted function moves the clock, as only a package test's may.
+    pub sets_clock: bool,
     /// Per method of an impl of a trait with type parameters (`Limit.clamp#1`): the impl's header.
     pub headers:std::collections::BTreeMap<String,String>,
     /// Bodies nothing reaches: not emitted, but held to the limits their types decide (concrete.rs).
@@ -134,6 +136,7 @@ struct Builder {workers:Vec<u32>,functions:Vec<Function>,types:Types,pending:Vec
     opens_pool: bool,
     latest: Vec<Option<u32>>,
     byte_input: bool,
+    sets_clock: bool,
     other_input: bool,
     /// What `nosuspend` type parameters ask of each instance (effects.rs).
     quiet:super::effects::Quiet}
@@ -344,6 +347,7 @@ impl Builder {
             },
             Value::Host(op,p,vs)=>{
                 self.other_input |= op == super::host::HostOp::InputBulk;
+                self.sets_clock |= op == super::host::HostOp::ClockSet;
                 Value::Host(op,p.map(|p|self.place(p,owner,args)).transpose()?,vs.into_iter().map(|v|self.expr(v,owner,args)).collect::<Result<_>>()?)
             },
             Value::Print(p,v,w)=>Value::Print(self.place(p,owner,args)?,Box::new(self.expr(*v,owner,args)?),w),
@@ -524,7 +528,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     let definitions:Vec<Definition>=p.functions.iter().map(|f|Definition{name:f.name.clone(),checked_nodes:f.checked_nodes,checks:f.checks}).collect();
     let constant_limits=p.functions.iter().flat_map(|f|f.element_limits.iter().copied()).filter(|t|p.types.concrete(*t)).collect();
     let by_name=p.functions.iter().map(|f|(f.name.clone(),f.definition)).collect();
-    let mut b=Builder{latest:vec![None; p.functions.len()],workers:vec![],foreign:false,opens_pool:false,byte_input:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
+    let mut b=Builder{latest:vec![None; p.functions.len()],workers:vec![],foreign:false,opens_pool:false,byte_input:false,sets_clock:false,other_input:false,functions:p.functions,types:p.types,pending:vec![],limit:4096,by_name,impls:p.impls,quiet};
     let nongeneric=b.functions.iter().enumerate().filter(|(_,f)|f.type_parameters.is_empty()).map(|(i,_)|FunctionId(i as u32)).collect::<Vec<_>>();
     // Only what `main` reaches is emitted. Every other nongeneric body is still expanded once, so
     // its layout and storage refusals do not depend on whether something calls it; those
@@ -536,6 +540,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
     for d in promised{let i=b.register(d,vec![])?;b.expand(i)?;}
     let reached=b.pending.len();b.limit=usize::MAX;
     let byte_input_only = b.byte_input && !b.other_input;
+    let sets_clock = b.sets_clock;
     for d in nongeneric{let i=b.register(d,vec![])?;b.expand(i)?;}
     let shared_streams = b.check_worker_calls()?;
     b.types.validate_reference_storage()?;
@@ -550,7 +555,7 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
         let required=format!("{}.",found.trait_name);
         for name in &trait_methods { if let Some(method)=name.strip_prefix(&required) { headers.insert(found.method(method),found.header.clone()); } }
     }
-    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers,shared_streams,byte_input_only})
+    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers,shared_streams,byte_input_only,sets_clock})
 }
 
 #[cfg(test)]
