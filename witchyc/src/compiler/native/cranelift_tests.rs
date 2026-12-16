@@ -20,6 +20,71 @@ fn optimize(f: Function) -> Function {
 }
 
 #[test]
+fn cheap_vector_stays_in_calling_loop_but_leaves_inner_loop() {
+    use cranelift_codegen::ir::{Signature, types::I8X16};
+    for (call, splat) in [(false, true), (true, false), (true, true)] {
+        let mut f = Function::new();
+        f.signature.params.resize(2, AbiParam::new(I64));
+        let sig = Signature::new(f.signature.call_conv);
+        let sig = f.import_signature(sig);
+        let [entry, outer, choose, check, prepare, inner, advance, done] =
+            std::array::from_fn(|_| {
+                let block = f.dfg.make_block();
+                f.layout.append_block(block);
+                block
+            });
+        let ptr = f.dfg.append_block_param(entry, I64);
+        let n = f.dfg.append_block_param(entry, I64);
+        let i = f.dfg.append_block_param(outer, I64);
+        let j = f.dfg.append_block_param(inner, I64);
+        let mut data = vec![27; 16];
+        if !splat {
+            data[9] = 14;
+        }
+        let key = f.dfg.constants.insert(data.into());
+        let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+        c.ins().jump(outer, &[n.into()]);
+        c.goto_bottom(outer);
+        c.ins().brif(i, choose, &[], done, &[]);
+        c.goto_bottom(choose);
+        let odd = c.ins().band_imm_s(i, 1);
+        c.ins().brif(odd, check, &[], prepare, &[]);
+        c.goto_bottom(check);
+        let early = c.ins().vconst(I8X16, key);
+        c.ins().store(MemFlagsData::new(), early, ptr, 0);
+        if call {
+            c.ins().call_indirect(sig, ptr, &[]);
+        }
+        c.ins().jump(advance, &[]);
+        c.goto_bottom(prepare);
+        c.ins().jump(inner, &[n.into()]);
+        c.goto_bottom(inner);
+        let word = c.ins().vconst(I8X16, key);
+        c.ins().store(MemFlagsData::new(), word, ptr, 16);
+        let step = c.ins().iadd_imm_s(j, -1);
+        c.ins().brif(step, inner, &[step.into()], advance, &[]);
+        c.goto_bottom(advance);
+        let step = c.ins().iadd_imm_s(i, -1);
+        c.ins().jump(outer, &[step.into()]);
+        c.goto_bottom(done);
+        c.ins().return_(&[]);
+
+        let f = optimize(f);
+        let contains = |b| {
+            f.layout
+                .block_insts(b)
+                .any(|inst| f.dfg.insts[inst].opcode() == Opcode::Vconst)
+        };
+        assert_eq!(contains(entry), !(call && splat), "{}", f.display());
+        assert!(!contains(inner), "{}", f.display());
+        if call && splat {
+            assert!(contains(check), "{}", f.display());
+            assert!(contains(prepare), "{}", f.display());
+        }
+    }
+}
+
+#[test]
 fn nested_loop_exits_preserve_each_hoist_point() {
     let mut f = Function::new();
     f.signature.params.resize(2, AbiParam::new(I64));

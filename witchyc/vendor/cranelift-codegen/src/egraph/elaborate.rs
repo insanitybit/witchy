@@ -50,6 +50,8 @@ pub(crate) struct Elaborator<'a> {
     /// Stack of loops whose headers dominate the current elaboration
     /// path, outermost first.
     loop_stack: SmallVec<[LoopStackEntry; 8]>,
+    /// Crossing a call with a live vector can force a round trip to the stack.
+    calling_loops: EntitySet<Loop>,
     /// How many of the entries in `loop_stack` actually contain the current
     /// block in their loop.
     ///
@@ -195,6 +197,7 @@ impl<'a> Elaborator<'a> {
             value_to_elaborated_value: ScopedHashMap::with_capacity(num_values),
             value_to_best_value,
             loop_stack: smallvec![],
+            calling_loops: EntitySet::new(),
             active_loop_depth: 0,
             loop_stack_index: SecondaryMap::with_default(NOT_ON_LOOP_STACK),
             cur_block: Block::reserved_value(),
@@ -288,7 +291,7 @@ impl<'a> Elaborator<'a> {
         0
     }
 
-    fn topo_sorted_values(&self) -> Vec<Value> {
+    fn topo_sorted_values(&mut self) -> Vec<Value> {
         #[derive(Debug)]
         enum Event {
             Enter,
@@ -299,8 +302,20 @@ impl<'a> Elaborator<'a> {
         // Traverse the CFG in pre-order so that, when we look at the
         // instructions and operands inside each block, we see value defs before
         // uses.
+        let vectors = self.enable_licm
+            && self.func.dfg.constants.len() != 0
+            && !self.func.dfg.signatures.is_empty();
         for block in crate::traversals::Dfs::new().pre_order_iter(&self.func) {
             for inst in self.func.layout.block_insts(block) {
+                if vectors && self.func.dfg.insts[inst].opcode().is_call() {
+                    let mut lp = self.loop_analysis.innermost_loop(block);
+                    while let Some(l) = lp {
+                        if !self.calling_loops.insert(l) {
+                            break;
+                        }
+                        lp = self.loop_analysis.loop_parent(l);
+                    }
+                }
                 stack.extend(self.func.dfg.inst_values(inst).map(|v| (Event::Enter, v)));
             }
         }
@@ -517,6 +532,18 @@ impl<'a> Elaborator<'a> {
         }
     }
 
+    fn cheap_splat(func: &Function, inst: Inst) -> bool {
+        let crate::ir::InstructionData::UnaryConst {
+            opcode: Opcode::Vconst,
+            constant_handle,
+        } = func.dfg.insts[inst]
+        else {
+            return false;
+        };
+        let bytes = func.dfg.constants.get(constant_handle).as_slice();
+        bytes.windows(2).all(|b| b[0] == b[1])
+    }
+
     fn process_elab_stack(&mut self) {
         while let Some(entry) = self.elab_stack.pop() {
             match entry {
@@ -663,7 +690,18 @@ impl<'a> Elaborator<'a> {
                                 && self
                                     .remat_values
                                     .contains(&self.func.dfg.first_result(inst));
-                            if literal {
+                            // A repeated byte is a single MOVI on AArch64.
+                            // Keep it local to its uses in a calling loop.
+                            // The preheader of a nested call-free loop can
+                            // still hold its own copy across all iterations.
+                            if active_loop_depth > 0
+                                && Self::cheap_splat(self.func, inst)
+                                && self
+                                    .calling_loops
+                                    .contains(self.loop_stack[active_loop_depth - 1].lp)
+                            {
+                                active_loop_depth
+                            } else if literal {
                                 0
                             } else {
                                 active_loop_depth.saturating_sub(1)
