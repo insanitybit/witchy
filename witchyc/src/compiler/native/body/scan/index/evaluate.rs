@@ -263,15 +263,25 @@ impl Path<'_> {
         })
     }
 
+    // Most operands in a repeated path are literals or local reads. Keep
+    // those out of the recursive evaluator's frame, including its call
+    // arguments. Charge the same visit and depth even for these leaves.
+    #[inline(always)]
     fn expr(&mut self, locals: &[Atom], e: &Expr, depth: usize) -> Option<Atom> {
         self.spend(1)?;
         let depth = depth.checked_sub(1)?;
+        match &e.kind {
+            Logical::U64(n) if matches!(e.ty, Ty::U64 | Ty::Unsigned(Scalar::U8)) => Some(Word(*n)),
+            Logical::Unit => Some(Word(0)),
+            Logical::Bool(b) => Some(Word(u64::from(*b))),
+            Logical::ReadPlace(_) => locals.get(root(e)? as usize).copied(),
+            _ => self.composite(locals, e, depth),
+        }
+    }
+
+    fn composite(&mut self, locals: &[Atom], e: &Expr, depth: usize) -> Option<Atom> {
         let sub = |s: &mut Self, v| s.expr(locals, v, depth);
         Some(match &e.kind {
-            Logical::U64(n) if matches!(e.ty, Ty::U64 | Ty::Unsigned(Scalar::U8)) => Word(*n),
-            Logical::Unit => Word(0),
-            Logical::Bool(b) => Word(u64::from(*b)),
-            Logical::ReadPlace(_) => *locals.get(root(e)? as usize)?,
             Logical::SliceLen(slice) => match sub(self, slice)? {
                 Literal => Word(self.literal.len() as u64),
                 Input => Length,
