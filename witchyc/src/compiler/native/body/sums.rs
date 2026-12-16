@@ -1,4 +1,4 @@
-use super::{Block, Body, I64, InstBuilder, LANE_BYTES, Result, TRAP, Value};
+use super::{Block, Body, I64, InstBuilder, LANE_BYTES, Result, Stmt, TRAP, Value};
 use crate::compiler::logical_body::{Arm, Expr, Pointee, Ty};
 use cranelift_codegen::ir::{BlockArg, condcodes::IntCC};
 use cranelift_frontend::Switch;
@@ -89,6 +89,21 @@ impl Body<'_, '_> {
         Ok(self.fb.block_params(join).to_vec())
     }
 
+    fn bind_arm(&mut self, arm: &Arm, reference: Option<Value>, lanes: &[Value], niche: bool) -> Result<()> {
+        if let Some(local) = arm.binding {
+            if let Some(addr) = reference {
+                let payload = if niche { addr } else {
+                    self.fb.ins().iadd_imm_s(addr, i64::from(LANE_BYTES))
+                };
+                self.set(local, &[payload])?;
+            } else {
+                let payload = self.unpack_arm(arm.payload, if niche { lanes } else { &lanes[1..] })?;
+                self.set(local, &payload)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn match_sum(
         &mut self,
         value: &Expr,
@@ -116,47 +131,58 @@ impl Body<'_, '_> {
             Some(addr) => self.load_word(addr),
             None => lanes[0],
         };
-        let tag = self.discriminant(word, zero_arm);
+        if self.loops.niches
+            && let Some(empty) = zero_arm
+            && arms[usize::from(empty)].binding.is_none()
+            && matches!(arms[usize::from(empty)].body.as_slice(), [Stmt::Trap(_)])
+        {
+            // A bare failing empty arm needs neither a join nor a tag.
+            self.fb.ins().trapz(word, TRAP);
+            let arm = &arms[1 - usize::from(empty)];
+            self.bind_arm(arm, reference, &lanes, true)?;
+            return self.block(&arm.body, loop_blocks);
+        }
         let blocks = arms
             .iter()
             .map(|_| self.fb.create_block())
             .collect::<Vec<_>>();
-        let invalid = self.fb.create_block();
-        let join = self.fb.create_block();
-        if blocks.len() <= 4 {
-            // A few arms: compares in a row. A jump table costs an indirect branch, which
-            // a two-armed `Result` taken apart on every call cannot afford.
-            for (value, block) in blocks.iter().enumerate() {
-                let next = self.fb.create_block();
-                let is = self.fb.ins().icmp_imm_u(super::IntCC::Equal, tag, value as i64);
-                self.fb.ins().brif(is, *block, &[], next, &[]);
-                self.switch_to(next);
-            }
-            self.fb.ins().jump(invalid, &[]);
+        let join;
+        if self.loops.niches && let Some(empty) = zero_arm {
+            // A niche sum has exactly two arms. The word itself is
+            // total as a discriminant, including when loaded by reference.
+            // Explicit tags still use the invalid-value trap below.
+            join = self.fb.create_block();
+            let zero = usize::from(empty);
+            self.fb.ins().brif(word, blocks[1 - zero], &[], blocks[zero], &[]);
         } else {
-            let mut select = Switch::new();
-            for (tag, block) in blocks.iter().enumerate() {
-                select.set_entry(tag as u128, *block);
+            let tag = self.discriminant(word, zero_arm);
+            let invalid = self.fb.create_block();
+            join = self.fb.create_block();
+            if blocks.len() <= 4 {
+                // A few arms: compares in a row. A jump table costs an indirect branch, which
+                // a two-armed `Result` taken apart on every call cannot afford.
+                for (value, block) in blocks.iter().enumerate() {
+                    let next = self.fb.create_block();
+                    let is = self.fb.ins().icmp_imm_u(super::IntCC::Equal, tag, value as i64);
+                    self.fb.ins().brif(is, *block, &[], next, &[]);
+                    self.switch_to(next);
+                }
+                self.fb.ins().jump(invalid, &[]);
+            } else {
+                let mut select = Switch::new();
+                for (tag, block) in blocks.iter().enumerate() {
+                    select.set_entry(tag as u128, *block);
+                }
+                select.emit(&mut self.fb, tag, invalid);
             }
-            select.emit(&mut self.fb, tag, invalid);
+            self.switch_to(invalid);
+            self.fb.ins().trap(TRAP);
         }
-        self.switch_to(invalid);
-        self.fb.ins().trap(TRAP);
 
         let mut falls_through = false;
         for (arm, block) in arms.iter().zip(blocks) {
             self.switch_to(block);
-            if let Some(local) = arm.binding {
-                if let Some(addr) = reference {
-                    let payload = if zero_arm.is_some() { addr } else {
-                        self.fb.ins().iadd_imm_s(addr, i64::from(LANE_BYTES))
-                    };
-                    self.set(local, &[payload])?;
-                } else {
-                    let payload = self.unpack_arm(arm.payload, if zero_arm.is_some() { &lanes } else { &lanes[1..] })?;
-                    self.set(local, &payload)?;
-                }
-            }
+            self.bind_arm(arm, reference, &lanes, zero_arm.is_some())?;
             if self.block(&arm.body, loop_blocks)? {
                 self.fb.ins().jump(join, &[]);
                 falls_through = true;

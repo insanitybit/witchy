@@ -37,6 +37,7 @@ pub(in crate::compiler::native) struct State {
     pub empty_requests: usize,
     pub empty_releases: usize,
     pub token_reads: bool,
+    pub niches: bool,
     pub takes: bool,
     pub numeric_helpers: bool,
     pub numeric_fuel: usize,

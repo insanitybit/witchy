@@ -1485,6 +1485,27 @@ impl Pipeline {
         Ok(self.split_recursion && count > 0)
     }
 
+    pub(super) fn branch_base(&mut self, id: FuncId, ctx: &mut Context, index: usize) -> super::Result<()> {
+        if !self.split_recursion || !self.recursion || ctx.func.dfg.ext_funcs.len() > 32 ||
+            Candidates::calls(&ctx.func).filter(|&target| target == id).take(2).count() != 2 {
+            return Ok(());
+        }
+        let Some(fuel) = &mut self.tail_budget else { return Ok(()) };
+        let before = *fuel;
+        let room = self.expansion;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let applied = super::tail_calls::base::expose(ctx, id, fuel, &mut self.expansion)?;
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let growth = room - self.expansion;
+            let visits = before - *fuel;
+            let (status, decision) = if applied { ("applied", "guarded-base") } else { ("no-split", "") };
+            report.row(contracts::RECURSIVE_ENTRY, index, "pre-codegen", decision, format_args!(
+                "{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t0\t0", start.elapsed().as_nanos()
+            )).map_err(error)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn recursive_entry(
         &mut self,
         id: FuncId,
@@ -1982,6 +2003,7 @@ impl Pipeline {
             fusion: self.fusion && self.numeric_budget != 0,
             overwrite_maps: self.overwrite_maps,
             empty_allocations: self.empty_allocations,
+            niches: self.edges && self.edge_budget > 0,
             token_reads: self.unread && self.scalar && self.frame_budget.is_some(),
             destinations: self.destinations,
             numeric_helpers: self.mapcall_budget != 0,

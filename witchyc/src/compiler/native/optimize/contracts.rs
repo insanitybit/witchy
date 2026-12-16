@@ -290,7 +290,7 @@ pub(super) const TAIL_CALLS: Contract = Contract {
 
 pub(super) const RECURSIVE_ENTRY: Contract = Contract {
     name: "splitrecursion",
-    requires: "folded read-only self recursion",
+    requires: "folded read-only self recursion or storage-free branching recursion with a total entry",
     reads: "entry,test,base,live values,self call",
     writes: "private continuation,inline base path",
     invalidates: "flow,definitions,uses,call sites",

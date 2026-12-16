@@ -12,6 +12,7 @@ use cranelift_codegen::{
 };
 use cranelift_module::FuncId;
 
+pub(super) mod base;
 pub(super) mod entry;
 
 #[derive(Clone, Copy)]

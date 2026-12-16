@@ -1006,6 +1006,9 @@ fn object(
         if local_output && grants & 1 != 0 {
             optimizer.output_bytes(&mut context.func, &mut module, print, i, plan.shared_streams.workers)?;
         }
+        if expanded && !folded && candidates.selective() && frame <= body::MAX_FRAME_BYTES / 3 {
+            optimizer.branch_base(function_id, &mut context, i)?;
+        }
         let continuation = if folded && frame <= body::MAX_FRAME_BYTES / 2 {
             optimizer.recursive_entry(function_id, &mut context.func, i, &mut module)?
         } else {
