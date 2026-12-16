@@ -10,11 +10,11 @@
 // arena (`discard`, or the end of a `using` that bound it) disposes of every value in it, newest
 // first, and then gives back every allocation it made.
 //
-// At run time an arena is three cells: the newest chunk's header (null before the first
-// `alloc`), the first free slot in that chunk and the number of slots in it. A chunk is two
+// At run time an arena is three cells: the newest chunk's header (null while no
+// chunk is reserved), the first free slot in that chunk and the number of slots in it. A chunk is two
 // allocations: a header of one cell, which names the chunk before it, the slots, their count and
-// how many hold values; and the slots. The first chunk has 8 slots and each later one twice its predecessor's. Chunks
-// never move, so a value's address is good for as long as the arena is.
+// how many hold values. The other stores the slots. The first chunk defaults to 8 slots.
+// Later chunks double. Chunks never move, so a value's address is good for the arena's life.
 //
 // What lets `alloc` lend a slot through `&` is `chunks`, a ghost field (no bytes): the
 // permissions for every chunk, newest first. Each chunk's slots are a pool whose claimed slots
@@ -58,7 +58,7 @@ impl<T: Any> Arena<T>:
     // Put `value` in the arena and lend it `&mut` for as long as the arena is lent here.
     // Err: no room, and the value comes back; the arena is as it was.
     pub fn alloc<'a>(self: &'a Arena<T>, allocator: &Allocator, value: T) -> Result<&'a mut T, T>:
-        if room(self, allocator) == 0:
+        if room(self, allocator, 8) == 0:
             return Err(value)
         let next = self.next.get()
         let head = self.head.get()
@@ -68,18 +68,32 @@ impl<T: Any> Arena<T>:
         self.next.set(next + 1)
         return Ok(made)
 
+impl<T: Any + Discard> Arena<T>:
+    // Reserve the first chunk without creating a value or lending any slot.
+    // A zero request creates the same empty arena as new. Growth after
+    // reservation still leaves earlier loans valid.
+    pub fn with_capacity(allocator: &Allocator, requested: U64) -> Result<Arena<T>, U64>:
+        let arena: Arena<T> = Arena.new()
+        if requested > 0:
+            if room(&arena, allocator, requested) == 0:
+                arena.discard()
+                return Err(1)
+        return Ok(arena)
+
 // Room for one more value: when the newest chunk is full or there is none, a new newest chunk,
-// twice the size of the last (8 slots for the first). 0: no room, and the arena is as it was.
-fn room<T: Any>(arena: &Arena<T>, allocator: &Allocator) -> U64:
+// twice the size of the last (or the requested first size). 0: no room, and the arena is as it was.
+fn room<T: Any>(arena: &Arena<T>, allocator: &Allocator, first: U64) -> U64:
     ensures result == 0 || memory.chunk_claimed(arena.chunks) < memory.chunk_capacity(arena.chunks)
     let count = arena.count.get()
     if arena.next.get() != count:
         return 1
     if count > 1099511627776:
         return 0
-    let mut size: U64 = 8
+    let mut size = first
     if count > 0:
         size = count * 2
+    else if first == 0 || first > 2199023255552:
+        return 0
     let made: Result<Allocation<T>, U64> = memory.try_allocate(allocator, size)
     let Ok(slots) = made else Err(code):
         return 0

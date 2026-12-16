@@ -36,6 +36,7 @@ fn main(console: Console<Write>, allocator: Allocator):
 | Operation | Gives |
 |---|---|
 | `Arena.new()` | an empty arena. It takes no allocator and cannot fail: nothing is allocated until the first `alloc` |
+| `Arena.with_capacity(&allocator, count)` | `Result<Arena<T>, U64>` for `T: Discard`. Reserves the first chunk of `count` slots without constructing elements. Zero requests the same lazy allocation as `new`. Insufficient space or a request above the chunk limit of 2^41 slots gives `Err(1)`. |
 | `arena.alloc(&allocator, value)` | `Result<&'a mut T, T>`: the value, lent for the arena's loan `'a`; `Err(value)` when there is no memory, with the arena as it was |
 | `arena.discard()` | `()`: every value's `discard`, newest first, then every allocation given back |
 
@@ -44,16 +45,16 @@ scope that made it. Binding it with `using`, as above, does that on every way ou
 the early `return`s included. Consuming it while a result of `alloc` is in use is
 refused: "this value is lent" (`arena/consumed-while-lent.refused.wy`). So read what
 a result holds into a local before the scope ends (`let sum = first.value`).
-The values need `Discard` only for `discard`; a record takes it with `derive(Discard)`.
+Both `with_capacity` and `discard` require `T: Discard`. A record can derive it with `derive(Discard)`.
 
 ## How it is laid out
 
 An arena is three cells (`Cell`, [interior mutability](language.md)): the newest
-chunk's header (null before the first `alloc`), the first free slot in that chunk,
+chunk's header (null while there are no chunks), the first free slot in that chunk,
 and how many slots it has. A chunk is two allocations. One is a header of one cell,
 which names the chunk before it, the slots, their count and how many of them hold
-values. The other is the slots. The first chunk has 8 slots and each later one
-twice as many as the one before it. A chunk never moves, so a value's address is
+values. The other is the slots. The first chunk defaults to 8 slots. Each later one has
+twice as many slots as its predecessor. A chunk never moves, so a value's address is
 good for as long as the arena lives: the first value is still in use after the
 arena has grown (`arena/first-live-across-growth.wy`).
 
