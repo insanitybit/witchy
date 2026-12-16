@@ -311,8 +311,8 @@ pub(super) const LATE_COUNTS: Contract = Contract {
 pub(super) const WORD_LOOPS: Contract = Contract {
     name: "wordloops",
     requires: "simplified control flow",
-    reads: "unsigned bounds,induction,word operations,one-bit carry",
-    writes: "loop prefix",
+    reads: "unsigned bounds,induction,word operations,one-bit carry,shift recurrences",
+    writes: "loop prefix,shift counts",
     invalidates: "flow,definitions,uses,memory",
     charges: "instructions,growth",
     consumers: "Cranelift",

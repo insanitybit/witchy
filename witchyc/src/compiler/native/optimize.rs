@@ -1652,15 +1652,15 @@ impl Pipeline {
         let mut decisions = self.report.as_ref().map(|_| String::new());
         let before = self.word_budget.unwrap_or(0);
         let available = self.expansion;
-        let (status, count) = match &mut self.word_budget {
-            None => ("disabled", 0),
+        let (status, count, folded) = match &mut self.word_budget {
+            None => ("disabled", 0, 0),
             Some(budget) => super::word_loops::run(f, budget, &mut self.expansion, self.word_offsets, self.word_chains, decisions.as_mut()),
         };
         if let (Some(report), Some(start)) = (&mut self.report, start) {
             let visits = before - self.word_budget.unwrap_or(0);
             let growth = available - self.expansion;
             report.row(contracts::WORD_LOOPS, index, "post-simplify", decisions.as_deref().unwrap_or_default(),
-                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t0\t0\t{count}\t0",
+                format_args!("{index}\t{status}\t{visits}\t0\t0\t0\t{growth}\t{}\t0\t0\t{folded}\t0\t{count}\t0",
                     start.elapsed().as_nanos())).map_err(error)?;
         }
         Ok(())

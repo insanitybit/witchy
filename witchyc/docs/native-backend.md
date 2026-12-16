@@ -2280,6 +2280,15 @@ provided it still fits. A different base or index keeps its original
 calculation. The `wordloops` report counts these accesses as `offsets`.
 Disable just this part with `WITCHY_NATIVE_OPT_DISABLE=wordoffsets`.
 
+`wordloops` also recognizes a nonzero unsigned word shifted by a fixed
+1 to 63 bits per iteration, with one unit counter and no other changes.
+For right shifts the count is the bit length rounded up in groups of
+the shift width. Left shifts use trailing zeros instead of leading zeros.
+The loop guard still handles zero, and the final word is zero. The counter
+retains its original addition and overflow check. A second way to enter
+the body, another possible failure or any visible effect prevents folding.
+The report records these folds as `clz` or `ctz` at the loop header.
+
 On ARM64, when one arm of an integer select is a zero-extended
 comparison of the same operands as its test, code generation can
 share one comparison between the two conditions. Reading the flag

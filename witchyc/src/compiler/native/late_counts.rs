@@ -34,14 +34,14 @@ enum Operand {
     Invariant(Value),
 }
 
-fn result(f: &Function, v: Value) -> Option<Inst> {
+pub(super) fn result(f: &Function, v: Value) -> Option<Inst> {
     match f.dfg.value_def(f.dfg.resolve_aliases(v)) {
         ValueDef::Result(i, 0) => Some(i),
         _ => None,
     }
 }
 
-fn constant(f: &Function, v: Value) -> Option<i64> {
+pub(super) fn constant(f: &Function, v: Value) -> Option<i64> {
     match f.dfg.insts[result(f, v)?] {
         Data::UnaryImm {
             opcode: Op::Iconst,
@@ -60,7 +60,7 @@ fn binary(f: &Function, v: Value, op: Op) -> Option<[Value; 2]> {
     }
 }
 
-fn jump(f: &Function, b: Block, target: Block) -> Option<Vec<Value>> {
+pub(super) fn jump(f: &Function, b: Block, target: Block) -> Option<Vec<Value>> {
     let d = &f.dfg;
     let Data::Jump { destination, .. } = d.insts[f.layout.last_inst(b)?] else {
         return None;
@@ -95,7 +95,7 @@ fn comparison(f: &Function, arg: Value) -> Option<(IntCC, [Value; 2])> {
     Some((cond, args.map(|x| d.resolve_aliases(x))))
 }
 
-fn branch(f: &Function, b: Block) -> Option<(IntCC, [Value; 2], [Block; 2])> {
+pub(super) fn branch(f: &Function, b: Block) -> Option<(IntCC, [Value; 2], [Block; 2])> {
     let d = &f.dfg;
     let Data::Brif { arg, blocks, .. } = d.insts[f.layout.last_inst(b)?] else {
         return None;
