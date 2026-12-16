@@ -97,7 +97,7 @@ impl Checker<'_> {
                 // A token is never written in place, through a reference or not: it is moved to
                 // the operation that consumes it (OWNERSHIP-DESIGN §5).
                 if self.layouts.holds_token(left.ty) { return Err(error("a permission token is not exchanged in place: it is moved, and only a token operation consumes it")); }
-                (Ty::Unit, Value::Exchange(left, right))
+                (Ty::Unit, Value::Exchange(left, Box::new(right)))
             }
             a::Expression::Name(name) if matches!(name.as_str(), "Ok" | "Err")
                 && !self.scope.contains_key(name) => {

@@ -10,6 +10,7 @@ use std::path::Path;
 pub(in crate::compiler) struct Session {
     links: super::LinkSession,
     pub(super) code: super::code_cache::Cache,
+    pub(super) parsed: crate::parser::Prefix,
     pub(super) bodies: crate::compiler::check::BodyCache,
 }
 

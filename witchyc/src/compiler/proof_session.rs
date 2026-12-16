@@ -86,6 +86,7 @@ pub(super) struct Session {
     body_install_ns: u128,
     selected_body: Option<String>,
     used_cached_proofs: bool,
+    pub(super) keys: super::proof_cache::KeyMemo,
 }
 struct Native {
     child: Child,
@@ -114,7 +115,7 @@ struct Native {
     /// A full SDK snapshot taken after this helper's LOAD matched `sdk` (see `verify`).
     verified: bool,
 }
-impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, early_scan: None, early_compiler_hash: None, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false } } }
+impl Default for Session { fn default() -> Self { Self { native: None, staged: false, staged_ring: false, early_scan: None, early_compiler_hash: None, ready: None, poisoned: false, request: String::new(), expected_generation: None, body_mode: false, source: String::new(), installed_body: None, pending_body: None, independent: Vec::new(), body_install_ns: 0, selected_body: None, used_cached_proofs: false, keys: Default::default() } } }
 fn bound_context(context: &str, generation: Option<&str>) -> String {
     generation.map_or_else(|| context.into(), |sdk|
         format!("{context}:selected_readonly_generation_no_concurrent_mutation:{sdk}"))

@@ -7,6 +7,7 @@ mod demand;
 mod ranges;
 mod byte_table;
 mod code_cache;
+mod emit;
 mod input;
 mod output;
 mod optimize;
@@ -150,9 +151,10 @@ fn compile(
         let cache = native.as_deref_mut().and_then(|state| {
             if source.len() > 512 * 1024 {
                 state.bodies = Default::default();
+                state.parsed = Default::default();
                 None
             } else {
-                Some(&mut state.bodies)
+                Some((&mut state.bodies, &mut state.parsed))
             }
         });
         super::compiler_session::analyze_with_bodies(source, modules, target, cache)
@@ -416,7 +418,6 @@ fn object(
     times: &mut Times,
     cache: Option<&mut code_cache::Cache>,
 ) -> Result<NativeObject> {
-    let mut generation = cache.map(code_cache::Cache::begin);
     let mut requires_aws_lc = !secrets.is_empty() || launch.is_some_and(|plan| plan.requires_aws_lc);
     let mut foreign = false;
     #[cfg(witchy_native_aws_lc)]
@@ -436,7 +437,7 @@ fn object(
         .map_err(error)?
         .finish(settings::Flags::new(flags))
         .map_err(error)?;
-    let builder = ObjectBuilder::new(isa, "witchy", cranelift_module::default_libcall_names())
+    let builder = ObjectBuilder::new(isa.clone(), "witchy", cranelift_module::default_libcall_names())
         .map_err(error)?;
     let mut module = ObjectModule::new(builder);
     let grant = module
@@ -700,6 +701,9 @@ fn object(
     // schedule when that consumer path is disabled.
     let summaries_at = if optimizer.late_maps && optimizer.conditions && optimizer.mapcall_budget != 0
         && !rest.is_empty() { ready } else { 0 };
+    let phase = Instant::now();
+    let mut pipeline = emit::Pipeline::new(isa, plan.instances.len(), cache);
+    times.codegen_ns += phase.elapsed().as_nanos();
     let early = predicates.into_iter().map(|i| (i, &plan.instances[i]));
     for (position, (i, instance)) in first.into_iter().chain(early).chain(rest.into_iter().rev()).enumerate() {
         let phase = Instant::now();
@@ -873,14 +877,17 @@ fn object(
             }
         }
         if let Some((id, mut work)) = continuation {
-            code_cache::define(&mut module, id, &mut work, generation.as_mut(), times)?;
+            pipeline.define(&mut module, id, &mut work, times)?;
             times.functions += 1;
         }
-        code_cache::define(&mut module, function_id, &mut context, generation.as_mut(), times)?;
+        pipeline.define(&mut module, function_id, &mut context, times)?;
         module.clear_context(&mut context);
         times.codegen_ns += phase.elapsed().as_nanos();
         times.functions += 1;
     }
+    let phase = Instant::now();
+    pipeline.finish(&mut module)?;
+    times.codegen_ns += phase.elapsed().as_nanos();
     let phase = Instant::now();
     {
         let flag = module

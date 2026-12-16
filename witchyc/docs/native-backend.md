@@ -395,15 +395,36 @@ source, checks its identity, runs verification, plans and lowers native code,
 and produces a new object and executable. A failed build preserves the last
 published output.
 
-A native build session can reuse the checked prefix before `main` when the
-declarations and their resolved environment still agree. The session drops
-this checkpoint for source bundles over 512 KiB. It also saves up to 256
-functions from the previous generation, with a combined budget of 32,768
-instructions, blocks, values and constant bytes. Saved argument lists,
-machine code and relocations share a separate 1 MiB limit. Reuse requires equality of
-the complete Cranelift function input, including its signature and external
-references. The compiler resolves relocations in the new module. Neither
-cache is shared across sessions or written to disk. The `reused_functions`
+For a fresh build with at least 16 specialized functions, the compiler can
+send independent functions to at most two Cranelift workers. Lowering and
+inlining stay in source dependency order. Only the lowering thread writes
+to the object module, in the original order, with the final relocations.
+At most six functions are in flight. An unusually large body drains the
+queue and compiles on the lowering thread. Small builds, edits with cached
+machine code and single-core hosts use the serial path. The reported
+code generation time includes waiting for pending work, so it measures
+elapsed time on the build thread, not the sum of worker CPU times.
+
+A native build session can reuse parsed imports when the observed tokens,
+source locations, target, module boundaries and whole-program parser
+inputs agree. It also keeps a checked prefix before `main`. A change
+confined to the entry body can reuse the resolved declarations when
+the signature and all other inputs to declaration checking match.
+The checker still visits the edited body and every following declaration.
+Other edits resolve headers again and can recover the prefix only if
+the declarations and their resolved environment agree. The session drops
+both checkpoints for source bundles over 512 KiB.
+
+The proof session can retain up to 1,024 derived cache keys within
+a 512 KiB statement and script budget. Every request still checks the
+current proof binding, journals, refusals and required inventory.
+The machine code cache saves up to 256 functions from the previous
+generation, with a combined budget of 32,768 instructions, blocks, values
+and constant bytes. Saved argument lists, machine code and relocations
+share a separate 1 MiB limit. Reuse requires equality of the complete
+Cranelift function input, including its signature and external references.
+The compiler resolves relocations in the new module. These session caches
+are private to the session and stay in memory. The `reused_functions`
 measurement counts functions that skipped Cranelift code generation.
 
 On macOS ARM64 the compiler build asks Apple Clang to link the plain

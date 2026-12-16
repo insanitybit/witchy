@@ -234,31 +234,42 @@ impl Checker<'_> {
     }
     /// At `index`: scope-end disposals, one at least of them for a `return` that reads its
     /// owner and that would be made, then that `return`. Its place in `body`.
-    fn late_disposals(&mut self, body: &[a::Statement], index: usize) -> Option<usize> {
+    fn late_disposals(&mut self, body: &[a::Statement], index: usize, ordinary_end: &mut usize) -> Option<usize> {
+        if index < *ordinary_end { return None; }
         let mut end = index;
         let mut late = false;
+        let mut ordinary = true;
         while let Some(a::Statement::Dispose { name, call }) = body.get(end) {
-            if Self::scope_end(call) == Some(crate::compiler::using::DROP_LATE) && self.to_drop(name) { late = true; }
+            if Self::scope_end(call) == Some(crate::compiler::using::DROP_LATE) {
+                ordinary = false;
+                if self.to_drop(name) { late = true; }
+            }
             end += 1;
         }
+        // Presence of a late marker is syntactic. The ownership test for
+        // such a marker must still run with the current flow at each point.
+        if ordinary { *ordinary_end = end; }
         (late && end > index && matches!(body.get(end), Some(a::Statement::Return(Some(_), _)))).then_some(end)
     }
     /// The `using` owners in scope that were held when a branching statement began.
-    fn cleanup_names(&self, starting: &Flow) -> Vec<(u32, String, a::Expr)> {
-        self.disposers.iter().filter_map(|(name, call)| {
+    fn cleanup_names(&self, starting: &Flow, needed: impl Fn(u32) -> bool) -> Vec<(u32, String)> {
+        self.disposers.keys().filter_map(|name| {
             let local = self.scope.get(name)?;
-            (starting.held(local.id) == Some(true)).then(|| (local.id, name.clone(), call.clone()))
+            (needed(local.id) && starting.held(local.id) == Some(true)).then(|| (local.id, name.clone()))
         }).collect()
     }
     /// Checks the disposal of a `using` owner at this point. With `keep`, the checked state
     /// stays (the owner is consumed here); without, it is put back, and the statements are
     /// only what would be emitted. `None`: it cannot be disposed of here (it is lent, say),
     /// and the state is as it was.
-    fn checked_disposal(&mut self, name: &str, call: &a::Expr, keep: bool) -> Option<Vec<Stmt>> {
+    fn checked_disposal(&mut self, name: String, keep: bool) -> Option<Vec<Stmt>> {
         let saved = (self.flow.clone(), self.loans.clone(), self.holds.clone(), self.carried.clone());
         // A disposal tried and put back is not work the function does.
         let counted = self.nodes;
-        let checked = self.block(&[a::Statement::Dispose { name: name.to_owned(), call: call.clone() }]);
+        // The first disposer for a name is stable. Copy its expression
+        // only when a branch actually needs the trial.
+        let call = self.disposers[&name].clone();
+        let checked = self.block(&[a::Statement::Dispose { name, call }]);
         match checked {
             Ok((statements, _)) if keep => Some(statements),
             Ok((statements, _)) => { (self.flow, self.loans, self.holds, self.carried) = saved; self.nodes = counted; Some(statements) }
@@ -269,10 +280,10 @@ impl Checker<'_> {
     /// applied. `only`: restrict to these slots.
     fn cleanup_candidates(&mut self, starting: &Flow, only: Option<&[u32]>) -> Vec<(u32, Vec<Stmt>)> {
         let mut out = Vec::new();
-        for (slot, name, call) in self.cleanup_names(starting) {
-            if only.is_some_and(|slots| !slots.contains(&slot)) || self.flow.held(slot) != Some(true) { continue; }
-            if Self::scope_end(&call).is_some() && !self.to_drop(&name) { continue; }
-            if let Some(disposal) = self.checked_disposal(&name, &call, false) { out.push((slot, disposal)); }
+        for (slot, name) in self.cleanup_names(starting, |slot| only.is_none_or(|slots| slots.contains(&slot))) {
+            if self.flow.held(slot) != Some(true) { continue; }
+            if Self::scope_end(&self.disposers[&name]).is_some() && !self.to_drop(&name) { continue; }
+            if let Some(disposal) = self.checked_disposal(name, false) { out.push((slot, disposal)); }
         }
         out
     }
@@ -310,6 +321,7 @@ impl Checker<'_> {
         }
         let looping = self.loop_starts.len();
         let mut skip = 0;
+        let mut ordinary_end = 0;
         for (index, stmt) in body.iter().enumerate() {
             if index < skip { continue; }
             if self.layouts.any_standing { self.standing_once(stmt)?; }
@@ -347,7 +359,7 @@ impl Checker<'_> {
             self.hoisting = false;
             // Disposals a scope's end asks for, then a `return` whose value reads one of the
             // owners: where one is to be made, the value is worked out first.
-            if let Some(end) = self.late_disposals(body, index) {
+            if let Some(end) = self.late_disposals(body, index, &mut ordinary_end) {
                 let a::Statement::Return(Some(value), _) = &body[end] else { unreachable!() };
                 let hidden = format!("?using{}.{}", value.span.start, value.span.end);
                 let mut ordered = vec![a::Statement::Bind { mutable: false, name: hidden.clone(), ty: Some(self.written_result.clone()), value: value.clone(), proof: None }];
@@ -949,9 +961,9 @@ impl Checker<'_> {
                     self.restore_jumped(jumped_mark, no_returns);
                     if !yes_returns && !no_returns {
                         // What the first branch handed on and this one holds is disposed of here.
-                        for (slot, name, call) in self.cleanup_names(&starting) {
-                            if yes_flow.held(slot) == Some(false) && self.flow.held(slot) == Some(true) {
-                                if let Some(disposal) = self.checked_disposal(&name, &call, true) { no.extend(disposal); }
+                        for (slot, name) in self.cleanup_names(&starting, |slot| yes_flow.held(slot) == Some(false)) {
+                            if self.flow.held(slot) == Some(true) {
+                                if let Some(disposal) = self.checked_disposal(name, true) { no.extend(disposal); }
                             }
                         }
                         // What this branch handed on and the first one held is disposed of there.
@@ -1383,7 +1395,12 @@ impl Checker<'_> {
         }
         if !body.is_empty() { self.standing_settled(&watch, body.len() - 1)?; self.settle(&mut watch, body.len() - 1, body); }
         for (_, local) in watch { self.drop_holder(local); }
-        let fresh = self.scope.values().filter(|local| !saved.values().any(|outer| outer.id == local.id)).copied().collect::<Vec<_>>();
+        // Names surviving from the outer scope normally still point to the
+        // same slot. A renamed slot must be compared by identity as before.
+        let fresh = self.scope.iter().filter_map(|(name, local)| {
+            if saved.get(name).is_some_and(|outer| outer.id == local.id) { return None; }
+            (!saved.values().any(|outer| outer.id == local.id)).then_some(*local)
+        }).collect::<Vec<_>>();
         self.ending(&fresh)?;
         let expired = self.expire_locals(&fresh)?;
         if !expired.is_empty() { out.push(Stmt::Expire(expired)); }

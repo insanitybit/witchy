@@ -37,6 +37,70 @@ impl Cache {
     }
 }
 
+pub(super) fn relocations(ctx: &Context, id: FuncId) -> Vec<ModuleReloc> {
+    ctx.compiled_code()
+        .expect("compiled function")
+        .buffer
+        .relocs()
+        .iter()
+        .map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, id))
+        .collect()
+}
+
+impl Generation<'_> {
+    pub(super) fn cold(&self) -> bool {
+        self.old.is_empty()
+    }
+
+    pub(super) fn admit(&mut self, input: &ir::Function) -> bool {
+        let dfg = &input.dfg;
+        let cost =
+            dfg.num_insts() + dfg.num_blocks() + dfg.num_values() + dfg.constants.byte_size();
+        // A few instructions can still have many call or edge arguments.
+        if cost > self.remaining
+            || self.new.len() >= 256
+            || dfg.value_lists.capacity() * size_of::<ir::Value>() > DATA_LIMIT
+        {
+            return false;
+        }
+        self.remaining -= cost;
+        true
+    }
+
+    pub(super) fn compiled(
+        &mut self,
+        id: FuncId,
+        input: ir::Function,
+        ctx: &Context,
+        relocs: Vec<ModuleReloc>,
+    ) {
+        let buffer = &ctx.compiled_code().expect("compiled function").buffer;
+        self.insert(
+            id,
+            Saved {
+                input,
+                alignment: u64::from(buffer.min_alignment),
+                bytes: buffer.data().to_vec(),
+                relocs,
+            },
+        );
+    }
+
+    fn insert(&mut self, id: FuncId, saved: Saved) {
+        // Charge the retained copy. The reusable compilation context can have
+        // substantially more spare capacity than this function needs.
+        let bytes = saved.input.dfg.value_lists.capacity() * size_of::<ir::Value>()
+            + saved.bytes.capacity()
+            + saved.relocs.capacity() * size_of::<ModuleReloc>();
+        if self.new.len() < 256
+            && let Some(left) = self.data_bytes.checked_sub(bytes)
+        {
+            self.data_bytes = left;
+            self.new.insert(id, saved);
+        }
+    }
+}
+
 /// Every request uses the same host ISA and fixed settings in native::object.
 /// Compare the whole input to Cranelift, including signature, memory flags,
 /// control flow, constant pool and external names. The function ID is only
@@ -51,18 +115,10 @@ pub(super) fn define(
     let Some(cache) = generation else {
         return module.define_function(id, ctx).map_err(error);
     };
-    let dfg = &ctx.func.dfg;
-    let cost = dfg.num_insts() + dfg.num_blocks() + dfg.num_values() + dfg.constants.byte_size();
-    // Long call and edge argument lists may refer to the same value many
-    // times. Avoid cloning an oversized pool even for a small instruction count.
-    if cost > cache.remaining
-        || cache.new.len() >= 256
-        || dfg.value_lists.capacity() * size_of::<ir::Value>() > DATA_LIMIT
-    {
+    if !cache.admit(&ctx.func) {
         return module.define_function(id, ctx).map_err(error);
     }
-    cache.remaining -= cost;
-    let saved = if let Some(saved) = cache
+    if let Some(saved) = cache
         .old
         .remove(&id)
         .filter(|saved| saved.input == ctx.func)
@@ -71,33 +127,13 @@ pub(super) fn define(
             .define_function_bytes(id, saved.alignment, &saved.bytes, &saved.relocs)
             .map_err(error)?;
         times.reused_functions += 1;
-        saved
+        cache.insert(id, saved);
     } else {
         // Compilation mutates its input. Capture it before the Cranelift
         // mid-end and obtain the relocations from the final code afterwards.
         let input = ctx.func.clone();
         module.define_function(id, ctx).map_err(error)?;
-        let buffer = &ctx.compiled_code().expect("defined function").buffer;
-        let relocs = buffer
-            .relocs()
-            .iter()
-            .map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, id))
-            .collect();
-        Saved {
-            input,
-            alignment: u64::from(buffer.min_alignment),
-            bytes: buffer.data().to_vec(),
-            relocs,
-        }
-    };
-    // Charge the retained copy. The reusable compilation context can have
-    // substantially more spare capacity than this function needs.
-    let bytes = saved.input.dfg.value_lists.capacity() * size_of::<ir::Value>()
-        + saved.bytes.capacity()
-        + saved.relocs.capacity() * size_of::<ModuleReloc>();
-    if let Some(left) = cache.data_bytes.checked_sub(bytes) {
-        cache.data_bytes = left;
-        cache.new.insert(id, saved);
+        cache.compiled(id, input, ctx, relocations(ctx, id));
     }
     Ok(())
 }
