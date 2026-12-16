@@ -18,45 +18,35 @@ parked: matched results did not establish a material practical improvement.
 included byte-for-byte. It does not become a prechecked helper environment and
 does not change generated proof-module bytes or any model/audit identity.
 
-First build the compiler through the project's normal MBX workflow. Its new
-read-only identity command grants no proof, selection or immutability authority:
+`t/bootstrap --proofs` builds the body-interface checker every worktree shares. The plain
+helper is for diagnostics. Build the compiler and the builder through the project's normal MBX
+workflow, then from the repository's root:
 
 ```
-/absolute/compiler wasm-toolchain-id /absolute/selected-sdk
+witchyc/target/release/proof-checker plain /absolute/new-directory \
+    /absolute/compiler /absolute/private-selected-sdk
 ```
 
-The JSON algorithm/domain are `sha256` and
-`witchy.scalar.lean-installation.v1`; `hex` uses the existing complete tree walker.
-Relative roots refuse. The command performs no SDK writes or configuration change.
+`new` in place of `plain` builds a body-interface checker with a runtime and a binding of its own,
+and `shared` keeps one in a directory and builds it again only when an input changed. The source is
+`tools/dev/src/proof_checker.rs`. It runs only on macOS ARM64.
 
-Root/operator must admit host resources and supply an existing selected SDK.
-For low-latency generation mode, prepare a fresh distinct-inode private readonly
-copy/clone externally, close own writer FDs, preserve in-root links/content scope
-and keep it unchanged throughout build/session. The builder does not prepare,
-chmod, install, select or update SDKs. Protected SDK administrator action remains
-pending; this command neither requests nor authorizes it.
+The directory must be new and outside the SDK and the source tree. A build that fails says which
+command failed and what it printed, and leaves no directory. No package installation, network,
+global SDK selection or privilege is used, and the SDK is only read. For low-latency generation
+mode, prepare a fresh distinct-inode private readonly copy of the SDK, close its writers, and keep
+it unchanged throughout the build and the session.
 
-```
-python3 scripts/build-proof-session-helper.py \
-  --compiler /absolute/compiler \
-  --sdk /absolute/private-selected-sdk \
-  --out /absolute/fresh-helper-output \
-  --mbx /absolute/mbx --rustc /absolute/rustc \
-  --sysroot /absolute/existing-macos-system-headers
-```
+The builder compiles `Resident.lean` to C with the SDK's Lean (trust 0, one thread, 2048 MB),
+compiles the Rust adapter through MBX, and links both with the SDK's `leanc`, the SDK's private
+library path and `/usr/bin/clang`. Each command has a cleared environment and 120 seconds. The
+adapter requires the Lean 4.36 macOS ARM64 object layout, so the builder refuses another version or
+other runtime headers. It reads the SDK's identity and the compiler's and sources' digests before
+and after, and refuses if one changed. A finished build has not been qualified: check it with the
+script below before use.
 
-Output must be new and outside the SDK/source tree; all outputs are preserved.
-No package installation, network, global SDK selection or privilege is used.
-Without --sysroot, the only fallback is the existing readonly xcrun getter.
-The script records the current host deployment target, uses installed SDK Lean
-trust0/threads1/memory2048, compiles the Rust ABI adapter through MBX, and uses leanc shared linking with private SDK
-RPATH and `/usr/bin/clang`. It snapshots SDK A/B with the supplied compiler CLI,
-checks compiler/source pins afterward, and pins the actual generated helper.
-The adapter requires the pinned Lean 4.35 macOS ARM64 runtime headers. The builder
-refuses a different object ABI. `--mbx` and `--rustc` may be omitted when both
-executables are on PATH.
-Manifest `built-unqualified` means build completion only; Root must still qualify
-native positives/false-unused/same-name/default-module parity before use.
+`witchyc wasm-toolchain-id /absolute/sdk` prints an SDK's identity. It grants no proof, selection or
+immutability authority.
 
 `scripts/test-proof-helper-abi.py` checks accepted and rejected proofs through
 the plain helper and through each supplied body-interface binding. It also checks
@@ -83,13 +73,6 @@ ASAN_OPTIONS=detect_leaks=0 python3 scripts/test-proof-helper-abi.py \
 
 The SDK and plain helper build must come from the pinned Lean version. Leak
 detection is disabled for Lean's retained runtime objects in this check.
-
-Every subprocess has an owned session/PGID, deadline, monitored64KiB logs,
-bounded reads and retained raw files. Launch needs16GiB, live disk floor4GiB.
-Cancellation kills/waits only its unreaped owned child group; unknown descendants
-keep `group_released:false` in the manifest and require host reconciliation.
-A hard kill cannot run cleanup: Root must inspect recorded child claims before
-releasing reservations. Do not duplicate observer cleanup or use deleted targets.
 
 After qualification, set existing operator configuration and keep this process's
 stdin open across edits (source hash must match the exact current file each time):

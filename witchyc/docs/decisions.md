@@ -8439,3 +8439,11 @@ describes the public operations and their progress guarantees.
   generator draws the numbers Python's `random` draws, in the same order. The programs of seeds 0
   to 99,999 were compared with the Python generator's before it was deleted, and a test pins the
   first 2,000.
+- **Decision:** the proof checker's builder is `proof-checker` in the same crate, so building
+  Witchy, with proofs or without, needs no Python. It keeps the three uses it had: the shared checker
+  of `t/bootstrap --proofs`, one in a new directory, and the plain diagnostic helper.
+- **Dropped from the builder:** the variant that kept the whole SDK as its runtime, the options that
+  replaced MBX, rustc and the system headers, the free-disk floors, and the log of every command. A
+  failed build prints the command and its output, and removes what it made.
+- **Not done:** the Coven and Grimoire witnesses of `t/test-native`, `check-optimization.py` and the
+  scripts run by hand are still Python.

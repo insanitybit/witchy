@@ -13,4 +13,8 @@ sha2 = "=0.10.9"
 name = "loans"
 path = "src/loans/main.rs"
 
+[[bin]]
+name = "proof-checker"
+path = "src/proof_checker.rs"
+
 [workspace]

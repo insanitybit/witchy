@@ -5,12 +5,11 @@ Without `WITCHY_WASM_READY_BINDING`, required proofs use the existing fresh Lean
 checker and full SDK checks before and after the proof. Proof-free programs need
 no Lean installation. Configure the fresh checker with `WITCHY_WASM_LEAN_ROOT`.
 
-For a trusted selected generation, build the body-interface helper:
+For a trusted selected generation, build the body-interface helper from the repository's root:
 
 ```sh
-python3 scripts/build-proof-session-helper.py --body-interface \
-  --compiler /absolute/witchyc --sdk /absolute/private-readonly-sdk \
-  --out /absolute/new-helper-output
+witchyc/target/release/proof-checker new /absolute/new-helper-output \
+  /absolute/witchyc /absolute/private-readonly-sdk
 export WITCHY_WASM_READY_BINDING=/absolute/new-helper-output/ready-binding.txt
 witchyc build program.wy -o program.wasm
 witchy-wasmtime-host program.wasm --output --allocator

@@ -30,23 +30,19 @@ command -v mise >/dev/null || {
 mise install
 mise exec -- sh -s -- "$@" <<'BOOTSTRAP'
 set -eu
-uv python install --managed-python 3.15.2
 if [ "${1:-}" = "--proofs" ]; then
     lean_bin=$(mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
-    # The existing checker builder uses the macOS SDK and linker.
+    # The checker builder uses the macOS SDK and linker.
     case "$(uname -sm)" in
         'Darwin arm64') ;;
         *) printf '%s\n' "$lean_bin"; exit 0 ;;
     esac
     export CARGO_TARGET_DIR="$PWD/witchyc/target"
     t/compiler-cargo build --bin witchyc
+    mbx build --release --locked --manifest-path witchyc/tools/dev/Cargo.toml --bin proof-checker
 
     # Worktrees with the same helper sources share one checker (t/dev-cache-dir).
-    proof_tools=$(t/dev-cache-dir proof-checker)
-    rustc=$(rustup which rustc)
-    uv run --no-project --managed-python --python 3.15.2 python \
-        witchyc/scripts/build-proof-session-helper.py --body-interface \
-        --compiler "$CARGO_TARGET_DIR/release/witchyc" --sdk "$(dirname "$lean_bin")" \
-        --rustc "$rustc" --reuse-binding "$proof_tools/ready-binding.txt"
+    "$CARGO_TARGET_DIR/release/proof-checker" shared "$(t/dev-cache-dir proof-checker)" \
+        "$CARGO_TARGET_DIR/release/witchyc" "$(dirname "$lean_bin")"
 fi
 BOOTSTRAP

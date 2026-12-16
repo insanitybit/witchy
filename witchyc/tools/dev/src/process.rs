@@ -53,6 +53,7 @@ pub fn run(command: &mut Command, limit: Duration) -> Result<Option<Output>, Str
 pub struct Scratch(PathBuf);
 
 impl Scratch {
+    #[allow(dead_code)]
     pub fn new(prefix: &str) -> Result<Self, String> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let name = format!("{prefix}.{}.{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
@@ -70,6 +71,12 @@ impl Scratch {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Leave the directory where it is.
+    #[allow(dead_code)]
+    pub fn keep(self) {
+        std::mem::forget(self);
     }
 }
 
