@@ -20,6 +20,37 @@ fn optimize(f: Function) -> Function {
 }
 
 #[test]
+fn packed_alias_queries_distinguish_definitions_and_detect_cycles() {
+    use cranelift_codegen::ir::Value;
+    let mut f = Function::new();
+    let block = f.dfg.make_block();
+    f.layout.append_block(block);
+    let param = f.dfg.append_block_param(block, I64);
+    let literal = FuncCursor::new(&mut f).at_bottom(block).ins().iconst(I64, 9);
+    let union = f.dfg.union(literal, param);
+    for root in [param, literal, union] {
+        assert!(!f.dfg.value_is_alias(root));
+        assert!(f.dfg.value_is_real(root));
+        assert_eq!(f.dfg.resolve_aliases(root), root);
+        let mut prev = root;
+        for _ in 0..5 {
+            let alias = Value::with_number(f.dfg.num_values() as u32).unwrap();
+            f.dfg.make_invalid_value_for_parser();
+            assert!(!f.dfg.value_is_real(alias));
+            f.dfg.make_value_alias_for_serialization(prev, alias);
+            assert_eq!(f.dfg.value_alias_dest_for_serialization(alias), Some(prev));
+            assert!(f.dfg.value_is_alias(alias));
+            assert_eq!(f.dfg.resolve_aliases(alias), root);
+            assert_eq!(f.dfg.value_def(alias), f.dfg.value_def(root));
+            prev = alias;
+        }
+        let next = f.dfg.value_alias_dest_for_serialization(prev).unwrap();
+        f.dfg.make_value_alias_for_serialization(prev, next);
+        assert!(!f.dfg.set_alias_type_for_parser(prev));
+    }
+}
+
+#[test]
 fn scalar_register_class_round_trips_preserve_the_original_value() {
     use cranelift_codegen::ir::{
         Endianness,

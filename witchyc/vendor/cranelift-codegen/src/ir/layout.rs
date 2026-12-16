@@ -324,6 +324,7 @@ impl Layout {
     }
 
     /// Return an iterator over all blocks in layout order.
+    #[inline]
     pub fn blocks(&self) -> Blocks<'_> {
         Blocks {
             layout: self,
@@ -386,6 +387,7 @@ pub struct Blocks<'f> {
 impl<'f> Iterator for Blocks<'f> {
     type Item = Block;
 
+    #[inline]
     fn next(&mut self) -> Option<Block> {
         match self.next {
             Some(block) => {
@@ -413,6 +415,7 @@ impl<'f> IntoIterator for &'f Layout {
 /// a block at a given position.
 impl Layout {
     /// Get the block containing `inst`, or `None` if `inst` is not inserted in the layout.
+    #[inline]
     pub fn inst_block(&self, inst: Inst) -> Option<Block> {
         self.insts[inst].block.into()
     }
@@ -451,21 +454,25 @@ impl Layout {
     }
 
     /// Fetch a block's first instruction.
+    #[inline]
     pub fn first_inst(&self, block: Block) -> Option<Inst> {
         self.blocks[block].first_inst.into()
     }
 
     /// Fetch a block's last instruction.
+    #[inline]
     pub fn last_inst(&self, block: Block) -> Option<Inst> {
         self.blocks[block].last_inst.into()
     }
 
     /// Fetch the instruction following `inst`.
+    #[inline]
     pub fn next_inst(&self, inst: Inst) -> Option<Inst> {
         self.insts[inst].next.expand()
     }
 
     /// Fetch the instruction preceding `inst`.
+    #[inline]
     pub fn prev_inst(&self, inst: Inst) -> Option<Inst> {
         self.insts[inst].prev.expand()
     }
@@ -517,6 +524,7 @@ impl Layout {
     }
 
     /// Iterate over the instructions in `block` in layout order.
+    #[inline]
     pub fn block_insts(&self, block: Block) -> Insts<'_> {
         Insts {
             layout: self,
@@ -634,6 +642,7 @@ pub struct Insts<'f> {
 impl<'f> Iterator for Insts<'f> {
     type Item = Inst;
 
+    #[inline]
     fn next(&mut self) -> Option<Inst> {
         let rval = self.head;
         if let Some(inst) = rval {
@@ -649,6 +658,7 @@ impl<'f> Iterator for Insts<'f> {
 }
 
 impl<'f> DoubleEndedIterator for Insts<'f> {
+    #[inline]
     fn next_back(&mut self) -> Option<Inst> {
         let rval = self.tail;
         if let Some(inst) = rval {

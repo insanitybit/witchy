@@ -31,6 +31,7 @@ pub struct Insts(PrimaryMap<Inst, InstructionData>);
 impl Index<Inst> for Insts {
     type Output = InstructionData;
 
+    #[inline]
     fn index(&self, inst: Inst) -> &InstructionData {
         self.0.index(inst)
     }
@@ -38,6 +39,7 @@ impl Index<Inst> for Insts {
 
 /// Allow mutable access to instructions via indexing.
 impl IndexMut<Inst> for Insts {
+    #[inline]
     fn index_mut(&mut self, inst: Inst) -> &mut InstructionData {
         self.0.index_mut(inst)
     }
@@ -85,12 +87,14 @@ impl Blocks {
 impl Index<Block> for Blocks {
     type Output = BlockData;
 
+    #[inline]
     fn index(&self, block: Block) -> &BlockData {
         &self.0[block]
     }
 }
 
 impl IndexMut<Block> for Blocks {
+    #[inline]
     fn index_mut(&mut self, block: Block) -> &mut BlockData {
         &mut self.0[block]
     }
@@ -285,8 +289,9 @@ fn maybe_resolve_aliases(
 
     // Note that values may be empty here.
     for _ in 0..=values.len() {
-        if let ValueData::Alias { original, .. } = ValueData::from(values[v]) {
-            v = original;
+        let data = values[v];
+        if data.is_alias() {
+            v = Value::from_bits(data.y);
         } else {
             return Some(v);
         }
@@ -377,18 +382,17 @@ impl DataFlowGraph {
     pub fn value_is_real(&self, value: Value) -> bool {
         // Deleted or unused values are also stored as aliases so this excludes
         // those as well.
-        self.value_is_valid(value) && !matches!(self.values[value].into(), ValueData::Alias { .. })
+        self.value_is_valid(value) && !self.value_is_alias(value)
     }
 
     /// Is the given value an alias?
+    #[inline]
     pub fn value_is_alias(&self, v: Value) -> bool {
-        match ValueData::from(self.values[v]) {
-            ValueData::Alias { .. } => true,
-            ValueData::Inst { .. } | ValueData::Param { .. } | ValueData::Union { .. } => false,
-        }
+        self.values[v].is_alias()
     }
 
     /// Get the type of a value.
+    #[inline]
     pub fn value_type(&self, v: Value) -> Type {
         self.values[v].ty()
     }
@@ -397,6 +401,7 @@ impl DataFlowGraph {
     ///
     /// This is either the instruction that defined it or the Block that has the value as an
     /// parameter.
+    #[inline]
     pub fn value_def(&self, v: Value) -> ValueDef {
         match ValueData::from(self.values[v]) {
             ValueData::Inst { inst, num, .. } => ValueDef::Result(inst, num as usize),
@@ -429,8 +434,13 @@ impl DataFlowGraph {
     /// Resolve value aliases.
     ///
     /// Find the original SSA value that `value` aliases.
+    #[inline]
     pub fn resolve_aliases(&self, value: Value) -> Value {
-        resolve_aliases(&self.values, value)
+        if self.value_is_alias(value) {
+            resolve_aliases(&self.values, value)
+        } else {
+            value
+        }
     }
 
     /// Replace all uses of value aliases with their resolved values, and delete
@@ -756,6 +766,13 @@ impl ValueDataPacked {
         (self.flags_and_type >> shift) & ((1 << bits) - 1)
     }
 
+    // Most values in freshly lowered IR have no alias. Check just the
+    // tag so a lookup need not decode a result, parameter or union.
+    #[inline]
+    fn is_alias(self) -> bool {
+        self.field(Self::TAG_SHIFT, Self::TAG_BITS) == Self::TAG_ALIAS
+    }
+
     #[inline(always)]
     fn ty(self) -> Type {
         let ty = self.field(ValueDataPacked::TYPE_SHIFT, ValueDataPacked::TYPE_BITS);
@@ -789,6 +806,7 @@ impl From<ValueData> for ValueDataPacked {
 }
 
 impl From<ValueDataPacked> for ValueData {
+    #[inline]
     fn from(data: ValueDataPacked) -> Self {
         let tag = data.field(ValueDataPacked::TAG_SHIFT, ValueDataPacked::TAG_BITS);
         let ty = data.field(ValueDataPacked::TYPE_SHIFT, ValueDataPacked::TYPE_BITS);
@@ -912,6 +930,7 @@ impl DataFlowGraph {
     }
 
     /// Get all value arguments on `inst` as a slice.
+    #[inline]
     pub fn inst_args(&self, inst: Inst) -> &[Value] {
         self.insts[inst].arguments(&self.value_lists)
     }
@@ -1072,6 +1091,7 @@ impl DataFlowGraph {
     /// Get the first result of an instruction.
     ///
     /// This function panics if the instruction doesn't have any result.
+    #[inline]
     pub fn first_result(&self, inst: Inst) -> Value {
         self.results[inst]
             .first(&self.value_lists)
@@ -1084,6 +1104,7 @@ impl DataFlowGraph {
     }
 
     /// Return all the results of an instruction.
+    #[inline]
     pub fn inst_results(&self, inst: Inst) -> &[Value] {
         self.results[inst].as_slice(&self.value_lists)
     }
@@ -1247,6 +1268,7 @@ impl DataFlowGraph {
     }
 
     /// Get the parameters on `block`.
+    #[inline]
     pub fn block_params(&self, block: Block) -> &[Value] {
         self.blocks[block].params(&self.value_lists)
     }

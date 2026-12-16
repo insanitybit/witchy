@@ -42,6 +42,24 @@ sources through `OUT_DIR`, which MBX shares between checkouts.
 - `cranelift-assembler-x64` 0.138.1: list generated files by name in
   `build.rs` and join them to `OUT_DIR` in `src/main.rs`.
 
+Other changes to carry forward in `cranelift-codegen` include the following.
+
+- In `src/ir/dfg.rs` and `src/ir/layout.rs`, allow small graph lookups and
+  instruction iterators to inline into Witchy. Test the packed alias tag
+  directly. Keep the bounded walk for alias chains and cycle detection.
+- In `src/opts/extends.isle` and `src/opts/shifts.isle`, simplify equal-width
+  scalar bitcast round trips and discard extensions when a left shift
+  removes every added bit. In `src/egraph/elaborate.rs`, keep cheap repeated
+  byte constants local to loops with calls.
+- In `src/isa/aarch64`, keep high-product carries in flags when the next
+  addition cannot overflow. Support ordered vector multiplication by a
+  selected lane, pack double pairs directly, and combine mask lanes for
+  comparisons. Use a shift and high-bit test for checked unsigned scaling
+  by powers of two. Reuse the zeroed high bits of narrow integer loads
+  without moving the load. These rules span `inst.isle`, `lower.isle`,
+  `inst/`, `lower.rs`, `lower/carries.rs` and the operand update in
+  `src/machinst/vcode.rs`.
+
 The upstream optimizer handles loop exits during dominator traversal.
 Keep the loop and lane regressions in
 `../src/compiler/native/cranelift_tests.rs` passing when upgrading.
