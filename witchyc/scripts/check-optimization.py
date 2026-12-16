@@ -7346,6 +7346,81 @@ def check_token_reads():
         assert "brif" in ir and "load" in ir and "call " in ir, ir
 
 
+def check_guarded_results():
+    # A direct guard through a shared cell followed by an effectful
+    # fallback. Both the cold failure and the next successful retry
+    # are observable. The two private return slots have disjoint uses.
+    source = Path(tmp) / "guarded-results.wy"
+    text = """import console
+import interior
+
+type Buffer:
+    next: Cell<U64>
+    limit: Cell<U64>
+    grows: Cell<U64>
+
+type Pair:
+    x: U64
+    y: U64
+
+fn reserve(s: &Buffer) -> U64:
+    if s.next.get() != s.limit.get():
+        return 1
+    s.grows.set(s.grows.get() + 1)
+    if s.grows.get() == 4:
+        return 0
+    if s.limit.get() > 1000:
+        return 0
+    let mut n = s.limit.get()
+    for i in 0..3:
+        n += i + s.grows.get()
+    s.limit.set(n)
+    return 1
+
+fn append(s: &Buffer, p: Pair) -> Result<U64, Pair>:
+    if reserve(s) == 0:
+        return Err(p)
+    let at = s.next.get()
+    s.next.set(at + 1)
+    return Ok(at + p.x + p.y)
+
+fn use_both(s: &Buffer, n: U64) -> U64:
+    let mut result: U64 = 0
+    for i in 0..n:
+        match append(s, Pair(i, 3)):
+            Ok(x):
+                result += x
+            Err(p):
+                result += p.x
+        match append(s, Pair(7, i)):
+            Ok(x):
+                result += x
+            Err(p):
+                result += p.y
+    return result
+
+fn main(out: Console<Write>):
+    let s = Buffer(Cell.new(0), Cell.new(0), Cell.new(0))
+    out.print_int(use_both(&s, 20))
+    out.print_int(s.next.get())
+    out.print_int(s.grows.get())
+"""
+    source.write_text(text)
+    source.with_suffix(".expected").write_text("1314\n39\n5\n")
+
+    def inspect(**opts):
+        return reported_body(source, "use_both", "specialize", stage="inline", **opts)
+
+    code, decision = inspect()
+    assert decision.count("short-return") == 2, decision
+    assert decision.count("result-slot-wrapper") == 2, decision
+    assert code.count("call ") == 2 and "stack_addr" not in code, code
+    assert "short-return" not in inspect(WITCHY_NATIVE_OPT_DISABLE="partial")[1]
+    assert "stack_addr" in inspect(WITCHY_NATIVE_OPT_DISABLE="captures")[0]
+    for opts in (dict(WITCHY_NATIVE_OPT="off"), dict(WITCHY_NATIVE_CHECKED="1")):
+        body(source, "use_both", **opts)
+
+
 def check_tag_wrappers():
     # Two independent error tags, a successful payload, and out-of-range
     # indices. The consumer should execute the leaf without either call.
@@ -12847,7 +12922,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_token_reads, check_loan_values, check_field_words, check_short_returns, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_token_reads, check_loan_values, check_field_words, check_short_returns, check_guarded_results, check_word_products, check_table_search, check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_filtered, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

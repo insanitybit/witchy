@@ -2612,6 +2612,7 @@ impl Pipeline {
         let promote_word = stats.word_user && cost <= 512 && f.sized_stack_slots.len() <= 16;
         stats.capture_candidate |= promote_word;
         let fragments = self.fragments && (self.broad_fragments || promote_word
+            || (stats.slot_wrapper && cost <= 256 && f.sized_stack_slots.len() <= 16)
             || (f.sized_stack_slots.len() <= 4 && f.sized_stack_slots.values().any(|slot| {
                 let partial_word = slot.size > 1 && slot.size % 8 != 0;
                 // A captured byte next to a slice is padded to whole words.

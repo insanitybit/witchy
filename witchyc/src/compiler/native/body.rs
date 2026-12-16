@@ -108,6 +108,9 @@ pub(super) struct Lowered {
     pub foreign: bool,
     /// Parameters the loan rule describes, for `alias.rs`.
     pub roots: Vec<(Value, super::alias::Root)>,
+    /// Individual descriptor words that may be reread in an effect-free
+    /// entry guard. No disjointness or stability beyond that guard.
+    pub entry_words: Vec<(Value, u64)>,
     /// Data views partition storage. Only an initialized plain word
     /// records a nonzero extent here. A slice may be empty.
     pub views: Vec<(Value, super::alias::Root)>,
@@ -127,6 +130,7 @@ pub(super) fn lower(
     abi: &Function,
     entry_function: bool,
     check_allocations: bool,
+    price_guards: bool,
     choices: &aggregates::Plan,
     constraints: &[super::demand::Bound],
     pairs: &mut pairs::Pairs,
@@ -242,6 +246,7 @@ pub(super) fn lower(
         body.locals.push(storage);
     }
     let mut roots = Vec::new();
+    let mut entry_words = Vec::new();
     let mut views = Vec::new();
     let mut numbers = super::alias::NumericInputs::default();
     let mut bounds = Vec::new();
@@ -318,6 +323,24 @@ pub(super) fn lower(
         if let ([value], Some(root)) = (values.as_slice(), alias_root(layout, *ty, &mut alias_fields)?) {
             roots.push((*value, root));
         } else if let Ty::Borrow { mutable, pointee } = *ty {
+            // A shared record can contain interior-mutable cells. It
+            // need not qualify for an alias region. Only record exact
+            // physical words, excluding all padding and indirect data.
+            if price_guards && !mutable && entry_words.len() < 8
+                && let ([base], record @ Ty::Aggregate(_)) = (values.as_slice(), pointee.ty())
+                && let Some(a) = layout.types.get(record)
+                && matches!(a.kind, crate::compiler::semantic_types::Kind::Record(_))
+                && a.fields.len() <= 16
+                && let Ok(storage) = layout.storage(record)
+            {
+                let mut mask = 0u64;
+                for cell in storage.cells.iter().take(16) {
+                    if cell.bytes == 8 && cell.offset % 8 == 0 && cell.offset < 512 {
+                        mask |= 1 << (cell.offset / 8);
+                    }
+                }
+                if mask != 0 { entry_words.push((*base, mask)); }
+            }
             // The second word of a slice is a count, never a storage
             // root. Empty slices can alias but cannot access any byte.
             let pointer = match (values.as_slice(), pointee.ty()) {
@@ -378,6 +401,7 @@ pub(super) fn lower(
         requires_aws_lc: body.requires_aws_lc,
         foreign: body.foreign,
         roots,
+        entry_words,
         views,
         numbers,
         bounds,

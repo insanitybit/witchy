@@ -105,7 +105,8 @@ impl Candidates {
     // Inspect only small bodies, and cost *each call site* before copying.
     // No permission to drop a test or to move a load follows from this.
     // A wrapper writing a private result slot can also expose an entire
-    // leaf to the consumer. Require a single direct call in this case.
+    // leaf to the consumer. Accept a single leaf or one validated
+    // short-return guard plus trivial, stackless accessors.
     // Traps remain in the copy and still execute in the original order.
     fn wrapper_cost(&self, body: &ir::Function, mut bytes: u32, slot: bool) -> Option<(usize, u32)> {
         let mut size = body.dfg.num_insts();
@@ -113,40 +114,61 @@ impl Candidates {
             return None;
         }
         if slot {
-            if size <= SMALL_WRAPPER + EXPOSURE_ALLOWANCE || size > SMALL_LEAF + EXPOSURE_ALLOWANCE
-                || body.dfg.ext_funcs.len() != 1 || body.sized_stack_slots.len() > 2
+            if size > SMALL_LEAF + EXPOSURE_ALLOWANCE || body.sized_stack_slots.len() > 4
+                || !(1..=6).contains(&body.dfg.ext_funcs.len())
+                || (self.paths.is_empty() && (body.dfg.ext_funcs.len() > 1
+                    || size <= SMALL_WRAPPER + EXPOSURE_ALLOWANCE))
             {
                 return None;
             }
         } else if size <= SMALL_WRAPPER || size > SMALL_LEAF || !body.sized_stack_slots.is_empty() {
             return None;
         }
-        let mut called = false;
+        let mut guarded = false;
+        let mut calls = 0;
+        let mut largest = 0;
         for block in body.layout.blocks() {
             for inst in body.layout.block_insts(block) {
                 let data = &body.dfg.insts[inst];
                 if let ir::InstructionData::Call { func_ref, .. } = data {
-                    if slot && called { return None; }
                     let ExternalName::User(r) = body.dfg.ext_funcs[*func_ref].name else { return None };
                     let n = &body.params.user_named_funcs()[r];
                     if n.namespace != 0 { return None; }
-                    let leaf = self.bodies.get(&FuncId::from_u32(n.index))?;
-                    if leaf.generated || leaf.indirect_result || !leaf.body.sized_stack_slots.is_empty()
-                        || !leaf.body.dfg.ext_funcs.is_empty() || !leaf.body.global_values.is_empty()
-                        || leaf.body.dfg.num_insts() > leaf.limit
-                    {
-                        return None;
+                    let id = FuncId::from_u32(n.index);
+                    calls += 1;
+                    if slot && let Some(path) = self.paths.get(&id) {
+                        if guarded { return None; }
+                        guarded = true;
+                        size += path.body.dfg.num_insts();
+                        bytes = bytes.checked_add(path.frame)?;
+                    } else {
+                        let leaf = self.bodies.get(&id)?;
+                        if leaf.generated || leaf.indirect_result || !leaf.body.sized_stack_slots.is_empty()
+                            || !leaf.body.dfg.ext_funcs.is_empty() || !leaf.body.global_values.is_empty()
+                            || leaf.body.dfg.num_insts() > leaf.limit
+                        {
+                            return None;
+                        }
+                        largest = largest.max(leaf.body.dfg.num_insts());
+                        size += leaf.body.dfg.num_insts();
+                        bytes = bytes.checked_add(leaf.frame)?;
                     }
-                    called = true;
-                    size += leaf.body.dfg.num_insts();
-                    bytes = bytes.checked_add(leaf.frame)?;
                     if size > CALLER_BUDGET / 4 || bytes > MAX_FRAME_BYTES / 4 { return None; }
                 } else if data.opcode().is_call() || (!slot && data.opcode().can_trap()) {
                     return None;
                 }
             }
         }
-        called.then_some((size, bytes))
+        if slot {
+            if guarded {
+                if largest > 8 || calls > 6 { return None; }
+            } else if calls != 1 || body.sized_stack_slots.len() > 2
+                || body.dfg.num_insts() <= SMALL_WRAPPER + EXPOSURE_ALLOWANCE
+            {
+                return None;
+            }
+        }
+        (calls > 0).then_some((size, bytes))
     }
 
     pub(super) fn consider(

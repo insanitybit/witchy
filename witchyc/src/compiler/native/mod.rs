@@ -827,6 +827,8 @@ fn object(
         choices.bundles |= normalized.is_some();
         let mut pairs = optimizer.pairs(source.checked_nodes);
         let mut loops = optimizer.loops(demanded.short_slices.get(i).copied().unwrap_or_default());
+        let price_guards = optimizer.partial_budget != 0 && demanded.reuse_stack
+            && !function.indirect_result() && !instance.function.suspends && i != plan.main as usize;
         let mut lowered = body::lower(
             builder,
             &mut module,
@@ -839,6 +841,7 @@ fn object(
             function,
             i == plan.main as usize,
             check_allocations,
+            price_guards,
             &choices,
             demanded.bounds.get(&i).map(Vec::as_slice).unwrap_or_default(),
             &mut pairs,
@@ -965,10 +968,9 @@ fn object(
         optimizer.schedule_reads(&mut context.func, &lowered.roots, i)?;
         optimizer.frames(&mut context.func, i)?;
         optimizer.finish_pairs(i, pairs, &mut context.func)?;
-        if optimizer.partial_budget != 0 && demanded.reuse_stack && !function.indirect_result()
-            && !instance.function.suspends && i != plan.main as usize
-        {
-            candidates.partial(function.id, &context.func, frame, &lowered.roots, &mut optimizer.partial_budget);
+        if price_guards {
+            candidates.partial(function.id, &context.func, frame, &lowered.roots,
+                &lowered.entry_words, &mut optimizer.partial_budget);
         }
         let function_id = function.id;
         functions[i].passing = if demanded.reuse_stack && i != plan.main as usize

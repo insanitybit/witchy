@@ -133,17 +133,26 @@ fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Option<(Value
 // An entry guard may repeat a read of a descriptor, including one with
 // owner fields. Do not follow the owner into its payload. The guard
 // cannot contain a call, write, or any other intervening effect.
-pub(super) fn entry_read(f: &Function, roots: &[(Value, Root)], i: Inst) -> bool {
+pub(super) fn entry_read(
+    f: &Function, roots: &[(Value, Root)], words: &[(Value, u64)], i: Inst,
+) -> bool {
     let Data::Load { opcode: Op::Load, arg, offset, flags } = f.dfg.insts[i] else {
         return false;
     };
     let Some((base, root, delta)) = direct_place(f, None, arg) else { return false };
-    let Some((_, loan)) = roots.iter().find(|(v, _)| *v == base) else { return false };
     let ty = f.dfg.value_type(f.dfg.first_result(i));
-    f.dfg.mem_flags[flags].with_alias_region(None) == cranelift_codegen::ir::MemFlagsData::new()
-        && Field::new((root, delta), offset.into(), ty, flags).is_some_and(|field| {
-            field.end <= i64::from(loan.bytes)
-        })
+    if f.dfg.mem_flags[flags].with_alias_region(None) != cranelift_codegen::ir::MemFlagsData::new() {
+        return false;
+    }
+    let Some(field) = Field::new((root, delta), offset.into(), ty, flags) else { return false };
+    if let Some((_, loan)) = roots.iter().find(|(v, _)| *v == base) {
+        return field.end <= i64::from(loan.bytes);
+    }
+    // This repeats exactly the original, ordinary entry load. A shared
+    // cell cannot be changed concurrently. The caller checks that no
+    // operation of the guard can change it synchronously or reenter.
+    ty == cranelift_codegen::ir::types::I64 && field.start % 8 == 0 && field.end <= 512
+        && words.iter().any(|&(v, mask)| v == base && mask & (1 << (field.start / 8)) != 0)
 }
 
 // An entry argument and a half-open interval within that plain loan.
