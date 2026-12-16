@@ -356,6 +356,11 @@ struct Function {
 }
 
 impl Function {
+    fn small_tagged_slot(&self) -> bool {
+        self.indirect_result() && self.output_lanes <= 4
+            && matches!(self.result, super::logical_body::Ty::Sum(_))
+    }
+
     fn indirect_result(&self) -> bool {
         self.output_lanes > DIRECT_RESULT_WORDS
             && !self.vector_pair_result
@@ -852,9 +857,16 @@ fn object(
         calls.stream = stream;
         if i != plan.main as usize {
             let before = optimizer.special_leaf_budget;
-            // Static dispatch needs both literal forwarding and specialization.
+            // Static dispatch needs literal forwarding. A tagged slot
+            // needs a private frame and the post-inline join analysis.
             let mut disabled = 0;
-            let large_leaf = if optimizer.literals || context.func.global_values.is_empty() {
+            let admit = if function.indirect_result() {
+                function.small_tagged_slot() && optimizer.tag_calls
+                    && demanded.reuse_stack && !instance.function.suspends
+            } else {
+                optimizer.literals || context.func.global_values.is_empty()
+            };
+            let large_leaf = if admit {
                 &mut optimizer.special_leaf_budget
             } else {
                 &mut disabled
@@ -864,7 +876,8 @@ fn object(
                     && function.proved_array_bounds && function.proved_slice_bounds,
                 large_leaf);
             if calls.special.measure && before != optimizer.special_leaf_budget {
-                calls.special.decisions = format!("leaf-reserve={}", before - optimizer.special_leaf_budget);
+                let kind = if function.indirect_result() { "wrapper" } else { "leaf" };
+                calls.special.decisions = format!("{kind}-reserve={}", before - optimizer.special_leaf_budget);
             }
         }
         times.lower_ns += phase.elapsed().as_nanos();

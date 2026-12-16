@@ -227,7 +227,7 @@ pub(super) struct Pipeline {
     snapshots: bool,
     captures: bool,
     specialize: bool,
-    tag_calls: bool,
+    pub(super) tag_calls: bool,
     recursion: bool,
     tail_budget: Option<usize>,
     split_recursion: bool,
@@ -256,6 +256,7 @@ pub(super) struct Stats {
     pub visits: usize,
     pub special: super::inline::specialize::Work,
     pub capture_candidate: bool,
+    pub slot_wrapper: bool,
     pub stream: bool,
     pub loads: usize,
     pub prepared: usize,
@@ -2560,7 +2561,7 @@ impl Pipeline {
         self.special_budget -= work.visits;
         self.special_clones -= work.clones;
         if let Some(report) = &mut self.report {
-            let status = if work.clones > 0 { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 || work.exhausted > 0 { "budget" }
+            let status = if work.clones > 0 || stats.slot_wrapper { "applied" } else if !self.specialize { "disabled" } else if work.budget == 0 || work.exhausted > 0 { "budget" }
                 else if work.oversized_arguments > 0 { "argument-limit" }
                 else if work.attempts > 0 { "unknown-or-large" } else { "no-large-call" };
             report.row(contracts::SPECIALIZE, index, "inline", &work.decisions, format_args!("{index}\t{status}\t{}\t0\t{}\t{}\t{}\t{}\t0\t0\t0\t0\t0\t{}",
@@ -2577,8 +2578,10 @@ impl Pipeline {
                 // A captured byte next to a slice is padded to whole words.
                 // Inspect typed accesses in small stream bodies so the tail
                 // can reuse the same descriptor and byte as the vector loop.
+                // A copied result wrapper initializes the caller's slot
+                // on each return arm, often inside a loop after entry.
                 let aggregate = slot.size > 8
-                    && (!stats.capture_candidate || (stats.stream && cost <= 512));
+                    && (!stats.capture_candidate || ((stats.stream || stats.slot_wrapper) && cost <= 512));
                 slot.size <= 64 && (partial_word || aggregate)
             })));
         let mut decisions = self.report.as_ref().map(|_| String::new());

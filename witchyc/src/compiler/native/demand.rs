@@ -346,8 +346,10 @@ impl Private {
         let mut ready = BTreeSet::new();
         let edges = std::mem::take(&mut self.tag_edges);
         for &(caller, target) in &edges {
+            let wrapper = &functions[target];
+            let slot = self.reuse_stack && wrapper.small_tagged_slot();
             if target >= caller || target == plan.main as usize
-                || functions[target].signature.returns.len() != 2
+                || (wrapper.signature.returns.len() != 2 && !slot)
             {
                 continue;
             }

@@ -7326,6 +7326,27 @@ fn main(out: Console<Write>):
     code, decision = reported_body(source, "read_one", "specialize", stage="inline")
     assert "tag-wrapper" in decision and "call " not in code, (decision, code)
 
+    # A wider payload uses a caller-owned return area. One consumer
+    # needs both fields, the other only the first. Retain both errors.
+    wide = text.replace("fn main(", again + "fn main(") + "        out.print_int(read_one(data.slice(), n))\n"
+    wide = wide.replace("fn decode", "type Reading:\n    value: U64\n    span: U64\n\nfn decode")
+    wide = wide.replace("fn decode(data: &[U8], i: U64) -> Result<U64, U64>:",
+                        "fn decode(data: &[U8], i: U64) -> Result<Reading, U64>:")
+    wide = wide.replace("return Ok(v + 2)", "return Ok(Reading(v + 2, i))")
+    wide = wide.replace("acc += v\n", "acc += v.value + v.span\n").replace("return v\n", "return v.value\n")
+    source.write_text(wide)
+    result = "".join(f"{total + sum(i for i in range(min(n, 8)) if i != 2)}\n"
+                     f"{109 if n >= 8 else 105 if n == 2 else 15}\n" for n, total in enumerate(totals))
+    source.with_suffix(".expected").write_text(result)
+    for name in ("visit", "read_one"):
+        code, decision = reported_body(source, name, "specialize", stage="inline")
+        assert "result-slot-wrapper" in decision, decision
+        assert "call " not in code and "explicit_slot" not in code, code
+    for options in (dict(WITCHY_NATIVE_OPT_DISABLE="tagcalls"), dict(WITCHY_NATIVE_OPT_BUDGET="1")):
+        assert "call " in body(source, "visit", **options)
+    source.write_text(wide.replace("Reading(v + 2, i)", "Reading(fetch(data, i)? + 2, i)"))
+    assert "call " in body(source, "visit")
+
     # The wrapper is shared by an early and a late caller. Both arms
     # return a leaf's result and the whole wrapper fits the normal limit.
     branches = """    if i == 0:

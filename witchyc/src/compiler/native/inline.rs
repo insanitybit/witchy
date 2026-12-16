@@ -104,11 +104,21 @@ impl Candidates {
     // the calls, but misses that the guards have already been discharged.
     // Inspect only small bodies, and cost *each call site* before copying.
     // No permission to drop a test or to move a load follows from this.
-    fn verified_cost(&self, body: &ir::Function, mut bytes: u32) -> Option<(usize, u32)> {
+    // A wrapper writing a private result slot can also expose an entire
+    // leaf to the consumer. Require a single direct call in this case.
+    // Traps remain in the copy and still execute in the original order.
+    fn wrapper_cost(&self, body: &ir::Function, mut bytes: u32, slot: bool) -> Option<(usize, u32)> {
         let mut size = body.dfg.num_insts();
-        if size <= SMALL_WRAPPER || size > SMALL_LEAF || !body.global_values.is_empty()
-            || !body.sized_stack_slots.is_empty() || body.dfg.num_values() > 128
-        {
+        if !body.global_values.is_empty() || body.dfg.num_values() > 128 {
+            return None;
+        }
+        if slot {
+            if size <= SMALL_WRAPPER + EXPOSURE_ALLOWANCE || size > SMALL_LEAF + EXPOSURE_ALLOWANCE
+                || body.dfg.ext_funcs.len() != 1 || body.sized_stack_slots.len() > 2
+            {
+                return None;
+            }
+        } else if size <= SMALL_WRAPPER || size > SMALL_LEAF || !body.sized_stack_slots.is_empty() {
             return None;
         }
         let mut called = false;
@@ -116,6 +126,7 @@ impl Candidates {
             for inst in body.layout.block_insts(block) {
                 let data = &body.dfg.insts[inst];
                 if let ir::InstructionData::Call { func_ref, .. } = data {
+                    if slot && called { return None; }
                     let ExternalName::User(r) = body.dfg.ext_funcs[*func_ref].name else { return None };
                     let n = &body.params.user_named_funcs()[r];
                     if n.namespace != 0 { return None; }
@@ -130,7 +141,7 @@ impl Candidates {
                     size += leaf.body.dfg.num_insts();
                     bytes = bytes.checked_add(leaf.frame)?;
                     if size > CALLER_BUDGET / 4 || bytes > MAX_FRAME_BYTES / 4 { return None; }
-                } else if data.opcode().is_call() || data.opcode().can_trap() {
+                } else if data.opcode().is_call() || (!slot && data.opcode().can_trap()) {
                     return None;
                 }
             }
@@ -154,6 +165,11 @@ impl Candidates {
         // Calls can be remapped by the CLIF inliner. A body that calls is copied with its
         // calls, and those are considered in turn: keep such wrappers smaller than leaves.
         let mut min_budget = (0, 0);
+        let price_wrapper = if indirect_result {
+            *special_leaf_budget >= body.dfg.num_insts()
+        } else {
+            verified
+        };
         let limit = if body.dfg.ext_funcs.is_empty() {
             // Counting lanes replaces three mask operations with seven
             // cheaper operations. Keep the same leaf eligibility for one
@@ -161,9 +177,10 @@ impl Candidates {
             SMALL_LEAF + if lane_count { 4 } else { 0 }
         } else if self.selective && split_vector(body) {
             VECTOR_WRAPPER
-        } else if self.selective && verified && !indirect_result
-            && let Some(size) = self.verified_cost(body, frame)
+        } else if self.selective && price_wrapper
+            && let Some(size) = self.wrapper_cost(body, frame, indirect_result)
         {
+            if indirect_result { *special_leaf_budget -= body.dfg.num_insts(); }
             min_budget = size;
             SMALL_LEAF
         } else {
@@ -471,6 +488,10 @@ impl Inline for Caller<'_> {
         }
         *self.exposed_stack |= exposes_stack || *limit == VECTOR_WRAPPER;
         self.stats.capture_candidate |= exposes_stack;
+        if *indirect_result && min_budget.0 > 0 {
+            self.stats.slot_wrapper = true;
+            self.stats.special.record(site, "result-slot-wrapper");
+        }
         self.instructions -= cost;
         self.frame -= frame;
         InlineCommand::Inline {
@@ -562,23 +583,23 @@ mod tests {
         let id = FuncId::from_u32(2);
         let wrapper = body(2, &[1; 10]);
         let cost = wrapper.dfg.num_insts() + 10 * body(1, &[]).dfg.num_insts();
-        assert_eq!(c.verified_cost(&wrapper, 8), Some((cost, 8)));
+        assert_eq!(c.wrapper_cost(&wrapper, 8, false), Some((cost, 8)));
         c.consider(id, &wrapper, 0, false, false, false, &mut 0);
         assert_eq!(c.bodies[&id].limit, SMALL_WRAPPER);
         c.consider(id, &wrapper, 0, false, false, true, &mut 0);
         assert_eq!(c.bodies[&id].limit, SMALL_LEAF);
         assert_eq!(c.bodies[&id].min_budget, (cost, 0));
         // No recursion, unknown calls, or expansion past the total budget.
-        assert_eq!(c.verified_cost(&body(3, &[2; 10]), 0), None);
-        assert_eq!(c.verified_cost(&body(4, &[5; 10]), 0), None);
-        assert_eq!(c.verified_cost(&wrapper, MAX_FRAME_BYTES / 4 + 1), None);
+        assert_eq!(c.wrapper_cost(&body(3, &[2; 10]), 0, false), None);
+        assert_eq!(c.wrapper_cost(&body(4, &[5; 10]), 0, false), None);
+        assert_eq!(c.wrapper_cost(&wrapper, MAX_FRAME_BYTES / 4 + 1, false), None);
         let mut larger = body(6, &[]);
         let block = larger.layout.entry_block().unwrap();
         let last = larger.layout.last_inst(block).unwrap();
         let mut pos = cranelift_codegen::cursor::FuncCursor::new(&mut larger).at_inst(last);
         for i in 0..16 { pos.ins().iconst(I64, i); }
         c.consider(FuncId::from_u32(6), &larger, 0, false, false, true, &mut 0);
-        assert_eq!(c.verified_cost(&body(7, &[6; 10]), 0), None);
+        assert_eq!(c.wrapper_cost(&body(7, &[6; 10]), 0, false), None);
     }
 
     #[test]
