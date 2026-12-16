@@ -3,7 +3,7 @@
 //! failed lane can never rejoin, even if its unused arithmetic produces
 //! a value that would pass the test again.
 use super::*;
-use cranelift_codegen::ir::types::{I8, I64X2};
+use cranelift_codegen::ir::types::{I8, I16X8, I32X4};
 
 pub(super) struct Observation {
     at: usize,
@@ -136,15 +136,11 @@ impl Body<'_, '_> {
         };
         let vectors = self.recurrence_vectors(p, obs.width);
         self.pack_predictions(p, current, item, next, &vectors, &[])?;
-        let ones = self.constant(u64::MAX);
-        let full = self.fb.ins().splat(I64X2, ones);
-        let live: Vec<_> = (0..vectors.len())
-            .map(|_| {
-                let v = self.fb.declare_var(I64X2);
-                self.fb.def_var(v, full);
-                v
-            })
-            .collect();
+        let lane_type = if obs.width == 8 { I16X8 } else { I32X4 };
+        let ones = self.fb.ins().iconst(lane_type.lane_type(), -1);
+        let full = self.fb.ins().splat(lane_type, ones);
+        let live = self.fb.declare_var(lane_type);
+        self.fb.def_var(live, full);
         self.fb.ins().jump(check, &[]);
         self.switch_to(check);
         let i = self.fb.use_var(p.count);
@@ -152,38 +148,33 @@ impl Body<'_, '_> {
             .fb
             .ins()
             .icmp_imm_s(IntCC::UnsignedLessThan, i, p.bound as i64);
-        let mut any = None;
-        for (vars, &active) in vectors.iter().zip(&live) {
+        let mut flags = Vec::with_capacity(vectors.len());
+        for vars in &vectors {
             let a = self.packed_value(&p.test[0], p, vars);
             let b = self.packed_value(&p.test[1], p, vars);
-            let holds = self.fb.ins().fcmp(p.cc, a, b);
-            let prior = self.fb.use_var(active);
-            let mask = self.fb.ins().band(prior, holds);
-            self.fb.def_var(active, mask);
-            any = Some(match any {
-                None => mask,
-                Some(prev) => self.fb.ins().bor(prev, mask),
-            });
+            flags.push(self.fb.ins().fcmp(p.cc, a, b));
         }
+        let holds = super::super::scan::comparison_mask(&mut self.fb.cursor(), &mut flags, lane_type);
+        let prior = self.fb.use_var(live);
+        let mask = self.fb.ins().band(prior, holds);
+        self.fb.def_var(live, mask);
         // Evaluate one last predicate at the limit. That is precisely the
         // suffix test for lanes that never left early, including NaNs.
-        let some = self.fb.ins().vany_true(any.unwrap());
-        let proceed = self.fb.ins().band(more, some);
-        self.fb.ins().brif(proceed, advance, &[], stop, &[]);
+        let check_bound = self.fb.create_block();
+        let some = self.fb.ins().vany_true(mask);
+        self.fb.ins().brif(some, check_bound, &[], stop, &[]);
+        self.switch_to(check_bound);
+        self.fb.ins().brif(more, advance, &[], stop, &[]);
         self.switch_to(advance);
         self.advance_recurrence(p, &vectors);
         let incremented = self.fb.ins().iadd_imm_s(i, 1);
         self.fb.def_var(p.count, incremented);
         self.fb.ins().jump(check, &[]);
         self.switch_to(stop);
-        let mut bits = self.constant(1 << obs.width);
-        for (index, &active) in live.iter().enumerate() {
-            let mask = self.fb.use_var(active);
-            let flags = self.fb.ins().vhigh_bits(I8, mask);
-            let pair = self.fb.ins().uextend(I64, flags);
-            let shifted = self.fb.ins().ishl_imm_s(pair, (index * 2) as i64);
-            bits = self.fb.ins().bor(bits, shifted);
-        }
+        let sentinel = self.constant(1 << obs.width);
+        let flags = self.fb.ins().vhigh_bits(I8, mask);
+        let bits = self.fb.ins().uextend(I64, flags);
+        let bits = self.fb.ins().bor(sentinel, bits);
         self.fb.def_var(pending, bits);
         self.fb.ins().jump(consume, &[]);
         if let Some(tail) = tail {

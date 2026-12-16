@@ -11273,6 +11273,9 @@ fn main(out: Console<Write>):
         assert "recurrence" not in rows["pairs", "changing"]["decisions"]
         assert ("+mask(" in rows["pairs", "classify"]["decisions"]) == active, rows["pairs", "classify"]
         assert "+mask(" not in rows["pairs", "disclose"]["decisions"]
+        classify = code.split("; classify after Cranelift's mid-end\n")[1].split("}")[0]
+        assert classify.count("vhigh_bits") == int(active), classify
+        assert ("shuffle " in classify) == active, classify
         sampled = code.split("; sampled after Cranelift's mid-end\n")[1].split("}")[0]
         assert ("f64x2" in sampled) == active, sampled
         twice = code.split("; : twice as lowered\n")[1].split("}")[0]

@@ -7,9 +7,9 @@ use super::{
     Block, BlockArg, CondCode, Cursor, Data, FuncCursor, Function, I64, Inst, InstBuilder, IntCC,
     MemFlagsData, Op, Operand, Value, ValueDef, binary, branch, constant, jump, result,
 };
-use cranelift_codegen::ir::types::{I16, I64X2};
+use cranelift_codegen::ir::types::{I8X16, I16, I64X2};
 
-pub(in crate::compiler::native) const GROWTH: usize = 40;
+pub(in crate::compiler::native) const GROWTH: usize = 48;
 
 enum Exit {
     Saved {
@@ -302,15 +302,9 @@ fn emit(f: &mut Function, p: Plan) {
     // Narrow only comparisons (zero or all ones), never operands.
     // Padding duplicates trailing lanes and is excluded by the final
     // unsigned test, including on a zero-length query.
-    for _ in 0..3 {
-        let n = flags.len();
-        for k in (0..n).step_by(2) {
-            flags[k / 2] = pos.ins().snarrow(flags[k], flags[(k + 1).min(n - 1)]);
-        }
-        flags.truncate(n.div_ceil(2));
-    }
+    let packed = super::super::body::scan::comparison_mask(&mut pos, &mut flags, I8X16);
     // A zero mask yields 64, greater than any permitted bound.
-    let bits = pos.ins().vhigh_bits(I16, flags[0]);
+    let bits = pos.ins().vhigh_bits(I16, packed);
     let bits = pos.ins().uextend(I64, bits);
     let first = pos.ins().ctz(bits);
     // The split header continues to supply the original exit values

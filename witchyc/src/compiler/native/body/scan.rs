@@ -40,6 +40,42 @@ pub(in crate::compiler::native) fn count_matches(
     pos.ins().popcnt(mask)
 }
 
+// Comparison results contain all ones or all zeros per lane. Selecting
+// the low half of each lane therefore preserves the entire predicate.
+// Successive shuffles concatenate consecutive pairs (UZP1 on AArch64).
+// A caller with an incomplete last group ignores duplicate padding bits.
+pub(in crate::compiler::native) fn comparison_mask(
+    pos: &mut cranelift_codegen::cursor::FuncCursor<'_>,
+    flags: &mut [Value],
+    ty: cranelift_codegen::ir::Type,
+) -> Value {
+    use cranelift_codegen::ir::{Endianness, types::{I16X8, I32X4, I64X2}};
+    debug_assert!(matches!(ty, I8X16 | I16X8 | I32X4));
+    debug_assert!(!flags.is_empty() && 2 * flags.len() <= ty.lane_count() as usize);
+    let order = MemFlagsData::new().with_endianness(Endianness::Little);
+    for value in flags.iter_mut() {
+        debug_assert_eq!(pos.func.dfg.value_type(*value), I64X2);
+        *value = pos.ins().bitcast(I8X16, order, *value);
+    }
+    let mut step = 8;
+    let mut n = flags.len();
+    while step > ty.lane_type().bytes() as u8 {
+        let even = pos.func.dfg.immediates.push(
+            (0u8..32).filter(|&i| i % step < step / 2).collect(),
+        );
+        for k in (0..n).step_by(2) {
+            flags[k / 2] = pos.ins().shuffle(flags[k], flags[(k + 1).min(n - 1)], even);
+        }
+        n = n.div_ceil(2);
+        step /= 2;
+    }
+    if ty == I8X16 {
+        flags[0]
+    } else {
+        pos.ins().bitcast(ty, order, flags[0])
+    }
+}
+
 // A unit-step read-only traversal after recovering the cursor from
 // either an indexed loop or private iterator state. Sources may alias.
 // The only loop-carried data dependence is the scalar reduction.
