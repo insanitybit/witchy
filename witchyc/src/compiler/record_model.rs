@@ -31,7 +31,11 @@ impl Model<'_> {
     fn bounded(&self,s:String)->Result<String>{if s.len()>super::MAX_SOURCE_BYTES{return Err(error("record contracts generated statement budget exceeded"));}Ok(s)}
     pub fn bind(&mut self,ty:&str,text:String)->Result<String> {
         self.count()?;let mut cost=1usize;
-        for token in text.split(|c:char|!c.is_alphanumeric()&&c!='_') {if let Some((_,_,_,n))=self.terms.iter().find(|(name,_,_,_)|name==token){cost=cost.saturating_add(*n);}}
+        for token in generated_names(&text, false) {
+            if let Some((_, _, _, n)) = self.shared_term(token) {
+                cost = cost.saturating_add(*n);
+            }
+        }
         self.expanded=self.expanded.saturating_add(cost);self.bytes=self.bytes.saturating_add(text.len());
         if self.expanded>4096||self.bytes>super::MAX_SOURCE_BYTES{return Err(error("record contracts shared term expansion limit"));}
         let name=format!("v{}",self.terms.len());self.terms.push((name.clone(),ty.into(),text,cost));Ok(name)
@@ -342,9 +346,67 @@ fn word(c:char)->bool{c.is_alphanumeric()||c=='_'||c=='\''}
 pub(super) fn mentions(text:&str,name:&str)->bool{
     text.match_indices(name).any(|(at,_)|!text[..at].chars().next_back().is_some_and(word)&&!text[at+name.len()..].chars().next().is_some_and(word))
 }
-/// The whole identifiers in `text` that are among `names`: for a name that is one identifier,
-/// `mentions(text, name)` is whether it is among them.
-fn named<'t>(text:&'t str,names:&'t BTreeSet<&str>)->impl Iterator<Item=&'t str>{text.split(|c:char|!word(c)).filter(|w|names.contains(w))}
+// Only bind and ghost create names in this model, always vN and gN.
+// Skip unrelated text before consulting the corresponding table. The
+// expansion budget historically splits at apostrophes, while whole Lean
+// identifiers keep them. Preserve both rules, including Unicode boundaries.
+fn generated_names(text: &str, lean: bool) -> impl Iterator<Item = &str> {
+    let part = move |c: char| word(c) && (lean || c != '\'');
+    text.match_indices(['g', 'v']).filter_map(move |(at, _)| {
+        let tail = &text[at + 1..];
+        if !tail.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            || text[..at].chars().next_back().is_some_and(part)
+        {
+            return None;
+        }
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let end = at + 1 + digits;
+        (!text[end..].chars().next().is_some_and(part)).then_some(&text[at..end])
+    })
+}
+
+impl Model<'_> {
+    fn shared_term(&self, token: &str) -> Option<&(String, String, String, usize)> {
+        let i = token.strip_prefix('v')?.parse::<usize>().ok()?;
+        self.terms.get(i).filter(|term| term.0 == token)
+    }
+
+    fn named<'a>(&self, text: &'a str, terms: bool) -> impl Iterator<Item = &'a str> {
+        generated_names(text, true).filter(move |token| {
+            if let Some(index) = token.strip_prefix('g').and_then(|n| n.parse::<usize>().ok()) {
+                self.ghosts.get(index).is_some_and(|ghost| ghost.0 == *token)
+            } else {
+                terms && self.shared_term(token).is_some()
+            }
+        })
+    }
+}
+
+#[test]
+fn indexed_names_preserve_whole_identifiers_and_expansion_charge() {
+    let types = Types::default();
+    let mut model = Model::new(&types, None, None, 0);
+    for _ in 0..12 {
+        model.ghost("Nat").unwrap();
+        model.bind("Nat", "5".into()).unwrap();
+    }
+    let affixes = ["", " ", "(", ")", "_", "a", "0", "'", "δ", "₇", "≠", "→"];
+    for prefix in affixes {
+        for suffix in affixes {
+            let text = format!("{prefix}g0{suffix} v1+{prefix}v11{suffix} g11 g01 v12 g0 g999999999999999999999999");
+            for terms in [true, false] {
+                let expected = text.split(|c| !word(c)).filter(|w| {
+                    model.ghosts.iter().any(|g| g.0 == *w)
+                        || (terms && model.terms.iter().any(|t| t.0 == *w))
+                });
+                assert!(model.named(&text, terms).eq(expected), "{text}");
+            }
+        }
+    }
+    model.bind("Nat", "v1 + v1' + v11 + v02 + v999 + αv1".into()).unwrap();
+    assert_eq!(model.terms.last().unwrap().3, 4);
+    assert!(model.named("v1' αv1 v012", true).next().is_none());
+}
 fn append(out:&mut String,text:&str)->Result<()> {if out.len().saturating_add(text.len())>super::MAX_SOURCE_BYTES{return Err(error("record contracts generated statement/proof budget exceeded"));}out.push_str(text);Ok(())}
 
 pub(super) fn direct_leaf(text: &str) -> Option<&'static str> {
@@ -390,7 +452,7 @@ impl Model<'_> {
             let nonzero = format!("({} ≠ (0 : Nat))", prefix.length);
             if check.path.iter().any(|(guard, positive)| {
                 let expected = if *positive { &zero } else { &nonzero };
-                guard == expected || self.terms.iter().any(|(name, ty, term, _)| name == guard && ty == "Prop" && term == expected)
+                guard == expected || self.shared_term(guard).is_some_and(|(_, ty, term, _)| ty == "Prop" && term == expected)
             }) {
                 return Some(format!("intro j hj\n    exact {} j (by witchy_arith_omega)\n", prefix.empty));
             }
@@ -436,14 +498,13 @@ impl<'a> Model<'a>{
     for check in &m.checks{if let Some((_,leaves))=groups.iter_mut().find(|(path,_)|*path==check.path.as_slice()){leaves.push(check);}else{groups.push((&check.path,vec![check]));}}
     // Ghost and term names (`gN`, `vN`) are single identifiers, so a text mentions one when it
     // is among the text's identifiers: each text is read once, not once per name.
-    let ghosts=m.ghosts.iter().map(|(n,_)|n.as_str()).collect::<BTreeSet<_>>();
     // The ghosts each validity fact names, read once for the statement and every path.
-    let validity_ghosts=m.validity.iter().map(|p|named(p,&ghosts).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let validity_ghosts=m.validity.iter().map(|p|m.named(p,false).collect::<Vec<_>>()).collect::<Vec<_>>();
     let used={
         let mut used=BTreeSet::new();
-        for p in &m.requires{used.extend(named(p,&ghosts));}
-        for(_,_,t,_)in &m.terms{used.extend(named(t,&ghosts));}
-        for(path,leaves)in &groups{for(g,_)in *path{used.extend(named(g,&ghosts));}for c in leaves{used.extend(named(&c.text,&ghosts));}}
+        for p in &m.requires{used.extend(m.named(p,false));}
+        for(_,_,t,_)in &m.terms{used.extend(m.named(t,false));}
+        for(path,leaves)in &groups{for(g,_)in *path{used.extend(m.named(g,false));}for c in leaves{used.extend(m.named(&c.text,false));}}
         loop{let before=used.len();
             for named_ghosts in &validity_ghosts{if named_ghosts.iter().any(|n|used.contains(n)){used.extend(named_ghosts);}}
             if used.len()==before{break;}}
@@ -472,9 +533,7 @@ impl<'a> Model<'a>{
     // Clauses that say exactly which cells hold a value, with the cells each reads at entry or
     // in a fresh allocation (not a shared term). A proof splits on whether such a cell holds a
     // value, then reads the shared terms through so the clause's instances and the goal agree.
-    let term_names=m.terms.iter().map(|(n,_,_,_)|n.clone()).collect::<BTreeSet<_>>();
-    let ghosts_and_terms=ghosts.iter().copied().chain(m.terms.iter().map(|(n,_,_,_)|n.as_str())).collect::<BTreeSet<_>>();
-    let occupancy_requires=m.requires.iter().enumerate().filter_map(|(i,p)|m.occupancy.get(p).map(|c|(i,c.iter().filter(|c|!term_names.contains(*c)).cloned().collect::<BTreeSet<_>>()))).collect::<Vec<_>>();
+    let occupancy_requires=m.requires.iter().enumerate().filter_map(|(i,p)|m.occupancy.get(p).map(|c|(i,c.iter().filter(|c|m.shared_term(c).is_none()).cloned().collect::<BTreeSet<_>>()))).collect::<Vec<_>>();
     let unfold_all=if unfold.is_empty(){String::new()}else{format!("(try dsimp only [{unfold}] at *) <;> ")};
     append(&mut prover,"  refine ⟨")?;for _ in &groups{append(&mut prover,"?_, ")?;}append(&mut prover,"True.intro⟩\n")?;
     let point_indexes: Vec<_> = m.indexes.iter().map(String::as_str).collect();
@@ -488,8 +547,8 @@ impl<'a> Model<'a>{
         // Each path uses only the ghosts of the calls it passed through. Facts
         // about the others would be scanned by every leaf's arithmetic search.
         let mut mentioned=BTreeSet::new();
-        for(guard,_)in *path{mentioned.extend(named(guard,&ghosts_and_terms));}for check in leaves{mentioned.extend(named(&check.text,&ghosts_and_terms));}
-        for(name,_,term,_)in m.terms.iter().rev(){if mentioned.contains(name.as_str()){mentioned.extend(named(term,&ghosts_and_terms));}}
+        for(guard,_)in *path{mentioned.extend(m.named(guard,true));}for check in leaves{mentioned.extend(m.named(&check.text,true));}
+        for(name,_,term,_)in m.terms.iter().rev(){if mentioned.contains(name.as_str()){mentioned.extend(m.named(term,true));}}
         let idle_ghost=|n:&str|used.contains(n)&&!mentioned.contains(n);
         let mut idle=vec![];
         for(i,n)in m.ranges.iter().enumerate(){if idle_ghost(n){idle.push(format!("hb{i}"));}}
@@ -550,7 +609,7 @@ impl<'a> Model<'a>{
             for(i,prefix)in m.prefixes.iter().enumerate(){cases.push(format!("by_cases hs{i} : j < {}",prefix.length));}
             for(i,(guard,_))in check.path.iter().enumerate(){if let Some(length)=m.local_prefixes.get(guard){cases.push(format!("by_cases hp{i} : j < {length}"));}}
             let mut occupied=occupancy_requires.iter().flat_map(|(_,c)|c.iter().cloned()).collect::<BTreeSet<_>>();
-            if let Some(read)=m.occupancy.get(&check.text){occupied.extend(read.iter().filter(|c|!term_names.contains(*c)).cloned());}
+            if let Some(read)=m.occupancy.get(&check.text){occupied.extend(read.iter().filter(|c|m.shared_term(c).is_none()).cloned());}
             for(i,cells)in occupied.iter().enumerate(){cases.push(format!("by_cases hoc{i} : {cells} j = none"));}
         }
         // Splitting twice on one proposition only doubles the work.
