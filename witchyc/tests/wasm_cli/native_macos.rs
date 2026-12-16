@@ -980,6 +980,34 @@ fn macos_native_build_session_publishes_edits_and_refuses_stale_identity() {
 }
 
 #[test]
+fn macos_native_redirected_output_preserves_full_buffers_and_the_tail() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("main.wy"), r#"fn main(out: Console<Write>):
+    let bytes: [U8; 256] = [97; 256]
+    for i in 0..257:
+        out.print_bytes(bytes.slice())
+        out.print_byte(U8.truncate(i))
+    out.print_byte(33)
+"#).unwrap();
+    fixture.runtime_program("main.wy", "bulk", None);
+    let executable = fixture.0.join("bulk");
+    let mut expected = Vec::new();
+    for i in 0..257 {
+        expected.extend([b'a'; 256]);
+        expected.push(i as u8);
+    }
+    expected.push(b'!');
+    let piped = Command::new(&executable).arg("--output").output().unwrap();
+    assert!(piped.status.success(), "{:?}", piped.stderr);
+    assert_eq!(piped.stdout, expected);
+    let path = fixture.0.join("bytes");
+    let saved = Command::new(executable).arg("--output")
+        .stdout(fs::File::create(&path).unwrap()).output().unwrap();
+    assert!(saved.status.success(), "{:?}", saved.stderr);
+    assert_eq!(fs::read(path).unwrap(), expected);
+}
+
+#[test]
 fn macos_native_plain_output_marks_lines_and_escapes_bytes() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("main.wy"), r#"fn main(out: Console<Write>):

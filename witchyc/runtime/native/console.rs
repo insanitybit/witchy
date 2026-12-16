@@ -95,19 +95,26 @@ unsafe extern "C" fn witchy_launch_console(
         };
         return false;
     }
-    // Establish buffering exactly once before confinement. Linux needs a
-    // permanent buffer even for line mode. A second setvbuf at guest entry
-    // would discard the requested line mode and stall a pipe handshake.
-    #[cfg(target_os = "linux")]
-    static mut BUFFER: [u8; BUFFER_SIZE] = [0; BUFFER_SIZE];
-    #[cfg(target_os = "linux")]
-    let buffer = (&raw mut BUFFER).cast();
-    #[cfg(target_os = "macos")]
-    let buffer = core::ptr::null_mut();
+    // Establish buffering exactly once before confinement. Keep tty and
+    // line mode unchanged. A coalesced drain should not become a series
+    // of small libc writes when stdout is redirected on Darwin.
     const FULLY_BUFFERED: core::ffi::c_int = 0;
-    if streaming || (output && cfg!(target_os = "linux")) {
+    let redirected = output && !stream.is_null() && !streaming && isatty(1) == 0;
+    if streaming || redirected || (output && cfg!(target_os = "linux")) {
         let mode = if streaming { LINE_BUFFERED } else { FULLY_BUFFERED };
-        if !output || unsafe { setvbuf(stream, buffer, mode, BUFFER_SIZE) } != 0 {
+        #[cfg(target_os = "linux")]
+        static mut BUFFER: [u8; BUFFER_SIZE] = [0; BUFFER_SIZE];
+        #[cfg(target_os = "linux")]
+        let (buffer, size) = ((&raw mut BUFFER).cast(), BUFFER_SIZE);
+        #[cfg(target_os = "macos")]
+        static mut BUFFER: [u8; window::CAPACITY] = [0; window::CAPACITY];
+        #[cfg(target_os = "macos")]
+        let (buffer, size) = if streaming {
+            (core::ptr::null_mut(), BUFFER_SIZE)
+        } else {
+            ((&raw mut BUFFER).cast(), window::CAPACITY)
+        };
+        if !output || stream.is_null() || unsafe { setvbuf(stream, buffer, mode, size) } != 0 {
             let message = if streaming {
                 c"--stream-output requires a working --output grant\n"
             } else {
@@ -120,8 +127,7 @@ unsafe extern "C" fn witchy_launch_console(
     unsafe {
         STREAM = stream;
         PLAIN = plain;
-        COALESCE = output && !stream.is_null() && !streaming && isatty(1) == 0
-            && super::sys::atexit(buffer::on_exit) == 0;
+        COALESCE = redirected && super::sys::atexit(buffer::on_exit) == 0;
         if COALESCE {
             buffer::enable();
         }
