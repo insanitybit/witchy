@@ -81,7 +81,26 @@ fn check(allocator: &Allocator) -> Result<Bool, U64>:
                 right.set_word(allocator, 0)?
                 if let Some(_) = left.quotient_word(&right):
                     return Ok(false)
-                return Ok(seven == 7)
+                if seven != 7:
+                    return Ok(false)
+                // A short base, then a long base. Zeroing the factor
+                // must also drop any higher limbs from the last sum.
+                right.assign_scaled_sum(allocator, &expected, &left, 2)?
+                let Some(fifteen) = right.quotient_word(&expected) else None:
+                    return Ok(false)
+                if fifteen != 15:
+                    return Ok(false)
+                right.assign_scaled_sum(allocator, &left, &expected, 4294967295)?
+                left.add_scaled(allocator, &expected, 4294967295)?
+                if !equal(&right, &left):
+                    return Ok(false)
+                right.assign_scaled_sum(allocator, &expected, &left, 0)?
+                if !equal(&right, &expected):
+                    return Ok(false)
+                // Shared inputs may designate the same number.
+                left.assign_scaled_sum(allocator, &right, &right, 1)?
+                expected.multiply_word(allocator, 2)?
+                return Ok(equal(&left, &expected))
 
 fn equal(left: &BigNat, right: &BigNat) -> Bool:
     match left.compare(right):

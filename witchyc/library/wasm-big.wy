@@ -5,6 +5,18 @@ import "wasm-vec.wy"
 
 import "wasm-word.wy"
 
+// For radix B, (B - 1) * scale + (B - 1) + scale is
+// B * (scale + 1) - 1. The outgoing high word, including both
+// carry bits, is at most scale and can be the next carry.
+fn scaled_limb(word: U64, addend: U64, scale: U64, carry: U64) -> WideProduct:
+    let product = U64.widening_mul(word, scale)
+    let partial = U64.wrapping_add(product.low, addend)
+    let first: U64 = if partial < addend: 1 else: 0
+    let high = U64.wrapping_add(product.high, first)
+    let result = U64.wrapping_add(partial, carry)
+    let second: U64 = if result < carry: 1 else: 0
+    return WideProduct(result, U64.wrapping_add(high, second))
+
 pub sealed type BigNat:
     limbs: Vec<U64>
     used: U64
@@ -148,20 +160,11 @@ impl BigNat:
                 let needed: U64 = if partial < left: 1 else: 0
                 carry = if partial == 18446744073709551615: carry else: needed
         else:
-            // With B = 2^64 the largest sum is
-            // (B - 1) * scale + (B - 1) + scale = B * (scale + 1) - 1.
-            // The high word, including both carry bits, is at most scale.
             let scale = U32.to_u64(factor)
             for i in 0..active.len():
-                let product = U64.widening_mul(input[i], scale)
-                let addend = active[i]
-                let partial = U64.wrapping_add(product.low, addend)
-                let first: U64 = if partial < addend: 1 else: 0
-                let high = U64.wrapping_add(product.high, first)
-                let result = U64.wrapping_add(partial, carry)
-                let second: U64 = if result < carry: 1 else: 0
-                carry = U64.wrapping_add(high, second)
-                active[i] = result
+                let sum = scaled_limb(input[i], active[i], scale, carry)
+                active[i] = sum.low
+                carry = sum.high
         // Beyond the source only a pending carry can change the value.
         let mut i = count
         while i < used && carry != 0:
@@ -173,6 +176,42 @@ impl BigNat:
         if carry != 0:
             output[longest] = carry
             (*value).used = longest + 1
+        return Ok(())
+
+    // Set value to base + source * factor, reusing value's storage.
+    // The read-only operands may coincide. Reserve before overwriting
+    // anything so that an allocation failure leaves value unchanged.
+    pub fn assign_scaled_sum(value: &mut BigNat, allocator: &Allocator, base: &BigNat, source: &BigNat, factor: U32) -> Result<(), U64>:
+        let used = (*base).used
+        let count = (*source).used
+        if factor == 0 || count == 0:
+            return value.copy_from(allocator, base)
+        if used == 0:
+            return value.assign_product(allocator, source, factor)
+        if used < count:
+            value.room(allocator, count + 1)?
+            value.copy_from(allocator, base)?
+            return value.add_scaled(allocator, source, factor)
+        value.room(allocator, used + 1)?
+        let input = (*source).limbs.as_slice().part(0, count)
+        let addend = (*base).limbs.as_slice().part(0, used)
+        let common = addend.part(0, count)
+        let output = (*value).limbs.as_mut_slice()
+        let active = output.part(0, count)
+        let scale = U32.to_u64(factor)
+        let mut carry: U64 = 0
+        for i in 0..active.len():
+            let sum = scaled_limb(input[i], common[i], scale, carry)
+            active[i] = sum.low
+            carry = sum.high
+        for i in count..used:
+            let low = U64.wrapping_add(addend[i], carry)
+            output[i] = low
+            carry = if low < carry: 1 else: 0
+        (*value).used = used
+        if carry != 0:
+            output[used] = carry
+            (*value).used = used + 1
         return Ok(())
 
     // Return false and leave value unchanged if the difference would be negative.
