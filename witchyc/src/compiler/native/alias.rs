@@ -578,12 +578,15 @@ enum Join {
 /// it to the lane and takes the lane's step only where its test covers the use (see `resolve`).
 fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&DominatorTree>, canonical: bool) -> BTreeMap<Value, Join> {
     let dfg = &function.dfg;
-    // For each block: each incoming edge's arguments (`None` where the pass cannot see one).
-    let mut edges: BTreeMap<ir::Block, Vec<Vec<Option<Value>>>> = BTreeMap::new();
+    // Keep handles into the immutable branch argument lists. A single
+    // predecessor instruction can carry distinct tuples on both arms.
+    let mut arrivals = Vec::new();
+    let mut edges = BTreeMap::new();
     for block in function.layout.blocks() {
         if dfg.block_params(block).is_empty() {
             continue;
         }
+        let start = arrivals.len();
         for predecessor in cfg.pred_iter(block) {
             if live.is_some_and(|tree| !tree.is_reachable(predecessor.block)) {
                 continue;
@@ -593,11 +596,16 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
                 if call.block(&dfg.value_lists) != block {
                     continue;
                 }
-                let arguments = call.args(&dfg.value_lists).map(|a| a.as_value().map(|v| dfg.resolve_aliases(v))).collect();
-                edges.entry(block).or_default().push(arguments);
+                arrivals.push(*call);
             }
         }
+        if start != arrivals.len() {
+            edges.insert(block, start..arrivals.len());
+        }
     }
+    let argument = |call: &ir::BlockCall, index| {
+        call.args(&dfg.value_lists).nth(index)?.as_value().map(|v| dfg.resolve_aliases(v))
+    };
     let constant = |value: Value| match dfg.value_def(value) {
         ir::ValueDef::Result(inst, _) => match dfg.insts[inst] {
             InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => Some(imm.bits()),
@@ -633,8 +641,8 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
             continue;
         }
         let mut candidate = None;
-        for args in &edges[&block] {
-            let Some(value) = resolve(&same, args.get(index).copied().flatten()) else {
+        for call in &arrivals[edges[&block].clone()] {
+            let Some(value) = resolve(&same, argument(call, index)) else {
                 continue 'column;
             };
             if value == param {
@@ -690,17 +698,15 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
     // are independent of the optional lanes and remain usable.
     let mut remaining = MAX_TAG_INPUTS;
     let mut lanes = BTreeMap::new();
-    for (&block, arrivals) in &edges {
+    let mut given = Vec::new();
+    let mut values = Vec::new();
+    for (block, range) in edges {
+        let arrivals = &arrivals[range];
         let params = dfg.block_params(block);
-        for (index, &param) in params.iter().enumerate() {
+        'lane: for (index, &param) in params.iter().enumerate() {
             if same.contains_key(&param) {
                 continue;
             }
-            let Some(given) = arrivals.iter()
-                .map(|args| resolve(&same, args.get(index).copied().flatten()))
-                .collect::<Option<Vec<_>>>() else { continue };
-            let values: BTreeSet<Value> = given.iter().copied().filter(|&v| v != param).collect();
-            let mut found = None;
             // The value may not be a block parameter of the body: one entry into the join can
             // copy it, and its own block can be entered again before the lane is used, giving it
             // another value (and another lane's test something else to pass) while the lane keeps
@@ -710,7 +716,21 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
                 ir::ValueDef::Param(block, _) => Some(block) == function.layout.entry_block(),
                 _ => true,
             };
-            for &value in values.iter().filter(|&&v| constant(v).is_none() && fixed(v)) {
+            given.clear();
+            values.clear();
+            for call in arrivals {
+                let Some(v) = resolve(&same, argument(call, index)) else { continue 'lane };
+                given.push(v);
+                if v != param && constant(v).is_none() && fixed(v) {
+                    values.push(v);
+                }
+            }
+            // Preserve the candidate order and budget charge of the
+            // ordered set while reusing storage across columns.
+            values.sort_unstable();
+            values.dedup();
+            let mut found = None;
+            for &value in &values {
                 let cost = params.len().saturating_mul(arrivals.len());
                 let Some(left) = remaining.checked_sub(cost) else { return same };
                 remaining = left;
@@ -726,8 +746,8 @@ fn same(function: &ir::Function, cfg: &ControlFlowGraph, live: Option<&Dominator
                     .filter_map(|(i, &tag)| {
                         let constants: Option<BTreeSet<i64>> = others
                             .iter()
-                            .filter(|&&e| !(given[e] == param && arrivals[e].get(i).copied().flatten() == Some(tag)))
-                            .map(|&e| arrivals[e].get(i).copied().flatten().and_then(constant))
+                            .filter(|&&e| !(given[e] == param && argument(&arrivals[e], i) == Some(tag)))
+                            .map(|&e| argument(&arrivals[e], i).and_then(constant))
                             .collect();
                         constants.map(|c| (tag, c))
                     })
