@@ -54,13 +54,13 @@ pub(super) fn marker(arg: &Expr) -> bool {
 
 // Meet over all incoming calls. A recursive edge can propagate a literal
 // from outside its component, but a cycle alone establishes no constant.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Consensus {
     Unseen,
     Literal(u64),
-    // Bits guaranteed zero and one on every incoming path.
-    Partial(u64, u64),
-    Bounds(u64, u64),
+    // Keep the hull of the caller intervals alongside the fixed bits.
+    // For example 3 and 6 share bit 1, but the bits alone allow 2 and 7.
+    Integer { zero: u64, one: u64, low: u64, high: u64 },
     // Zero-valued fields common to all calls and the valid lane mask.
     // These are facts about a whole private argument, never integer bits.
     ZeroFields(u64, u64),
@@ -76,12 +76,7 @@ impl Consensus {
     fn masks(self) -> Option<(u64, u64)> {
         match self {
             Self::Literal(n) => Some((!n, n)),
-            Self::Partial(zero, one) => Some((zero, one)),
-            Self::Bounds(lo, hi) => {
-                // Only the common prefix is fixed throughout an interval.
-                let prefix = u64::MAX.checked_shl(64 - (lo ^ hi).leading_zeros()).unwrap_or(0);
-                Some((!lo & prefix, lo & prefix))
-            }
+            Self::Integer { zero, one, .. } => Some((zero, one)),
             Self::Dynamic => Some((0, 0)),
             _ => None,
         }
@@ -89,10 +84,17 @@ impl Consensus {
 
     fn known(zero: u64, one: u64) -> Self {
         debug_assert_eq!(zero & one, 0);
-        match zero | one {
-            u64::MAX => Self::Literal(one),
-            0 => Self::Dynamic,
-            _ => Self::Partial(zero, one),
+        Self::integer(zero, one, one, !zero)
+    }
+
+    fn integer(zero: u64, one: u64, low: u64, high: u64) -> Self {
+        debug_assert!(one <= low && low <= high && high <= !zero);
+        if low == high {
+            Self::Literal(low)
+        } else if low == 0 && high == u64::MAX {
+            Self::Dynamic
+        } else {
+            Self::Integer { zero, one, low, high }
         }
     }
 
@@ -100,12 +102,14 @@ impl Consensus {
         if hi > maximum || lo > hi {
             return Self::Dynamic;
         }
-        if lo == hi { Self::Literal(lo) } else { Self::Bounds(lo, hi) }
+        // Only the common prefix is fixed throughout an interval.
+        let prefix = u64::MAX.checked_shl(64 - (lo ^ hi).leading_zeros()).unwrap_or(0);
+        Self::integer(!lo & prefix, lo & prefix, lo, hi)
     }
 
     fn bounds(self, zero: u64, one: u64) -> (u64, u64) {
         match self {
-            Self::Bounds(lo, hi) => (lo, hi),
+            Self::Integer { low, high, .. } => (low, high),
             _ => (one, !zero),
         }
     }
@@ -118,10 +122,32 @@ impl Consensus {
             return Self::Extent(a.min(c), b.max(d));
         }
         match (self.masks(), other.masks()) {
-            (Some((a, b)), Some((c, d))) => Self::known(a & c, b & d),
+            (Some((a, b)), Some((c, d))) => {
+                let (lo, hi) = self.bounds(a, b);
+                let (other_lo, other_hi) = other.bounds(c, d);
+                Self::integer(a & c, b & d, lo.min(other_lo), hi.max(other_hi))
+            }
             _ => Self::Dynamic,
         }
     }
+}
+
+#[test]
+fn joined_integers_preserve_intervals_and_non_prefix_bits() {
+    use Consensus::*;
+    let both = Literal(3).common(Literal(6));
+    assert_eq!(both, Integer { zero: !7, one: 2, low: 3, high: 6 });
+    let facts = [both, Literal(2)];
+    let eval = |op| Calculation { op, left: 0, right: 1, maximum: u64::MAX }.evaluate(&facts);
+    assert_eq!(eval(Operator::Widen(255)), both);
+    assert_eq!(eval(Operator::Bits(Bits::And)), Literal(2));
+    assert_eq!(eval(Operator::Binary(Binary::Gt)), Literal(1));
+    assert_eq!(eval(Operator::Binary(Binary::Sub)), Consensus::interval(1, 4, 255));
+    let more = Consensus::interval(0, 5, 255);
+    assert_eq!(both.common(more), Consensus::interval(0, 6, 255));
+    assert_eq!(both.common(more), Literal(3).common(more.common(Literal(6))));
+    assert_eq!(both.common(Dynamic), Dynamic);
+    assert_eq!(Literal(0).common(Literal(u64::MAX)), Dynamic);
 }
 
 // Expression nodes participate in the same monotone meet as forwarded
@@ -176,6 +202,7 @@ impl Calculation {
             let (amin, amax) = left.bounds(az, ao);
             let (bmin, bmax) = right.bounds(bz, bo);
             match self.op {
+                Operator::Widen(source) if amax <= source => return left,
                 Operator::Widen(source) => return Consensus::known(az | !source, ao & source),
                 Operator::Bits(Bits::Not) => return narrow(ao, az),
                 Operator::Bits(Bits::WrapMul) => {
@@ -712,10 +739,9 @@ pub(super) fn inputs(
                 let (low, high) = match (*ty, d.constants[id]) {
                     (Ty::Borrow { pointee: Pointee::Slice(_), .. }, Consensus::Extent(lo, hi)) =>
                         (u64::from(lo), u64::from(hi)),
-                    (Ty::U64, Consensus::Bounds(lo, hi)) => (lo, hi),
+                    (Ty::U64, Consensus::Integer { low, high, .. }) => (low, high),
                     (Ty::Sum(_), Consensus::Tag(tag)) if layout.zero_arm(*ty).is_none() =>
                         (u64::from(tag), u64::from(tag)),
-                    (Ty::U64, Consensus::Partial(zero, one)) => (one, !zero),
                     _ => continue,
                 };
                 bounds.entry(i).or_default().push(Bound { slot, low, high });
@@ -1016,7 +1042,7 @@ impl Demand {
             // all caller literals into it without another graph traversal.
             // During propagation every extra weakening beyond the original
             // three-state budget must pay for all outgoing edges up front.
-            if matches!(old, Consensus::Partial(..) | Consensus::Bounds(..) | Consensus::ZeroFields(..) | Consensus::Extent(..))
+            if matches!(old, Consensus::Integer { .. } | Consensus::ZeroFields(..) | Consensus::Extent(..))
                 && common != Consensus::Dynamic
             {
                 let cost = if self.propagating { 1 + self.forwards[id].len() } else { 1 };
