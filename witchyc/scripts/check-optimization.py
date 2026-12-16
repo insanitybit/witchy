@@ -7207,6 +7207,22 @@ fn main(out: Console<Write>):
     code, decision = reported_body(source, "read_one", "specialize", stage="inline")
     assert "tag-wrapper" in decision and "call " not in code, (decision, code)
 
+    # The wrapper is shared by an early and a late caller. Both arms
+    # return a leaf's result and the whole wrapper fits the normal limit.
+    branches = """    if i == 0:
+        return fetch(data, 2)
+    return fetch(data, i)
+
+"""
+    fork = text[:text.index("    let v = fetch")] + branches + text[text.index("fn visit"):]
+    source.write_text(fork.replace("fn main(", again + "fn main(")
+                      + "        out.print_int(read_one(data.slice(), n))\n")
+    scores = [109 if i >= 8 else 0 if i in (0, 2) else 13 for i in range(11)]
+    source.with_suffix(".expected").write_text("".join(
+        f"{sum(scores[:i])}\n{v}\n" for i, v in enumerate(scores)))
+    assert "call " not in body(source, "read_one")
+    assert "call " in body(source, "read_one", WITCHY_NATIVE_OPT_DISABLE="tagcalls")
+
 
 def check_single_bit_divisors():
     # All incoming seeds and every back edge have to preserve the bit

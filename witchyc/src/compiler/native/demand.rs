@@ -336,7 +336,9 @@ pub(super) struct Private {
 
 impl Private {
     // Reverse discovery puts shared helpers behind their later callers.
-    // Prefer short wrappers with one observed two-word leaf call.
+    // Prefer short wrappers exposing a two-word leaf on any arm. Even
+    // when another arm calls a large helper, the caller may expose the
+    // leaf's result and address through an ordinary stack argument.
     // This is an availability hint. Every use is still priced on CLIF.
     pub(super) fn tag_order(
         &mut self, plan: &Plan, leaves: &[bool], functions: &[super::Function],
@@ -350,10 +352,11 @@ impl Private {
                 continue;
             }
             let at = edges.partition_point(|&(source, _)| source < target);
-            let Some(&(source, leaf)) = edges.get(at) else { continue };
-            if source != target || edges.get(at + 1).is_some_and(|e| e.0 == target)
-                || !leaves[plan.instances[leaf].definition.0 as usize]
-                || functions[leaf].signature.returns.len() != 2
+            if edges.get(at + 8).is_some_and(|e| e.0 == target)
+                || !edges[at..].iter().take_while(|e| e.0 == target).any(|&(_, leaf)| {
+                    leaves[plan.instances[leaf].definition.0 as usize]
+                        && functions[leaf].signature.returns.len() == 2
+                })
             {
                 continue;
             }
