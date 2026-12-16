@@ -933,6 +933,11 @@ fn object(
         optimizer.schedule_reads(&mut context.func, &lowered.roots, i)?;
         optimizer.frames(&mut context.func, i)?;
         optimizer.finish_pairs(i, pairs, &mut context.func)?;
+        if optimizer.partial_budget != 0 && demanded.reuse_stack && !function.indirect_result()
+            && !instance.function.suspends && i != plan.main as usize
+        {
+            candidates.partial(function.id, &context.func, frame, &lowered.roots, &mut optimizer.partial_budget);
+        }
         let function_id = function.id;
         optimizer.publish_byte_table(i, &instance.function, &mut functions[i], &context.func, &literals)?;
         optimizer.publish_condition(i, &instance.function, &mut functions, &context.func, revisit)?;

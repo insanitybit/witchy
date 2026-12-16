@@ -15,6 +15,7 @@ mod literals;
 pub(super) mod loan_reads;
 pub(super) use literals::carry_field;
 mod recursion;
+mod partial;
 pub(super) use recursion::cheap_entry;
 pub(super) mod specialize;
 use stack::{forward_stack_loads, remove_unobserved_stack_stores, stack_address};
@@ -47,6 +48,7 @@ const EXPOSURE_ALLOWANCE: usize = 16;
 const CALLER_BUDGET: usize = 512;
 
 pub(super) struct Candidates {
+    paths: BTreeMap<FuncId, partial::Path>,
     bodies: BTreeMap<FuncId, Candidate>,
     /// Every function some candidate's body calls, a candidate or not.
     called: BTreeSet<FuncId>,
@@ -77,6 +79,7 @@ impl Default for Candidates {
     fn default() -> Self {
         let mode = std::env::var("WITCHY_NATIVE_INLINING").ok();
         Self {
+            paths: BTreeMap::new(),
             bodies: BTreeMap::new(),
             called: BTreeSet::new(),
             recursive: BTreeSet::new(),
@@ -291,7 +294,7 @@ impl Candidates {
         } else {
             None
         };
-        if (recursive.is_some() || !self.bodies.is_empty()) && !context.func.dfg.ext_funcs.is_empty() {
+        if (recursive.is_some() || !self.bodies.is_empty() || !self.paths.is_empty()) && !context.func.dfg.ext_funcs.is_empty() {
             let mut exposed_stack = false;
             context
                 .inline(Caller {
@@ -325,6 +328,34 @@ struct Caller<'a> {
     function: FuncId,
     instructions: usize,
     frame: u32,
+}
+
+impl<'a> Caller<'a> {
+    fn partial(&mut self, callee: FuncId, caller: &ir::Function, site: ir::Inst,
+               arguments: &[ir::Value]) -> InlineCommand<'a> {
+        // A partial copy has exactly one call back to the original
+        // function. Do not visit that call again.
+        let work = &mut self.stats.special;
+        if let Some(path) = self.candidates.paths.get(&callee)
+            && work.clones < work.limit && path.frame <= self.frame
+            && path.body.dfg.num_insts() <= self.instructions
+            && work.visits + path.body.dfg.num_insts() <= work.budget
+        {
+            let cost = path.body.dfg.num_insts();
+            work.attempts += 1;
+            work.visits += cost;
+            work.clones += 1;
+            work.growth += cost;
+            work.record(site, "short-return");
+            self.frame -= path.frame;
+            self.instructions -= cost;
+            let stack = arguments.iter().any(|&v| stack_address(&caller.dfg, v).is_some());
+            self.stats.capture_candidate |= stack;
+            *self.exposed_stack |= stack;
+            return InlineCommand::Inline { callee: Cow::Borrowed(&path.body), visit_callee: false };
+        }
+        InlineCommand::KeepCall
+    }
 }
 
 impl Inline for Caller<'_> {
@@ -371,7 +402,7 @@ impl Inline for Caller<'_> {
             indirect_result,
         }) = self.candidates.bodies.get(&callee)
         else {
-            return InlineCommand::KeepCall;
+            return self.partial(callee, caller, site, arguments);
         };
         // The generated reader has a single private cursor. Other calls
         // can introduce new symbols only when a known argument selects
@@ -425,7 +456,7 @@ impl Inline for Caller<'_> {
             };
             let Some(copy) = self.stats.special.specialize(caller, site, arguments, offer) else {
                 literal!("size");
-                return InlineCommand::KeepCall;
+                return self.partial(callee, caller, site, arguments);
             };
             copy
         } else {
@@ -516,7 +547,7 @@ mod tests {
     }
 
     fn candidates(bodies: &[(u32, &[u32])]) -> Candidates {
-        let mut candidates = Candidates { bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
+        let mut candidates = Candidates { paths: BTreeMap::new(), bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
         for &(id, calls) in bodies {
             candidates.consider(FuncId::from_u32(id), &body(id, calls), 0, false, false, false, &mut 0);
             assert!(candidates.bodies.contains_key(&FuncId::from_u32(id)), "{id} is small enough to be a candidate");
@@ -627,7 +658,7 @@ mod tests {
     fn inlined_bodies_name_the_heap_through_one_global_value() {
         let (mut leaf, block, word) = reads_the_heap(1);
         cranelift_codegen::cursor::FuncCursor::new(&mut leaf).at_bottom(block).ins().return_(&[word]);
-        let mut candidates = Candidates { bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
+        let mut candidates = Candidates { paths: BTreeMap::new(), bodies: BTreeMap::new(), called: BTreeSet::new(), recursive: BTreeSet::new(), selective: true, enabled: true };
         candidates.consider(FuncId::from_u32(1), &leaf, 0, false, false, false, &mut 0);
 
         // The caller reads the heap itself and calls the leaf twice.

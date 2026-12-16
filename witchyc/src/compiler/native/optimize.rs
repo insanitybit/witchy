@@ -143,6 +143,7 @@ pub(super) struct Pipeline {
     special_clones: usize,
     special_budget: usize,
     pub(super) special_leaf_budget: usize,
+    pub(super) partial_budget: usize,
     edge_budget: usize,
     selects: bool,
     select_steps: bool,
@@ -378,6 +379,7 @@ impl Pipeline {
         let mut relations = literals;
         let mut residual = literals;
         let mut specialize = literals;
+        let mut partial = literals;
         let mut tag_calls = literals;
         let mut recursion = literals;
         let mut tail_calls = literals;
@@ -415,6 +417,7 @@ impl Pipeline {
             match name {
                 "" => (),
                 "specialize" => specialize = false,
+                "partial" => partial = false,
                 "tagcalls" => tag_calls = false,
                 "recursion" => recursion = false,
                 "tailcalls" => tail_calls = false,
@@ -661,6 +664,7 @@ impl Pipeline {
             recursion: recursion && specialize && joined,
             split_recursion,
             tail_budget: (tail_calls && recursion && specialize && joined).then_some(cap(1 << 16)),
+            partial_budget: if specialize && partial { cap(8192) } else { 0 },
             special_leaf_budget: if specialize && relations { cap(4096) } else { 0 },
             special_budget: if specialize { cap(65536) } else { 0 },
             columns: columns && scalar,
