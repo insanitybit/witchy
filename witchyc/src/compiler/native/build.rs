@@ -56,9 +56,9 @@ pub(in crate::compiler) fn build_native_in(input: &Path, output: &Path, expected
 /// The resident compiler's manifest-bound native build: `current` checks the request's input
 /// key against the snapshot read, and again against the snapshot before publication.
 pub(in crate::compiler) fn build_native_checked(input: &Path, output: &Path, session: Option<&mut proof_session::Session>,
-    manifest: &Path, expected_manifest: &str, current: &dyn Fn(&BuildInput) -> Result<(), String>,
+    native: &mut Session, manifest: &Path, expected_manifest: &str, current: &dyn Fn(&BuildInput) -> Result<(), String>,
 ) -> Result<super::Times, String> {
-    build_native_snapshot(input, output, None, session, true, Some(manifest), Some(expected_manifest), current, false, None)
+    build_native_snapshot(input, output, None, session, true, Some(manifest), Some(expected_manifest), current, false, Some(native))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -82,23 +82,32 @@ fn build_native_snapshot(input: &Path, output: &Path, expected: Option<&str>,
         return Err("build request manifest identity mismatch".into());
     }
     // Refuse replacement of any input file, including an imported source.
-    if let Ok(target) = output.canonicalize()
-        && (snapshot.parts.iter().any(|part| part.identity == target)
-            || input.with_extension("policy").canonicalize().ok().as_ref() == Some(&target)
-            || manifest.and_then(|m| m.canonicalize().ok()).as_ref() == Some(&target))
+    let existing = output.canonicalize();
+    if let Ok(target) = &existing
+        && (snapshot.parts.iter().any(|part| &part.identity == target)
+            || input.with_extension("policy").canonicalize().ok().as_ref() == Some(target)
+            || manifest.and_then(|m| m.canonicalize().ok()).as_ref() == Some(target))
     {
         return Err("source, policy, manifest and executable output must be different files".into());
     }
-    let gate = policy_gate(input, &snapshot);
     let read = start.elapsed();
-    let (object, mut times) = super::compile(
-        &snapshot.source, &starts(&snapshot.parts), session.as_deref_mut(), &gate,
-        launch.as_ref().map(|(text, digest)| super::Manifest { text, digest, test: None }),
-        native.as_deref_mut(),
-    ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?;
+    let remote = if native.is_none() && finish {
+        super::worker::request(input, existing.is_ok(), &snapshot, launch.as_ref(), session.as_deref_mut())
+    } else { None };
+    let (object, mut times) = match remote {
+        Some(compiled) => compiled,
+        None => super::compile(
+            &snapshot.source, &starts(&snapshot.parts), session.as_deref_mut(), &policy_gate(input, &snapshot),
+            launch.as_ref().map(|(text, digest)| super::Manifest { text, digest, test: None }),
+            native.as_deref_mut(),
+        ).map_err(|error| render_build_refusal(&snapshot.source, &snapshot.parts, &error))?,
+    };
     times.read_ns = read.as_nanos();
     let c = super::super::files::c_directories(&snapshot.parts)?;
-    let image = super::link(output, &object, &c, &mut times, native.map(|state| &state.links))?;
+    // Only an explicit build-session pins the external linker. Independent
+    // requests must each resolve their own driver and SDK.
+    let links = native.filter(|_| !finish).map(|state| &state.links);
+    let image = super::link(output, &object, &c, &mut times, links)?;
     let start = std::time::Instant::now();
     if let Some(checker) = &mut session {
         checker.validate_publication().map_err(|e| display(&e))?;
@@ -231,7 +240,7 @@ mod tests {
         fs::write(&output, b"prior executable").unwrap();
         let identity = proof_digest::bytes(original).unwrap();
         let rechecking = Cell::new(false);
-        let result = build_native_checked(&input, &output, None, &manifest, &identity, &|_| {
+        let result = build_native_checked(&input, &output, None, &mut Default::default(), &manifest, &identity, &|_| {
             if rechecking.replace(true) {
                 fs::write(&manifest, b"[launch]\nversion = 1\n# b\n").map_err(|e| e.to_string())?;
             }

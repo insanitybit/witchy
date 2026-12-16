@@ -345,7 +345,7 @@ impl Lower<'_> {
         let result=self.ty(f.result)?;
         if self.layouts.flat(result).len()>32 {return Err(Diagnostic::new("W0401",0..0,"a result holds at most 32 numbers: return a large array through `&mut`"));}
         self.indexed.clear();
-        let body=self.block(f.body,&ranges)?;
+        let body=self.block(std::sync::Arc::unwrap_or_clone(f.body),&ranges)?;
         // Arrays indexed in place join the addressed locals in the frame (benchmark: `a[i]` on a
         // [U64; 16] chose among 16 locals, 4.6x slower than the same array through a slice).
         let indexed=std::mem::take(&mut self.indexed);

@@ -904,6 +904,17 @@ pub(super) fn request_sizes(goals: &[Goal]) -> Result<Vec<usize>> {
         Ok(super::proof_module::emit(super::proof_module::Namespace::Current, &references, None)?.audited(&super::proof_module::sizing_marker())?.len())
     }).collect()
 }
+/// Resolve the complete obligation list before consulting any evidence,
+/// including authored lemmas that have no generated source site.
+pub(super) fn resolve(program: &a::Program, source_goals: Vec<Goal>, measurements: &mut super::proof_measure::Measurements) -> Result<Vec<Goal>> {
+    let mut goals = goals(program)?;
+    goals.extend(source_goals);
+    measurements.selected_goals = goals.len();
+    measurements.statement_bytes = goals.iter().map(|goal| goal.statement.len()).sum();
+    measurements.checked_nodes = goals.iter().map(|goal| goal.nodes).sum();
+    Ok(goals)
+}
+
 pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super::proof_body::Prepared, mut session: Option<&mut super::proof_session::Session>, refusal: &mut Refusal, selected: Option<&mut SelectedProofs<'_>>) -> Result<Checked> {
     let super::proof_body::Prepared { goals:source_goals, sites, .. } = prepared;
     let phase = Instant::now();
@@ -913,10 +924,7 @@ pub(super) fn check_prepared(program: &a::Program, source: &str, prepared: super
     let record=source_goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.record));
     let record_callers=source_goals.iter().any(|g|g.source.as_ref().is_some_and(|s|s.record&&s.kind=="call_precondition"));
     let owned_posts=source_goals.iter().any(|g|g.prover.as_ref().is_some_and(|p|p.starts_with(super::record_post::MARKER)));
-    let mut goals = goals(program)?;goals.extend(source_goals);
-    measurements.selected_goals = goals.len();
-    measurements.statement_bytes = goals.iter().map(|goal| goal.statement.len()).sum();
-    measurements.checked_nodes = goals.iter().map(|goal| goal.nodes).sum();
+    let goals = resolve(program, source_goals, &mut measurements)?;
     measurements.goal_resolution_ns = phase.elapsed().as_nanos();
     if goals.is_empty() { return Ok(Checked { inventory: String::new(), fresh: String::new(), invocations: 0, measurements }); }
     let phase = Instant::now();

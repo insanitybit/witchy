@@ -145,7 +145,7 @@ fn constructor_resource_closure_rejects_a_live_focus_on_code_return() {
     }
     // Deliberately corrupt an already checked constructor to isolate the VC's
     // independent lifetime closure, beyond SourceFlow's earlier refusal.
-    poison(&mut f.body);
+    poison(std::sync::Arc::make_mut(&mut f.body).as_mut_slice());
     let(goal,sealed)=super::record_model::body(&f,f.contract.as_ref().unwrap().record.as_ref().unwrap(),&logical.types).unwrap();
     assert!(sealed.arms.is_empty());assert!(goal.statement.contains("¬ True"));
 }

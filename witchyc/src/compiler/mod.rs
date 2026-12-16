@@ -31,6 +31,8 @@ mod semantic_types;
 mod extent;
 #[cfg(witchy_native_host)]
 mod native;
+#[cfg(witchy_native_host)]
+pub use native::worker::{enable as enable_native_worker, run as native_worker};
 mod instances;
 mod call_graph;
 mod contract;

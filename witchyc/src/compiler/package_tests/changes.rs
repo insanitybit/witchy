@@ -220,7 +220,7 @@ impl Graph<'_> {
         match reference {
             Reference::Function(id) => {
                 let f = &self.plan.instances.get(id)?.function;
-                let mut body = f.body.clone();
+                let mut body = f.body.as_ref().clone();
                 plain(&mut body);
                 write!(text, "{:?} {:?} {:?} {:?} {:?} {} {}", f.params, f.result, f.addressed, f.steps, f.overwrites, f.suspends, f.nopanic.is_some()).ok()?;
                 for local in &f.locals { write!(text, " {}:{:?}:{}", local.id, local.ty, local.mutable).ok()?; }

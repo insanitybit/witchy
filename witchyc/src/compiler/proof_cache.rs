@@ -365,11 +365,25 @@ impl Cache {
         }
     }
 
-    fn memoized_key(
-        &self, goal: &Goal, memo: &mut KeyMemo, bytes: usize, entries: usize,
+    fn memoized_key(&self, goal: &Goal, memo: &mut KeyMemo, bytes: usize, entries: usize) -> Result<String> {
+        Self::compute_key(&self.binding, goal, memo, bytes, entries)
+    }
+
+    #[cfg(test)]
+    fn derive_key(&self, goal: &Goal) -> Result<String> { Self::derive(&self.binding, goal) }
+
+    // A worker only derives keys. The invoking CLI opens and checks the
+    // current journal, and owns the proof session until publication.
+    #[cfg(witchy_native_host)]
+    pub(super) fn worker_key(binding: &str, goal: &Goal, memo: &mut KeyMemo) -> Result<String> {
+        Self::compute_key(binding, goal, memo, 512 * 1024, 1024)
+    }
+
+    fn compute_key(
+        binding: &str, goal: &Goal, memo: &mut KeyMemo, bytes: usize, entries: usize,
     ) -> Result<String> {
-        if memo.binding != self.binding {
-            *memo = KeyMemo { binding: self.binding.clone(), ..Default::default() };
+        if memo.binding != binding {
+            *memo = KeyMemo { binding: binding.to_owned(), ..Default::default() };
         }
         let script = goal.prover.as_deref().unwrap_or("");
         let scripted = goal.prover.is_some();
@@ -380,7 +394,7 @@ impl Cache {
         {
             return Ok(stored.key.clone());
         }
-        let key = self.derive_key(goal)?;
+        let key = Self::derive(binding, goal)?;
         let cost = goal.statement.len() + script.len();
         if entries != 0 && cost <= bytes.min(128 * 1024) {
             if memo.bytes + cost > bytes || memo.count >= entries {
@@ -396,9 +410,9 @@ impl Cache {
         Ok(key)
     }
 
-    fn derive_key(&self, goal: &Goal) -> Result<String> {
+    fn derive(binding: &str, goal: &Goal) -> Result<String> {
         let module = super::proof_module::emit(super::proof_module::Namespace::Current, &[goal], None)?.audited("WITCHY_PROOF_CACHE_V1")?;
-        let key = format!("{SCHEMA}\0{}\0{module}", self.binding);
+        let key = format!("{SCHEMA}\0{}\0{module}", binding);
         digest::bytes(key.as_bytes()).map_err(|_| error("proof cache key I/O"))
     }
     /// Coalesce builds with the same proof set, while letting partial overlaps
@@ -462,7 +476,13 @@ impl Cache {
     /// acceptance, emitting and hashing each goal's Lean module twice: 2026-11-19, 11% of a
     /// warm hello-world build). A refusal is reported first, as before.
     pub(super) fn find(&self, goal: &Goal) -> Result<Found> {
-        let key = self.key(goal)?;
+        self.find_key(self.key(goal)?)
+    }
+    pub(super) fn find_key(&self, key: String) -> Result<Found> {
+        // Earlier journals use the key itself as a relative filename.
+        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(error("invalid proof key"));
+        }
         if let Some(message) = self.refusals()?.get(&key).cloned() { return Ok(Found::Refused(message)); }
         Ok(match self.lookup_key(key)? { Some(axioms) => Found::Accepted(axioms), None => Found::Missing })
     }

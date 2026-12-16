@@ -312,7 +312,9 @@ pub(super) struct Function {
     pub locals: Vec<LogicalLocal>,
     /// The source name of each named local, by id (a refused proof names what it assigns).
     pub local_names: std::collections::BTreeMap<u32, String>,
-    pub body: Vec<Stmt>,
+    /// A session can keep the checked form while specialization owns and
+    /// edits its own copy. Generic and unused bodies stay shared until then.
+    pub body: std::sync::Arc<Vec<Stmt>>,
     pub addressed: BTreeSet<u32>,
     pub element_limits: Vec<Ty>,
     /// A trait method: no body. Calls are replaced by the implementing type's method.

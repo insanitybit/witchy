@@ -1004,6 +1004,53 @@ pub(super) fn render_build_refusal(source: &str, parts: &[Part], error: &crate::
     all.join("\n")
 }
 
+/// The client always checks the compiler's actual imports and key-law
+/// dependencies against the files it read, including on worker builds.
+pub(super) fn check_modules(
+    parts: &[Part], imports: &[(u32, String, u32)], key_roots: &[(String, u32)],
+) -> Result<(), String> {
+    let edges = parts.iter().enumerate().flat_map(|(from,p)| p.edges.iter().map(move |(alias,to)| (from as u32,alias,*to)));
+    if !edges.eq(imports.iter().filter(|(from,_,_)| (*from as usize)<parts.len()).map(|(from,name,to)| (*from,name,*to))) {
+        return Err("module imports must come from the resolved source graph".into());
+    }
+    // The key law trusts String and Span as the library's (`key_law.rs`): each it relied on
+    // must be declared in the library's own file, not a program's own type of that name
+    // (review). And what that file reaches must be the library's too (review round 2: a copy
+    // of wasm-string.wy with the library's exact text imported an edited wasm-vec.wy beside
+    // it): the library's files import one another by their own names, so every bundled file
+    // with a library file's name must hold exactly that file's text.
+    if !key_roots.is_empty() {
+        // Each part compared with the library's text once, not once per root that names it.
+        let library: Vec<bool> = parts.iter().map(library_part).collect();
+        if let Some((name, _)) = key_roots.iter().find(|(_, m)| !library.get(*m as usize).copied().unwrap_or(false)) {
+            if name.starts_with("impl ") {
+                return Err(format!("`{name}` is trusted as the library's by the key law, and this one is written in a file of the program: only the library implements these traits for its own key types"));
+            }
+            return Err(format!("`{name}` is trusted as the library's by the key law, and this `{name}` is declared in a file of the program, not the library: give the program's own another name, or import the library's"));
+        }
+        if let Some((part, _)) = parts.iter().zip(&library).find(|(part, library)| STANDARD.iter().any(|(file, _)| part.path.file_name().and_then(|n| n.to_str()) == Some(*file) || part.identity.file_name().and_then(|n| n.to_str()) == Some(*file)) && !**library) {
+            return Err(format!("{} has the name of a standard library file and other text, and the key law trusts the library's String and Span: the program may not stand in its own copy", part.path.display()));
+        }
+        // By identity, not name (review round 13: an edited vec imported first as
+        // `WASM-VEC.WY`, or through a symlink, was the file a byte-exact copy of wasm-string.wy
+        // then got for `import "wasm-vec.wy"`, since a file enters the bundle once): every file
+        // an on-disk library copy imports must itself hold the library's text.
+        for (part, _) in parts.iter().zip(&library).filter(|(_, library)| **library) {
+            if standard(&part.path).is_some() { continue; }
+            for identity in &part.imports {
+                let Some(target) = parts.iter().position(|p| p.identity == *identity) else {
+                    return Err(format!("{} imports {}, which is not in the build", part.path.display(), identity.display()));
+                };
+                let (target, library) = (&parts[target], library[target]);
+                if !library {
+                    return Err(format!("{} imports {}, which is not the library's text, and the key law trusts the library's files: the program may not stand in its own copy", part.path.display(), target.path.display()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn policy_gate(input: &Path, snapshot: &BuildInput)
     -> impl Fn(&crate::ast::Program, &super::logical_body::Program) -> Result<(), String>
 {
@@ -1022,47 +1069,7 @@ pub(super) fn policy_gate_with_releases(input: &Path, snapshot: &BuildInput, rel
 
     let base = policy.parent().filter(|dir| !dir.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     move |syntax: &crate::ast::Program, logical: &super::logical_body::Program| -> Result<(), String> {
-        // The key law trusts String and Span as the library's (`key_law.rs`): each it relied on
-        // must be declared in a standard file, not a program's own type of that name (review).
-        let edges = parts.iter().enumerate().flat_map(|(from,p)| p.edges.iter().map(move |(alias,to)| (from as u32,alias,*to)));
-        if !edges.eq(syntax.imports.iter().filter(|(from,_,_)| (*from as usize)<parts.len()).map(|(from,name,to)| (*from,name,*to))) {
-            return Err("module imports must come from the resolved source graph".into());
-        }
-        // The key law trusts String and Span as the library's (`key_law.rs`): each it relied on
-        // must be declared in the library's own file, not a program's own type of that name
-        // (review). And what that file reaches must be the library's too (review round 2: a copy
-        // of wasm-string.wy with the library's exact text imported an edited wasm-vec.wy beside
-        // it): the library's files import one another by their own names, so every bundled file
-        // with a library file's name must hold exactly that file's text.
-        if !syntax.key_roots.is_empty() {
-            // Each part compared with the library's text once, not once per root that names it.
-            let library: Vec<bool> = parts.iter().map(library_part).collect();
-            if let Some((name, _)) = syntax.key_roots.iter().find(|(_, m)| !library.get(*m as usize).copied().unwrap_or(false)) {
-                if name.starts_with("impl ") {
-                    return Err(format!("`{name}` is trusted as the library's by the key law, and this one is written in a file of the program: only the library implements these traits for its own key types"));
-                }
-                return Err(format!("`{name}` is trusted as the library's by the key law, and this `{name}` is declared in a file of the program, not the library: give the program's own another name, or import the library's"));
-            }
-            if let Some((part, _)) = parts.iter().zip(&library).find(|(part, library)| STANDARD.iter().any(|(file, _)| part.path.file_name().and_then(|n| n.to_str()) == Some(*file) || part.identity.file_name().and_then(|n| n.to_str()) == Some(*file)) && !**library) {
-                return Err(format!("{} has the name of a standard library file and other text, and the key law trusts the library's String and Span: the program may not stand in its own copy", part.path.display()));
-            }
-            // By identity, not name (review round 13: an edited vec imported first as
-            // `WASM-VEC.WY`, or through a symlink, was the file a byte-exact copy of wasm-string.wy
-            // then got for `import "wasm-vec.wy"`, since a file enters the bundle once): every file
-            // an on-disk library copy imports must itself hold the library's text.
-            for (part, _) in parts.iter().zip(&library).filter(|(_, library)| **library) {
-                if standard(&part.path).is_some() { continue; }
-                for identity in &part.imports {
-                    let Some(target) = parts.iter().position(|p| p.identity == *identity) else {
-                        return Err(format!("{} imports {}, which is not in the build", part.path.display(), identity.display()));
-                    };
-                    let (target, library) = (&parts[target], library[target]);
-                    if !library {
-                        return Err(format!("{} imports {}, which is not the library's text, and the key law trusts the library's files: the program may not stand in its own copy", part.path.display(), target.path.display()));
-                    }
-                }
-            }
-        }
+        check_modules(parts, &syntax.imports, &syntax.key_roots)?;
         let Some(rules) = rules else { return Ok(()) };
         let uses = super::caps::file_uses(logical, super::caps::main_grant(syntax), &names(&parts, &base));
         let mut violations = super::caps::check_policy(&uses, rules)?;

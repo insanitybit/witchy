@@ -8,6 +8,7 @@ mod ranges;
 mod byte_table;
 mod code_cache;
 mod emit;
+pub(super) mod worker;
 mod input;
 mod output;
 mod optimize;
@@ -96,6 +97,9 @@ pub(super) struct Times {
     pub publish_ns: u128,
     functions: usize,
     reused_functions: usize,
+    reused_bodies: usize,
+    reused_object: bool,
+    worker: u32,
 }
 
 impl Times {
@@ -104,7 +108,7 @@ impl Times {
             concat!(
                 "{{\"read_ns\":{},\"parse_ns\":{},\"check_ns\":{},\"vc_ns\":{},",
                 "\"proof_ns\":{},\"lean_invocations\":{},\"plan_ns\":{},\"lower_ns\":{},",
-                "\"codegen_ns\":{},\"object_ns\":{},\"link_ns\":{},\"prelinked\":{},\"publish_ns\":{},\"functions\":{},\"reused_functions\":{},\"proof_detail\":{}}}"
+                "\"codegen_ns\":{},\"object_ns\":{},\"link_ns\":{},\"prelinked\":{},\"publish_ns\":{},\"functions\":{},\"reused_functions\":{},\"reused_bodies\":{},\"reused_object\":{},\"worker_pid\":{},\"proof_detail\":{}}}"
             ),
             self.read_ns,
             self.parse_ns,
@@ -121,6 +125,9 @@ impl Times {
             self.publish_ns,
             self.functions,
             self.reused_functions,
+            self.reused_bodies,
+            self.reused_object,
+            self.worker,
             self.proof.json(),
         )
     }
@@ -174,11 +181,25 @@ fn compile(
     manifest: Option<Manifest>,
     mut native: Option<&mut build::Session>,
 ) -> Result<(NativeObject, Times)> {
+    let (checked, measured) = analyze(source, modules, session.as_deref_mut(), gate, native.as_deref_mut())?;
+    let reused = native.as_ref().map_or(0, |state| state.bodies.reused());
+    let (object, mut times) = compile_checked(source, checked, measured, session, manifest, None, native.map(|state| &mut state.code))?;
+    times.reused_bodies = reused;
+    Ok((object, times))
+}
+
+fn analyze(
+    source: &str,
+    modules: &[usize],
+    session: Option<&mut proof_session::Session>,
+    gate: Gate,
+    native: Option<&mut build::Session>,
+) -> Result<(std::sync::Arc<super::compiler_session::CheckedSource>, super::Measurements)> {
     let target = crate::parser::Target::native_host().expect("supported native backend");
-    let (checked, measured) = analyze_gated(source, session.as_deref_mut(), Some(gate), || {
+    analyze_gated(source, session, Some(gate), || {
         // A checkpoint holds checked declarations and bodies. Bound the
         // source it may retain and release it on an oversized request.
-        let cache = native.as_deref_mut().and_then(|state| {
+        let cache = native.and_then(|state| {
             if source.len() > 512 * 1024 {
                 state.bodies = Default::default();
                 state.parsed = Default::default();
@@ -188,8 +209,7 @@ fn compile(
             }
         });
         super::compiler_session::analyze_with_bodies(source, modules, target, cache)
-    })?;
-    compile_checked(source, checked, measured, session, manifest, None, native.map(|state| &mut state.code))
+    })
 }
 
 fn compile_checked(
@@ -200,6 +220,20 @@ fn compile_checked(
     manifest: Option<Manifest<'_>>,
     selected: Option<&mut super::proof::SelectedProofs<'_>>,
     cache: Option<&mut code_cache::Cache>,
+) -> Result<(NativeObject, Times)> {
+    compile_with(source, checked, measured, manifest, cache, |syntax, goals, left_out| {
+        let proof = verify_build(syntax, source, goals, session, left_out, selected)?;
+        Ok((proof.invocations, proof.measurements))
+    })
+}
+
+fn compile_with(
+    source: &str,
+    checked: std::sync::Arc<super::compiler_session::CheckedSource>,
+    measured: super::Measurements,
+    manifest: Option<Manifest<'_>>,
+    cache: Option<&mut code_cache::Cache>,
+    verify: impl FnOnce(&crate::ast::Program, super::proof_body::Prepared, &str) -> Result<(usize, proof_measure::Measurements)>,
 ) -> Result<(NativeObject, Times)> {
     // The manifest is checked against this exact checked `main`, before any proof work.
     let test = manifest.as_ref().and_then(|manifest| manifest.test);
@@ -259,10 +293,8 @@ fn compile_checked(
     let (goals, left_out) = unreached.select(goals);
     let proved_sites = goals.proved_sites.clone();
     let proved = goals.proved_arithmetic.clone();
-    let proofs = verify_build(&syntax, source, goals, session, &left_out, selected)?;
+    (times.lean_invocations, times.proof) = verify(&syntax, goals, &left_out)?;
     times.proof_ns = phase.elapsed().as_nanos();
-    times.lean_invocations = proofs.invocations;
-    times.proof = proofs.measurements;
     let phase = Instant::now();
     traps::check_pure(&plan)?;
     if let Some(promises) = traps::Promises::prepare(&plan) {
@@ -378,7 +410,7 @@ fn entry_grants(plan: &instances::Plan) -> Result<u64> {
     let mut grants = 0;
     // The front end emits synthetic grant bindings first. A grantable
     // record may expand into one policy handle plus local field lookups.
-    for statement in &entry.body {
+    for statement in entry.body.iter() {
         let Stmt::Set(_, value) = statement else {
             break;
         };

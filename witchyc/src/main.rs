@@ -119,6 +119,13 @@ fn main() -> ExitCode {
 }
 fn run() -> ExitCode {
     let mut args: Vec<_> = env::args().skip(1).collect();
+    #[cfg(witchy_native_host)]
+    if matches!(args.as_slice(), [arg] if arg == "__native-worker") {
+        return match witchy_two::compiler::native_worker() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
@@ -204,6 +211,8 @@ fn run() -> ExitCode {
         }
         if sized { eprintln!("{USAGE}"); return ExitCode::FAILURE; }
         let target = &target["--target=".len()..];
+        #[cfg(witchy_native_host)]
+        witchy_two::compiler::enable_native_worker();
         let result = if reviewed_stdin {
             witchy_two::compiler::build_native_reviewed_project(
                 input.as_ref(), output.as_ref(), target, measure, manifest.unwrap(),

@@ -623,7 +623,7 @@ pub(in crate::compiler::native) fn normalize(
         borrowed: BTreeSet::new(),
     };
     let mut copy = f.clone();
-    pass.block(&mut copy.body);
+    pass.block(std::sync::Arc::make_mut(&mut copy.body).as_mut_slice());
     pass.stats.growth = growth - pass.growth;
     *budget -= pass.stats.growth;
     if pass.stats.maps + pass.stats.calls + pass.stats.masks == 0 {

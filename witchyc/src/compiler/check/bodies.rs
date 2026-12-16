@@ -19,18 +19,106 @@ struct CheckpointEnvironment {
 #[derive(Clone)]
 struct BodyCheckpoint {
     environment: Option<CheckpointEnvironment>,
-    index: usize,
+    entry: Boundary,
+    imports: Option<Box<Boundary>>,
+    tail: Option<Box<Tail>>,
+    runs: Vec<Run>,
     input: a::Program,
+    functions: Vec<Function>,
+    effects: Vec<crate::compiler::effects::Facts>,
+}
+
+/// Body checking reads the resolved declarations, then threads type IDs
+/// and assertion labels through the bodies in declaration order. Keep
+/// at most three boundaries, before local functions and on either side
+/// of an edited interval. Check every input before reusing a suffix.
+#[derive(Clone)]
+struct Boundary {
+    index: usize,
+    functions: usize,
+    layouts: Types,
+    sites: BTreeMap<(usize, usize), (u32, String, String)>,
+}
+
+#[derive(Clone)]
+struct Tail {
+    entry: Boundary,
     layouts: Types,
     functions: Vec<Function>,
     effects: Vec<crate::compiler::effects::Facts>,
-    assertion_sites: BTreeMap<(usize, usize), (u32, String, String)>,
+    sites: BTreeMap<(usize, usize), (u32, String, String)>,
 }
 
-// Publishing sessions own their checkpoint, independent of thread-local
-// resident compiler workers. A single prefix is retained across requests.
+/// A run between edited helpers must leave every shared input as it
+/// found it. No per-function clones of the type table are kept.
+#[derive(Clone)]
+struct Run {
+    slots: std::ops::Range<usize>,
+    before: usize,
+    functions: Vec<Function>,
+    effects: Vec<crate::compiler::effects::Facts>,
+}
+
+impl BodyCheckpoint {
+    // All declarations, even ones after this prefix, contribute to the
+    // resolved environment. Preserve source positions for diagnostics.
+    fn prefix(&self, program: &a::Program, environment: &CheckpointEnvironment, index: usize) -> Option<&Boundary> {
+        if Some(environment) != self.environment.as_ref() || !program.same_checkpoint_metadata(&self.input) {
+            return None;
+        }
+        [&self.entry].into_iter().chain(self.imports.as_deref()).find(|entry| {
+            entry.index <= index && program.declarations.get(..entry.index)
+                == self.input.declarations.get(..entry.index)
+        })
+    }
+
+    fn can_repeat(&self, layouts: &Types, sites: &BTreeMap<(usize, usize), (u32, String, String)>) -> bool {
+        *sites == self.entry.sites && *layouts == self.entry.layouts
+    }
+}
+
+// Observe only clean runs between consecutive edits. Bound comparisons
+// against the complete type table independently of program size.
+fn clean_runs(previous: &a::Program, now: &a::Program, slots: std::ops::Range<usize>)
+    -> Vec<std::ops::Range<usize>>
+{
+    let mut runs = Vec::new();
+    let mut start = slots.start;
+    for index in slots {
+        if previous.declarations[index] != now.declarations[index] {
+            if start < index {
+                runs.push(start..index);
+                if runs.len() == 16 { break; }
+            }
+            start = index + 1;
+        }
+    }
+    runs
+}
+
 #[derive(Default)]
-pub(in crate::compiler) struct BodyCache(Option<Box<BodyCheckpoint>>);
+pub(in crate::compiler) struct BodyCache(Option<Box<BodyCheckpoint>>, usize);
+
+impl BodyCache {
+    pub(in crate::compiler) fn reused(&self) -> usize { self.1 }
+
+    // Initially cover edits to main. If a different declaration changes,
+    // learn that interval on the full pass. Keep one interval regardless
+    // of the number of edits. Exact positions matter for diagnostics.
+    fn edit(&self, program: &a::Program, main: usize) -> Option<std::ops::Range<usize>> {
+        let saved = self.0.as_ref()?;
+        let before = &saved.input.declarations;
+        let now = &program.declarations;
+        if before.len() != now.len() { return None; }
+        let mut changes = now.iter().zip(before).enumerate().filter(|(_, (a,b))| a != b);
+        let Some((first, _)) = changes.next() else {
+            return Some(saved.entry.index..saved.tail.as_ref().map_or(now.len(), |tail| tail.entry.index));
+        };
+        let last = changes.next_back().map_or(first, |(i,_)| i);
+        if first == main || !matches!(now[first], a::Declaration::Function(_)) { return None; }
+        Some(first..last + 1)
+    }
+}
 
 thread_local! {
     static BODY_CHECKPOINT: std::cell::RefCell<Option<BodyCheckpoint>> = const { std::cell::RefCell::new(None) };
@@ -233,18 +321,18 @@ impl BodyCheckpoint {
     // Copy live source positions only from an unnormalized environment.
     fn entry_edit(&self, program: &a::Program, target: crate::parser::Target) -> Option<CheckpointEnvironment> {
         let env = self.environment.as_ref()?;
-        let a::Declaration::Function(entry) = program.declarations.get(self.index)? else { return None };
+        let a::Declaration::Function(entry) = program.declarations.get(self.entry.index)? else { return None };
         if env.target != target || entry.name != "main"
             || entry.parameters.iter().any(|(_, ty)| matches!(ty, a::Type::Borrow { .. }))
             || matches!(&entry.result, a::Type::Named(name, _) if program.immovable.iter().any(|(n, _)| n == name))
             || env.signatures.get("main")?.shape != Shape::of(entry)
-            || !program.same_except_body(&self.input, self.index)
+            || !program.same_except_body(&self.input, self.entry.index)
         {
             return None;
         }
         Some(CheckpointEnvironment {
             target, main: env.main, secret_slots: env.secret_slots.clone(),
-            layouts: self.layouts.clone(), signatures: env.signatures.clone(),
+            layouts: self.entry.layouts.clone(), signatures: env.signatures.clone(),
             reach: env.reach.clone(), impls: env.impls.clone(),
         })
     }
@@ -261,8 +349,9 @@ fn check_bodies(
     let exact = cache.as_ref().and_then(|c| c.0.as_deref())
         .filter(|_| !collecting && !super::core_emit::recording())
         .and_then(|saved| Some((saved, saved.entry_edit(program, target)?)));
+    let mut restored = exact.is_some();
     let (initial, mut start, mut functions, mut effects, mut assertion_sites) = match exact {
-        Some((saved, initial)) => (initial, saved.index, saved.functions.clone(), saved.effects.clone(), saved.assertion_sites.clone()),
+        Some((saved, initial)) => (initial, saved.entry.index, saved.functions.clone(), saved.effects.clone(), saved.entry.sites.clone()),
         None => (headers(program, at, target)?, 0, Vec::new(), Vec::new(), BTreeMap::new()),
     };
     let CheckpointEnvironment { mut layouts, mut signatures, reach, impls, main, secret_slots, .. } = initial;
@@ -278,11 +367,14 @@ fn check_bodies(
     let has_opaque_returns = signatures.values().any(|signature| !signature.opaque_bounds.is_empty());
     // Checking only deferred generators' bodies (check/generators.rs): no other body, and no
     // checkpoint of a check that is not whole.
-    let reusable = start == 0 && (cache.is_some() || crate::compiler::compiler_session::active());
-    let checkpoint = (!has_opaque_returns && reusable && !collecting)
+    let reusable = !restored && (cache.is_some() || crate::compiler::compiler_session::active());
+    let main_slot = (!has_opaque_returns && reusable && !collecting && !super::core_emit::recording())
         .then(|| program.declarations.iter().position(|d| {
             matches!(d, a::Declaration::Function(f) if f.name == "main" && !f.required)
-        })).flatten().filter(|&index| index != 0);
+        })).flatten();
+    let interval = main_slot.and_then(|index| cache.as_ref()?.edit(program, index));
+    let checkpoint = interval.as_ref().map(|range| range.start)
+        .or_else(|| main_slot.filter(|&index| index != 0 || cache.is_some()));
     let mut environment = checkpoint.map(|_| {
         let mut signatures = signatures.clone();
         let mut reach = reach.clone();
@@ -304,18 +396,31 @@ fn check_bodies(
         }
         CheckpointEnvironment { target, main, secret_slots: secret_slots.clone(), layouts: layouts.clone(), signatures, reach, impls }
     });
-    if let Some(index) = checkpoint {
+    // Before the first local edit we don't know which helper will
+    // change. A second starting point lets the first such edit keep
+    // imported functions without predicting the edited declaration.
+    let home = checkpoint.filter(|_| cache.is_some() && program.starts.len() > 1).and_then(|end| {
+        program.declarations[..end].iter().position(|decl| matches!(decl,
+            a::Declaration::Function(f) if f.module as usize + 1 == program.starts.len()
+        )).filter(|&i| i != 0)
+    });
+    let mut imports = None;
+    if let (Some(index), Some(env)) = (checkpoint, &environment) {
         let mut restore = |saved: Option<&BodyCheckpoint>| {
-            if let Some(saved) = saved.filter(|saved| {
-                saved.index == index && environment.is_some() && environment == saved.environment
-                    && program.same_checkpoint_metadata(&saved.input)
-                    && program.declarations.get(..index) == saved.input.declarations.get(..index)
-            }) {
-                layouts = saved.layouts.clone();
-                functions = saved.functions.clone();
-                effects = saved.effects.clone();
-                assertion_sites = saved.assertion_sites.clone();
-                start = index;
+            let Some(saved) = saved else { return };
+            let Some(entry) = saved.prefix(program, env, index) else { return };
+            layouts = entry.layouts.clone();
+            functions = saved.functions[..entry.functions].to_vec();
+            effects = saved.effects[..entry.functions].to_vec();
+            assertion_sites = entry.sites.clone();
+            start = entry.index;
+            // Relearn a changed interval even when its prefix matches.
+            restored = saved.entry.index == index && start == index
+                && interval.as_ref().is_none_or(|range| {
+                    range.end == saved.tail.as_ref().map_or(program.declarations.len(), |t| t.entry.index)
+                });
+            if !restored && home.is_some_and(|i| i < start) {
+                imports = saved.imports.clone();
             }
         };
         if let Some(cache) = &cache {
@@ -324,7 +429,15 @@ fn check_bodies(
             BODY_CHECKPOINT.with_borrow(|saved| restore(saved.as_ref()));
         }
     }
-    let mut pending = None;
+    let previous = cache.as_ref().and_then(|c| c.0.as_deref());
+    let learn = match (&interval, previous) {
+        (Some(range), Some(saved)) if !restored => clean_runs(&saved.input, program, range.clone()),
+        _ => Vec::new(),
+    };
+    let mut observing: Option<(&std::ops::Range<usize>, usize)> = None;
+    let mut pending: Option<BodyCheckpoint> = None;
+    let mut boundary = None;
+    let mut reused = functions.len();
     let opaque_declaration = |declaration: &a::Declaration| {
         matches!(declaration, a::Declaration::Function(function)
             if matches!(&function.result, a::Type::Named(marker, _) if marker == "#OpaqueResult"))
@@ -339,14 +452,71 @@ fn check_bodies(
     });
     let mut deferred = 0;
     let mut recursive_seeds = BTreeMap::new();
+    let mut resume = 0;
     while let Some((slot, declaration)) = opaque_first.pop_front().or_else(|| ordinary.next()) {
-        if start == 0 && first.is_none() && required.is_empty()
-            && checkpoint == Some(slot) && slot > 0 {
+        if slot < resume { continue; }
+        if first.is_none() && required.is_empty() {
+            if !restored && home == Some(slot) {
+                imports = Some(Box::new(Boundary { index: slot, functions: functions.len(),
+                    layouts: layouts.clone(), sites: assertion_sites.clone() }));
+            }
+            if restored && let Some(saved) = previous
+                && let Some(run) = saved.runs.iter().find(|run| run.slots.start == slot)
+                && run.before == functions.len()
+                && program.declarations.get(run.slots.clone()) == Some(&saved.input.declarations[run.slots.clone()])
+                && saved.can_repeat(&layouts, &assertion_sites)
+            {
+                functions.extend_from_slice(&run.functions);
+                effects.extend_from_slice(&run.effects);
+                reused += run.functions.len();
+                resume = run.slots.end;
+                continue;
+            }
+            if let Some(saved) = &mut pending && !learn.is_empty() {
+                if let Some((slots, before)) = observing && slots.end == slot {
+                    if saved.can_repeat(&layouts, &assertion_sites) {
+                        saved.runs.push(Run {
+                            slots: slots.clone(), before,
+                            functions: functions[before..].to_vec(), effects: effects[before..].to_vec(),
+                        });
+                    }
+                    observing = None;
+                }
+                if let Some(range) = learn.iter().find(|range| range.start == slot)
+                    && saved.can_repeat(&layouts, &assertion_sites)
+                {
+                    observing = Some((range, functions.len()));
+                }
+            }
+        }
+        if let Some(range) = &interval && slot == range.end
+            && first.is_none() && required.is_empty()
+        {
+            if restored && let Some(saved) = previous
+                && let Some(tail) = &saved.tail
+                && tail.entry.index == slot && tail.entry.functions == functions.len()
+                && tail.entry.layouts == layouts && tail.entry.sites == assertion_sites
+                && program.declarations[slot..] == saved.input.declarations[slot..]
+            {
+                layouts = tail.layouts.clone();
+                assertion_sites = tail.sites.clone();
+                functions.extend_from_slice(&tail.functions);
+                effects.extend_from_slice(&tail.effects);
+                reused += tail.functions.len();
+                break;
+            }
+            if pending.is_some() {
+                boundary = Some(Boundary { index: slot, functions: functions.len(),
+                    layouts: layouts.clone(), sites: assertion_sites.clone() });
+            }
+        }
+        if !restored && first.is_none() && required.is_empty() && checkpoint == Some(slot) {
             pending = Some(BodyCheckpoint {
                 environment: environment.take(),
-                index: slot,
-                input: program.clone(), layouts: layouts.clone(), functions: functions.clone(),
-                effects: effects.clone(), assertion_sites: assertion_sites.clone(),
+                entry: Boundary { index: slot, functions: functions.len(), layouts: layouts.clone(),
+                    sites: assertion_sites.clone() },
+                imports: imports.take(), tail: None, runs: Vec::new(),
+                input: program.clone(), functions: functions.clone(), effects: effects.clone(),
             });
         }
         let a::Declaration::Function(f) = declaration else {
@@ -529,7 +699,7 @@ fn check_bodies(
                     definition: sig.definition,
                     type_parameters: vec![TypeParameter{ty:Ty::Param{owner:sig.definition,index:0},name:"Self".into(),family:ParameterFamily::AnyStorage,work:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::once_bound(b))),bounded:true,calls:sig.bounds.first().is_some_and(|b|b.iter().any(|b|crate::compiler::methods::call_bound(b)))}],
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
-                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Vec::new(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
+                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), required: true, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 });
                 return Ok(());
             }
@@ -760,7 +930,7 @@ fn check_bodies(
                 result: resolved_opaque.unwrap_or(sig.result),
                 locals: checker.locals,
                 local_names: checker.local_names,
-                body,
+                body: body.into(),
                 addressed: checker.addressed,
                 checks: checker.checks,
                 element_limits: checker.element_limits,
@@ -840,15 +1010,25 @@ fn check_bodies(
         checked.sort_by_key(|(function, _)| function.definition.0);
         (functions, effects) = checked.into_iter().unzip();
     }
+    // Capture before projecting, then rerun cross-function validation even
+    // on a hit. Never install a partial, refused or deferred checkpoint.
+    if required.is_empty() && let (Some(saved), Some(entry)) = (&mut pending, boundary) {
+        saved.tail = Some(Box::new(Tail {
+            functions: functions[entry.functions..].to_vec(),
+            effects: effects[entry.functions..].to_vec(),
+            layouts: layouts.clone(), sites: assertion_sites.clone(), entry,
+        }));
+    }
     super::invariants::prove_projections(&layouts, &mut functions);
     for (&id,span) in &program.proof_views {
         crate::compiler::scalar_vc::view_projection(&functions,id).map_err(|mut e|{e.span=span.clone();e})?;
     }
     layouts.validate_reference_storage()?;
-    if required.is_empty() && let Some(pending) = pending {
+    if required.is_empty() {
         if let Some(cache) = cache {
-            cache.0 = Some(Box::new(pending));
-        } else {
+            cache.1 = reused;
+            if let Some(pending) = pending { cache.0 = Some(Box::new(pending)); }
+        } else if let Some(pending) = pending {
             BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
         }
     }

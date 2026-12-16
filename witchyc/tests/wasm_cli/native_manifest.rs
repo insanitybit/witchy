@@ -352,6 +352,12 @@ fn manifest_compiler_session_binds_the_request_to_its_manifest() {
     assert_eq!(status, 1);
     assert!(refused[1].contains("compiler inputs changed"), "{refused:?}");
     assert_eq!(fs::read(fixture.0.join("app")).unwrap(), published);
+    // Refusals neither publish nor evict the preceding successful compilation.
+    fs::write(fixture.0.join("main.wy"), "fn main(out: Console<Write>):\n    out.print_int(44)\n").unwrap();
+    let (status, again) = request(&["build-native", "main.wy", "app", "main.grants.toml", &key, &digest(manifest.as_bytes())]);
+    assert_eq!(status, 0, "{again:?}");
+    assert!(again[0].contains("\"reused_functions\":1"), "{again:?}");
+    assert_eq!(fs::read(fixture.0.join("app")).unwrap(), published);
     session.finish();
 }
 

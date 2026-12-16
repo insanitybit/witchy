@@ -272,6 +272,14 @@ struct Session {
     approvals: Mutex<BTreeMap<String, Approval>>,
     staged_checker: Mutex<Option<proof_session::Session>>,
 }
+/// One lane serializes native builds. Share only bounded compiler data
+/// across them. Every request starts a new checker and authorization.
+#[derive(Default)]
+struct Lane {
+    #[cfg(witchy_native_host)]
+    native: Option<Box<super::native::build::Session>>,
+}
+
 fn proof_error(e: Diagnostic) -> String {
     format!("{}: {}", e.code, e.message)
 }
@@ -341,7 +349,7 @@ impl Session {
             }
         }
     }
-    fn dispatch(&self, args: &[String]) -> Result<Reply, String> {
+    fn dispatch(&self, _lane: &mut Lane, args: &[String]) -> Result<Reply, String> {
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let mut reply = Reply::default();
         match args.as_slice() {
@@ -508,7 +516,10 @@ impl Session {
                         Ok(())
                     };
                     let mut checker = proof_session::Session::publishing().map_err(proof_error)?;
-                    let result = super::native::build::build_native_checked(input, output.as_ref(), checker.as_mut(), Path::new(manifest), manifest_id, &current);
+                    let native = _lane.native.get_or_insert_with(Default::default);
+                    let result = super::native::build::build_native_checked(
+                        input, output.as_ref(), checker.as_mut(), native, Path::new(manifest), manifest_id, &current,
+                    );
                     if result.is_err() && let Some(checker) = checker.as_mut() {
                         checker.refuse();
                     }
@@ -642,12 +653,12 @@ fn request(s: &mut UnixStream) -> io::Result<Vec<String>> {
     Ok(args)
 }
 
-fn exchange(s: &mut UnixStream, state: &Session, args: Vec<String>) -> io::Result<()> {
+fn exchange(s: &mut UnixStream, state: &Session, lane: &mut Lane, args: Vec<String>) -> io::Result<()> {
     let started = Instant::now();
     PROOF_TIME.set((0, 0));
     MESSAGES.with_borrow_mut(|m| *m = Some(String::new()));
     let _ = check::later_refusals();
-    let r = state.dispatch(&args).unwrap_or_else(|e| Reply {
+    let r = state.dispatch(lane, &args).unwrap_or_else(|e| Reply {
         code: 1,
         stderr: e + "\n",
         ..Reply::default()
@@ -729,11 +740,12 @@ pub fn serve(path: &Path) -> io::Result<()> {
                     CACHE.with_borrow_mut(|s| *s = Some(cache));
                     STOP.with_borrow_mut(|s| *s = Some(stop));
                     EVICTIONS.with_borrow_mut(|worker| *worker = Some(evictions));
+                    let mut lane = Lane::default();
                     for (mut stream, args) in rx {
                         if cancelled() {
                             break;
                         }
-                        let _ = exchange(&mut stream, state, args);
+                        let _ = exchange(&mut stream, state, &mut lane, args);
                     }
                 })?;
         }

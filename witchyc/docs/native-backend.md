@@ -387,33 +387,104 @@ name.
 
 Native Linux currently implements a smaller subset.
 
-`witchyc build-session FILE -o EXECUTABLE --target=macos-arm64` accepts the
+### Repeated native builds
+
+Use the normal release command, for example
+`witchyc build app.wy -o app --target=native --profile=release --measure`.
+The CLI can keep a compiler running between invocations on macOS ARM64
+and GNU Linux ARM64 and x86-64. The default avoids paying for a second
+compiler process on a fresh build or a tiny input.
+
+| `WITCHY_COMPILER_WORKER` | Behavior |
+|---|---|
+| unset or `auto` | Try a worker when the output exists and the combined source is at least 1 KiB. The first such build warms the worker. |
+| `on` | Also try it for a fresh output or a smaller program. |
+| `off` | Compile in the invoking process. |
+
+Debug builds, `WITCHY_NATIVE_*` options, `WITCHY_DEBUG_*`, loan timings,
+source bundles over 512 KiB and bundles with more than 64 modules use
+the local path. Workers are optional. A busy slot, an unavailable proof,
+a diagnostic, a broken connection or a message over the limit also sends
+the build to the ordinary local compiler. Requests and replies carrying
+source, module or proof data are limited to 2 MiB each. The object reply
+is limited to 8 MiB. Wasm and library API calls do not start a worker.
+
+The invoking process reads the input, policy and launch manifest.
+The worker receives their contents and module boundaries over a private
+Unix socket. It can prepare an object. The client checks resolved imports
+and trusted library dependencies against the files it read. It checks
+policy pins and the worker checks the program's capability uses. For each
+selected obligation, the client requires a current acceptance for the
+configured proof binding and checks refusals first. Missing evidence goes
+through the ordinary proof checker. The client alone links, rechecks
+the proof session and input snapshots and publishes by atomic replacement.
+A refused build preserves the previous output. A worker cannot publish
+after its caller has exited.
+
+Each user has two worker slots for different compiler images. The CLI
+checks the peer user and executable and compares the build ID, file
+identity, length and modification and status-change times. Replacing the
+compiler selects a new worker or falls back locally. A worker inherits
+a private connection and null outputs, starts with an empty environment
+and exits after 30 seconds of inactivity. A worker whose process high
+water mark reaches 160 MiB retires after the current request. This limits
+retained memory. A single compilation can use more. Worker state lives in
+memory. The local socket and locks live in a private directory in the
+system temporary directory. The worker is part of the same user's trusted
+compiler. Only use it within a trusted user account.
+
+The most recent byte-identical request without a policy or launch
+manifest can reuse an entire object up to 1 MiB. Its import and proof
+questions must still pass for the current caller. In `--measure`,
+`worker_pid` identifies the worker that supplied the object (zero for
+local compilation), and `reused_object` identifies a whole-object hit.
+`reused_bodies` counts checked function bodies and `reused_functions`
+counts specialized functions that skipped Cranelift compilation. These
+counts can differ because a checked function can have zero or many
+specializations and an inlined callee can change its caller's code.
+
+From `witchyc/`, run `python3 scripts/test-native-worker.py target/release/witchyc`
+on a supported host with a free worker slot. The check builds through
+separate CLI processes, edits an imported function and compares output
+with local compilation. It also checks refusals, debug builds and opt-out.
+Add `--proofs` with `WITCHY_WASM_READY_BINDING` configured to exercise
+proof removal and refusal against a temporary journal. The test uses a
+private compiler copy and leaves its worker to exit on the idle timer.
+
+### Explicit sessions and incremental compilation
+
+`witchyc build-session FILE -o EXECUTABLE --target=native` accepts the
 same `build REQUEST_ID SOURCE_SHA256` requests as the Wasm build session.
-It retains the configured proof checker across builds and responds with
-`witchy.native-build.v1` measurement records. Every request reads the current
-source, checks its identity, runs verification, plans and lowers native code,
-and produces a new object and executable. A failed build preserves the last
-published output.
+It retains the configured proof checker and responds with
+`witchy.native-build.v1` measurement records. A manifest-bound
+`compiler-session` also retains incremental native compiler data on
+its build thread. It opens a fresh proof session and resolves linker
+settings for each request. Neither explicit session needs the automatic
+worker. Every build checks the current source and requested identities.
 
-For a fresh build with at least 16 specialized functions, the compiler can
-send independent functions to at most two Cranelift workers. Lowering and
-inlining stay in source dependency order. Only the lowering thread writes
-to the object module, in the original order, with the final relocations.
-At most six functions are in flight. An unusually large body drains the
-queue and compiles on the lowering thread. Small builds, edits with cached
-machine code and single-core hosts use the serial path. The reported
-code generation time includes waiting for pending work, so it measures
-elapsed time on the build thread, not the sum of worker CPU times.
-
-A native build session can reuse parsed imports when the observed tokens,
+A native session can reuse parsed imports when the observed tokens,
 source locations, target, module boundaries and whole-program parser
-inputs agree. It also keeps a checked prefix before `main`. A change
-confined to the entry body can reuse the resolved declarations when
-the signature and all other inputs to declaration checking match.
-The checker still visits the edited body and every following declaration.
-Other edits resolve headers again and can recover the prefix only if
-the declarations and their resolved environment agree. The session drops
-both checkpoints for source bundles over 512 KiB.
+inputs agree. A change confined to the entry body can reuse the resolved
+declarations when the signature and all other inputs to declaration
+checking match. Other edits resolve headers again. The checker can keep
+imports and the prefix preceding the edited declarations only if their
+inputs and the resolved environment agree. It learns one edited interval,
+including up to 16 unchanged runs between edits. A run must preserve the
+shared type table and assertion labels. Reusing any suffix requires the
+same declarations, function numbering, types and labels at its entry.
+Cross-function validation, proof selection and specialization still run on
+edited builds. The session drops the parser and body checkpoints for source
+bundles over 512 KiB.
+
+For a build with at least 16 specialized functions, the compiler can
+send independent cache misses to at most two Cranelift workers. It keeps
+the workers for subsequent edits in the same session. Only the lowering
+thread writes to the object module. It publishes both hits and newly
+compiled functions in the original order with current relocations.
+At most six functions are in flight. An unusually large body drains the
+queue and compiles on the lowering thread. Small builds and single-core
+hosts use the serial path. The reported code generation time includes
+waiting for pending work and measures elapsed time on the build thread.
 
 The proof session can retain up to 1,024 derived cache keys within
 a 512 KiB statement and script budget. Every request still checks the
@@ -423,9 +494,9 @@ generation, with a combined budget of 32,768 instructions, blocks, values
 and constant bytes. Saved argument lists, machine code and relocations
 share a separate 1 MiB limit. Reuse requires equality of the complete
 Cranelift function input, including its signature and external references.
-The compiler resolves relocations in the new module. These session caches
-are private to the session and stay in memory. The `reused_functions`
-measurement counts functions that skipped Cranelift code generation.
+The compiler resolves relocations in the new module.
+
+### Native linking
 
 On macOS ARM64 the compiler build asks Apple Clang to link the plain
 runtime with reserved space for application text, constants and zero-fill.

@@ -101,9 +101,19 @@ struct Pending {
 // Keep the original signature for opaque dispatch, suspension checking,
 // type substitution and recursive references until planning finishes.
 fn instance_body(source: &mut Function) -> Function {
-    if !source.type_parameters.is_empty() {
-        return source.clone();
-    }
+    // Specialization writes types and call targets into the body. A
+    // generic definition and a session checkpoint must retain the
+    // unmodified tree. A unique nongeneric body needs no copy.
+    let mut instance = if source.type_parameters.is_empty() {
+        take_instance(source)
+    } else {
+        source.clone()
+    };
+    std::sync::Arc::make_mut(&mut instance.body);
+    instance
+}
+
+fn take_instance(source: &mut Function) -> Function {
     use std::mem::take;
     Function {
         definition: source.definition,
@@ -291,7 +301,10 @@ impl Builder {
         for t in &mut f.params{*t=self.types.substitute(*t,owner,&args)?;}f.result=self.types.substitute(f.result,owner,&args)?;
         for l in &mut f.locals{l.ty=self.types.substitute(l.ty,owner,&args)?;}
         for t in &mut f.element_limits{*t=self.types.substitute(*t,owner,&args)?;}
-        self.block(&mut f.body, owner, &args)?;f.type_parameters.clear();f.calls.clear();
+        let body = std::sync::Arc::get_mut(&mut f.body).expect("private instance body");
+        self.block(body, owner, &args)?;
+        f.type_parameters.clear();
+        f.calls.clear();
         self.pending[i as usize].body=Some(f);Ok(())
     }
     // Each instance already owns its body. Keep the boxes, argument lists
