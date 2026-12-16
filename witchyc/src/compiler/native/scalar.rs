@@ -812,6 +812,12 @@ fn range_root(f: &Function, flow: &Flow, v: Value) -> Value {
     }
 }
 
+// A local bound for post-inline consumers. No pending branch facts
+// cross the query, and exhaustion simply leaves the use unchanged.
+pub(super) fn unsigned_high(f: &Function, v: Value) -> Option<u64> {
+    bounds(f, v, 6, &mut 64, None).map(|b| b.hi)
+}
+
 fn bounds(f: &Function, v: Value, depth: u8, fuel: &mut usize, joins: Joins<'_>) -> Option<Bounds> {
     let d = &f.dfg;
     let v = d.resolve_aliases(v);

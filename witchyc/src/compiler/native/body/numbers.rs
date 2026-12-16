@@ -112,6 +112,7 @@ impl Body<'_, '_> {
                     Float::Ge => FloatCC::GreaterThanOrEqual,
                     _ => unreachable!("unary float operation handled above"),
                 };
+                self.comparisons.ordered |= !matches!(op, Float::Eq | Float::Ne);
                 let value = self.fb.ins().fcmp(comparison, a, b);
                 self.fb.ins().uextend(I64, value)
             }

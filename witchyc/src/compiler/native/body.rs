@@ -69,6 +69,7 @@ struct Body<'a, 'b> {
     loops: &'b mut unroll::State,
     reuse: unroll::Reuse,
     divisions: divisors::Facts,
+    comparisons: super::thresholds::Inputs,
     module: &'b mut ObjectModule,
     literals: &'b mut BTreeMap<std::sync::Arc<str>, DataId>,
     functions: &'b [Function],
@@ -99,6 +100,7 @@ struct Body<'a, 'b> {
 
 pub(super) struct Lowered {
     pub divisions: divisors::Counts,
+    pub comparisons: super::thresholds::Inputs,
     pub frame_bytes: u32,
     pub requires_aws_lc: bool,
     pub foreign: bool,
@@ -142,6 +144,7 @@ pub(super) fn lower(
         loops,
         reuse: Default::default(),
         divisions: Default::default(),
+        comparisons: Default::default(),
         module,
         literals,
         functions,
@@ -294,6 +297,13 @@ pub(super) fn lower(
         // field projection and hidden ABI arguments have been accounted for.
         match (values.as_slice(), *ty) {
             ([value], Ty::U64) => numbers.insert(*value),
+            ([value], Ty::Borrow { mutable: false, pointee }) => {
+                if let Some(a) = layout.types.get(pointee.ty())
+                    && let crate::compiler::semantic_types::Kind::Array(Ty::F64, n) = a.kind
+                {
+                    body.comparisons.table(*value, n);
+                }
+            }
             ([_, len], Ty::Borrow { pointee, .. }) if matches!(pointee.ty(), Ty::Slice(_)) => numbers.insert(*len),
             _ => {}
         }
@@ -354,6 +364,7 @@ pub(super) fn lower(
     body.fb.finalize(config);
     Ok(Lowered {
         divisions: body.divisions.counts,
+        comparisons: body.comparisons,
         frame_bytes: body.frame_bytes,
         requires_aws_lc: body.requires_aws_lc,
         foreign: body.foreign,

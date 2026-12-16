@@ -1234,6 +1234,108 @@ fn main(console: Console<Write>):
                 assert ("select" in ir) == selected and ("brif" in ir) != selected, ir
 
 
+def check_thresholds():
+    # Exercise ties, the neighboring binary64 values, zero, NaN and
+    # infinity. Nested comparisons use different threshold orders.
+    import math
+    import struct
+
+    def bits(x):
+        return struct.unpack("Q", struct.pack("d", x))[0]
+    ts = [0.0, -0.0, -1.0, 1 / 13, 7 / 13, math.inf, math.nan]
+    ts += [struct.unpack("d", struct.pack("Q", bits(5 / 13) + n))[0] for n in (-1, 0, 1)]
+    values = ", ".join(f"F64.from_bits({bits(t)})" for t in ts)
+    source = Path(tmp) / "cutoffs.wy"
+    source.write_text("""import console
+import float
+
+fn bucket(sample: U64) -> U64:
+    if F64.from_u64(sample % 31) / 10.0 <= 0.3:
+        return 1
+    return 0
+
+fn near(x: F64) -> Bool:
+    return x > 0.5
+
+fn via_helper(sample: U64) -> U64:
+    if near(F64.from_u64(sample % 31) / 10.0):
+        return 1
+    return 0
+
+fn above(t: F64, n: U64) -> U64:
+    let mut total: U64 = 0
+    for i in 0..n:
+        if t <= F64.from_u64(i % 19) / 13.0:
+            total += 1
+    return total
+
+fn search(thresholds: &[F64; 10], n: U64, m: U64) -> U64:
+    let mut score: U64 = 0
+    for i in 0..n:
+        let key = F64.from_u64(i % 19) / 13.0
+        for j in 0..m:
+            if key < (*thresholds)[j]:
+                score += j
+    return score
+
+fn update(thresholds: &mut [F64; 10], n: U64, m: U64) -> U64:
+    let mut score: U64 = 0
+    for i in 0..n:
+        let key = F64.from_u64(i % 19) / 13.0
+        for j in 0..m:
+            if key < (*thresholds)[j]:
+                score += j
+            (*thresholds)[j] = key
+    return score
+
+fn full_width(raw: U64) -> U64:
+    if F64.from_u64(raw) / 10.0 > 0.3:
+        return 1
+    return 0
+
+fn main(out: Console<Write>):
+    let mut table: [F64; 10] = [""" + values + """]
+    for i in 0..32:
+        out.print_int(bucket(i))
+        out.print_int(via_helper(i))
+    for j in 0..10:
+        out.print_int(above(table[j], 53))
+    out.print_int(search(&table, 0, 10))
+    out.print_int(search(&table, 53, 5))
+    out.print_int(search(&table, 53, 10))
+    out.print_int(update(&mut table, 53, 10))
+    out.print_int(full_width(18446744073709551615))
+""")
+    expected = [int(ok) for i in range(32) for ok in ((i % 31) / 10 <= 0.3, (i % 31) / 10 > 0.5)]
+    keys = [(i % 19) / 13 for i in range(53)]
+    expected += [sum(t <= k for k in keys) for t in ts]
+    expected += [0, *(sum(j for k in keys for j, t in enumerate(ts[:n]) if k < t) for n in (5, 10))]
+    score = 0
+    for k in keys:
+        score += sum(j for j, t in enumerate(ts) if k < t)
+        ts = [k] * len(ts)
+    expected += [score, 1]
+    output = "".join(f"{v}\n" for v in expected).encode()
+    for disabled in ("", "thresholds"):
+        report = source.with_suffix("." + disabled + ".tsv")
+        functions = inspected_functions(source, output, **isolated, WITCHY_NATIVE_ARGUMENTS="off",
+                                        WITCHY_NATIVE_OPT_DISABLE=disabled,
+                                        WITCHY_NATIVE_OPT_REPORT=str(report))
+        with report.open() as stream:
+            sites = {r["instance_key"].split("@")[0]: r["decisions"] for r in csv.DictReader(stream, delimiter="\t")
+                     if r["pass"] == "thresholds" and r["status"] == "applied"}
+        assert ("fdiv" in functions["bucket"]) == bool(disabled), functions["bucket"]
+        if disabled:
+            assert not sites
+        else:
+            assert set(sites) == {"bucket", "above", "search"}, sites
+            assert "literal" in sites["bucket"] and "parameter" in sites["above"], sites
+            assert "array(10)" in sites["search"] and "fcvt_to_uint_sat" in functions["search"], sites
+            assert functions["search"].count("load.f64") == 1, functions["search"]
+    helper = inspected_functions(source, output, WITCHY_NATIVE_ARGUMENTS="off")["via_helper"]
+    assert "fdiv" not in helper and "call " not in helper, helper
+
+
 def check_divisions():
     divisions = Path(tmp) / "divisions.wy"
     divisions.write_text("""import console
@@ -12053,7 +12155,7 @@ fn main(out: Console<Write>):
     inspected_functions(src, expected, WITCHY_NATIVE_CHECKED="1")
 
 
-CHECKS = [check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
+CHECKS = [check_thresholds, check_composed_lanes, check_residual, check_checked_sums, check_recursive_entry, check_sparse_fields, check_destinations, check_word_chains, check_recursive_folds, check_shared_pressure, check_heap_elision, check_numeric, check_strength, check_field_motion, check_call_ranges, check_lane_values, check_loan_reads, check_tail_calls, check_recursive_calls, check_permutations, check_packed_tables, check_input_runs, check_byte_paths, check_dispatch_index, check_initializers, check_length_guards, check_read_schedule, check_stack_overwrites, check_fixed_and_wide, check_stream_sharing, check_byte_input, check_byte_output, check_byte_tables, check_stream_folds, check_map_select, check_map_formals, check_record_flow, check_projected_cycles, check_dead_recurrences, check_closure_conditions, check_captured_authority, check_window_effects, check_mixed_invariants, check_computed_fill, check_linear, check_map_expressions, check_map_extents, check_exact_tails, check_branch_overwrites, check_field_repeats, check_slice_effects, check_argument_ranges, check_known_arguments, check_returns, check_carried, check_cascade, check_masks, check_columns, check_choices, check_divisions, check_continuation, check_grid, check_bins, check_assigned, check_stable_loop, check_cursor, check_arithmetic, check_maps, check_arithmetic_maps, check_streams, check_private_fields, check_tagged, check_widened, check_modified, check_invariant, check_ordered_filter, check_folds, check_reductions, check_versions, check_exchange, check_induction_channels, check_checked_values, check_field_cycle, check_ledger_fields, check_repeated, check_shifts, check_choice_bounds, check_tag_wrappers, check_single_bit_divisors, check_divisor, check_vector_windows, check_slice_proofs, check_promises_and_arguments, check_argument_modes, check_effect_reports, check_poll, check_counted, check_computed, check_local_call, check_local_array, check_local_slots, check_array_loan, check_late_counts, check_scan, check_text, check_fold, check_early, check_pairs, check_choice, check_repeated_guards, check_ledger_calls, check_account, check_route, check_literal]
 
 
 def run_checks(checks, jobs):

@@ -131,6 +131,7 @@ pub(super) struct Pipeline {
     field_pairs: bool,
     field_cycle_budget: usize,
     word_state_budget: usize,
+    threshold_budget: usize,
     motion_budget: usize,
     field_motion: bool,
     pre: bool,
@@ -329,6 +330,7 @@ impl Pipeline {
         let mut regions = literals && super::alias::enabled();
         let mut field_cycle = literals;
         let mut word_state = literals;
+        let mut thresholds = literals;
         let mut field_motion = literals;
         let mut pre = literals;
         let mut conditions = scan;
@@ -551,6 +553,7 @@ impl Pipeline {
                 "regions" => regions = false,
                 "fieldcycle" => field_cycle = false,
                 "wordstate" => word_state = false,
+                "thresholds" => thresholds = false,
                 "fieldmotion" => field_motion = false,
                 "pre" => pre = false,
                 "conditions" => conditions = false,
@@ -640,6 +643,7 @@ impl Pipeline {
             pre,
             field_cycle_budget: if regions && field_cycle { cap(32768) } else { 0 },
             word_state_budget: if regions && word_state { cap(32768) } else { 0 },
+            threshold_budget: if thresholds && scalar { cap(32768) } else { 0 },
             unroll,
             expansion: cap(8192),
             loop_visits: cap(16384),
@@ -1979,6 +1983,36 @@ impl Pipeline {
             unrestricted: self.unrestricted,
             ..Default::default()
         }
+    }
+
+    pub(super) fn thresholds(
+        &mut self,
+        f: &mut cranelift_codegen::ir::Function,
+        flow: &super::alias::Flow,
+        inputs: &super::thresholds::Inputs,
+        frame: u32,
+        index: usize,
+    ) -> Result<bool, Diagnostic> {
+        let visits = f.dfg.num_insts();
+        if visits > self.threshold_budget || !(4..=512).contains(&visits)
+            || self.expansion < super::thresholds::GROWTH
+        {
+            return Ok(false);
+        }
+        self.threshold_budget -= visits;
+        let start = self.report.as_ref().map(|_| Instant::now());
+        let result = super::thresholds::run(f, flow, inputs, frame);
+        let count = usize::from(result.is_some());
+        let cost = count * super::thresholds::GROWTH;
+        self.expansion -= cost;
+        if let (Some(report), Some(start)) = (&mut self.report, start) {
+            let status = if count != 0 { "applied" } else { "no-match" };
+            let detail = result.as_ref().map(|r| r.description()).unwrap_or_default();
+            report.row(contracts::THRESHOLDS, index, "post-inline", &detail, format_args!(
+                "{index}\t{status}\t{visits}\t{count}\t0\t0\t{cost}\t{}\t0\t0\t0\t0\t0\t0",
+                start.elapsed().as_nanos())).map_err(error)?;
+        }
+        Ok(result.is_some_and(|r| r.changes_control()))
     }
 
     pub(super) fn word_state(

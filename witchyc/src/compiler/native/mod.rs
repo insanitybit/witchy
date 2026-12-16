@@ -17,6 +17,7 @@ mod frames;
 mod guards;
 mod edges;
 mod scalar;
+mod thresholds;
 mod carry;
 mod word_loops;
 mod late_counts;
@@ -884,6 +885,14 @@ fn object(
             && optimizer.word_state(&mut context.func, flow, &lowered.views, print, i)?
         {
             flow.refresh_arguments(&context.func);
+        }
+        // An inlined helper can introduce the comparison as well as
+        // the quotient. Check the expanded body in either case.
+        if (expanded || lowered.comparisons.candidate())
+            && let Some(flow) = &mut flow
+            && optimizer.thresholds(&mut context.func, flow, &lowered.comparisons, lowered.frame_bytes, i)?
+        {
+            flow.refresh(&context.func, true, false);
         }
         let (merged, mut placement) = optimizer.induction(&mut context.func, flow.as_ref(), i, false)?;
         if merged {

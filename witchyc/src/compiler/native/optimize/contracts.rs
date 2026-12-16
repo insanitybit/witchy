@@ -21,6 +21,16 @@ pub(super) const STDIO: Contract = Contract {
     consumers: "lower,inline",
 };
 
+pub(super) const THRESHOLDS: Contract = Contract {
+    name: "thresholds",
+    requires: "bounded integer,monotone binary64 division,invariant threshold",
+    reads: "value ranges,loan extents,dominance,loop nesting",
+    writes: "integer predicate,optional private cutoff table",
+    invalidates: "control,arguments,definitions,uses",
+    charges: "body size,frame bytes,setup growth",
+    consumers: "induction,alias,scalar,Cranelift",
+};
+
 pub(super) const WORD_STATE: Contract = Contract {
     name: "wordstate",
     requires: "initialized exclusive scalar loan,complete write set",
