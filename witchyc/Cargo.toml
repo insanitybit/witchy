@@ -7,6 +7,7 @@ autotests = false
 exclude = ["tests/fixtures/fs/root/outside"]
 
 [dependencies]
+mimalloc = { version = "=0.1.52", default-features = false }
 
 [lib]
 test = true

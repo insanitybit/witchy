@@ -345,6 +345,7 @@ fn serve(listener: UnixListener, mut stream: UnixStream, runtime: &Runtime) -> i
         // rejected first request must also signal EOF immediately.
         let _ = stream.shutdown(Shutdown::Both);
         drop(stream);
+        state.prepare();
         let Some(left) = IDLE.checked_sub(last.elapsed()) else {
             return Ok(());
         };

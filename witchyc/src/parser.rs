@@ -108,7 +108,7 @@ pub(crate) fn parse_target(source: &str, modules: &[usize], members: &std::colle
     parsed
 }
 
-fn parse_target_inner(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target, cache: Option<&mut Prefix>) -> Result<Program, Diagnostic> {
+fn parse_target_inner(source: &str, modules: &[usize], members: &std::collections::BTreeSet<u32>, test_entry: Option<u32>, production_entry: Option<u32>, target: Target, mut cache: Option<&mut Prefix>) -> Result<Program, Diagnostic> {
     #[cfg(test)]
     let original_source = source;
     let mut marked_declarations = Vec::new();
@@ -175,7 +175,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
         && test_entry.is_none() && production_entry.is_none()).then(|| *modules.last().unwrap());
     let mut pending = None;
     let reused = prefix_end.is_some_and(|end| {
-        let Some(saved) = cache.as_ref().and_then(|cache| cache.0.as_deref()).filter(|saved| {
+        let Some(saved) = cache.as_mut().and_then(|cache| cache.0.as_deref_mut()).filter(|saved| {
             saved.end == end && saved.target == target
                 && saved.state.modules == parser.modules && saved.state.constants == parser.constants
                 && saved.state.recipes == parser.recipes && saved.state.results == parser.results
@@ -184,9 +184,8 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
                 && parser.peek_token(saved.state.cursor).is_some_and(|token| token.span.start >= end)
         }) else { return false };
         let tokens = std::mem::take(&mut parser.tokens);
-        parser = saved.state.clone();
+        (parser, declarations) = saved.copy.take().unwrap_or_else(|| (saved.state.clone(), saved.declarations.clone()));
         parser.tokens = tokens;
-        declarations = saved.declarations.clone();
         true
     });
     let mut before_prefix = prefix_end.is_some() && !reused;
@@ -201,7 +200,7 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             let tokens = std::mem::take(&mut parser.tokens);
             let state = parser.clone();
             parser.tokens = tokens;
-            pending = Some(Box::new(ParserCheckpoint { target, end, prefix, state, declarations: declarations.clone() }));
+            pending = Some(Box::new(ParserCheckpoint { target, end, prefix, state, declarations: declarations.clone(), copy: None }));
         }
         // `import NAME FILE`, written by bundling (wasm/files.rs) where the source said `import`.
         if matches!(&parser.token().kind, Kind::Name(n) if n == "import") {
@@ -560,6 +559,13 @@ impl Prefix {
     pub(crate) fn parse(&mut self, source: &str, modules: &[usize], target: Target) -> Result<Program, Diagnostic> {
         parse_target_inner(source, modules, &Default::default(), None, None, target, Some(self))
     }
+
+    /// Copy what is saved now, while nothing waits, for the next `parse` to take.
+    pub(crate) fn copy(&mut self) {
+        if let Some(saved) = &mut self.0 && saved.copy.is_none() {
+            saved.copy = Some((saved.state.clone(), saved.declarations.clone()));
+        }
+    }
 }
 
 mod checkpoint;
@@ -570,6 +576,8 @@ struct ParserCheckpoint {
     prefix: checkpoint::Tokens,
     state: Parser,
     declarations: Vec<Declaration>,
+    /// A copy of both made between requests (`Prefix::copy`), for the next one to take.
+    copy: Option<(Parser, Vec<Declaration>)>,
 }
 
 thread_local! {

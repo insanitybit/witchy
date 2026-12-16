@@ -1493,6 +1493,15 @@ restored as direct tests. Any `[net]` grant is refused, whatever `main` takes.
 timing of a Grimoire build or test run shows what it saves, and it would be the compiler's first
 C dependency. Revisit only with that measurement.
 
+**Adopted: mimalloc (2026-12-16)**, as the global allocator of `witchyc` only, pinned in
+`Cargo.toml`. It is the compiler's first C dependency. Programs the compiler builds still use the
+system allocator. On ARM64 macOS a one-shot build of three benchmark programs took 7 to 23% fewer
+cycles than before, together with two changes to the resident worker, and an edited program
+rebuilt 1 to 4 ms sooner. The worker now frees a build's values and copies its saved library
+prefix after it has answered, and generates code while the client looks up proofs; it still sends
+no object before the client has accepted every proof. An allocator of the compiler's own was about
+0.5 ms faster still, and was not kept: it was unsafe code with far less testing behind it.
+
 - **A program cannot crash or stall the checker by being deep (2026-11-21).** Three faults, found by compiling generated deep programs: (1) the checker read both operands of an arithmetic operator twice at every level, so `a + a + ...` took 2^n steps (24 terms seconds, 40 hours); `method_call` now hands the operand types it read to `infer_hint`. (2) Brackets (128 deep) around chains (128 long) multiplied, and a 6000-deep expression overflowed the release compiler's stack; the parser now bounds an expression's depth at 256 (`W0102`, expression nesting limit). (3) A development build overflowed the main thread's 8 MiB on 60 nested calls; `witchyc` and the session workers compile on a thread with `COMPILER_STACK`, and `.cargo/config.toml` gives test threads the same, since an unoptimized checker needs more than 2 MiB for ordinary library code. Operators of a program's own type are still read again at each level, about 2.5 times the steps per operator (16 took 2 s, 18 took 15 s, 20 took 92 s); a per-function bound on inference steps (`HINT_WORK`, 2^21; the largest function in the fixtures takes 1856) accepts a chain of 14 as before and refuses a longer one in under half a second. Making that linear is open.
 - **Implicit function proofs (2026-11-21).** A written contract or a resolved operation that requires proof invokes the existing checker. The earlier missing-block diagnostic is superseded. Authored predicates and guarded clauses erase before emission. Both the address and the allocation incarnation still have to be established for a reciprocal weak link. [Contract syntax and scope](wasm-spec-predicates.md)
 

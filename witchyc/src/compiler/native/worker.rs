@@ -214,6 +214,14 @@ impl Previous {
 }
 
 impl State {
+    /// Work the last caller need not wait for, and the next would: free the last build's
+    /// values, and copy what is saved of the parsed library for the next build to use up.
+    fn prepare(&mut self) {
+        crate::compiler::later::sweep();
+        crate::lexer::copy_prefix();
+        self.native.parsed.copy();
+    }
+
     fn build(&mut self, stream: &UnixStream) -> io::Result<()> {
         let frame = Frame::receive(stream, REQUEST)?;
         if let Some(last) = &self.last
@@ -301,7 +309,10 @@ impl State {
                         let key = proof_cache::Cache::worker_key(binding, goal, &mut self.keys)?;
                         keys.text(&key).map_err(error)?;
                     }
-                    ask(stream, &keys, b'V').map_err(error)?;
+                    // The client looks these up while the code is generated. Its answer is
+                    // read before the object is sent, and it takes no object until it has
+                    // found every one.
+                    keys.send(stream, REQUEST).map_err(error)?;
                     questions = Some(keys);
                     times.module_build_ns = start.elapsed().as_nanos();
                     Ok((0, times))
@@ -311,6 +322,7 @@ impl State {
         // A diagnostic must be rendered by the caller against its live paths.
         require(diagnostics.is_empty())?;
         let (object, mut times) = result.map_err(|_| unavailable("refused"))?;
+        Frame::receive(stream, 1)?.open(b'V')?.end()?;
         times.reused_bodies = self.native.bodies.reused();
         send_object(stream, &object, &times)?;
         if keep

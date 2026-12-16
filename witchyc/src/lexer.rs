@@ -9,7 +9,23 @@ struct LexState {
 }
 
 thread_local! {
-    static PREFIX: std::cell::RefCell<Option<(String, LexState)>> = const { std::cell::RefCell::new(None) };
+    static PREFIX: std::cell::RefCell<Option<SavedPrefix>> = const { std::cell::RefCell::new(None) };
+}
+
+struct SavedPrefix {
+    source: String,
+    state: LexState,
+    /// A copy made between requests (`copy_prefix`), for the next one to take.
+    copy: Option<LexState>,
+}
+
+/// Copy the saved prefix now, while nothing waits, for the next `lex_with_prefix` to take.
+pub(crate) fn copy_prefix() {
+    PREFIX.with_borrow_mut(|slot| {
+        if let Some(saved) = slot && saved.copy.is_none() {
+            saved.copy = Some(saved.state.clone());
+        }
+    });
 }
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
@@ -41,12 +57,12 @@ pub(crate) fn lex_with_prefix(source: &str, split: usize) -> Result<Vec<Token>, 
     let mut state = if split > 0 {
         let prefix = &source[..split];
         PREFIX.with_borrow_mut(|slot| {
-            if let Some((previous, saved)) = slot && previous == prefix {
-                return Ok(saved.clone());
+            if let Some(saved) = slot && saved.source == prefix {
+                return Ok(saved.copy.take().unwrap_or_else(|| saved.state.clone()));
             }
             let mut next = empty();
             scan_lines(prefix, 0, &mut next)?;
-            *slot = Some((prefix.to_owned(), next.clone()));
+            *slot = Some(SavedPrefix { source: prefix.to_owned(), state: next.clone(), copy: None });
             Ok(next)
         })?
     } else {

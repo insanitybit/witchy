@@ -236,6 +236,7 @@ fn compile_with(
     cache: Option<&mut code_cache::Cache>,
     verify: impl FnOnce(&crate::ast::Program, super::proof_body::Prepared, &str) -> Result<(usize, proof_measure::Measurements)>,
 ) -> Result<(NativeObject, Times)> {
+    super::later::sweep();
     // The manifest is checked against this exact checked `main`, before any proof work.
     let test = manifest.as_ref().and_then(|manifest| manifest.test);
     let launch = match manifest {
@@ -295,6 +296,7 @@ fn compile_with(
     let proved_sites = goals.proved_sites.clone();
     let proved = goals.proved_arithmetic.clone();
     (times.lean_invocations, times.proof) = verify(&syntax, goals, &left_out)?;
+    super::later::free(syntax);
     times.proof_ns = phase.elapsed().as_nanos();
     let phase = Instant::now();
     traps::check_pure(&plan)?;
@@ -1049,6 +1051,7 @@ fn object(
     }
     let bytes = module.finish().emit().map_err(error)?;
     times.object_ns = phase.elapsed().as_nanos();
+    super::later::free(plan);
     Ok(NativeObject { bytes, requires_aws_lc, foreign })
 }
 
