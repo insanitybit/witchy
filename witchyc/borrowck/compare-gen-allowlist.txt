@@ -1,5 +1,5 @@
 # Classes of disagreement between the compiler and the reference model that are known and
-# justified, on the programs `tools/gen-loans.py` generates (borrowck/README.md, "Generated
+# justified, on the programs `loans generated` writes (borrowck/README.md, "Generated
 # programs"). `CATEGORY  /REGEX/  # why`: the regex is matched against the model's reason
 # where the compiler accepts, and against the compiler's message where it refuses.
 # `seed N FUNCTION CATEGORY  # why` names one generated function.

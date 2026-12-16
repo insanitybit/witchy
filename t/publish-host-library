@@ -1,0 +1,34 @@
+#!/bin/sh
+# Put the crypto library the macOS host is linked against by @rpath beside the executable, from
+# where the build left it.
+set -eu
+release=$1
+host=$release/witchy-wasmtime-host
+linked=$(otool -L "$host" | sed -n 's|.*@rpath/\(libaws_lc_fips_[A-Za-z0-9_]*_crypto\.dylib\).*|\1|p')
+if [ "$(printf '%s\n' "$linked" | grep -c .)" -ne 1 ]; then
+    printf '%s: expected one @rpath crypto library in otool -L, found: %s\n' "$host" "$linked" >&2
+    exit 1
+fi
+library=
+# Cargo names a build script's directory aws-lc-fips-sys-HASH, and MBX aws-lc-fips-sys/HASH.
+for candidate in "$release/$linked" "$release"/build/aws-lc-fips-sys-*/out/build/artifacts/"$linked" \
+    "$release"/build/aws-lc-fips-sys/*/out/build/artifacts/"$linked"; do
+    if [ ! -f "$candidate" ]; then continue; fi
+    # Several builds of it (other features, an older build) are fine only if they are one file.
+    if [ -n "$library" ] && ! cmp -s -- "$library" "$candidate"; then
+        printf '%s: the build holds different copies (%s, %s); use a new target directory\n' "$linked" "$library" "$candidate" >&2
+        exit 1
+    fi
+    library=${library:-$candidate}
+done
+if [ -z "$library" ]; then
+    printf '%s: not in the build (%s)\n' "$linked" "$release" >&2
+    exit 1
+fi
+if [ "$library" != "$release/$linked" ]; then
+    staged=$(mktemp "$release/.$linked.XXXXXX")
+    trap 'rm -f -- "$staged"' EXIT
+    cp -- "$library" "$staged"
+    chmod 755 "$staged"
+    mv -f -- "$staged" "$release/$linked"
+fi

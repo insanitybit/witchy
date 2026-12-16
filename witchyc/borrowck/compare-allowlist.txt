@@ -1,5 +1,5 @@
 # Disagreements between the compiler and the reference model that are known and justified
-# (`tools/core-compare.py --allow`, borrowck/README.md "Comparing with the compiler").
+# (`loans fixtures --allow`, borrowck/README.md "Comparing with the compiler").
 # PROGRAM FUNCTION CATEGORY  # why
 #
 # The model is stricter. In the model a value written through `&mut` must carry exactly the

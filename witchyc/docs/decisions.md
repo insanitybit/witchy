@@ -8427,3 +8427,15 @@ describes the public operations and their progress guarantees.
   not a failure.
 - **Not done:** comparing a case with its earlier versions, and holding a native case to its limit by
   this measure. The runner still allows the limit and one second more for the whole process.
+
+## The build and test tools are not Python (2026-12-16)
+
+- **Context:** the repository's own Python was what a checkout still needed it for. The loan
+  comparison (`core-compare.py`, `gen-loans.py`) and the macOS host library step ran from
+  `t/test` and `t/build`.
+- **Decision:** the comparison is one Rust program, `loans`, in the crate `witchyc/tools/dev`,
+  which nothing that ships depends on. The host library step is a shell script.
+- **Decision:** a seed keeps its program. The allowlist and the README name seeds, so the
+  generator draws the numbers Python's `random` draws, in the same order. The programs of seeds 0
+  to 99,999 were compared with the Python generator's before it was deleted, and a test pins the
+  first 2,000.

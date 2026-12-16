@@ -53,24 +53,20 @@ if [ -z "$borrowck_lean" ]; then
 fi
 borrowck_tests() {
     # The model's own tests and proof, then the compiler's verdicts against the model's on
-    # every fixture (witchyc/tools/core-compare.py) and on the generated programs of the
-    # seeds $1 (witchyc/tools/gen-loans.py). A pass is recorded for borrowck_inputs.
+    # every fixture and on the generated programs of the seeds $1 (witchyc/tools/dev). A pass
+    # is recorded for borrowck_inputs.
     seeds=$1
     inputs=$(borrowck_inputs) || return 1
     t/compiler-cargo build --bin witchyc &&
+    mise exec -- mbx build --release --locked --manifest-path witchyc/tools/dev/Cargo.toml --bin loans &&
     (
         export PATH="$borrowck_lean:$PATH"
         cd ./witchyc/borrowck
         lake build >/dev/null && sh run-tests.sh && sh check-proof.sh
     ) &&
-    mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
-        witchyc/tools/core-compare.py --witchyc "$CARGO_TARGET_DIR/release/witchyc" \
-        --checker witchyc/borrowck/.lake/build/bin/witchy-borrowck --cache "$dev_cache/borrowck" \
+    "$CARGO_TARGET_DIR/release/loans" fixtures --cache "$dev_cache/borrowck" \
         --allow witchyc/borrowck/compare-allowlist.txt witchyc/tests/fixtures &&
-    mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
-        witchyc/tools/gen-loans.py run --seeds "$seeds" --quiet \
-        --witchyc "$CARGO_TARGET_DIR/release/witchyc" \
-        --checker witchyc/borrowck/.lake/build/bin/witchy-borrowck --cache "$dev_cache/borrowck" \
+    "$CARGO_TARGET_DIR/release/loans" generated --seeds "$seeds" --quiet --cache "$dev_cache/borrowck" \
         --allow witchyc/borrowck/compare-gen-allowlist.txt &&
     (umask 077; mkdir -p "$dev_cache/borrowck-passed"; : >"$dev_cache/borrowck-passed/$inputs")
 }
@@ -98,7 +94,7 @@ borrowck_inputs() {
         }
         print $key->hexdigest;
     ' witchyc/src/compiler/check witchyc/borrowck \
-        witchyc/tools/core-compare.py witchyc/tools/gen-loans.py
+        witchyc/tools/dev/Cargo.lock witchyc/tools/dev/src/process.rs witchyc/tools/dev/src/loans
 }
 
 if [ -f "$proof_tools/ready-binding.txt" ]; then
@@ -118,14 +114,16 @@ runtime_tests() {
     CARGO_TARGET_DIR="$PWD/witchyc/target/runtime-tests" mise exec -- mbx test --release --locked \
         --manifest-path witchyc/runtime/Cargo.toml -- --test-threads=1
 }
+dev_tool_tests() {
+    mise exec -- mbx test --release --locked --manifest-path witchyc/tools/dev/Cargo.toml
+}
 
 host_tests() {
     CARGO_TARGET_DIR="$host_target" mise exec -- mbx test --release --locked \
         --manifest-path witchyc/tools/wasmtime-host/Cargo.toml || return
     # The tests build the host, which needs its crypto library beside it (t/build).
     if [ "$(uname -s)" = Darwin ]; then
-        mise exec -- uv run --no-project --managed-python --python 3.15.2 python \
-            t/publish-host-library.py "$host_target/release"
+        t/publish-host-library "$host_target/release"
     fi
 }
 
@@ -183,6 +181,7 @@ if [ "$suite" != native ]; then
             host_tests || status=$?
         fi
         runtime_tests || status=$?
+        dev_tool_tests || status=$?
     fi
 fi
 if [ "$suite" = all ]; then inputs=$(borrowck_inputs); fi

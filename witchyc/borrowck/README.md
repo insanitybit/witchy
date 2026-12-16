@@ -9,7 +9,7 @@ checker accepts never reaches a bad state of that semantics.
 
 The compiler does not use this project. It is the model that the compiler's checker is
 measured against: `witchyc emit-core` writes a program's functions in the core language,
-and `tools/core-compare.py` checks that both give each one the same verdict ("Comparing
+and the `loans` tool (`tools/dev`) checks that both give each one the same verdict ("Comparing
 with the compiler" below).
 
 ## Layout
@@ -26,7 +26,7 @@ with the compiler" below).
 | `tests/*.core`, `tests/*.expected` | The corpus and the verdicts it should get |
 | `run-tests.sh` | Checks the corpus and runs it in the semantics |
 | `check-proof.sh` | Fails if the proof uses `sorry` or an axiom beyond Lean's standard three |
-| `compare-allowlist.txt` | The justified disagreements of `tools/core-compare.py` on the fixtures |
+| `compare-allowlist.txt` | The justified disagreements of `loans fixtures` |
 
 ## The core
 
@@ -531,7 +531,7 @@ reason (`record field holding a record`, `reference to a reference`, `compiler o
   else` became; `let x = *call(..)` ends its temporaries after the read;
 - a `&mut` local passed on is lent on (`(&mut (* r))`), as the compiler reborrows it.
 
-`tools/core-compare.py PATH...` runs `emit-core` on every `.wy` file under the paths, checks
+`loans fixtures PATH...` runs `emit-core` on every `.wy` file under the paths, checks
 the core with `witchy-borrowck`, and puts each function in one category: `agree-accept`,
 `agree-refuse`, `compiler-accepts-model-refuses`, `compiler-refuses-model-accepts`,
 `outside: REASON`, `not-checked` (the compiler stopped before the body) or `emit-error` (the
@@ -584,12 +584,14 @@ accepts and that reads freed memory.
 
 ### Generated programs
 
-`tools/gen-loans.py` writes small programs from a seed, the same program for a seed on every
-machine, and compares them as `core-compare.py` does:
+`loans generated` writes small programs from a seed, the same program for a seed on every
+machine, and compares them as `loans fixtures` does. From the repository's root:
 
 ```
-tools/gen-loans.py print SEED
-tools/gen-loans.py run --seeds 0:20000 --allow borrowck/compare-gen-allowlist.txt \
+mbx build --release --manifest-path witchyc/tools/dev/Cargo.toml --target-dir witchyc/target
+witchyc/target/release/loans print SEED
+witchyc/target/release/loans generated --seeds 0:20000 \
+    --allow witchyc/borrowck/compare-gen-allowlist.txt \
     [--minimise --save DIR [--execute --host WASMTIME_HOST]]
 ```
 
@@ -661,7 +663,7 @@ The run takes about 4 minutes on ten cores, minimising included.
 ### When to run it
 
 `t/test borrowck` builds the compiler and this project, runs `run-tests.sh` and
-`check-proof.sh`, compares every fixture with the allowlist, and runs `gen-loans.py` on seeds
+`check-proof.sh`, compares every fixture with the allowlist, and runs `loans generated` on seeds
 0 to 19999 with `compare-gen-allowlist.txt` (about a minute once the model's verdicts are
 cached). Run it before merging a change to the compiler's checking
 (`src/compiler/check`, which holds loan checking and `emit-core`), to this project or to the

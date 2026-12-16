@@ -1,6 +1,6 @@
 //! `witchyc emit-core FILE`: the functions of a program's own files in the core language of the
 //! Lean reference model (`borrowck/README.md`, OWNERSHIP-DESIGN §9), each beside the verdict the
-//! compiler's loan check gave it. `tools/core-compare.py` runs the model on the output and compares.
+//! compiler's loan check gave it. `loans` (tools/dev) runs the model on the output and compares.
 //!
 //! A function is lowered only as far as the core can say it. Anything else (a construct the core
 //! has no form for, a type it cannot hold) leaves the whole function out, with a reason from a

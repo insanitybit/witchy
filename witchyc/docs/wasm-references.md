@@ -1012,7 +1012,7 @@ it, as any write to its fields is.
 The rules above are also written as a small core language with a checker and a soundness
 proof in Lean (`witchyc/borrowck`, OWNERSHIP-DESIGN §9). `witchyc emit-core FILE` writes
 the program's functions in that language, each with the compiler's verdict, and
-`tools/core-compare.py` checks them with the model: `t/test borrowck` (and `t/test` when
+`loans fixtures` checks them with the model: `t/test borrowck` (and `t/test` when
 Lean 4.36.0 is installed, `t/bootstrap --proofs`) fails when the two disagree on a fixture
 in a way `borrowck/compare-allowlist.txt` does not explain. A function the core cannot say
 (a record inside a record, a reference to a reference, arrays, `for` loops, the compiler's
@@ -1021,7 +1021,7 @@ about 44% of the program's own functions are inside. Where they differ, the mode
 stricter on joined `&mut` arguments and on reborrows through a shared reference written
 through `&mut`, and the compiler on the five rules its allowlisted fixtures pin
 (`borrowck/README.md`, "Comparing with the compiler"). The same comparison runs on programs
-`tools/gen-loans.py` generates from fixed seeds (2000 in `t/test borrowck`); on 20000 of them it
+`loans generated` writes from fixed seeds (2000 in `t/test borrowck`); on 20000 of them it
 found one hole in the compiler, not yet fixed: a name last used in a `match`, read in a later
 arm and not in an earlier one, gives back its loan twice, so what another name still borrows
 can be changed or closed (`borrowck/README.md`, "Generated programs").

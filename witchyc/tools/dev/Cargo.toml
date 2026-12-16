@@ -1,0 +1,16 @@
+[package]
+name = "witchy-dev-tools"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+regex = "=1.13.2"
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+
+[[bin]]
+name = "loans"
+path = "src/loans/main.rs"
+
+[workspace]
