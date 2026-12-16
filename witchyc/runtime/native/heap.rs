@@ -108,6 +108,36 @@ fn large_grow_crosses_a_cache_boundary_only_after_success() {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn large_growth_uses_only_the_backing_reserved_for_this_owner() {
+    assert_eq!(spare(0, LARGE), 0);
+    assert_eq!(spare(1, LARGE), 0);
+    assert!(spare(usize::MAX, usize::MAX) <= 16 * 1024 * 1024);
+    witchy_allow_allocator();
+    unsafe {
+        let n = LARGE / 2;
+        let p = witchy_allocate_array(2, n, 1, 1);
+        assert!(!p.is_null());
+        p.write_bytes(73, n);
+        let q = witchy_grow_array(2, p, n, n, LARGE, 1, 1);
+        assert!(!q.is_null());
+        assert_eq!(q.addr() % 8, 0);
+        assert_eq!(q.read(), 73);
+        assert_eq!(q.add(n - 1).read(), 73);
+        q.add(n).write_bytes(99, n);
+        // The header must fit too. Refusal leaves the old owner live.
+        assert!(witchy_grow_array(2, q, LARGE, LARGE, isize::MAX as usize, 1, 1).is_null());
+        let next = 2 * LARGE + 4;
+        let r = witchy_grow_array(2, q, LARGE, LARGE, next, 1, 1);
+        assert_eq!(r, q);
+        assert_eq!(r.add(n - 1).read(), 73);
+        assert_eq!(r.add(LARGE - 1).read(), 99);
+        r.add(next - 1).write(11);
+        witchy_release_bytes(r, next);
+    }
+}
+
 unsafe extern "C" {
     fn malloc(bytes: usize) -> *mut c_void;
     fn realloc(address: *mut c_void, bytes: usize) -> *mut c_void;
@@ -222,13 +252,13 @@ extern "C" fn witchy_allocate_bytes(grant: u64, bytes: usize, align: usize) -> *
 
 fn allocate_bytes(grant: u64, bytes: usize, align: usize) -> *mut u8 {
     // SAFETY: no previous storage.
-    unsafe { request_bytes(grant, ptr::null_mut(), 0, bytes, align) }
+    unsafe { request_bytes(grant, ptr::null_mut(), 0, 0, bytes, align) }
 }
 
-/// A nonzero previous extent names an exclusively owned system allocation of
-/// that size, strictly smaller than the requested size. Only a successful
-/// request transfers it to the returned pointer.
-unsafe fn request_bytes(grant: u64, old: *mut u8, previous: usize, bytes: usize, align: usize) -> *mut u8 {
+/// A nonzero previous extent names an exclusively owned payload. Its
+/// initialized prefix fits that extent. No loan into the payload survives
+/// growth. Only a successful request transfers the caller's ownership.
+unsafe fn request_bytes(grant: u64, old: *mut u8, previous: usize, _prefix: usize, bytes: usize, align: usize) -> *mut u8 {
     let mode = MODE.load(Relaxed);
     if mode & GRANT == 0 || grant != 2 || !align.is_power_of_two() || align > 8 {
         trap();
@@ -244,20 +274,86 @@ unsafe fn request_bytes(grant: u64, old: *mut u8, previous: usize, bytes: usize,
     if bytes > isize::MAX as usize {
         return ptr::null_mut();
     }
+    #[cfg(target_os = "macos")]
+    if bytes >= LARGE {
+        // All payloads in this size class, including direct allocations,
+        // have a private size word in front of the guest's storage.
+        if previous >= LARGE && bytes <= unsafe { old.sub(HEADER).cast::<usize>().read() } {
+            charge(mode, bytes - previous);
+            return old;
+        }
+        let fresh = large_block(bytes, _prefix);
+        if !fresh.is_null() {
+            // Both extents count while they coexist. Hidden spare bytes
+            // are not part of either guest-visible capacity.
+            charge(mode, bytes);
+            if previous != 0 {
+                unsafe {
+                    ptr::copy_nonoverlapping(old, fresh, _prefix);
+                    witchy_release_bytes(old, previous);
+                }
+            }
+        }
+        return fresh;
+    }
+    // A small extent can only grow from a smaller one. Empty and
+    // zero-stride allocations use sentinels, never libc pointers.
     let data = if previous == 0 {
-        // Empty and zero-stride allocations use sentinels, never libc pointers.
         unsafe { malloc(bytes) }
     } else {
         unsafe { realloc(old.cast(), bytes) }
     }.cast::<u8>();
-    if mode & (LIVE | PEAK) != 0 && !data.is_null() {
-        let added = bytes - previous;
+    if !data.is_null() {
+        charge(mode, bytes - previous);
+    }
+    data
+}
+
+fn charge(mode: u8, added: usize) {
+    if mode & (LIVE | PEAK) != 0 {
         let total = BYTES.fetch_add(added, Relaxed) + added;
         if mode & PEAK != 0 {
             HIGH_WATER.fetch_max(total, Relaxed);
         }
     }
-    data
+}
+
+// On Darwin, a sequence of large in-place reallocations can leave freed
+// buffers too large for the system allocator to reuse on the next run.
+// Keep the malloc backing stable for a bounded range of growth instead.
+// A 16-byte header preserves alignment. Never use allocator padding.
+#[cfg(target_os = "macos")]
+const LARGE: usize = 2 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+const HEADER: usize = 16;
+
+#[cfg(target_os = "macos")]
+fn spare(prefix: usize, bytes: usize) -> usize {
+    // Allow one more geometric step with room for additive growth.
+    // Initial allocations and sparse reserves get only their request.
+    if prefix == 0 || bytes / 4 > prefix { return 0; }
+    bytes.min(prefix.saturating_mul(2)).saturating_add(4096).min(16 * 1024 * 1024)
+}
+
+#[cfg(target_os = "macos")]
+fn large_block(bytes: usize, prefix: usize) -> *mut u8 {
+    let limit = isize::MAX as usize - HEADER;
+    if bytes > limit { return ptr::null_mut(); }
+    let mut physical = bytes + spare(prefix, bytes).min(limit - bytes);
+    let mut base = unsafe { malloc(physical + HEADER) }.cast::<u8>();
+    if base.is_null() && physical != bytes {
+        // Retry without spare space when the larger request fails.
+        physical = bytes;
+        base = unsafe { malloc(bytes + HEADER) }.cast::<u8>();
+    }
+    if base.is_null() { return base; }
+    // SAFETY: the system allocation covers the header and physical
+    // payload and has natural word alignment. Only the runtime can
+    // address the header. Release subtracts the same fixed displacement.
+    unsafe {
+        base.cast::<usize>().write(physical);
+        base.add(HEADER)
+    }
 }
 
 /// Allocate contiguous element storage. Overflow follows the ordinary out-of-space path.
@@ -279,22 +375,7 @@ unsafe extern "C" fn witchy_grow_array(
     }
     let previous = capacity * stride;
     let bytes = requested.saturating_mul(stride);
-    // On macOS we observed the large-block cache retaining buffers grown
-    // in place past twice their original size. For blocks above 2 MiB keep
-    // each realloc sequence in one (2^k, 2^(k+1)] byte range so a repeated
-    // workload can reuse the freed blocks. This is only a space heuristic.
-    #[cfg(target_os = "macos")]
-    if previous > 2 * 1024 * 1024 && (previous - 1).leading_zeros() != (bytes - 1).leading_zeros() {
-        let fresh = allocate_bytes(grant, bytes, align);
-        if !fresh.is_null() {
-            unsafe {
-                witchy_copy_slice(fresh, data, length * stride);
-                witchy_release_bytes(data, previous);
-            }
-        }
-        return fresh;
-    }
-    unsafe { request_bytes(grant, data, previous, bytes, align) }
+    unsafe { request_bytes(grant, data, previous, length * stride, bytes, align) }
 }
 
 /// The consuming operation supplies the exact live allocation and its original size.
@@ -305,6 +386,8 @@ unsafe extern "C" fn witchy_release_bytes(data: *mut u8, bytes: usize) {
         if MODE.load(Relaxed) & (LIVE | PEAK) != 0 {
             BYTES.fetch_sub(bytes, Relaxed);
         }
+        #[cfg(target_os = "macos")]
+        let data = if bytes >= LARGE { unsafe { data.sub(HEADER) } } else { data };
         unsafe { free(data.cast()) };
     }
 }
