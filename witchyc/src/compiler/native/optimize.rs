@@ -2114,7 +2114,7 @@ impl Pipeline {
                 if !detail.is_empty() { detail.push(','); }
                 let _ = write!(detail, "descriptor-guards={}", state.descriptor_guards);
             }
-            let scan_growth = state.scans * 40 + state.stream_extra + state.ranged * 16 + state.mapped * 40 + state.zipped * 32 + state.map_extra + state.path_growth;
+            let scan_growth = state.scans * 40 + state.stream_extra + state.search_extra + state.ranged * 16 + state.mapped * 40 + state.zipped * 32 + state.map_extra + state.path_growth;
             let outcome = if !self.scan { "disabled" } else if state.scans > 0 { "applied" }
                 else if state.scan_budget + state.map_limits != 0 { "budget" }
                 else if state.scan_short != 0 { "short" }

@@ -1,4 +1,4 @@
-//! Vector prefixes for read-only byte scans. A selected chunk has sixteen
+//! Vector prefixes for read-only byte scans. Each vector reads sixteen
 //! initialized bytes and no effects other than changes to scalar SSA locals.
 //! The ordinary scalar loop still executes the tail and all failing paths.
 pub(in crate::compiler::native) mod condition;
@@ -38,6 +38,32 @@ pub(in crate::compiler::native) fn count_matches(
     let bits = pos.ins().vhigh_bits(I16, flags);
     let mask = pos.ins().uextend(I64, bits);
     pos.ins().popcnt(mask)
+}
+
+// All comparisons produce all-ones or all-zero lanes. On little-endian
+// ARM, pack sixteen byte lanes into one word by keeping four bits from
+// each byte. Wider lanes already fit when only the low half is needed.
+// A miss returns the number of lanes represented by the word.
+pub(in crate::compiler::native) fn first_lane(
+    pos: &mut cranelift_codegen::cursor::FuncCursor<'_>,
+    packed: Value,
+    shift: i64,
+) -> Value {
+    use cranelift_codegen::ir::{Endianness, types::{I16X8, I64X2}};
+    let order = MemFlagsData::new().with_endianness(Endianness::Little);
+    let bytes = if shift == 2 {
+        let pairs = pos.ins().bitcast(I16X8, order, packed);
+        let shifted = pos.ins().ushr_imm_s(pairs, 4);
+        let halves = pos.ins().bitcast(I8X16, order, shifted);
+        let even = pos.func.dfg.immediates.push((0u8..32).step_by(2).collect());
+        pos.ins().shuffle(halves, halves, even)
+    } else {
+        packed
+    };
+    let words = pos.ins().bitcast(I64X2, order, bytes);
+    let word = pos.ins().extractlane(words, 0);
+    let zeroes = pos.ins().ctz(word);
+    pos.ins().ushr_imm_s(zeroes, shift)
 }
 
 // Comparison results contain all ones or all zeros per lane. Selecting
@@ -567,7 +593,45 @@ impl Body<'_, '_> {
         let run = self.fb.create_block();
         let tail = self.fb.create_block();
         let start = self.fb.use_var(index);
-        let (mut ready, stop) = self.chunk_entry(start, len, 16);
+        let stop = self.chunk_stop(len, 16);
+        // Skip long runs with no matches four vectors at a time. Only
+        // the index changes on a miss. On a hit resume at the start of
+        // the group so the ordinary search picks the first matching lane.
+        // The fixed guard covers every load, including the last lane.
+        let start = if !expanded && total.is_none() && self.loops.lanes
+            && self.loops.growth + 32 <= self.loops.available
+        {
+            self.loops.search_extra += 32;
+            self.loops.growth += 32;
+            let broadcast = invariant.unwrap();
+            let wide = self.fb.create_block();
+            let skip = self.fb.create_block();
+            let narrow = self.fb.create_block();
+            let (fits, stop) = self.chunk_entry(start, len, 64);
+            self.fb.ins().brif(fits, wide, &[], narrow, &[]);
+            self.switch_to(wide);
+            let i = self.fb.use_var(index);
+            let addr = self.fb.ins().iadd(base, i);
+            let [a, b, c, d] = [0, 16, 32, 48].map(|offset| {
+                let bytes = self.fb.ins().load(I8X16, MemFlagsData::new(), addr, offset);
+                self.fb.ins().icmp(s.relation, bytes, broadcast)
+            });
+            let left = self.fb.ins().bor(a, b);
+            let right = self.fb.ins().bor(c, d);
+            let flags = self.fb.ins().bor(left, right);
+            let any = self.fb.ins().vany_true(flags);
+            self.fb.ins().brif(any, run, &[], skip, &[]);
+            self.switch_to(skip);
+            let next = self.fb.ins().iadd_imm_s(i, 64);
+            self.fb.def_var(index, next);
+            let more = self.another_chunk(next, len, 64, stop);
+            self.fb.ins().brif(more, wide, &[], narrow, &[]);
+            self.switch_to(narrow);
+            self.fb.use_var(index)
+        } else {
+            start
+        };
+        let mut ready = self.chunk_fits(start, len, 16, stop);
         if s.limit.is_some() {
             let fits = self.fb.ins().icmp(IntCC::UnsignedLessThanOrEqual, len, extent);
             ready = self.fb.ins().band(ready, fits);
@@ -618,6 +682,22 @@ impl Body<'_, '_> {
             let old = self.fb.use_var(v);
             let new = self.fb.ins().iadd(old, n);
             self.fb.def_var(v, new);
+            self.fb.def_var(index, next);
+            self.fb.ins().brif(more, run, &[], tail, &[]);
+        } else if self.loops.lanes && cfg!(target_endian = "little") {
+            // No loop-carried dependency on the first matching lane.
+            // Walk misses at a fixed stride and locate the hit only once.
+            let flags = self.fb.ins().icmp(s.relation, bytes, broadcast);
+            let any = self.fb.ins().vany_true(flags);
+            let found = self.fb.create_block();
+            let advance = self.fb.create_block();
+            self.fb.ins().brif(any, found, &[], advance, &[]);
+            self.switch_to(found);
+            let lane = first_lane(&mut self.fb.cursor(), flags, 2);
+            let resume = self.fb.ins().iadd(i, lane);
+            self.fb.def_var(index, resume);
+            self.fb.ins().jump(tail, &[]);
+            self.switch_to(advance);
             self.fb.def_var(index, next);
             self.fb.ins().brif(more, run, &[], tail, &[]);
         } else {

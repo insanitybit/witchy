@@ -8,7 +8,6 @@ use super::{
     MemFlagsData, Op, Operand, Value, ValueDef, binary, branch, constant, jump, result,
 };
 use cranelift_codegen::ir::{
-    Endianness,
     condcodes::FloatCC,
     types::{F64, F64X2, I8X16, I16X8, I32X4, I64X2},
 };
@@ -351,12 +350,9 @@ fn value(pos: &mut FuncCursor, x: Operand) -> Value {
 }
 
 // Only the index of the lowest set lane is consumed. Keep as many
-// bits per comparison as fit in one word. For nine or more lanes,
-// shift each pair of bytes down four bits and take its low byte, so
-// one little-endian word holds sixteen consecutive four-bit fields.
+// bits per comparison as fit in one word.
 // On a miss, ctz(0) = 64 gives at least the full requested extent.
 fn first_index(pos: &mut FuncCursor, flags: &mut [Value]) -> Value {
-    let order = MemFlagsData::new().with_endianness(Endianness::Little);
     let (width, shift) = match flags.len() {
         1 => (I32X4, 5),
         2 => (I16X8, 4),
@@ -364,19 +360,7 @@ fn first_index(pos: &mut FuncCursor, flags: &mut [Value]) -> Value {
         _ => (I8X16, 2),
     };
     let packed = super::super::body::scan::comparison_mask(pos, flags, width);
-    let bytes = if shift == 2 {
-        let pairs = pos.ins().bitcast(I16X8, order, packed);
-        let shifted = pos.ins().ushr_imm_s(pairs, 4);
-        let halves = pos.ins().bitcast(I8X16, order, shifted);
-        let even = pos.func.dfg.immediates.push((0u8..32).step_by(2).collect());
-        pos.ins().shuffle(halves, halves, even)
-    } else {
-        packed
-    };
-    let words = pos.ins().bitcast(I64X2, order, bytes);
-    let word = pos.ins().extractlane(words, 0);
-    let zeroes = pos.ins().ctz(word);
-    pos.ins().ushr_imm_s(zeroes, shift)
+    super::super::body::scan::first_lane(pos, packed, shift)
 }
 
 fn emit(f: &mut Function, p: Plan) {

@@ -57,6 +57,7 @@ pub(in crate::compiler::native) struct State {
     pub ranged: usize,
     pub streams: usize,
     pub stream_extra: usize,
+    pub search_extra: usize,
     pub short_slices: u64,
     pub fold_short: usize,
     pub conditions: bool,

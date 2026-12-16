@@ -67,6 +67,8 @@ def assert_scan(code, name):
     if name == "count" and arm_counts:
         assert code.count("iadd_pairwise") == 4, code
         assert "extractlane" in code and "vhigh_bits" not in code and "popcnt" not in code, code
+    elif name == "first" and arm_counts and "vany_true" in code:
+        assert "ctz" in code and "vhigh_bits" not in code, code
     else:
         assert "vhigh_bits" in code and ("ctz" if name == "first" else "popcnt") in code, code
 
@@ -9138,6 +9140,27 @@ fn main(console: Console<Write>):
         assert "popcnt" in baseline and " = -17" in baseline, baseline
         assert " = -17" not in original, original
         direct = scan.read_text()
+        # Every possible first lane, duplicate hits, two full groups
+        # and a partial vector. The input starts one byte off alignment.
+        locations = Path(tmp) / "positions.wy"
+        locations.write_text(direct.split("fn main(")[0] + """fn main(console: Console<Write>):
+    let mut bytes: [U8; 151] = [0; 151]
+    for i in 1..150:
+        bytes[i] = 7
+        bytes[150] = 7
+        console.print_int(first(bytes.slice().part(1, 151), 7))
+        bytes[i] = 0
+    for size in 0..151:
+        console.print_int(first(bytes.slice().part(1, size + 1), 3))
+""")
+        locations.with_suffix(".expected").write_text("".join(
+            f"{n}\n" for n in [*range(149), *range(151)]))
+        selected = body(locations, "first", **isolated)
+        portable = body(locations, "first", WITCHY_NATIVE_OPT_DISABLE="lanes", **isolated)
+        assert "vhigh_bits" in portable and "ctz" in portable, portable
+        if arm_counts:
+            assert selected.count("load.i8x16") == 5 and "vany_true" in selected, selected
+            assert "vhigh_bits" not in selected and "ctz" in selected, selected
         # Widening both bytes directly must preserve the same order as
         # the extracted helper below, including the reversed comparison.
         wide = Path(tmp) / "wide-scan.wy"
