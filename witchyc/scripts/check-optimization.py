@@ -11864,7 +11864,24 @@ fn reduce(values: &[U64], n: U64) -> U64:
 fn safe_shift(n: U64) -> U64:
     return 1 << n
 
+fn lookup(table: &[U64], data: &[U8]) -> U64:
+    let mut result: U64 = 0
+    for byte in data:
+        result = result | table[U8.to_u64(*byte)]
+    return result
+
+fn smaller(table: &[U64], data: &[U8]) -> U64:
+    let mut result: U64 = 0
+    for byte in data:
+        result = result | table[U8.to_u64(*byte)]
+    return result
+
 fn main(console: Console<Write>):
+    let mut table: [U64; 256] = [2; 256]
+    table[255] = 1
+    let input: [U8; 2] = [0, 255]
+    console.print_int(lookup(table.slice(), input.slice()))
+    console.print_int(smaller(table.slice().part(0, 255), input.slice().part(0, 1)))
     let a: [U64; 4] = [10, 11, 12, 13]
     let b: [U64; 6] = [0, 1, 2, 3, 4, 5]
     console.print_int(relay(a.slice(), 1, 7))
@@ -11885,7 +11902,7 @@ fn main(console: Console<Write>):
     console.print_int(mixed(different(9)))
     console.print_int(reduce(b.slice(), 3))
 """)
-    src.with_suffix(".expected").write_text("115\n85\n99\n10\n19\n18446744073709551615\n34\n31\n74\n22\n4\n9223372036854775808\n46\n9\n6\n")
+    src.with_suffix(".expected").write_text("3\n2\n115\n85\n99\n10\n19\n18446744073709551615\n34\n31\n74\n22\n4\n9223372036854775808\n46\n9\n6\n")
 
     def inspect(**options):
         return inspected_functions(src, src.with_suffix('.expected').read_bytes(), **isolated, **options)
@@ -11905,6 +11922,8 @@ fn main(console: Console<Write>):
     old = inspect(WITCHY_NATIVE_OPT_DISABLE="callranges")
     assert old["inspect"].count("trapnz") == 3 and "brif" in old["decode"]
     assert "trapnz" in old["safe_shift"]
+    assert "trapnz" in old["lookup"] and "trapnz" not in code["lookup"], code["lookup"]
+    assert "trapnz" in code["smaller"], code["smaller"]
     inspect(WITCHY_NATIVE_CHECKED="1")
 
 
